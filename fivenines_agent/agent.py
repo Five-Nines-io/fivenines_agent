@@ -2,7 +2,6 @@
 
 import json
 import os
-import platform
 import signal
 import sys
 import time
@@ -48,6 +47,7 @@ from fivenines_agent.log_uploader import LogUploader
 from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
 from fivenines_agent.mqtt import mqtt_metrics, shutdown_mqtt
+from fivenines_agent.os_info import uname_dict
 from fivenines_agent.packages import packages_sync
 from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
@@ -248,7 +248,7 @@ class Agent:
         # Static info sent with every request
         self.static_data = {
             "version": VERSION,
-            "uname": platform.uname()._asdict(),
+            "uname": uname_dict(),
             "boot_time": psutil.boot_time(),
             "capabilities": self.permissions.get_all(),
             "capability_reasons": self.permissions.get_reasons(),
