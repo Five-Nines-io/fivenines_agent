@@ -786,6 +786,8 @@ class _State:
     def __init__(self):
         self.suites = []
         self.suites_truncated = False
+        # Some suite's components list was cut at MAX_COMPONENTS.
+        self.components_truncated = False
         self.targets_without_index = []
         self.targets_truncated = False
         self.unreadable_sources = 0
@@ -873,7 +875,10 @@ def _read_once(reader, lists_dir):
     for suite in ordered:
         check = suite.pop("_check")
         state.check_targets.append(check)
-        suite["components"] = sorted(suite["components"])[:MAX_COMPONENTS]
+        components = sorted(suite["components"])
+        if len(components) > MAX_COMPONENTS:
+            state.components_truncated = True
+        suite["components"] = components[:MAX_COMPONENTS]
     state.suites = ordered
     targets = [missing[k] for k in sorted(missing)]
     state.targets_truncated = len(targets) > MAX_TARGETS_WITHOUT_INDEX
@@ -1403,6 +1408,7 @@ def collect_apt_state(checks, journal_readable, sleep=None, run_checks=None):
     )
     truncated = {
         "suites": state.suites_truncated,
+        "components": state.components_truncated,
         "targets_without_index": state.targets_truncated,
         "held": state.held_truncated,
         "reboot_pkgs": reboot_truncated,

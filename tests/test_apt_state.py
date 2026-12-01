@@ -670,6 +670,36 @@ def test_kernel_facts(monkeypatch):
     }
 
 
+# Value: protects=a kernel package dpkg lists as removed (config-files,
+# not-installed) is neither the running package nor the newest installed;
+# fails_when=the status filter in _kernel is dropped and a removed newer
+# kernel reads as installed; why_new=test_kernel_facts' removed kernel is
+# older and not running, so dropping the filter changed nothing; seam=none;
+# no_claim=how dpkg-query -S lists owners of a removed package.
+def test_kernel_ignores_removed_packages(monkeypatch):
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.9.0-amd64")
+    packages = {
+        "k18": ("installed", "install", "k18", "amd64", "6.1.76-1"),
+        "gone": ("config-files", "deinstall", "gone", "amd64", "6.9.1-1"),
+        "never": ("not-installed", "purge", "never", "amd64", "7.0-1"),
+    }
+    owners = [
+        ("k18", "6.1.0-18-amd64"),
+        ("gone", "6.9.0-amd64"),
+        ("never", "7.0.0-amd64"),
+    ]
+    assert apt_state._kernel(owners, packages) == {
+        "running": "6.9.0-amd64",
+        "running_package": None,
+        "running_package_installed": False,
+        "newest_installed": {
+            "package": "k18",
+            "version": "6.1.76-1",
+            "release": "6.1.0-18-amd64",
+        },
+    }
+
+
 # --- consistency --------------------------------------------------------------
 
 
@@ -687,6 +717,19 @@ def test_locked(root, monkeypatch):
     )
     assert not apt_state.locked(["/var/lib/dpkg/lock"])
     put(root, "/proc/locks", f"1: POSIX  ADVISORY  WRITE 812 {dev} 0 EOF\n")
+    assert apt_state.locked(["/var/lib/dpkg/lock"])
+
+
+# Value: protects=/proc/locks device numbers read as hex (fd:1a = 253:26,
+# an LVM root); fails_when=major/minor are parsed in decimal, so a held dpkg
+# lock on device-mapper goes unseen; why_new=test_locked uses the test
+# host's own st_dev, decimal-identical on an 08:01 disk; seam=none;
+# no_claim=which lock files are watched.
+def test_locked_reads_hex_device_numbers(root, monkeypatch):
+    monkeypatch.setattr(apt_state, "_lock_ids", lambda paths: {(0xFD, 0x1A, 1234)})
+    put(root, "/proc/locks", "1: POSIX  ADVISORY  WRITE 812 253:26:1234 0 EOF\n")
+    assert not apt_state.locked(["/var/lib/dpkg/lock"])
+    put(root, "/proc/locks", "1: POSIX  ADVISORY  WRITE 812 fd:1a:1234 0 EOF\n")
     assert apt_state.locked(["/var/lib/dpkg/lock"])
 
 
@@ -880,6 +923,39 @@ def test_read_once_release_unreadable_or_too_big(root, monkeypatch):
     assert len(state.targets_without_index) == 1
 
 
+# Value: protects=a suite with an unindexed target has its whole release
+# file read, so a checksum entry past the header bytes still decides the
+# target (Ubuntu's InRelease is ~250 KB); fails_when=the read is capped at
+# RELEASE_HEADER_BYTES and the listed-but-unfetched target is hidden;
+# why_new=the existing release tests fit in the header read; seam=none;
+# no_claim=the header-only read of a fully indexed suite.
+def test_read_once_reads_the_listing_past_the_header(root, monkeypatch):
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "x")
+    monkeypatch.setattr(apt_state, "RELEASE_HEADER_BYTES", 128)
+    padding = "".join(f" {i:04x} 1 pad/binary-amd64/Packages{i}\n" for i in range(50))
+    release = (
+        "Origin: X\nArchitectures: amd64\nSHA256:\n"
+        + padding
+        + " aaaa 7 main/binary-amd64/Packages\n"
+        + " bbbb 0 contrib/binary-amd64/Packages\n"
+    )
+    assert release.index("main/binary-amd64") > apt_state.RELEASE_HEADER_BYTES
+    put(root, DEB_PREFIX + "Release", release)
+    norel = "\n".join(
+        target(
+            DEB_BASE,
+            f"{comp}/binary-amd64/Packages",
+            DEB,
+            f"{DEB_PREFIX}{comp}_binary-amd64_Packages",
+            **c,
+        )
+        for comp, c in (("main", {}), ("contrib", {"Component": "contrib"}))
+    )
+    state = read(root, "", norel)
+    assert state.suites[0]["origin"] == "X"
+    assert [m["component"] for m in state.targets_without_index] == ["main"]
+
+
 def test_read_once_merges_http_and_https(root, monkeypatch):
     monkeypatch.setattr(apt_state, "_running_release", lambda: "x")
     put(root, DEB_PREFIX + "InRelease", SIGNED, mtime=1000)
@@ -951,6 +1027,7 @@ def test_read_once_caps(root, monkeypatch):
     state = read(root, "", "\n".join(records))
     assert len(state.suites) == 1 and state.suites_truncated
     assert state.suites[0]["components"] == ["contrib"]
+    assert state.components_truncated
     assert len(state.check_targets) == 1
     assert len(state.targets_without_index) == 1 and state.targets_truncated
 
@@ -1460,11 +1537,16 @@ def test_check_suite_http_error_and_failure(monkeypatch):
     assert apt_state.check_suite(URL, 1000, {}, NOW)["status"] == 302
 
 
-def test_check_suite_follows_redirects(monkeypatch):
+# Value: protects=every redirect status apt follows (301/302/303/307/308);
+# fails_when=a status is dropped from _REDIRECTS and a mirror's 307/308
+# ships as http_error; why_new=only 301 and 302 were exercised;
+# seam=none; no_claim=redirect loops or Location parsing.
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_check_suite_follows_redirects(monkeypatch, status):
     calls = answering(
         monkeypatch,
         [
-            (301, {"location": "http://mirror.example/debian/InRelease"}, b""),
+            (status, {"location": "http://mirror.example/debian/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
@@ -1474,6 +1556,25 @@ def test_check_suite_follows_redirects(monkeypatch):
     )
     assert calls[1][0] == "http://mirror.example/debian/InRelease"
     assert calls[1][2] == "http://p:1/"
+
+
+# Value: protects=a check that went through plain http on any hop reports
+# scheme http; fails_when=plain_http is recomputed per hop and an
+# https->http->https chain reads https; why_new=every redirect test ends on
+# the scheme of its last hop; seam=none; no_claim=proxy choice per hop.
+def test_check_suite_a_downgrade_stays_http(monkeypatch):
+    calls = answering(
+        monkeypatch,
+        [
+            (302, {"location": "http://mirror.example/debian/InRelease"}, b""),
+            (301, {"location": "https://mirror.example/debian/InRelease"}, b""),
+            (304, {}, b""),
+        ],
+    )
+    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+        "not_modified", "http", status=304
+    )
+    assert calls[2][0] == "https://mirror.example/debian/InRelease"
 
 
 @pytest.mark.parametrize("location", ["ftp://x/InRelease", "https://u:p@x/InRelease"])
