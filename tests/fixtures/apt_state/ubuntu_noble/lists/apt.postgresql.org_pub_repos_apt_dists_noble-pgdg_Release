@@ -1,0 +1,32 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: apt.postgresql.org
+Label: PostgreSQL for Debian/Ubuntu repository
+Suite: noble-pgdg
+Codename: noble-pgdg
+Date: Tue, 01 Dec 2026 18:57:15 UTC
+Architectures: amd64 arm64 ppc64el
+Components: main 8.2 8.3 8.4 9.0 9.1 9.2 9.3 9.4 9.5 9.6 10 11 12 13 14 15 16 17 18 19 20
+Changelogs: https://apt.postgresql.org/pub/repos/apt/pool/@CHANGEPATH@.changelog
+SHA256:
+ 4d9722a1ade197767e0b68a9260bb4bc523678d9d106310386fcd52080dc4039 6466173 main/binary-amd64/Packages
+ 11cbccc7afb6ba4a0b5aa9fb428e17dad045bacea9741cdee7fde4318a14ef1d 1615808 main/binary-amd64/Packages.gz
+ cfc7e670702bddbaab4c98e7ef7f188f1cf878e127738828bf51c7e227a292b5 1286401 main/binary-amd64/Packages.bz2
+ ee14eb62be30484cad5a3a2b3eb53929b92888713c1eeabe1c3814b6e368608c 130 main/binary-amd64/Release
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEuXsK/KoaR/BE8kSgf8x9RqzMTPgFAmsPGIwACgkQf8x9RqzM
+TPjd8A//UxReIy0zFmj28pziKKnXkvt++j5qiXngw4gzaUU08KcUpuAzWUyjfWq8
+rfatnBkJqeSJrbqnwB+q/xFAuS8+GLG+Eh+NAtyD9L4ugfJjxLe3R+LEE/xU/zbT
+GqzhduwLQfMdBy7Yj0sMD2Piaz7YB/4v4lOCcqJ8K7Q7RokuCjcud3yOLDMKFB3Y
++/x0Oc4hnmUzxFe+iBOXGuSOOmX4YG++dJC8+hFpDTWZep2qeSoHEmUF90OOyUN6
+uXlAJj64ubMFO+/aYJf33oJ7R1TKv1xweFtV5dB3t/rlzJQ8Bi8gVExH9KixQXp4
+t6rHF4py6limJuoMoCdkytw8Y6TW2R3x9r+1T/x2kv7gxfQnrK0fWbAR30DLA/db
+EDepxoeXhAtWWD8liYeZvmsWwgAe+qeOUHcVrL7OjPbtf80wkxwbQNxzS7j/5cVm
+I1A90vevUwvpYOmHqxnG3phIZJhZLPkSY6vHsN9QODtJN5ijN/BDpIbJVP9QXpsj
+esotJnmaJwrggBluAdKlA8jzk9Ze5m0EIxy6PhIOc+MmaYoIqkQAI/x9Cu4aT+7d
+Ue/ScYKZiBtKuTg103GAu70/qsP3lFEamkTI/M+feLzVBVPoxWUOEm4c/V/j4viC
+ZM9tNtOfUevEuROhZGgsSqO5eBxJmUdLrfLT43nKVMBWwSV6ltg=
+=oxrh
+-----END PGP SIGNATURE-----

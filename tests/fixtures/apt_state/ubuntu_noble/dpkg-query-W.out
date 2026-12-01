@@ -1,0 +1,7 @@
+installed	install	apt	apt	amd64	2.7.14build2
+config-files	deinstall	linux-image-6.8.0-45-generic	linux-image-6.8.0-45-generic	amd64	6.8.0-45.45
+installed	install	linux-image-6.8.0-49-generic	linux-image-6.8.0-49-generic	amd64	6.8.0-49.49
+installed	install	linux-image-6.8.0-51-generic	linux-image-6.8.0-51-generic	amd64	6.8.0-51.52
+installed	install	linux-image-generic	linux-image-generic	amd64	6.8.0-51.52
+installed	install	libc6:amd64	libc6	amd64	2.39-0ubuntu8.3
+installed	install	libc6:i386	libc6	i386	2.39-0ubuntu8.3

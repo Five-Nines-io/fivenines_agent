@@ -1,0 +1,74 @@
+{
+  "checks_enabled": false,
+  "commands": {
+    "apt-config dump Acquire::http Acquire::https APT::Periodic": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\n"
+    },
+    "apt-get indextargets": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "apt-get indextargets --no-release-info": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "indextargets-no-release-info.out"
+    },
+    "dpkg-query -S /boot/vmlinuz-*": {
+      "rc": 1,
+      "stderr": "dpkg-query: no path found matching pattern /boot/vmlinuz-*\n",
+      "stdout": ""
+    },
+    "dpkg-query -W -f ${db:Status-Status}\t${db:Status-Want}\t${binary:Package}\t${Package}\t${Architecture}\t${Version}\n": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dpkg-query-W.out"
+    }
+  },
+  "dirs": [
+    "/var/lib/dpkg/updates",
+    "/var/lib/apt/lists/partial"
+  ],
+  "files": {
+    "/.dockerenv": {
+      "content": "",
+      "mtime": 1793570400
+    },
+    "/proc/locks": {
+      "content": "1: POSIX  ADVISORY  WRITE 812 00:19:1043 0 EOF\n2: FLOCK  ADVISORY  WRITE 655 00:19:977 0 EOF\n",
+      "mtime": 1796162400
+    },
+    "/var/lib/apt/lists/lock": {
+      "content": "",
+      "mtime": 1793570400
+    },
+    "/var/lib/dpkg/lock": {
+      "content": "",
+      "mtime": 1793570400
+    },
+    "/var/lib/dpkg/lock-frontend": {
+      "content": "",
+      "mtime": 1793570400
+    },
+    "/var/lib/dpkg/status": {
+      "content": "",
+      "mtime": 1793570400
+    }
+  },
+  "http": {},
+  "journal_readable": false,
+  "now": 1796162400,
+  "recorded": "apt-get indextargets (both forms) were recorded on 2026-12-01 in a Debian 12 container whose apt lists were never fetched (deb822 sources for bookworm, bookworm-updates and bookworm-security over http, plus the cli.github.com and dl.google.com one-line and deb822 sources). The agent's local opt-out APT_REPOSITORY_CHECKS=off is set. SYNTHETIC: dpkg-query and the host files.",
+  "run_id": null,
+  "symlinks": {
+    "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC"
+  },
+  "uname_release": "6.8.0-149-generic"
+}

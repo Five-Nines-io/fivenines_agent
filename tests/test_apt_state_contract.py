@@ -1,0 +1,238 @@
+"""Cross-repo apt_state contract round-trip (agent #347, APT.1).
+
+SHARED FIXTURE: fixtures/apt_state_contract_payload.json, which the server
+copies byte for byte (APT.2). The agent repo is the source of truth; the two
+copies change only in lockstep.
+
+Each scenario's recorded inputs (fixtures/apt_state/<scenario>/: apt-get
+indextargets in both forms, the release files, the other commands' outputs,
+the host files and the repository checks' HTTP answers) are replayed through
+the real collector, which must produce the scenario's payload exactly; the
+messages the worker posts in the other cases are produced here too.
+"""
+
+import hashlib
+import os
+from itertools import count
+from unittest import mock
+
+import pytest
+
+from fivenines_agent import apt_state
+from tests.apt_state_replay import collect, load_contract, replayed
+
+CONTRACT = load_contract()
+SCENARIOS = CONTRACT["scenarios"]
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_scenario_round_trip(name, tmp_path):
+    assert collect(name, tmp_path) == SCENARIOS[name]["payload"]
+
+
+def test_scenarios_cover_the_flagship_cases():
+    assert sorted(SCENARIOS) == [
+        "never_updated_checks_off",
+        "pve_no_subscription",
+        "ubuntu_noble",
+    ]
+    pve = SCENARIOS["pve_no_subscription"]["payload"]
+    hosts = {t["host"] for t in pve["targets_without_index"]}
+    assert hosts == {"enterprise.proxmox.com"}
+    assert "enterprise.proxmox.com" not in {s["host"] for s in pve["suites"]}
+    assert pve["unreadable_sources"] == 1
+    assert len(pve["journal_errors"]) == 2
+    ubuntu = SCENARIOS["ubuntu_noble"]["payload"]
+    outcomes = {s["check"]["outcome"] for s in ubuntu["suites"]}
+    assert outcomes == {"not_modified", "modified", "rejected", "error", "skipped"}
+    assert "journal_errors" not in ubuntu
+    never = SCENARIOS["never_updated_checks_off"]["payload"]
+    assert never["suites"] == []
+    assert never["checks"]["enabled"] is False
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_payload_never_carries_a_url_credential_or_path(name):
+    """The recorded inputs carry a user:password URI and a ?token query apt
+    printed back; none of it, nor any URL or list file name, may ship."""
+    for text in _strings(SCENARIOS[name]["payload"]):
+        assert "://" not in text
+        assert "@" not in text
+        assert "s3cret" not in text
+        assert "/var/lib" not in text
+        assert "/etc/apt" not in text
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_hash_is_the_documented_one(name, tmp_path):
+    payload = dict(SCENARIOS[name]["payload"])
+    digest = payload.pop("hash")
+    assert len(digest) == 64
+    # Ages excluded: changing one keeps the hash.
+    with mock.patch.object(
+        apt_state, "payload_hash", wraps=apt_state.payload_hash
+    ) as wrapped, replayed(name, tmp_path) as inputs:
+        apt_state.collect_apt_state(
+            apt_state.RepositoryChecks(),
+            inputs["journal_readable"],
+            sleep=lambda _s: False,
+            run_checks=inputs["checks_enabled"],
+        )
+    shipped, identities = wrapped.call_args[0]
+    assert apt_state.payload_hash(shipped, identities) == digest
+    aged = dict(shipped)
+    aged["reboot"] = dict(aged["reboot"], required_age_s=123456789)
+    assert apt_state.payload_hash(aged, identities) == digest
+
+
+def test_key_examples():
+    for example in CONTRACT["key_examples"]:
+        assert (
+            hashlib.sha256(example["key_string"].encode()).hexdigest() == example["key"]
+        )
+    uris = {
+        "deb.debian.org/debian/dists/bookworm": (
+            "https://deb.debian.org/debian/",
+            "dists/bookworm/",
+        ),
+        "deb.debian.org/debian/dists/bookworm-updates": (
+            "http://deb.debian.org/debian",
+            "/dists/bookworm-updates/",
+        ),
+        "security.debian.org/debian-security/dists/bookworm-security": (
+            "http://security.debian.org/debian-security/",
+            "dists/bookworm-security/",
+        ),
+        "download.proxmox.com/debian/pve/dists/bookworm": (
+            "http://download.proxmox.com/debian/pve/",
+            "dists/bookworm/",
+        ),
+        "enterprise.proxmox.com/debian/pve/dists/bookworm": (
+            "https://enterprise.proxmox.com/debian/pve/",
+            "dists/bookworm/",
+        ),
+        "archive.ubuntu.com/ubuntu/dists/noble-updates": (
+            "http://archive.ubuntu.com/ubuntu/",
+            "dists/noble-updates/",
+        ),
+        "repo.example.com:8443/debian/dists/bookworm": (
+            "https://user:pass@repo.example.com:8443/debian?token=abc/",
+            "dists/bookworm/",
+        ),
+        "[2001:db8::1]:8080/debian/dists/bookworm": (
+            "http://[2001:db8::1]:8080/debian/",
+            "dists/bookworm/",
+        ),
+        "packages.example.net/flat": ("https://packages.example.net/flat/", "./"),
+        "mirror+file:/etc/apt/mirrors/debian.list/dists/bookworm": (
+            "mirror+file:/etc/apt/mirrors/debian.list/",
+            "dists/bookworm/",
+        ),
+    }
+    examples = {e["key_string"]: e["key"] for e in CONTRACT["key_examples"]}
+    assert set(examples) == set(uris)
+    for key_string, (repo, suite) in uris.items():
+        identity = apt_state.repository_identity(repo, repo + suite)
+        assert identity.key_string == key_string
+        assert identity.key == examples[key_string]
+
+
+def test_scenario_keys_are_documented_examples():
+    pve = SCENARIOS["pve_no_subscription"]["payload"]
+    examples = {e["key"] for e in CONTRACT["key_examples"]}
+    assert {s["key"] for s in pve["suites"]} < examples
+    assert {t["key"] for t in pve["targets_without_index"]} < examples
+
+
+def test_field_contract_names_every_payload_key():
+    fields = CONTRACT["field_contract"]
+    for scenario in SCENARIOS.values():
+        for key in scenario["payload"]:
+            assert key in fields, key
+
+
+def test_unchanged_message(tmp_path):
+    payload = SCENARIOS["pve_no_subscription"]["payload"]
+    example = CONTRACT["messages"]["unchanged"]["example"]
+    assert example == {"hash": payload["hash"], "unchanged": True}
+    worker = apt_state.AptStateWorker(lambda m: {})
+    with replayed("pve_no_subscription", tmp_path), mock.patch.object(
+        apt_state, "apt_available", return_value=True
+    ), mock.patch.object(apt_state, "checks_enabled", return_value=True):
+        assert worker.message({"apt_state_hash": payload["hash"]}, True) == example
+
+
+def test_unavailable_message():
+    worker = apt_state.AptStateWorker(lambda m: {})
+    with mock.patch.object(apt_state, "apt_available", return_value=False):
+        assert (
+            worker.message({"apt": True}, True)
+            == CONTRACT["messages"]["unavailable"]["example"]
+        )
+
+
+def _error(name, root, tweak):
+    with replayed(name, root):
+        tweak(root)
+        return apt_state.collect_apt_state(
+            apt_state.RepositoryChecks(), True, sleep=lambda _s: False, run_checks=False
+        )
+
+
+def test_error_messages(tmp_path):
+    examples = CONTRACT["messages"]["error"]["examples"]
+    reasons = {e["reason"] for e in examples}
+    assert reasons == {
+        "busy",
+        "locked",
+        "dpkg_interrupted",
+        "timeout",
+        "apt_failed",
+        "dpkg_failed",
+        "command_failed",
+    }
+
+    def interrupted(root):
+        open(os.path.join(str(root), "var/lib/dpkg/updates/0002"), "w").close()
+
+    def held_lock(root):
+        st = os.stat(os.path.join(str(root), "var/lib/dpkg/lock-frontend"))
+        with open(os.path.join(str(root), "proc/locks"), "w") as f:
+            f.write(
+                "1: POSIX  ADVISORY  WRITE 4242 %02x:%02x:%d 0 EOF\n"
+                % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+            )
+
+    def moving(_root):
+        ticks = count()
+        mock.patch.object(
+            apt_state, "_snapshot", lambda lists, status: next(ticks)
+        ).start()
+
+    try:
+        got = [
+            _error("pve_no_subscription", tmp_path / "a", interrupted),
+            _error("pve_no_subscription", tmp_path / "b", held_lock),
+            _error("pve_no_subscription", tmp_path / "c", moving),
+        ]
+    finally:
+        mock.patch.stopall()
+    assert got == [
+        {"status": "error", "reason": "dpkg_interrupted"},
+        {"status": "error", "reason": "locked"},
+        {"status": "error", "reason": "busy"},
+    ]
+    for message in got:
+        assert message in examples

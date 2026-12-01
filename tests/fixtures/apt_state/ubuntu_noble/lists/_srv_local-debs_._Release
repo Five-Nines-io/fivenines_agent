@@ -1,0 +1,9 @@
+Origin: Acme
+Label: Acme internal
+Suite: stable
+Codename: acme
+Date: Mon, 23 Nov 2026 09:00:00 UTC
+Architectures: amd64
+SHA256:
+ f770e86a395f7f44e3f9395cf92cad33c3c4a3f8b8bdb01ddeb391fb25968ca2 240 Packages
+ 03f6a0e3788a15eae65291bdc7417aeac52f153a2e1c1bc05d311b53511900c4 178 Packages.gz

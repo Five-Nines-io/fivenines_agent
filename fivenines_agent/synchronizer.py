@@ -356,6 +356,13 @@ class Synchronizer(Thread):
         not retried); non-200 is transient only."""
         return self._post("/image_packages", image_packages_data)
 
+    def send_apt_state(self, apt_state):
+        """Send the apt state (agent #347) to /apt_state: the full payload,
+        {hash, unchanged: true}, {status: error, reason} or {status:
+        unavailable}. Returns the parsed response (truthy) on a 200, None
+        otherwise. Called from the AptStateWorker thread only."""
+        return self._post("/apt_state", apt_state)
+
     def get_conn(self):
         url = api_url()
         if not url.startswith("localhost"):

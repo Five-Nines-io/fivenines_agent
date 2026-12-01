@@ -1,0 +1,112 @@
+{
+  "checks_enabled": true,
+  "commands": {
+    "apt-config dump Acquire::http Acquire::https APT::Periodic": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\n"
+    },
+    "apt-get indextargets": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "indextargets.out"
+    },
+    "apt-get indextargets --no-release-info": {
+      "rc": 0,
+      "stderr": "W: Unable to read /etc/apt/sources.list.d/zz-admin.list - open (13: Permission denied)\n",
+      "stdout_file": "indextargets-no-release-info.out"
+    },
+    "dpkg-query -S /boot/vmlinuz-*": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "proxmox-kernel-6.8.12-4-pve-signed: /boot/vmlinuz-6.8.12-4-pve\nproxmox-kernel-6.8.12-9-pve-signed: /boot/vmlinuz-6.8.12-9-pve\n"
+    },
+    "dpkg-query -W -f ${db:Status-Status}\t${db:Status-Want}\t${binary:Package}\t${Package}\t${Architecture}\t${Version}\n": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dpkg-query-W.out"
+    },
+    "journalctl --unit pve-daily-update.service --since -48h --output json --lines 500 --no-pager --quiet": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "journalctl.out"
+    }
+  },
+  "dirs": [
+    "/var/lib/dpkg/updates"
+  ],
+  "files": {
+    "/proc/locks": {
+      "content": "1: POSIX  ADVISORY  WRITE 812 00:19:1043 0 EOF\n2: FLOCK  ADVISORY  WRITE 655 00:19:977 0 EOF\n",
+      "mtime": 1796162400
+    },
+    "/usr/bin/pveupdate": {
+      "content": "",
+      "mtime": 1792706400
+    },
+    "/var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_InRelease": {
+      "from": "lists/deb.debian.org_debian_dists_bookworm-updates_InRelease",
+      "mtime": 1796156676
+    },
+    "/var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_InRelease": {
+      "from": "lists/deb.debian.org_debian_dists_bookworm_InRelease",
+      "mtime": 1783765271
+    },
+    "/var/lib/apt/lists/download.proxmox.com_debian_pve_dists_bookworm_InRelease": {
+      "from": "lists/download.proxmox.com_debian_pve_dists_bookworm_InRelease",
+      "mtime": 1787766984
+    },
+    "/var/lib/apt/lists/lock": {
+      "content": "",
+      "mtime": 1795903200
+    },
+    "/var/lib/apt/lists/security.debian.org_debian-security_dists_bookworm-security_InRelease": {
+      "from": "lists/security.debian.org_debian-security_dists_bookworm-security_InRelease",
+      "mtime": 1796154002
+    },
+    "/var/lib/dpkg/lock": {
+      "content": "",
+      "mtime": 1795903200
+    },
+    "/var/lib/dpkg/lock-frontend": {
+      "content": "",
+      "mtime": 1795903200
+    },
+    "/var/lib/dpkg/status": {
+      "content": "",
+      "mtime": 1795903200
+    },
+    "/var/lib/systemd/timers/stamp-apt-daily.timer": {
+      "content": "",
+      "mtime": 1796144400
+    }
+  },
+  "http": {
+    "http://download.proxmox.com/debian/pve/dists/bookworm/InRelease": {
+      "status": 304
+    },
+    "http://security.debian.org/debian-security/dists/bookworm-security/InRelease": {
+      "status": 304
+    },
+    "https://deb.debian.org/debian/dists/bookworm-updates/InRelease": {
+      "body_file": "http/bookworm-updates-InRelease",
+      "status": 200
+    },
+    "https://deb.debian.org/debian/dists/bookworm/InRelease": {
+      "status": 304
+    }
+  },
+  "journal_readable": true,
+  "now": 1796162400,
+  "recorded": "apt-get indextargets (both forms), its warning and the release files were recorded on 2026-12-01 from a private apt tree updated against the real deb.debian.org (https), security.debian.org (http), download.proxmox.com pve-no-subscription (http) and enterprise.proxmox.com (401 Unauthorized, no subscription), with i386 as a foreign architecture and one sources file at mode 000; release files trimmed to the entries of the configured components. SYNTHETIC: dpkg-query, the journal lines, the remote bookworm-updates Date and the host files.",
+  "run_id": "5a1f0c3e9b2d4e6f8a7c1b0d2e4f6a8c",
+  "symlinks": {
+    "/etc/localtime": "/usr/share/zoneinfo/Europe/Paris"
+  },
+  "uname_release": "6.8.12-4-pve"
+}

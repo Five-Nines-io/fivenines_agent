@@ -1158,6 +1158,20 @@ The agent works without sudo, but these features will be unavailable (this is al
   eleven removed kernel ABIs accounted for about 94% of the vulnerabilities
   reported, and no amount of `apt autoremove --purge` could clear them (agent
   version **1.17.2+**)
+- APT state on Debian, Ubuntu and Proxmox VE (collected once the dashboard
+  enables it): the repositories apt is configured with and whether each one's
+  index is there and fresh, held packages, a pending reboot (including a newer
+  installed kernel than the running one) and, on Proxmox VE, a failing nightly
+  `pveupdate`. Read hourly as the agent's own user through `apt-get
+  indextargets`, `dpkg-query` and the files apt and dpkg already keep: no
+  sudo, no `apt-get update`, nothing written. It never sends a repository URL
+  or credential, only the repository's host and a hash of its path. Every 6
+  hours the agent also asks each repository whether its index changed (a
+  conditional GET of the same `InRelease` file apt fetches, through apt's own
+  proxy, never with a credential, at most 64 requests of 10 s); that is its
+  only request to anything but fivenines. To turn these checks off, add
+  `APT_REPOSITORY_CHECKS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`)
+  and restart it; the dashboard then shows those repositories as not verified.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)
