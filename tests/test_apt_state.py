@@ -296,6 +296,7 @@ def test_apt_settings_failure():
         ("45s", (True, 45)),
         ("0d", (True, 0)),
         ("weekly", (None, None)),
+        ("1\n2", (None, None)),
     ],
 )
 def test_parse_update_interval(raw, expected):
@@ -1097,6 +1098,10 @@ def test_timezone(root):
     os.symlink("/usr/share/zoneinfo/../../etc/passwd", link)
     assert apt_state._timezone() == "Europe/Berlin"
     put(root, apt_state.TIMEZONE_FILE, "bad zone\n")
+    assert apt_state._timezone() is None
+    # A trailing newline is not part of a zone name ($ alone would accept it).
+    os.remove(link)
+    os.symlink("/usr/share/zoneinfo/Europe/Paris\n", link)
     assert apt_state._timezone() is None
 
 

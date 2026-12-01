@@ -318,7 +318,7 @@ def parse_update_interval(raw):
     raw = raw.strip()
     if raw == "always":
         return True, 0
-    match = _INTERVAL.match(raw)
+    match = _INTERVAL.fullmatch(raw)
     if not match:
         return None, None
     return True, int(match.group(1)) * _UNIT_SECONDS[match.group(2)]
@@ -997,7 +997,7 @@ def _container():
     data = _read_file(_path(CONTAINER_MARK), 256)
     if data is not None:
         name = data.decode("ascii", "replace").strip()
-        if _CONTAINER_NAME.match(name):
+        if _CONTAINER_NAME.fullmatch(name):
             return name
     if os.path.exists(_path(DOCKER_MARK)):
         return "docker"
@@ -1047,13 +1047,13 @@ def _timezone():
         for prefix in ("posix/", "right/"):
             if name.startswith(prefix):
                 name = name.removeprefix(prefix)
-        if len(name) <= NAME_MAX and _ZONE.match(name):
+        if len(name) <= NAME_MAX and _ZONE.fullmatch(name):
             return name
     data = _read_file(_path(TIMEZONE_FILE), 256)
     if data is not None:
         lines = data.decode("ascii", "replace").splitlines()
         name = lines[0].strip() if lines else ""
-        if len(name) <= NAME_MAX and _ZONE.match(name):
+        if len(name) <= NAME_MAX and _ZONE.fullmatch(name):
             return name
     return None
 
