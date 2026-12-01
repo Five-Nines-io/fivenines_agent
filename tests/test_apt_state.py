@@ -1672,7 +1672,7 @@ def test_repository_checks_run(monkeypatch):
     monkeypatch.setattr(
         apt_state,
         "check_suite",
-        lambda url, mtime, settings, now: seen.append(url)
+        lambda url, mtime, settings, now, run_deadline: seen.append(url)
         or {"outcome": "not_modified"},
     )
     monkeypatch.setattr(apt_state, "_new_run_id", lambda: "run")
@@ -2020,11 +2020,23 @@ def test_bounded_fetch_abandons_a_stalled_fetch_single_flight(monkeypatch):
     stalled = apt_state._stalled_fetch
     assert stalled is not None and stalled.is_alive()
     # While it still runs, no other fetch starts.
-    with pytest.raises(apt_state.CheckFailure):
+    with pytest.raises(apt_state.FetchStalled):
         apt_state._bounded_fetch("next", {}, None, 1, True)
+    # A check behind it is skipped, never an error: its repository was not asked.
+    monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
+    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+        "skipped", "https", reason="stalled"
+    )
+    checks = apt_state.RepositoryChecks()
+    checks.run([check_target("a")], {}, budget=0.05)
+    assert checks.results == {
+        "a": apt_state._check_result("skipped", "https", reason="stalled")
+    }
+    assert not apt_state._wait_for_stalled_fetch(0)
     assert calls == ["slow"]
     release.set()
     stalled.join(5)
+    assert apt_state._wait_for_stalled_fetch(0)
     assert apt_state._bounded_fetch("next", {}, None, 1, True) == (304, {}, b"")
     assert apt_state._stalled_fetch is None
     assert calls == ["slow", "next"]
@@ -2040,3 +2052,24 @@ def test_worker_posts_nothing_when_stopped_mid_read(monkeypatch):
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
     assert worker.message({"apt": True}, True) is None
+
+
+def test_check_suite_is_bounded_by_the_run(monkeypatch):
+    seen = []
+
+    def fetch(url, headers, proxy, timeout, verify):
+        seen.append(timeout)
+        return 304, {}, b""
+
+    monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
+    monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
+    apt_state.check_suite(URL, 1000, {}, NOW, run_deadline=time.monotonic() + 1)
+    assert seen and seen[0] <= 1
+    assert apt_state.check_suite(
+        URL, 1000, {}, NOW, run_deadline=time.monotonic() - 1
+    ) == apt_state._check_result("error", "https", reason="timeout")
+
+
+def test_wait_for_stalled_fetch_with_none(monkeypatch):
+    monkeypatch.setattr(apt_state, "_stalled_fetch", None)
+    assert apt_state._wait_for_stalled_fetch(5)

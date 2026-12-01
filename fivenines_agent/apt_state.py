@@ -1294,12 +1294,25 @@ _REDIRECTS = (301, 302, 303, 307, 308)
 _stalled_fetch = None
 
 
+class FetchStalled(Exception):
+    """No request was sent: an earlier, abandoned fetch still runs."""
+
+
+def _wait_for_stalled_fetch(seconds):
+    """Give an abandoned fetch up to `seconds` to end; True when none runs."""
+    if _stalled_fetch is not None:
+        _stalled_fetch.join(max(0.0, seconds))
+        return not _stalled_fetch.is_alive()
+    return True
+
+
 def _bounded_fetch(url, headers, proxy, timeout, verify):
     """_fetch on a worker thread abandoned after timeout + FETCH_GRACE, single
-    flight: while an abandoned one still runs, no other fetch starts."""
+    flight: while an abandoned one still runs, no other fetch starts (and the
+    suite reads skipped, never an error: its repository was not asked)."""
     global _stalled_fetch
     if _stalled_fetch is not None and _stalled_fetch.is_alive():
-        raise CheckFailure("timeout")
+        raise FetchStalled()
     _stalled_fetch = None
     try:
         return call_bounded(
@@ -1312,9 +1325,12 @@ def _bounded_fetch(url, headers, proxy, timeout, verify):
         raise CheckFailure("timeout")
 
 
-def check_suite(url, mtime, settings, now):
-    """One suite's check: a conditional GET of its release file."""
+def check_suite(url, mtime, settings, now, run_deadline=None):
+    """One suite's check: a conditional GET of its release file, within
+    CHECK_TIMEOUT and what is left of the run."""
     deadline = time.monotonic() + CHECK_TIMEOUT
+    if run_deadline is not None:
+        deadline = min(deadline, run_deadline)
     headers = {
         "If-Modified-Since": formatdate(mtime, usegmt=True),
         "User-Agent": f"fivenines-agent/{VERSION} (apt repository check)",
@@ -1341,6 +1357,8 @@ def check_suite(url, mtime, settings, now):
             status, response_headers, body = _bounded_fetch(
                 url, headers, proxy, remaining, verify
             )
+        except FetchStalled:
+            return _check_result("skipped", final, reason="stalled")
         except CheckFailure as failure:
             return _check_result("error", final, reason=failure.reason)
         if status in _REDIRECTS and response_headers.get("location"):
@@ -1360,11 +1378,13 @@ def check_suite(url, mtime, settings, now):
     return _check_result("error", "http" if plain_http else "https", reason="redirect")
 
 
-def _checked(target, settings):
+def _checked(target, settings, run_deadline):
     """check_suite, whose failure on an unexpected answer is that suite's
     `protocol` error, never the end of the run (or of the read)."""
     try:
-        return check_suite(target["url"], target["mtime"], settings, _now())
+        return check_suite(
+            target["url"], target["mtime"], settings, _now(), run_deadline
+        )
     except Exception as e:
         log(f"apt_state: repository check failed: {type(e).__name__}", "debug")
         return _check_result("error", target["scheme"], reason="protocol")
@@ -1408,8 +1428,15 @@ class RepositoryChecks:
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="budget"
                 )
+            elif not _wait_for_stalled_fetch(
+                min(CHECK_TIMEOUT, run_deadline - time.monotonic())
+            ):
+                # An abandoned fetch still runs: this repository is not asked.
+                results[target["key"]] = _check_result(
+                    "skipped", scheme, reason="stalled"
+                )
             else:
-                results[target["key"]] = _checked(target, settings)
+                results[target["key"]] = _checked(target, settings, run_deadline)
         self.results = results
         self.run_id = _new_run_id()
         self.ran_at = time.monotonic()
