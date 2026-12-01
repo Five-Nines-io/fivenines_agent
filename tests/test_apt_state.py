@@ -1620,7 +1620,7 @@ def test_check_suite_refuses_a_downgrade_and_keeps_http(monkeypatch):
 @pytest.mark.parametrize(
     "location",
     [
-        "http://127.0.0.1:8080/admin/restart",
+        "https://127.0.0.1:8080/admin/restart",
         "https://169.254.169.254/latest/",
         "https://deb.debian.org:8443/debian/InRelease",
         "https://other.example/debian/InRelease",
@@ -1629,9 +1629,46 @@ def test_check_suite_refuses_a_downgrade_and_keeps_http(monkeypatch):
 def test_check_suite_never_redirects_to_another_origin(monkeypatch, location):
     calls = answering(monkeypatch, [(302, {"location": location}, b"")])
     assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
-        "error", "https", reason="redirect"
+        "skipped", "https", reason="not_checkable", detail="redirect_elsewhere"
     )
     assert len(calls) == 1
+
+
+def test_check_suite_same_origin_with_an_explicit_default_port(monkeypatch):
+    calls = answering(
+        monkeypatch,
+        [
+            (301, {"location": "https://deb.debian.org:443/x/InRelease"}, b""),
+            (304, {}, b""),
+        ],
+    )
+    assert apt_state.check_suite(URL, 1000, {}, NOW)["outcome"] == "not_modified"
+    assert calls[1][0] == "https://deb.debian.org:443/x/InRelease"
+
+
+def test_check_suite_timeout_clamped_by_the_run_is_budget(monkeypatch):
+    answering(monkeypatch, [apt_state.CheckFailure("timeout")])
+    assert apt_state.check_suite(
+        URL, 1000, {}, NOW, run_deadline=time.monotonic() + 1
+    ) == apt_state._check_result("skipped", "https", reason="budget")
+    answering(monkeypatch, [apt_state.CheckFailure("timeout")])
+    assert apt_state.check_suite(
+        URL, 1000, {}, NOW, run_deadline=time.monotonic() + 100
+    ) == apt_state._check_result("error", "https", reason="timeout")
+
+
+def test_run_checks_again_once_the_stalled_fetch_ended(monkeypatch):
+    waits = iter([False, True])
+    monkeypatch.setattr(apt_state, "_wait_for_stalled_fetch", lambda s: next(waits))
+    monkeypatch.setattr(
+        apt_state, "check_suite", lambda *a: {"outcome": "not_modified"}
+    )
+    checks = apt_state.RepositoryChecks()
+    checks.run([check_target("a"), check_target("b")], {}, budget=5)
+    assert checks.results == {
+        "a": apt_state._check_result("skipped", "https", reason="stalled"),
+        "b": {"outcome": "not_modified"},
+    }
 
 
 @pytest.mark.parametrize("location", ["ftp://x/InRelease", "https://u:p@x/InRelease"])
@@ -1645,7 +1682,7 @@ def test_check_suite_refuses_a_bad_redirect(monkeypatch, location):
 def test_check_suite_too_many_redirects(monkeypatch):
     answering(monkeypatch, [(302, {"location": "/again"}, b"")] * 4)
     assert apt_state.check_suite(URL, 1000, {}, NOW)["reason"] == "redirect"
-    answering(monkeypatch, [(302, {"location": "http://x/again"}, b"")] * 4)
+    answering(monkeypatch, [(302, {"location": "/again"}, b"")] * 4)
     http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
     assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
         "error", "http", reason="redirect"
@@ -2166,7 +2203,11 @@ def test_periodic_global_switch_off(root):
     periodic = apt_state._periodic(settings, 1000, {})
     assert periodic["enabled"] is False
     assert periodic["update_package_lists"] == "1"
-    assert periodic["interval_s"] == 86400
+    assert periodic["interval_s"] == 0
+    settings["apt::periodic::enable"] = "00"
+    assert apt_state._periodic(settings, 1000, {})["enabled"] is False
+    settings["apt::periodic::enable"] = "yes"
+    assert apt_state._periodic(settings, 1000, {})["enabled"] is True
 
 
 def test_journal_errors_at_the_input_cap_are_truncated(root, monkeypatch):

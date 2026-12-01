@@ -1015,12 +1015,20 @@ def _consistent_read(reader, dirs, sleep):
 # --- Host facts outside apt ---------------------------------------------------
 
 
+def _is_zero(value):
+    """The shell's `-eq 0` on an apt-config value: "0", "00", " 0"."""
+    try:
+        return int((value or "").strip()) == 0
+    except ValueError:
+        return False
+
+
 def _periodic(settings, now, identities):
     raw = settings.get("apt::periodic::update-package-lists")
     enabled, interval = parse_update_interval(raw)
-    if (settings.get("apt::periodic::enable") or "").strip() == "0":
+    if _is_zero(settings.get("apt::periodic::enable")):
         # apt.systemd.daily exits at once under APT::Periodic::Enable "0".
-        enabled = False
+        enabled, interval = False, 0
     stamp = _stat(_path(UPDATE_STAMP))
     timer = _stat(_path(TIMER_STAMP))
     identities["update_stamp"] = None if stamp is None else stamp.st_mtime_ns
@@ -1351,6 +1359,14 @@ def _bounded_fetch(url, headers, proxy, timeout, verify):
         raise CheckFailure("timeout")
 
 
+def _origin(split):
+    """(host, port) with the scheme's default port filled in."""
+    return (
+        split.hostname,
+        split.port or _DEFAULT_PORTS.get(split.scheme.lower()),
+    )
+
+
 def check_suite(url, mtime, settings, now, run_deadline=None):
     """One suite's check: a conditional GET of its release file, within
     CHECK_TIMEOUT and what is left of the run."""
@@ -1364,25 +1380,28 @@ def check_suite(url, mtime, settings, now, run_deadline=None):
     verify = _ca_bundle(settings)
     first = urlsplit(url)
     plain_http = first.scheme.lower() == "http"
-    origin = (first.hostname, first.port)
+    origin = _origin(first)
     for _hop in range(MAX_REDIRECTS + 1):
         split = urlsplit(url)
         scheme = split.scheme.lower()
         # apt refuses a redirect from https to http, and so does the check.
         downgrade = scheme == "http" and not plain_http
-        # Only within the repository's own host and port: a redirect from a
-        # hostile repository (or an on-path party on plain http) must not
-        # point the agent at loopback or the local network.
-        elsewhere = (split.hostname, split.port) != origin
-        if (
-            scheme not in _CHECKABLE
-            or split.username
-            or split.password
-            or downgrade
-            or elsewhere
-        ):
+        # What apt refuses too reads as the repository's redirect error.
+        if scheme not in _CHECKABLE or split.username or split.password or downgrade:
             return _check_result(
                 "error", "http" if plain_http else "https", reason="redirect"
+            )
+        if _origin(split) != origin:
+            # Only within the repository's own host and port: a redirect from
+            # a hostile repository (or an on-path party on plain http) must
+            # not point the agent at loopback or the local network. apt would
+            # follow it: not the repository failing, a check the agent
+            # declines to send.
+            return _check_result(
+                "skipped",
+                "http" if plain_http else "https",
+                reason="not_checkable",
+                detail="redirect_elsewhere",
             )
         final = "http" if plain_http else "https"
         proxy, skip = _proxy_for(settings, scheme, split.hostname)
@@ -1401,6 +1420,13 @@ def check_suite(url, mtime, settings, now, run_deadline=None):
         except FetchStalled:
             return _check_result("skipped", final, reason="stalled")
         except CheckFailure as failure:
+            if (
+                failure.reason == "timeout"
+                and run_deadline is not None
+                and run_deadline <= deadline
+            ):
+                # Its timeout was the run's remainder, not the repository's.
+                return _check_result("skipped", final, reason="budget")
             return _check_result("error", final, reason=failure.reason)
         if status in _REDIRECTS and response_headers.get("location"):
             url = urljoin(url, response_headers["location"])
@@ -1470,8 +1496,11 @@ class RepositoryChecks:
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="budget"
                 )
-            elif stalled or not _wait_for_stalled_fetch(
-                min(CHECK_TIMEOUT, run_deadline - time.monotonic())
+            elif (stalled and not _wait_for_stalled_fetch(0)) or (
+                not stalled
+                and not _wait_for_stalled_fetch(
+                    min(CHECK_TIMEOUT, run_deadline - time.monotonic())
+                )
             ):
                 # Waited once this run: the rest are not held up again.
                 stalled = True
