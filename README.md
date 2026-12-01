@@ -1167,11 +1167,14 @@ The agent works without sudo, but these features will be unavailable (this is al
   sudo, no `apt-get update`, nothing written. It never sends a repository URL
   or credential, only the repository's host and a hash of its path. Every 6
   hours the agent also asks each repository whether its index changed (a
-  conditional GET of the same `InRelease` file apt fetches, through apt's own
-  proxy, never with a credential, at most 64 requests of 10 s); that is its
-  only request to anything but fivenines. To turn these checks off, add
-  `APT_REPOSITORY_CHECKS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`)
-  and restart it; the dashboard then shows those repositories as not verified.
+  conditional GET of the same `InRelease` (or `Release`) file apt fetches,
+  through apt's own proxy, never with a credential, at most 64 repositories,
+  10 s each, following a redirect only to the repository's own host and
+  port); that is its only request to anything but fivenines. To turn these
+  checks off, add `APT_REPOSITORY_CHECKS=off` to the agent's `.env`
+  (`/etc/fivenines_agent/.env`, or `~/.config/fivenines_agent/.env` for a
+  user-level installation) and restart it; the dashboard then shows those
+  repositories as not verified.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)
@@ -1981,8 +1984,9 @@ login session before restarting the agent.
 
 What this changes: the `journald` capability probes false, so the `logs`
 collector is gated off entirely (the key is omitted from the payload, and
-incident captures cannot run), and the systemd collector's failure drilldown
-ships empty journal tails. Unit health, restarts, resource usage and every
+incident captures cannot run), the systemd collector's failure drilldown
+ships empty journal tails, and on Proxmox VE the APT state reports its
+`pveupdate` failures as unknown. Unit health, restarts, resource usage and every
 other metric are unaffected. Re-granting is the reverse -- add the group back, then restart
 (`sudo systemctl restart fivenines-agent`). A restart is required in both
 directions, for the same reason: `SIGHUP` re-probes capabilities but cannot
@@ -2005,8 +2009,9 @@ EOF
 
 The file is a local **veto**, intersected with the dashboard's `units`
 allowlist -- it can only ever remove access, never add it. It bounds *every*
-journal read the agent makes: continuous signals, incident captures, and the
-systemd failure drilldown's journal tail.
+journal read the agent makes: continuous signals, incident captures, the
+systemd failure drilldown's journal tail, and the Proxmox VE `pveupdate`
+failures the APT state reports.
 
 | The file | Effect |
 |----------|--------|
