@@ -6,10 +6,10 @@
       "stderr": "",
       "stdout": ""
     },
-    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f": {
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d": {
       "rc": 0,
       "stderr": "",
-      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\n"
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\n"
     },
     "apt-get indextargets": {
       "rc": 0,

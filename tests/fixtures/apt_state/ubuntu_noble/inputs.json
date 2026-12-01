@@ -6,10 +6,10 @@
       "stderr": "",
       "stdout": "Acquire::http \"\";\nAcquire::http::Proxy \"http://proxy.internal:3128/\";\nAcquire::http::Proxy::security.ubuntu.com \"DIRECT\";\nAPT::Periodic \"\";\nAPT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Download-Upgradeable-Packages \"1\";\nAPT::Periodic::AutocleanInterval \"7\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
     },
-    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f": {
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d": {
       "rc": 0,
       "stderr": "",
-      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\n"
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\n"
     },
     "apt-get indextargets": {
       "rc": 0,

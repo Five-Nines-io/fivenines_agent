@@ -240,7 +240,11 @@ def test_parse_records():
 
 # --- apt configuration --------------------------------------------------------
 
-SHELL = "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f"
+SHELL = (
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f "
+    "SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d"
+)
+DIRS = {"LISTS": "/var/lib/apt/lists/", "STATUS": "/var/lib/dpkg/status"}
 DUMP = "apt-config dump Acquire::http Acquire::https APT::Periodic"
 
 
@@ -254,10 +258,22 @@ def test_apt_dirs():
             )
         }
     )
-    assert apt_state._apt_dirs(reader) == (
-        "/var/lib/apt/lists/",
-        "/var/lib/dpkg/status",
+    assert apt_state._apt_dirs(reader) == DIRS
+
+
+def test_is_sources_path():
+    dirs = dict(
+        DIRS, SOURCELIST="/etc/apt/sources.list", SOURCEPARTS="/etc/apt/sources.list.d/"
     )
+    assert apt_state.is_sources_path("/etc/apt/sources.list", dirs)
+    assert apt_state.is_sources_path("/etc/apt/sources.list.d/a.list", dirs)
+    assert apt_state.is_sources_path("/etc/apt/sources.list.d/", dirs)
+    assert not apt_state.is_sources_path("/etc/apt/apt.conf.d/90proxy", dirs)
+    assert not apt_state.is_sources_path(
+        "/etc/apt/apt.conf.d/90proxy", dict(DIRS, SOURCELIST="/x")
+    )
+    # apt named neither: every warning counts.
+    assert apt_state.is_sources_path("/etc/apt/apt.conf.d/90proxy", DIRS)
 
 
 @pytest.mark.parametrize(
@@ -778,16 +794,21 @@ def dpkg_answers(extra=None):
     return answers
 
 
+SOURCE_DIRS = dict(
+    DIRS, SOURCELIST="/etc/apt/sources.list", SOURCEPARTS="/etc/apt/sources.list.d/"
+)
+
+
 def read(root, rel, norel, err="", extra=None):
     answers = dpkg_answers(extra)
     answers[REL] = (0, rel, "")
     answers[NOREL] = (0, norel, err)
-    return apt_state._read_once(FakeReader(answers), LISTS)
+    return apt_state._read_once(FakeReader(answers), SOURCE_DIRS)
 
 
 def test_read_once_failures(root):
     with pytest.raises(apt_state.AptStateError) as e:
-        apt_state._read_once(FakeReader({REL: (100, "", "")}), LISTS)
+        apt_state._read_once(FakeReader({REL: (100, "", "")}), DIRS)
     assert e.value.reason == "apt_failed"
     with pytest.raises(apt_state.AptStateError):
         apt_state._read_once(
@@ -820,7 +841,13 @@ def test_read_once_suite_and_missing_targets(root, monkeypatch):
     )
     incomplete = "MetaKey: x\n"
     norel = "\n".join([amd64, contrib, i386, incomplete])
-    err = "W: Unable to read /etc/apt/sources.list.d/a.list - open (13: Permission denied)\nW: other\nW: Unable to read /etc/apt/sources.list.d/a.list - open (13: Permission denied)\n"
+    err = (
+        "W: Unable to read /etc/apt/sources.list.d/a.list - open (13: Permission denied)\n"
+        "W: other\n"
+        "W: Unable to read /etc/apt/sources.list.d/a.list - open (13: Permission denied)\n"
+        # A private proxy config warns the same way: not a sources file.
+        "W: Unable to read /etc/apt/apt.conf.d/90proxy - open (13: Permission denied)\n"
+    )
     state = read(root, "", norel, err)
     assert state.unreadable_sources == 1
     assert [s["key"] for s in state.suites] == [
@@ -1035,7 +1062,7 @@ def test_read_once_caps(root, monkeypatch):
 def test_consistent_read_dpkg_interrupted(root):
     put(root, "/var/lib/dpkg/updates/0001")
     with pytest.raises(apt_state.AptStateError) as e:
-        apt_state._consistent_read(None, LISTS, "/var/lib/dpkg/status", lambda s: False)
+        apt_state._consistent_read(None, DIRS, lambda s: False)
     assert e.value.reason == "dpkg_interrupted"
 
 
@@ -1046,7 +1073,7 @@ def consistent(monkeypatch, locks, snapshots, sleep_result=False):
     monkeypatch.setattr(
         apt_state, "_snapshot", lambda lists, status: next(snap_answers)
     )
-    monkeypatch.setattr(apt_state, "_read_once", lambda reader, lists: "state")
+    monkeypatch.setattr(apt_state, "_read_once", lambda reader, dirs: "state")
     sleeps = []
 
     def sleep(seconds):
@@ -1055,7 +1082,7 @@ def consistent(monkeypatch, locks, snapshots, sleep_result=False):
 
     try:
         return (
-            apt_state._consistent_read(None, LISTS, "/var/lib/dpkg/status", sleep),
+            apt_state._consistent_read(None, DIRS, sleep),
             sleeps,
         )
     except apt_state.AptStateError as e:
@@ -1184,7 +1211,7 @@ def test_timezone(root):
 
 JOURNAL = (
     "journalctl --unit pve-daily-update.service --since -48h --output json "
-    "--lines 500 --no-pager --quiet"
+    "--lines 500 --no-pager"
 )
 
 
@@ -1546,35 +1573,44 @@ def test_check_suite_follows_redirects(monkeypatch, status):
     calls = answering(
         monkeypatch,
         [
-            (status, {"location": "http://mirror.example/debian/InRelease"}, b""),
+            (status, {"location": "https://mirror.example/debian/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
-    settings = {"acquire::http::proxy": "http://p:1/"}
+    settings = {"acquire::https::proxy": "http://p:1/"}
     assert apt_state.check_suite(URL, 1000, settings, NOW) == apt_state._check_result(
-        "not_modified", "http", status=304
+        "not_modified", "https", status=304
     )
-    assert calls[1][0] == "http://mirror.example/debian/InRelease"
+    assert calls[1][0] == "https://mirror.example/debian/InRelease"
     assert calls[1][2] == "http://p:1/"
 
 
-# Value: protects=a check that went through plain http on any hop reports
-# scheme http; fails_when=plain_http is recomputed per hop and an
-# https->http->https chain reads https; why_new=every redirect test ends on
-# the scheme of its last hop; seam=none; no_claim=proxy choice per hop.
-def test_check_suite_a_downgrade_stays_http(monkeypatch):
+# Value: protects=an https check never follows a redirect to plain http (apt
+# refuses it too), and a plain-http suite reports http whatever its hops;
+# fails_when=the downgrade is followed or an http->https chain reads https;
+# why_new=the other redirect tests stay on one scheme; seam=none;
+# no_claim=proxy choice per hop.
+def test_check_suite_refuses_a_downgrade_and_keeps_http(monkeypatch):
+    calls = answering(
+        monkeypatch,
+        [(302, {"location": "http://mirror.example/debian/InRelease"}, b"")],
+    )
+    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+        "error", "https", reason="redirect"
+    )
+    assert len(calls) == 1
     calls = answering(
         monkeypatch,
         [
-            (302, {"location": "http://mirror.example/debian/InRelease"}, b""),
             (301, {"location": "https://mirror.example/debian/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
-    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+    http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
+    assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
         "not_modified", "http", status=304
     )
-    assert calls[2][0] == "https://mirror.example/debian/InRelease"
+    assert calls[1][0] == "https://mirror.example/debian/InRelease"
 
 
 @pytest.mark.parametrize("location", ["ftp://x/InRelease", "https://u:p@x/InRelease"])
@@ -1589,7 +1625,8 @@ def test_check_suite_too_many_redirects(monkeypatch):
     answering(monkeypatch, [(302, {"location": "/again"}, b"")] * 4)
     assert apt_state.check_suite(URL, 1000, {}, NOW)["reason"] == "redirect"
     answering(monkeypatch, [(302, {"location": "http://x/again"}, b"")] * 4)
-    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+    http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
+    assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
         "error", "http", reason="redirect"
     )
 
@@ -1658,8 +1695,7 @@ def test_repository_checks_run(monkeypatch):
     }
     assert checks.run_id == "run"
     assert checks.ran_at is not None
-    monkeypatch.setattr(apt_state, "CHECK_RUN_BUDGET", -1)
-    checks.run([check_target("a")], {})
+    checks.run([check_target("a")], {}, budget=-1)
     assert checks.results == {
         "a": apt_state._check_result("skipped", "https", reason="budget")
     }
@@ -1701,12 +1737,10 @@ def fake_state(check_targets=()):
 
 
 def patch_read(monkeypatch, state, sleeps=None):
-    monkeypatch.setattr(
-        apt_state, "_apt_dirs", lambda reader: (LISTS, "/var/lib/dpkg/status")
-    )
+    monkeypatch.setattr(apt_state, "_apt_dirs", lambda reader: DIRS)
     monkeypatch.setattr(apt_state, "_apt_settings", lambda reader: {})
 
-    def consistent(reader, lists, status, sleep):
+    def consistent(reader, dirs, sleep):
         if sleeps is not None:
             sleeps.append(sleep)
         return state
@@ -1773,14 +1807,15 @@ def test_dry_run_payload(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: True)
     seen = {}
 
-    def collect(checks, journal_readable):
-        seen["args"] = (checks, journal_readable)
+    def collect(checks, journal_readable, sleep, check_budget):
+        seen["args"] = (checks, journal_readable, sleep(30), check_budget)
         return {"status": "ok"}
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
     assert apt_state.dry_run_payload(False) == {"status": "ok"}
     assert isinstance(seen["args"][0], apt_state.RepositoryChecks)
-    assert seen["args"][1] is False
+    # In the tick: no lock wait, a short check run.
+    assert seen["args"][1:] == (False, False, apt_state.DRY_RUN_CHECK_BUDGET)
 
 
 # --- the worker ---------------------------------------------------------------
@@ -1888,7 +1923,7 @@ def test_worker_thread_reads_when_enabled_and_stops(monkeypatch):
     try:
         worker.update({"apt": True}, True)
         deadline = time.monotonic() + 5
-        while not cycles and time.monotonic() < deadline:
+        while worker._next_run == 0.0 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert cycles == [({"apt": True}, True)]
         # A failed cycle retries after RETRY_INTERVAL, not before.
@@ -1903,7 +1938,8 @@ def test_worker_thread_reads_when_enabled_and_stops(monkeypatch):
         time.sleep(0.05)
         worker.update({"apt": True}, False)
         deadline = time.monotonic() + 5
-        while len(cycles) < 2 and time.monotonic() < deadline:
+        limit = time.monotonic() + apt_state.RUN_INTERVAL - 5
+        while worker._next_run < limit and time.monotonic() < deadline:
             time.sleep(0.01)
         assert cycles[1] == ({"apt": True}, False)
         assert worker._next_run > time.monotonic() + apt_state.RUN_INTERVAL - 5
@@ -1919,3 +1955,88 @@ def test_worker_stops_while_idle():
     worker.stop()
     worker.join(timeout=5)
     assert not worker.is_alive()
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Fri, 31 Dec 9999 23:00:00 -0200",  # past year 9999 in UTC: OverflowError
+        "Sat, 01 Jan 0100 00:30:00 +0100",  # a year that is not four digits
+        "Thu, 01 Jan 1969 12:00:00 UTC",
+    ],
+)
+def test_iso_date_refuses_years_out_of_range(value):
+    """A remote answer is untrusted: a Date that cannot round-trip through
+    the ISO form reads as unreadable, never raises."""
+    assert apt_state._iso_date(value) is None
+
+
+def test_parse_release_ignores_sizes_int_cannot_read():
+    text = "SHA256:\n a \u00b2 x/one\n b " + "9" * 25 + " x/two\n c 3 x/three\n"
+    assert apt_state.parse_release(text) == ({"sha256": ""}, {"x/three": 3})
+
+
+def test_a_check_that_raises_is_that_suite_protocol_error(monkeypatch):
+    def boom(url, mtime, settings, now):
+        raise RuntimeError("unexpected answer")
+
+    monkeypatch.setattr(apt_state, "check_suite", boom)
+    checks = apt_state.RepositoryChecks()
+    checks.run([check_target("a")], {})
+    assert checks.results == {
+        "a": apt_state._check_result("error", "https", reason="protocol")
+    }
+    assert checks.ran_at is not None
+
+
+def test_check_suite_survives_an_out_of_range_remote_date(monkeypatch):
+    answering(monkeypatch, [(200, {}, b"Date: Fri, 31 Dec 9999 23:00:00 -0200\n")])
+    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+        "rejected", "https", status=200, reason="no_date"
+    )
+
+
+def test_bounded_fetch_abandons_a_stalled_fetch_single_flight(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    calls = []
+
+    def fetch(url, headers, proxy, timeout, verify):
+        calls.append(url)
+        if url == "slow":
+            release.wait(5)
+        return 304, {}, b""
+
+    monkeypatch.setattr(apt_state, "_fetch", fetch)
+    monkeypatch.setattr(apt_state, "FETCH_GRACE", 0)
+    monkeypatch.setattr(apt_state, "_stalled_fetch", None)
+    with pytest.raises(apt_state.CheckFailure) as e:
+        apt_state._bounded_fetch("slow", {}, None, 0.05, True)
+    assert e.value.reason == "timeout"
+    stalled = apt_state._stalled_fetch
+    assert stalled is not None and stalled.is_alive()
+    # While it still runs, no other fetch starts.
+    with pytest.raises(apt_state.CheckFailure):
+        apt_state._bounded_fetch("next", {}, None, 1, True)
+    assert calls == ["slow"]
+    release.set()
+    stalled.join(5)
+    assert apt_state._bounded_fetch("next", {}, None, 1, True) == (304, {}, b"")
+    assert apt_state._stalled_fetch is None
+    assert calls == ["slow", "next"]
+
+
+def test_worker_posts_nothing_when_stopped_mid_read(monkeypatch):
+    monkeypatch.setattr(apt_state, "apt_available", lambda: True)
+    worker = apt_state.AptStateWorker(lambda m: {})
+
+    def collect(checks, journal_readable, sleep):
+        worker._stop_event.set()
+        return {"status": "error", "reason": "locked"}
+
+    monkeypatch.setattr(apt_state, "collect_apt_state", collect)
+    assert worker.message({"apt": True}, True) is None

@@ -76,8 +76,9 @@ refresh_permissions_event = Event()
 # past systemd's stop timeout (which would escalate SIGTERM to SIGKILL).
 IMAGE_INVENTORY_JOIN_TIMEOUT = 10
 
-# Same bound for the apt state worker (a daemon thread): a read in progress
-# is bounded by its own command timeouts, and shutdown does not wait for it.
+# Seconds to wait for the apt state worker at shutdown. Shorter than the
+# image-inventory bound: it is a daemon thread whose read in progress is
+# bounded by its own command timeouts, so shutdown need not wait for it.
 APT_STATE_JOIN_TIMEOUT = 5
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
@@ -388,6 +389,10 @@ class Agent:
                     # hosts too.
                     self._apply_config_driven_refresh(self.config)
                     if not self.config.get("enabled", False):
+                        # The apt state worker schedules itself: tell it the
+                        # host is off, or it keeps reading and posting.
+                        if self.apt_state_worker is not None:
+                            self.apt_state_worker.update({}, False)
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,

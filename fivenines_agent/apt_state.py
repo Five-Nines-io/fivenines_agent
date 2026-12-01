@@ -48,6 +48,7 @@ from threading import Event, Lock, Thread
 from urllib.parse import urljoin, urlsplit
 
 from fivenines_agent import journal_policy
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.debug import log
 from fivenines_agent.packages import _DPKG_STATUS_ABSENT
@@ -88,14 +89,25 @@ NAME_MAX = 64
 # A release file's header fits in its first lines; its checksum lists are read
 # whole (Ubuntu's InRelease is ~250 KB) only when a target has no index.
 RELEASE_HEADER_BYTES = 64 * 1024
+# A checksum list entry's size: far past any real file, short enough for int().
+SIZE_MAX_DIGITS = 20
 RELEASE_FILE_MAX_BYTES = 16 * 1024 * 1024
 REBOOT_PKGS_MAX_BYTES = 64 * 1024
+PROC_LOCKS_MAX_BYTES = 4 * 1024 * 1024
+# /run/systemd/container, /etc/timezone: one short word.
+SMALL_FILE_MAX_BYTES = 256
 
 # Repository checks: at most 64 suites a run, 10 s each, the whole run within
 # 10 minutes, the remote Date read from the first 64 KB, 3 redirects at most.
-MAX_CHECKS = 64
+MAX_CHECKS = MAX_SUITES
 CHECK_TIMEOUT = 10
 CHECK_RUN_BUDGET = 600
+# --dry-run reads in the tick: a short check run and no lock wait.
+DRY_RUN_CHECK_BUDGET = 20
+# Past CHECK_TIMEOUT, a fetch that has not returned (a server trickling its
+# headers or body one byte at a time defeats requests' per-read timeout) is
+# abandoned on its thread; no further fetch starts while it still runs.
+FETCH_GRACE = 2
 CHECK_READ_BYTES = 64 * 1024
 MAX_REDIRECTS = 3
 # A remote Date later than the agent's clock plus this is refused, never sent.
@@ -179,11 +191,15 @@ def _iso_date(value):
         return None
     try:
         parsed = parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # A remote answer is untrusted: only a four-digit year reads back.
+    if not 1970 <= parsed.year <= 9999:
+        return None
+    return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _epoch(iso):
@@ -260,11 +276,21 @@ def parse_records(text):
 
 # --- apt configuration --------------------------------------------------------
 
-_DIR_VARS = ["LISTS", "Dir::State::lists/d", "STATUS", "Dir::State::status/f"]
+_DIR_VARS = [
+    "LISTS",
+    "Dir::State::lists/d",
+    "STATUS",
+    "Dir::State::status/f",
+    "SOURCELIST",
+    "Dir::Etc::sourcelist/f",
+    "SOURCEPARTS",
+    "Dir::Etc::sourceparts/d",
+]
 
 
 def _apt_dirs(reader):
-    """(lists dir, dpkg status file) as apt resolves them."""
+    """{LISTS, STATUS, SOURCELIST, SOURCEPARTS} as apt resolves them; the
+    last two may be absent."""
     rc, out, _err = reader.run(["apt-config", "shell", *_DIR_VARS])
     if rc != 0:
         raise AptStateError("apt_failed")
@@ -279,10 +305,21 @@ def _apt_dirs(reader):
             continue
         if len(words) == 1:
             values[name] = words[0]
-    lists_dir, status_file = values.get("LISTS"), values.get("STATUS")
-    if not lists_dir or not status_file:
+    if not values.get("LISTS") or not values.get("STATUS"):
         raise AptStateError("apt_failed")
-    return lists_dir, status_file
+    return values
+
+
+def is_sources_path(path, dirs):
+    """True when an unreadable file apt warned about is a sources file (or
+    the sources directory), not an apt.conf.d file: those warn the same way."""
+    sourcelist = dirs.get("SOURCELIST")
+    sourceparts = dirs.get("SOURCEPARTS")
+    if not sourcelist and not sourceparts:
+        return True
+    if sourcelist and path == sourcelist:
+        return True
+    return bool(sourceparts) and path.startswith(sourceparts.rstrip("/"))
 
 
 _DUMP_LINE = re.compile(r'^(\S+) "(.*)";$')
@@ -465,7 +502,8 @@ def parse_release(text):
             break
         if line[0] in " \t":
             parts = line.split()
-            if len(parts) == 3 and parts[1].isdigit():
+            size = parts[1] if len(parts) == 3 else ""
+            if size.isascii() and size.isdigit() and len(size) <= SIZE_MAX_DIGITS:
                 listed.setdefault(parts[2], int(parts[1]))
             continue
         key, sep, value = line.partition(":")
@@ -732,7 +770,7 @@ def locked(paths):
     ids = _lock_ids(paths)
     if not ids:
         return False
-    data = _read_file(_path(PROC_LOCKS), 4 * 1024 * 1024)
+    data = _read_file(_path(PROC_LOCKS), PROC_LOCKS_MAX_BYTES)
     if data is None:
         return False
     for line in data.decode("ascii", "replace").splitlines():
@@ -798,7 +836,7 @@ class _State:
         self.check_targets = []
 
 
-def _read_once(reader, lists_dir):
+def _read_once(reader, dirs):
     state = _State()
     rc, rel_out, _rel_err = reader.run(["apt-get", "indextargets"])
     if rc != 0:
@@ -811,7 +849,7 @@ def _read_once(reader, lists_dir):
     unreadable = set()
     for line in norel_err.splitlines():
         match = _UNREADABLE.match(line)
-        if match:
+        if match and is_sources_path(match.group(1), dirs):
             unreadable.add(match.group(1))
     state.unreadable_sources = len(unreadable)
 
@@ -928,9 +966,10 @@ def _merge_suite(suites, identity, group, release, fields):
     }
 
 
-def _consistent_read(reader, lists_dir, status_file, sleep):
+def _consistent_read(reader, dirs, sleep):
     """_read_once between two snapshots: retried once when apt or dpkg moved
     meanwhile, an error when they move again or hold their lock."""
+    lists_dir, status_file = dirs["LISTS"], dirs["STATUS"]
     admin_dir = os.path.dirname(status_file.rstrip("/"))
     if dpkg_interrupted(admin_dir):
         raise AptStateError("dpkg_interrupted")
@@ -948,7 +987,7 @@ def _consistent_read(reader, lists_dir, status_file, sleep):
             reason = "locked"
             continue
         before = _snapshot(lists_dir, status_file)
-        state = _read_once(reader, lists_dir)
+        state = _read_once(reader, dirs)
         after = _snapshot(lists_dir, status_file)
         if before != after:
             reason = "busy"
@@ -999,7 +1038,7 @@ _CONTAINER_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 
 def _container():
-    data = _read_file(_path(CONTAINER_MARK), 256)
+    data = _read_file(_path(CONTAINER_MARK), SMALL_FILE_MAX_BYTES)
     if data is not None:
         name = data.decode("ascii", "replace").strip()
         if _CONTAINER_NAME.fullmatch(name):
@@ -1054,7 +1093,7 @@ def _timezone():
                 name = name.removeprefix(prefix)
         if len(name) <= NAME_MAX and _ZONE.fullmatch(name):
             return name
-    data = _read_file(_path(TIMEZONE_FILE), 256)
+    data = _read_file(_path(TIMEZONE_FILE), SMALL_FILE_MAX_BYTES)
     if data is not None:
         lines = data.decode("ascii", "replace").splitlines()
         name = lines[0].strip() if lines else ""
@@ -1087,7 +1126,6 @@ def _journal_errors(reader, journal_readable, now, identities):
                 "--lines",
                 str(JOURNAL_MAX_LINES),
                 "--no-pager",
-                "--quiet",
             ]
         )
     except AptStateError:
@@ -1252,6 +1290,27 @@ def _fetch(url, headers, proxy, timeout, verify):
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
+# A fetch abandoned at its deadline and still running (see FETCH_GRACE).
+_stalled_fetch = None
+
+
+def _bounded_fetch(url, headers, proxy, timeout, verify):
+    """_fetch on a worker thread abandoned after timeout + FETCH_GRACE, single
+    flight: while an abandoned one still runs, no other fetch starts."""
+    global _stalled_fetch
+    if _stalled_fetch is not None and _stalled_fetch.is_alive():
+        raise CheckFailure("timeout")
+    _stalled_fetch = None
+    try:
+        return call_bounded(
+            lambda: _fetch(url, headers, proxy, timeout, verify),
+            timeout + FETCH_GRACE,
+            name="apt-repository-check",
+        )
+    except WorkerTimeout as e:
+        _stalled_fetch = e.worker
+        raise CheckFailure("timeout")
+
 
 def check_suite(url, mtime, settings, now):
     """One suite's check: a conditional GET of its release file."""
@@ -1261,15 +1320,16 @@ def check_suite(url, mtime, settings, now):
         "User-Agent": f"fivenines-agent/{VERSION} (apt repository check)",
     }
     verify = _ca_bundle(settings)
-    plain_http = False
+    plain_http = urlsplit(url).scheme.lower() == "http"
     for _hop in range(MAX_REDIRECTS + 1):
         split = urlsplit(url)
         scheme = split.scheme.lower()
-        if scheme not in _CHECKABLE or split.username or split.password:
+        # apt refuses a redirect from https to http, and so does the check.
+        downgrade = scheme == "http" and not plain_http
+        if scheme not in _CHECKABLE or split.username or split.password or downgrade:
             return _check_result(
                 "error", "http" if plain_http else "https", reason="redirect"
             )
-        plain_http = plain_http or scheme == "http"
         final = "http" if plain_http else "https"
         proxy, skip = _proxy_for(settings, scheme, split.hostname)
         if skip:
@@ -1278,7 +1338,7 @@ def check_suite(url, mtime, settings, now):
         if remaining <= 0:
             return _check_result("error", final, reason="timeout")
         try:
-            status, response_headers, body = _fetch(
+            status, response_headers, body = _bounded_fetch(
                 url, headers, proxy, remaining, verify
             )
         except CheckFailure as failure:
@@ -1298,6 +1358,16 @@ def check_suite(url, mtime, settings, now):
             return _check_result("rejected", final, status=200, reason="future_date")
         return _check_result("modified", final, status=200, remote_date=remote)
     return _check_result("error", "http" if plain_http else "https", reason="redirect")
+
+
+def _checked(target, settings):
+    """check_suite, whose failure on an unexpected answer is that suite's
+    `protocol` error, never the end of the run (or of the read)."""
+    try:
+        return check_suite(target["url"], target["mtime"], settings, _now())
+    except Exception as e:
+        log(f"apt_state: repository check failed: {type(e).__name__}", "debug")
+        return _check_result("error", target["scheme"], reason="protocol")
 
 
 def _new_run_id():
@@ -1323,11 +1393,11 @@ class RepositoryChecks:
         if time.monotonic() - self.ran_at >= CHECK_INTERVAL:
             return True
         # A suite added since the last run gets its check within the hour.
-        return any(t["key"] not in self.results for t in targets)
+        return any(t["key"] not in self.results for t in targets[:MAX_CHECKS])
 
-    def run(self, targets, settings):
+    def run(self, targets, settings, budget=CHECK_RUN_BUDGET):
         results = {}
-        run_deadline = time.monotonic() + CHECK_RUN_BUDGET
+        run_deadline = time.monotonic() + budget
         for target in targets[:MAX_CHECKS]:
             scheme = target["scheme"]
             if target["url"] is None:
@@ -1339,9 +1409,7 @@ class RepositoryChecks:
                     "skipped", scheme, reason="budget"
                 )
             else:
-                results[target["key"]] = check_suite(
-                    target["url"], target["mtime"], settings, _now()
-                )
+                results[target["key"]] = _checked(target, settings)
         self.results = results
         self.run_id = _new_run_id()
         self.ran_at = time.monotonic()
@@ -1367,7 +1435,13 @@ def payload_hash(payload, identities):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def collect_apt_state(checks, journal_readable, sleep=None, run_checks=None):
+def collect_apt_state(
+    checks,
+    journal_readable,
+    sleep=None,
+    run_checks=None,
+    check_budget=CHECK_RUN_BUDGET,
+):
     """One read: the full payload ({status: ok, hash, ...}) or
     {status: error, reason}. Runs the repository checks when they are due."""
     if sleep is None:
@@ -1376,15 +1450,15 @@ def collect_apt_state(checks, journal_readable, sleep=None, run_checks=None):
         run_checks = checks_enabled()
     reader = _Reader()
     try:
-        lists_dir, status_file = _apt_dirs(reader)
+        dirs = _apt_dirs(reader)
         settings = _apt_settings(reader)
-        state = _consistent_read(reader, lists_dir, status_file, sleep)
+        state = _consistent_read(reader, dirs, sleep)
     except AptStateError as e:
         return {"status": "error", "reason": e.reason}
 
     if run_checks:
         if checks.due(state.check_targets):
-            checks.run(state.check_targets, settings)
+            checks.run(state.check_targets, settings, check_budget)
         for suite in state.suites:
             suite["check"] = checks.results.get(suite["key"])
         checks_block = {
@@ -1403,8 +1477,9 @@ def collect_apt_state(checks, journal_readable, sleep=None, run_checks=None):
     now = _now()
     identities = {}
     reboot, reboot_truncated = _reboot(state.kernel, now, identities)
+    # Its own budget: a long check run must not time the journal read out.
     journal, journal_truncated = _journal_errors(
-        reader, journal_readable, now, identities
+        _Reader(), journal_readable, now, identities
     )
     truncated = {
         "suites": state.suites_truncated,
@@ -1438,10 +1513,16 @@ def _sleep(seconds):
 
 
 def dry_run_payload(journal_readable):
-    """--dry-run: one read, checks included, printed with the tick's data."""
+    """--dry-run: one read, printed with the tick's data. It runs in the
+    tick, so its checks get DRY_RUN_CHECK_BUDGET and a lock is not waited for."""
     if not apt_available():
         return {"status": "unavailable"}
-    return collect_apt_state(RepositoryChecks(), journal_readable)
+    return collect_apt_state(
+        RepositoryChecks(),
+        journal_readable,
+        sleep=lambda _seconds: False,
+        check_budget=DRY_RUN_CHECK_BUDGET,
+    )
 
 
 # --- The worker ---------------------------------------------------------------
@@ -1518,6 +1599,9 @@ class AptStateWorker(Thread):
         payload = collect_apt_state(
             self._checks, journal_readable, sleep=self._stop_event.wait
         )
+        if self._stop_event.is_set():
+            # Stopped mid-read (the lock wait returns early): post nothing.
+            return None
         if payload["status"] != "ok":
             log(f"apt_state: read failed: {payload['reason']}", "error")
             return payload
