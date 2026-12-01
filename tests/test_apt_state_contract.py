@@ -168,6 +168,7 @@ def test_unchanged_message(tmp_path):
     example = CONTRACT["messages"]["unchanged"]["example"]
     assert example == {"hash": payload["hash"], "unchanged": True}
     worker = apt_state.AptStateWorker(lambda m: {})
+    worker.update({"apt": True}, True)
     with replayed("pve_no_subscription", tmp_path), mock.patch.object(
         apt_state, "apt_available", return_value=True
     ), mock.patch.object(apt_state, "checks_enabled", return_value=True):

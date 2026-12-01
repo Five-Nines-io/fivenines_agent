@@ -1573,7 +1573,7 @@ def test_check_suite_follows_redirects(monkeypatch, status):
     calls = answering(
         monkeypatch,
         [
-            (status, {"location": "https://mirror.example/debian/InRelease"}, b""),
+            (status, {"location": "/debian/moved/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
@@ -1581,7 +1581,7 @@ def test_check_suite_follows_redirects(monkeypatch, status):
     assert apt_state.check_suite(URL, 1000, settings, NOW) == apt_state._check_result(
         "not_modified", "https", status=304
     )
-    assert calls[1][0] == "https://mirror.example/debian/InRelease"
+    assert calls[1][0] == "https://deb.debian.org/debian/moved/InRelease"
     assert calls[1][2] == "http://p:1/"
 
 
@@ -1602,15 +1602,36 @@ def test_check_suite_refuses_a_downgrade_and_keeps_http(monkeypatch):
     calls = answering(
         monkeypatch,
         [
-            (301, {"location": "https://mirror.example/debian/InRelease"}, b""),
+            (301, {"location": "https://deb.debian.org:80/x/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
-    http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
+    http_url = "http://deb.debian.org:80/debian/dists/bookworm/InRelease"
     assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
         "not_modified", "http", status=304
     )
-    assert calls[1][0] == "https://mirror.example/debian/InRelease"
+    assert calls[1][0] == "https://deb.debian.org:80/x/InRelease"
+
+
+# Value: protects=a redirect never leaves the repository's host and port (no
+# blind GET to loopback or the local network); fails_when=the origin check is
+# dropped; why_new=the other redirect tests stay on one host; seam=none;
+# no_claim=DNS rebinding of the repository's own name.
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://127.0.0.1:8080/admin/restart",
+        "https://169.254.169.254/latest/",
+        "https://deb.debian.org:8443/debian/InRelease",
+        "https://other.example/debian/InRelease",
+    ],
+)
+def test_check_suite_never_redirects_to_another_origin(monkeypatch, location):
+    calls = answering(monkeypatch, [(302, {"location": location}, b"")])
+    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
+        "error", "https", reason="redirect"
+    )
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("location", ["ftp://x/InRelease", "https://u:p@x/InRelease"])
@@ -1859,6 +1880,7 @@ def test_worker_message_full_unchanged_and_error(monkeypatch):
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
     worker = apt_state.AptStateWorker(lambda m: {})
+    worker._enabled = True
     worker._unavailable_sent_at = 1.0
     answers.append({"hash": "h", "status": "ok", "suites": []})
     assert worker.message({"apt_state_hash": "other"}, True) == {
@@ -2027,10 +2049,15 @@ def test_bounded_fetch_abandons_a_stalled_fetch_single_flight(monkeypatch):
     assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
         "skipped", "https", reason="stalled"
     )
+    monkeypatch.setattr(apt_state, "CHECK_TIMEOUT", 0.05)
     checks = apt_state.RepositoryChecks()
-    checks.run([check_target("a")], {}, budget=0.05)
+    started = time.monotonic()
+    checks.run([check_target("a"), check_target("b")], {}, budget=5)
+    assert time.monotonic() - started < 2
+    # Waited once, then not again: both read stalled.
     assert checks.results == {
-        "a": apt_state._check_result("skipped", "https", reason="stalled")
+        "a": apt_state._check_result("skipped", "https", reason="stalled"),
+        "b": apt_state._check_result("skipped", "https", reason="stalled"),
     }
     assert not apt_state._wait_for_stalled_fetch(0)
     assert calls == ["slow"]
@@ -2065,11 +2092,110 @@ def test_check_suite_is_bounded_by_the_run(monkeypatch):
     monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
     apt_state.check_suite(URL, 1000, {}, NOW, run_deadline=time.monotonic() + 1)
     assert seen and seen[0] <= 1
+    # The run's time ran out, not the repository's: budget, never timeout.
     assert apt_state.check_suite(
         URL, 1000, {}, NOW, run_deadline=time.monotonic() - 1
-    ) == apt_state._check_result("error", "https", reason="timeout")
+    ) == apt_state._check_result("skipped", "https", reason="budget")
 
 
 def test_wait_for_stalled_fetch_with_none(monkeypatch):
     monkeypatch.setattr(apt_state, "_stalled_fetch", None)
     assert apt_state._wait_for_stalled_fetch(5)
+
+
+def test_repository_checks_skip_a_sliver_of_budget(monkeypatch):
+    monkeypatch.setattr(apt_state, "check_suite", mock.Mock(side_effect=AssertionError))
+    checks = apt_state.RepositoryChecks()
+    checks.run([check_target("a")], {}, budget=apt_state.CHECK_MIN_TIME / 2)
+    assert checks.results == {
+        "a": apt_state._check_result("skipped", "https", reason="budget")
+    }
+
+
+def test_proxy_unknown_when_apt_config_was_unreadable():
+    reader = FakeReader(
+        {
+            DUMP: (
+                0,
+                'Acquire::http::Proxy::h "DIRECT";\n',
+                "W: Unable to read /etc/apt/apt.conf.d/90proxy - open (13: Permission denied)\n",
+            )
+        }
+    )
+    settings = apt_state._apt_settings(reader)
+    assert settings[apt_state.CONFIG_UNREADABLE] == "1"
+    assert apt_state._proxy_for(settings, "https", "h") == (None, "config_unreadable")
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        # A host-specific setting wins over auto-detection, as in apt.
+        (
+            {
+                "acquire::http::proxy-auto-detect": "/bin/x",
+                "acquire::http::proxy::h": "DIRECT",
+            },
+            (None, None),
+        ),
+        (
+            {
+                "acquire::http::proxy-auto-detect": "/bin/x",
+                "acquire::http::proxy::h": "http://p:1/",
+            },
+            ("http://p:1/", None),
+        ),
+        (
+            {
+                "acquire::http::proxy-auto-detect": "/bin/x",
+                "acquire::http::proxy::other": "DIRECT",
+            },
+            (None, "proxy_auto_detect"),
+        ),
+    ],
+)
+def test_proxy_host_setting_before_auto_detect(settings, expected):
+    assert apt_state._proxy_for(settings, "http", "h") == expected
+
+
+def test_periodic_global_switch_off(root):
+    settings = {
+        "apt::periodic::enable": "0",
+        "apt::periodic::update-package-lists": "1",
+    }
+    periodic = apt_state._periodic(settings, 1000, {})
+    assert periodic["enabled"] is False
+    assert periodic["update_package_lists"] == "1"
+    assert periodic["interval_s"] == 86400
+
+
+def test_journal_errors_at_the_input_cap_are_truncated(root, monkeypatch):
+    put(root, apt_state.PVE_UPDATE_BIN)
+    monkeypatch.setattr(apt_state, "JOURNAL_MAX_LINES", 2)
+    monkeypatch.setattr(apt_state.journal_policy, "unit_allowed", lambda unit: True)
+    journal = JOURNAL.replace("--lines 500", "--lines 2")
+    lines = [journal_line("1000000", "other"), journal_line("2000000", "other")]
+    rows, truncated = apt_state._journal_errors(
+        FakeReader({journal: (0, "\n".join(lines), "")}), True, 10, {}
+    )
+    # No failure line seen, but an older one may have been cut: never a clean [].
+    assert rows == [] and truncated is True
+
+
+def test_sources_parts_prefix_is_a_directory():
+    dirs = dict(DIRS, SOURCEPARTS="/etc/apt/sources.list.d/")
+    assert not apt_state.is_sources_path("/etc/apt/sources.list.d.bak/x.list", dirs)
+    assert not apt_state.is_sources_path("/etc/apt/sources.list.dpkg-old", dirs)
+
+
+def test_worker_posts_nothing_when_switched_off_mid_read(monkeypatch):
+    monkeypatch.setattr(apt_state, "apt_available", lambda: True)
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker.update({"apt": True}, True)
+
+    def collect(checks, journal_readable, sleep):
+        worker.update({}, False)
+        return {"hash": "h", "status": "ok"}
+
+    monkeypatch.setattr(apt_state, "collect_apt_state", collect)
+    assert worker.message({"apt": True}, True) is None

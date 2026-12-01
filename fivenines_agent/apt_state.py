@@ -108,6 +108,9 @@ DRY_RUN_CHECK_BUDGET = 20
 # headers or body one byte at a time defeats requests' per-read timeout) is
 # abandoned on its thread; no further fetch starts while it still runs.
 FETCH_GRACE = 2
+# A check is not started with less of the run left than this: too short for
+# a request, it would read as the repository's timeout.
+CHECK_MIN_TIME = 1
 CHECK_READ_BYTES = 64 * 1024
 MAX_REDIRECTS = 3
 # A remote Date later than the agent's clock plus this is refused, never sent.
@@ -319,16 +322,22 @@ def is_sources_path(path, dirs):
         return True
     if sourcelist and path == sourcelist:
         return True
-    return bool(sourceparts) and path.startswith(sourceparts.rstrip("/"))
+    if not sourceparts:
+        return False
+    base = sourceparts.rstrip("/")
+    return path == base or path.startswith(base + "/")
 
 
 _DUMP_LINE = re.compile(r'^(\S+) "(.*)";$')
+_UNREADABLE = re.compile(r"^W: Unable to read (.+?) - ")
 
 
 def _apt_settings(reader):
     """The proxy and periodic settings, keys lowercased (apt's keys are
-    case-insensitive). Values are not escaped by apt-config dump."""
-    rc, out, _err = reader.run(
+    case-insensitive). Values are not escaped by apt-config dump. When apt
+    could not read a configuration file (a root-only proxy file, typically),
+    CONFIG_UNREADABLE is set: the proxy apt uses is then unknown."""
+    rc, out, err = reader.run(
         ["apt-config", "dump", "Acquire::http", "Acquire::https", "APT::Periodic"]
     )
     if rc != 0:
@@ -338,7 +347,13 @@ def _apt_settings(reader):
         match = _DUMP_LINE.match(line)
         if match:
             settings[match.group(1).lower()] = match.group(2)
+    if any(_UNREADABLE.match(line) for line in err.splitlines()):
+        settings[CONFIG_UNREADABLE] = "1"
     return settings
+
+
+# A key apt-config never prints (no "::"): a configuration file was unreadable.
+CONFIG_UNREADABLE = "config-unreadable"
 
 
 _INTERVAL = re.compile(r"^(\d+)([smhd]?)$")
@@ -815,8 +830,6 @@ def _snapshot(lists_dir, status_file):
 
 # --- The read -----------------------------------------------------------------
 
-_UNREADABLE = re.compile(r"^W: Unable to read (.+?) - ")
-
 
 class _State:
     """One consistent read."""
@@ -1005,6 +1018,9 @@ def _consistent_read(reader, dirs, sleep):
 def _periodic(settings, now, identities):
     raw = settings.get("apt::periodic::update-package-lists")
     enabled, interval = parse_update_interval(raw)
+    if (settings.get("apt::periodic::enable") or "").strip() == "0":
+        # apt.systemd.daily exits at once under APT::Periodic::Enable "0".
+        enabled = False
     stamp = _stat(_path(UPDATE_STAMP))
     timer = _stat(_path(TIMER_STAMP))
     identities["update_stamp"] = None if stamp is None else stamp.st_mtime_ns
@@ -1154,13 +1170,16 @@ def _journal_errors(reader, journal_readable, now, identities):
             continue
         unit = entry.get("_SYSTEMD_UNIT")
         entries.append((stamp, _scrub(unit if isinstance(unit, str) else PVE_UNIT)))
+    # journalctl keeps the newest JOURNAL_MAX_LINES lines of the unit before
+    # the filter: at the cap, an older failure line may have been cut.
+    input_capped = len(out.splitlines()) >= JOURNAL_MAX_LINES
     entries.sort(key=lambda item: item[0], reverse=True)
     identities["journal"] = [stamp for stamp, _unit in entries[:MAX_JOURNAL_ERRORS]]
     rows = [
         {"age_s": _age(stamp / 1e6, now), "unit": unit}
         for stamp, unit in entries[:MAX_JOURNAL_ERRORS]
     ]
-    return rows, len(entries) > MAX_JOURNAL_ERRORS
+    return rows, input_capped or len(entries) > MAX_JOURNAL_ERRORS
 
 
 # --- Repository checks (Amendment A1) -----------------------------------------
@@ -1188,28 +1207,35 @@ def _check_result(
     }
 
 
+def _first_setting(settings, names, suffix):
+    for name in names:
+        value = settings.get(f"acquire::{name}{suffix}")
+        if value:
+            return value
+    return None
+
+
 def _proxy_for(settings, scheme, host):
     """(proxy URL or None, skip detail or None) the way apt's http method
     picks it: a host-specific setting before the default, https's before
     http's; "DIRECT" means none. A proxy apt would auto-detect, or one with a
     credential or a scheme requests cannot speak, is not used: the check is
     skipped instead."""
+    if settings.get(CONFIG_UNREADABLE):
+        # apt read a file the agent cannot: its proxy may be there. Never
+        # guess DIRECT for a host whose route is unknown.
+        return None, "config_unreadable"
     host = (host or "").lower()
     names = ["https", "http"] if scheme == "https" else ["http"]
-    for name in names:
-        if settings.get(f"acquire::{name}::proxy-auto-detect") or settings.get(
-            f"acquire::{name}::proxyautodetect"
-        ):
-            return None, "proxy_auto_detect"
-    value = None
-    for suffix in (f"::proxy::{host}", "::proxy"):
+    value = _first_setting(settings, names, f"::proxy::{host}")
+    if not value:
+        # apt asks the auto-detect command only for a host with no setting.
         for name in names:
-            candidate = settings.get(f"acquire::{name}{suffix}")
-            if candidate:
-                value = candidate
-                break
-        if value:
-            break
+            if settings.get(f"acquire::{name}::proxy-auto-detect") or settings.get(
+                f"acquire::{name}::proxyautodetect"
+            ):
+                return None, "proxy_auto_detect"
+        value = _first_setting(settings, names, "::proxy")
     if not value or value.strip().upper() == "DIRECT":
         return None, None
     try:
@@ -1336,13 +1362,25 @@ def check_suite(url, mtime, settings, now, run_deadline=None):
         "User-Agent": f"fivenines-agent/{VERSION} (apt repository check)",
     }
     verify = _ca_bundle(settings)
-    plain_http = urlsplit(url).scheme.lower() == "http"
+    first = urlsplit(url)
+    plain_http = first.scheme.lower() == "http"
+    origin = (first.hostname, first.port)
     for _hop in range(MAX_REDIRECTS + 1):
         split = urlsplit(url)
         scheme = split.scheme.lower()
         # apt refuses a redirect from https to http, and so does the check.
         downgrade = scheme == "http" and not plain_http
-        if scheme not in _CHECKABLE or split.username or split.password or downgrade:
+        # Only within the repository's own host and port: a redirect from a
+        # hostile repository (or an on-path party on plain http) must not
+        # point the agent at loopback or the local network.
+        elsewhere = (split.hostname, split.port) != origin
+        if (
+            scheme not in _CHECKABLE
+            or split.username
+            or split.password
+            or downgrade
+            or elsewhere
+        ):
             return _check_result(
                 "error", "http" if plain_http else "https", reason="redirect"
             )
@@ -1352,6 +1390,9 @@ def check_suite(url, mtime, settings, now, run_deadline=None):
             return _check_result("skipped", final, reason="not_checkable", detail=skip)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if run_deadline is not None and run_deadline <= deadline:
+                # The run's time ran out, not the repository's.
+                return _check_result("skipped", final, reason="budget")
             return _check_result("error", final, reason="timeout")
         try:
             status, response_headers, body = _bounded_fetch(
@@ -1418,19 +1459,22 @@ class RepositoryChecks:
     def run(self, targets, settings, budget=CHECK_RUN_BUDGET):
         results = {}
         run_deadline = time.monotonic() + budget
+        stalled = False
         for target in targets[:MAX_CHECKS]:
             scheme = target["scheme"]
             if target["url"] is None:
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="not_checkable", detail=target["detail"]
                 )
-            elif time.monotonic() > run_deadline:
+            elif run_deadline - time.monotonic() < CHECK_MIN_TIME:
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="budget"
                 )
-            elif not _wait_for_stalled_fetch(
+            elif stalled or not _wait_for_stalled_fetch(
                 min(CHECK_TIMEOUT, run_deadline - time.monotonic())
             ):
+                # Waited once this run: the rest are not held up again.
+                stalled = True
                 # An abandoned fetch still runs: this repository is not asked.
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="stalled"
@@ -1626,8 +1670,11 @@ class AptStateWorker(Thread):
         payload = collect_apt_state(
             self._checks, journal_readable, sleep=self._stop_event.wait
         )
-        if self._stop_event.is_set():
-            # Stopped mid-read (the lock wait returns early): post nothing.
+        with self._lock:
+            enabled = self._enabled
+        if self._stop_event.is_set() or not enabled:
+            # Stopped mid-read (the lock wait returns early), or the host was
+            # switched off meanwhile: post nothing.
             return None
         if payload["status"] != "ok":
             log(f"apt_state: read failed: {payload['reason']}", "error")
