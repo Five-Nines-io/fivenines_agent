@@ -71,6 +71,10 @@ CHECK_INTERVAL = 6 * 3600
 # Per command, and for the whole read (lock wait included): the worker is off
 # the collection loop, but a wedged dpkg or apt must still end the read.
 COMMAND_TIMEOUT = 60
+# Past its timeout, a command that has not returned (subprocess.run waits for
+# a killed child, and one in uninterruptible I/O never exits) is abandoned on
+# its thread; no further command starts while it still runs.
+COMMAND_GRACE = 2
 READ_BUDGET = 240
 # How long a read waits once for a dpkg or apt lock to be released.
 LOCK_WAIT = 30
@@ -228,23 +232,42 @@ def apt_available():
     return shutil.which("apt-get", path=get_clean_env().get("PATH")) is not None
 
 
+# A command abandoned at its deadline and still running (see COMMAND_GRACE).
+_stalled_command = None
+
+
 class _Reader:
-    """Runs the read's commands under one deadline."""
+    """Runs the read's commands under one deadline: each command's timeout is
+    what is left of it (at most COMMAND_TIMEOUT), and each runs on a bounded
+    worker, so no command can hold the worker thread past it."""
 
     def __init__(self, budget=READ_BUDGET):
         self.deadline = time.monotonic() + budget
 
     def run(self, argv):
+        global _stalled_command
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise AptStateError("timeout")
+        if _stalled_command is not None and _stalled_command.is_alive():
+            # Single flight: a command abandoned earlier still runs.
+            raise AptStateError("timeout")
+        _stalled_command = None
+        timeout = min(COMMAND_TIMEOUT, remaining)
         try:
-            result = subprocess.run(
-                argv,
-                capture_output=True,
-                timeout=min(COMMAND_TIMEOUT, remaining),
-                env=get_clean_env(),
+            result = call_bounded(
+                lambda: subprocess.run(
+                    argv,
+                    capture_output=True,
+                    timeout=timeout,
+                    env=get_clean_env(),
+                ),
+                timeout + COMMAND_GRACE,
+                name="apt-state-command",
             )
+        except WorkerTimeout as e:
+            _stalled_command = e.worker
+            raise AptStateError("timeout")
         except subprocess.TimeoutExpired:
             raise AptStateError("timeout")
         except OSError:
@@ -1324,30 +1347,25 @@ def _fetch(url, headers, proxy, timeout, verify):
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
-# A fetch abandoned at its deadline and still running (see FETCH_GRACE).
-_stalled_fetch = None
+# Fetches abandoned at their deadline and still running (see FETCH_GRACE), by
+# suite key: one stuck repository holds back its own suite only, never the
+# others, and leaves at most one thread per suite behind.
+_stalled_fetches = {}
 
 
 class FetchStalled(Exception):
-    """No request was sent: an earlier, abandoned fetch still runs."""
+    """No request was sent: this suite's earlier, abandoned fetch still runs."""
 
 
-def _wait_for_stalled_fetch(seconds):
-    """Give an abandoned fetch up to `seconds` to end; True when none runs."""
-    if _stalled_fetch is not None:
-        _stalled_fetch.join(max(0.0, seconds))
-        return not _stalled_fetch.is_alive()
-    return True
-
-
-def _bounded_fetch(url, headers, proxy, timeout, verify):
+def _bounded_fetch(url, headers, proxy, timeout, verify, key=None):
     """_fetch on a worker thread abandoned after timeout + FETCH_GRACE, single
-    flight: while an abandoned one still runs, no other fetch starts (and the
-    suite reads skipped, never an error: its repository was not asked)."""
-    global _stalled_fetch
-    if _stalled_fetch is not None and _stalled_fetch.is_alive():
+    flight per suite: while one of its abandoned fetches still runs, the
+    suite reads skipped (its repository was not asked), never an error."""
+    key = key or url
+    for stale in [k for k, t in _stalled_fetches.items() if not t.is_alive()]:
+        del _stalled_fetches[stale]
+    if key in _stalled_fetches:
         raise FetchStalled()
-    _stalled_fetch = None
     try:
         return call_bounded(
             lambda: _fetch(url, headers, proxy, timeout, verify),
@@ -1355,7 +1373,7 @@ def _bounded_fetch(url, headers, proxy, timeout, verify):
             name="apt-repository-check",
         )
     except WorkerTimeout as e:
-        _stalled_fetch = e.worker
+        _stalled_fetches[key] = e.worker
         raise CheckFailure("timeout")
 
 
@@ -1367,7 +1385,7 @@ def _origin(split):
     )
 
 
-def check_suite(url, mtime, settings, now, run_deadline=None):
+def check_suite(url, mtime, settings, now, run_deadline=None, key=None):
     """One suite's check: a conditional GET of its release file, within
     CHECK_TIMEOUT and what is left of the run."""
     deadline = time.monotonic() + CHECK_TIMEOUT
@@ -1415,7 +1433,7 @@ def check_suite(url, mtime, settings, now, run_deadline=None):
             return _check_result("error", final, reason="timeout")
         try:
             status, response_headers, body = _bounded_fetch(
-                url, headers, proxy, remaining, verify
+                url, headers, proxy, remaining, verify, key
             )
         except FetchStalled:
             return _check_result("skipped", final, reason="stalled")
@@ -1450,7 +1468,12 @@ def _checked(target, settings, run_deadline):
     `protocol` error, never the end of the run (or of the read)."""
     try:
         return check_suite(
-            target["url"], target["mtime"], settings, _now(), run_deadline
+            target["url"],
+            target["mtime"],
+            settings,
+            _now(),
+            run_deadline,
+            key=target["key"],
         )
     except Exception as e:
         log(f"apt_state: repository check failed: {type(e).__name__}", "debug")
@@ -1485,7 +1508,6 @@ class RepositoryChecks:
     def run(self, targets, settings, budget=CHECK_RUN_BUDGET):
         results = {}
         run_deadline = time.monotonic() + budget
-        stalled = False
         for target in targets[:MAX_CHECKS]:
             scheme = target["scheme"]
             if target["url"] is None:
@@ -1496,19 +1518,10 @@ class RepositoryChecks:
                 results[target["key"]] = _check_result(
                     "skipped", scheme, reason="budget"
                 )
-            elif (stalled and not _wait_for_stalled_fetch(0)) or (
-                not stalled
-                and not _wait_for_stalled_fetch(
-                    min(CHECK_TIMEOUT, run_deadline - time.monotonic())
-                )
-            ):
-                # Waited once this run: the rest are not held up again.
-                stalled = True
-                # An abandoned fetch still runs: this repository is not asked.
-                results[target["key"]] = _check_result(
-                    "skipped", scheme, reason="stalled"
-                )
             else:
+                # Each check has its own deadline (CHECK_TIMEOUT, within the
+                # run's): one that hangs is that suite's timeout, and the
+                # next suites are checked all the same.
                 results[target["key"]] = _checked(target, settings, run_deadline)
         self.results = results
         self.run_id = _new_run_id()

@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import fivenines_agent.apt_state as apt_state_module
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.docker as docker_module
 import fivenines_agent.fail2ban as fail2ban_module
@@ -63,6 +64,9 @@ def _reset_process_caches():
     # The sudo calls refused in an earlier test must not be skipped in this
     # one: a fresh memory, read from this test's CONFIG_DIR on first use.
     sudo_refusals._refusals = sudo_refusals.SudoRefusals()
+    # apt_state's abandoned command and repository-check workers.
+    apt_state_module._stalled_command = None
+    apt_state_module._stalled_fetches = {}
     yield
 
 

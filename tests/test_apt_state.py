@@ -1657,20 +1657,6 @@ def test_check_suite_timeout_clamped_by_the_run_is_budget(monkeypatch):
     ) == apt_state._check_result("error", "https", reason="timeout")
 
 
-def test_run_checks_again_once_the_stalled_fetch_ended(monkeypatch):
-    waits = iter([False, True])
-    monkeypatch.setattr(apt_state, "_wait_for_stalled_fetch", lambda s: next(waits))
-    monkeypatch.setattr(
-        apt_state, "check_suite", lambda *a: {"outcome": "not_modified"}
-    )
-    checks = apt_state.RepositoryChecks()
-    checks.run([check_target("a"), check_target("b")], {}, budget=5)
-    assert checks.results == {
-        "a": apt_state._check_result("skipped", "https", reason="stalled"),
-        "b": {"outcome": "not_modified"},
-    }
-
-
 @pytest.mark.parametrize("location", ["ftp://x/InRelease", "https://u:p@x/InRelease"])
 def test_check_suite_refuses_a_bad_redirect(monkeypatch, location):
     answering(monkeypatch, [(302, {"location": location}, b"")])
@@ -1730,7 +1716,7 @@ def test_repository_checks_run(monkeypatch):
     monkeypatch.setattr(
         apt_state,
         "check_suite",
-        lambda url, mtime, settings, now, run_deadline: seen.append(url)
+        lambda url, mtime, settings, now, run_deadline, key: seen.append(url)
         or {"outcome": "not_modified"},
     )
     monkeypatch.setattr(apt_state, "_new_run_id", lambda: "run")
@@ -1809,7 +1795,7 @@ def patch_read(monkeypatch, state, sleeps=None):
 def test_collect_apt_state_runs_due_checks(root, monkeypatch):
     patch_read(monkeypatch, fake_state([check_target("k1")]))
     monkeypatch.setattr(
-        apt_state, "check_suite", lambda *a: {"outcome": "not_modified"}
+        apt_state, "check_suite", lambda *a, **kw: {"outcome": "not_modified"}
     )
     monkeypatch.setenv("APT_REPOSITORY_CHECKS", "on")
     checks = apt_state.RepositoryChecks()
@@ -2058,54 +2044,6 @@ def test_check_suite_survives_an_out_of_range_remote_date(monkeypatch):
     )
 
 
-def test_bounded_fetch_abandons_a_stalled_fetch_single_flight(monkeypatch):
-    import threading
-
-    release = threading.Event()
-    calls = []
-
-    def fetch(url, headers, proxy, timeout, verify):
-        calls.append(url)
-        if url == "slow":
-            release.wait(5)
-        return 304, {}, b""
-
-    monkeypatch.setattr(apt_state, "_fetch", fetch)
-    monkeypatch.setattr(apt_state, "FETCH_GRACE", 0)
-    monkeypatch.setattr(apt_state, "_stalled_fetch", None)
-    with pytest.raises(apt_state.CheckFailure) as e:
-        apt_state._bounded_fetch("slow", {}, None, 0.05, True)
-    assert e.value.reason == "timeout"
-    stalled = apt_state._stalled_fetch
-    assert stalled is not None and stalled.is_alive()
-    # While it still runs, no other fetch starts.
-    with pytest.raises(apt_state.FetchStalled):
-        apt_state._bounded_fetch("next", {}, None, 1, True)
-    # A check behind it is skipped, never an error: its repository was not asked.
-    monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
-    assert apt_state.check_suite(URL, 1000, {}, NOW) == apt_state._check_result(
-        "skipped", "https", reason="stalled"
-    )
-    monkeypatch.setattr(apt_state, "CHECK_TIMEOUT", 0.05)
-    checks = apt_state.RepositoryChecks()
-    started = time.monotonic()
-    checks.run([check_target("a"), check_target("b")], {}, budget=5)
-    assert time.monotonic() - started < 2
-    # Waited once, then not again: both read stalled.
-    assert checks.results == {
-        "a": apt_state._check_result("skipped", "https", reason="stalled"),
-        "b": apt_state._check_result("skipped", "https", reason="stalled"),
-    }
-    assert not apt_state._wait_for_stalled_fetch(0)
-    assert calls == ["slow"]
-    release.set()
-    stalled.join(5)
-    assert apt_state._wait_for_stalled_fetch(0)
-    assert apt_state._bounded_fetch("next", {}, None, 1, True) == (304, {}, b"")
-    assert apt_state._stalled_fetch is None
-    assert calls == ["slow", "next"]
-
-
 def test_worker_posts_nothing_when_stopped_mid_read(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: True)
     worker = apt_state.AptStateWorker(lambda m: {})
@@ -2121,7 +2059,7 @@ def test_worker_posts_nothing_when_stopped_mid_read(monkeypatch):
 def test_check_suite_is_bounded_by_the_run(monkeypatch):
     seen = []
 
-    def fetch(url, headers, proxy, timeout, verify):
+    def fetch(url, headers, proxy, timeout, verify, key=None):
         seen.append(timeout)
         return 304, {}, b""
 
@@ -2133,11 +2071,6 @@ def test_check_suite_is_bounded_by_the_run(monkeypatch):
     assert apt_state.check_suite(
         URL, 1000, {}, NOW, run_deadline=time.monotonic() - 1
     ) == apt_state._check_result("skipped", "https", reason="budget")
-
-
-def test_wait_for_stalled_fetch_with_none(monkeypatch):
-    monkeypatch.setattr(apt_state, "_stalled_fetch", None)
-    assert apt_state._wait_for_stalled_fetch(5)
 
 
 def test_repository_checks_skip_a_sliver_of_budget(monkeypatch):
@@ -2240,3 +2173,93 @@ def test_worker_posts_nothing_when_switched_off_mid_read(monkeypatch):
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
     assert worker.message({"apt": True}, True) is None
+
+
+# Value: protects=one repository that hangs never blocks the checks of the
+# suites after it, in this run or the next (its own suite reads timeout, then
+# stalled while its abandoned fetch runs); fails_when=a process-wide single
+# flight or a run-level wait comes back; why_new=controller decision on the
+# APT.1 review (deferred item 1); seam=none; no_claim=a real socket.
+def test_one_stuck_suite_never_blocks_the_others(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    asked = []
+
+    def fetch(url, headers, proxy, timeout, verify):
+        asked.append(url)
+        if "stuck" in url:
+            release.wait(5)
+        return 304, {}, b""
+
+    stuck = "https://stuck.example/debian/dists/a/InRelease"
+    healthy = "https://ok.example/debian/dists/b/InRelease"
+    monkeypatch.setattr(apt_state, "_fetch", fetch)
+    monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
+    monkeypatch.setattr(apt_state, "CHECK_TIMEOUT", 0.1)
+    monkeypatch.setattr(apt_state, "FETCH_GRACE", 0)
+    monkeypatch.setattr(apt_state, "_stalled_fetches", {}, raising=False)
+    targets = [check_target("a", url=stuck), check_target("b", url=healthy)]
+    checks = apt_state.RepositoryChecks()
+    started = time.monotonic()
+    checks.run(targets, {}, budget=5)
+    assert time.monotonic() - started < 2
+    assert checks.results == {
+        "a": apt_state._check_result("error", "https", reason="timeout"),
+        "b": apt_state._check_result("not_modified", "https", status=304),
+    }
+    # Next run, its fetch still stuck: that suite alone is held back.
+    checks.run(targets, {}, budget=5)
+    assert checks.results == {
+        "a": apt_state._check_result("skipped", "https", reason="stalled"),
+        "b": apt_state._check_result("not_modified", "https", status=304),
+    }
+    assert asked == [stuck, healthy, healthy]
+    release.set()
+    for thread in list(apt_state._stalled_fetches.values()):
+        thread.join(5)
+    checks.run(targets, {}, budget=5)
+    assert checks.results["a"]["outcome"] == "not_modified"
+    assert apt_state._stalled_fetches == {}
+
+
+def test_bounded_fetch_defaults_its_key_to_the_url(monkeypatch):
+    monkeypatch.setattr(apt_state, "_fetch", lambda *a: (304, {}, b""))
+    monkeypatch.setattr(apt_state, "_stalled_fetches", {})
+    assert apt_state._bounded_fetch("u", {}, None, 1, True) == (304, {}, b"")
+
+
+# Value: protects=no command can hold the worker thread past the read's
+# budget, even one subprocess.run never returns from (a child in
+# uninterruptible I/O), and no second command starts behind it;
+# fails_when=commands run without a bounded worker; why_new=controller
+# decision on the APT.1 review (deferred item 2); seam=none;
+# no_claim=a real D-state child.
+def test_reader_never_waits_on_a_stuck_command(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        release.wait(5)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(apt_state.subprocess, "run", run)
+    monkeypatch.setattr(apt_state, "COMMAND_TIMEOUT", 0.05)
+    monkeypatch.setattr(apt_state, "COMMAND_GRACE", 0, raising=False)
+    monkeypatch.setattr(apt_state, "_stalled_command", None, raising=False)
+    started = time.monotonic()
+    with pytest.raises(apt_state.AptStateError) as e:
+        apt_state._Reader().run(["x"])
+    assert e.value.reason == "timeout"
+    assert time.monotonic() - started < 2
+    # Single flight: nothing more starts while it still runs.
+    assert apt_state.collect_apt_state(
+        apt_state.RepositoryChecks(), True, run_checks=False
+    ) == {"status": "error", "reason": "timeout"}
+    assert calls == [["x"]]
+    release.set()
+    apt_state._stalled_command.join(5)
+    assert apt_state._Reader().run(["y"]) == (0, "", "")
