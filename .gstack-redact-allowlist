@@ -1,0 +1,17 @@
+# Exact spans the gstack pre-push redaction hook may let through (one per line,
+# compared to the matched text exactly; "#" starts a comment).
+# Founder decision, 2026-12-02 ("B. Exception dans le depot"): only the
+# made-up userinfo of the apt_state tests (agent #347), nothing broader.
+
+# made-up userinfo proving the collector strips credentials
+# (tests/fixtures/apt_state/ubuntu_noble/indextargets-no-release-info.out)
+https://user:s3cret@private-ppa.launchpadcontent.net
+# made-up userinfo proving the collector strips credentials
+# (tests/test_apt_state.py, tests/test_apt_state_contract.py)
+https://user:pass@repo.example.com:8443
+# made-up userinfo proving the collector strips credentials (tests/test_apt_state.py)
+https://u:p@x
+# made-up userinfo proving the collector strips credentials (tests/test_apt_state.py)
+http://u:p@proxy:1
+# made-up userinfo proving the collector strips credentials (tests/test_apt_state.py)
+http://u:pw@p:1
