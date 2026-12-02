@@ -13,6 +13,7 @@ messages the worker posts in the other cases are produced here too.
 
 import hashlib
 import os
+import sys
 from itertools import count
 from unittest import mock
 
@@ -20,6 +21,13 @@ import pytest
 
 from fivenines_agent import apt_state
 from tests.apt_state_replay import collect, load_contract, replayed
+
+# apt_state reads a Debian-family host (apt, dpkg, /proc/locks, os.uname,
+# device numbers): on Windows the agent only ever posts {status:
+# "unavailable"} (no apt-get), covered by tests/test_agent_apt_state.py.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="apt_state reads Debian-family hosts"
+)
 
 CONTRACT = load_contract()
 SCENARIOS = CONTRACT["scenarios"]

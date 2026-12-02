@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from email.utils import formatdate
 from unittest import mock
@@ -18,6 +19,13 @@ import requests
 from urllib3.exceptions import NameResolutionError
 
 from fivenines_agent import apt_state
+
+# apt_state reads a Debian-family host (apt, dpkg, /proc/locks, os.uname,
+# device numbers): on Windows the agent only ever posts {status:
+# "unavailable"} (no apt-get), covered by tests/test_agent_apt_state.py.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="apt_state reads Debian-family hosts"
+)
 
 # --- helpers ------------------------------------------------------------------
 

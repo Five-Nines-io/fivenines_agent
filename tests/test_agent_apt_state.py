@@ -188,3 +188,17 @@ def test_a_host_switched_off_turns_the_worker_off():
         agent_module.systemd_watchdog = original
         agent_module.exit_event.clear()
     agent.apt_state_worker.update.assert_called_once_with({}, False)
+
+
+def test_a_host_without_apt_get_posts_unavailable(monkeypatch):
+    """The Windows path (and any host without apt): no read, one
+    {status: unavailable} a day."""
+    from fivenines_agent import apt_state
+
+    monkeypatch.setattr(apt_state.shutil, "which", lambda name, path=None: None)
+    sent = []
+    worker = AptStateWorker(lambda message: sent.append(message) or {})
+    worker.update({"apt": True}, False)
+    assert worker.cycle({"apt": True}, False) is True
+    assert worker.cycle({"apt": True}, False) is True
+    assert sent == [{"status": "unavailable"}]
