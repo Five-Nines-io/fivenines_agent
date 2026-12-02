@@ -1378,11 +1378,13 @@ def _bounded_fetch(url, headers, proxy, timeout, verify, key=None):
 
 
 def _origin(split):
-    """(host, port) with the scheme's default port filled in."""
-    return (
-        split.hostname,
-        split.port or _DEFAULT_PORTS.get(split.scheme.lower()),
-    )
+    """(host, port) with the scheme's default port filled in; a URL on its
+    scheme's default port is (host, None), so an http repository's redirect
+    to https on the same host stays the same origin."""
+    port = split.port
+    if port == _DEFAULT_PORTS.get(split.scheme.lower()):
+        port = None
+    return (split.hostname, port)
 
 
 def check_suite(url, mtime, settings, now, run_deadline=None, key=None):

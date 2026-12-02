@@ -1602,15 +1602,15 @@ def test_check_suite_refuses_a_downgrade_and_keeps_http(monkeypatch):
     calls = answering(
         monkeypatch,
         [
-            (301, {"location": "https://deb.debian.org:80/x/InRelease"}, b""),
+            (301, {"location": "https://deb.debian.org/x/InRelease"}, b""),
             (304, {}, b""),
         ],
     )
-    http_url = "http://deb.debian.org:80/debian/dists/bookworm/InRelease"
+    http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
     assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
         "not_modified", "http", status=304
     )
-    assert calls[1][0] == "https://deb.debian.org:80/x/InRelease"
+    assert calls[1][0] == "https://deb.debian.org/x/InRelease"
 
 
 # Value: protects=a redirect never leaves the repository's host and port (no
@@ -2263,3 +2263,35 @@ def test_reader_never_waits_on_a_stuck_command(monkeypatch):
     release.set()
     apt_state._stalled_command.join(5)
     assert apt_state._Reader().run(["y"]) == (0, "", "")
+
+
+# Value: protects=a plain-http repository's redirect to https on the same
+# host (the common upgrade) is followed, and the suite still reads http;
+# fails_when=the origin compares the schemes' default ports; why_new=the other
+# test writes :80 on both URLs, which no repository does; seam=none;
+# no_claim=a real server.
+def test_check_suite_follows_http_to_https_on_the_same_host(monkeypatch):
+    calls = answering(
+        monkeypatch,
+        [
+            (
+                301,
+                {"location": "https://deb.debian.org/debian/dists/bookworm/InRelease"},
+                b"",
+            ),
+            (304, {}, b""),
+        ],
+    )
+    http_url = "http://deb.debian.org/debian/dists/bookworm/InRelease"
+    assert apt_state.check_suite(http_url, 1000, {}, NOW) == apt_state._check_result(
+        "not_modified", "http", status=304
+    )
+    assert len(calls) == 2
+    # A non-default port is still another origin.
+    answering(
+        monkeypatch,
+        [(301, {"location": "https://deb.debian.org:8443/x/InRelease"}, b"")],
+    )
+    assert (
+        apt_state.check_suite(http_url, 1000, {}, NOW)["detail"] == "redirect_elsewhere"
+    )
