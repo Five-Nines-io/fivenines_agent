@@ -688,6 +688,14 @@ def test_kernel_facts(monkeypatch):
             "release": "6.1.0-20-amd64",
         },
     }
+    # Listed the other way round, the tying 6.1.0-3-amd64 comes after k20
+    # and must still lose on release.
+    reversed_owners = list(reversed(owners))
+    assert apt_state._kernel(reversed_owners, packages)["newest_installed"] == {
+        "package": "k20",
+        "version": "6.1.85-1",
+        "release": "6.1.0-20-amd64",
+    }
     assert apt_state._kernel([], packages) == {
         "running": "6.1.0-18-amd64",
         "running_package": None,
@@ -746,6 +754,9 @@ def test_kernel_ignores_removed_packages(monkeypatch):
         ("6.6.31+rpt-rpi-v8", "rpi-v8"),
         ("6.6.31+rpt-rpi-2712", "rpi-2712"),
         ("6.1.0-rpi7-rpi-v8", "rpi-v8"),
+        ("6.7-rc7-amd64", "amd64"),
+        ("6.9.0-rc1", ""),
+        ("6.9.0", ""),
         ("6.1.0-28-686-pae", "pae"),
         ("6.1.0-28-686", ""),
         ("6.6.63-current-rockchip64", "current-rockchip64"),
@@ -833,6 +844,20 @@ def test_kernel_flavour_without_the_running_package(monkeypatch):
     kernel = apt_state._kernel(owners, packages)
     assert kernel["running_package_installed"] is False
     assert kernel["newest_installed"]["release"] == "6.1.0-28-amd64"
+
+
+def test_kernel_release_candidate_has_its_final_releases_flavour(monkeypatch):
+    """A release candidate is its flavour's kernel like the final release:
+    running 6.7-rc7-amd64, the installed 6.7.1-amd64 is newer, and so is a
+    later rc; another flavour's is not."""
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.7-rc7-amd64")
+    owners, packages = _kernel_rows(
+        ("linux-image-6.7-rc7-amd64", "6.7~rc7-1~exp1", "6.7-rc7-amd64"),
+        ("linux-image-6.7.1-amd64", "6.7.1-1~exp1", "6.7.1-amd64"),
+        ("linux-image-6.8-rc1-rt-amd64", "6.8~rc1-1~exp1", "6.8-rc1-rt-amd64"),
+    )
+    kernel = apt_state._kernel(owners, packages)
+    assert kernel["newest_installed"]["release"] == "6.7.1-amd64"
 
 
 # --- consistency --------------------------------------------------------------

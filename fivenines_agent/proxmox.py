@@ -15,9 +15,13 @@ Collects metrics from Proxmox VE clusters and standalone nodes including:
 """
 
 import datetime
+import ipaddress
 import platform
 import re
+import socket
 import time
+
+import psutil
 
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
@@ -333,13 +337,60 @@ def _own_node_name():
     """This machine's PVE node name, or None when it has none.
 
     PVE names a node after uname's nodename up to its first dot
-    (PVE::INotify::nodename), so on a PVE node this is the node's own name
-    whatever host the configured API is: the subscription endpoint is
-    `proxyto => 'node'`, and another member of the cluster forwards the read
-    to this one. On a machine that is not a node of that cluster the read
-    fails and the subscription reads null, never another node's."""
+    (PVE::INotify::nodename). A name is not an identity: another cluster may
+    have a node of the same name ("pve"), which is why the read is made only
+    through this machine's own API (_api_is_this_machine)."""
     name = platform.node().split('.', 1)[0]
     return name or None
+
+
+def _api_address(host):
+    """The address part of a configured API host, as proxmoxer splits it
+    (`name`, `name:port`, a bare IPv6 address, `[v6]` or `[v6]:port`), or
+    None when there is none."""
+    if not isinstance(host, str):
+        return None
+    if len(host.split(':')) > 2:
+        if host.startswith('['):
+            end = host.find(']')
+            return host[1:end] if end > 1 else None
+        return host
+    return host.split(':', 1)[0] or None
+
+
+def _api_is_this_machine(host):
+    """True when the configured API host is this machine: the name localhost,
+    or a name or address whose every address is a loopback address or one an
+    interface of this machine carries. Anything that cannot be settled (no
+    address, a name that does not resolve, interfaces that cannot be listed)
+    is False: the subscription is attributed to this host, so it is read only
+    when the node that answers is certainly this one."""
+    name = _api_address(host)
+    if name is None:
+        return False
+    if name.rstrip('.').lower() == 'localhost':
+        return True
+    try:
+        # An IPv6 zone is kept (ipaddress compares it): a link-local
+        # address is unique on its own link only.
+        resolved = {
+            ipaddress.ip_address(info[4][0])
+            for info in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+        }
+        local = {
+            ipaddress.ip_address(addr.address)
+            for addrs in psutil.net_if_addrs().values()
+            for addr in addrs
+            if addr.family in (socket.AF_INET, socket.AF_INET6)
+        }
+    except Exception as e:
+        log(
+            f"Proxmox API host {_log_safe(name)} not settled as this machine: "
+            f"{_log_safe(str(e))}",
+            'debug',
+        )
+        return False
+    return bool(resolved) and all(a.is_loopback or a in local for a in resolved)
 
 
 def _due_date(value):
@@ -466,9 +517,9 @@ class ProxmoxCollector:
         `subscription` (#348) sits outside the flags block for the same
         reason: {status, next_due_date} of the node the agent runs on
         (_own_node_name), each reporter its own node, or null when it could
-        not be read (no such node, the API refused or failed, an answer with
-        no known status). Null is unknown, never "no subscription": that is
-        status 'notfound'.
+        not be read (the configured API is not this machine's own, no such
+        node, the API refused or failed, an answer with no known status).
+        Null is unknown, never "no subscription": that is status 'notfound'.
         """
         if not self.proxmox:
             return None
@@ -906,6 +957,13 @@ class ProxmoxCollector:
         """The `subscription` field: see collect()'s docstring."""
         node = _own_node_name()
         if node is None:
+            return None
+        if not _api_is_this_machine(self.host):
+            log(
+                "Proxmox subscription not read: the configured API is not "
+                "this machine's own",
+                'debug',
+            )
             return None
         try:
             info = self.proxmox.nodes(node).subscription.get()

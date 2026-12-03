@@ -2,6 +2,8 @@
 
 import json
 import os
+import socket
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -4164,3 +4166,110 @@ def test_subscription_fields_reject_answers_without_a_known_status(answer):
 )
 def test_due_date_rejects_anything_but_a_real_date(value):
     assert proxmox_module._due_date(value) is None
+
+
+@pytest.mark.parametrize(
+    "host, address",
+    [
+        ("localhost", "localhost"),
+        ("pve1.example.lan", "pve1.example.lan"),
+        ("pve1:8006", "pve1"),
+        ("10.0.0.5:8006", "10.0.0.5"),
+        ("::1", "::1"),
+        ("fe80::1%eth0", "fe80::1%eth0"),
+        ("[::1]", "::1"),
+        ("[2001:db8::5]:8006", "2001:db8::5"),
+        ("[::1", None),
+        ("[]:1:2", None),
+        ("", None),
+        (":8006", None),
+        (None, None),
+        (8006, None),
+    ],
+)
+def test_api_address_splits_like_proxmoxer(host, address):
+    assert proxmox_module._api_address(host) == address
+
+
+def _addr(family, address):
+    return SimpleNamespace(family=family, address=address)
+
+
+_INTERFACES = {
+    "lo": [_addr(socket.AF_INET, "127.0.0.1"), _addr(socket.AF_INET6, "::1")],
+    "vmbr0": [
+        _addr(socket.AF_PACKET, "aa:bb:cc:dd:ee:ff"),
+        _addr(socket.AF_INET, "10.0.0.5"),
+        _addr(socket.AF_INET6, "fe80::5%vmbr0"),
+    ],
+}
+
+
+def _resolving(*addresses):
+    def getaddrinfo(name, port, proto=0):
+        return [(None, None, None, "", (a, 0)) for a in addresses]
+
+    return getaddrinfo
+
+
+@pytest.mark.parametrize(
+    "host, addresses, expected",
+    [
+        ("pve1.example.lan", ["10.0.0.5"], True),
+        ("10.0.0.5:8006", ["10.0.0.5"], True),
+        ("127.0.0.2", ["127.0.0.2"], True),
+        ("[::1]:8006", ["::1"], True),
+        ("fe80::5%vmbr0", ["fe80::5%vmbr0"], True),
+        ("fe80::5%eth1", ["fe80::5%eth1"], False),
+        ("fe80::5", ["fe80::5"], False),
+        ("pve1.example.lan", ["10.0.0.5", "10.0.0.9"], False),
+        ("pve2.example.lan", ["10.0.0.9"], False),
+        ("pve2.example.lan", [], False),
+    ],
+)
+def test_api_is_this_machine(host, addresses, expected):
+    """Only an API every address of which this machine carries (or a loopback
+    one) is this machine's: a name with one foreign address could be
+    answered by the other machine."""
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving(*addresses)
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", return_value=_INTERFACES):
+        assert proxmox_module._api_is_this_machine(host) is expected
+
+
+@pytest.mark.parametrize("host", ["localhost", "LocalHost.", "localhost:8006"])
+def test_api_is_this_machine_for_localhost_without_resolving(host):
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", side_effect=AssertionError
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", side_effect=AssertionError):
+        assert proxmox_module._api_is_this_machine(host) is True
+
+
+def test_api_is_this_machine_false_when_nothing_can_be_settled():
+    assert proxmox_module._api_is_this_machine(None) is False
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", side_effect=socket.gaierror("no name")
+    ):
+        assert proxmox_module._api_is_this_machine("pve1.example.lan") is False
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving("10.0.0.5")
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", side_effect=OSError("x")):
+        assert proxmox_module._api_is_this_machine("pve1.example.lan") is False
+
+
+def test_subscription_not_read_through_another_machines_api():
+    """A same-named node of another cluster must never answer for this host:
+    through an API that is not this machine's the read is not even sent."""
+    mock = make_proxmox_mock(
+        subscription_by_node={"pve1": _SUBSCRIPTION_EXAMPLES["active"]["answer"]}
+    )
+    with patch("fivenines_agent.proxmox.ProxmoxAPI", return_value=mock), patch(
+        "fivenines_agent.proxmox.platform.node", return_value="pve1"
+    ), patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving("192.0.2.7")
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", return_value=_INTERFACES):
+        out = proxmox_metrics(
+            host="other-cluster.example", token_id="root@pam!c", token_secret="s"
+        )
+    assert out["subscription"] is None
+    assert "pve1" not in mock._node_mocks

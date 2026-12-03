@@ -1162,7 +1162,7 @@ The agent works without sudo, but these features will be unavailable (this is al
   enables it): the repositories apt is configured with and whether each one's
   index is there and fresh, held packages, a pending reboot (including a newer
   installed kernel of the running kernel's flavour: a newer `-rt-amd64` or
-  `-lowlatency` kernel says nothing about a host booting `-amd64` or
+  `-lowlatency` kernel says nothing about a host running `-amd64` or
   `-generic`) and, on Proxmox VE, a failing nightly
   `pveupdate`. Read hourly as the agent's own user through `apt-get
   indextargets`, `dpkg-query` and the files apt and dpkg already keep: no
@@ -1490,9 +1490,10 @@ standalone nodes. Reports:
   runs on (`new`, `notfound`, `active`, `invalid`, `expired` or `suspended`)
   and its next due date, never the key or the server ID. Any token can read
   the status; the due date needs `Sys.Audit` on the node (the `PVEAuditor`
-  role has it). The node is the one named like this machine, whatever node the
-  configured `host` is, so on a machine that is not a node of that cluster the
-  subscription is reported as unknown
+  role has it). It is read only when the configured `host` is this machine
+  (`localhost`, the default, or a name or address of one of its own
+  interfaces): through another machine's API a node of the same name could
+  answer, so the subscription is then reported as unknown
 
 Authenticate with a Proxmox **API token** (`token_id` in the
 `user@realm!tokenname` form, plus `token_secret`); `host`, `port` (default 8006)
