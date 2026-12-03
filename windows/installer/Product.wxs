@@ -53,6 +53,24 @@
     <!-- Major upgrade: same UpgradeCode auto-replaces older versions cleanly. -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of Fivenines Agent is already installed." />
 
+    <!-- No Restart Manager (#293). At InstallValidate, the Restart Manager
+         session of an install registers every file of the package that a
+         running process holds (on an upgrade: the agent's exe, WinSW's exe
+         and _internal\base_library.zip, held by the old agent), and when the
+         session closes, after the whole install has run, msiexec opens each
+         registered file for read/write with no sharing. By then
+         StartAgentService has started the new agent, whose Python reopens
+         base_library.zip for every module it imports: an import that met
+         that open failed with a sharing violation (PermissionError, errno
+         13) and the agent's first start died (caught with Process Monitor on
+         the Windows E2E's upgrade from v1.22.1). The service is the only thing
+         that runs these files, and the ServiceControl below stops it before
+         the files are replaced, so the Restart Manager has nothing to do
+         here. An earlier release's own removal (RemoveExistingProducts) runs
+         with that release's package, which uses it: StopAgentServiceForUpgrade
+         below covers that one. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- Enrollment token: Hidden="yes" keeps it out of installer logs;
@@ -377,7 +395,33 @@
                   Return="ignore"
                   BinaryRef="Wix4UtilCA_X64" />
 
+    <!-- Stop the installed agent before the earlier release is removed
+         (#293). Its removal runs with ITS package, whose Restart Manager
+         session (MSIRESTARTMANAGERCONTROL above only applies from this
+         release on) registers the files the running agent holds and, once
+         this whole install is done, opens them with no sharing while the new
+         agent is starting: the race described at MSIRESTARTMANAGERCONTROL.
+         With the service stopped first, no file is held when that session
+         looks, so it registers none and opens none. Immediate, because
+         RemoveExistingProducts runs before the deferred script; it waits for
+         the service to stop (WinSW kills the agent after its 10s stoptimeout)
+         for at most a minute. Return="ignore": a stop that fails leaves the
+         earlier release's own ServiceControl to stop the service, as before
+         this action existed. The command carries no square bracket and no
+         brace, which MSI's formatting would read. -->
+    <SetProperty Id="WixQuietExecCmdLine"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); 'fivenines-agent: ' + $s.Status&quot;"
+                 Before="StopAgentServiceForUpgrade"
+                 Sequence="execute"
+                 Condition="WIX_UPGRADE_DETECTED" />
+    <CustomAction Id="StopAgentServiceForUpgrade"
+                  DllEntry="WixQuietExec"
+                  Execute="immediate"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
     <InstallExecuteSequence>
+      <Custom Action="StopAgentServiceForUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       <!-- Sequence the post-install CAs:
              1. CreateServiceAccount: provision the dedicated low-priv account
                 (or validate an operator-supplied one) and flip the service

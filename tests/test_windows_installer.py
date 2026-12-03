@@ -1180,6 +1180,46 @@ def test_msi_restarts_the_service_on_failure_as_winsw_describes():
     )
 
 
+# Value: protects=the upgraded agent's first start (#293): the Restart Manager session of an install registers the package's files a running process holds and, once the whole install has run, opens each one with no sharing, which a new agent started by StartAgentService met while importing from base_library.zip (PermissionError, the SCM's 7031, about one Windows E2E upgrade in three); fails_when=the package lets Windows Installer use the Restart Manager again; why_new=only the Windows E2E upgrades a running agent, after a build, and loses the race only some of the time; seam=none; no_claim=that Windows Installer honours the property, which the E2E upgrade (no unexpected stop) and its upgrade.log ("Disabled by MSIRESTARTMANAGERCONTROL") show
+def test_msi_does_not_use_the_restart_manager():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    found = re.findall(r'<Property Id="MSIRESTARTMANAGERCONTROL" Value="([^"]*)"', wxs)
+    assert found == ["Disable"]
+
+
+# Value: protects=the first start of an agent upgraded from a release whose package still uses the Restart Manager (every release up to 1.24.3): that release's own removal registers the files the running agent holds unless the service is already stopped; fails_when=the stop moves into the deferred script (which runs after RemoveExistingProducts), after RemoveExistingProducts, off upgrades, fails the install when it fails, stops waiting or waits without a bound, names another service, or carries a square bracket or brace MSI's formatting would read; why_new=only the Windows E2E upgrades from v1.22.1, and loses the race only some of the time; seam=none; no_claim=that PowerShell stops the service, which the E2E's upgrade.log ("fivenines-agent: Stopped") and its no-unexpected-stop check show
+def test_upgrade_stops_the_old_agent_before_removing_its_release():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    custom = re.search(r'<CustomAction Id="StopAgentServiceForUpgrade"([^>]*)/>', wxs)
+    assert custom, "no CustomAction StopAgentServiceForUpgrade"
+    for attribute in (
+        'DllEntry="WixQuietExec"',
+        'Execute="immediate"',
+        'Return="ignore"',
+    ):
+        assert attribute in custom.group(1), f"the stop lacks {attribute}"
+    assert re.findall(r'<Custom Action="StopAgentServiceForUpgrade"([^>]*)/>', wxs) == [
+        ' Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" '
+    ]
+    # RemoveExistingProducts right after InstallValidate (the default), so the
+    # earlier release is removed before the deferred script, outside it.
+    major = re.search(r"<MajorUpgrade\s([^>]*)/>", wxs)
+    assert major and "Schedule=" not in major.group(1)
+
+    setter = re.search(
+        r'<SetProperty Id="WixQuietExecCmdLine"\s+Value="([^"]*)"([^>]*)/>', wxs
+    )
+    assert setter, "the immediate WixQuietExec reads WixQuietExecCmdLine"
+    assert 'Before="StopAgentServiceForUpgrade"' in setter.group(2)
+    assert 'Sequence="execute"' in setter.group(2)
+    command = setter.group(1).replace("&quot;", '"').replace("&amp;", "&")
+    assert not re.search(r"[\[\]{}]", command), "MSI formatting reads [ ] { }"
+    assert command.startswith('"powershell.exe" -NoProfile -NonInteractive ')
+    assert "Get-Service -Name 'fivenines-agent' -ErrorAction Stop;" in command
+    assert "& sc.exe stop 'fivenines-agent'" in command
+    assert "$s.WaitForStatus('Stopped', '00:01:00');" in command
+
+
 def _xml_without_comments(path):
     # A commented-out element is not one.
     return re.sub(r"<!--.*?-->", "", _read(path), flags=re.S)
