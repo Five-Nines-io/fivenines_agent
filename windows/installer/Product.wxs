@@ -416,10 +416,12 @@
          Return="ignore": a stop that fails (an upgrade started unelevated,
          whose immediate actions get the filtered token) leaves the earlier
          release's own ServiceControl to stop the service, as before this
-         action existed; fivenines_setup.ps1 and fivenines_update.ps1 start
-         the service again when msiexec fails, since an earlier release whose
-         removal failed is still installed, stopped. The command carries no
-         square bracket and no brace, which MSI's formatting would read. -->
+         action existed. There is no rollback: an earlier release whose
+         removal fails stays installed, its agent stopped, so
+         fivenines_setup.ps1 and fivenines_update.ps1 start it again when
+         msiexec fails after printing "fivenines-agent: Stopped" below (keep
+         the two in step). The command carries no square bracket and no
+         brace, which MSI's formatting would read. -->
     <SetProperty Id="WixQuietExecCmdLine"
                  Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); $names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'; Get-Process -Name $names -ErrorAction SilentlyContinue | Wait-Process -Timeout 60; 'fivenines-agent: ' + $s.Status + ', processes left: ' + @(Get-Process -Name $names -ErrorAction SilentlyContinue).Count&quot;"
                  Before="StopAgentServiceForUpgrade"

@@ -1099,7 +1099,7 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
         # The agent an upgrade stopped is started again first (#293).
-        r'(\s*Start-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue\n)?'
+        r"(\s*if \(\$agentWasRunning [^\n]+\{\n\s*& sc\.exe start [^\n]+\n\s*\}\n)?"
         r"\s*Write-Error [^\n]+ -ErrorAction Continue\n"
         r"\s*exit \$exitCode\n",
         outside,
@@ -1238,18 +1238,29 @@ def test_upgrade_stops_the_old_agent_before_removing_its_release():
         assert f'Name="{name}"' in wxs, f"no installed file {name}"
 
 
-# Value: protects=the agent of an earlier release whose removal fails during an upgrade (#293's stop runs before RemoveExistingProducts, outside any rollback, so that release stays installed with its agent stopped); fails_when=a bootstrap exits on an msiexec failure without starting the service again; why_new=no Windows job makes an upgrade's removal fail; seam=none; no_claim=that Start-Service brings the agent back, which the success path's own Start-Service shows on every E2E
+# Value: protects=the agent of an earlier release whose removal fails during an upgrade (#293's stop runs before RemoveExistingProducts, outside any rollback, so that release stays installed with its agent stopped); fails_when=a bootstrap exits on an msiexec failure without starting the agent again, starts it when it was not running before msiexec (an agent the operator stopped) or when this run's MSI log does not show the stop (a 1618 never ran the package; another installer may be setting up the service), or starts it with a call that waits for Running (a hang before the failure is reported); why_new=no Windows job makes an upgrade's removal fail; seam=none; no_claim=that the log line is written, which the E2E's upgrade.log ("fivenines-agent: Stopped") shows
 @pytest.mark.parametrize("path", [SETUP, UPDATE])
 def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
     code = _code(path)
+    running = code.index(
+        '$agentWasRunning = @(Get-Service -Name "fivenines-agent"'
+        ' -ErrorAction SilentlyContinue | Where-Object Status -eq "Running").Count -gt 0'
+    )
+    assert running < code.index("$exitCode = Invoke-Msiexec -Arguments $msiArgs")
     failed = re.search(
         r"\} elseif \(\$exitCode -ne 0\) \{\n(.*?)\n\s*exit \$exitCode\n", code, re.S
     )
     assert failed, "no msiexec failure branch"
-    assert re.search(
-        r'(?m)^\s*Start-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue$',
-        failed.group(1),
-    )
+    lines = [line.strip() for line in failed.group(1).splitlines()]
+    assert lines[:3] == [
+        "if ($agentWasRunning -and (Select-String -LiteralPath $LogFile"
+        ' -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {',
+        "& sc.exe start fivenines-agent | Out-Null",
+        "}",
+    ], lines
+    assert "Start-Service" not in failed.group(1)
+    # The line it looks for is the one the MSI's stop prints.
+    assert "'fivenines-agent: ' + $s.Status" in _read(PRODUCT_WXS)
 
 
 def _xml_without_comments(path):
