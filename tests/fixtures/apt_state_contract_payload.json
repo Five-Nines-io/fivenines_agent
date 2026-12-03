@@ -1,0 +1,678 @@
+{
+  "description": "Shared apt_state contract fixture between fivenines-agent and fivenines-server (agent #347, epic fivenines_server#2705, design docs/designs/apt-package-state.md in the server repo). Source of truth: fivenines-agent tests/fixtures/apt_state_contract_payload.json, asserted by tests/test_apt_state_contract.py: each scenario's recorded inputs (tests/fixtures/apt_state/<scenario>/, the commands' outputs, the host files and the repository checks' HTTP answers) are replayed through the real collector, which must produce scenario['payload'] exactly, and each message under 'messages' is what the worker posts in that case. The server copies this file byte for byte (APT.2); change the payload shape only in lockstep with the server.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "Set by the agent release that ships the collector (APT.R). Until then no released agent posts /apt_state; an agent that predates it ignores the `apt` config key.",
+  "endpoint": "POST /apt_state, gzip JSON, Authorization: Bearer <host token>, the same transport as /packages. Sent by its own worker thread, never inside /collect. The server answers 200 WITH A JSON OBJECT BODY (e.g. {'status': 'ok'}) for anything it stored or deliberately ignored: an empty body or any non-200 status is retried within the send (request_options.retry attempts, 3 by default), and a `null` body, like those, makes the agent post again within 10 minutes instead of the hour.",
+  "config_contract": "The agent reads two TOP-LEVEL keys of /collect's config, never nested (a nested collector dict is splatted into a collector as kwargs by older agents): `apt` (any truthy value: true) turns the collector on, absent or false leaves it idle; `apt_state_hash` (a string, or absent) is the hash of the last FULL payload the server stored for this host. The agent reads the state when `apt` first appears, then every hour (every 10 minutes after a failed POST). When the payload's hash equals `apt_state_hash` it posts {hash, unchanged: true} instead of the payload.",
+  "messages": {
+    "full": "A payload as in the scenarios below: {hash, status: 'ok', suites, targets_without_index, unreadable_sources, checks, periodic, held, reboot, tz, [journal_errors], truncated}. The server replaces what it stored for the host, child rows included (pruning what is gone), except a list named true in `truncated`: write its rows, prune nothing.",
+    "unchanged": {
+      "example": {
+        "hash": "47c3086b0004bba215a54782b75d332a41caacf8c412185ef7dde5aa5abefeb2",
+        "unchanged": true
+      },
+      "rule": "The content is the one the server stored under that hash: refresh received_at (every age the stored payload carried keeps the time the server derived from it), keep every row. If the hash is not the stored one, ignore the message (answer 200) and set apt_state_hash to the stored hash or drop it: the agent then posts the full payload within the hour."
+    },
+    "unavailable": {
+      "example": {
+        "status": "unavailable"
+      },
+      "rule": "The host has no apt-get (sent once a day, and once after each agent start, while the config carries `apt`). No card; keep nothing for the host."
+    },
+    "error": {
+      "examples": [
+        {
+          "status": "error",
+          "reason": "busy"
+        },
+        {
+          "status": "error",
+          "reason": "locked"
+        },
+        {
+          "status": "error",
+          "reason": "dpkg_interrupted"
+        },
+        {
+          "status": "error",
+          "reason": "timeout"
+        },
+        {
+          "status": "error",
+          "reason": "apt_failed"
+        },
+        {
+          "status": "error",
+          "reason": "dpkg_failed"
+        },
+        {
+          "status": "error",
+          "reason": "command_failed"
+        }
+      ],
+      "rule": "A read the agent could not trust; it writes nothing to child rows (record the reason and failing_since only), posted every hour while it lasts. Customer-side: busy (apt or dpkg moved the release files or dpkg's status during the read, twice in a row), locked (dpkg's lock, lock-frontend or apt's lists lock was held, again after a 30 s wait), dpkg_interrupted (dpkg left a journal in /var/lib/dpkg/updates: 'dpkg was interrupted'), apt_failed (apt-config or apt-get indextargets exited non-zero, e.g. a malformed sources file). Agent-side: timeout (a command outlived 60 s or what was left of the read's 240 s, or one abandoned earlier still runs), dpkg_failed (dpkg-query failed), command_failed (a command could not be started). Other reasons may be added: treat an unknown one as agent-side."
+    }
+  },
+  "key_contract": "A repository suite is identified by `key` = sha256 (lowercase hex) of the suite's URI as apt lists it (apt-get indextargets' Repo-URI plus what its Base-URI adds: dists/<suite>, or a flat repository's directory) with the scheme, userinfo, query and fragment stripped, the host lowercased (an IPv6 host in brackets), the port kept only when it is not the scheme's default (80 for http, 443 for https, also behind a tor+ or mirror+ prefix), no trailing slash, a flat repository's './' dropped. http and https of one repository are one key. For a scheme without a host (file:, cdrom:, copy:, mirror+file:) the host is the scheme name and the hashed string is the URI with its query stripped and the scheme kept. `host` is the lowercased host (or that scheme name), a display label: the key alone is unique. The server hashes its reference catalog's URIs the same way (key_examples). No URL, credential, query, list file name or sources path is ever sent.",
+  "key_examples": [
+    {
+      "key_string": "deb.debian.org/debian/dists/bookworm",
+      "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7"
+    },
+    {
+      "key_string": "deb.debian.org/debian/dists/bookworm-updates",
+      "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2"
+    },
+    {
+      "key_string": "security.debian.org/debian-security/dists/bookworm-security",
+      "key": "5ccad2d5e9b846a6f3ca2b147cb921c207c54b08a608e1882f66212119fa3018"
+    },
+    {
+      "key_string": "download.proxmox.com/debian/pve/dists/bookworm",
+      "key": "9b186bd7d01c0b6886e86b113d4535b85682e4415d536e08543a1e7dafb99ad7"
+    },
+    {
+      "key_string": "enterprise.proxmox.com/debian/pve/dists/bookworm",
+      "key": "52991ce4a13b7261ccf79caabf0944ceabce9667fcf2c1c14d41760c4e7fc840"
+    },
+    {
+      "key_string": "archive.ubuntu.com/ubuntu/dists/noble-updates",
+      "key": "fa74bb7f98ab10acc8563c2f3f4d79f07678e3c31a9a008871417ca1ec48dec2"
+    },
+    {
+      "key_string": "repo.example.com:8443/debian/dists/bookworm",
+      "key": "5abf327f25920edda5ae11925746bdeb4294b87d953c93927d8ddcd6a4d95ff7"
+    },
+    {
+      "key_string": "[2001:db8::1]:8080/debian/dists/bookworm",
+      "key": "577bbdada5b21a894a8c7f8ae91149e429a3cfd73add06cc8f884d4249c7b86e"
+    },
+    {
+      "key_string": "packages.example.net/flat",
+      "key": "1937377c6dee3c1ecdc0ca442719cba8cc5233fda9876b65e3f96549b4e1d8c6"
+    },
+    {
+      "key_string": "mirror+file:/etc/apt/mirrors/debian.list/dists/bookworm",
+      "key": "c0dc9bf6d7579f9e2d2342eb0fb017dd2756b85ca5e2b4e8f444027ccb0fd945"
+    }
+  ],
+  "field_contract": {
+    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed, plus the identities the ages are measured from (the mtimes of /run/reboot-required, of the update stamp and of the timer stamp, and the journal lines' timestamps). An age that only grew keeps the hash; a new stamp, file or journal line changes it. Store it and return it as config['apt_state_hash'].",
+    "status": "'ok' on a full payload.",
+    "suites": "List, sorted by key, capped at 64 (truncated.suites). One per suite apt has a release file for (InRelease, else Release): {key, host, scheme (as apt reaches it: http, https, file, mirror+file, tor+https...; https when apt reaches the same key both ways), dist (the suite as written in sources, './' for a flat repository), origin, label, suite, codename (the release file's header, null when absent), date, valid_until (the header's Date and Valid-Until as ISO 8601 UTC, null when absent or unreadable; repository timestamps, not the agent's clock), release_file ('InRelease' or 'Release'), components (sorted, capped at 32: truncated.components), check (below)}. [] means apt has no release file at all (apt update never ran). Absent: an agent that predates it. Full: prune suites that are gone.",
+    "suites[].check": "The last repository check of the suite (every 6 h), or null: checks off, or no check yet for a suite added since the last run (it is checked within the hour). {outcome, scheme, status, remote_date, reason, detail}, every key always present. outcome 'not_modified': 304. 'modified': 200, remote_date = the remote release file's Date (ISO 8601 UTC); a 200 is not 'behind' by itself (rule 7 needs the Date to be newer than the local one for more than 48 h). 'rejected': 200 that proves nothing, reason 'future_date' (the Date is more than 1 h ahead of the agent's clock: never sent) or 'no_date'. 'http_error': any other status in `status` (401/403: refused without credentials; 404/410). 'error': no HTTP answer, reason dns, connect, tls, timeout, proxy, redirect (more than 3, from https to http (apt refuses it too), to another scheme, or to a URI with a credential) or protocol. 'skipped': no request was sent, reason 'not_checkable' with detail scheme (not plain http/https: file:, cdrom:, mirror+file:, tor+...), userinfo (apt reaches it with user:password@), query (a token in the URI), proxy_auto_detect, proxy_credentials, proxy_scheme (apt's proxy for it cannot be used without a credential or by the agent) redirect_elsewhere (the release file redirects to another host or port than the repository's (an http repository's redirect to https on its own host, default ports, is followed): apt would follow it, the agent does not, so no blind request reaches loopback or the local network) or config_unreadable (apt-config could not read one of apt's configuration files, which may hold the proxy: the route is unknown, so nothing is sent), reason 'budget' (the run's 10 minutes were spent, or its remainder cut the check short: never reported as the repository's timeout) or reason 'stalled' (this suite's own check from an earlier run, abandoned at 12 s (its 10 s plus a 2 s grace), has still not ended: its repository was not asked again; every other suite is checked as usual). `scheme` is the scheme the answer came over: 'http' when the suite is reached over plain http (an https check never follows a redirect to http); rule 7 counts only 'https' answers, for lag and for fresh. The agent checks through apt's own proxy (Acquire::http(s)::Proxy, per host first), never with a credential, at most 64 suites a run, 10 s each, If-Modified-Since = the local release file's mtime.",
+    "checks": "{enabled, run_id, age_s}. The check state lives in the agent's memory: an agent restart starts a new check run, with a new run_id. enabled false: the host's local opt-out (APT_REPOSITORY_CHECKS=off in the agent's environment), every suite's check is null and reads 'checks off'. run_id: a new random id per check run (every 6 h, or sooner when a suite appears), null before the first run; it is part of the hash, so a new run always comes in a full payload: stamp check_received_at only when run_id changes. age_s: seconds since the run, null with run_id.",
+    "targets_without_index": "List, sorted, capped at 64 (truncated.targets_without_index). Each configured target apt has no list file for, limited, for a suite WITH a release file, to the targets its release file lists (in an architecture its Architectures field names, not an 'all' index its No-Support-for-Architecture-all names, not an empty file): a foreign architecture or a language the repository does not publish is never missing. For a suite without a release file (never fetched, e.g. enterprise.proxmox.com without a subscription) every configured target is listed. {key, host, scheme, dist, component (null for a flat repository), identifier ('Packages', 'Translations', 'Sources'...), architecture (null for a Translation), language (null unless a Translation)}. A key here that is not in `suites` is a suite apt never fetched (rule 2). [] none. Full.",
+    "unreadable_sources": "Integer: sources files (or the sources directory, under Dir::Etc::sourcelist / sourceparts) apt warned it could not read (W: Unable to read ...); an unreadable apt.conf.d file warns the same way and is not counted. apt goes on without them; never a bare 0 while it is above 0.",
+    "periodic": "{update_package_lists (APT::Periodic::Update-Package-Lists as configured, null when unset), enabled (false: unset or '0', or APT::Periodic::Enable '0', which makes apt.systemd.daily exit at once; null: a value apt.systemd.daily cannot read either), interval_s (seconds: a bare number is days, else its s/m/h/d unit; 0 for 'always' or off, APT::Periodic::Enable '0' included; null when unreadable), update_stamp_age_s (age of /var/lib/apt/periodic/update-stamp, which apt.systemd.daily touches only when its apt-get update succeeded; null when absent), timer_last_trigger_age_s (age of systemd's stamp of apt-daily.timer, its last trigger; null when absent: no systemd timer)}. The object is always present.",
+    "held": "List of {name, arch, version} for each installed package whose dpkg selection is 'hold', sorted by name then arch, capped at 500 (truncated.held). [] no hold. Full.",
+    "reboot": "{required (/run/reboot-required exists), required_age_s (its age, null when absent), pkgs (/run/reboot-required.pkgs, deduplicated in file order, capped at 64: truncated.reboot_pkgs; [] when absent), livepatch_patches (number of patches under /sys/kernel/livepatch, null when the kernel has no livepatch support), kernel}. kernel: {running (uname -r), running_package (the installed package that owns /boot/vmlinuz-<running>, null when none does: purged, a custom kernel, or a container), running_package_installed (bool), newest_installed ({package, version, release} of the installed kernel package with the highest version by dpkg's ordering, release breaking ties; null when no installed package owns a /boot/vmlinuz-*), container (null, or the container manager the host reports: 'lxc', 'docker', 'podman', ...: the running kernel is then the host's)}.",
+    "tz": "The IANA zone name (/etc/localtime's link, else /etc/timezone), null when neither names one.",
+    "journal_errors": "Present on Proxmox VE only (absent elsewhere). pveupdate's 'update apt database failed' lines of the last 48 h, newest first, capped at 50 (truncated.journal_errors, also true when journalctl's own 500-line read of the unit was full: an older failure may have been cut): {age_s, unit}, never the line itself. null: the journal cannot be read (no journal access, or the operator's journal_units.allow refuses pve-daily-update.service), which says nothing about failures. [] none.",
+    "truncated": "{suites, components, targets_without_index, held, reboot_pkgs, [journal_errors]}: true when that list was cut at its cap (components: some suite's components list, capped at 32). A truncated list prunes nothing and forbids a bare 0."
+  },
+  "string_contract": "Every string is UTF-8 with invalid bytes replaced and NUL removed, capped at 256 characters (dist, component, identifier, architecture, language and update_package_lists at 64). The server scrubs again at ingest.",
+  "scenarios": {
+    "pve_no_subscription": {
+      "about": "A Proxmox VE 8 node without a subscription: enterprise.proxmox.com answered 401, so its suite has no release file and every one of its targets is in targets_without_index (rule 2, never fetched; its foreign-arch and Translation targets too, since nothing tells which ones its InRelease would list); the Debian suites and pve-no-subscription are indexed and checked (deb.debian.org over https, the others over plain http: unauthenticated, rule 7 ignores them); bookworm-updates answered 200 with a newer remote Date; one sources file is unreadable; pveupdate logged two failed apt updates in 48 h; a held package; no /run/reboot-required but a newer kernel package is installed than the running one; no APT::Periodic (PVE updates through pve-daily-update), the apt-daily timer still fires.",
+      "inputs": "tests/fixtures/apt_state/pve_no_subscription/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "47c3086b0004bba215a54782b75d332a41caacf8c412185ef7dde5aa5abefeb2",
+        "status": "ok",
+        "suites": [
+          {
+            "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7",
+            "host": "deb.debian.org",
+            "scheme": "https",
+            "dist": "bookworm",
+            "origin": "Debian",
+            "label": "Debian",
+            "suite": "oldstable",
+            "codename": "bookworm",
+            "date": "2026-07-11T10:16:37Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "contrib",
+              "main"
+            ],
+            "check": {
+              "outcome": "not_modified",
+              "scheme": "https",
+              "status": 304,
+              "remote_date": null,
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "5ccad2d5e9b846a6f3ca2b147cb921c207c54b08a608e1882f66212119fa3018",
+            "host": "security.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-security",
+            "origin": "Debian",
+            "label": "Debian-Security",
+            "suite": "oldstable-security",
+            "codename": "bookworm-security",
+            "date": "2026-12-01T19:40:00Z",
+            "valid_until": "2026-12-08T19:40:00Z",
+            "release_file": "InRelease",
+            "components": [
+              "contrib",
+              "main"
+            ],
+            "check": {
+              "outcome": "not_modified",
+              "scheme": "http",
+              "status": 304,
+              "remote_date": null,
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "9b186bd7d01c0b6886e86b113d4535b85682e4415d536e08543a1e7dafb99ad7",
+            "host": "download.proxmox.com",
+            "scheme": "http",
+            "dist": "bookworm",
+            "origin": "Proxmox",
+            "label": "Proxmox Debian Repository",
+            "suite": "stable",
+            "codename": "bookworm",
+            "date": "2026-08-26T17:56:10Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "pve-no-subscription"
+            ],
+            "check": {
+              "outcome": "not_modified",
+              "scheme": "http",
+              "status": 304,
+              "remote_date": null,
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2",
+            "host": "deb.debian.org",
+            "scheme": "https",
+            "dist": "bookworm-updates",
+            "origin": "Debian",
+            "label": "Debian",
+            "suite": "oldstable-updates",
+            "codename": "bookworm-updates",
+            "date": "2026-12-01T20:23:29Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "contrib",
+              "main"
+            ],
+            "check": {
+              "outcome": "modified",
+              "scheme": "https",
+              "status": 200,
+              "remote_date": "2026-12-01T21:10:31Z",
+              "reason": null,
+              "detail": null
+            }
+          }
+        ],
+        "targets_without_index": [
+          {
+            "key": "52991ce4a13b7261ccf79caabf0944ceabce9667fcf2c1c14d41760c4e7fc840",
+            "host": "enterprise.proxmox.com",
+            "scheme": "https",
+            "dist": "bookworm",
+            "component": "pve-enterprise",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "52991ce4a13b7261ccf79caabf0944ceabce9667fcf2c1c14d41760c4e7fc840",
+            "host": "enterprise.proxmox.com",
+            "scheme": "https",
+            "dist": "bookworm",
+            "component": "pve-enterprise",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "52991ce4a13b7261ccf79caabf0944ceabce9667fcf2c1c14d41760c4e7fc840",
+            "host": "enterprise.proxmox.com",
+            "scheme": "https",
+            "dist": "bookworm",
+            "component": "pve-enterprise",
+            "identifier": "Packages",
+            "architecture": "i386",
+            "language": null
+          },
+          {
+            "key": "52991ce4a13b7261ccf79caabf0944ceabce9667fcf2c1c14d41760c4e7fc840",
+            "host": "enterprise.proxmox.com",
+            "scheme": "https",
+            "dist": "bookworm",
+            "component": "pve-enterprise",
+            "identifier": "Translations",
+            "architecture": null,
+            "language": "en"
+          }
+        ],
+        "unreadable_sources": 1,
+        "checks": {
+          "enabled": true,
+          "run_id": "5a1f0c3e9b2d4e6f8a7c1b0d2e4f6a8c",
+          "age_s": 0
+        },
+        "periodic": {
+          "update_package_lists": null,
+          "enabled": false,
+          "interval_s": 0,
+          "update_stamp_age_s": null,
+          "timer_last_trigger_age_s": 18000
+        },
+        "held": [
+          {
+            "name": "ceph-common",
+            "arch": "amd64",
+            "version": "17.2.7-pve3"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "required_age_s": null,
+          "pkgs": [],
+          "livepatch_patches": null,
+          "kernel": {
+            "running": "6.8.12-4-pve",
+            "running_package": "proxmox-kernel-6.8.12-4-pve-signed",
+            "running_package_installed": true,
+            "newest_installed": {
+              "package": "proxmox-kernel-6.8.12-9-pve-signed",
+              "version": "6.8.12-9",
+              "release": "6.8.12-9-pve"
+            },
+            "container": null
+          }
+        },
+        "tz": "Europe/Paris",
+        "journal_errors": [
+          {
+            "age_s": 7199,
+            "unit": "pve-daily-update.service"
+          },
+          {
+            "age_s": 93599,
+            "unit": "pve-daily-update.service"
+          }
+        ],
+        "truncated": {
+          "suites": false,
+          "components": false,
+          "targets_without_index": false,
+          "held": false,
+          "reboot_pkgs": false,
+          "journal_errors": false
+        }
+      }
+    },
+    "ubuntu_noble": {
+      "about": "Ubuntu 24.04 with deb822 sources: three http suites through apt's proxy (security.ubuntu.com DIRECT), one answering 304, one 200 with a newer Date, one 200 with a Date in the future (rejected, never sent); apt.postgresql.org kept as a Release without InRelease, its https check timed out; a local flat file: repository (host 'file', skipped: not checkable); a private PPA reached with a user:password URI that answered 401 (never fetched, its credential absent from the payload); /run/reboot-required with its packages; one Livepatch patch loaded; the update stamp 9 days old while the timer fired 7 hours ago (apt's periodic update failing).",
+      "inputs": "tests/fixtures/apt_state/ubuntu_noble/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "fbf9cec58833367a97fea2cc806ebf4b6603d2779b8615092de6d3f80ff0ad13",
+        "status": "ok",
+        "suites": [
+          {
+            "key": "2a49041a38684e3987837cc9015e495ec974a87934c23c0c435cd8e1e7a54439",
+            "host": "archive.ubuntu.com",
+            "scheme": "http",
+            "dist": "noble",
+            "origin": "Ubuntu",
+            "label": "Ubuntu",
+            "suite": "noble",
+            "codename": "noble",
+            "date": "2024-04-25T15:10:33Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "main",
+              "restricted",
+              "universe"
+            ],
+            "check": {
+              "outcome": "not_modified",
+              "scheme": "http",
+              "status": 304,
+              "remote_date": null,
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "9ed6e6b9429dbecc1884b5c98dfdcf08026ad872918fa5bf5d73514614ed9f47",
+            "host": "file",
+            "scheme": "file",
+            "dist": "./",
+            "origin": "Acme",
+            "label": "Acme internal",
+            "suite": "stable",
+            "codename": "acme",
+            "date": "2026-11-23T09:00:00Z",
+            "valid_until": null,
+            "release_file": "Release",
+            "components": [],
+            "check": {
+              "outcome": "skipped",
+              "scheme": "file",
+              "status": null,
+              "remote_date": null,
+              "reason": "not_checkable",
+              "detail": "scheme"
+            }
+          },
+          {
+            "key": "e96d7eff27a261841f3493e8948a71cce853185cfb1f27b311f8e9947af37c8c",
+            "host": "apt.postgresql.org",
+            "scheme": "https",
+            "dist": "noble-pgdg",
+            "origin": "apt.postgresql.org",
+            "label": "PostgreSQL for Debian/Ubuntu repository",
+            "suite": "noble-pgdg",
+            "codename": "noble-pgdg",
+            "date": "2026-12-01T18:57:15Z",
+            "valid_until": null,
+            "release_file": "Release",
+            "components": [
+              "main"
+            ],
+            "check": {
+              "outcome": "error",
+              "scheme": "https",
+              "status": null,
+              "remote_date": null,
+              "reason": "timeout",
+              "detail": null
+            }
+          },
+          {
+            "key": "fa74bb7f98ab10acc8563c2f3f4d79f07678e3c31a9a008871417ca1ec48dec2",
+            "host": "archive.ubuntu.com",
+            "scheme": "http",
+            "dist": "noble-updates",
+            "origin": "Ubuntu",
+            "label": "Ubuntu",
+            "suite": "noble-updates",
+            "codename": "noble",
+            "date": "2026-12-01T19:27:42Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "main",
+              "restricted",
+              "universe"
+            ],
+            "check": {
+              "outcome": "modified",
+              "scheme": "http",
+              "status": 200,
+              "remote_date": "2026-12-01T21:21:07Z",
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "fe6e49ce4b771f3e6cf4c4a7e74db44c6965942209147cff37f68aa714d69e5e",
+            "host": "security.ubuntu.com",
+            "scheme": "http",
+            "dist": "noble-security",
+            "origin": "Ubuntu",
+            "label": "Ubuntu",
+            "suite": "noble-security",
+            "codename": "noble",
+            "date": "2026-12-01T17:58:32Z",
+            "valid_until": null,
+            "release_file": "InRelease",
+            "components": [
+              "main",
+              "restricted",
+              "universe"
+            ],
+            "check": {
+              "outcome": "rejected",
+              "scheme": "http",
+              "status": 200,
+              "remote_date": null,
+              "reason": "future_date",
+              "detail": null
+            }
+          }
+        ],
+        "targets_without_index": [
+          {
+            "key": "b3aaf9bd21f56a0eae6702828dbc465211719031ecec2516f82aa787e96506fa",
+            "host": "private-ppa.launchpadcontent.net",
+            "scheme": "https",
+            "dist": "noble",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "b3aaf9bd21f56a0eae6702828dbc465211719031ecec2516f82aa787e96506fa",
+            "host": "private-ppa.launchpadcontent.net",
+            "scheme": "https",
+            "dist": "noble",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "b3aaf9bd21f56a0eae6702828dbc465211719031ecec2516f82aa787e96506fa",
+            "host": "private-ppa.launchpadcontent.net",
+            "scheme": "https",
+            "dist": "noble",
+            "component": "main",
+            "identifier": "Translations",
+            "architecture": null,
+            "language": "en"
+          }
+        ],
+        "unreadable_sources": 0,
+        "checks": {
+          "enabled": true,
+          "run_id": "c0ffee00c0ffee00c0ffee00c0ffee00",
+          "age_s": 0
+        },
+        "periodic": {
+          "update_package_lists": "1",
+          "enabled": true,
+          "interval_s": 86400,
+          "update_stamp_age_s": 777600,
+          "timer_last_trigger_age_s": 25200
+        },
+        "held": [],
+        "reboot": {
+          "required": true,
+          "required_age_s": 176400,
+          "pkgs": [
+            "linux-image-6.8.0-51-generic",
+            "linux-base"
+          ],
+          "livepatch_patches": 1,
+          "kernel": {
+            "running": "6.8.0-49-generic",
+            "running_package": "linux-image-6.8.0-49-generic",
+            "running_package_installed": true,
+            "newest_installed": {
+              "package": "linux-image-6.8.0-51-generic",
+              "version": "6.8.0-51.52",
+              "release": "6.8.0-51-generic"
+            },
+            "container": null
+          }
+        },
+        "tz": "America/New_York",
+        "truncated": {
+          "suites": false,
+          "components": false,
+          "targets_without_index": false,
+          "held": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "never_updated_checks_off": {
+      "about": "A Debian 12 container whose apt lists were never fetched: suites [] and every configured target in targets_without_index; the local opt-out turned the repository checks off; no periodic stamp; no kernel package (a container shares the host's kernel); the journal is not readable but this is not a PVE node, so journal_errors is absent.",
+      "inputs": "tests/fixtures/apt_state/never_updated_checks_off/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "52bbb3b7ed1cae968fbb66e456e8c9fedd8f77830a278ee33505dd84599efc4e",
+        "status": "ok",
+        "suites": [],
+        "targets_without_index": [
+          {
+            "key": "152ede3e24c7167e68b2a7dcbb4d68625f58f29a63a2ac9cf9e2f2c12c5df198",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-security",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "152ede3e24c7167e68b2a7dcbb4d68625f58f29a63a2ac9cf9e2f2c12c5df198",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-security",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "589504db0a79264be706a09b6bae90785e5f813b389f948f84fa0e264b255855",
+            "host": "cli.github.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "589504db0a79264be706a09b6bae90785e5f813b389f948f84fa0e264b255855",
+            "host": "cli.github.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "59bb73660dd5d8cd1ce46f2d010a9b713f8c684c1191b2a22727b5921ec062ce",
+            "host": "dl.google.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "59bb73660dd5d8cd1ce46f2d010a9b713f8c684c1191b2a22727b5921ec062ce",
+            "host": "dl.google.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-updates",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-updates",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          }
+        ],
+        "unreadable_sources": 0,
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "periodic": {
+          "update_package_lists": null,
+          "enabled": false,
+          "interval_s": 0,
+          "update_stamp_age_s": null,
+          "timer_last_trigger_age_s": null
+        },
+        "held": [],
+        "reboot": {
+          "required": false,
+          "required_age_s": null,
+          "pkgs": [],
+          "livepatch_patches": null,
+          "kernel": {
+            "running": "6.8.0-149-generic",
+            "running_package": null,
+            "running_package_installed": false,
+            "newest_installed": null,
+            "container": "docker"
+          }
+        },
+        "tz": "Etc/UTC",
+        "truncated": {
+          "suites": false,
+          "components": false,
+          "targets_without_index": false,
+          "held": false,
+          "reboot_pkgs": false
+        }
+      }
+    }
+  }
+}

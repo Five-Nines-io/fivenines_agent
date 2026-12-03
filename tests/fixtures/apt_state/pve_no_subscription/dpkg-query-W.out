@@ -1,0 +1,7 @@
+installed	install	apt	apt	amd64	2.6.1
+installed	hold	ceph-common	ceph-common	amd64	17.2.7-pve3
+installed	install	proxmox-kernel-6.8	proxmox-kernel-6.8	all	6.8.12-9
+installed	install	proxmox-kernel-6.8.12-4-pve-signed	proxmox-kernel-6.8.12-4-pve-signed	amd64	6.8.12-4
+installed	install	proxmox-kernel-6.8.12-9-pve-signed	proxmox-kernel-6.8.12-9-pve-signed	amd64	6.8.12-9
+config-files	deinstall	pve-kernel-5.15.158-2-pve	pve-kernel-5.15.158-2-pve	amd64	5.15.158-2
+installed	install	pve-manager	pve-manager	amd64	8.4.1

@@ -1,0 +1,95 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Ubuntu
+Label: Ubuntu
+Suite: noble-security
+Version: 24.04
+Codename: noble
+Date: Tue, 01 Dec 2026 17:58:32 UTC
+Architectures: amd64 arm64 armhf i386 ppc64el riscv64 s390x
+Components: main restricted universe multiverse
+Description: Ubuntu Noble Security
+SHA256:
+ 9a7a568fc06bcbb47484ecc23bb597e4e9a44251e2ffc468a8c40e4cb0dec3d8       1589164284 Contents-amd64
+ 1a1cdc144c3bab4f6e3b69b3cc7cf0d23fb3075b16103c616aeffe98a7f9b906         86225820 Contents-amd64.gz
+ 729342ceb86aa26b07c3759f99acbbe3afd5f49197c0a1afd2713ff2b36aaf3b       2403729375 Contents-arm64
+ 3a3fb65c23a806fb1dc5abf671f90e3fc731e2dd69ce2928977a1d175bbca50a        129711900 Contents-arm64.gz
+ fd84919d0f9a438c5c487dd052ef62837de39eb7a722eca98909d0b6074d37e1        917780268 Contents-armhf
+ a3883e3174e2669ed75bd9e3a6738b5602359781343f8bf0a94bbc82f4faa1a3         48060999 Contents-armhf.gz
+ 5b8a5137c36fbf48dc7a3a2a2bf94b5f9b882da076a7764b671e2a4540095347        838287301 Contents-i386
+ f14fd76379870bbcf5e832db9904cc3d3373357f09e5437137dbd8433532418b         42888916 Contents-i386.gz
+ da770c2e1f546a15581a78264ecb35b6bd298361da0f1b91fd9d1e0fd42d6588        927505592 Contents-ppc64el
+ 669288457650bad760d6cced566035bec0366d0abe5a9e4f19728fecc2a9667c         48161678 Contents-ppc64el.gz
+ a38fd41dc381d638ede31771140257d6cae5c8a1c5ee639a704743f6dbde0a64        861623361 Contents-riscv64
+ 7a70b5264b6e079a70e67caf35663168580ef296d7e8f44bd01fb9b87a005fb1         44664600 Contents-riscv64.gz
+ 4d66c1ef720d04f84861b3f78058be4e86d3f1be11fc91783b990dbef8b8e719        851320593 Contents-s390x
+ b35c63559969a55f5e30e4737c8ea716bbd920f1d75ee44fe1efef655539d66b         44012959 Contents-s390x.gz
+ 42d141417a7566becbb4c977c5364ec829950bdf263b599508e77d623f43b659          6793602 main/binary-amd64/Packages
+ 1e455069e4bffb7c5b9ccbb72a696ab24b6dead7069af6f5aa75ab24ec436fc0          1543747 main/binary-amd64/Packages.gz
+ 122e57463c73c7ba4cfe62826eb1510aab50fc29cecf22f1b32559f04ca7f44e          1254008 main/binary-amd64/Packages.xz
+ 48d1afd846559ad3918fb22793af9590bea8ca6fcd464783d24991cb2d31f72d              104 main/binary-amd64/Release
+ 450a42fae4075ebcd28e9d59860f5834a3584f1416dae8c8a1ec83357ca1906d          1980588 main/binary-i386/Packages
+ 4a64635e072869375bdf6e02da5cd5c0989461c4d38b22145bda189df5e192ee           500697 main/binary-i386/Packages.gz
+ 7447335331c9f3593a1af2c22c97a48ad83b957eebe6a8c07fa31ac694a251df           405220 main/binary-i386/Packages.xz
+ 12a3eee9645d4ece7ba6ab5696a899cabff38c1a5ce05806edf9d491275d4415              103 main/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-amd64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-amd64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-amd64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-i386/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-i386/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-i386/Packages.xz
+ aa49359c5501ce02cd4b6e59a40f97bcbe6a9bb9dcfa3ffd189b35fc98858c69          4233637 main/i18n/Translation-en
+ ba3dc5613e47e01cced722f757d7f8cc638a33c81cea6457e83962ecb9b72967           346918 main/i18n/Translation-en.gz
+ 6c047f268fc27b769454b7c379a7159fcab70b7da7171d59041f048b50beee1a           248684 main/i18n/Translation-en.xz
+ 52d6e38b257f0bcc2a11782a3ddd0d3ea9d81ce2738b3012d7419ff30d995205         11006320 restricted/binary-amd64/Packages
+ 33db563e94f4240d22149b0bb5ebeaf96a876f94f1825b5e6304bdcb6dfc5fa8          2315543 restricted/binary-amd64/Packages.gz
+ 36e7970d1e021c0eef1661f9c8b249c22f0aa5abb3a5f435869679a837329352          1873740 restricted/binary-amd64/Packages.xz
+ cff4d39bf7732db4b2f2bc6400850975fdd51014b3d4c1a605981aab5cbfc335              110 restricted/binary-amd64/Release
+ e3bfc0321bb1a65d13e316fb347ec0726e982a83c4ea1922b4f1c9288cf3bb24           173163 restricted/binary-i386/Packages
+ b5c61a946c9a4ebe0357a417f36ef535833346069b8868a60eca8b9d55a63ae2            34660 restricted/binary-i386/Packages.gz
+ a637318dbeac083a15dcfb80d0f0e431c088d46da1e643e6e4ea11e8b0cb72ba            29772 restricted/binary-i386/Packages.xz
+ 08b465e59e22c2ce2c9e9490244237ff262785e6559f9f8fd0539a22e568f9c9              109 restricted/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 restricted/debian-installer/binary-amd64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 restricted/debian-installer/binary-amd64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 restricted/debian-installer/binary-amd64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 restricted/debian-installer/binary-i386/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 restricted/debian-installer/binary-i386/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 restricted/debian-installer/binary-i386/Packages.xz
+ ce9e6e7913edd59c1b7d1841036d03c122ac29eb4dee8ac4e3039be9a10e94b2          8049911 restricted/i18n/Translation-en
+ 75d4942312575939e45a91d44eeed5cbb23e94e23bcf9144e6acee64f6c9347d           495428 restricted/i18n/Translation-en.gz
+ 420014a4e037d45632bdbf2e5211d9ba4a6563803c5cfd6aad28cd5fd3d0a042           428660 restricted/i18n/Translation-en.xz
+ 28418489ab690f4cda0e13457a6226f6b999a68bc9fbbdad1b6936ba862b3c88          7824966 universe/binary-amd64/Packages
+ 27dbf140fa495ca93cd7869851823876424655c1c6ca8518d5dc868c7650228e          1589710 universe/binary-amd64/Packages.gz
+ 1e806f0d930210943387e000ccead7c801b0d10098aabed7bb190b5ec2428433          1254524 universe/binary-amd64/Packages.xz
+ dc0eef1cf09b51f2a760e9eef52357adbe2d9bf6b6ba5d4f79d8650980d1a5a8              108 universe/binary-amd64/Release
+ 9a46833d26934b9a07570e9135a044c1053784675e938a6c0e67d8cb08d8659c          5328349 universe/binary-i386/Packages
+ 0eacad7f1bebcadf37861033458c668679f8a94bf0ea18415d34bba87e07f56b          1049606 universe/binary-i386/Packages.gz
+ 252ba3154517444c9be17f7bd5ba9246f843e7171a985eee6b65dab2305930a1           853732 universe/binary-i386/Packages.xz
+ 2c541ce211a0168967855b3a68d8f87b9ebc47ea645b4c91a02945e255f598f4              107 universe/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 universe/debian-installer/binary-amd64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 universe/debian-installer/binary-amd64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 universe/debian-installer/binary-amd64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 universe/debian-installer/binary-i386/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 universe/debian-installer/binary-i386/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 universe/debian-installer/binary-i386/Packages.xz
+ 4f25ab9a5a2f35121f0409cdf1466462aa476c7246fe97e93421abfd8906f68a          2804951 universe/i18n/Translation-en
+ 6d7e1894ae3eb46d6f4ed45aa6c5af9d4a17f7ff1af21899829b3c5bada1a29b           358264 universe/i18n/Translation-en.gz
+ 1b34d0683a4545b9ccb7a9c5799cc9faa553244b08c8518184323acb5ac977dc           255572 universe/i18n/Translation-en.xz
+Acquire-By-Hash: yes
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEE9uyzdiR07anSG3Aihxkg0ZkbyTwFAmsPCvgACgkQhxkg0Zkb
+yTxRJA/9FXOeg06cbCExkfZ2kPkHhXDWwatwaNt6i0vVcdCUskP84unStuPxsjZK
+Y30kiSXRAwcS/CLxfsFRPYb78psjxYwd6s/CekGMH7c/VrgRpImYVjZ4qIgxyayW
+EQxEQwYcgtwlK/dFcpxCZqf+oYGMgzbmOLAdBNNvn/DquCauQ/Md0ZCNyuEnC4Xe
+rIEDhqyh7KKlbPyQUGJQbTUawtomz3VCYQxlYKyG0r2gTWYQ5S/ry/cwgauQQbFc
+SEszZH7z01JrKVFozsiLefJf/wDr6J1mlIRwojvumilalkhXAZSREHptrcaxJ8ui
+6f28jIuenZOzZYmskSSb9PwbFJLgMcovqdrl4B5u9ZMWy1JRr5Tdvs6Bm5EEK9nn
+/6PLbj8apyWdmVw7TL2ciNhUPQ+XKE6bQbM+PxdoDTuul111aTBrjnzys0ArYuAo
+yAFbt6zB9XQeJaARPSoWwpO3yhWZM7GH6DHgFRzboYiDZvybYcuR7GLJfA6VShJB
+mVrN/zB1KooCVdgOAYmwyWvv6LKJFL6+S3/qtfiOIHwPhH/uCHTPXPAWrgRxuoj/
+BUjRmDxs5KqFTVAvnwZnmSqBySt4aGiKxD9pVDixLAnunxBfUlwNx7zqMbCHrdiR
+LZ1BiXSA5m57SP+4Aq3Y/gkLvUbvwkj6olpiG010x6KGSufuJWE=
+=eHcE
+-----END PGP SIGNATURE-----

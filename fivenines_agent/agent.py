@@ -17,6 +17,7 @@ except ImportError:
     systemd_watchdog = None
 
 from fivenines_agent import journal_policy
+from fivenines_agent.apt_state import AptStateWorker, apt_requested, dry_run_payload
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
     COLLECTORS,
@@ -74,6 +75,11 @@ refresh_permissions_event = Event()
 # abandoning it. Bounded so a wedged/slow Docker daemon cannot hold the agent
 # past systemd's stop timeout (which would escalate SIGTERM to SIGKILL).
 IMAGE_INVENTORY_JOIN_TIMEOUT = 10
+
+# Seconds to wait for the apt state worker at shutdown. Shorter than the
+# image-inventory bound: it is a daemon thread whose read in progress is
+# bounded by its own command timeouts, so shutdown need not wait for it.
+APT_STATE_JOIN_TIMEOUT = 5
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
 # observation (including a real token already set when the agent restarts)
@@ -203,6 +209,10 @@ _DRY_RUN_CONFIG = {
     # WireGuard/Tailscale payload -- the docker lesson two entries up.
     "wireguard": True,
     "tailscale": True,
+    # The apt state (agent #347): read once and printed under data["apt_state"]
+    # in --dry-run only. Outside dry-run it is POSTed to /apt_state by its own
+    # worker thread, never carried in /collect.
+    "apt": True,
 }
 
 
@@ -229,6 +239,9 @@ class Agent:
     # partially-constructed instances (tests) from raising in
     # _resync_systemd_runtime before __init__ has run.
     _last_systemd_cap_state = None
+    # Set in __init__; the class default keeps partially-constructed instances
+    # (tests) working through _cleanup and _handle_apt_state.
+    apt_state_worker = None
 
     def __init__(self):
         setup_signals()
@@ -311,6 +324,15 @@ class Agent:
             )
             self.image_inventory_uploader.start()
 
+        # The apt state (agent #347): its own worker thread and endpoint, idle
+        # until the server's config carries the top-level `apt` key. Hourly,
+        # off the collection loop (WatchdogSec=90).
+        if self.synchronizer is None:
+            self.apt_state_worker = None
+        else:
+            self.apt_state_worker = AptStateWorker(self.synchronizer.send_apt_state)
+            self.apt_state_worker.start()
+
         # Set to True after SIGHUP so the next systemd_inventory_sync resends
         # the full snapshot regardless of hash equality.
         self._systemd_force_resend = False
@@ -367,6 +389,10 @@ class Agent:
                     # hosts too.
                     self._apply_config_driven_refresh(self.config)
                     if not self.config.get("enabled", False):
+                        # The apt state worker schedules itself: tell it the
+                        # host is off, or it keeps reading and posting.
+                        if self.apt_state_worker is not None:
+                            self.apt_state_worker.update({}, False)
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -390,6 +416,7 @@ class Agent:
 
                 self._collect_metrics(data, start)
                 self._handle_image_inventory(data)
+                self._handle_apt_state(data)
 
                 if wd is not None:
                     # Second feed before the synchronous POST phase: packages +
@@ -616,6 +643,18 @@ class Agent:
             image_map,
             socket_url,
         )
+
+    def _handle_apt_state(self, data):
+        """Hand the tick's config to the apt state worker, which reads and
+        posts on its own schedule; in --dry-run (no worker), read once and
+        print the payload with the tick's data."""
+        journal_readable = self.permissions.get("journald")
+        if self.apt_state_worker is not None:
+            self.apt_state_worker.update(self.config, journal_readable)
+        elif apt_requested(self.config):
+            data["apt_state"] = self._collect(
+                "apt_state", dry_run_payload, journal_readable
+            )
 
     def _systemd_inventory_sync_with_telemetry(self):
         # POSTs to /systemd_inventory; skip in --dry-run (no synchronizer to
@@ -868,6 +907,9 @@ class Agent:
                     "abandoning it (extraction will not resume)",
                     "info",
                 )
+        if self.apt_state_worker is not None:
+            self.apt_state_worker.stop()
+            self.apt_state_worker.join(APT_STATE_JOIN_TIMEOUT)
         # Tear down the persistent MQTT clients (loop_stop + disconnect) so no
         # paho network threads leak past shutdown. No-op when MQTT was never
         # configured (the manager singleton is still None).

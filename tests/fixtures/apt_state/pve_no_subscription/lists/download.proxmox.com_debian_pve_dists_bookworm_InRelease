@@ -1,0 +1,30 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64
+Changelogs: https://metadata.cdn.proxmox.com/download/changelogs/pve/dists/bookworm/@CHANGEPATH@.changelog
+Codename: bookworm
+Components: pve-no-subscription pvetest
+Date: Wed, 26 Aug 2026 17:56:10 +0000
+Label: Proxmox Debian Repository
+Origin: Proxmox
+Suite: stable
+SHA256:
+ 10ba3a59fcb52e40ae5c42b7d03f8d976a6649073d411f860b42d301b1185db3          2369171 pve-no-subscription/binary-amd64/Packages
+ 9cf5068f7b9ffd85ba4e7a0f28e2c6212ae45bbba263025d75c64113df3ca592           407035 pve-no-subscription/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEE9OE2xnzc5Brm3m/IEUCvj2OeDDkFAmqPKL8ACgkQEUCvj2Oe
+DDkGEg//SOUYSEgqj+SgEWZNo+yuDC06R8Oy1no6memuaLupoDCl9WfsjcmDe0Ih
+aYtH35P9vUW76FvGItOIFV2CcXO4U11ntqt+rCpEHHNUyCuEdy6B0dZ9Es7XrO76
+S/rt6QToghciLr6Iti753zE9tThE1wCHJCkbabHTLrlBh9fRijvCILd5UK3a3SHa
+80ULWuF4RTXzYEmK5gF5D2g9QQlCetRvuZ+djxMYQOVRkQQCVEGPn9LjPog/JivT
+B+cUjOEnEQDJCTm9fIUTFpIpAb3D7tjnqhN4H300/b/0/1t205j05ZvxcVJDXji4
+KW45AHO9a1Qb34VAzRbQPXtcr5HWP116lsY+IpJVhKPA4iP8ma9hE0B++bDDdQ7c
+vqr6nLmVaiw9MTg2ujitBGNYlaME07cWyG5IzTQ5beVQIVgJ/Ek79F4SgDQBFya/
+9+z55ALnncl2uPcZvXPSasL0f1e12QLEWPV8MgWcUiKGreN9iVlLh3w2S41fjlqW
+N/qU5ymXQqZ306yF6gqoe/4HrwiErtEYDN7aYzyDAc/jN9w+pFoP2hFbCr0e5ZQg
+Gq81qiJtOXQzs2blMt71tYVLH/SARRjYV3+6dp1XklBQ+48X7hWUYiUho266LfgK
+gsxmu/UambiWiOgtOSns+Z+rg3K7amrgCDzy9I+CT2uW3Vby9eA=
+=iH26
+-----END PGP SIGNATURE-----

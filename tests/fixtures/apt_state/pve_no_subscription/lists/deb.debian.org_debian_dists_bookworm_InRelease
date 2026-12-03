@@ -1,0 +1,99 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Debian
+Label: Debian
+Suite: oldstable
+Version: 12.15
+Codename: bookworm
+Changelogs: https://metadata.ftp-master.debian.org/changelogs/@CHANGEPATH@_changelog
+Date: Sat, 11 Jul 2026 10:16:37 UTC
+Acquire-By-Hash: yes
+No-Support-for-Architecture-all: Packages
+Architectures: all amd64 arm64 armel armhf i386 mips64el mipsel ppc64el s390x
+Components: main contrib non-free-firmware non-free
+Description: Debian 12.15 Released 11 July 2026
+SHA256:
+ d4e5405674b1265acd7945072795e93f59f65e8cf35e7d0d30f87b8c0c9d34f1    93822 contrib/binary-all/Packages
+ 26af8f184519b6d18657cc09b0d5cd7567e54057fcb1c27ee79e2feef61c56d2    27347 contrib/binary-all/Packages.gz
+ ab52e30b172d586dda8f08db9e6acd037a3989f376a544d8eb09c95ea3fac43d    24104 contrib/binary-all/Packages.xz
+ ae8b470edbeff0dd8b4590cd5b343c7772781d53043febbbbf0da39b6a15700c      121 contrib/binary-all/Release
+ 4f6eb40ba4b9b03f860cc6304ebad81360049c9fb317d63b9ea928ab9d7a7e34   231032 contrib/binary-amd64/Packages
+ e77a99dbfecc1711e76041c3bc3a93ef234e5b466b7fbc7d41947025b648ffad    64763 contrib/binary-amd64/Packages.gz
+ 0b0cd0be7afe97b48e1f593e40d471cc673c576408d5513b3eee0bae4b28e52f    53480 contrib/binary-amd64/Packages.xz
+ 350f9719c7039cf3a513ab13f323b7c46d97780ae5123022cc016ab75838116d      123 contrib/binary-amd64/Release
+ 43e0a5ca4408a5073c63f898562b868d1c2a6de0780e1ff611fbe861c7271bfa   193596 contrib/binary-i386/Packages
+ 030b831c11dcee6e0cc5ec79e7987fa9500776babb2b0ebbc1a0a2ff0538d18f    54901 contrib/binary-i386/Packages.gz
+ 44d199c263302b5cc7265703d1ca3e80c9896006e74bf347157a488e362d224e    45964 contrib/binary-i386/Packages.xz
+ 4e5004cf3fb7f4c97d71f486807f25bf79a0cb947facb39bf90e5672e4fc9843      122 contrib/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/debian-installer/binary-all/Packages
+ f61f27bd17de546264aa58f40f3aafaac7021e0ef69c17f6b1b4cd7664a037ec       20 contrib/debian-installer/binary-all/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/debian-installer/binary-all/Packages.xz
+ ae8b470edbeff0dd8b4590cd5b343c7772781d53043febbbbf0da39b6a15700c      121 contrib/debian-installer/binary-all/Release
+ 8a0cf75b847f5d616b9d8c8070d0c2e23ef41baa91747a4d17d9435451959e10      526 contrib/debian-installer/binary-amd64/Packages
+ a31a153aca13f370d40f00f08583fe87915272d962eccdd80780cced4bec543f      373 contrib/debian-installer/binary-amd64/Packages.gz
+ 70fcd0ee50d8ae68b17c1b6972ba43e3b80ea8df06141fadd73043035faba3af      448 contrib/debian-installer/binary-amd64/Packages.xz
+ 350f9719c7039cf3a513ab13f323b7c46d97780ae5123022cc016ab75838116d      123 contrib/debian-installer/binary-amd64/Release
+ 8776b09d7e0ff20f27631a8c4d210cf7e7b2400c92e1e0a214b9371af832c09b      524 contrib/debian-installer/binary-i386/Packages
+ 9bb9c64ce8ac0a288e70406507a1302ec44010bc32fcea305d2a98e018f4cc7d      376 contrib/debian-installer/binary-i386/Packages.gz
+ adc34ec7744cec942bb5d13aa5fce0b86f00838c37ca77545a45f4d5fa13e84c      452 contrib/debian-installer/binary-i386/Packages.xz
+ 4e5004cf3fb7f4c97d71f486807f25bf79a0cb947facb39bf90e5672e4fc9843      122 contrib/debian-installer/binary-i386/Release
+ 47ee8b7bb1f2b09f04eff52d9a4e402e0d06d2c33c5faad53d35d15cba23511a   186212 contrib/i18n/Translation-en
+ 728887cd3093d9132bed5ef94fafb0e8a517067908c7f0c35f3d00da76c59abb    48396 contrib/i18n/Translation-en.xz
+ bc442eb8e8251796e139748da1872c050e2d1e93f55655100357f2e68364caf5 22526615 main/binary-all/Packages
+ 0da67deb70b1e1258897da92f4476b5bf278400fd078516402a2cf0d48027474  5699244 main/binary-all/Packages.gz
+ 743228b0bd99db92c91c5c133952cea0ff0c93a2b5b47a058973f3cab40d6481  4231936 main/binary-all/Packages.xz
+ 06896db16fea7254996488599dba0e2e7c5b4a294ef55343812be6278ef75201      118 main/binary-all/Release
+ 515e692f2c4121c6fcec444ef100cc18f79a991910615f3a88c8b7becfc94d2f 50060337 main/binary-amd64/Packages
+ 6777ea16514725f9427f48c240d92e0a6b8496138e37a1491d8597e66774e309 12084798 main/binary-amd64/Packages.gz
+ 9e0b5aabb2465b3d2e7a7fe27f9913846277833f7a2826e7767acccff5b588c5  8790396 main/binary-amd64/Packages.xz
+ 041dbfb69308fe81f3a1d8c2dd2738e8bf0772332221a16c0627c3bbea788abd      120 main/binary-amd64/Release
+ 733538cf9b9891118dbdf33d61366e9d5e6263e9e2bb37fc608badc3edd7a035 49325351 main/binary-i386/Packages
+ 8c25c858bfb3960897477db2729204fbabdaf08c6b8f2cb0e4409ebd7f47dffb 11927458 main/binary-i386/Packages.gz
+ 900739f3ad35b689d23f4a97ee2dc7943bebb3763c7c41f9a03072d639444e4d  8681800 main/binary-i386/Packages.xz
+ 533e3d1e39829b900da4131df139ebb05433be0ee5eda763209dc8228803aacf      119 main/binary-i386/Release
+ 5bd50d801d4749065016dd26fe2d950972666dfd2347128de17e08f67e7f5431    61558 main/debian-installer/binary-all/Packages
+ 4dda32c371b88bbf19ccf6526989df4eb4546dc1696b6df1aca39b06000779e7    16622 main/debian-installer/binary-all/Packages.gz
+ 1850c066e7c8c106a3fdb0c348b75e3fbc16682431274328457824efae817798    14592 main/debian-installer/binary-all/Packages.xz
+ 06896db16fea7254996488599dba0e2e7c5b4a294ef55343812be6278ef75201      118 main/debian-installer/binary-all/Release
+ 19db7b4b60e5fc5cd5a91c2ec4c92d01fe550a16b4ff780fb3df72155c76cfec   273768 main/debian-installer/binary-amd64/Packages
+ 83e1e49942456682e0b305188df10f7b97032aa426673845aa66e7c678196085    67956 main/debian-installer/binary-amd64/Packages.gz
+ 4abc146a946db71e9b5214b0eeca0a5e61297a76c2cd1ab9a3840b9ff363c1f8    55152 main/debian-installer/binary-amd64/Packages.xz
+ 041dbfb69308fe81f3a1d8c2dd2738e8bf0772332221a16c0627c3bbea788abd      120 main/debian-installer/binary-amd64/Release
+ eaefd67d73191b6615590fe9b5a681235a9d38d57f3d7f83faf0620a315d9233   347961 main/debian-installer/binary-i386/Packages
+ 0b4c6422a7e31035fc6a615d36e8ab69413c60a4535b441973da6a6eb11f276b    77713 main/debian-installer/binary-i386/Packages.gz
+ bf03b83898c6cceb94bd7323a8ed7e5d8cd7a1b71439f341f78b299f1b462025    62980 main/debian-installer/binary-i386/Packages.xz
+ 533e3d1e39829b900da4131df139ebb05433be0ee5eda763209dc8228803aacf      119 main/debian-installer/binary-i386/Release
+ 62f59c3cdca9786e4f7adf9002f9f5729a684adcb4667e58e448dec9b5a46c7f 32699363 main/i18n/Translation-en
+ a3d4a0bfd8e9242810b0885eda7c1a6e05dac15b333ddbaab03ba56f2dfa4bf0  6107304 main/i18n/Translation-en.xz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEETLUBkCB7R1ij9zp5btDnuCZD4TEFAmpSGCcACgkQbtDnuCZD
+4THXaBAAwX9BACRAXkpsdDyyeAirQNNZ2oMlyl3LkIqSVD7qL4y2vHuBfHEdGOwe
+C9zbNSIivfH+G5LDf55g2ppEoo0ayaQjqtDNT/Ob2LtPLn4RN88FVrFG7zL4tdmA
+GKzZtVHd3OrXfKk8q9x2x7Ctkkb0+EADcQesXemzjrIIpnQr3ng91sOZUj9eGz2P
+b9IRlXaW6QeJdJYjZeXDMvj8ik+eSpOIqZUWq0mgFJBWtpWVCF2zoSpS/pL7aviF
+inGSlUN6btZbGc3WgF85Vwc1p4OdkPpLcLmPN0pShkX7Tn8I4BC5/TsqK9Fj8Nm6
+qlR0RP/nBJboEHB6WZGmnwvXeVYhCsVXWumqL0WHv5KIdAdwe5Rubq2Rb9BaTAl7
+MXACEZ6TUYA6evJK7mhDxBnpjMn0cB4BW5Vv9nm2iKKJ43lJJCGSHIHOizagFQXj
+cr74tSfXvRlaSIsZ6prlNbGQI2YFT+GawFp7kH50VHZwqT2U1HYE+/VexYHePc08
+T8qkV81eLe0b0HFc1WVlA39aOCIlCRBo0Tm/snt5KuEqKZ2eULkAxfeIX+0uxbkr
+FO84mulgi6cB8D55PFMWzy9q3cT22dFzMqeSsgerGg6PLIw+kaYYa6n77noPZVyx
+qfnYJDv6MXMPWks4/SWiLQ3Sj50O/G9XB3XyU0wT9iGDN9wnNpOJAjMEAQEIAB0W
+IQS45fExdtKnp1IgAoB426O8R+8iZQUCalIYKAAKCRB426O8R+8iZUpUD/0dvXU1
+c8PKltI+bTY4NXDXTyKyHnD+lUwpLSGCB3lj7LySSUmbrZKnAb+JZjKTXvSdMDt/
+sbZphMYXRhSle8hIbwIkSJCF+WOvWym5p46/6h5EhETWifrwOoVy1Zn/nAkyx1Sz
+BeGKo86HDCuUQgHrPxehGWZD3C6UMKGgvMB967wnJSasOsTCKdV6LZOrFlqXR2E6
+okUjdXeqVBp1ToAuiLuGS/MmWg5fBfgYgqMYzbBUZwd9hIDejI0GBc/2kNHj+S+b
+SFIJEn7w11zHLNX3qA/Cs8xq8BwtHQtFFVnAYqXwtWmAhrmp7kJqetZ6e1PVylfE
+nXqfBzl3cTn9Va3tRBdQBH2oOu28gkO8JreTKs8dCblgrQKQsEBil6X+qGCgS5bh
+exA5xOeXIGjlc8QYIkJTER8bOFgAiWc5Akfh9dPzeut8pA0bSM2a2xJMAu2FuDm1
+Ia18TATIi3h1cUDWQRM6in70eXp2mvWNo60n1ORs0Vb/+F8yxm0dvIPiqr6Vih36
+LNCfpen3RawlJD9wnU3Y3iDnUaIilI/Qr48mGU7L+Y1FJxxIGo+OZWSe9gwbPuff
+IA0rHST6zbTHGn+yF54k4AwakaBEVCH5BuelxLkbwPgZ9edoZYMoczQZHsr1FmP4
+CpGs9/aeTYbyIkMhRBzYN03jd9dL4qxpX1SD2Yh1BAEWCAAdFiEETWT+wRnCApBn
+1ueR+NJYW4eD1IEFAmpSGJUACgkQ+NJYW4eD1IG8uQEAtZWA63vf24eoNNG/YXQL
+3BJzo4eTcsweHdXppfC69HoA/3EPyWgCtvjmf9Ci+oGwl22nIqZ7nboi//4mgrEx
+6ecH
+=AfjX
+-----END PGP SIGNATURE-----

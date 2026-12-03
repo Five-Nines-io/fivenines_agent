@@ -9,8 +9,9 @@ the first autouse fixture resets every such cache before each test.
 The next two keep the suite off host state it would otherwise read: the
 operator's journal allowlist under CONFIG_DIR, and the host's own IPv6
 configuration (get_ip(ipv6=True) short-circuits when there is no routable
-IPv6 address, which is most CI runners). The last starts every test in the
-default run mode, whatever the shell running pytest exported.
+IPv6 address, which is most CI runners). The next starts every test in the
+default run mode, whatever the shell running pytest exported, and the last
+keeps dry-run ticks off the host's apt and the network.
 """
 
 import os
@@ -18,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import fivenines_agent.apt_state as apt_state_module
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.docker as docker_module
 import fivenines_agent.fail2ban as fail2ban_module
@@ -62,6 +64,9 @@ def _reset_process_caches():
     # The sudo calls refused in an earlier test must not be skipped in this
     # one: a fresh memory, read from this test's CONFIG_DIR on first use.
     sudo_refusals._refusals = sudo_refusals.SudoRefusals()
+    # apt_state's abandoned command and repository-check workers.
+    apt_state_module._stalled_command = None
+    apt_state_module._stalled_fetches = {}
     yield
 
 
@@ -117,7 +122,20 @@ def _default_run_mode(monkeypatch):
     """
     monkeypatch.delenv("DRY_RUN", raising=False)
     monkeypatch.delenv("LOG_LEVEL", raising=False)
+    monkeypatch.delenv("APT_REPOSITORY_CHECKS", raising=False)
     monkeypatch.setattr(cli, "_args", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_apt_read(monkeypatch):
+    """A dry-run tick reads the host's apt state and checks its repositories
+    over the network (agent #347). Agent tests run dry-run ticks: give them a
+    canned answer. tests/test_agent_apt_state.py patches it back per test,
+    and tests/test_apt_state.py calls the module directly."""
+    monkeypatch.setattr(
+        "fivenines_agent.agent.dry_run_payload",
+        lambda journal_readable: {"status": "unavailable"},
+    )
 
 
 @pytest.fixture

@@ -1,0 +1,3 @@
+{"__REALTIME_TIMESTAMP": "1796068800000120", "_SYSTEMD_UNIT": "pve-daily-update.service", "SYSLOG_IDENTIFIER": "pveupdate", "MESSAGE": "update apt database failed: command 'apt-get update' failed: exit code 100"}
+{"__REALTIME_TIMESTAMP": "1796068800098000", "_SYSTEMD_UNIT": "pve-daily-update.service", "SYSLOG_IDENTIFIER": "systemd", "MESSAGE": "pve-daily-update.service: Deactivated successfully."}
+{"__REALTIME_TIMESTAMP": "1796155200004400", "_SYSTEMD_UNIT": "pve-daily-update.service", "SYSLOG_IDENTIFIER": "pveupdate", "MESSAGE": "update apt database failed: command 'apt-get update' failed: exit code 100"}

@@ -1,0 +1,83 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Debian
+Label: Debian
+Suite: oldstable-updates
+Version: 12-updates
+Codename: bookworm-updates
+Date: Tue, 01 Dec 2026 20:23:29 UTC
+Acquire-By-Hash: yes
+No-Support-for-Architecture-all: Packages
+Architectures: all amd64 arm64 armel armhf i386 mips64el mipsel ppc64el s390x
+Components: main contrib non-free-firmware non-free
+Description: Debian 12 - Updates
+SHA256:
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/binary-all/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/binary-all/Packages.xz
+ 85b8af9e3c64d88c0fe1088444595e870e0cc4a83d620568fa20b6ffcd1ea1ea      134 contrib/binary-all/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/binary-amd64/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/binary-amd64/Packages.xz
+ 20512837e47bdaacf5f141786680ef66abf93226f44c50d690d3bd110be6dbb3      136 contrib/binary-amd64/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/binary-i386/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/binary-i386/Packages.xz
+ 9aa34839eee6b6d04d0ea78976d2be9651865b1cfd06fcc96122761e5688bed5      135 contrib/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/debian-installer/binary-all/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/debian-installer/binary-all/Packages.xz
+ 85b8af9e3c64d88c0fe1088444595e870e0cc4a83d620568fa20b6ffcd1ea1ea      134 contrib/debian-installer/binary-all/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/debian-installer/binary-amd64/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/debian-installer/binary-amd64/Packages.xz
+ 20512837e47bdaacf5f141786680ef66abf93226f44c50d690d3bd110be6dbb3      136 contrib/debian-installer/binary-amd64/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/debian-installer/binary-i386/Packages
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/debian-installer/binary-i386/Packages.xz
+ 9aa34839eee6b6d04d0ea78976d2be9651865b1cfd06fcc96122761e5688bed5      135 contrib/debian-installer/binary-i386/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855        0 contrib/i18n/Translation-en
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275       32 contrib/i18n/Translation-en.xz
+ 5229772da135f74f35c39612e0a641caab6efbae992d035278ec9a8a07489e2c     4698 main/binary-all/Packages
+ 70bcac4a3e2c0a3366ad6a6c9663e68fde15d653916c8c33691289cfa313ea76     1772 main/binary-all/Packages.xz
+ 77a4dc7f8db8caa4ea3094ad90235ca3938adc31ce4fa17c0cbaca1ed598d771      131 main/binary-all/Release
+ 80a1f6ee524222c49f230fc5700d00f946d0a47eb5258180106dd03df126e16a    32757 main/binary-amd64/Packages
+ 87e7e94047fb7fb6f4ceecc7022d4bee55b66031cc2a7666d3196f3e0aabb846     6924 main/binary-amd64/Packages.xz
+ a524da119d77106b8b570b9fde05319451dc39ce6e7c9ab0c0bf9833e1d61afc      133 main/binary-amd64/Release
+ c27ce9645504a9516a5d2325a927a328badd475b878c7950037c48b5a9fe55dc    32677 main/binary-i386/Packages
+ e11d9e8aa8cbf0dc373f8d3666139a779fcadaa368c71bb898afb91eadde4234     6924 main/binary-i386/Packages.xz
+ 61b05bd62d58244496a2f9f0b060d3948b04caa14b813310dd0ff016070897b8      132 main/binary-i386/Release
+ 5b76fb77ebc21078b4828fa883e8ad64e7e6fda46aeaa15b7da2121ff86cdbda      477 main/debian-installer/binary-all/Packages
+ 2a1568e32b34df598e689214a3daf08bf15297cf72fbd0bbb10b8168a6014880      400 main/debian-installer/binary-all/Packages.xz
+ 77a4dc7f8db8caa4ea3094ad90235ca3938adc31ce4fa17c0cbaca1ed598d771      131 main/debian-installer/binary-all/Release
+ 4fdcf59a44e50b2d413671c6ffdbf6cf2faa606fc6ac159191bfd8cea560ae23     2781 main/debian-installer/binary-amd64/Packages
+ d52953d066edb0870360ea6fcbd4d4e0ba993a4f134de7cb8e87682eb60f9621     1028 main/debian-installer/binary-amd64/Packages.xz
+ a524da119d77106b8b570b9fde05319451dc39ce6e7c9ab0c0bf9833e1d61afc      133 main/debian-installer/binary-amd64/Release
+ ca2390d2f9053cb0f5b5e60627c603565ab5f461932dfce1555375a54bc00e44     2773 main/debian-installer/binary-i386/Packages
+ f82d0f2af3c55d401239537117a12b237d3d9490aee54178886bed70c8e7b582     1028 main/debian-installer/binary-i386/Packages.xz
+ 61b05bd62d58244496a2f9f0b060d3948b04caa14b813310dd0ff016070897b8      132 main/debian-installer/binary-i386/Release
+ 52edbfef53efc3cd63be215be8ad12999f146d0b50484ae54d8ce78ba1abc5a5    21795 main/i18n/Translation-en
+ d1b635aae316076f1a8b32c12f1da0c3247ca0de0ac0a1d0af5d2d9e89af0a94     5448 main/i18n/Translation-en.xz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEETLUBkCB7R1ij9zp5btDnuCZD4TEFAmsPLOEACgkQbtDnuCZD
+4TGWFBAApDIN9g7YxdOgWH3WQgWAhIk/vqEW6zkWxdbaYlUiPjGa1PDwuFgtih3L
+vJRFDvQY39CNuFGYtfn9cp7tbMht0qJp7VZlcOzJ/IbPtUZL9gXG6wkMoQ2eukJU
+OCgfuC2vbsgL/20FDF/65pCO40RlmRPB8RfrjjpK9n8j31HpVYDlQhC5yZLnmzT/
+dYgSdU/ai1J9WrYZoWXWOIWg6WNQmdWzO1+RECadjRUDSKSkcFNRIqfmfipj1iTB
+p2aabDhDQfISvV8k7b2wdMQWD0mIedyktW0gW+0VvV+uH1mSa8kQLhUNRPpuQ001
+/IO9hEPLabaaCCxkINbm/OIbPtxaONPb+LhBTZMzTGMChb8WI8f1N0pB7KfMIAOj
+P4GlX1Udyt0/OMAviefz/EdQ6+mUNyKU4+DhG8m7Q6Oq2jwIz+W5l1BjSy52vkem
+semONG0oK+FvSqdU1ZUjvoIvfPA733UbnIq1CPzC7BrTppTa8xnP9euEXK80Bziv
+ot8m2EfWjgWXZFS3yi7CoDfxp1xeNGVLhxl92YoicAw1SkIRW0UE+IvQ8QuGy0DZ
+KS8zzwCCp0ZdmJ9nDnLIRTZLYX+if9Pl0Bq4SoJmSGDMfGG0OomgOI9OwbcbcbMg
+FExH+4sn7pp8BeOTWYYHy0+75Hwdodbjq2zOn5KYD4KtaUqLLLqJAjMEAQEIAB0W
+IQS45fExdtKnp1IgAoB426O8R+8iZQUCaw8s9gAKCRB426O8R+8iZVbpEACcgVxP
+Bj/1RvOzM3dT8tR9kCddBf72wjHauEG2kBm504hLDO/rBqeC3ybzhyJFethnJ3ZY
+/UfY0ZV4P9t0vnGunNhvtBajxhz/cP35RmaV+K0AISo8BL5oSfUHAOvU2hXilYEa
+a8YzAwTfRiAIyd4w6+z47bJiLSvnFKxNxD2Y039KfVcQ4dScF8scpiCqy8Wm8tv1
+Bz5N0XKFnHH59p03jjXE95EOXDLalL9bQR43Il3zgcnta0aRnwxLDpTyP+P1T8XA
+qK7JERClwTqLsqoJYkkRtceu+veSAvolwl2kbRSOkER1zqA30OO7BRmaZWqFgejj
+VBDNurr5EO0HCLYwxOq1a2w6jDBGO92iiRj6+IrLb6WdkPshCagYKKHvmN1MljZW
+nZLXk27tLNQQVivElwCybYTKOSZTLmf+9/nukpvWPUxg05E+huFFk5TXfUBz5y84
+/jqMW623CzMVPQ2ReHl8S99Zx4a3xaHPNZiC6MeOHfi0+4eQ0LRBFJus+93FX2Fb
+jSg3SR7cu5UmdZ5FpFswzA3hoXD29VljLTJm0uMBY+9CdbkeZtt96gJMIqqQT/fS
+0FE+uthNcDEmee+lVswjHyrRTox5bhxxZAr9tm3RrxoHqaqS7YmX8sacGNvAieiF
+vg6YEM1nePAge8WvZJRjXqghaiABPg03YCLRhQ==
+=StHa
+-----END PGP SIGNATURE-----

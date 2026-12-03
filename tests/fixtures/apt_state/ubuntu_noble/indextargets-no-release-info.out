@@ -1,0 +1,837 @@
+MetaKey: Packages
+ShortDesc: Packages
+Description: file:/srv/local-debs ./ Packages
+URI: file:/srv/local-debs/./Packages
+Filename: /var/lib/apt/lists/_srv_local-debs_._Packages
+Optional: no
+KeepCompressed: yes
+Base-URI: file:/srv/local-debs/./
+By-Hash: yes
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: ./
+Repo-URI: file:/srv/local-debs/
+Site: file:/srv/local-debs
+Sourcesentry: /etc/apt/sources.list.d/local-debs.list:1
+Target-Of: deb
+
+MetaKey: en
+ShortDesc: Translation-en
+Description: file:/srv/local-debs ./ Translation-en
+URI: file:/srv/local-debs/./en
+Filename: /var/lib/apt/lists/_srv_local-debs_._en
+Optional: yes
+KeepCompressed: yes
+Base-URI: file:/srv/local-debs/./
+By-Hash: yes
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: ./
+Repo-URI: file:/srv/local-debs/
+Site: file:/srv/local-debs
+Sourcesentry: /etc/apt/sources.list.d/local-debs.list:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 Packages
+URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/apt.postgresql.org_pub_repos_apt_dists_noble-pgdg_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-pgdg
+Repo-URI: https://apt.postgresql.org/pub/repos/apt/
+Site: https://apt.postgresql.org/pub/repos/apt
+Sourcesentry: /etc/apt/sources.list.d/pgdg.list:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: https://apt.postgresql.org/pub/repos/apt noble-pgdg/main all Packages
+URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/main/binary-all/Packages
+Filename: /var/lib/apt/lists/apt.postgresql.org_pub_repos_apt_dists_noble-pgdg_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-pgdg
+Repo-URI: https://apt.postgresql.org/pub/repos/apt/
+Site: https://apt.postgresql.org/pub/repos/apt
+Sourcesentry: /etc/apt/sources.list.d/pgdg.list:1
+Target-Of: deb
+
+MetaKey: main/i18n/Translation-en
+ShortDesc: Translation-en
+Description: https://apt.postgresql.org/pub/repos/apt noble-pgdg/main Translation-en
+URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/main/i18n/Translation-en
+Filename: /var/lib/apt/lists/apt.postgresql.org_pub_repos_apt_dists_noble-pgdg_main_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-pgdg
+Repo-URI: https://apt.postgresql.org/pub/repos/apt/
+Site: https://apt.postgresql.org/pub/repos/apt
+Sourcesentry: /etc/apt/sources.list.d/pgdg.list:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu noble/main amd64 Packages
+URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/private-ppa.launchpadcontent.net_acme_tools_ubuntu_dists_noble_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/
+Site: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/private-ppa.list:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu noble/main all Packages
+URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/main/binary-all/Packages
+Filename: /var/lib/apt/lists/private-ppa.launchpadcontent.net_acme_tools_ubuntu_dists_noble_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/
+Site: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/private-ppa.list:1
+Target-Of: deb
+
+MetaKey: main/i18n/Translation-en
+ShortDesc: Translation-en
+Description: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu noble/main Translation-en
+URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/main/i18n/Translation-en
+Filename: /var/lib/apt/lists/private-ppa.launchpadcontent.net_acme_tools_ubuntu_dists_noble_main_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble
+Repo-URI: https://user:s3cret@private-ppa.launchpadcontent.net/acme/tools/ubuntu/
+Site: https://private-ppa.launchpadcontent.net/acme/tools/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/private-ppa.list:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/main all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble/main Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/main/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_main_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/restricted amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/restricted/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_restricted_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/restricted all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/restricted/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_restricted_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble/restricted Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/restricted/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_restricted_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/universe amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/universe/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_universe_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble/universe all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/universe/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_universe_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble/universe Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble/universe/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_universe_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/main all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble-updates/main Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_main_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/restricted amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/restricted/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_restricted_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/restricted all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/restricted/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_restricted_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: restricted/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble-updates/restricted Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/restricted/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_restricted_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/universe/binary-amd64/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_universe_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/binary-all/Packages
+ShortDesc: Packages
+Description: http://archive.ubuntu.com/ubuntu noble-updates/universe all Packages
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/universe/binary-all/Packages
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_universe_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: universe/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://archive.ubuntu.com/ubuntu noble-updates/universe Translation-en
+URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/universe/i18n/Translation-en
+Filename: /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_universe_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://archive.ubuntu.com/ubuntu/dists/noble-updates/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-updates
+Repo-URI: http://archive.ubuntu.com/ubuntu/
+Site: http://archive.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/main all Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/main/binary-all/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: main/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://security.ubuntu.com/ubuntu noble-security/main Translation-en
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/main/i18n/Translation-en
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_main_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: restricted/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/restricted amd64 Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/restricted/binary-amd64/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_restricted_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: restricted/binary-all/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/restricted all Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/restricted/binary-all/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_restricted_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: restricted/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://security.ubuntu.com/ubuntu noble-security/restricted Translation-en
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/restricted/i18n/Translation-en
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_restricted_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: restricted
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: universe/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/universe/binary-amd64/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_universe_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: universe/binary-all/Packages
+ShortDesc: Packages
+Description: http://security.ubuntu.com/ubuntu noble-security/universe all Packages
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/universe/binary-all/Packages
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_universe_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
+MetaKey: universe/i18n/Translation-en
+ShortDesc: Translation-en
+Description: http://security.ubuntu.com/ubuntu noble-security/universe Translation-en
+URI: http://security.ubuntu.com/ubuntu/dists/noble-security/universe/i18n/Translation-en
+Filename: /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_universe_i18n_Translation-en
+Optional: yes
+KeepCompressed: yes
+Base-URI: http://security.ubuntu.com/ubuntu/dists/noble-security/
+By-Hash: yes
+Component: universe
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Translations
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Translations
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+Language: en
+PDiffs: yes
+Release: noble-security
+Repo-URI: http://security.ubuntu.com/ubuntu/
+Site: http://security.ubuntu.com/ubuntu
+Sourcesentry: /etc/apt/sources.list.d/ubuntu.sources:2
+Target-Of: deb
+
