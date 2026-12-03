@@ -669,9 +669,9 @@ def test_kernel_facts(monkeypatch):
     }
     owners = [
         ("k18", "6.1.0-18-amd64"),
-        ("k20", "6.1.0-20-amd64"),
         ("k20b", "6.1.0-20-rt-amd64"),
         ("k20b", "6.1.0-3-amd64"),
+        ("k20", "6.1.0-20-amd64"),
         ("old", "6.1.0-1-amd64"),
         ("noversion", "9"),
         ("unknown", "9"),
@@ -680,8 +680,8 @@ def test_kernel_facts(monkeypatch):
         "running": "6.1.0-18-amd64",
         "running_package": "k18",
         "running_package_installed": True,
-        # k20b's rt-amd64 kernel is another flavour (#348); its 6.1.0-3-amd64
-        # ties k20 on version and loses on release.
+        # k20b's rt-amd64 kernel is another flavour (#348); its 6.1.0-3-amd64,
+        # listed first, ties k20 on version and k20 wins on release.
         "newest_installed": {
             "package": "k20",
             "version": "6.1.85-1",

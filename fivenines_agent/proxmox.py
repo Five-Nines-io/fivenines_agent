@@ -900,7 +900,7 @@ class ProxmoxCollector:
 
         return storage_pools
 
-    # --- backups block (#156) -----------------------------------------------
+    # --- subscription (#348) ------------------------------------------------
 
     def _collect_subscription(self):
         """The `subscription` field: see collect()'s docstring."""
@@ -923,6 +923,8 @@ class ProxmoxCollector:
                 'debug',
             )
         return fields
+
+    # --- backups block (#156) -----------------------------------------------
 
     def _collect_backups(self):
         """Return the `backups` block, computed at most once per TTL.
