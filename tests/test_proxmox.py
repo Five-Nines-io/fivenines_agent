@@ -6,6 +6,7 @@ import socket
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import psutil
 import pytest
 
 import fivenines_agent.proxmox as proxmox_module
@@ -4198,7 +4199,7 @@ def _addr(family, address):
 _INTERFACES = {
     "lo": [_addr(socket.AF_INET, "127.0.0.1"), _addr(socket.AF_INET6, "::1")],
     "vmbr0": [
-        _addr(socket.AF_PACKET, "aa:bb:cc:dd:ee:ff"),
+        _addr(psutil.AF_LINK, "aa:bb:cc:dd:ee:ff"),
         _addr(socket.AF_INET, "10.0.0.5"),
         _addr(socket.AF_INET6, "fe80::5%vmbr0"),
     ],
