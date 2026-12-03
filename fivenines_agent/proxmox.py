@@ -11,8 +11,12 @@ Collects metrics from Proxmox VE clusters and standalone nodes including:
   backup job definitions and guests covered by no job -- everything the server
   needs to answer "has every guest had a backup in the last N hours, whatever
   the target" without a new credential (all four reads sit inside PVEAuditor)
+- Subscription (#348): the subscription status of the node the agent runs on
 """
 
+import datetime
+import platform
+import re
 import time
 
 from fivenines_agent.cache import TTLCache
@@ -106,6 +110,20 @@ NODES_OPTION_MAX_CHARS = 65536
 # so the cache has to live at module level, and a re-pointed config must not be
 # served the previous cluster's block for the rest of the TTL.
 _backups_cache = TTLCache()
+
+# --- subscription (#348) ------------------------------------------------------
+#
+# GET /nodes/{node}/subscription answers every token (pve-manager:
+# `permissions => { user => 'all' }`): `status` always, `nextduedate` only to a
+# token with Sys.Audit on /nodes/{node} (PVEAuditor has it). The status set is
+# pve-manager's return schema; before PVE 7.3 (the switch to
+# Proxmox::RS::Subscription) the same values were spelled 'Active', 'NotFound',
+# 'New', 'Invalid', hence the lower-casing. The key and the server id are never
+# read into the payload.
+SUBSCRIPTION_STATUSES = frozenset(
+    {'new', 'notfound', 'active', 'invalid', 'expired', 'suspended'}
+)
+_DUE_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 
 
 def _scrub_csv(value, max_len=FIELD_MAX_LEN):
@@ -311,6 +329,45 @@ def _record_failure(collection, flag, message):
         collection["error"] = message[:ERROR_MAX_LEN]
 
 
+def _own_node_name():
+    """This machine's PVE node name, or None when it has none.
+
+    PVE names a node after uname's nodename up to its first dot
+    (PVE::INotify::nodename), so on a PVE node this is the node's own name
+    whatever host the configured API is: the subscription endpoint is
+    `proxyto => 'node'`, and another member of the cluster forwards the read
+    to this one. On a machine that is not a node of that cluster the read
+    fails and the subscription reads null, never another node's."""
+    name = platform.node().split('.', 1)[0]
+    return name or None
+
+
+def _due_date(value):
+    """A next due date as PVE writes it (YYYY-MM-DD), else None."""
+    if not isinstance(value, str) or not _DUE_DATE.fullmatch(value):
+        return None
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _subscription_fields(info):
+    """{status, next_due_date} from a subscription answer, None when the
+    answer carries no known status (a read that cannot be trusted is unknown,
+    never "no subscription")."""
+    if not isinstance(info, dict):
+        return None
+    status = info.get('status')
+    if not isinstance(status, str) or status.lower() not in SUBSCRIPTION_STATUSES:
+        return None
+    return {
+        'status': status.lower(),
+        'next_due_date': _due_date(info.get('nextduedate')),
+    }
+
+
 class ProxmoxCollector:
     """Collector for Proxmox VE metrics."""
 
@@ -405,6 +462,13 @@ class ProxmoxCollector:
         a sixth bit would be a migration plus a rollout window in which every
         not-yet-upgraded reporter loses authority. The _storage_config_map
         precedent, applied to a whole block.
+
+        `subscription` (#348) sits outside the flags block for the same
+        reason: {status, next_due_date} of the node the agent runs on
+        (_own_node_name), each reporter its own node, or null when it could
+        not be read (no such node, the API refused or failed, an answer with
+        no known status). Null is unknown, never "no subscription": that is
+        status 'notfound'.
         """
         if not self.proxmox:
             return None
@@ -417,6 +481,7 @@ class ProxmoxCollector:
             'lxc': [],
             'storage': [],
             'backups': None,
+            'subscription': None,
             'collection': {
                 'reachable': False,
                 'cluster_ok': True,
@@ -492,6 +557,10 @@ class ProxmoxCollector:
         except Exception as e:
             log(f"Error collecting storage metrics: {e}", 'error')
             _record_failure(collection, 'storage_ok', 'node listing failed')
+
+        # The node's own subscription (#348): outside `collection` like the
+        # backups block; a failed read is subscription:null, nothing else.
+        result['subscription'] = self._collect_subscription()
 
         # Backups block (#156): deliberately NOT recorded into `collection`
         # (see the docstring). A failure here is backups:null, nothing else.
@@ -832,6 +901,28 @@ class ProxmoxCollector:
         return storage_pools
 
     # --- backups block (#156) -----------------------------------------------
+
+    def _collect_subscription(self):
+        """The `subscription` field: see collect()'s docstring."""
+        node = _own_node_name()
+        if node is None:
+            return None
+        try:
+            info = self.proxmox.nodes(node).subscription.get()
+        except Exception as e:
+            log(
+                f"Proxmox subscription of node {_log_safe(node)} not read: "
+                f"{_log_safe(str(e))}",
+                'debug',
+            )
+            return None
+        fields = _subscription_fields(info)
+        if fields is None:
+            log(
+                f"Proxmox subscription of node {_log_safe(node)}: no known status",
+                'debug',
+            )
+        return fields
 
     def _collect_backups(self):
         """Return the `backups` block, computed at most once per TTL.

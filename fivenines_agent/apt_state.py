@@ -751,9 +751,45 @@ def _running_release():
     return os.uname().release
 
 
+# A flavour segment starts with a letter; a Raspberry Pi build counter
+# (6.1.0-rpi7-rpi-v8: rpi7, then rpi8, ...) is the one letter-led segment
+# that is not one.
+_FLAVOUR_START = re.compile(r"[A-Za-z]")
+_RPI_BUILD = re.compile(r"rpi[0-9]+")
+
+
+def _flavour(release):
+    """The kernel flavour of a release (#348): its '-' segments from the
+    first that starts with a letter, a Raspberry Pi build counter skipped.
+
+    6.1.0-28-amd64, 6.12.38+deb13-amd64, 6.10.6+bpo-amd64 and
+    5.10.0-0.deb10.16-amd64 are amd64 and 6.1.0-28-rt-amd64 is rt-amd64;
+    6.8.0-45-generic, -lowlatency and -generic-64k are three; 6.8.12-4-pve
+    and 5.15.158-2-pve are pve, whatever the package (pve-kernel-*,
+    proxmox-kernel-*, -signed or not); 6.1.0-rpi7-rpi-v8 and
+    6.6.31+rpt-rpi-v8 are rpi-v8, 6.6.31+rpt-rpi-2712 is rpi-2712. A
+    digit-led flavour reads from its first letter-led segment: 686-pae is
+    pae and 686 is '' (still two). Known miss, accepted: mips 4kc-malta and
+    5kc-malta both read malta (the agent ships for x86_64 and aarch64 only).
+
+    A flavour is a fact of the RELEASE, not of the package name that
+    embeds it: keyed on the name, a signed and an unsigned build of one
+    flavour (proxmox-kernel-<r>-signed, linux-image-unsigned-<r>) and
+    pve-kernel-5.15 against proxmox-kernel-6.8 would read as two flavours,
+    hiding the newer kernel a reboot would bring, and a running kernel whose
+    package is gone would have no flavour at all."""
+    parts = release.split("-")
+    for i, part in enumerate(parts):
+        if _FLAVOUR_START.match(part) and not _RPI_BUILD.fullmatch(part):
+            return "-".join(parts[i:])
+    return ""
+
+
 def _kernel(owners, packages):
     """The reboot.kernel facts: the running release, its package and whether
-    that package is installed, and the newest installed kernel package."""
+    that package is installed, and the newest installed kernel package of the
+    running kernel's flavour (#348), null when no other release of that
+    flavour is installed."""
     running = _running_release()
     installed = []
     for name, release in owners:
@@ -766,14 +802,19 @@ def _kernel(owners, packages):
         if release == running:
             running_package = package
             break
+    flavour = _flavour(running)
+    same_flavour = [c for c in installed if _flavour(c[2]) == flavour]
     newest = None
-    for candidate in installed:
-        if newest is None:
-            newest = candidate
-            continue
-        order = compare_versions(candidate[1], newest[1])
-        if order > 0 or (order == 0 and _natural(candidate[2]) > _natural(newest[2])):
-            newest = candidate
+    if any(c[2] != running for c in same_flavour):
+        for candidate in same_flavour:
+            if newest is None:
+                newest = candidate
+                continue
+            order = compare_versions(candidate[1], newest[1])
+            if order > 0 or (
+                order == 0 and _natural(candidate[2]) > _natural(newest[2])
+            ):
+                newest = candidate
     return {
         "running": _scrub(running),
         "running_package": _scrub(running_package),

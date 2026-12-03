@@ -680,10 +680,12 @@ def test_kernel_facts(monkeypatch):
         "running": "6.1.0-18-amd64",
         "running_package": "k18",
         "running_package_installed": True,
+        # k20b's rt-amd64 kernel is another flavour (#348); its 6.1.0-3-amd64
+        # ties k20 on version and loses on release.
         "newest_installed": {
-            "package": "k20b",
+            "package": "k20",
             "version": "6.1.85-1",
-            "release": "6.1.0-20-rt-amd64",
+            "release": "6.1.0-20-amd64",
         },
     }
     assert apt_state._kernel([], packages) == {
@@ -722,6 +724,115 @@ def test_kernel_ignores_removed_packages(monkeypatch):
             "release": "6.1.0-18-amd64",
         },
     }
+
+
+@pytest.mark.parametrize(
+    "release, flavour",
+    [
+        ("6.1.0-28-amd64", "amd64"),
+        ("6.1.0-28-rt-amd64", "rt-amd64"),
+        ("6.1.0-28-cloud-arm64", "cloud-arm64"),
+        ("5.10.0-0.deb10.16-amd64", "amd64"),
+        ("6.10.6+bpo-amd64", "amd64"),
+        ("6.12.38+deb13-amd64", "amd64"),
+        ("6.12.9-amd64", "amd64"),
+        ("6.8.0-45-generic", "generic"),
+        ("6.8.0-45-generic-64k", "generic-64k"),
+        ("6.8.0-45-lowlatency", "lowlatency"),
+        ("5.15.0-1050-aws", "aws"),
+        ("6.8.0-1012-raspi", "raspi"),
+        ("6.8.12-4-pve", "pve"),
+        ("5.15.158-2-pve", "pve"),
+        ("6.6.31+rpt-rpi-v8", "rpi-v8"),
+        ("6.6.31+rpt-rpi-2712", "rpi-2712"),
+        ("6.1.0-rpi7-rpi-v8", "rpi-v8"),
+        ("6.1.0-28-686-pae", "pae"),
+        ("6.1.0-28-686", ""),
+        ("6.6.63-current-rockchip64", "current-rockchip64"),
+    ],
+)
+def test_flavour(release, flavour):
+    assert apt_state._flavour(release) == flavour
+
+
+def _kernel_rows(*rows):
+    packages = {
+        name: ("installed", "install", name, "arm64", version)
+        for name, version, _release in rows
+    }
+    owners = [(name, release) for name, _version, release in rows]
+    return owners, packages
+
+
+# Value: protects=newest_installed names a kernel of the RUNNING flavour only
+# (#348), null when the running release is its flavour's only one;
+# fails_when=_kernel picks the newest of any flavour again (a Pi 5 running
+# rpi-2712 read the rpi-v8 kernel as the newest); why_new=the APT.1 tests
+# had no host with two flavours of the same version; seam=none;
+# no_claim=which kernel the bootloader boots next.
+def test_kernel_newest_within_the_running_flavour(monkeypatch):
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.6.51+rpt-rpi-2712")
+    owners, packages = _kernel_rows(
+        ("linux-image-6.6.51+rpt-rpi-2712", "1:6.6.51-1+rpt3", "6.6.51+rpt-rpi-2712"),
+        ("linux-image-6.6.51+rpt-rpi-v8", "1:6.6.51-1+rpt3", "6.6.51+rpt-rpi-v8"),
+        ("linux-image-6.6.62+rpt-rpi-v8", "1:6.6.62-1+rpt1", "6.6.62+rpt-rpi-v8"),
+    )
+    assert apt_state._kernel(owners, packages)["newest_installed"] is None
+    owners, packages = _kernel_rows(
+        ("linux-image-6.6.51+rpt-rpi-2712", "1:6.6.51-1+rpt3", "6.6.51+rpt-rpi-2712"),
+        ("linux-image-6.6.62+rpt-rpi-v8", "1:6.6.62-1+rpt1", "6.6.62+rpt-rpi-v8"),
+        ("linux-image-6.6.62+rpt-rpi-2712", "1:6.6.62-1+rpt1", "6.6.62+rpt-rpi-2712"),
+    )
+    assert apt_state._kernel(owners, packages)["newest_installed"] == {
+        "package": "linux-image-6.6.62+rpt-rpi-2712",
+        "version": "1:6.6.62-1+rpt1",
+        "release": "6.6.62+rpt-rpi-2712",
+    }
+
+
+def test_kernel_newest_is_the_running_one_when_others_are_older(monkeypatch):
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.8.0-51-generic")
+    owners, packages = _kernel_rows(
+        ("linux-image-6.8.0-49-generic", "6.8.0-49.49", "6.8.0-49-generic"),
+        ("linux-image-6.8.0-51-generic", "6.8.0-51.52", "6.8.0-51-generic"),
+        ("linux-image-6.8.0-52-lowlatency", "6.8.0-52.53", "6.8.0-52-lowlatency"),
+    )
+    assert apt_state._kernel(owners, packages)["newest_installed"] == {
+        "package": "linux-image-6.8.0-51-generic",
+        "version": "6.8.0-51.52",
+        "release": "6.8.0-51-generic",
+    }
+
+
+def test_kernel_flavour_spans_signed_and_legacy_packages(monkeypatch):
+    """A flavour is the release's: an unsigned running PVE kernel, a signed
+    newer one and a pve-kernel-5.15 are all 'pve'."""
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.8.12-4-pve")
+    owners, packages = _kernel_rows(
+        ("pve-kernel-5.15.158-2-pve", "5.15.158-2", "5.15.158-2-pve"),
+        ("proxmox-kernel-6.8.12-4-pve", "6.8.12-4", "6.8.12-4-pve"),
+        ("proxmox-kernel-6.8.12-9-pve-signed", "6.8.12-9", "6.8.12-9-pve"),
+    )
+    kernel = apt_state._kernel(owners, packages)
+    assert kernel["running_package"] == "proxmox-kernel-6.8.12-4-pve"
+    assert kernel["newest_installed"] == {
+        "package": "proxmox-kernel-6.8.12-9-pve-signed",
+        "version": "6.8.12-9",
+        "release": "6.8.12-9-pve",
+    }
+
+
+def test_kernel_flavour_without_the_running_package(monkeypatch):
+    """The running kernel's package is gone (purged): its flavour still comes
+    from uname's release, so a newer kernel of it is still named."""
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "6.1.0-18-amd64")
+    owners, packages = _kernel_rows(
+        ("linux-image-6.1.0-28-amd64", "6.1.119-1", "6.1.0-28-amd64"),
+        ("linux-image-6.1.0-30-rt-amd64", "6.1.124-1", "6.1.0-30-rt-amd64"),
+    )
+    kernel = apt_state._kernel(owners, packages)
+    assert kernel["running_package_installed"] is False
+    assert kernel["newest_installed"]["release"] == "6.1.0-28-amd64"
 
 
 # --- consistency --------------------------------------------------------------
