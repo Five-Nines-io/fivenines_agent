@@ -199,7 +199,12 @@ is CI-verified, not locally-verified). What's solid:
   host - they're standard PowerShell against WMI/ACL APIs).
 - The component layout, file installation, and uninstall removal.
 - The TOKEN-as-hidden-property pattern.
-- The MajorUpgrade element for in-place upgrades.
+- The MajorUpgrade element for in-place upgrades. On an upgrade the installed service is stopped,
+  and its processes waited for, before the earlier release is removed
+  (`StopAgentServiceForUpgrade`; the bootstraps start it again if msiexec fails after that stop), and
+  the package does not use the Restart Manager (`MSIRESTARTMANAGERCONTROL`):
+  its end-of-install exclusive open of the files it registered killed the
+  upgraded agent's first start (#293).
 
 What needs verification on the windows-latest runner (T14):
 

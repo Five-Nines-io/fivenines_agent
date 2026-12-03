@@ -286,7 +286,11 @@ service account password, prefer the account the MSI manages itself.
 Upgrades are in-place: the MSI carries a `MajorUpgrade` element, so installing a
 newer MSI over an older one stops and re-registers the service and rotates the
 MSI-managed service-account password automatically -- no operator credentials
-needed.
+needed. The upgrade stops the running agent before it removes the earlier
+release; if the upgrade then fails, the earlier release stays installed with
+its agent stopped. `setup.ps1` and `update.ps1` start it again, but an upgrade
+run with `msiexec` directly leaves it stopped until the next boot, or until you
+start the `fivenines-agent` service.
 
 #### Domain controllers
 

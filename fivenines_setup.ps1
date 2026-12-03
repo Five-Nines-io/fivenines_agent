@@ -580,6 +580,9 @@ try {
 
 if (-not $applied) {
     Write-Host "Installing (log: $LogFile)..."
+    # Read before msiexec: whether an agent ran that an upgrade's stop could
+    # leave stopped if msiexec then fails (see the failure branch below).
+    $agentWasRunning = @(Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue | Where-Object Status -eq "Running").Count -gt 0
     $msiArgs = @(
         "/i", "`"$MsiPath`"",
         "TOKEN=$Token",
@@ -593,6 +596,17 @@ if (-not $applied) {
         $restartPending = $true
         Write-Warning "Installed; Windows needs a restart to finish replacing files in use (msiexec 3010). See $LogFile."
     } elseif ($exitCode -ne 0) {
+        # An upgrade stops the installed agent before it removes the earlier
+        # release (StopAgentServiceForUpgrade in Product.wxs, #293), outside
+        # any rollback: when that removal fails, the earlier release is still
+        # installed, its agent stopped. Start it again only when it ran before
+        # this msiexec and this run's own log shows that action stopped it:
+        # never an agent the operator had stopped, nor a service another
+        # installer is setting up (a 1618 never ran this package). sc.exe
+        # start returns once the SCM accepts it, so it cannot hang here.
+        if ($agentWasRunning -and (Select-String -LiteralPath $LogFile -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {
+            & sc.exe start fivenines-agent | Out-Null
+        }
         # Continue: under "Stop" Write-Error would end the script with 1.
         Write-Error "msiexec failed with exit code $exitCode. See $LogFile." -ErrorAction Continue
         exit $exitCode
