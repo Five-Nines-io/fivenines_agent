@@ -1098,6 +1098,8 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
         r"\s*if \(\$exitCode -eq 3010\) \{\n\s*\$restartPending = \$true\n"
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
+        # The agent an upgrade stopped is started again first (#293).
+        r'(\s*Start-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue\n)?'
         r"\s*Write-Error [^\n]+ -ErrorAction Continue\n"
         r"\s*exit \$exitCode\n",
         outside,
@@ -1187,7 +1189,7 @@ def test_msi_does_not_use_the_restart_manager():
     assert found == ["Disable"]
 
 
-# Value: protects=the first start of an agent upgraded from a release whose package still uses the Restart Manager (every release up to 1.24.3): that release's own removal registers the files the running agent holds unless the service is already stopped; fails_when=the stop moves into the deferred script (which runs after RemoveExistingProducts), after RemoveExistingProducts, off upgrades, fails the install when it fails, stops waiting or waits without a bound, names another service, or carries a square bracket or brace MSI's formatting would read; why_new=only the Windows E2E upgrades from v1.22.1, and loses the race only some of the time; seam=none; no_claim=that PowerShell stops the service, which the E2E's upgrade.log ("fivenines-agent: Stopped") and its no-unexpected-stop check show
+# Value: protects=the first start of an agent upgraded from a release whose package still uses the Restart Manager (every release up to 1.24.3): that release's own removal registers the files the running agent holds unless the service is already stopped; fails_when=the stop moves into the deferred script (which runs after RemoveExistingProducts), after RemoveExistingProducts, off upgrades, fails the install when it fails, stops waiting or waits without a bound, no longer waits for the WinSW and agent processes to exit (the SCM reads Stopped before they have), loads a cmdlet before PSModulePath is reset to PowerShell's own modules (the action runs as the installing user, elevated), names another service, or carries a square bracket or brace MSI's formatting would read; why_new=only the Windows E2E upgrades from v1.22.1, and loses the race only some of the time; seam=none; no_claim=that PowerShell stops the service, which the E2E's upgrade.log ("fivenines-agent: Stopped") and its no-unexpected-stop check show
 def test_upgrade_stops_the_old_agent_before_removing_its_release():
     wxs = _xml_without_comments(PRODUCT_WXS)
     custom = re.search(r'<CustomAction Id="StopAgentServiceForUpgrade"([^>]*)/>', wxs)
@@ -1215,9 +1217,39 @@ def test_upgrade_stops_the_old_agent_before_removing_its_release():
     command = setter.group(1).replace("&quot;", '"').replace("&amp;", "&")
     assert not re.search(r"[\[\]{}]", command), "MSI formatting reads [ ] { }"
     assert command.startswith('"powershell.exe" -NoProfile -NonInteractive ')
-    assert "Get-Service -Name 'fivenines-agent' -ErrorAction Stop;" in command
-    assert "& sc.exe stop 'fivenines-agent'" in command
-    assert "$s.WaitForStatus('Stopped', '00:01:00');" in command
+    script = command.split(" -Command ", 1)[1].strip('"')
+    steps = [step.strip() for step in script.split(";")]
+    assert steps[:4] == [
+        "$env:PSModulePath = $PSHOME + '\\Modules'",
+        "$s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop",
+        "& sc.exe stop 'fivenines-agent' | Out-Null",
+        "$s.WaitForStatus('Stopped', '00:01:00')",
+    ], steps
+    # Stopped is reported before WinSW and the agent it killed have exited.
+    assert (
+        steps[4]
+        == "$names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'"
+    )
+    assert steps[5] == (
+        "Get-Process -Name $names -ErrorAction SilentlyContinue"
+        " | Wait-Process -Timeout 60"
+    )
+    for name in ("fivenines-agent-service.exe", "fivenines-agent-windows-amd64.exe"):
+        assert f'Name="{name}"' in wxs, f"no installed file {name}"
+
+
+# Value: protects=the agent of an earlier release whose removal fails during an upgrade (#293's stop runs before RemoveExistingProducts, outside any rollback, so that release stays installed with its agent stopped); fails_when=a bootstrap exits on an msiexec failure without starting the service again; why_new=no Windows job makes an upgrade's removal fail; seam=none; no_claim=that Start-Service brings the agent back, which the success path's own Start-Service shows on every E2E
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
+    code = _code(path)
+    failed = re.search(
+        r"\} elseif \(\$exitCode -ne 0\) \{\n(.*?)\n\s*exit \$exitCode\n", code, re.S
+    )
+    assert failed, "no msiexec failure branch"
+    assert re.search(
+        r'(?m)^\s*Start-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue$',
+        failed.group(1),
+    )
 
 
 def _xml_without_comments(path):

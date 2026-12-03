@@ -401,16 +401,27 @@
          release on) registers the files the running agent holds and, once
          this whole install is done, opens them with no sharing while the new
          agent is starting: the race described at MSIRESTARTMANAGERCONTROL.
-         With the service stopped first, no file is held when that session
-         looks, so it registers none and opens none. Immediate, because
-         RemoveExistingProducts runs before the deferred script; it waits for
-         the service to stop (WinSW kills the agent after its 10s stoptimeout)
-         for at most a minute. Return="ignore": a stop that fails leaves the
-         earlier release's own ServiceControl to stop the service, as before
-         this action existed. The command carries no square bracket and no
-         brace, which MSI's formatting would read. -->
+         With the service stopped and its processes gone first, no file is
+         held when that session looks, so it registers none and opens none.
+         Stopped is not enough: the SCM reads it as soon as WinSW reports it,
+         while WinSW and the agent it killed may still be exiting, so the
+         command then waits for every fivenines-agent-service and
+         fivenines-agent-windows-amd64 process to end. Immediate, because
+         RemoveExistingProducts runs before the deferred script, so it runs as
+         the installing user: PSModulePath is reset to PowerShell's own
+         modules before the first cmdlet loads, so no module that user's
+         unelevated processes can write is loaded elevated. It waits for the
+         service to stop (WinSW kills the agent after its 10s stoptimeout) for
+         at most a minute, then for its processes for at most another.
+         Return="ignore": a stop that fails (an upgrade started unelevated,
+         whose immediate actions get the filtered token) leaves the earlier
+         release's own ServiceControl to stop the service, as before this
+         action existed; fivenines_setup.ps1 and fivenines_update.ps1 start
+         the service again when msiexec fails, since an earlier release whose
+         removal failed is still installed, stopped. The command carries no
+         square bracket and no brace, which MSI's formatting would read. -->
     <SetProperty Id="WixQuietExecCmdLine"
-                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); 'fivenines-agent: ' + $s.Status&quot;"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); $names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'; Get-Process -Name $names -ErrorAction SilentlyContinue | Wait-Process -Timeout 60; 'fivenines-agent: ' + $s.Status + ', processes left: ' + @(Get-Process -Name $names -ErrorAction SilentlyContinue).Count&quot;"
                  Before="StopAgentServiceForUpgrade"
                  Sequence="execute"
                  Condition="WIX_UPGRADE_DETECTED" />

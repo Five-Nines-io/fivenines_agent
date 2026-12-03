@@ -613,6 +613,12 @@ if (-not $applied) {
         $restartPending = $true
         Write-Warning "Installed; Windows needs a restart to finish replacing files in use (msiexec 3010). See $LogFile."
     } elseif ($exitCode -ne 0) {
+        # An upgrade stops the installed agent before it removes the earlier
+        # release (StopAgentServiceForUpgrade in Product.wxs, #293): when that
+        # removal fails, the earlier release is still installed, its agent
+        # stopped. Start it again; a no-op when it runs, and nothing when the
+        # service is gone or does not start (the msiexec error is the report).
+        Start-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue
         # Continue: under "Stop" Write-Error would end the script with 1.
         Write-Error "msiexec failed with exit code $exitCode. See $LogFile." -ErrorAction Continue
         exit $exitCode
