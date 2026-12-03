@@ -1165,7 +1165,9 @@ The agent works without sudo, but these features will be unavailable (this is al
 - APT state on Debian, Ubuntu and Proxmox VE (collected once the dashboard
   enables it): the repositories apt is configured with and whether each one's
   index is there and fresh, held packages, a pending reboot (including a newer
-  installed kernel than the running one) and, on Proxmox VE, a failing nightly
+  installed kernel of the running kernel's flavour: a newer `-rt-amd64` or
+  `-lowlatency` kernel says nothing about a host running `-amd64` or
+  `-generic`) and, on Proxmox VE, a failing nightly
   `pveupdate`. Read hourly as the agent's own user through `apt-get
   indextargets`, `dpkg-query` and the files apt and dpkg already keep: no
   sudo, no `apt-get update`, nothing written. It never sends a repository URL
@@ -1488,6 +1490,14 @@ standalone nodes. Reports:
 - **Backups** (agent **1.19.0+**): per-guest latest backup on every storage
   (PBS, NFS, local alike), vzdump task outcomes, backup job definitions and the
   guests covered by no job at all
+- **Subscription**: the Proxmox VE subscription status of the node the agent
+  runs on (`new`, `notfound`, `active`, `invalid`, `expired` or `suspended`)
+  and its next due date, never the key or the server ID. Any token can read
+  the status; the due date needs `Sys.Audit` on the node (the `PVEAuditor`
+  role has it). It is read only when the configured `host` is this machine
+  (`localhost`, the default, or a name or address of one of its own
+  interfaces): through another machine's API a node of the same name could
+  answer, so the subscription is then reported as unknown
 
 Authenticate with a Proxmox **API token** (`token_id` in the
 `user@realm!tokenname` form, plus `token_secret`); `host`, `port` (default 8006)

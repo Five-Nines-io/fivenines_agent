@@ -11,9 +11,17 @@ Collects metrics from Proxmox VE clusters and standalone nodes including:
   backup job definitions and guests covered by no job -- everything the server
   needs to answer "has every guest had a backup in the last N hours, whatever
   the target" without a new credential (all four reads sit inside PVEAuditor)
+- Subscription (#348): the subscription status of the node the agent runs on
 """
 
+import datetime
+import ipaddress
+import platform
+import re
+import socket
 import time
+
+import psutil
 
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
@@ -106,6 +114,20 @@ NODES_OPTION_MAX_CHARS = 65536
 # so the cache has to live at module level, and a re-pointed config must not be
 # served the previous cluster's block for the rest of the TTL.
 _backups_cache = TTLCache()
+
+# --- subscription (#348) ------------------------------------------------------
+#
+# GET /nodes/{node}/subscription answers every token (pve-manager:
+# `permissions => { user => 'all' }`): `status` always, `nextduedate` only to a
+# token with Sys.Audit on /nodes/{node} (PVEAuditor has it). The status set is
+# pve-manager's return schema; before PVE 7.3 (the switch to
+# Proxmox::RS::Subscription) the same values were spelled 'Active', 'NotFound',
+# 'New', 'Invalid', hence the lower-casing. The key and the server id are never
+# read into the payload.
+SUBSCRIPTION_STATUSES = frozenset(
+    {'new', 'notfound', 'active', 'invalid', 'expired', 'suspended'}
+)
+_DUE_DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 
 
 def _scrub_csv(value, max_len=FIELD_MAX_LEN):
@@ -311,6 +333,92 @@ def _record_failure(collection, flag, message):
         collection["error"] = message[:ERROR_MAX_LEN]
 
 
+def _own_node_name():
+    """This machine's PVE node name, or None when it has none.
+
+    PVE names a node after uname's nodename up to its first dot
+    (PVE::INotify::nodename). A name is not an identity: another cluster may
+    have a node of the same name ("pve"), which is why the read is made only
+    through this machine's own API (_api_is_this_machine)."""
+    name = platform.node().split('.', 1)[0]
+    return name or None
+
+
+def _api_address(host):
+    """The address part of a configured API host, as proxmoxer splits it
+    (`name`, `name:port`, a bare IPv6 address, `[v6]` or `[v6]:port`), or
+    None when there is none."""
+    if not isinstance(host, str):
+        return None
+    if len(host.split(':')) > 2:
+        if host.startswith('['):
+            end = host.find(']')
+            return host[1:end] if end > 1 else None
+        return host
+    return host.split(':', 1)[0] or None
+
+
+def _api_is_this_machine(host):
+    """True when the configured API host is this machine: the name localhost,
+    or a name or address whose every address is a loopback address or one an
+    interface of this machine carries. Anything that cannot be settled (no
+    address, a name that does not resolve, interfaces that cannot be listed)
+    is False: the subscription is attributed to this host, so it is read only
+    when the node that answers is certainly this one."""
+    name = _api_address(host)
+    if name is None:
+        return False
+    if name.rstrip('.').lower() == 'localhost':
+        return True
+    try:
+        # An IPv6 zone is kept (ipaddress compares it): a link-local
+        # address is unique on its own link only.
+        resolved = {
+            ipaddress.ip_address(info[4][0])
+            for info in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+        }
+        local = {
+            ipaddress.ip_address(addr.address)
+            for addrs in psutil.net_if_addrs().values()
+            for addr in addrs
+            if addr.family in (socket.AF_INET, socket.AF_INET6)
+        }
+    except Exception as e:
+        log(
+            f"Proxmox API host {_log_safe(name)} not settled as this machine: "
+            f"{_log_safe(str(e))}",
+            'debug',
+        )
+        return False
+    return bool(resolved) and all(a.is_loopback or a in local for a in resolved)
+
+
+def _due_date(value):
+    """A next due date as PVE writes it (YYYY-MM-DD), else None."""
+    if not isinstance(value, str) or not _DUE_DATE.fullmatch(value):
+        return None
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _subscription_fields(info):
+    """{status, next_due_date} from a subscription answer, None when the
+    answer carries no known status (a read that cannot be trusted is unknown,
+    never "no subscription")."""
+    if not isinstance(info, dict):
+        return None
+    status = info.get('status')
+    if not isinstance(status, str) or status.lower() not in SUBSCRIPTION_STATUSES:
+        return None
+    return {
+        'status': status.lower(),
+        'next_due_date': _due_date(info.get('nextduedate')),
+    }
+
+
 class ProxmoxCollector:
     """Collector for Proxmox VE metrics."""
 
@@ -405,6 +513,13 @@ class ProxmoxCollector:
         a sixth bit would be a migration plus a rollout window in which every
         not-yet-upgraded reporter loses authority. The _storage_config_map
         precedent, applied to a whole block.
+
+        `subscription` (#348) sits outside the flags block for the same
+        reason: {status, next_due_date} of the node the agent runs on
+        (_own_node_name), each reporter its own node, or null when it could
+        not be read (the configured API is not this machine's own, no such
+        node, the API refused or failed, an answer with no known status).
+        Null is unknown, never "no subscription": that is status 'notfound'.
         """
         if not self.proxmox:
             return None
@@ -417,6 +532,7 @@ class ProxmoxCollector:
             'lxc': [],
             'storage': [],
             'backups': None,
+            'subscription': None,
             'collection': {
                 'reachable': False,
                 'cluster_ok': True,
@@ -492,6 +608,10 @@ class ProxmoxCollector:
         except Exception as e:
             log(f"Error collecting storage metrics: {e}", 'error')
             _record_failure(collection, 'storage_ok', 'node listing failed')
+
+        # The node's own subscription (#348): outside `collection` like the
+        # backups block; a failed read is subscription:null, nothing else.
+        result['subscription'] = self._collect_subscription()
 
         # Backups block (#156): deliberately NOT recorded into `collection`
         # (see the docstring). A failure here is backups:null, nothing else.
@@ -830,6 +950,37 @@ class ProxmoxCollector:
             _record_failure(collection, 'storage_ok', 'node listing failed')
 
         return storage_pools
+
+    # --- subscription (#348) ------------------------------------------------
+
+    def _collect_subscription(self):
+        """The `subscription` field: see collect()'s docstring."""
+        node = _own_node_name()
+        if node is None:
+            return None
+        if not _api_is_this_machine(self.host):
+            log(
+                "Proxmox subscription not read: the configured API is not "
+                "this machine's own",
+                'debug',
+            )
+            return None
+        try:
+            info = self.proxmox.nodes(node).subscription.get()
+        except Exception as e:
+            log(
+                f"Proxmox subscription of node {_log_safe(node)} not read: "
+                f"{_log_safe(str(e))}",
+                'debug',
+            )
+            return None
+        fields = _subscription_fields(info)
+        if fields is None:
+            log(
+                f"Proxmox subscription of node {_log_safe(node)}: no known status",
+                'debug',
+            )
+        return fields
 
     # --- backups block (#156) -----------------------------------------------
 

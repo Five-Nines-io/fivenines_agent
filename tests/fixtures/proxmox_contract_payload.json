@@ -1,5 +1,5 @@
 {
-  "description": "Shared Proxmox contract fixture between fivenines-agent and fivenines-server. Source of truth: fivenines-agent tests/fixtures/proxmox_contract_payload.json, asserted end-to-end by tests/test_proxmox.py::test_contract_fixture_scenarios (only proxmoxer.ProxmoxAPI is mocked). For each scenario, 'api' is the agent-side proxmoxer mock input (fed to tests/test_proxmox.py::make_proxmox_mock; the server ignores it, it only documents how the payload arises) and 'payload' is the artifact the agent emits under data['proxmox'] -- the exact thing the server's cluster-scope ingester must parse. As of agent 1.10.0 the payload carries an explicit ceph-style 'collection' flags block (reachable / cluster_ok / nodes_ok / guests_ok / storage_ok / error); the server MUST prefer these flags over shape inference when the block is present. 'inference_contract' below is retained as the pre-1.10.0 fallback: how the server derives the same signals from payload SHAPE when 'collection' is absent (an older agent). Both must agree on every scenario here. Change only in lockstep with spec/fixtures/proxmox_contract_payload.json on the server.",
+  "description": "Shared Proxmox contract fixture between fivenines-agent and fivenines-server. Source of truth: fivenines-agent tests/fixtures/proxmox_contract_payload.json, asserted end-to-end by tests/test_proxmox.py::test_contract_fixture_scenarios (only proxmoxer.ProxmoxAPI is mocked). For each scenario, 'api' is the agent-side proxmoxer mock input (fed to tests/test_proxmox.py::make_proxmox_mock, except 'hostname': the name of the machine the agent runs on, whose node's subscription it reads; the server ignores it, it only documents how the payload arises) and 'payload' is the artifact the agent emits under data['proxmox'] -- the exact thing the server's cluster-scope ingester must parse. As of agent 1.10.0 the payload carries an explicit ceph-style 'collection' flags block (reachable / cluster_ok / nodes_ok / guests_ok / storage_ok / error); the server MUST prefer these flags over shape inference when the block is present. 'inference_contract' below is retained as the pre-1.10.0 fallback: how the server derives the same signals from payload SHAPE when 'collection' is absent (an older agent). Both must agree on every scenario here. Change only in lockstep with spec/fixtures/proxmox_contract_payload.json on the server.",
   "agent_min_version": "1.10.0",
   "collection_contract": {"reachable": "collection.reachable. Always true inside a non-null payload -- an unreachable API yields a null payload (proxmox_metrics() -> None), never a payload with reachable:false. Stated explicitly so the server reads a flag rather than re-deriving 'reachable == payload is not null'.", "cluster_ok": "collection.cluster_ok. True iff the /cluster/status call succeeded. Resolves the cluster:null ambiguity the inference contract could not: standalone node => cluster:null AND cluster_ok:true (the call succeeded, there was simply no cluster-type entry); clustered reporter whose /cluster/status failed => cluster:null AND cluster_ok:false. See scenarios 'standalone' vs 'cluster_fetch_failed'.", "nodes_ok": "collection.nodes_ok. True iff the /nodes listing AND every per-node /nodes/<n>/status call succeeded. A node dropped from payload.nodes because its status fetch raised mid-loop sets nodes_ok:false (see 'partial_node_timeout', 'quorum_lost'). Unlike the shape heuristic (len(nodes)==cluster.nodes_online) this fires even when the dropped node is genuinely offline and excluded from nodes_online -- it reports call success, not head-count agreement.", "guests_ok": "collection.guests_ok. True iff every qemu AND lxc listing across all reporting nodes succeeded (covers both guest loops). A single node's qemu or lxc call raising sets guests_ok:false; the guests of that node are absent from payload.vms/lxc.", "storage_ok": "collection.storage_ok. True iff every per-node /nodes/<n>/storage call succeeded. Independent of the other flags: a lone storage timeout leaves nodes_ok/guests_ok true and only storage_ok false (see 'storage_query_failed'). This is what the shape heuristic could never express -- 'no storages exist' (empty array, storage_ok:true) vs 'storage query failed' (empty/partial array, storage_ok:false).", "error": "collection.error. First failure message across the sections in collect() order (cluster, nodes, vms, lxc, storage), or null when every flag is true. A short structured hint ('node pve2: storage query failed'), truncated to 500 chars; the full exception goes to the agent log, not the payload. Opaque to the server -- surfaced as a diagnostic, never parsed."},
   "inference_contract": {"_note": "PRE-1.10.0 FALLBACK ONLY. When the explicit 'collection' block is present (agent >= 1.10.0) the server MUST use it (see 'collection_contract'); these shape rules are how the same signals are recovered from older agents that emit no flags.", "reachable": "payload is not null. A null payload (proxmox_metrics() -> None) is the ONLY unreachable/auth-failure signal; there is no partial 'all empty' payload to disambiguate (normalized agent-side in ProxmoxCollector.collect).", "cluster_ok": "payload.cluster is not null. CAVEAT: payload.cluster is also null for a genuine standalone node (see scenario 'standalone'). cluster:null is therefore ambiguous between (a) standalone, no corosync, and (b) a clustered reporter whose /cluster/status call failed -- ProxmoxCollector._collect_cluster returns None for both. The server must disambiguate with its own cross-reporter knowledge (a lone reporter => standalone; one of N cluster reporters returning cluster:null => that reporter's cluster fetch failed).", "nodes_ok": "when payload.cluster is present, len(payload.nodes) == payload.cluster.nodes_online. A node counted online by corosync (cluster.status) but missing from payload.nodes means its per-node detail collection failed mid-loop (see scenario 'partial_node_timeout'). For a standalone node (cluster:null) expect exactly one node entry.", "guests_ok": "guests (vms + lxc) are only reported for nodes present in payload.nodes; a node that dropped out of payload.nodes also drops its guests. There is no expected-guest-count in the payload, so guests_ok is derived transitively from nodes_ok, not independently.", "storage_ok": "same as guests_ok: storage is reported per node present in payload.nodes. SHARED storage (e.g. ceph/nfs) is reported once PER reporting node (not deduplicated). Agent 1.21.1+ marks each entry with a 'shared' flag (see storage_shared_contract); for an older agent, which carries none, shared-ness comes from the storage type alone. Never dedupe by (name, type, total): node-local storages built from the same hardware share all three. See scenario 'quorate_cluster' where 'ceph-pool' appears three times, once per node, and pve1's and pve2's 'local-lvm' have the same total but are different disks."},
@@ -10,10 +10,13 @@
   "storage_shared_contract": {"_note": "Agent 1.21.1+ (fivenines_agent#222). Each storage entry carries 'shared' (bool): true when the storage holds the same content on every node that lists it (PBS, NFS, CIFS, Ceph RBD/CephFS, iSCSI, or a storage marked shared by hand, e.g. dir/lvm/btrfs), false for a node-local one. See scenarios 'quorate_cluster' (ceph-pool true on all three nodes, local-lvm false) and 'shared_storage_down_on_one_node' (a shared storage down on one node, and a storage with no flag).", "source": "The per-node /nodes/<n>/storage row's own 'shared' decides when the row carries one (PVE always sets it, 0 or 1); the datacenter /storage config entry only when the row has none or null -- the same order the backups block uses to list a shared storage once. Only PVE's own spellings are read (a JSON bool, the integers 0/1, '0'/'1'): a deciding value outside them is unknown, and does not fall back to the config. OMITTED (key absent, never null) when unknown, so 'unknown' never reads as 'not shared' nor as 'shared'; in practice it is always present. Never flips storage_ok.", "dedupe": "Entries of one cluster with the same name and shared:true are ONE storage seen from N nodes. Entries with the same name and shared:false are N different storages ('local', 'local-lvm' exist on every node), even when type and total are identical too. Take a shared storage's capacity (total/used/available) from one row with active:true. active:false with 0 bytes means the storage is not available on that node: the node lost it (an nfs/cifs share it cannot mount, an unreachable Ceph or PBS), the storage is disabled, or its 'nodes' option excludes that node (PVE still lists it there). Agent 1.21.2+ tells the last two apart from the first by 'enabled': false (storage_enabled_contract): such a row is not that node's storage at all, so leave it out of the fold -- a shared storage limited to some nodes is one storage, active on the nodes it is enabled on, never inactive because of the others (scenario 'storage_not_enabled_on_a_node', 'nfs-vm'). Keep 'active' per node: active:false on one node of a shared storage is about that node, not the storage shrinking (scenario 'shared_storage_down_on_one_node', 'nfs-iso'). Never compare the active rows' totals: each node reads the size at its own moment (Ceph's total is stored + max_avail, a share on ZFS moves with its pool), so they legitimately differ a little (scenario 'quorate_cluster', 'ceph-pool'). iscsi, iscsidirect and esxi report no capacity at all (0 bytes even when active, and iscsidirect is always reported active): their capacity is unknown, never 0. Known blind spot: a dir storage marked shared by hand on a mount the operator manages (or a btrfs one whose mount point sits on another btrfs filesystem) keeps reporting active when the mount drops, with the size of the filesystem underneath -- unless the storage sets PVE's is_mountpoint option, which makes that node read active:false. When no row is active, the capacity is unknown (null), never 0. The backups block applies the active rule: it lists a shared storage once, from the first node where it is active; a storage whose flag is unknown it lists per node whatever its type, even one the type fallback reads as shared.", "absent": "Key absent = an agent older than 1.21.1 (or a row neither source describes): only the type is left, i.e. the types PVE forces shared (PVE::Storage::Plugin @SHARED_STORAGE: iscsi, nfs, cifs, rbd, cephfs, iscsidirect, zfs (ZFS over iSCSI), drbd, pbs, plus glusterfs up to PVE 8). A storage marked shared by hand (e.g. dir/lvm/btrfs) is only told by the flag. During a rolling update, reporters of the same cluster run both versions: a key absent from one reporter does not erase a flag another reporter of that cluster already sent, and the type is the fallback only when no reporter of the cluster has sent it. Scenario 'shared_storage_down_on_one_node' ('scratch') pins the absent shape. Deploy order is not sensitive: an old server ignores the key."},
   "storage_enabled_contract": {"_note": "Agent 1.21.2+ (fivenines_agent#225). Each storage entry carries 'enabled' (bool), PVE's own verdict for that node: false when the storage is disabled ('disable' in storage.cfg) or its 'nodes' option excludes that node. PVE lists every storage of storage.cfg on every node and never activates one that is not enabled there, so such a row reads active:false with 0 bytes, the shape of a storage that is down on that node: 'enabled' is the only field that tells them apart. See scenario 'storage_not_enabled_on_a_node'.", "source": "The per-node /nodes/<n>/storage row's 'enabled' alone (PVE's storage_info always sets it, 0 or 1). No fallback to the datacenter /storage config, which carries 'disable' and 'nodes' rather than the per-node verdict. Only PVE's own spellings are read (a JSON bool, the integers 0/1, '0'/'1'). OMITTED (key absent, never null) when the row carries no usable value, so 'unknown' never reads as 'disabled'. Never flips storage_ok.", "server_use": "An enabled:false row is not a storage of that node: leave it out of the shared-storage fold (storage_shared_contract.dedupe), the storage counts and the storage-inactive alert. active:false on an enabled:true row is still the storage being down on that node. The backups block never lists a storage on a node where it is enabled:false and records no error for that row (PVE refuses to read a disabled storage); a shared storage is listed from a node where it is enabled and active. A shared storage seen only on enabled:false rows while some node's storage listing failed or was skipped (a storage:null entry), or carried a row without a usable storage id, is named in a 'storage' error, 'shared storage not read: not enabled on any node listed': the node that was not listed may be the one it is enabled on, so its guests read unknown -- unless the datacenter /storage config rules that out (the storage is disabled cluster-wide, or its 'nodes' option names none of the nodes not listed), in which case it stays error-free (scenario 'storage_not_enabled_node_unlisted': 'nfs-bk' named, 'nfs-old' not). In a build where every node's storage was listed (collection.storage_ok true), a storage that is enabled:false on EVERY row is configured but disabled (or excluded everywhere): keep it and show it as disabled, its capacity unknown; never read it as gone nor prune it (scenario 'storage_not_enabled_on_a_node', 'nfs-old'). With storage_ok false, a storage seen only on enabled:false rows may be enabled on a node that was not listed: its state is unknown, not disabled -- keep the last known one (scenario 'storage_not_enabled_node_unlisted', 'nfs-bk').", "absent": "Key absent = an agent older than 1.21.2 (or a row with no usable value: scenario 'shared_storage_down_on_one_node', 'scratch'): read the row as enabled, i.e. as before the key existed, where active:false cannot be told from a storage that is down. Deploy order is not sensitive: an old server ignores the key."},
   "cluster_members_contract": {"_note": "Agent 1.21.3+ (fivenines_server#1366). payload.cluster carries 'members': one {name, online} entry per node entry /cluster/status lists, sorted by name.", "source": "/cluster/status node entries: 'name', and 'online' read the way nodes_online counts it (1 = online in corosync, anything else offline), once for both, so the count and the list never disagree about a node.", "why": "A DOWN node drops out of payload.nodes/vms/lxc/storage, every per-node call to it raising (scenarios 'quorum_lost', 'node_down'). The counts say a node is missing, never which one: members names it.", "server_use": "Each reporter's list is its own view; the server writes offline the nodes the reporters' DECIDED view lists offline (while a reporter is quorate, the newest quorate reporter's view, except that two quorate views naming each other's node, a two_node or expected-1 split, keep only the nodes both list; without quorum, the nodes every reporter that read /cluster/status lists offline, and none while one of them has no verdict), which is the proxmox_node status the API, MCP and the cluster page show and the proxmox_node_status trigger fires on. It trusts a list only when it agrees with nodes and nodes_online from the same read. members is corosync's view, not the per-node read: a member online yet absent from payload.nodes is a node whose own API calls failed ('partial_node_timeout'), not a down one.", "nameless": "A node entry without a string name still counts in nodes / nodes_online but is not listed, so len(members) can be below nodes.", "absent": "No 'members' key (agent < 1.21.3): the server infers the down node from the counts and the node rows it already has, only when that is unambiguous, and otherwise names none.", "standalone": "cluster is null on a standalone node, so there is no members list: it has no corosync membership."},
+  "subscription_contract": {"_note": "Agent release after 1.24.3 (fivenines_agent#348, epic fivenines_server#2705; not released yet). payload.subscription: the Proxmox VE subscription of the node the agent runs on, read with the collector's existing token. Absent, null or {status, next_due_date}.", "source": "GET /nodes/{node}/subscription with node = this machine's nodename up to its first dot, which is PVE's own node name (PVE::INotify::nodename). Readable by any token (pve-manager: permissions => { user => 'all' }); nextduedate only with Sys.Audit on /nodes/{node} (PVEAuditor has it). Read only when the configured API host is this machine: the name localhost (the collector's default), or a name or address whose every resolved address is a loopback address or one an interface of this machine carries. Through another machine's API a node of the same short name (another cluster's 'pve') would answer, and its status would be stored as this host's; so any other host, and any failure to resolve it or to list the interfaces, reads null. Read every tick (one local file read on the node).", "fields": {"status": "one of new, notfound, active, invalid, expired, suspended (pve-manager's return schema), lower-cased: PVE before 7.3 spelled them Active, NotFound, New, Invalid.", "next_due_date": "YYYY-MM-DD as PVE stores it, or null: none set (notfound, new), a token without Sys.Audit, or not a real date."}, "null": "subscription null = UNKNOWN: the configured API is not this machine's own (see source), this machine is not a node PVE knows under its hostname, the read failed (an API error, a timeout), or the answer carries no known status. Never 'no subscription': that is status notfound. Outside the collection flags, like backups: a failed read changes no *_ok flag and no 'error'.", "absent": "No 'subscription' key: an agent before #348. Unknown, like null.", "never_shipped": "The key, the server id, the signature, the level, the product name, the message, the registration date and the url are never read into the payload.", "each_reporter": "Each reporter ships its OWN node's subscription in its own data['proxmox']: store it on that host, never on the cluster's other nodes.", "no_config_key": "Nothing new under config['proxmox'] (splatted into proxmox_metrics, a new key there is a TypeError on older agents): the read needs no setting.", "examples_note": "Each example is an answer of GET /nodes/{node}/subscription and the payload.subscription the agent emits for it, asserted by tests/test_proxmox.py::test_subscription_contract_examples. The answers follow pve-manager's GET handler (PVE/API2/Subscription.pm: master as of 2026-12, and before commit d017de1f for the legacy spellings), with made-up key and server id; they were not captured from a live node.", "examples": [{"name": "active", "description": "An active subscription read by a token with Sys.Audit on /nodes/{node} (PVEAuditor): the whole answer, of which only status and nextduedate are kept.", "answer": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "active", "next_due_date": "2027-03-15"}}, {"name": "active_without_sys_audit", "description": "The same node read by a token WITHOUT Sys.Audit: pve-manager answers status, message and url only, so next_due_date is null.", "answer": {"status": "active", "message": null, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "active", "next_due_date": null}}, {"name": "new", "description": "A key set but not checked yet (pvesubscription set before its first check): no due date.", "answer": {"status": "new", "key": "pve2c-0000000000", "message": null, "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "new", "next_due_date": null}}, {"name": "notfound", "description": "No key at all: the no-subscription case, the one status the server reads as 'no subscription'.", "answer": {"status": "notfound", "message": "There is no subscription key", "serverid": "00000000000000000000000000000000", "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "notfound", "next_due_date": null}}, {"name": "invalid", "description": "A key that does not fit this node (pve-manager's own check: sockets, architecture).", "answer": {"status": "invalid", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "wrong number of sockets (2 < 4)", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "invalid", "next_due_date": "2027-03-15"}}, {"name": "expired", "description": "A subscription past its due date.", "answer": {"status": "expired", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "subscription has expired", "nextduedate": "2026-11-01", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "expired", "next_due_date": "2026-11-01"}}, {"name": "suspended", "description": "A subscription the shop suspended.", "answer": {"status": "suspended", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "subscription suspended", "nextduedate": "2027-01-10", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "suspended", "next_due_date": "2027-01-10"}}, {"name": "legacy_active", "description": "PVE before 7.3 (pve-manager before d017de1f, the switch to Proxmox::RS::Subscription) spelled the statuses 'Active', 'NotFound', 'New', 'Invalid': lower-cased.", "answer": {"status": "Active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2023-05-01", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "active", "next_due_date": "2023-05-01"}}, {"name": "legacy_notfound", "description": "PVE before 7.3, no key.", "answer": {"status": "NotFound", "message": "There is no subscription key", "serverid": "00000000000000000000000000000000", "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "notfound", "next_due_date": null}}, {"name": "due_date_not_a_date", "description": "A nextduedate that is not a real YYYY-MM-DD date is null; the status stands.", "answer": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-02-30", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": {"status": "active", "next_due_date": null}}, {"name": "unknown_status", "description": "A status outside pve-manager's schema: the answer cannot be trusted, so the whole field is null (unknown), never a status the server would act on.", "answer": {"status": "pending", "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}, "payload": null}, {"name": "read_failed", "description": "The read raised (an API error, a timeout, this machine is not a node of that cluster): null.", "raises": true, "answer": null, "payload": null}]},
   "scenarios": {
     "quorate_cluster": {
       "description": "3-node quorate cluster 'production'. Guests spread across nodes (pve1: vm 100 + ct 200; pve2: vm 101; pve3: stopped ct 201). Shared storage 'ceph-pool' visible on all three nodes (reported 3x, once per node, each with shared:true: ONE storage, whose total differs a little from node to node because each node reads Ceph's stored + max_avail at its own moment) plus a per-node 'local-lvm' (shared:false: three different disks, pve1's and pve2's of identical size, so (name, type, total) cannot tell them apart). cluster.nodes_online (3) == len(nodes) (3) => nodes_ok. This is the fully-healthy reference shape.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "production", "quorate": 1, "nodes": 3},
@@ -96,12 +99,15 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "quorum_lost": {
       "description": "2-node cluster 'homelab' that lost quorum: pve2 is down, so the surviving reporter pve1 has quorate:false and nodes_online:1. pve2 stays in /cluster/status (config membership) but every pve2 per-node call raises, so it drops from nodes/vms/lxc/storage. Pins quorate:false serialization AND nodes_online (1) < cluster.nodes (2).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "homelab", "quorate": 0, "nodes": 2},
@@ -156,12 +162,15 @@
             {"scope": "storage", "node": "pve2", "storage": null, "message": "storage listing failed: storage boom"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": false, "guests_ok": false, "storage_ok": false, "error": "node pve2: status query failed"}
       }
     },
     "node_down": {
       "description": "3-node cluster 'production' that keeps quorum while pve3 is DOWN (powered off): corosync counts it offline (nodes_online 2 of 3, quorate:true) and every pve3 per-node call raises, so pve3 drops from nodes/vms/lxc/storage. The counts say ONE node is down; only cluster.members names it (pve3, online:false). The commonest real outage, and the shape the server's proxmox_node_status trigger must fire on (#1366). Unlike 'quorum_lost' the surviving side keeps quorum, so its view of which node is down is the cluster's.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "production", "quorate": 1, "nodes": 3},
@@ -226,12 +235,15 @@
             {"scope": "storage", "node": "pve3", "storage": null, "message": "storage listing failed: storage boom"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": false, "guests_ok": false, "storage_ok": false, "error": "node pve3: status query failed"}
       }
     },
     "standalone": {
       "description": "Standalone node (never joined a cluster): /cluster/status returns only the local node entry with no 'cluster'-type entry, so _collect_cluster returns None => payload.cluster is null. version present and nodes non-empty prove reachability -- this is the shape the server must NOT confuse with 'unreachable' (payload:null). Reuses the None-return pinned by test_collect_cluster_no_cluster_entry_returns_none (T25).",
       "api": {
+        "hostname": "standalone-pve",
+        "subscription_by_node": {"standalone-pve": {"status": "notfound", "message": "There is no subscription key", "serverid": "00000000000000000000000000000000", "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "node", "name": "standalone-pve", "online": 1, "local": 1}
@@ -286,6 +298,7 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": {"status": "notfound", "next_due_date": null},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
@@ -297,6 +310,8 @@
     "partial_node_timeout": {
       "description": "Healthy 3-node quorate cluster where pve2's per-node API hangs (times out) mid-loop while corosync still counts it online. The cluster-wide /cluster/status call succeeds, so payload.cluster.nodes_online stays 3, but pve2's status/qemu/lxc/storage calls each raise and are swallowed per-node -- pve2 silently drops from nodes/vms/lxc/storage. The explicit collection block reports this directly: nodes_ok/guests_ok/storage_ok all false (cluster_ok stays true), error the first failure ('node pve2: status query failed'). It also pins the pre-1.10.0 fallback shape for the same signal: cluster.nodes_online (3) != len(nodes) (2).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "production", "quorate": 1, "nodes": 3},
@@ -368,12 +383,15 @@
             {"scope": "storage", "node": "pve2", "storage": null, "message": "storage listing failed: storage boom"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": false, "guests_ok": false, "storage_ok": false, "error": "node pve2: status query failed"}
       }
     },
     "cluster_fetch_failed": {
       "description": "Clustered reporter whose /cluster/status call fails (mon/pmxcfs hiccup) while its own node detail, guests, and storage all succeed. _collect_cluster swallows the error and returns None, so payload.cluster is null -- SHAPE-identical to 'standalone'. The explicit flag is what tells them apart: here cluster_ok is false (the call raised), whereas 'standalone' has cluster_ok true (the call succeeded, there was just no cluster entry). This is the disambiguation the whole collection block exists to provide. error is the first (and only) failure. version + nodes present => reachable true.",
       "api": {
+        "hostname": "pve1",
+        "subscription_raises_for": ["pve1"],
         "version": {"version": "8.2.4"},
         "cluster_status_raises": true,
         "nodes": [
@@ -413,12 +431,15 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": null,
         "collection": {"reachable": true, "cluster_ok": false, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": "cluster status query failed"}
       }
     },
     "storage_query_failed": {
       "description": "Healthy 2-node quorate cluster where ONLY pve2's /nodes/pve2/storage call fails (e.g. a wedged storage plugin) -- its status, qemu, and lxc calls all succeed. pve2 stays in payload.nodes with its guests; just its storage rows drop. Pins storage_ok independence: nodes_ok/guests_ok stay true and only storage_ok is false, the exact shape from issue #80's example. This is what shape inference could never express: an empty/partial storage array here means 'query failed' (storage_ok:false), not 'no storages exist' (storage_ok:true).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "production", "quorate": 1, "nodes": 2},
@@ -478,12 +499,15 @@
             {"scope": "storage", "node": "pve2", "storage": null, "message": "storage listing failed: storage boom"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": false, "error": "node pve2: storage query failed"}
       }
     },
     "backups_ok": {
       "description": "Reference shape for the backups block (#156). 2-node cluster. Shared PBS storage 'pbs-main' is visible on both nodes but LISTED ONCE, from pve1 (the first node where it is active), and emitted with node:null -- pve2's copy of the listing carries a decoy vm 999 entry that MUST NOT appear, proving the second listing never happened. Local 'local' (dir) is listed per node with node set; 'local-lvm' cannot hold backups (content lacks 'backup') and is never listed. vm 100 has two PBS snapshots (aggregated: latest ctime/volid/size/verification, count 2, encrypted from PBS's fingerprint-or-'1' spelling) plus one on local; ct 101 has one PBS snapshot and three on pve2's local. Tasks: pve1 'OK', pve2 'WARNINGS: 1' (verbatim, server classifies); both have an empty id (multi-guest job) -> null. One job with the noise fields (bwlimit/compress/mailto) dropped and next-run -> next_run. vm 105 is in no job. age_s is 0 because the block was just computed.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "production", "quorate": 1, "nodes": 2},
@@ -606,12 +630,15 @@
           ],
           "errors": []
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "backups_storage_partial": {
       "description": "Partial backups read (#156 rule 1). Standalone node with a shared PBS 'pbs-main' whose content listing raises and a local 'local' that lists fine. The block is still emitted: vm 100's backup on 'local' is present, and errors[] carries ONE entry naming the failed storage (scope 'storage', storage 'pbs-main', node = the node the listing was attempted from, message = the API's reason). The server's asymmetric rule hangs on that entry: ct 101, which has no backup anywhere in this payload, must read as UNKNOWN (its backups may be on pbs-main), never as 'never backed up'. collection stays all-true: the block never touches the flags (rule 2).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [],
         "nodes": [
@@ -690,12 +717,15 @@
             {"scope": "storage", "node": "pve1", "storage": "pbs-main", "message": "backup listing failed: content boom"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "backups_pbs_unfinished": {
       "description": "PBS snapshots with no manifest are left out (#246, agent 1.21.4+). Standalone node, one shared PBS storage 'pbs-main'. The preview is read with keep-last=1, which only decides the marks: PBS marks the newest snapshot with no manifest 'keep' (KeepPartial) when it is newer than every finished one, every other snapshot with no manifest 'remove', the newest finished one that is not protected 'keep', and the other finished ones 'remove'. vm 100's group carries two 'keep': the newer (2026-09-21, still uploading, or left behind when PBS died mid-backup, which PBS keeps listing) is left out, and so is the 'remove' between the two (2026-09-20T12:00, the orphan of a run PBS died during: a finished snapshot there would have been the 'keep'), so the entry names 2026-09-20T02:00, the newest FINISHED snapshot, and counts 2 (it and 2026-09-19). ct 101's group holds one snapshot, its first backup: a 'keep' alone cannot be told from a finished one (keep-last=1 marks older finished snapshots 'remove', like orphans), so it is listed as before -- the documented limit of backups_contract.guest_backups. No vzdump task has finished yet.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [],
         "nodes": [
@@ -769,12 +799,15 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "backups_block_failed": {
       "description": "backups:null (#156 rule 1, middle level). The node listing succeeds for the five flagged sections (nodes_raises_from_call=5: collect() lists nodes once per section in the fixed order nodes/vms/lxc/storage/backups, so the 5th call -- the backups build -- is the first to raise). Nothing in the block can be read without the node list, so the whole block is null rather than an object with empty arrays that would read as 'no backups anywhere'. collection is all-true and error is null: the failure is NOT threaded through the flags (rule 2), and store_if keeps the None out of the TTL cache so the next tick retries.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [],
         "nodes": [
@@ -808,12 +841,15 @@
           {"name": "local", "node": "pve1", "type": "dir", "total": 100000000000, "used": 30000000000, "available": 70000000000, "active": true, "shared": false, "enabled": true}
         ],
         "backups": null,
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "backups_capped": {
       "description": "Cap trimming is never silent (#156 rule 5). PVE is asked for limit=50 vzdump tasks per node; this node answers 51 (a PVE that ignored the limit). The agent keeps the first 50 and adds an errors[] entry with scope 'cap' naming the node, so a trimmed array is never mistaken for a complete one. guest_backups (5000), jobs (200) and not_backed_up (2000) trim the same way (unit-tested; too large to pin here).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [],
         "nodes": [
@@ -961,12 +997,15 @@
             {"scope": "cap", "node": "pve1", "storage": null, "message": "tasks capped at 50: 1 dropped"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "shared_storage_down_on_one_node": {
       "description": "2-node cluster 'lab' (agent 1.21.1+, #222). Shared NFS storage 'nfs-iso' is active on pve1 while its mount is down on pve2: PVE still reports pve2's row shared:1, with active:0 and total/used/avail 0, and enabled:1 (agent 1.21.2+: it is enabled on pve2, so this is pve2 losing the mount, not the storage excluded from pve2). The two shared:true entries are ONE storage: its capacity is pve1's (the active row), and pve2's active:false is pve2 losing the mount, not the storage shrinking (storage_shared_contract.dedupe). 'local' is node-local on both nodes (shared:false). 'scratch' carries no usable 'shared' flag in either source and no 'enabled' one (synthetic: a real PVE always sets both on the per-node row), so both its entries OMIT both keys -- the fixture's example of the type-only fallback (storage_shared_contract.absent) and of a row read as enabled (storage_enabled_contract.absent). storage_ok stays true: an inactive storage is a successful read.",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "lab", "quorate": 1, "nodes": 2},
@@ -1032,12 +1071,15 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "storage_not_enabled_on_a_node": {
       "description": "3-node cluster 'edge' (agent 1.21.2+, #225). Shared NFS storage 'nfs-vm' is limited to pve1 and pve2 by its 'nodes' option and healthy there; PVE still lists it on pve3, with enabled:0, active:0 and 0 bytes -- the shape of a storage down on pve3 but for 'enabled'. It is ONE shared storage, active on both nodes it is enabled on: pve3's enabled:false row is left out of the fold, the counts and the storage-inactive alert (storage_enabled_contract.server_use). 'nfs-old' is disabled ('disable' set in storage.cfg): enabled:false on every node and never activated; the backups block does not list it and records no error for it, although its content includes backup. 'local' is node-local and enabled everywhere. storage_ok stays true.",
       "api": {
+        "hostname": "pve2",
+        "subscription_by_node": {"pve2": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "edge", "quorate": 1, "nodes": 3},
@@ -1117,12 +1159,15 @@
           "not_backed_up": [],
           "errors": []
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": true, "error": null}
       }
     },
     "storage_not_enabled_node_unlisted": {
       "description": "2-node cluster 'branch' (agent 1.21.2+, #225) where pve1's /nodes/pve1/storage call fails. Shared NFS 'nfs-bk' is limited to pve1 by its 'nodes' option, so pve2 lists it enabled:0/active:0, and pve1, the one node it is enabled on, could not be listed: it was read nowhere, and pve1's storage:null error only covers pve1's LOCAL storages, so the backups block names it ('shared storage not read: not enabled on any node listed') and its guests read unknown, not never backed up. 'nfs-old' is disabled cluster-wide ('disable' in storage.cfg): the /storage config rules out pve1, so it is not named. 'local' is pve2's local storage, listed normally. storage_ok is false because of pve1 (as in 'storage_query_failed'), so the storage section's 'nfs-bk' (enabled:false on the only row received) reads as unknown, not disabled (storage_enabled_contract.server_use).",
       "api": {
+        "hostname": "pve1",
+        "subscription_by_node": {"pve1": {"status": "active", "checktime": 1764633600, "key": "pve2c-0000000000", "level": "c", "message": "", "nextduedate": "2027-03-15", "productname": "Proxmox VE Community Subscription 2 CPUs/year", "regdate": "2026-03-15 00:00:00", "serverid": "00000000000000000000000000000000", "sockets": 1, "url": "https://www.proxmox.com/en/proxmox-virtual-environment/pricing"}},
         "version": {"version": "8.2.4"},
         "cluster_status": [
           {"type": "cluster", "name": "branch", "quorate": 1, "nodes": 2},
@@ -1184,6 +1229,7 @@
             {"scope": "storage", "node": null, "storage": "nfs-bk", "message": "shared storage not read: not enabled on any node listed"}
           ]
         },
+        "subscription": {"status": "active", "next_due_date": "2027-03-15"},
         "collection": {"reachable": true, "cluster_ok": true, "nodes_ok": true, "guests_ok": true, "storage_ok": false, "error": "node pve1: storage query failed"}
       }
     }

@@ -24,7 +24,7 @@
     "dpkg-query -S /boot/vmlinuz-*": {
       "rc": 0,
       "stderr": "",
-      "stdout": "linux-image-6.8.0-49-generic: /boot/vmlinuz-6.8.0-49-generic\nlinux-image-6.8.0-51-generic: /boot/vmlinuz-6.8.0-51-generic\ndiversion by linux-image-6.8.0-51-generic from: /boot/vmlinuz-6.8.0-51-generic.unsigned\n"
+      "stdout": "linux-image-6.8.0-49-generic: /boot/vmlinuz-6.8.0-49-generic\nlinux-image-6.8.0-51-generic: /boot/vmlinuz-6.8.0-51-generic\nlinux-image-6.8.0-52-lowlatency: /boot/vmlinuz-6.8.0-52-lowlatency\ndiversion by linux-image-6.8.0-51-generic from: /boot/vmlinuz-6.8.0-51-generic.unsigned\n"
     },
     "dpkg-query -W -f ${db:Status-Status}\t${db:Status-Want}\t${binary:Package}\t${Package}\t${Architecture}\t${Version}\n": {
       "rc": 0,

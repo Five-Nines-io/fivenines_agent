@@ -2,8 +2,11 @@
 
 import json
 import os
+import socket
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import psutil
 import pytest
 
 import fivenines_agent.proxmox as proxmox_module
@@ -19,6 +22,17 @@ def _fresh_backups_cache(monkeypatch):
     identity, so give each one an empty cache or scenario A's block would be
     served to scenario B."""
     monkeypatch.setattr(proxmox_module, "_backups_cache", TTLCache())
+
+
+# The machine the tests run on is not a PVE node: name it one no scenario
+# lists, so its subscription is never read from a real hostname. A test that
+# needs the node's own name patches it (the contract scenarios' 'hostname').
+TEST_HOSTNAME = "not-a-pve-node"
+
+
+@pytest.fixture(autouse=True)
+def _test_hostname(monkeypatch):
+    monkeypatch.setattr(proxmox_module.platform, "node", lambda: TEST_HOSTNAME)
 
 
 def make_proxmox_mock(
@@ -47,6 +61,8 @@ def make_proxmox_mock(
     backup_jobs_raises=False,
     not_backed_up=None,
     not_backed_up_raises=False,
+    subscription_by_node=None,
+    subscription_raises_for=None,
 ):
     """Build a MagicMock simulating proxmoxer.ProxmoxAPI chained-call API.
 
@@ -65,7 +81,9 @@ def make_proxmox_mock(
     /cluster/backup-info/not-backed-up. `nodes_raises_from_call` = N makes the
     N-th (1-based) and later calls to /nodes raise: collect() lists nodes once
     per section in a fixed order (nodes, vms, lxc, storage, backups), so N=5
-    fails only the backups build.
+    fails only the backups build. `subscription_by_node` / `subscription_raises_for`
+    wire /nodes/<n>/subscription (#348); a node with neither answers a bare
+    MagicMock, which reads as no known status.
     """
     mock = MagicMock()
     mock._prunebackups_calls = []
@@ -132,6 +150,8 @@ def make_proxmox_mock(
     prunebackups_raises_for = prunebackups_raises_for or set()
     tasks_by_node = tasks_by_node or {}
     tasks_raises_for = tasks_raises_for or set()
+    subscription_by_node = subscription_by_node or {}
+    subscription_raises_for = subscription_raises_for or set()
 
     node_mocks = {}
 
@@ -180,6 +200,11 @@ def make_proxmox_mock(
                 nm.tasks.get.side_effect = RuntimeError("tasks boom")
             else:
                 nm.tasks.get.return_value = tasks_by_node.get(node_name, [])
+
+            if node_name in subscription_raises_for:
+                nm.subscription.get.side_effect = RuntimeError("subscription boom")
+            elif node_name in subscription_by_node:
+                nm.subscription.get.return_value = subscription_by_node[node_name]
 
             node_mocks[node_name] = nm
         return node_mocks[node_name]
@@ -337,9 +362,10 @@ def test_collect_returns_none_when_proxmox_is_none():
     assert c.collect() is None
 
 
-def test_collect_returns_dict_with_eight_keys():
-    """T14: collect returns dict with all eight top-level keys (six data keys,
-    the 1.10.0 'collection' flags block and the 1.19.0 'backups' block)."""
+def test_collect_returns_dict_with_nine_keys():
+    """T14: collect returns dict with all nine top-level keys (six data keys,
+    the 1.10.0 'collection' flags block, the 1.19.0 'backups' block and the
+    'subscription' field, #348)."""
     c = make_collector(
         proxmox_mock=make_proxmox_mock(
             version={"version": "8"}, cluster_status=[], nodes=[]
@@ -354,6 +380,7 @@ def test_collect_returns_dict_with_eight_keys():
         "lxc",
         "storage",
         "backups",
+        "subscription",
         "collection",
     }
 
@@ -1828,6 +1855,7 @@ _PAYLOAD_KEYS = {
     "lxc",
     "storage",
     "backups",
+    "subscription",
     "collection",
 }
 _COLLECTION_KEYS = {
@@ -1911,8 +1939,12 @@ def test_contract_fixture_scenarios(scenario_name):
     what proxmox_metrics() emits under data['proxmox'] for that Proxmox API
     state, with only proxmoxer mocked."""
     scenario = _CONTRACT_SCENARIOS[scenario_name]
-    mock = make_proxmox_mock(**scenario["api"])
-    with patch("fivenines_agent.proxmox.ProxmoxAPI", return_value=mock):
+    api = dict(scenario["api"])
+    hostname = api.pop("hostname", TEST_HOSTNAME)
+    mock = make_proxmox_mock(**api)
+    with patch("fivenines_agent.proxmox.ProxmoxAPI", return_value=mock), patch(
+        "fivenines_agent.proxmox.platform.node", return_value=hostname
+    ):
         out = proxmox_metrics(token_id="root@pam!contract", token_secret="secret")
     assert out == scenario["payload"]
 
@@ -4011,3 +4043,234 @@ def test_sanitation_is_the_shared_scrub_module_not_a_copy():
     # The one behaviour the extraction changed for proxmox: its log lines are
     # now ASCII-only, so print() cannot raise on a non-UTF-8 stdout.
     assert proxmox_module._log_safe("stor\xe9\nage") == "stor\\xe9 age"
+
+
+# --- subscription (#348) ------------------------------------------------------
+
+_SUBSCRIPTION_EXAMPLES = {
+    e["name"]: e for e in _CONTRACT["subscription_contract"]["examples"]
+}
+_SUBSCRIPTION_KEYS = {"status", "next_due_date"}
+
+
+def _collect_with_subscription(answer=None, raises=False, hostname="pve1"):
+    mock = make_proxmox_mock(
+        version={"version": "8.3.0"},
+        cluster_status=[{"type": "node", "name": "pve1", "online": 1, "local": 1}],
+        nodes=[{"node": "pve1", "status": "online"}],
+        node_status_by_name={"pve1": {"uptime": 1}},
+        subscription_by_node={} if raises else {"pve1": answer},
+        subscription_raises_for={"pve1"} if raises else set(),
+    )
+    with patch("fivenines_agent.proxmox.ProxmoxAPI", return_value=mock), patch(
+        "fivenines_agent.proxmox.platform.node", return_value=hostname
+    ):
+        out = proxmox_metrics(token_id="root@pam!c", token_secret="s")
+    return out, mock
+
+
+@pytest.mark.parametrize("name", sorted(_SUBSCRIPTION_EXAMPLES))
+def test_subscription_contract_examples(name):
+    """Each answer of GET /nodes/{node}/subscription in the shared fixture
+    yields exactly its payload.subscription, and the read never moves the
+    collection flags (outside them, like backups)."""
+    example = _SUBSCRIPTION_EXAMPLES[name]
+    out, mock = _collect_with_subscription(
+        example["answer"], raises=example.get("raises", False)
+    )
+    assert out["subscription"] == example["payload"]
+    assert out["collection"] == {
+        "reachable": True,
+        "cluster_ok": True,
+        "nodes_ok": True,
+        "guests_ok": True,
+        "storage_ok": True,
+        "error": None,
+    }
+    mock._node_mocks["pve1"].subscription.get.assert_called_once_with()
+
+
+def test_subscription_examples_cover_every_status():
+    statuses = {
+        e["payload"]["status"]
+        for e in _SUBSCRIPTION_EXAMPLES.values()
+        if e["payload"] is not None
+    }
+    assert statuses == set(proxmox_module.SUBSCRIPTION_STATUSES)
+
+
+@pytest.mark.parametrize("scenario_name", sorted(_CONTRACT_SCENARIOS))
+def test_contract_subscription_shape(scenario_name):
+    """payload.subscription is null or exactly {status, next_due_date}, with
+    a status from pve-manager's schema: never the key or the server id."""
+    payload = _CONTRACT_SCENARIOS[scenario_name]["payload"]
+    if payload is None:
+        return
+    sub = payload["subscription"]
+    if sub is not None:
+        assert set(sub) == _SUBSCRIPTION_KEYS
+        assert sub["status"] in proxmox_module.SUBSCRIPTION_STATUSES
+
+
+def test_subscription_never_ships_key_or_server_id():
+    answer = _SUBSCRIPTION_EXAMPLES["active"]["answer"]
+    out, _mock = _collect_with_subscription(answer)
+    text = json.dumps(out)
+    assert answer["key"] not in text
+    assert answer["serverid"] not in text
+
+
+def test_subscription_reads_this_machines_node():
+    """The node read is the machine's nodename up to its first dot (PVE's own
+    node name), whatever node the API host is."""
+    answer = _SUBSCRIPTION_EXAMPLES["active"]["answer"]
+    out, mock = _collect_with_subscription(answer, hostname="pve1.example.lan")
+    assert out["subscription"] == {"status": "active", "next_due_date": "2027-03-15"}
+    mock._node_mocks["pve1"].subscription.get.assert_called_once_with()
+
+
+def test_subscription_null_without_a_nodename():
+    """platform.node() empty (no name): nothing to read, null, no request."""
+    out, mock = _collect_with_subscription({"status": "active"}, hostname="")
+    assert out["subscription"] is None
+    assert "" not in mock._node_mocks
+
+
+def test_subscription_null_on_a_machine_that_is_not_a_node():
+    """The default hostname names no node: PVE answers an error there, and
+    the mock's bare MagicMock stands for any non-object answer."""
+    out, _mock = _collect_with_subscription(
+        _SUBSCRIPTION_EXAMPLES["active"]["answer"], hostname=TEST_HOSTNAME
+    )
+    assert out["subscription"] is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [None, [], "active", {"status": None}, {"status": 1}, {}],
+)
+def test_subscription_fields_reject_answers_without_a_known_status(answer):
+    assert proxmox_module._subscription_fields(answer) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        20270315,
+        "",
+        "2027-3-15",
+        "2027-03-15T00:00:00",
+        "2027-13-01",
+        " 2027-03-15",
+    ],
+)
+def test_due_date_rejects_anything_but_a_real_date(value):
+    assert proxmox_module._due_date(value) is None
+
+
+@pytest.mark.parametrize(
+    "host, address",
+    [
+        ("localhost", "localhost"),
+        ("pve1.example.lan", "pve1.example.lan"),
+        ("pve1:8006", "pve1"),
+        ("10.0.0.5:8006", "10.0.0.5"),
+        ("::1", "::1"),
+        ("fe80::1%eth0", "fe80::1%eth0"),
+        ("[::1]", "::1"),
+        ("[2001:db8::5]:8006", "2001:db8::5"),
+        ("[::1", None),
+        ("[]:1:2", None),
+        ("", None),
+        (":8006", None),
+        (None, None),
+        (8006, None),
+    ],
+)
+def test_api_address_splits_like_proxmoxer(host, address):
+    assert proxmox_module._api_address(host) == address
+
+
+def _addr(family, address):
+    return SimpleNamespace(family=family, address=address)
+
+
+_INTERFACES = {
+    "lo": [_addr(socket.AF_INET, "127.0.0.1"), _addr(socket.AF_INET6, "::1")],
+    "vmbr0": [
+        _addr(psutil.AF_LINK, "aa:bb:cc:dd:ee:ff"),
+        _addr(socket.AF_INET, "10.0.0.5"),
+        _addr(socket.AF_INET6, "fe80::5%vmbr0"),
+    ],
+}
+
+
+def _resolving(*addresses):
+    def getaddrinfo(name, port, proto=0):
+        return [(None, None, None, "", (a, 0)) for a in addresses]
+
+    return getaddrinfo
+
+
+@pytest.mark.parametrize(
+    "host, addresses, expected",
+    [
+        ("pve1.example.lan", ["10.0.0.5"], True),
+        ("10.0.0.5:8006", ["10.0.0.5"], True),
+        ("127.0.0.2", ["127.0.0.2"], True),
+        ("[::1]:8006", ["::1"], True),
+        ("fe80::5%vmbr0", ["fe80::5%vmbr0"], True),
+        ("fe80::5%eth1", ["fe80::5%eth1"], False),
+        ("fe80::5", ["fe80::5"], False),
+        ("pve1.example.lan", ["10.0.0.5", "10.0.0.9"], False),
+        ("pve2.example.lan", ["10.0.0.9"], False),
+        ("pve2.example.lan", [], False),
+    ],
+)
+def test_api_is_this_machine(host, addresses, expected):
+    """Only an API every address of which this machine carries (or a loopback
+    one) is this machine's: a name with one foreign address could be
+    answered by the other machine."""
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving(*addresses)
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", return_value=_INTERFACES):
+        assert proxmox_module._api_is_this_machine(host) is expected
+
+
+@pytest.mark.parametrize("host", ["localhost", "LocalHost.", "localhost:8006"])
+def test_api_is_this_machine_for_localhost_without_resolving(host):
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", side_effect=AssertionError
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", side_effect=AssertionError):
+        assert proxmox_module._api_is_this_machine(host) is True
+
+
+def test_api_is_this_machine_false_when_nothing_can_be_settled():
+    assert proxmox_module._api_is_this_machine(None) is False
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", side_effect=socket.gaierror("no name")
+    ):
+        assert proxmox_module._api_is_this_machine("pve1.example.lan") is False
+    with patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving("10.0.0.5")
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", side_effect=OSError("x")):
+        assert proxmox_module._api_is_this_machine("pve1.example.lan") is False
+
+
+def test_subscription_not_read_through_another_machines_api():
+    """A same-named node of another cluster must never answer for this host:
+    through an API that is not this machine's the read is not even sent."""
+    mock = make_proxmox_mock(
+        subscription_by_node={"pve1": _SUBSCRIPTION_EXAMPLES["active"]["answer"]}
+    )
+    with patch("fivenines_agent.proxmox.ProxmoxAPI", return_value=mock), patch(
+        "fivenines_agent.proxmox.platform.node", return_value="pve1"
+    ), patch.object(
+        proxmox_module.socket, "getaddrinfo", _resolving("192.0.2.7")
+    ), patch.object(proxmox_module.psutil, "net_if_addrs", return_value=_INTERFACES):
+        out = proxmox_metrics(
+            host="other-cluster.example", token_id="root@pam!c", token_secret="s"
+        )
+    assert out["subscription"] is None
+    assert "pve1" not in mock._node_mocks
