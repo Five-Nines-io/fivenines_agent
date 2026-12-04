@@ -25,7 +25,7 @@ ages are measured from (file mtimes, journal timestamps), never the ages, so an
 unchanged ping never hides a new event.
 
 Step 2 (#350) adds what is pending: `upgrade`, from one `apt-get -s
-dist-upgrade` (a simulation: no root, no lock), its Inst rows, the packages
+dist-upgrade` (a simulation, with locking off even as root), its Inst rows, the packages
 apt keeps back and the phased upgrades it defers; and `policy`, from one
 `apt-cache policy` of every name an Inst row carries then every installed
 package, each package's installed version, candidate and the repository
@@ -866,6 +866,16 @@ MAX_PHASING = 1000
 # -security, http and a mirror); the cap only bounds a hostile listing.
 MAX_VERSION_KEYS = 16
 
+SIMULATE_ARGV = [
+    "apt-get",
+    "-s",
+    "-o",
+    "Debug::NoLocking=true",
+    "-o",
+    "quiet=1",
+    "dist-upgrade",
+]
+
 # The section headers apt-get prints (apt-private/private-output.cc). apt 3.0
 # prints the second form only under APT::Output-Version 30, which the `apt`
 # binary sets for itself and apt-get does not, unless the host's apt.conf
@@ -905,13 +915,6 @@ def split_arch(full, native):
     return full, native
 
 
-def _int(text):
-    try:
-        return int(text)
-    except (TypeError, ValueError):
-        return None
-
-
 def parse_policy(text, descriptions, native):
     """{(name, arch): {installed, candidate, versions}} of `apt-cache policy
     <names>`; each version {version, priority, phased, keys} in apt's order
@@ -942,13 +945,22 @@ def parse_policy(text, descriptions, native):
             continue
         match = _POLICY_VERSION.match(line)
         if match:
-            version = {
-                "version": match.group(1),
-                "priority": int(match.group(2)),
-                "phased": _int(match.group(3)),
-                "keys": set(),
-            }
-            row["versions"].append(version)
+            # apt lists one version string twice when two builds of it
+            # differ (a local rebuild beside the repository's): one entry,
+            # the sources of both, the higher priority.
+            same = [v for v in row["versions"] if v["version"] == match.group(1)]
+            phased = match.group(3)
+            if same:
+                version = same[0]
+                version["priority"] = max(version["priority"], int(match.group(2)))
+            else:
+                version = {
+                    "version": match.group(1),
+                    "priority": int(match.group(2)),
+                    "phased": int(phased) if phased else None,
+                    "keys": set(),
+                }
+                row["versions"].append(version)
             continue
         match = _POLICY_SOURCE.match(line)
         if match and version is not None:
@@ -1030,16 +1042,49 @@ def _name_arch(name, arch):
     return {"name": _scrub(name), "arch": _scrub(arch, NAME_MAX)}
 
 
+# The last failure logged per section, so a host where apt keeps failing
+# logs it at error once, then at debug while the message stays the same.
+_pending_failures = {}
+
+
+def _run_pending(reader, argv, section):
+    """A step 2 command's stdout, or None when it failed: a non-zero exit, a
+    timeout or a command that cannot start makes only its own section
+    unknown, so what step 1 read still ships. Logged with apt's first `E:`
+    line (secrets redacted)."""
+    try:
+        rc, out, err = reader.run(argv)
+    except AptStateError as e:
+        rc, out, err = None, "", ""
+        detail = e.reason
+    else:
+        if rc == 0:
+            _pending_failures.pop(section, None)
+            return out
+        errors = [line for line in err.splitlines() if line.startswith("E: ")]
+        detail = errors[0] if errors else f"exit status {rc}"
+    message = f"apt_state: {section} not read: {log_safe(detail)}"
+    repeated = _pending_failures.get(section) == message
+    _pending_failures[section] = message
+    log(message, "debug" if repeated else "error")
+    return None
+
+
 def _read_pending(reader, installed, descriptions, dirs):
     """(policy, upgrade) sections without their hash: the simulated
     dist-upgrade, then one `apt-cache policy` of every installed package
     (dpkg's ${binary:Package}: arch-qualified where dpkg qualifies it) plus
     every name only an Inst line carries (a new kernel ABI). Either is None
-    when apt exits non-zero for it (unmet dependencies, say): unknown, never
-    an empty list."""
+    when its command fails (unmet dependencies, say; `_run_pending`):
+    unknown, never an empty list."""
     native = dirs.get("ARCH")
-    rc, out, _err = reader.run(["apt-get", "-s", "dist-upgrade"])
-    simulated = parse_upgrade(out, native) if rc == 0 else None
+    # apt-get turns locking off for a simulation only when not root: an agent
+    # running as root would otherwise hold dpkg's lock for the run, and a
+    # root apt started meanwhile would fail. quiet=1 is what a pipe gets
+    # unless apt.conf sets quiet: 2 would drop the kept-back and phasing
+    # lists while the Inst lines stay.
+    out = _run_pending(reader, SIMULATE_ARGV, "upgrade")
+    simulated = None if out is None else parse_upgrade(out, native)
     # An Inst row's package under the name dpkg gives it when installed
     # (libc6:amd64 for a Multi-Arch: same one), so it is asked once.
     by_pair = {split_arch(name, native): name for name in installed}
@@ -1055,13 +1100,13 @@ def _read_pending(reader, installed, descriptions, dirs):
     names, names_cut = _capped(names, MAX_POLICY)
     table = {}
     policy = None
+    policy_ok = True
     if names:
-        rc, out, _err = reader.run(["apt-cache", "policy", *names])
-        if rc == 0:
+        out = _run_pending(reader, ["apt-cache", "policy", *names], "policy")
+        policy_ok = out is not None
+        if policy_ok:
             table = parse_policy(out, descriptions, native)
-    else:
-        rc = 0
-    if rc == 0:
+    if policy_ok:
         rows = [
             {
                 **_name_arch(name, arch),
@@ -2005,6 +2050,18 @@ def unchanged_sections(payload, config):
     return message
 
 
+def sections_stored(payload, config):
+    """True when the server stores every step 2 section the payload carries:
+    the payload hash covers a section by its hash only, so a section key
+    the server dropped or reset (it kept another content) must bring the
+    section back whole, never be skipped by the payload-wide unchanged."""
+    for name, config_key in SECTIONS.items():
+        section = payload.get(name)
+        if isinstance(section, dict) and section["hash"] != config.get(config_key):
+            return False
+    return True
+
+
 def _sleep(seconds):
     time.sleep(seconds)
     return False
@@ -2106,7 +2163,9 @@ class AptStateWorker(Thread):
         if payload["status"] != "ok":
             log(f"apt_state: read failed: {payload['reason']}", "error")
             return payload
-        if payload["hash"] == config.get("apt_state_hash"):
+        if payload["hash"] == config.get("apt_state_hash") and sections_stored(
+            payload, config
+        ):
             return {"hash": payload["hash"], "unchanged": True}
         return unchanged_sections(payload, config)
 

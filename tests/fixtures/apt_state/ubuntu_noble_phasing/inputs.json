@@ -17,7 +17,7 @@
       "stderr": "",
       "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
     },
-    "apt-get -s dist-upgrade": {
+    "apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade": {
       "rc": 0,
       "stderr": "",
       "stdout_file": "dist-upgrade.out"

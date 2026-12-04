@@ -72,7 +72,7 @@ DPKG = "dpkg-query -W -f " + apt_state._DPKG_FORMAT
 KERNELS = "dpkg-query -S /boot/vmlinuz-*"
 REL = "apt-get indextargets"
 NOREL = "apt-get indextargets --no-release-info"
-SIMULATE = "apt-get -s dist-upgrade"
+SIMULATE = "apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade"
 POLICY = "apt-cache policy"
 
 
@@ -2546,9 +2546,22 @@ def test_parse_policy():
     assert rows[("x", "amd64")]["versions"] == []
 
 
-def test_int():
-    assert apt_state._int("30") == 30
-    assert apt_state._int(None) is None
+def test_parse_policy_merges_a_version_listed_twice():
+    # apt lists one version string twice when two builds of it differ: one
+    # entry, the sources of both, the higher priority, so the versions sent
+    # stay unique and an Inst row's `to` gets every key.
+    text = (
+        "foo:\n  Installed: 1.0\n  Candidate: 2.0\n  Version table:\n"
+        "     2.0 500\n        500 B\n     2.0 990\n        990 C\n"
+        " *** 1.0 100\n        100 /var/lib/dpkg/status\n"
+        "     1.0 500\n        500 D\n"
+    )
+    descriptions = {"B": {"kb"}, "C": {"kc"}, "D": {"kd"}}
+    row = apt_state.parse_policy(text, descriptions, "amd64")[("foo", "amd64")]
+    assert apt_state._policy_versions(row) == [
+        {"version": "2.0", "priority": 990, "phased": None, "keys": ["kb", "kc"]},
+        {"version": "1.0", "priority": 500, "phased": None, "keys": ["kd"]},
+    ]
 
 
 SIMULATED = """NOTE: This is only a simulation!
@@ -2714,6 +2727,35 @@ def test_read_pending_version_not_in_policy():
     assert upgrade["install"][0]["keys"] == []
 
 
+# Value: protects=a foreign-arch package dist-upgrade would newly install is
+# asked from apt-cache policy as name:arch, so its Inst row carries the keys of
+# the repositories offering that arch's version; fails_when=_read_pending asks
+# the bare name (apt then answers the native package, the (name, i386) lookup
+# misses and the row ships keys [] -- "from no repository"); why_new=every Inst
+# row of a foreign arch in the unit tests and recorded scenarios is already
+# installed (libc6:i386), so the name:arch fallback is never what decides the
+# row; seam=none; no_claim=what apt itself prints for an unknown name:arch
+def test_read_pending_new_foreign_arch_package_is_asked_by_name_and_arch():
+    text = "Inst libnew:i386 (2 Origin:1/s [i386])\n"
+    out = (
+        "libnew:i386:\n  Installed: (none)\n  Candidate: 2\n  Version table:\n"
+        "     2 500\n        500 %s\n" % MAIN
+    )
+    (policy, upgrade), calls = pending(
+        {SIMULATE: (0, text, ""), POLICY + " libnew:i386 a": (0, out, "")}, ["a"]
+    )
+    assert calls == [SIMULATE, POLICY + " libnew:i386 a"]
+    assert upgrade["install"] == [
+        {
+            "name": "libnew",
+            "arch": "i386",
+            "from": None,
+            "to": "2",
+            "keys": ["k-main", "k-mirror"],
+        }
+    ]
+
+
 def test_read_pending_simulation_fails():
     (policy, upgrade), calls = pending(
         {SIMULATE: (100, "", "E: Unmet dependencies."), POLICY + " a": (0, "", "")},
@@ -2733,6 +2775,45 @@ def test_read_pending_policy_fails():
     assert upgrade["install"][0]["keys"] is None
 
 
+def test_read_pending_command_failure_voids_its_section_only(monkeypatch):
+    # A timeout or a command that cannot start makes its own section unknown
+    # (what step 1 read still ships), logged at error once per message, then
+    # at debug while it repeats; a success clears it.
+    lines = []
+    monkeypatch.setattr(apt_state, "_pending_failures", {})
+    monkeypatch.setattr(
+        apt_state, "log", lambda m, level="info": lines.append((level, m))
+    )
+    answers = {
+        SIMULATE: apt_state.AptStateError("timeout"),
+        POLICY + " a": (100, "", "W: w\nE: Unable to read http://u:pw@h/x\nE: two"),
+    }
+    assert pending(answers, ["a"])[0] == (None, None)
+    assert pending(answers, ["a"])[0] == (None, None)
+    answers[POLICY + " a"] = (100, "", "")
+    pending(answers, ["a"])
+    answers[SIMULATE] = (0, "", "")
+    answers[POLICY + " a"] = (0, "", "")
+    pending(answers, ["a"])
+    answers[SIMULATE] = apt_state.AptStateError("timeout")
+    pending(answers, ["a"])
+    assert lines == [
+        ("error", "apt_state: upgrade not read: timeout"),
+        (
+            "error",
+            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@h/x",
+        ),
+        ("debug", "apt_state: upgrade not read: timeout"),
+        (
+            "debug",
+            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@h/x",
+        ),
+        ("debug", "apt_state: upgrade not read: timeout"),
+        ("error", "apt_state: policy not read: exit status 100"),
+        ("error", "apt_state: upgrade not read: timeout"),
+    ]
+
+
 def test_read_pending_nothing_installed():
     # No name: `apt-cache policy` alone would list every package file.
     (policy, upgrade), calls = pending({SIMULATE: (0, "", "")}, [])
@@ -2747,8 +2828,9 @@ def test_read_pending_caps(monkeypatch):
     monkeypatch.setattr(apt_state, "MAX_KEPT_BACK", 1)
     monkeypatch.setattr(apt_state, "MAX_PHASING", 1)
     text = (
-        "The following packages have been kept back:\n  k1 k2\n"
-        "The following upgrades have been deferred due to phasing:\n  p1 p2\n"
+        # Out of order: the lists are sorted by name, then capped.
+        "The following packages have been kept back:\n  k2 k1 k2\n"
+        "The following upgrades have been deferred due to phasing:\n  p2 p1\n"
         "Inst b [1] (2 O:1/s [amd64])\nInst a [1] (2 O:1/s [amd64])\n"
     )
     out = "".join(
@@ -2815,6 +2897,30 @@ def test_unchanged_sections():
     assert apt_state.unchanged_sections(payload, {}) == payload
     nulls = {"hash": "h", "policy": None, "upgrade": None}
     assert apt_state.unchanged_sections(nulls, config) == nulls
+
+
+def test_sections_stored():
+    payload = {"policy": {"hash": "p"}, "upgrade": None}
+    assert apt_state.sections_stored(payload, {"apt_policy_hash": "p"})
+    assert not apt_state.sections_stored(payload, {"apt_policy_hash": "q"})
+    assert not apt_state.sections_stored(payload, {})
+    assert apt_state.sections_stored({"status": "ok"}, {})
+
+
+def test_worker_message_sends_a_section_the_server_dropped(monkeypatch):
+    # The payload hash covers a section by its hash only: when the server
+    # kept another content (it dropped or reset apt_policy_hash), a payload
+    # hash it stored must not skip the section for good.
+    monkeypatch.setattr(apt_state, "apt_available", lambda: True)
+    payload = {"hash": "h", "status": "ok", "policy": {"hash": "p", "rows": [1]}}
+    monkeypatch.setattr(apt_state, "collect_apt_state", lambda *a, **kw: payload)
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker._enabled = True
+    assert worker.message({"apt_state_hash": "h"}, True) == payload
+    assert worker.message({"apt_state_hash": "h", "apt_policy_hash": "p"}, True) == {
+        "hash": "h",
+        "unchanged": True,
+    }
 
 
 def test_worker_message_sends_an_unchanged_section(monkeypatch):

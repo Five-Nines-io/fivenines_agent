@@ -253,7 +253,16 @@ def test_unchanged_message(tmp_path):
     with replayed("pve_no_subscription", tmp_path), mock.patch.object(
         apt_state, "apt_available", return_value=True
     ), mock.patch.object(apt_state, "checks_enabled", return_value=True):
-        assert worker.message({"apt_state_hash": payload["hash"]}, True) == example
+        config = {
+            "apt_state_hash": payload["hash"],
+            "apt_policy_hash": payload["policy"]["hash"],
+            "apt_upgrade_hash": payload["upgrade"]["hash"],
+        }
+        assert worker.message(config, True) == example
+        # A section key the server dropped brings the payload back whole.
+        del config["apt_upgrade_hash"]
+        message = worker.message(config, True)
+    assert message["upgrade"] == payload["upgrade"]
 
 
 def test_section_unchanged_message(tmp_path):

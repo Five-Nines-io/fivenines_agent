@@ -1172,7 +1172,7 @@ The agent works without sudo, but these features will be unavailable (this is al
   install and from which repository, the packages it keeps back, the phased
   updates it defers, and each package's installed and candidate versions.
   Read hourly as the agent's own user through `apt-get indextargets`,
-  `apt-get -s dist-upgrade` (a simulation), `apt-cache policy`, `dpkg-query`
+  `apt-get -s dist-upgrade` (a simulation that never takes apt's lock), `apt-cache policy`, `dpkg-query`
   and the files apt and dpkg already keep: no sudo, no `apt-get update`,
   nothing written. The two pending reads cost about 2.5 s of CPU an hour on
   a 1 vCPU host with 700 packages (5 s at half a vCPU), measured cold. It never sends a repository URL
