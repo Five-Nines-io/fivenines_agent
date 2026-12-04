@@ -2785,7 +2785,7 @@ def test_read_pending_command_failure_voids_its_section_only(monkeypatch):
     )
     answers = {
         SIMULATE: apt_state.AptStateError("timeout"),
-        POLICY + " a": (100, "", "W: w\nE: Unable to read http://u:pw@h/x\nE: two"),
+        POLICY + " a": (100, "", "W: w\nE: Unable to read http://u:pw@p:1/x\nE: two"),
     }
     assert pending(answers, ["a"])[0] == (None, None)
     assert pending(answers, ["a"])[0] == (None, None)
@@ -2800,12 +2800,12 @@ def test_read_pending_command_failure_voids_its_section_only(monkeypatch):
         ("error", "apt_state: upgrade not read: timeout"),
         (
             "error",
-            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@h/x",
+            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@p:1/x",
         ),
         ("debug", "apt_state: upgrade not read: timeout"),
         (
             "debug",
-            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@h/x",
+            "apt_state: policy not read: E: Unable to read http://u:[REDACTED]@p:1/x",
         ),
         ("debug", "apt_state: upgrade not read: timeout"),
         ("error", "apt_state: policy not read: exit status 100"),

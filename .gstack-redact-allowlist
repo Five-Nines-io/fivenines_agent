@@ -15,3 +15,6 @@ https://u:p@x
 http://u:p@proxy:1
 # made-up userinfo proving the collector strips credentials (tests/test_apt_state.py)
 http://u:pw@p:1
+# the redacted form of the line above, as the apt_state log line ships it
+# (tests/test_apt_state.py, _run_pending)
+http://u:[REDACTED]@p:1
