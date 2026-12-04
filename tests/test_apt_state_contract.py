@@ -259,8 +259,8 @@ def test_unchanged_message(tmp_path):
             "apt_upgrade_hash": payload["upgrade"]["hash"],
         }
         assert worker.message(config, True) == example
-        # A section key the server dropped brings the payload back whole.
-        del config["apt_upgrade_hash"]
+        # A section stored under another hash brings the payload back whole.
+        config["apt_upgrade_hash"] = "stored-before"
         message = worker.message(config, True)
     assert message["upgrade"] == payload["upgrade"]
 

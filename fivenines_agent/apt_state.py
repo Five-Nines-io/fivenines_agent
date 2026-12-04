@@ -924,11 +924,14 @@ def parse_policy(text, descriptions, native):
     rows = {}
     row = None
     version = None
+    # The row's versions by string: a table can hold thousands.
+    seen = {}
     for line in text.splitlines():
         if not line.strip():
             continue
         if line[0] != " ":
             row = version = None
+            seen = {}
             if line.endswith(":") and len(line) > 1:
                 row = {"installed": None, "candidate": None, "versions": []}
                 rows[split_arch(line[:-1], native)] = row
@@ -947,19 +950,22 @@ def parse_policy(text, descriptions, native):
         if match:
             # apt lists one version string twice when two builds of it
             # differ (a local rebuild beside the repository's): one entry,
-            # the sources of both, the higher priority.
-            same = [v for v in row["versions"] if v["version"] == match.group(1)]
-            phased = match.group(3)
-            if same:
-                version = same[0]
+            # the sources of both, the higher priority, a phased percentage
+            # either line carries.
+            phased = int(match.group(3)) if match.group(3) else None
+            version = seen.get(match.group(1))
+            if version is not None:
                 version["priority"] = max(version["priority"], int(match.group(2)))
+                if version["phased"] is None:
+                    version["phased"] = phased
             else:
                 version = {
                     "version": match.group(1),
                     "priority": int(match.group(2)),
-                    "phased": int(phased) if phased else None,
+                    "phased": phased,
                     "keys": set(),
                 }
+                seen[version["version"]] = version
                 row["versions"].append(version)
             continue
         match = _POLICY_SOURCE.match(line)
@@ -2051,13 +2057,15 @@ def unchanged_sections(payload, config):
 
 
 def sections_stored(payload, config):
-    """True when the server stores every step 2 section the payload carries:
-    the payload hash covers a section by its hash only, so a section key
-    the server dropped or reset (it kept another content) must bring the
-    section back whole, never be skipped by the payload-wide unchanged."""
+    """False when the server names a step 2 section it stores with another
+    hash than the payload's: the payload hash covers a section by its hash
+    only, so such a section must come back whole, never be skipped by the
+    payload-wide unchanged. An absent key is a server that stores no section
+    (one that predates them): it does not hold the payload back."""
     for name, config_key in SECTIONS.items():
         section = payload.get(name)
-        if isinstance(section, dict) and section["hash"] != config.get(config_key):
+        stored = config.get(config_key)
+        if isinstance(section, dict) and stored and section["hash"] != stored:
             return False
     return True
 

@@ -67,6 +67,7 @@ def _reset_process_caches():
     # apt_state's abandoned command and repository-check workers.
     apt_state_module._stalled_command = None
     apt_state_module._stalled_fetches = {}
+    apt_state_module._pending_failures = {}
     yield
 
 

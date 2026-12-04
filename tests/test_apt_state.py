@@ -2552,14 +2552,14 @@ def test_parse_policy_merges_a_version_listed_twice():
     # stay unique and an Inst row's `to` gets every key.
     text = (
         "foo:\n  Installed: 1.0\n  Candidate: 2.0\n  Version table:\n"
-        "     2.0 500\n        500 B\n     2.0 990\n        990 C\n"
+        "     2.0 500\n        500 B\n     2.0 990 (phased 30%)\n        990 C\n"
         " *** 1.0 100\n        100 /var/lib/dpkg/status\n"
         "     1.0 500\n        500 D\n"
     )
     descriptions = {"B": {"kb"}, "C": {"kc"}, "D": {"kd"}}
     row = apt_state.parse_policy(text, descriptions, "amd64")[("foo", "amd64")]
     assert apt_state._policy_versions(row) == [
-        {"version": "2.0", "priority": 990, "phased": None, "keys": ["kb", "kc"]},
+        {"version": "2.0", "priority": 990, "phased": 30, "keys": ["kb", "kc"]},
         {"version": "1.0", "priority": 500, "phased": None, "keys": ["kd"]},
     ]
 
@@ -2780,7 +2780,6 @@ def test_read_pending_command_failure_voids_its_section_only(monkeypatch):
     # (what step 1 read still ships), logged at error once per message, then
     # at debug while it repeats; a success clears it.
     lines = []
-    monkeypatch.setattr(apt_state, "_pending_failures", {})
     monkeypatch.setattr(
         apt_state, "log", lambda m, level="info": lines.append((level, m))
     )
@@ -2899,24 +2898,33 @@ def test_unchanged_sections():
     assert apt_state.unchanged_sections(nulls, config) == nulls
 
 
+def test_parse_policy_merge_keeps_the_first_phased():
+    text = "foo:\n  Version table:\n     2.0 500 (phased 30%)\n     2.0 500 (phased 10%)\n     2.0 500\n"
+    row = apt_state.parse_policy(text, {}, "amd64")[("foo", "amd64")]
+    assert [v["phased"] for v in row["versions"]] == [30]
+
+
 def test_sections_stored():
     payload = {"policy": {"hash": "p"}, "upgrade": None}
     assert apt_state.sections_stored(payload, {"apt_policy_hash": "p"})
     assert not apt_state.sections_stored(payload, {"apt_policy_hash": "q"})
-    assert not apt_state.sections_stored(payload, {})
+    # A server that stores no section does not hold the payload back.
+    assert apt_state.sections_stored(payload, {})
     assert apt_state.sections_stored({"status": "ok"}, {})
 
 
-def test_worker_message_sends_a_section_the_server_dropped(monkeypatch):
+def test_worker_message_sends_a_section_stored_under_another_hash(monkeypatch):
     # The payload hash covers a section by its hash only: when the server
-    # kept another content (it dropped or reset apt_policy_hash), a payload
-    # hash it stored must not skip the section for good.
+    # kept another content (apt_policy_hash names it), a payload hash it
+    # stored must not skip the section for good.
     monkeypatch.setattr(apt_state, "apt_available", lambda: True)
     payload = {"hash": "h", "status": "ok", "policy": {"hash": "p", "rows": [1]}}
     monkeypatch.setattr(apt_state, "collect_apt_state", lambda *a, **kw: payload)
     worker = apt_state.AptStateWorker(lambda m: {})
     worker._enabled = True
-    assert worker.message({"apt_state_hash": "h"}, True) == payload
+    assert (
+        worker.message({"apt_state_hash": "h", "apt_policy_hash": "q"}, True) == payload
+    )
     assert worker.message({"apt_state_hash": "h", "apt_policy_hash": "p"}, True) == {
         "hash": "h",
         "unchanged": True,
