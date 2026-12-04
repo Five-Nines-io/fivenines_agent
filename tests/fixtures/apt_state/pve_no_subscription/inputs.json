@@ -1,15 +1,26 @@
 {
   "checks_enabled": true,
   "commands": {
+    "apt-cache policy": {
+      "args_file": "policy.args",
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "policy.out"
+    },
     "apt-config dump Acquire::http Acquire::https APT::Periodic": {
       "rc": 0,
       "stderr": "",
       "stdout": ""
     },
-    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d": {
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d ARCH APT::Architecture": {
       "rc": 0,
       "stderr": "",
-      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\n"
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
+    },
+    "apt-get -s dist-upgrade": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dist-upgrade.out"
     },
     "apt-get indextargets": {
       "rc": 0,
@@ -103,7 +114,7 @@
   },
   "journal_readable": true,
   "now": 1796162400,
-  "recorded": "apt-get indextargets (both forms), its warning and the release files were recorded on 2026-12-01 from a private apt tree updated against the real deb.debian.org (https), security.debian.org (http), download.proxmox.com pve-no-subscription (http) and enterprise.proxmox.com (401 Unauthorized, no subscription), with i386 as a foreign architecture and one sources file at mode 000; release files trimmed to the entries of the configured components. SYNTHETIC: dpkg-query, the journal lines, the remote bookworm-updates Date and the host files.",
+  "recorded": "apt-get indextargets (both forms), its warning and the release files were recorded on 2026-12-01 from a private apt tree updated against the real deb.debian.org (https), security.debian.org (http), download.proxmox.com pve-no-subscription (http) and enterprise.proxmox.com (401 Unauthorized, no subscription), with i386 as a foreign architecture and one sources file at mode 000; release files trimmed to the entries of the configured components. SYNTHETIC: dpkg-query, the journal lines, the remote bookworm-updates Date and the host files. Step 2 (apt-get -s dist-upgrade, apt-cache policy) and dpkg-query -W were recorded on 2026-12-04 with apt 2.6.2 against a private tree of the same sources updated that day: the dpkg status is a Debian 12 host's (389 packages) plus proxmox-kernel-6.8 6.8.12-9, the 6.8.12-4 and 6.8.12-9 signed kernels and their dependencies at their archive stanzas, ceph-common 17.2.7-pve3 held (from no configured repository) and pve-kernel-5.15.158-2-pve's configuration files; paths rewritten to the host's.",
   "run_id": "5a1f0c3e9b2d4e6f8a7c1b0d2e4f6a8c",
   "symlinks": {
     "/etc/localtime": "/usr/share/zoneinfo/Europe/Paris"

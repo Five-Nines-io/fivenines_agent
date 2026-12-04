@@ -1,0 +1,49 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Debian
+Label: Debian
+Suite: oldstable-updates
+Version: 12-updates
+Codename: bookworm-updates
+Date: Fri, 04 Dec 2026 08:15:32 UTC
+Acquire-By-Hash: yes
+No-Support-for-Architecture-all: Packages
+Architectures: all amd64 arm64 armel armhf i386 mips64el mipsel ppc64el s390x
+Components: main contrib non-free-firmware non-free
+Description: Debian 12 - Updates
+SHA256:
+ 5229772da135f74f35c39612e0a641caab6efbae992d035278ec9a8a07489e2c     4698 main/binary-all/Packages
+ 70bcac4a3e2c0a3366ad6a6c9663e68fde15d653916c8c33691289cfa313ea76     1772 main/binary-all/Packages.xz
+ 80a1f6ee524222c49f230fc5700d00f946d0a47eb5258180106dd03df126e16a    32757 main/binary-amd64/Packages
+ 87e7e94047fb7fb6f4ceecc7022d4bee55b66031cc2a7666d3196f3e0aabb846     6924 main/binary-amd64/Packages.xz
+ c27ce9645504a9516a5d2325a927a328badd475b878c7950037c48b5a9fe55dc    32677 main/binary-i386/Packages
+ e11d9e8aa8cbf0dc373f8d3666139a779fcadaa368c71bb898afb91eadde4234     6924 main/binary-i386/Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEETLUBkCB7R1ij9zp5btDnuCZD4TEFAmsSdtAACgkQbtDnuCZD
+4TGNQhAApOknrZJNSW3oR1QyiV9Ag1Je7CyXjDzTNbyorFElCcim1FwLLVGT5H03
+6kjJGjxq/G3tAJ3mjRQ82wlsAWHTkGyGDLYbJZe4qrqh6sDDuacD0DI4PXYc/pzX
+dRTdPOsGg+cEYBt+jc3Nw4fxdj17wczYKZ8yDKwnICwEZVBSJvrm4jYX9oGI8mJw
+jV4+dArUpE7D0tX2Am4ndBNfL1EQsA7hwss4VRuEFcCLiE3JJshYmEPrCV2TZZGM
+VjwzRmyL4Q4RoZK1SyZq15v4b6EleHlim+e5SmPM2O8EW39wn42FU71qzOW/7it/
+nmB/3Fjx4SMEkyQYLdH9A4r+9HDh7FxitVYGVurONFj/Y7fYJXPFcKX5BIQNAomz
+FSgXf0vV9cqjiFwLyRWXJR9ZkwZXMOKLB5x/GppCPDPOzUeBReMAJiZmV2IuxNvI
+py8XbpPVW+hv4KKCqyOfelfQqbSWUzd76u3bI4J3x4xQqnlpm69m9TNSWWpe1o/O
+QQuDhPLBggnZ8AP37QlFlS0L/Hk4FG/22zz74tZuLbc/f1f3FPgT0VMU3lKcN9L2
+vOf50OCvI6NTc2109aQX8Nad8lUQ5a0yW3cKFnbwOzMJsE1Thxwuv4nHzCNIKkY2
+lNIz4UDM0mOOH+zIhQFefOJdDHRzDPuRemdmes7bIhnohBr+kf2JAjMEAQEIAB0W
+IQS45fExdtKnp1IgAoB426O8R+8iZQUCaxJ23QAKCRB426O8R+8iZer7D/9pclbR
+AoC9oXCeWqtuqkG614A7yAQN96EcT9FEntf3qyHMI1O4Ei9gvz6Dk2QGWsoAbdev
+2CTnqOAtmeEw8YB4ImSkOgaZCtMe3PPlKTnd6FvV90o9+EV5YExlLbSTV786EaWy
+5S2jrGyHvxsadSEYBng6v6pbZx8IDlr3QpcL8iCuf+AhbxXg4QgQxrzVs8wb/Dv2
+0vk4I0yRIw3c5hi3y3V2+jQ+depLpWkizOVcXv2vBWjO8V8AfKgQqKGAwowvwA3g
+W+mbbQ4SfAe14Ks3HW9Yv5PTJSUbNPSDaeHSvDoE6GqKqjKVDWvYPqidZlvFCSBW
+z01unZ2vM1VIvwOOp30ZGuQO4nj6tgOpG/7wF45OlbgOXfGNW3ixihWJuLDCTkPG
+Xvkek5x5JLgTCfOGinzVL/DEIPn9Hb1nZi1AGbCCZwAuqJ3GkEr+7uo39mIxVY3j
+YPERqeFy/FdInP8abZcYQmB21jZgQ/TGpbqdVx2VnCS7bNL7YQzhc8zqC9ZL3xaS
+ChVjLoCvxjG5IWg1j7fLJwkiYzy4r/LSiNUrsDGCgROO8sVLzKlbzCjrihmcIbAI
+788/teVF+ApPC4krAr+Z8bF2m8xJTdAvF4mfLWzIyTImjUFiG9pVNg72mdrB7OcT
+4AbKJ4WTNyZaJRVaMRPG6lHCdK2MuU4MFthuxg==
+=pOhv
+-----END PGP SIGNATURE-----

@@ -1,0 +1,66 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Debian
+Label: Debian
+Suite: oldstable
+Version: 12.15
+Codename: bookworm
+Changelogs: https://metadata.ftp-master.debian.org/changelogs/@CHANGEPATH@_changelog
+Date: Sat, 11 Jul 2026 10:16:37 UTC
+Acquire-By-Hash: yes
+No-Support-for-Architecture-all: Packages
+Architectures: all amd64 arm64 armel armhf i386 mips64el mipsel ppc64el s390x
+Components: main contrib non-free-firmware non-free
+Description: Debian 12.15 Released 11 July 2026
+MD5Sum:
+ a7cfec9615d1396d24446947705d4c49 22526615 main/binary-all/Packages
+ 018fb584395d79e3dd683e1d76d04aea  5699244 main/binary-all/Packages.gz
+ 0f420d159a5c49a2844b23557e6e5a47  4231936 main/binary-all/Packages.xz
+ f230d61720e789abf5df55d6026230c6 50060337 main/binary-amd64/Packages
+ a8ed68071e02b40b231febcafb3f55aa 12084798 main/binary-amd64/Packages.gz
+ b838d31986207780a596ce3e8010f90f  8790396 main/binary-amd64/Packages.xz
+ 718d29abc517a7300ed4481451ac5519 49325351 main/binary-i386/Packages
+ 2c127e2a312b374873302404dea5725a 11927458 main/binary-i386/Packages.gz
+ 7ebf3a212f432f5713124a92b49a3c96  8681800 main/binary-i386/Packages.xz
+SHA256:
+ bc442eb8e8251796e139748da1872c050e2d1e93f55655100357f2e68364caf5 22526615 main/binary-all/Packages
+ 0da67deb70b1e1258897da92f4476b5bf278400fd078516402a2cf0d48027474  5699244 main/binary-all/Packages.gz
+ 743228b0bd99db92c91c5c133952cea0ff0c93a2b5b47a058973f3cab40d6481  4231936 main/binary-all/Packages.xz
+ 515e692f2c4121c6fcec444ef100cc18f79a991910615f3a88c8b7becfc94d2f 50060337 main/binary-amd64/Packages
+ 6777ea16514725f9427f48c240d92e0a6b8496138e37a1491d8597e66774e309 12084798 main/binary-amd64/Packages.gz
+ 9e0b5aabb2465b3d2e7a7fe27f9913846277833f7a2826e7767acccff5b588c5  8790396 main/binary-amd64/Packages.xz
+ 733538cf9b9891118dbdf33d61366e9d5e6263e9e2bb37fc608badc3edd7a035 49325351 main/binary-i386/Packages
+ 8c25c858bfb3960897477db2729204fbabdaf08c6b8f2cb0e4409ebd7f47dffb 11927458 main/binary-i386/Packages.gz
+ 900739f3ad35b689d23f4a97ee2dc7943bebb3763c7c41f9a03072d639444e4d  8681800 main/binary-i386/Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEETLUBkCB7R1ij9zp5btDnuCZD4TEFAmpSGCcACgkQbtDnuCZD
+4THXaBAAwX9BACRAXkpsdDyyeAirQNNZ2oMlyl3LkIqSVD7qL4y2vHuBfHEdGOwe
+C9zbNSIivfH+G5LDf55g2ppEoo0ayaQjqtDNT/Ob2LtPLn4RN88FVrFG7zL4tdmA
+GKzZtVHd3OrXfKk8q9x2x7Ctkkb0+EADcQesXemzjrIIpnQr3ng91sOZUj9eGz2P
+b9IRlXaW6QeJdJYjZeXDMvj8ik+eSpOIqZUWq0mgFJBWtpWVCF2zoSpS/pL7aviF
+inGSlUN6btZbGc3WgF85Vwc1p4OdkPpLcLmPN0pShkX7Tn8I4BC5/TsqK9Fj8Nm6
+qlR0RP/nBJboEHB6WZGmnwvXeVYhCsVXWumqL0WHv5KIdAdwe5Rubq2Rb9BaTAl7
+MXACEZ6TUYA6evJK7mhDxBnpjMn0cB4BW5Vv9nm2iKKJ43lJJCGSHIHOizagFQXj
+cr74tSfXvRlaSIsZ6prlNbGQI2YFT+GawFp7kH50VHZwqT2U1HYE+/VexYHePc08
+T8qkV81eLe0b0HFc1WVlA39aOCIlCRBo0Tm/snt5KuEqKZ2eULkAxfeIX+0uxbkr
+FO84mulgi6cB8D55PFMWzy9q3cT22dFzMqeSsgerGg6PLIw+kaYYa6n77noPZVyx
+qfnYJDv6MXMPWks4/SWiLQ3Sj50O/G9XB3XyU0wT9iGDN9wnNpOJAjMEAQEIAB0W
+IQS45fExdtKnp1IgAoB426O8R+8iZQUCalIYKAAKCRB426O8R+8iZUpUD/0dvXU1
+c8PKltI+bTY4NXDXTyKyHnD+lUwpLSGCB3lj7LySSUmbrZKnAb+JZjKTXvSdMDt/
+sbZphMYXRhSle8hIbwIkSJCF+WOvWym5p46/6h5EhETWifrwOoVy1Zn/nAkyx1Sz
+BeGKo86HDCuUQgHrPxehGWZD3C6UMKGgvMB967wnJSasOsTCKdV6LZOrFlqXR2E6
+okUjdXeqVBp1ToAuiLuGS/MmWg5fBfgYgqMYzbBUZwd9hIDejI0GBc/2kNHj+S+b
+SFIJEn7w11zHLNX3qA/Cs8xq8BwtHQtFFVnAYqXwtWmAhrmp7kJqetZ6e1PVylfE
+nXqfBzl3cTn9Va3tRBdQBH2oOu28gkO8JreTKs8dCblgrQKQsEBil6X+qGCgS5bh
+exA5xOeXIGjlc8QYIkJTER8bOFgAiWc5Akfh9dPzeut8pA0bSM2a2xJMAu2FuDm1
+Ia18TATIi3h1cUDWQRM6in70eXp2mvWNo60n1ORs0Vb/+F8yxm0dvIPiqr6Vih36
+LNCfpen3RawlJD9wnU3Y3iDnUaIilI/Qr48mGU7L+Y1FJxxIGo+OZWSe9gwbPuff
+IA0rHST6zbTHGn+yF54k4AwakaBEVCH5BuelxLkbwPgZ9edoZYMoczQZHsr1FmP4
+CpGs9/aeTYbyIkMhRBzYN03jd9dL4qxpX1SD2Yh1BAEWCAAdFiEETWT+wRnCApBn
+1ueR+NJYW4eD1IEFAmpSGJUACgkQ+NJYW4eD1IG8uQEAtZWA63vf24eoNNG/YXQL
+3BJzo4eTcsweHdXppfC69HoA/3EPyWgCtvjmf9Ci+oGwl22nIqZ7nboi//4mgrEx
+6ecH
+=AfjX
+-----END PGP SIGNATURE-----

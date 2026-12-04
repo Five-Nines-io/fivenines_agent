@@ -1,0 +1,360 @@
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm/main amd64 Packages
+URI: http://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian/dists/bookworm/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm/main i386 Packages
+URI: http://deb.debian.org/debian/dists/bookworm/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_main_binary-i386_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: i386
+Base-URI: http://deb.debian.org/debian/dists/bookworm/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm/main all Packages
+URI: http://deb.debian.org/debian/dists/bookworm/main/binary-all/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://deb.debian.org/debian/dists/bookworm/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm-updates/main amd64 Packages
+URI: http://deb.debian.org/debian/dists/bookworm-updates/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian/dists/bookworm-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-updates
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm-updates/main i386 Packages
+URI: http://deb.debian.org/debian/dists/bookworm-updates/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_main_binary-i386_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: i386
+Base-URI: http://deb.debian.org/debian/dists/bookworm-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-updates
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm-updates/main all Packages
+URI: http://deb.debian.org/debian/dists/bookworm-updates/main/binary-all/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://deb.debian.org/debian/dists/bookworm-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-updates
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian-security bookworm-security/main amd64 Packages
+URI: http://deb.debian.org/debian-security/dists/bookworm-security/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian-security/dists/bookworm-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-security
+Repo-URI: http://deb.debian.org/debian-security/
+Site: http://deb.debian.org/debian-security
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:2
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian-security bookworm-security/main i386 Packages
+URI: http://deb.debian.org/debian-security/dists/bookworm-security/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_main_binary-i386_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: i386
+Base-URI: http://deb.debian.org/debian-security/dists/bookworm-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-security
+Repo-URI: http://deb.debian.org/debian-security/
+Site: http://deb.debian.org/debian-security
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:2
+Target-Of: deb
+
+MetaKey: main/binary-all/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian-security bookworm-security/main all Packages
+URI: http://deb.debian.org/debian-security/dists/bookworm-security/main/binary-all/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_main_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://deb.debian.org/debian-security/dists/bookworm-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-security
+Repo-URI: http://deb.debian.org/debian-security/
+Site: http://deb.debian.org/debian-security
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:2
+Target-Of: deb
+
+MetaKey: pve-enterprise/binary-amd64/Packages
+ShortDesc: Packages
+Description: https://enterprise.proxmox.com/debian/pve bookworm/pve-enterprise amd64 Packages
+URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/pve-enterprise/binary-amd64/Packages
+Filename: /var/lib/apt/lists/enterprise.proxmox.com_debian_pve_dists_bookworm_pve-enterprise_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-enterprise
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: https://enterprise.proxmox.com/debian/pve/
+Site: https://enterprise.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-enterprise.list:1
+Target-Of: deb
+
+MetaKey: pve-enterprise/binary-i386/Packages
+ShortDesc: Packages
+Description: https://enterprise.proxmox.com/debian/pve bookworm/pve-enterprise i386 Packages
+URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/pve-enterprise/binary-i386/Packages
+Filename: /var/lib/apt/lists/enterprise.proxmox.com_debian_pve_dists_bookworm_pve-enterprise_binary-i386_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: i386
+Base-URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-enterprise
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: https://enterprise.proxmox.com/debian/pve/
+Site: https://enterprise.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-enterprise.list:1
+Target-Of: deb
+
+MetaKey: pve-enterprise/binary-all/Packages
+ShortDesc: Packages
+Description: https://enterprise.proxmox.com/debian/pve bookworm/pve-enterprise all Packages
+URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/pve-enterprise/binary-all/Packages
+Filename: /var/lib/apt/lists/enterprise.proxmox.com_debian_pve_dists_bookworm_pve-enterprise_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: https://enterprise.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-enterprise
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: https://enterprise.proxmox.com/debian/pve/
+Site: https://enterprise.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-enterprise.list:1
+Target-Of: deb
+
+MetaKey: pve-no-subscription/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+URI: http://download.proxmox.com/debian/pve/dists/bookworm/pve-no-subscription/binary-amd64/Packages
+Filename: /var/lib/apt/lists/download.proxmox.com_debian_pve_dists_bookworm_pve-no-subscription_binary-amd64_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: amd64
+Base-URI: http://download.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-no-subscription
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://download.proxmox.com/debian/pve/
+Site: http://download.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-no-subscription.list:1
+Target-Of: deb
+
+MetaKey: pve-no-subscription/binary-i386/Packages
+ShortDesc: Packages
+Description: http://download.proxmox.com/debian/pve bookworm/pve-no-subscription i386 Packages
+URI: http://download.proxmox.com/debian/pve/dists/bookworm/pve-no-subscription/binary-i386/Packages
+Filename: /var/lib/apt/lists/download.proxmox.com_debian_pve_dists_bookworm_pve-no-subscription_binary-i386_Packages
+Optional: no
+KeepCompressed: yes
+Architecture: i386
+Base-URI: http://download.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-no-subscription
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://download.proxmox.com/debian/pve/
+Site: http://download.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-no-subscription.list:1
+Target-Of: deb
+
+MetaKey: pve-no-subscription/binary-all/Packages
+ShortDesc: Packages
+Description: http://download.proxmox.com/debian/pve bookworm/pve-no-subscription all Packages
+URI: http://download.proxmox.com/debian/pve/dists/bookworm/pve-no-subscription/binary-all/Packages
+Filename: /var/lib/apt/lists/download.proxmox.com_debian_pve_dists_bookworm_pve-no-subscription_binary-all_Packages
+Optional: yes
+KeepCompressed: yes
+Architecture: all
+Base-URI: http://download.proxmox.com/debian/pve/dists/bookworm/
+By-Hash: yes
+Component: pve-no-subscription
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://download.proxmox.com/debian/pve/
+Site: http://download.proxmox.com/debian/pve
+Sourcesentry: /etc/apt/sources.list.d/pve-no-subscription.list:1
+Target-Of: deb
+

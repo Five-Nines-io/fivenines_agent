@@ -72,6 +72,8 @@ DPKG = "dpkg-query -W -f " + apt_state._DPKG_FORMAT
 KERNELS = "dpkg-query -S /boot/vmlinuz-*"
 REL = "apt-get indextargets"
 NOREL = "apt-get indextargets --no-release-info"
+SIMULATE = "apt-get -s dist-upgrade"
+POLICY = "apt-cache policy"
 
 
 def target(base, meta, repo, filename, **extra):
@@ -250,7 +252,8 @@ def test_parse_records():
 
 SHELL = (
     "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f "
-    "SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d"
+    "SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d "
+    "ARCH APT::Architecture"
 )
 DIRS = {"LISTS": "/var/lib/apt/lists/", "STATUS": "/var/lib/dpkg/status"}
 DUMP = "apt-config dump Acquire::http Acquire::https APT::Periodic"
@@ -607,9 +610,12 @@ def test_read_dpkg():
         "installed\tinstall\tlibc6:i386\tlibc6\ti386\t2.36\n"
         "garbage line\n"
     )
-    packages = apt_state._read_dpkg(FakeReader({DPKG: (0, out, "")}))
+    out += "config-files\tdeinstall\told\told\tamd64\t1\n"
+    packages, installed = apt_state._read_dpkg(FakeReader({DPKG: (0, out, "")}))
     assert packages["libc6:i386"] == ("installed", "install", "libc6", "i386", "2.36")
     assert packages["libc6"][3] == "amd64"
+    # On disk only, arch-qualified as dpkg names them, sorted.
+    assert installed == ["libc6:amd64", "libc6:i386"]
     with pytest.raises(apt_state.AptStateError) as e:
         apt_state._read_dpkg(FakeReader({DPKG: (2, "", "")}))
     assert e.value.reason == "dpkg_failed"
@@ -933,6 +939,8 @@ def dpkg_answers(extra=None):
     answers = {
         DPKG: (0, "installed\thold\tfoo\tfoo\tamd64\t1.0\n", ""),
         KERNELS: (1, "", ""),
+        SIMULATE: (0, "", ""),
+        POLICY + " foo": (0, "", ""),
     }
     answers.update(extra or {})
     return answers
@@ -1022,6 +1030,33 @@ def test_read_once_suite_and_missing_targets(root, monkeypatch):
     # Indexed: no longer missing.
     rel = "Base-URI: %s\nMetaKey: main/binary-amd64/Packages\n" % DEB_BASE
     assert read(root, rel, amd64).targets_without_index == []
+
+
+def test_read_once_maps_policy_sources_to_repository_keys(root, monkeypatch):
+    monkeypatch.setattr(apt_state, "_running_release", lambda: "x")
+    description = "https://deb.debian.org/debian bookworm/main amd64 Packages"
+    amd64 = target(
+        DEB_BASE,
+        "main/binary-amd64/Packages",
+        DEB,
+        DEB_PREFIX + "main_binary-amd64_Packages",
+        Description=description,
+    )
+    policy = (
+        "foo:\n  Installed: 1.0\n  Candidate: 1.0\n  Version table:\n\n"
+        " *** 1.0 500\n        500 %s\n        100 /var/lib/dpkg/status\n" % description
+    )
+    state = read(root, "", amd64, extra={POLICY + " foo": (0, policy, "")})
+    key = sha("deb.debian.org/debian/dists/bookworm")
+    assert state.policy["rows"][0]["versions"] == [
+        {"version": "1.0", "priority": 500, "phased": None, "keys": [key]}
+    ]
+    assert state.upgrade == {
+        "install": [],
+        "kept_back": [],
+        "phasing": [],
+        "truncated": {"install": False, "kept_back": False, "phasing": False},
+    }
 
 
 def test_read_once_never_fetched_suite_lists_every_target(root, monkeypatch):
@@ -2439,3 +2474,372 @@ def test_check_suite_follows_http_to_https_on_the_same_host(monkeypatch):
     assert (
         apt_state.check_suite(http_url, 1000, {}, NOW)["detail"] == "redirect_elsewhere"
     )
+
+
+# --- what is pending (step 2) -------------------------------------------------
+
+SEC = "http://security.debian.org/debian-security bookworm-security/main amd64 Packages"
+MAIN = "http://deb.debian.org/debian bookworm/main amd64 Packages"
+DESCRIPTIONS = {SEC: {"k-sec"}, MAIN: {"k-main", "k-mirror"}}
+
+# Recorded by apt 2.6.2 (tests/fixtures/apt_state/debian_bookworm), trimmed,
+# plus a phased version as apt 2.8.4 prints it (ubuntu_noble_phasing).
+POLICY_OUT = """libpam0g:
+  Installed: 1.5.2-6+deb12u2
+  Candidate: 1.5.2-6+deb12u3
+  Version table:
+     1.5.2-6+deb12u3 500
+        500 %s
+ *** 1.5.2-6+deb12u2 500
+        500 %s
+        100 /var/lib/dpkg/status
+zlib1g:i386:
+  Installed: (none)
+  Candidate: (none)
+  Version table:
+     1:1.2.13.dfsg-1 -1 (phased 30%%)
+       1001 %s
+stray line
+     9.9 500
+""" % (SEC, MAIN, MAIN)
+
+
+def test_split_arch():
+    assert apt_state.split_arch("libc6:i386", "amd64") == ("libc6", "i386")
+    assert apt_state.split_arch("bash", "amd64") == ("bash", "amd64")
+    assert apt_state.split_arch("odd:", "amd64") == ("odd:", "amd64")
+
+
+def test_parse_policy():
+    rows = apt_state.parse_policy("  orphan line\n" + POLICY_OUT, DESCRIPTIONS, "amd64")
+    assert set(rows) == {("libpam0g", "amd64"), ("zlib1g", "i386")}
+    pam = rows[("libpam0g", "amd64")]
+    assert pam["installed"] == "1.5.2-6+deb12u2"
+    assert pam["candidate"] == "1.5.2-6+deb12u3"
+    assert pam["versions"] == [
+        {
+            "version": "1.5.2-6+deb12u3",
+            "priority": 500,
+            "phased": None,
+            "keys": {"k-sec"},
+        },
+        # The dpkg status line names no repository.
+        {
+            "version": "1.5.2-6+deb12u2",
+            "priority": 500,
+            "phased": None,
+            "keys": {"k-main", "k-mirror"},
+        },
+    ]
+    zlib = rows[("zlib1g", "i386")]
+    assert zlib["installed"] is None and zlib["candidate"] is None
+    assert zlib["versions"] == [
+        {
+            "version": "1:1.2.13.dfsg-1",
+            "priority": -1,
+            "phased": 30,
+            "keys": {"k-main", "k-mirror"},
+        }
+    ]
+    # A source line before any version of its package adds nothing.
+    rows = apt_state.parse_policy("x:\n        500 %s\n" % MAIN, DESCRIPTIONS, "amd64")
+    assert rows[("x", "amd64")]["versions"] == []
+
+
+def test_int():
+    assert apt_state._int("30") == 30
+    assert apt_state._int(None) is None
+
+
+SIMULATED = """NOTE: This is only a simulation!
+Reading package lists...
+The following packages have been kept back:
+  libpam0g zlib1g:i386
+The following upgrades have been deferred due to phasing:
+  nftables
+The following packages will be upgraded:
+  libzstd1 tzdata
+Inst libzstd1 [1.5.4+dfsg2-5] (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libpam-modules-bin [1.5.2-6+deb12u2] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) [libpam-modules:amd64 on libpam-modules-bin:amd64] [libpam-modules:amd64 ]
+Inst tzdata [2026b-0+deb12u1] (2026f-0+deb12u1 Debian-Security:12/oldstable-security [all])
+Inst linux-image-6.1.0-29-amd64 (6.1.0-29 Debian-Security:12/oldstable-security, Debian:12.15/oldstable [amd64])
+Inst libc6:i386 [2.36-9] (2.36-9+deb12u14 Debian:12.15/oldstable [i386])
+Inst garbled
+Remv libold [1]
+Conf libzstd1 (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+"""
+
+
+def test_parse_upgrade():
+    install, kept, phasing = apt_state.parse_upgrade(SIMULATED, "amd64")
+    assert install == [
+        ("libzstd1", "amd64", "1.5.4+dfsg2-5", "1.5.4+dfsg2-5+deb12u1"),
+        ("libpam-modules-bin", "amd64", "1.5.2-6+deb12u2", "1.5.2-6+deb12u3"),
+        # An Architecture: all package is filed under the native one.
+        ("tzdata", "amd64", "2026b-0+deb12u1", "2026f-0+deb12u1"),
+        ("linux-image-6.1.0-29-amd64", "amd64", None, "6.1.0-29"),
+        ("libc6", "i386", "2.36-9", "2.36-9+deb12u14"),
+    ]
+    assert kept == [("libpam0g", "amd64"), ("zlib1g", "i386")]
+    assert phasing == [("nftables", "amd64")]
+
+
+def test_parse_upgrade_apt3_headers_and_show_versions():
+    # APT::Output-Version 30 (apt 3.0's `apt`, or an apt.conf setting it) and
+    # APT::Get::Show-Versions.
+    text = (
+        "Not upgrading yet due to phasing:\n"
+        "  nftables  libnftables1\n"
+        "\n"
+        "Not upgrading:\n"
+        "   bsdutils (1:2.39.3-9ubuntu6.6 => 1:2.39.3-9ubuntu6.7)\n"
+        "Upgrading:\n"
+        "  tzdata\n"
+        "Summary:\n"
+        "  Upgrading: 1, Installing: 0, Removing: 0, Not Upgrading: 3\n"
+    )
+    install, kept, phasing = apt_state.parse_upgrade(text, "amd64")
+    assert install == []
+    assert kept == [("bsdutils", "amd64")]
+    assert phasing == [("nftables", "amd64"), ("libnftables1", "amd64")]
+
+
+def table_row(installed, candidate, versions):
+    return {
+        "installed": installed,
+        "candidate": candidate,
+        "versions": [
+            {"version": v, "priority": 500, "phased": None, "keys": set(k)}
+            for v, k in versions
+        ],
+    }
+
+
+def test_policy_versions_keeps_installed_candidate_and_newest():
+    row = table_row("1", "2", [("4", ["b", "a"]), ("3", []), ("2", ["c"]), ("1", [])])
+    assert [v["version"] for v in apt_state._policy_versions(row)] == ["4", "2", "1"]
+    assert apt_state._policy_versions(row)[0]["keys"] == ["a", "b"]
+    assert apt_state._policy_versions(table_row(None, None, [])) == []
+
+
+def test_keys_are_capped(monkeypatch):
+    monkeypatch.setattr(apt_state, "MAX_VERSION_KEYS", 2)
+    assert apt_state._keys({"keys": {"c", "a", "b"}}) == ["a", "b"]
+
+
+PENDING_DIRS = dict(DIRS, ARCH="amd64")
+
+
+def pending(answers, installed, descriptions=None):
+    reader = FakeReader(answers)
+    result = apt_state._read_pending(
+        reader, installed, descriptions or DESCRIPTIONS, PENDING_DIRS
+    )
+    return result, reader.calls
+
+
+def test_read_pending():
+    policy_out = POLICY_OUT + (
+        "libzstd1:\n  Installed: 1.5.4+dfsg2-5\n  Candidate: 1.5.4+dfsg2-5+deb12u1\n"
+        "  Version table:\n     1.5.4+dfsg2-5+deb12u1 500\n        500 %s\n" % SEC
+    )
+    names = (
+        "libzstd1 libpam-modules-bin tzdata linux-image-6.1.0-29-amd64 "
+        "libc6:i386 libpam0g zlib1g:i386"
+    )
+    answers = {
+        SIMULATE: (0, SIMULATED, ""),
+        POLICY + " " + names: (0, policy_out, ""),
+    }
+    (policy, upgrade), calls = pending(
+        answers, ["libc6:i386", "libpam0g", "libzstd1", "zlib1g:i386"]
+    )
+    # Inst names first, each once (libc6:i386 as dpkg names it).
+    assert calls == [SIMULATE, POLICY + " " + names]
+    assert policy["truncated"] is False
+    assert [(r["name"], r["arch"]) for r in policy["rows"]] == [
+        ("libpam0g", "amd64"),
+        ("libzstd1", "amd64"),
+        ("zlib1g", "i386"),
+    ]
+    assert policy["rows"][0] == {
+        "name": "libpam0g",
+        "arch": "amd64",
+        "installed": "1.5.2-6+deb12u2",
+        "candidate": "1.5.2-6+deb12u3",
+        "versions": [
+            {
+                "version": "1.5.2-6+deb12u3",
+                "priority": 500,
+                "phased": None,
+                "keys": ["k-sec"],
+            },
+            {
+                "version": "1.5.2-6+deb12u2",
+                "priority": 500,
+                "phased": None,
+                "keys": ["k-main", "k-mirror"],
+            },
+        ],
+    }
+    by_name = {r["name"]: r for r in upgrade["install"]}
+    assert by_name["libzstd1"] == {
+        "name": "libzstd1",
+        "arch": "amd64",
+        "from": "1.5.4+dfsg2-5",
+        "to": "1.5.4+dfsg2-5+deb12u1",
+        "keys": ["k-sec"],
+    }
+    # No policy row, or no row for that version: no key.
+    assert by_name["tzdata"]["keys"] == []
+    assert [r["name"] for r in upgrade["install"]] == sorted(by_name)
+    assert upgrade["kept_back"] == [
+        {"name": "libpam0g", "arch": "amd64"},
+        {"name": "zlib1g", "arch": "i386"},
+    ]
+    assert upgrade["phasing"] == [{"name": "nftables", "arch": "amd64"}]
+    assert upgrade["truncated"] == {
+        "install": False,
+        "kept_back": False,
+        "phasing": False,
+    }
+
+
+def test_read_pending_version_not_in_policy():
+    text = "Inst a [1] (3 Origin:1/s [amd64])\n"
+    out = "a:\n  Installed: 1\n  Candidate: 2\n  Version table:\n     2 500\n"
+    (policy, upgrade), _calls = pending(
+        {SIMULATE: (0, text, ""), POLICY + " a": (0, out, "")}, ["a"]
+    )
+    assert upgrade["install"][0]["keys"] == []
+
+
+def test_read_pending_simulation_fails():
+    (policy, upgrade), calls = pending(
+        {SIMULATE: (100, "", "E: Unmet dependencies."), POLICY + " a": (0, "", "")},
+        ["a"],
+    )
+    assert upgrade is None
+    assert policy == {"rows": [], "truncated": False}
+
+
+def test_read_pending_policy_fails():
+    text = "Inst a [1] (2 Origin:1/s [amd64])\n"
+    (policy, upgrade), _calls = pending(
+        {SIMULATE: (0, text, ""), POLICY + " a": (100, "", "E: x")}, []
+    )
+    assert policy is None
+    # Unknown, never "from no repository".
+    assert upgrade["install"][0]["keys"] is None
+
+
+def test_read_pending_nothing_installed():
+    # No name: `apt-cache policy` alone would list every package file.
+    (policy, upgrade), calls = pending({SIMULATE: (0, "", "")}, [])
+    assert calls == [SIMULATE]
+    assert policy == {"rows": [], "truncated": False}
+    assert upgrade["install"] == []
+
+
+def test_read_pending_caps(monkeypatch):
+    monkeypatch.setattr(apt_state, "MAX_POLICY", 2)
+    monkeypatch.setattr(apt_state, "MAX_UPGRADE", 1)
+    monkeypatch.setattr(apt_state, "MAX_KEPT_BACK", 1)
+    monkeypatch.setattr(apt_state, "MAX_PHASING", 1)
+    text = (
+        "The following packages have been kept back:\n  k1 k2\n"
+        "The following upgrades have been deferred due to phasing:\n  p1 p2\n"
+        "Inst b [1] (2 O:1/s [amd64])\nInst a [1] (2 O:1/s [amd64])\n"
+    )
+    out = "".join(
+        "%s:\n  Installed: 1\n  Candidate: 2\n  Version table:\n" % n
+        for n in ("a", "b", "c")
+    )
+    (policy, upgrade), calls = pending(
+        {SIMULATE: (0, text, ""), POLICY + " b a": (0, out, "")}, ["c", "d"]
+    )
+    # The Inst names are asked first: the cap cuts installed names.
+    assert calls[1] == POLICY + " b a"
+    assert policy["truncated"] is True
+    assert [r["name"] for r in policy["rows"]] == ["a", "b"]
+    assert upgrade["install"] == [
+        {"name": "a", "arch": "amd64", "from": "1", "to": "2", "keys": []}
+    ]
+    assert upgrade["kept_back"] == [{"name": "k1", "arch": "amd64"}]
+    assert upgrade["phasing"] == [{"name": "p1", "arch": "amd64"}]
+    assert upgrade["truncated"] == {"install": True, "kept_back": True, "phasing": True}
+
+
+def test_read_pending_rows_cap(monkeypatch):
+    # apt answering more rows than names asked is cut too.
+    monkeypatch.setattr(apt_state, "MAX_POLICY", 1)
+    out = "a:\n  Installed: 1\nb:\n  Installed: 1\n"
+    (policy, _upgrade), _calls = pending(
+        {SIMULATE: (0, "", ""), POLICY + " a": (0, out, "")}, ["a"]
+    )
+    assert [r["name"] for r in policy["rows"]] == ["a"]
+    assert policy["truncated"] is True
+
+
+def test_section_hash_and_with_hash():
+    section = {"rows": [], "truncated": False}
+    digest = apt_state.section_hash(section)
+    assert digest == hashlib.sha256(b'{"rows":[],"truncated":false}').hexdigest()
+    assert apt_state._with_hash(section) == {"hash": digest, **section}
+    assert apt_state._with_hash(None) is None
+
+
+def test_payload_hash_counts_a_section_by_its_hash():
+    full = {"x": 1, "policy": {"hash": "p", "rows": [1]}, "upgrade": None}
+    same = {"x": 1, "policy": {"hash": "p", "unchanged": True}, "upgrade": None}
+    other = {"x": 1, "policy": {"hash": "q", "rows": [1]}, "upgrade": None}
+    assert apt_state.payload_hash(full, {}) == apt_state.payload_hash(same, {})
+    assert apt_state.payload_hash(full, {}) != apt_state.payload_hash(other, {})
+    # The payload itself is left whole.
+    assert full["policy"] == {"hash": "p", "rows": [1]}
+
+
+def test_unchanged_sections():
+    payload = {
+        "hash": "h",
+        "policy": {"hash": "p", "rows": []},
+        "upgrade": {"hash": "u", "install": []},
+    }
+    config = {"apt_policy_hash": "p", "apt_upgrade_hash": "other"}
+    assert apt_state.unchanged_sections(payload, config) == {
+        "hash": "h",
+        "policy": {"hash": "p", "unchanged": True},
+        "upgrade": {"hash": "u", "install": []},
+    }
+    assert payload["policy"] == {"hash": "p", "rows": []}
+    assert apt_state.unchanged_sections(payload, {}) == payload
+    nulls = {"hash": "h", "policy": None, "upgrade": None}
+    assert apt_state.unchanged_sections(nulls, config) == nulls
+
+
+def test_worker_message_sends_an_unchanged_section(monkeypatch):
+    monkeypatch.setattr(apt_state, "apt_available", lambda: True)
+    payload = {"hash": "h", "status": "ok", "policy": {"hash": "p", "rows": [1]}}
+    monkeypatch.setattr(apt_state, "collect_apt_state", lambda *a, **kw: payload)
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker._enabled = True
+    assert worker.message({"apt_policy_hash": "p"}, True) == {
+        "hash": "h",
+        "status": "ok",
+        "policy": {"hash": "p", "unchanged": True},
+    }
+
+
+def test_collect_apt_state_ships_the_sections(root, monkeypatch):
+    state = fake_state()
+    state.policy = {"rows": [], "truncated": False}
+    patch_read(monkeypatch, state)
+    payload = apt_state.collect_apt_state(
+        apt_state.RepositoryChecks(), True, run_checks=False
+    )
+    assert payload["policy"] == {
+        "hash": apt_state.section_hash(state.policy),
+        "rows": [],
+        "truncated": False,
+    }
+    assert payload["upgrade"] is None

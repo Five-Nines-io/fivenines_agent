@@ -1,0 +1,104 @@
+{
+  "checks_enabled": false,
+  "commands": {
+    "apt-cache policy": {
+      "args_file": "policy.args",
+      "rc": 0,
+      "stderr": "W: Unable to read /etc/apt/sources.list.d/zz-admin.list - open (13: Permission denied)\n",
+      "stdout_file": "policy.out"
+    },
+    "apt-config dump Acquire::http Acquire::https APT::Periodic": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d ARCH APT::Architecture": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
+    },
+    "apt-get -s dist-upgrade": {
+      "rc": 0,
+      "stderr": "W: Unable to read /etc/apt/sources.list.d/zz-admin.list - open (13: Permission denied)\n",
+      "stdout_file": "dist-upgrade.out"
+    },
+    "apt-get indextargets": {
+      "rc": 0,
+      "stderr": "W: Unable to read /etc/apt/sources.list.d/zz-admin.list - open (13: Permission denied)\n",
+      "stdout_file": "indextargets.out"
+    },
+    "apt-get indextargets --no-release-info": {
+      "rc": 0,
+      "stderr": "W: Unable to read /etc/apt/sources.list.d/zz-admin.list - open (13: Permission denied)\n",
+      "stdout_file": "indextargets-no-release-info.out"
+    },
+    "dpkg-query -S /boot/vmlinuz-*": {
+      "rc": 1,
+      "stderr": "dpkg-query: no path found matching pattern /boot/vmlinuz-*\n",
+      "stdout": ""
+    },
+    "dpkg-query -W -f ${db:Status-Status}\t${db:Status-Want}\t${binary:Package}\t${Package}\t${Architecture}\t${Version}\n": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dpkg-query-W.out"
+    }
+  },
+  "dirs": [
+    "/var/lib/dpkg/updates"
+  ],
+  "files": {
+    "/.dockerenv": {
+      "content": "",
+      "mtime": 1796384014
+    },
+    "/proc/locks": {
+      "content": "",
+      "mtime": 1796387614
+    },
+    "/var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_InRelease": {
+      "from": "lists/deb.debian.org_debian-security_dists_bookworm-security_InRelease",
+      "mtime": 1796387099
+    },
+    "/var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_InRelease": {
+      "from": "lists/deb.debian.org_debian_dists_bookworm-updates_InRelease",
+      "mtime": 1796372208
+    },
+    "/var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_InRelease": {
+      "from": "lists/deb.debian.org_debian_dists_bookworm_InRelease",
+      "mtime": 1783765271
+    },
+    "/var/lib/apt/lists/download.proxmox.com_debian_ceph-reef_dists_bookworm_InRelease": {
+      "from": "lists/download.proxmox.com_debian_ceph-reef_dists_bookworm_InRelease",
+      "mtime": 1774520219
+    },
+    "/var/lib/apt/lists/download.proxmox.com_debian_pve_dists_bookworm_InRelease": {
+      "from": "lists/download.proxmox.com_debian_pve_dists_bookworm_InRelease",
+      "mtime": 1787766984
+    },
+    "/var/lib/apt/lists/lock": {
+      "content": "",
+      "mtime": 1796384014
+    },
+    "/var/lib/dpkg/lock": {
+      "content": "",
+      "mtime": 1796384014
+    },
+    "/var/lib/dpkg/lock-frontend": {
+      "content": "",
+      "mtime": 1796384014
+    },
+    "/var/lib/dpkg/status": {
+      "content": "",
+      "mtime": 1796387603
+    }
+  },
+  "http": {},
+  "journal_readable": true,
+  "now": 1796387614,
+  "recorded": "Recorded on 2026-12-04 by GitHub Actions run 47335222322 (job pve): a debian:12 container (apt 2.6.2, 1 vCPU) with download.proxmox.com pve-no-subscription (http) and enterprise.proxmox.com pve-enterprise (https, 401 Unauthorized: no subscription) added with the Proxmox release key (sha512 checked), and a ceph-reef sources file at mode 0600 the agent's user cannot read; i386 foreign, proxmox-archive-keyring 3.0, proxmox-widget-toolkit 4.0.3, pve-i18n 3.0.2 (held), proxmox-termproxy 1.0.0, libjs-extjs 7.0.0-3 and proxmox-mini-journalreader 1.4.0 installed, Debian packages pinned back as in debian_bookworm (libpam0g held). Every command was run as an unprivileged user with LC_ALL=C (apt-cache policy with the names sorted, duplicates included; apt prints a package once per name, so the agent's order and deduplication read the same rows). Release files trimmed to the entries of the configured targets. SYNTHETIC: the lock files' and /.dockerenv's mtimes and the check run id.",
+  "run_id": "00000000000000000000000000000000",
+  "symlinks": {
+    "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC"
+  },
+  "uname_release": "7.0.0-1020-azure"
+}
