@@ -1,0 +1,104 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Ubuntu
+Label: Ubuntu
+Suite: noble-security
+Version: 24.04
+Codename: noble
+Date: Fri, 04 Dec 2026  5:45:27 UTC
+Architectures: amd64 arm64 armhf i386 ppc64el riscv64 s390x
+Components: main restricted universe multiverse
+Description: Ubuntu Noble Security
+MD5Sum:
+ 297439876bb27c2faf5041e7d44e4a1c          6849968 main/binary-amd64/Packages
+ 9e2ae09ccce885df22599afb39acf339          1556255 main/binary-amd64/Packages.gz
+ b3b1113402e962919fdd957cde0054d7          1263896 main/binary-amd64/Packages.xz
+ b51359d40a1200810da0b72360b48c54          1994581 main/binary-i386/Packages
+ 49f6406b85308dc3ed7746148de313e9           504505 main/binary-i386/Packages.gz
+ 169997d862e7ac548a672cf90cd5f50e           408016 main/binary-i386/Packages.xz
+ d1e785976f8140d578b6d4a17f0e43fc           392498 multiverse/binary-amd64/Packages
+ 1b8da77b9f4d141c071a8356951b59e8            68438 multiverse/binary-amd64/Packages.gz
+ 5490de5b1c7d2996eb8ba813ee5d15ed            54288 multiverse/binary-amd64/Packages.xz
+ 4c7479e5ddd10ddc086d15e2b57b9d88            78688 multiverse/binary-i386/Packages
+ 855066834c3e667ddb56cf327307acae            16801 multiverse/binary-i386/Packages.gz
+ 6d9277f99bdcf927f5d805428dc52490            14528 multiverse/binary-i386/Packages.xz
+ 239b5ea89c0c11d9f7f5d7cf681e1290         11253557 restricted/binary-amd64/Packages
+ ee3c2f67d8ab57d052de36b35f7cfc20          2368597 restricted/binary-amd64/Packages.gz
+ 148eec28e9b846b88e01a424dbaf729c          1915672 restricted/binary-amd64/Packages.xz
+ b53f35631ea9f81c75c47058168f707b           175270 restricted/binary-i386/Packages
+ 4a51c018f827fe9dc73145dc8ef45ef8            35062 restricted/binary-i386/Packages.gz
+ e0624c036339c250b726d9bc084af144            30076 restricted/binary-i386/Packages.xz
+ 00b736ac2fa009db4691ce8825adb730          7842124 universe/binary-amd64/Packages
+ 3e12341865fa005a5ceb06cb271a1bb0          1594278 universe/binary-amd64/Packages.gz
+ 9957e8d6b7fc31d71bdc14b3e1f75a05          1258264 universe/binary-amd64/Packages.xz
+ e860a29d498e672a66b60684811e60e2          5336018 universe/binary-i386/Packages
+ f5908ed3465d6505100f2d96531ab139          1052008 universe/binary-i386/Packages.gz
+ 1a967fd44d5db96c609b1c92e1f354f1           855404 universe/binary-i386/Packages.xz
+SHA1:
+ 7e111b8dd3cd8d22deca7170c8e1bac7e89bf4c3          6849968 main/binary-amd64/Packages
+ f3547db3aab0d9741c582b70aab1cf8e33b142a0          1556255 main/binary-amd64/Packages.gz
+ 8186b226625769116d9b2954956e847f41e1dd9c          1263896 main/binary-amd64/Packages.xz
+ 3e066dfeb7a76bcfa71dad91f0db981fabe189e8          1994581 main/binary-i386/Packages
+ e26998c9509c81bb8c2a33c4021029230e405d4b           504505 main/binary-i386/Packages.gz
+ 329c5bbf58be8d6900375b22e0eea80747a2b2a7           408016 main/binary-i386/Packages.xz
+ 6acf36cc4d6d3de6e7d478f0fa65a2f0b1f5aa88           392498 multiverse/binary-amd64/Packages
+ 243f9db3b986f1a1953946620f4ea52e3b09dd78            68438 multiverse/binary-amd64/Packages.gz
+ 1f4267f584b246aede6ce4e27fb4694e492735f1            54288 multiverse/binary-amd64/Packages.xz
+ 6a823cd13adc98fbecd150382c695740b56c3aad            78688 multiverse/binary-i386/Packages
+ 4dc162ad3991ca78f21e7ff1e6d401d251a75f67            16801 multiverse/binary-i386/Packages.gz
+ 2602b5a6b0a1f8f20781d01dae52cf2fce8c9d0d            14528 multiverse/binary-i386/Packages.xz
+ b8a27b603e0bdb995d930e88fd4d5760871534bb         11253557 restricted/binary-amd64/Packages
+ ab7dbeac7874843377683504eceaaa732b048177          2368597 restricted/binary-amd64/Packages.gz
+ 2ef82e3f9670cd1314a7902d528e818dfcbdee3a          1915672 restricted/binary-amd64/Packages.xz
+ 6127f9c6000b28f4e864fa4d687f6e927eb63931           175270 restricted/binary-i386/Packages
+ 039c91825ca59d161515aa23754a492d72b7b63b            35062 restricted/binary-i386/Packages.gz
+ 2894e3bc382fc685257f02b74674af12bab1df68            30076 restricted/binary-i386/Packages.xz
+ 138997fb804d66fac23429ed7db6542bd85c03d1          7842124 universe/binary-amd64/Packages
+ 05a9183e6e36df9aa8074fae23755f317fbae389          1594278 universe/binary-amd64/Packages.gz
+ b6ac4285bc68b4cc8c8218dfa90c4357166b09e2          1258264 universe/binary-amd64/Packages.xz
+ 47a9c9093786dc0fcbde1b92c31045e6fb9072a4          5336018 universe/binary-i386/Packages
+ be7591a44730f841cf3cbe112263e138f2df9956          1052008 universe/binary-i386/Packages.gz
+ f6f8311464e2ecbecc2eac86fa486d35eec1971b           855404 universe/binary-i386/Packages.xz
+SHA256:
+ 29035eac9d3b76da5e58a623dce0a6298f61a1dc7f6acc0ea96df3b8b6da481f          6849968 main/binary-amd64/Packages
+ c3cbdcb7ba6eccab30e5010c65446c14bb7bf0051f07a24fc83b307a1d8b0547          1556255 main/binary-amd64/Packages.gz
+ 3ba8cac611d32f26fcc3eb14a9fe6b223b0eb56c8e235fc5c8b9c063d20efcce          1263896 main/binary-amd64/Packages.xz
+ 4489d09b7e9377e85dddc68f329690fa8e8222ae7d6ef771ae9e928ca0c96415          1994581 main/binary-i386/Packages
+ af112389a0964824149e0453003ad8378e0b656c091476177b3c88ba5c4169cd           504505 main/binary-i386/Packages.gz
+ f837a081d010c6bebf4440cfb4ac5bbed4fcdf92bf37cf2ca2773ba2af7a82c8           408016 main/binary-i386/Packages.xz
+ c026b0cf78c77c9cdda46dd90623563b0c79034db2c91a1011c834f5b71a9e9e           392498 multiverse/binary-amd64/Packages
+ df1487874d29db6fa8fc0dd21351feb5fe9336be604e37d2e45a8f3308b9a1ab            68438 multiverse/binary-amd64/Packages.gz
+ d347748dcc1e99a5bec1ed7a5417aaa5ea9b0e25826a1aafe04049d025caf8e6            54288 multiverse/binary-amd64/Packages.xz
+ db3cbd8883262515d3c2eb19d5290c1b667db5bf0bd06656d3b6efa96c775732            78688 multiverse/binary-i386/Packages
+ 3afc5d0634b045957d46b8536f78f4e6a61b8e5a15082c9c6461454926c32e83            16801 multiverse/binary-i386/Packages.gz
+ b21a6aa233b79c41cecd76d3fdadeddb5e9f64126ccfbb7d1efe32890bec29d3            14528 multiverse/binary-i386/Packages.xz
+ 69ccd4a7e0efebf0a512b2e8083d7d87ee9332f1d46ea21cddc2c7c16c9bac58         11253557 restricted/binary-amd64/Packages
+ 5ba23e22d204a61b596476f40646e8f96e3d1d8fbbdc70671e84c99ef8a5ef98          2368597 restricted/binary-amd64/Packages.gz
+ b474990c5ba1a21af47b77c2de6e4679b3792cffd6125758a5a4972f1465a75b          1915672 restricted/binary-amd64/Packages.xz
+ 8e452a3e6e8b83c8ac1cadd2301a64176d97ddd8fa2424a0e3cd08407ab38406           175270 restricted/binary-i386/Packages
+ 3c7a070a216c97c4c2f62653198c52f4ba0b49569e68715e5779151b53a33dfc            35062 restricted/binary-i386/Packages.gz
+ 8b4e68a4bbe2a8ad137e7d68ba20c505d0528060bce2cda6c6d1bec37d314500            30076 restricted/binary-i386/Packages.xz
+ 2fa9c3af0aad65766e0678db9eb71f7cfbee562e9ee2f2747bab0b45ac00677b          7842124 universe/binary-amd64/Packages
+ 02e82b1d38affb1a03bcb464b5dd4053e0020805ca021dd93c73bde1dcef262c          1594278 universe/binary-amd64/Packages.gz
+ 208335a9dcbc7e46d9b91f36c673675622bd0ae2887d069a58388b2267a8f2bc          1258264 universe/binary-amd64/Packages.xz
+ 486b7f7b6279d2be2e8cd0dea7a4073f23d323d73dd2161a220198f8ed0481ac          5336018 universe/binary-i386/Packages
+ 4b6180d7f968780934ad861db0b7ca879c8ecb18eadefca4ddc00018503a415e          1052008 universe/binary-i386/Packages.gz
+ b268453fd0fc3893c9c3275e423ebbcfc40c26f760558d0b7b03b0339548ec49           855404 universe/binary-i386/Packages.xz
+Acquire-By-Hash: yes
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEE9uyzdiR07anSG3Aihxkg0ZkbyTwFAmsSU6UACgkQhxkg0Zkb
+yTxgog//SYiJhxsO7eQ+v12D1CTEE8TFZGIXquGQW62MlRKlHgcWMpGtLChWFkLH
+sz6DbRnGXfkjdMGlvvjf8irCwtlyOlNmXJeyUsXkk5ZopA6ku5EN+NVWqOfduYeP
+4B5sUGtt4ANEQrFinbEoc1YEJZhi3hhZGmMyuBcgJmnm99Ar+WI6eMxLT3P/gzfL
+IfKqh7ykema54RuOiVEgSSiVNqTcP+nyKbn0R3pbHE+DIKNEwqhzorwIMjNh5P+k
+2R91QNUYVvZpbcvvZl8J0qGhKLx/ifHqjPDZuA7O64VR/iahI9kyU5dhQNCYBM7d
+XAO92cNPuIbM+kzPpEuFszhX+aeBncRthSXTlydb3fY0w8K1tLjKvAOnR3fULF/f
+evMTOiir0Aoou+a7r5bQYovG7YzJANSUve1qnMOAxiBh/lPNg3wmEwbpBjQW/VWt
+bizXWj6eMnVeHzn9+ICaKanWtY6mSLMEyU39t+iSyW+M2flEII9EGCMkp3NKopix
+B7/E3KicJ3YuIwpS+amfNK3ju0Del8Omg10RaWaa64OJC21Rofp4ZC8+LvK9zoKt
+SNmqgR/04I0ilDnl7NKjScO9W9ArB31v/9uQSzYG1UlnfUZH+sKH1Js07EUWj3tz
+MpKh9OcchqeGz51rLTxl3qaJ1qHkZJIY/cxTI5U+9+6CCKqdOp0=
+=+cim
+-----END PGP SIGNATURE-----

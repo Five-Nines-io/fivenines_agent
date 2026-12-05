@@ -1,4 +1,5 @@
-"""APT package state, step 1 (agent #347, epic fivenines_server#2705).
+"""APT package state, steps 1 and 2 (agent #347 and #350, epic
+fivenines_server#2705).
 
 What the host's apt says about its repositories, its holds and its reboot,
 read as the unprivileged agent user: never root, never sudo, never `apt-get
@@ -22,6 +23,18 @@ a cut list is named in `truncated`. Ages, never timestamps: the agent's clock
 is only ever used to measure an age, and the hash covers the identities the
 ages are measured from (file mtimes, journal timestamps), never the ages, so an
 unchanged ping never hides a new event.
+
+Step 2 (#350) adds what is pending: `upgrade`, from one `apt-get -s
+dist-upgrade` (a simulation, with locking off even as root), its Inst rows, the packages
+apt keeps back and the phased upgrades it defers; and `policy`, from one
+`apt-cache policy` of every name an Inst row carries then every installed
+package, each package's installed version, candidate and the repository
+keys whose index lists each version (apt names a source by its index
+target's Description, which `apt-get indextargets` prints too). Both run
+inside the same consistent read, worker and budget as step 1. Each section
+carries its own hash; a section the server already stores (the config's
+top-level apt_policy_hash / apt_upgrade_hash) is sent {hash, unchanged:
+true}, and the payload's hash covers a section by its hash alone.
 
 Every 6 hours the agent also checks its own repositories (Amendment A1): a
 conditional GET of each suite's InRelease with If-Modified-Since = the local
@@ -311,12 +324,15 @@ _DIR_VARS = [
     "Dir::Etc::sourcelist/f",
     "SOURCEPARTS",
     "Dir::Etc::sourceparts/d",
+    # The native architecture: apt names a package of it without a suffix.
+    "ARCH",
+    "APT::Architecture",
 ]
 
 
 def _apt_dirs(reader):
-    """{LISTS, STATUS, SOURCELIST, SOURCEPARTS} as apt resolves them; the
-    last two may be absent."""
+    """{LISTS, STATUS, SOURCELIST, SOURCEPARTS, ARCH} as apt resolves them;
+    the last three may be absent."""
     rc, out, _err = reader.run(["apt-config", "shell", *_DIR_VARS])
     if rc != 0:
         raise AptStateError("apt_failed")
@@ -690,11 +706,14 @@ _DPKG_FORMAT = (
 
 
 def _read_dpkg(reader):
-    """{binary:Package and Package: (status, want, package, arch, version)}."""
+    """({binary:Package and Package: (status, want, package, arch, version)},
+    the sorted binary:Package names of what is on disk: every status but the
+    two dpkg guarantees have no files, as the package inventory reads it)."""
     rc, out, _err = reader.run(["dpkg-query", "-W", "-f", _DPKG_FORMAT])
     if rc != 0:
         raise AptStateError("dpkg_failed")
     packages = {}
+    installed = set()
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) != 6:
@@ -703,7 +722,9 @@ def _read_dpkg(reader):
         row = (status, want, package, arch, version)
         packages[binary] = row
         packages.setdefault(package, row)
-    return packages
+        if binary and status not in _DPKG_STATUS_ABSENT:
+            installed.add(binary)
+    return packages, sorted(installed)
 
 
 def _held(packages):
@@ -833,6 +854,333 @@ def _kernel(owners, packages):
     }
 
 
+# --- What is pending (step 2) --------------------------------------------------
+
+# Caps (the eng review): rows past them are cut and the list named in its
+# section's `truncated`.
+MAX_POLICY = 10000
+MAX_UPGRADE = 5000
+MAX_KEPT_BACK = 1000
+MAX_PHASING = 1000
+# Repositories offering one version: a few in practice (-updates and
+# -security, http and a mirror); the cap only bounds a hostile listing.
+MAX_VERSION_KEYS = 16
+
+SIMULATE_ARGV = [
+    "apt-get",
+    "-s",
+    "-o",
+    "Debug::NoLocking=true",
+    "-o",
+    "quiet=1",
+    "dist-upgrade",
+]
+
+# The section headers apt-get prints (apt-private/private-output.cc). apt 3.0
+# prints the second form only under APT::Output-Version 30, which the `apt`
+# binary sets for itself and apt-get does not, unless the host's apt.conf
+# sets it. apt before 2.7 has no phasing header: it lists a phased-out
+# upgrade as kept back (its candidate reads "(phased N%)" in `policy`).
+_KEPT_BACK_HEADERS = (
+    "The following packages have been kept back:",
+    "Not upgrading:",
+)
+_PHASING_HEADERS = (
+    "The following upgrades have been deferred due to phasing:",
+    "Not upgrading yet due to phasing:",
+)
+
+# Inst <name>[:<arch>] [<installed>] (<version> <releases> [<arch>]) [...]:
+# the releases ("Debian-Security:12/oldstable-security, ...") may hold
+# spaces, so the version is the first word and the arch the first bracket
+# that closes the parenthesis.
+_INST = re.compile(r"^Inst (\S+) (?:\[(\S+)\] )?\((\S+) .*?\[([^\[\]\s]+)\]\)")
+# A version line of the table: " *** <version> <priority> [(phased N%)]" for
+# the installed one, five spaces before any other.
+_POLICY_VERSION = re.compile(
+    r"^(?: \*\*\* |     )(\S+) (-?\d+)(?: \(phased (\d+)%\))?$"
+)
+# A source line under it: at least seven spaces, the priority, the index's
+# description (or the dpkg status file's path).
+_POLICY_SOURCE = re.compile(r"^ {7,}(-?\d+) (.+)$")
+
+
+def split_arch(full, native):
+    """(name, arch) of a package as apt names it: `name:arch` for an
+    architecture other than the native one, the bare name for the native one
+    (an Architecture: all package included)."""
+    name, sep, arch = full.partition(":")
+    if sep and arch:
+        return name, arch
+    return full, native
+
+
+def parse_policy(text, descriptions, native):
+    """{(name, arch): {installed, candidate, versions}} of `apt-cache policy
+    <names>`; each version {version, priority, phased, keys} in apt's order
+    (newest first), its keys the repositories (by key) whose index lists it.
+    A source line naming no configured target (the dpkg status file, which
+    lists the installed version) adds no key."""
+    rows = {}
+    row = None
+    version = None
+    # The row's versions by string: a table can hold thousands.
+    seen = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if line[0] != " ":
+            row = version = None
+            seen = {}
+            if line.endswith(":") and len(line) > 1:
+                row = {"installed": None, "candidate": None, "versions": []}
+                rows[split_arch(line[:-1], native)] = row
+            continue
+        if row is None:
+            continue
+        if line.startswith("  Installed: "):
+            value = line.split(":", 1)[1].strip()
+            row["installed"] = None if value == "(none)" else value
+            continue
+        if line.startswith("  Candidate: "):
+            value = line.split(":", 1)[1].strip()
+            row["candidate"] = None if value == "(none)" else value
+            continue
+        match = _POLICY_VERSION.match(line)
+        if match:
+            # apt lists one version string twice when two builds of it
+            # differ (a local rebuild beside the repository's): one entry,
+            # the sources of both, the higher priority, a phased percentage
+            # either line carries.
+            phased = int(match.group(3)) if match.group(3) else None
+            version = seen.get(match.group(1))
+            if version is not None:
+                version["priority"] = max(version["priority"], int(match.group(2)))
+                if version["phased"] is None:
+                    version["phased"] = phased
+            else:
+                version = {
+                    "version": match.group(1),
+                    "priority": int(match.group(2)),
+                    "phased": phased,
+                    "keys": set(),
+                }
+                seen[version["version"]] = version
+                row["versions"].append(version)
+            continue
+        match = _POLICY_SOURCE.match(line)
+        if match and version is not None:
+            version["keys"] |= descriptions.get(match.group(2), set())
+    return rows
+
+
+def parse_upgrade(text, native):
+    """(install, kept_back, phasing) of `apt-get -s dist-upgrade`: install is
+    [(name, arch, from or None, to)] from its Inst lines, the two others
+    [(name, arch)] from the lists under their headers."""
+    install = []
+    lists = {"kept_back": [], "phasing": []}
+    section = None
+    for line in text.splitlines():
+        if line.startswith("Inst "):
+            section = None
+            match = _INST.match(line)
+            if match:
+                name, _arch = split_arch(match.group(1), native)
+                arch = match.group(4)
+                install.append(
+                    (
+                        name,
+                        native if arch == "all" else arch,
+                        match.group(2),
+                        match.group(3),
+                    )
+                )
+            continue
+        if line[:1] == " ":
+            if section is not None:
+                # APT::Get::Show-Versions prints "   name (old => new)".
+                words = line.split()
+                if "(" in line:
+                    words = words[:1]
+                lists[section].extend(split_arch(w, native) for w in words)
+            continue
+        header = line.strip()
+        if header in _KEPT_BACK_HEADERS:
+            section = "kept_back"
+        elif header in _PHASING_HEADERS:
+            section = "phasing"
+        else:
+            section = None
+    return install, lists["kept_back"], lists["phasing"]
+
+
+def _capped(rows, limit):
+    return rows[:limit], len(rows) > limit
+
+
+def _keys(version):
+    return sorted(version["keys"])[:MAX_VERSION_KEYS]
+
+
+def _policy_versions(row):
+    """The versions the server reads: the installed one, the candidate, and
+    the newest of the table when it is neither (a pin or phasing keeps a
+    lower candidate): never the whole table, which a repository keeping
+    every release (docker-ce: over a hundred) would fill."""
+    versions = row["versions"]
+    wanted = {row["installed"], row["candidate"]}
+    if versions:
+        wanted.add(versions[0]["version"])
+    return [
+        {
+            "version": _scrub(v["version"]),
+            "priority": v["priority"],
+            "phased": v["phased"],
+            "keys": _keys(v),
+        }
+        for v in versions
+        if v["version"] in wanted
+    ]
+
+
+def _name_arch(name, arch):
+    return {"name": _scrub(name), "arch": _scrub(arch, NAME_MAX)}
+
+
+# The last failure logged per section, so a host where apt keeps failing
+# logs it at error once, then at debug while the message stays the same.
+_pending_failures = {}
+
+
+def _run_pending(reader, argv, section):
+    """A step 2 command's stdout, or None when it failed: a non-zero exit, a
+    timeout or a command that cannot start makes only its own section
+    unknown, so what step 1 read still ships. Logged with apt's first `E:`
+    line (secrets redacted)."""
+    try:
+        rc, out, err = reader.run(argv)
+    except AptStateError as e:
+        rc, out, err = None, "", ""
+        detail = e.reason
+    else:
+        if rc == 0:
+            _pending_failures.pop(section, None)
+            return out
+        errors = [line for line in err.splitlines() if line.startswith("E: ")]
+        detail = errors[0] if errors else f"exit status {rc}"
+    message = f"apt_state: {section} not read: {log_safe(detail)}"
+    repeated = _pending_failures.get(section) == message
+    _pending_failures[section] = message
+    log(message, "debug" if repeated else "error")
+    return None
+
+
+def _read_pending(reader, installed, descriptions, dirs):
+    """(policy, upgrade) sections without their hash: the simulated
+    dist-upgrade, then one `apt-cache policy` of every installed package
+    (dpkg's ${binary:Package}: arch-qualified where dpkg qualifies it) plus
+    every name only an Inst line carries (a new kernel ABI). Either is None
+    when its command fails (unmet dependencies, say; `_run_pending`):
+    unknown, never an empty list."""
+    native = dirs.get("ARCH")
+    # apt-get turns locking off for a simulation only when not root: an agent
+    # running as root would otherwise hold dpkg's lock for the run, and a
+    # root apt started meanwhile would fail. quiet=1 is what a pipe gets
+    # unless apt.conf sets quiet: 2 would drop the kept-back and phasing
+    # lists while the Inst lines stay.
+    out = _run_pending(reader, SIMULATE_ARGV, "upgrade")
+    simulated = None if out is None else parse_upgrade(out, native)
+    # An Inst row's package under the name dpkg gives it when installed
+    # (libc6:amd64 for a Multi-Arch: same one), so it is asked once.
+    by_pair = {split_arch(name, native): name for name in installed}
+    inst_names = []
+    if simulated is not None:
+        inst_names = [
+            by_pair.get((name, arch)) or (name if arch == native else f"{name}:{arch}")
+            for name, arch, _from, _to in simulated[0]
+        ]
+    # Inst names first: each Inst row takes its keys from policy, so they
+    # are never the names a cap cuts.
+    names = list(dict.fromkeys(inst_names + installed))
+    names, names_cut = _capped(names, MAX_POLICY)
+    table = {}
+    policy = None
+    policy_ok = True
+    if names:
+        out = _run_pending(reader, ["apt-cache", "policy", *names], "policy")
+        policy_ok = out is not None
+        if policy_ok:
+            table = parse_policy(out, descriptions, native)
+    if policy_ok:
+        rows = [
+            {
+                **_name_arch(name, arch),
+                "installed": _scrub(row["installed"]),
+                "candidate": _scrub(row["candidate"]),
+                "versions": _policy_versions(row),
+            }
+            for (name, arch), row in sorted(
+                table.items(), key=lambda item: (item[0][0], item[0][1] or "")
+            )
+        ]
+        rows, rows_cut = _capped(rows, MAX_POLICY)
+        policy = {"rows": rows, "truncated": names_cut or rows_cut}
+    if simulated is None:
+        return policy, None
+    install, kept_back, phasing = simulated
+    install_rows = []
+    for name, arch, old, new in sorted(set(install), key=lambda r: (r[0], r[1] or "")):
+        row = table.get((name, arch))
+        offered = (
+            [] if row is None else [v for v in row["versions"] if v["version"] == new]
+        )
+        install_rows.append(
+            {
+                **_name_arch(name, arch),
+                "from": _scrub(old),
+                "to": _scrub(new),
+                # Unknown (null) when policy could not be read.
+                "keys": (
+                    None if policy is None else _keys(offered[0]) if offered else []
+                ),
+            }
+        )
+
+    def names_of(pairs):
+        return [
+            _name_arch(n, a)
+            for n, a in sorted(set(pairs), key=lambda p: (p[0], p[1] or ""))
+        ]
+
+    install_rows, install_cut = _capped(install_rows, MAX_UPGRADE)
+    kept_rows, kept_cut = _capped(names_of(kept_back), MAX_KEPT_BACK)
+    phasing_rows, phasing_cut = _capped(names_of(phasing), MAX_PHASING)
+    upgrade = {
+        "install": install_rows,
+        "kept_back": kept_rows,
+        "phasing": phasing_rows,
+        "truncated": {
+            "install": install_cut,
+            "kept_back": kept_cut,
+            "phasing": phasing_cut,
+        },
+    }
+    return policy, upgrade
+
+
+def section_hash(section):
+    """sha256 of a step 2 section's content (its own `hash` left out)."""
+    text = json.dumps(section, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _with_hash(section):
+    if section is None:
+        return None
+    return {"hash": section_hash(section), **section}
+
+
 # --- Consistency --------------------------------------------------------------
 
 
@@ -913,6 +1261,9 @@ class _State:
         self.kernel = None
         # [{key, scheme, url or None, detail, mtime}], one per suite kept.
         self.check_targets = []
+        # Step 2 sections (without their hash), None when apt failed them.
+        self.policy = None
+        self.upgrade = None
 
 
 def _read_once(reader, dirs):
@@ -948,12 +1299,18 @@ def _read_once(reader, dirs):
 
     suites = {}
     missing = {}
+    # apt-cache policy names a version's source by its target's Description
+    # (apt prints both from one field, without the URI's credentials).
+    descriptions = {}
     for base in sorted(groups):
         group = groups[base]
         identity = repository_identity(group["repo"], base)
         if identity is None:
             log("apt_state: skipped a source whose URI apt printed oddly", "debug")
             continue
+        for target in group["targets"]:
+            if target.get("Description"):
+                descriptions.setdefault(target["Description"], set()).add(identity.key)
         release = _find_release(group["prefix"]) if group["prefix"] else None
         fields, listed = {}, None
         if release is not None:
@@ -1001,9 +1358,10 @@ def _read_once(reader, dirs):
     state.targets_truncated = len(targets) > MAX_TARGETS_WITHOUT_INDEX
     state.targets_without_index = targets[:MAX_TARGETS_WITHOUT_INDEX]
 
-    packages = _read_dpkg(reader)
+    packages, installed = _read_dpkg(reader)
     state.held, state.held_truncated = _held(packages)
     state.kernel = _kernel(_kernel_owners(reader), packages)
+    state.policy, state.upgrade = _read_pending(reader, installed, descriptions, dirs)
     return state
 
 
@@ -1584,11 +1942,28 @@ def _strip_ages(value):
     return value
 
 
+# The step 2 sections, each with its own hash and its config key (a
+# top-level scalar: the hash of the section the server stored).
+SECTIONS = {"policy": "apt_policy_hash", "upgrade": "apt_upgrade_hash"}
+
+
+def _hash_view(payload):
+    """The payload as its hash covers it: each step 2 section by its own
+    hash, so a section sent as {hash, unchanged: true} hashes the same."""
+    view = dict(payload)
+    for name in SECTIONS:
+        section = view.get(name)
+        if isinstance(section, dict):
+            view[name] = {"hash": section.get("hash")}
+    return view
+
+
 def payload_hash(payload, identities):
     """sha256 of the payload without its ages, plus the identities the ages
     are measured from: an age that only grew changes nothing, a new stamp
-    or journal line changes the hash."""
-    material = {"payload": _strip_ages(payload), "identities": identities}
+    or journal line changes the hash. A step 2 section counts by its own
+    hash."""
+    material = {"payload": _strip_ages(_hash_view(payload)), "identities": identities}
     text = json.dumps(material, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -1656,6 +2031,8 @@ def collect_apt_state(
         "held": state.held,
         "reboot": reboot,
         "tz": _timezone(),
+        "policy": _with_hash(state.policy),
+        "upgrade": _with_hash(state.upgrade),
     }
     if journal is not _ABSENT:
         payload["journal_errors"] = journal
@@ -1663,6 +2040,34 @@ def collect_apt_state(
     payload["truncated"] = truncated
     digest = payload_hash(payload, identities)
     return {"hash": digest, **payload}
+
+
+def unchanged_sections(payload, config):
+    """The payload with each step 2 section the server already stores (its
+    hash equals the config's top-level apt_policy_hash / apt_upgrade_hash)
+    sent as {hash, unchanged: true}: never omitted, which would read as an
+    agent that predates the section."""
+    message = dict(payload)
+    for name, config_key in SECTIONS.items():
+        section = message.get(name)
+        stored = config.get(config_key)
+        if isinstance(section, dict) and stored and section["hash"] == stored:
+            message[name] = {"hash": section["hash"], "unchanged": True}
+    return message
+
+
+def sections_stored(payload, config):
+    """False when the server names a step 2 section it stores with another
+    hash than the payload's: the payload hash covers a section by its hash
+    only, so such a section must come back whole, never be skipped by the
+    payload-wide unchanged. An absent key is a server that stores no section
+    (one that predates them): it does not hold the payload back."""
+    for name, config_key in SECTIONS.items():
+        section = payload.get(name)
+        stored = config.get(config_key)
+        if isinstance(section, dict) and stored and section["hash"] != stored:
+            return False
+    return True
 
 
 def _sleep(seconds):
@@ -1766,9 +2171,11 @@ class AptStateWorker(Thread):
         if payload["status"] != "ok":
             log(f"apt_state: read failed: {payload['reason']}", "error")
             return payload
-        if payload["hash"] == config.get("apt_state_hash"):
+        if payload["hash"] == config.get("apt_state_hash") and sections_stored(
+            payload, config
+        ):
             return {"hash": payload["hash"], "unchanged": True}
-        return payload
+        return unchanged_sections(payload, config)
 
     def cycle(self, config, journal_readable):
         """One read and its POST. True when nothing needs a sooner retry."""

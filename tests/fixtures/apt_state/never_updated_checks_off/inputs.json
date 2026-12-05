@@ -1,15 +1,26 @@
 {
   "checks_enabled": false,
   "commands": {
+    "apt-cache policy": {
+      "args_file": "policy.args",
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "policy.out"
+    },
     "apt-config dump Acquire::http Acquire::https APT::Periodic": {
       "rc": 0,
       "stderr": "",
       "stdout": ""
     },
-    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d": {
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d ARCH APT::Architecture": {
       "rc": 0,
       "stderr": "",
-      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\n"
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
+    },
+    "apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade": {
+      "rc": 100,
+      "stderr": "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution).\n",
+      "stdout_file": "dist-upgrade.out"
     },
     "apt-get indextargets": {
       "rc": 0,
@@ -65,7 +76,7 @@
   "http": {},
   "journal_readable": false,
   "now": 1796162400,
-  "recorded": "apt-get indextargets (both forms) were recorded on 2026-12-01 in a Debian 12 container whose apt lists were never fetched (deb822 sources for bookworm, bookworm-updates and bookworm-security over http, plus the cli.github.com and dl.google.com one-line and deb822 sources). The agent's local opt-out APT_REPOSITORY_CHECKS=off is set. SYNTHETIC: dpkg-query and the host files.",
+  "recorded": "apt-get indextargets (both forms) were recorded on 2026-12-01 in a Debian 12 container whose apt lists were never fetched (deb822 sources for bookworm, bookworm-updates and bookworm-security over http, plus the cli.github.com and dl.google.com one-line and deb822 sources). The agent's local opt-out APT_REPOSITORY_CHECKS=off is set. SYNTHETIC: dpkg-query and the host files. Step 2 was recorded on 2026-12-04 with apt 2.6.2 against a private tree of the same sources never fetched, the two-package dpkg status above: its dependencies are missing, so apt-get -s dist-upgrade refuses (unmet dependencies, exit 100) and upgrade reads null; policy lists each package from the dpkg status alone.",
   "run_id": null,
   "symlinks": {
     "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC"

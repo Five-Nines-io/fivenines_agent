@@ -40,9 +40,12 @@ def test_scenario_round_trip(name, tmp_path):
 
 def test_scenarios_cover_the_flagship_cases():
     assert sorted(SCENARIOS) == [
+        "debian_bookworm",
         "never_updated_checks_off",
+        "pve_bookworm",
         "pve_no_subscription",
         "ubuntu_noble",
+        "ubuntu_noble_phasing",
     ]
     pve = SCENARIOS["pve_no_subscription"]["payload"]
     hosts = {t["host"] for t in pve["targets_without_index"]}
@@ -57,6 +60,76 @@ def test_scenarios_cover_the_flagship_cases():
     never = SCENARIOS["never_updated_checks_off"]["payload"]
     assert never["suites"] == []
     assert never["checks"]["enabled"] is False
+    # Step 2: nothing pending is unknown, never an empty plan.
+    assert never["upgrade"] is None
+    assert never["policy"]["rows"]
+
+
+def _pending(name):
+    upgrade = SCENARIOS[name]["payload"]["upgrade"]
+    return {
+        part: {(r["name"], r["arch"]): r for r in upgrade[part]}
+        for part in ("install", "kept_back", "phasing")
+    }
+
+
+def _rows(name):
+    policy = SCENARIOS[name]["payload"]["policy"]
+    return {(r["name"], r["arch"]): r for r in policy["rows"]}
+
+
+def test_step2_flagship_cases():
+    debian = _pending("debian_bookworm")
+    security = {
+        s["key"]
+        for s in SCENARIOS["debian_bookworm"]["payload"]["suites"]
+        if s["dist"] == "bookworm-security"
+    }
+    assert {tuple(r["keys"]) for r in debian["install"].values()} == {tuple(security)}
+    # The held package is kept back, its siblings upgrade.
+    assert list(debian["kept_back"]) == [("libpam0g", "amd64")]
+    assert ("libpam-modules", "amd64") in debian["install"]
+    assert ("zlib1g", "i386") in _rows("debian_bookworm")
+    phasing = _pending("ubuntu_noble_phasing")
+    assert set(phasing["phasing"]) == {("nftables", "amd64"), ("libnftables1", "amd64")}
+    assert not set(phasing["phasing"]) & set(phasing["install"])
+    nft = _rows("ubuntu_noble_phasing")[("nftables", "amd64")]
+    assert [v["phased"] for v in nft["versions"]] == [30, None]
+    assert len(phasing["install"][("tzdata", "amd64")]["keys"]) == 2
+    pve = _pending("pve_bookworm")
+    assert set(pve["kept_back"]) == {("libpam0g", "amd64"), ("pve-i18n", "amd64")}
+    # No version is offered by the suite apt never fetched (401).
+    enterprise = {
+        t["key"] for t in SCENARIOS["pve_bookworm"]["payload"]["targets_without_index"]
+    }
+    for row in _rows("pve_bookworm").values():
+        for version in row["versions"]:
+            assert not enterprise & set(version["keys"])
+    new = _pending("pve_no_subscription")["install"]
+    assert new[("proxmox-kernel-6.8.12-43-pve-signed", "amd64")]["from"] is None
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_step2_keys_are_suites(name):
+    """Every key policy and upgrade name is a suite the payload lists."""
+    payload = SCENARIOS[name]["payload"]
+    suites = {s["key"] for s in payload["suites"]}
+    for row in payload["policy"]["rows"]:
+        for version in row["versions"]:
+            assert set(version["keys"]) <= suites
+    for row in (payload["upgrade"] or {}).get("install", []):
+        assert set(row["keys"]) <= suites
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_step2_section_hashes(name):
+    payload = SCENARIOS[name]["payload"]
+    for section in ("policy", "upgrade"):
+        if payload[section] is None:
+            continue
+        content = dict(payload[section])
+        digest = content.pop("hash")
+        assert apt_state.section_hash(content) == digest
 
 
 def _strings(value):
@@ -180,7 +253,32 @@ def test_unchanged_message(tmp_path):
     with replayed("pve_no_subscription", tmp_path), mock.patch.object(
         apt_state, "apt_available", return_value=True
     ), mock.patch.object(apt_state, "checks_enabled", return_value=True):
-        assert worker.message({"apt_state_hash": payload["hash"]}, True) == example
+        config = {
+            "apt_state_hash": payload["hash"],
+            "apt_policy_hash": payload["policy"]["hash"],
+            "apt_upgrade_hash": payload["upgrade"]["hash"],
+        }
+        assert worker.message(config, True) == example
+        # A section stored under another hash brings the payload back whole.
+        config["apt_upgrade_hash"] = "stored-before"
+        message = worker.message(config, True)
+    assert message["upgrade"] == payload["upgrade"]
+
+
+def test_section_unchanged_message(tmp_path):
+    payload = SCENARIOS["pve_no_subscription"]["payload"]
+    example = CONTRACT["messages"]["section_unchanged"]["example"]
+    assert example == {"hash": payload["policy"]["hash"], "unchanged": True}
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker.update({"apt": True}, True)
+    config = {"apt_policy_hash": example["hash"], "apt_upgrade_hash": "stale"}
+    with replayed("pve_no_subscription", tmp_path), mock.patch.object(
+        apt_state, "apt_available", return_value=True
+    ), mock.patch.object(apt_state, "checks_enabled", return_value=True):
+        message = worker.message(config, True)
+    assert message == dict(payload, policy=example)
+    # The message keeps the full payload's hash.
+    assert message["hash"] == payload["hash"]
 
 
 def test_unavailable_message():

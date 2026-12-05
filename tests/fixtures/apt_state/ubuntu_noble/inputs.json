@@ -1,15 +1,26 @@
 {
   "checks_enabled": true,
   "commands": {
+    "apt-cache policy": {
+      "args_file": "policy.args",
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "policy.out"
+    },
     "apt-config dump Acquire::http Acquire::https APT::Periodic": {
       "rc": 0,
       "stderr": "",
       "stdout": "Acquire::http \"\";\nAcquire::http::Proxy \"http://proxy.internal:3128/\";\nAcquire::http::Proxy::security.ubuntu.com \"DIRECT\";\nAPT::Periodic \"\";\nAPT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Download-Upgradeable-Packages \"1\";\nAPT::Periodic::AutocleanInterval \"7\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
     },
-    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d": {
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d ARCH APT::Architecture": {
       "rc": 0,
       "stderr": "",
-      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\n"
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
+    },
+    "apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dist-upgrade.out"
     },
     "apt-get indextargets": {
       "rc": 0,
@@ -116,7 +127,7 @@
   },
   "journal_readable": true,
   "now": 1796162400,
-  "recorded": "apt-get indextargets (both forms) and the release files were recorded on 2026-12-01 from a private apt tree updated against the real archive.ubuntu.com and security.ubuntu.com (http, deb822 sources), apt.postgresql.org (https, a Release without InRelease), a private PPA reached with a user:password URI (401, no release file) and a local flat file: repository; paths rewritten to the host's, release files trimmed. SYNTHETIC: apt-config dump, dpkg-query, the remote Dates and the host files.",
+  "recorded": "apt-get indextargets (both forms) and the release files were recorded on 2026-12-01 from a private apt tree updated against the real archive.ubuntu.com and security.ubuntu.com (http, deb822 sources), apt.postgresql.org (https, a Release without InRelease), a private PPA reached with a user:password URI (401, no release file) and a local flat file: repository; paths rewritten to the host's, release files trimmed. SYNTHETIC: apt-config dump, dpkg-query, the remote Dates and the host files. Step 2 (apt-get -s dist-upgrade, apt-cache policy) and dpkg-query -W were recorded on 2026-12-04 with apt 2.6.2 (the recording host's) against a private tree of the same sources updated that day (the local flat repository offering acme-tool 1.2.0, the private PPA still 401): the dpkg status is ubuntu-base 24.04.3's plus libc6, libgcc-s1 and gcc-14-base for i386 (not a configured architecture: apt keeps libc6 back), the kernel packages above (no longer in the archive) and two local packages (acme-tool from the flat repository, acme-agent from the PPA); paths rewritten to the host's. The ubuntu-base status lacks the kernel's dependencies, so the new kernel ABI brings them as NEW packages.",
   "run_id": "c0ffee00c0ffee00c0ffee00c0ffee00",
   "symlinks": {
     "/etc/localtime": "/usr/share/zoneinfo/America/New_York"

@@ -1167,10 +1167,18 @@ The agent works without sudo, but these features will be unavailable (this is al
   index is there and fresh, held packages, a pending reboot (including a newer
   installed kernel of the running kernel's flavour: a newer `-rt-amd64` or
   `-lowlatency` kernel says nothing about a host running `-amd64` or
-  `-generic`) and, on Proxmox VE, a failing nightly
-  `pveupdate`. Read hourly as the agent's own user through `apt-get
-  indextargets`, `dpkg-query` and the files apt and dpkg already keep: no
-  sudo, no `apt-get update`, nothing written. It never sends a repository URL
+  `-generic`), on Proxmox VE a failing nightly
+  `pveupdate`, and what is pending: the upgrades `apt-get dist-upgrade` would
+  install and from which repository, the packages it keeps back, the phased
+  updates it defers, and each package's installed and candidate versions.
+  Read hourly as the agent's own user through `apt-get indextargets`,
+  `apt-get -s dist-upgrade` (a simulation that never takes apt's lock), `apt-cache policy`, `dpkg-query`
+  and the files apt and dpkg already keep: no sudo, no `apt-get update`,
+  and the agent writes nothing (an agent running as root lets apt refresh its
+  own stale package caches, `/var/cache/apt/*.bin`, as any `apt-cache` run
+  does; the system installation runs as the `fivenines` account). The two
+  pending reads take about 2.5 s an hour on a 1 vCPU host with 700 packages
+  (5 s at half a vCPU), measured cold. It never sends a repository URL
   or credential, only the repository's host and a hash of its path. Every 6
   hours the agent also asks each repository whether its index changed (a
   conditional GET of the same `InRelease` (or `Release`) file apt fetches,

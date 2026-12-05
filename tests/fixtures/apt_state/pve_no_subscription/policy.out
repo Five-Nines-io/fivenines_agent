@@ -1,0 +1,3364 @@
+libpam0g:
+  Installed: 1.5.2-6+deb12u2
+  Candidate: 1.5.2-6+deb12u3
+  Version table:
+     1.5.2-6+deb12u3 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1.5.2-6+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpam-modules-bin:
+  Installed: 1.5.2-6+deb12u2
+  Candidate: 1.5.2-6+deb12u3
+  Version table:
+     1.5.2-6+deb12u3 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1.5.2-6+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpam-modules:
+  Installed: 1.5.2-6+deb12u2
+  Candidate: 1.5.2-6+deb12u3
+  Version table:
+     1.5.2-6+deb12u3 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1.5.2-6+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpam-runtime:
+  Installed: 1.5.2-6+deb12u2
+  Candidate: 1.5.2-6+deb12u3
+  Version table:
+     1.5.2-6+deb12u3 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+ *** 1.5.2-6+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libzstd1:
+  Installed: 1.5.4+dfsg2-5
+  Candidate: 1.5.4+dfsg2-5+deb12u1
+  Version table:
+     1.5.4+dfsg2-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1.5.4+dfsg2-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+zlib1g-dev:
+  Installed: 1:1.2.13.dfsg-1
+  Candidate: 1:1.2.13.dfsg-1+deb12u1
+  Version table:
+     1:1.2.13.dfsg-1+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1:1.2.13.dfsg-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+zlib1g:
+  Installed: 1:1.2.13.dfsg-1
+  Candidate: 1:1.2.13.dfsg-1+deb12u1
+  Version table:
+     1:1.2.13.dfsg-1+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 1:1.2.13.dfsg-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gettext-base:
+  Installed: (none)
+  Candidate: 0.21-12
+  Version table:
+     0.21-12 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+ucf:
+  Installed: (none)
+  Candidate: 3.0043+nmu1+deb12u1
+  Version table:
+     3.0043+nmu1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+libefivar1:
+  Installed: (none)
+  Candidate: 37-6
+  Version table:
+     37-6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libefiboot1:
+  Installed: (none)
+  Candidate: 37-6
+  Version table:
+     37-6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libfuse2:
+  Installed: (none)
+  Candidate: 2.9.9-6+b1
+  Version table:
+     2.9.9-6+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+grub-common:
+  Installed: (none)
+  Candidate: 2.06-13+pmx7
+  Version table:
+     2.06-13+pmx7 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx6 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     2.06-13+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+grub2-common:
+  Installed: (none)
+  Candidate: 2.06-13+pmx7
+  Version table:
+     2.06-13+pmx7 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx6 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     2.06-13+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+grub-pc-bin:
+  Installed: (none)
+  Candidate: 2.06-13+pmx7
+  Version table:
+     2.06-13+pmx7 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx6 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     2.06-13+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+grub-pc:
+  Installed: (none)
+  Candidate: 2.06-13+pmx7
+  Version table:
+     2.06-13+pmx7 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx6 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     2.06-13+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     2.06-13+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libcups2:
+  Installed: 2.4.2-3+deb12u9
+  Candidate: 2.4.2-3+deb12u11
+  Version table:
+     2.4.2-3+deb12u11 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 2.4.2-3+deb12u9 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libtiff6:
+  Installed: 4.5.0-6+deb12u4
+  Candidate: 4.5.0-6+deb12u5
+  Version table:
+     4.5.0-6+deb12u5 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 4.5.0-6+deb12u4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+linux-libc-dev:
+  Installed: 6.1.192-2
+  Candidate: 6.1.192-3
+  Version table:
+     6.1.192-3 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 6.1.192-2 100
+        100 /var/lib/dpkg/status
+     6.1.176-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+os-prober:
+  Installed: (none)
+  Candidate: 1.81
+  Version table:
+     1.81 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+patch:
+  Installed: 2.7.6-7
+  Candidate: 2.7.6-7+deb12u1
+  Version table:
+     2.7.6-7+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ *** 2.7.6-7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+pve-firmware:
+  Installed: 3.10-1
+  Candidate: 3.16-3
+  Version table:
+     3.16-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.15-4 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.15-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.15-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.15-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.14-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.14-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.14-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.13-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.13-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.13-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.12-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.11-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+ *** 3.10-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+        100 /var/lib/dpkg/status
+     3.9-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.9-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.8-5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.8-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.8-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     3.7-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+proxmox-kernel-6.8.12-43-pve-signed:
+  Installed: (none)
+  Candidate: 6.8.12-43
+  Version table:
+     6.8.12-43 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+proxmox-kernel-6.8:
+  Installed: 6.8.12-9
+  Candidate: 6.8.12-43
+  Version table:
+     6.8.12-43 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-42 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-41 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-40 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-39 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-38 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-37 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-36 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-35 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-34 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-33 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-32 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-30 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-29 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-28.1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-28 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-27 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-26 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-25 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-24 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-23 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-22 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-20 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-19 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-18 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-17 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-16 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-15 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-14 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-13 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-12 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-11 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-10 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+ *** 6.8.12-9 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+        100 /var/lib/dpkg/status
+     6.8.12-8 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-7 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-6 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-5 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-4 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.12-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.8-4 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.8-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.8-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.8-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.4-4 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.4-3 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.4-2 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     6.8.1-1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+adduser:
+  Installed: 3.134
+  Candidate: 3.134
+  Version table:
+ *** 3.134 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+adwaita-icon-theme:
+  Installed: 43-1
+  Candidate: 43-1
+  Version table:
+ *** 43-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+apt:
+  Installed: 2.6.2
+  Candidate: 2.6.2
+  Version table:
+ *** 2.6.2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.6.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+at-spi2-common:
+  Installed: 2.46.0-5
+  Candidate: 2.46.0-5
+  Version table:
+ *** 2.46.0-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+autoconf:
+  Installed: 2.71-3
+  Candidate: 2.71-3
+  Version table:
+ *** 2.71-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+base-files:
+  Installed: 12.4+deb12u15
+  Candidate: 12.4+deb12u15
+  Version table:
+ *** 12.4+deb12u15 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+base-passwd:
+  Installed: 3.6.1
+  Candidate: 3.6.1
+  Version table:
+ *** 3.6.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+bash:
+  Installed: 5.2.15-2+b13
+  Candidate: 5.2.15-2+b13
+  Version table:
+ *** 5.2.15-2+b13 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+binutils:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+binutils-common:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+binutils-x86-64-linux-gnu:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+bison:
+  Installed: 2:3.8.2+dfsg-1+b1
+  Candidate: 2:3.8.2+dfsg-1+b1
+  Version table:
+ *** 2:3.8.2+dfsg-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+bsdutils:
+  Installed: 1:2.38.1-5+deb12u3
+  Candidate: 1:2.38.1-5+deb12u3
+  Version table:
+ *** 1:2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+build-essential:
+  Installed: 12.9
+  Candidate: 12.9
+  Version table:
+ *** 12.9 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+busybox:
+  Installed: 1:1.35.0-4+deb12u1+b1
+  Candidate: 1:1.35.0-4+deb12u1+b1
+  Version table:
+ *** 1:1.35.0-4+deb12u1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+bzip2:
+  Installed: 1.0.8-5+b1
+  Candidate: 1.0.8-5+b1
+  Version table:
+ *** 1.0.8-5+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+ca-certificates:
+  Installed: 20250419~deb12u2
+  Candidate: 20250419~deb12u2
+  Version table:
+ *** 20250419~deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     20230311+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm-updates/main i386 Packages
+ceph-common:
+  Installed: 17.2.7-pve3
+  Candidate: 17.2.7-pve3
+  Version table:
+ *** 17.2.7-pve3 100
+        100 /var/lib/dpkg/status
+     16.2.15+ds-0+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+coreutils:
+  Installed: 9.1-1
+  Candidate: 9.1-1
+  Version table:
+ *** 9.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+cpio:
+  Installed: 2.13+dfsg-7.1
+  Candidate: 2.13+dfsg-7.1
+  Version table:
+ *** 2.13+dfsg-7.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+cpp:
+  Installed: 4:12.2.0-3
+  Candidate: 4:12.2.0-3
+  Version table:
+ *** 4:12.2.0-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+cpp-12:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+curl:
+  Installed: 7.88.1-10+deb12u15
+  Candidate: 7.88.1-10+deb12u15
+  Version table:
+ *** 7.88.1-10+deb12u15 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     7.88.1-10+deb12u5 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+dash:
+  Installed: 0.5.12-2
+  Candidate: 0.5.12-2
+  Version table:
+ *** 0.5.12-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-bin:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-daemon:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dbus-session-bus-common:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+dbus-system-bus-common:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+dbus-user-session:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dconf-gsettings-backend:
+  Installed: 0.40.0-4
+  Candidate: 0.40.0-4
+  Version table:
+ *** 0.40.0-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dconf-service:
+  Installed: 0.40.0-4
+  Candidate: 0.40.0-4
+  Version table:
+ *** 0.40.0-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+debconf:
+  Installed: 1.5.82
+  Candidate: 1.5.82
+  Version table:
+ *** 1.5.82 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+debian-archive-keyring:
+  Installed: 2023.3+deb12u2
+  Candidate: 2023.3+deb12u2
+  Version table:
+ *** 2023.3+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+debianutils:
+  Installed: 5.7-0.5~deb12u1
+  Candidate: 5.7-0.5~deb12u1
+  Version table:
+ *** 5.7-0.5~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+diffutils:
+  Installed: 1:3.8-4
+  Candidate: 1:3.8-4
+  Version table:
+ *** 1:3.8-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dirmngr:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dmsetup:
+  Installed: 2:1.02.185-2
+  Candidate: 2:1.02.185-2
+  Version table:
+ *** 2:1.02.185-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dpkg:
+  Installed: 1.21.23
+  Candidate: 1.21.23
+  Version table:
+ *** 1.21.23 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+dpkg-dev:
+  Installed: 1.21.23
+  Candidate: 1.21.23
+  Version table:
+ *** 1.21.23 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+e2fsprogs:
+  Installed: 1.47.0-2+b2
+  Candidate: 1.47.0-2+b2
+  Version table:
+ *** 1.47.0-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+findutils:
+  Installed: 4.9.0-4
+  Candidate: 4.9.0-4
+  Version table:
+ *** 4.9.0-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+fontconfig:
+  Installed: 2.14.1-4
+  Candidate: 2.14.1-4
+  Version table:
+ *** 2.14.1-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+fontconfig-config:
+  Installed: 2.14.1-4
+  Candidate: 2.14.1-4
+  Version table:
+ *** 2.14.1-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+fonts-freefont-ttf:
+  Installed: 20120503-10
+  Candidate: 20120503-10
+  Version table:
+ *** 20120503-10 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-ipafont-gothic:
+  Installed: 00303-23
+  Candidate: 00303-23
+  Version table:
+ *** 00303-23 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-liberation:
+  Installed: 1:1.07.4-11
+  Candidate: 1:1.07.4-11
+  Version table:
+ *** 1:1.07.4-11 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-noto-color-emoji:
+  Installed: 2.042-0+deb12u1
+  Candidate: 2.042-0+deb12u1
+  Version table:
+ *** 2.042-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-tlwg-loma-otf:
+  Installed: 1:0.7.3-1
+  Candidate: 1:0.7.3-1
+  Version table:
+ *** 1:0.7.3-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-unifont:
+  Installed: 1:15.0.01-2
+  Candidate: 1:15.0.01-2
+  Version table:
+ *** 1:15.0.01-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+fonts-wqy-zenhei:
+  Installed: 0.9.45-8
+  Candidate: 0.9.45-8
+  Version table:
+ *** 0.9.45-8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+g++:
+  Installed: 4:12.2.0-3
+  Candidate: 4:12.2.0-3
+  Version table:
+ *** 4:12.2.0-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+g++-12:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gcc:
+  Installed: 4:12.2.0-3
+  Candidate: 4:12.2.0-3
+  Version table:
+ *** 4:12.2.0-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gcc-12:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gcc-12-base:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gh:
+  Installed: 2.105.0
+  Candidate: 2.105.0
+  Version table:
+ *** 2.105.0 100
+        100 /var/lib/dpkg/status
+     2.23.0+dfsg1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+git:
+  Installed: 1:2.39.5-0+deb12u3
+  Candidate: 1:2.39.5-0+deb12u3
+  Version table:
+ *** 1:2.39.5-0+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:2.39.5-0+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+git-man:
+  Installed: 1:2.39.5-0+deb12u3
+  Candidate: 1:2.39.5-0+deb12u3
+  Version table:
+ *** 1:2.39.5-0+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+     1:2.39.5-0+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+gnupg:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+gnupg-l10n:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+gnupg-utils:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+google-chrome-stable:
+  Installed: 158.0.8127.36-1
+  Candidate: 158.0.8127.36-1
+  Version table:
+ *** 158.0.8127.36-1 100
+        100 /var/lib/dpkg/status
+gosu:
+  Installed: 1.14-1+b10
+  Candidate: 1.14-1+b10
+  Version table:
+ *** 1.14-1+b10 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpg:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpg-agent:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpg-wks-client:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpg-wks-server:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpgconf:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpgsm:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gpgv:
+  Installed: 2.2.40-1.1+deb12u2
+  Candidate: 2.2.40-1.1+deb12u2
+  Version table:
+ *** 2.2.40-1.1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+grep:
+  Installed: 3.8-5
+  Candidate: 3.8-5
+  Version table:
+ *** 3.8-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gtk-update-icon-cache:
+  Installed: 3.24.38-2~deb12u3
+  Candidate: 3.24.38-2~deb12u3
+  Version table:
+ *** 3.24.38-2~deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+gzip:
+  Installed: 1.12-1
+  Candidate: 1.12-1
+  Version table:
+ *** 1.12-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+hicolor-icon-theme:
+  Installed: 0.17-2
+  Candidate: 0.17-2
+  Version table:
+ *** 0.17-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+hostname:
+  Installed: 3.23+nmu1
+  Candidate: 3.23+nmu1
+  Version table:
+ *** 3.23+nmu1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+init-system-helpers:
+  Installed: 1.65.2+deb12u1
+  Candidate: 1.65.2+deb12u1
+  Version table:
+ *** 1.65.2+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+initramfs-tools:
+  Installed: 0.142+deb12u3
+  Candidate: 0.142+deb12u3
+  Version table:
+ *** 0.142+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+initramfs-tools-core:
+  Installed: 0.142+deb12u3
+  Candidate: 0.142+deb12u3
+  Version table:
+ *** 0.142+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+klibc-utils:
+  Installed: 2.0.12-1
+  Candidate: 2.0.12-1
+  Version table:
+ *** 2.0.12-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+kmod:
+  Installed: 30+20221128-1
+  Candidate: 30+20221128-1
+  Version table:
+ *** 30+20221128-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+lbzip2:
+  Installed: 2.5-2.3
+  Candidate: 2.5-2.3
+  Version table:
+ *** 2.5-2.3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libacl1:
+  Installed: 2.3.1-3
+  Candidate: 2.3.1-3
+  Version table:
+ *** 2.3.1-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libapparmor1:
+  Installed: 3.0.8-3
+  Candidate: 3.0.8-3
+  Version table:
+ *** 3.0.8-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libapt-pkg6.0:
+  Installed: 2.6.2
+  Candidate: 2.6.2
+  Version table:
+ *** 2.6.2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.6.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libargon2-1:
+  Installed: 0~20171227-0.3+deb12u1
+  Candidate: 0~20171227-0.3+deb12u1
+  Version table:
+ *** 0~20171227-0.3+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libasan8:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libasound2-data:
+  Installed: 1.2.8-1
+  Candidate: 1.2.8-1
+  Version table:
+ *** 1.2.8-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libasound2:
+  Installed: 1.2.8-1+b1
+  Candidate: 1.2.8-1+b1
+  Version table:
+ *** 1.2.8-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libassuan0:
+  Installed: 2.5.5-5
+  Candidate: 2.5.5-5
+  Version table:
+ *** 2.5.5-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libatk-bridge2.0-0:
+  Installed: 2.46.0-5
+  Candidate: 2.46.0-5
+  Version table:
+ *** 2.46.0-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libatk1.0-0:
+  Installed: 2.46.0-5
+  Candidate: 2.46.0-5
+  Version table:
+ *** 2.46.0-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libatomic1:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libatspi2.0-0:
+  Installed: 2.46.0-5
+  Candidate: 2.46.0-5
+  Version table:
+ *** 2.46.0-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libattr1:
+  Installed: 1:2.5.1-4
+  Candidate: 1:2.5.1-4
+  Version table:
+ *** 1:2.5.1-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libaudit-common:
+  Installed: 1:3.0.9-1
+  Candidate: 1:3.0.9-1
+  Version table:
+ *** 1:3.0.9-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libaudit1:
+  Installed: 1:3.0.9-1
+  Candidate: 1:3.0.9-1
+  Version table:
+ *** 1:3.0.9-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libavahi-client3:
+  Installed: 0.8-10+deb12u1
+  Candidate: 0.8-10+deb12u1
+  Version table:
+ *** 0.8-10+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libavahi-common-data:
+  Installed: 0.8-10+deb12u1
+  Candidate: 0.8-10+deb12u1
+  Version table:
+ *** 0.8-10+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libavahi-common3:
+  Installed: 0.8-10+deb12u1
+  Candidate: 0.8-10+deb12u1
+  Version table:
+ *** 0.8-10+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libbinutils:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libblkid1:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libbrotli1:
+  Installed: 1.0.9-2+deb12u1
+  Candidate: 1.0.9-2+deb12u1
+  Version table:
+ *** 1.0.9-2+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.0.9-2+b6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libbsd0:
+  Installed: 0.11.7-2
+  Candidate: 0.11.7-2
+  Version table:
+ *** 0.11.7-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libbz2-1.0:
+  Installed: 1.0.8-5+b1
+  Candidate: 1.0.8-5+b1
+  Version table:
+ *** 1.0.8-5+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libc-bin:
+  Installed: 2.36-9+deb12u14
+  Candidate: 2.36-9+deb12u14
+  Version table:
+ *** 2.36-9+deb12u14 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.36-9+deb12u7 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libc-dev-bin:
+  Installed: 2.36-9+deb12u14
+  Candidate: 2.36-9+deb12u14
+  Version table:
+ *** 2.36-9+deb12u14 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.36-9+deb12u7 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libc6-dev:
+  Installed: 2.36-9+deb12u14
+  Candidate: 2.36-9+deb12u14
+  Version table:
+ *** 2.36-9+deb12u14 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.36-9+deb12u7 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libc6:
+  Installed: 2.36-9+deb12u14
+  Candidate: 2.36-9+deb12u14
+  Version table:
+ *** 2.36-9+deb12u14 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.36-9+deb12u7 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libcairo-gobject2:
+  Installed: 1.16.0-7
+  Candidate: 1.16.0-7
+  Version table:
+ *** 1.16.0-7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcairo2:
+  Installed: 1.16.0-7
+  Candidate: 1.16.0-7
+  Version table:
+ *** 1.16.0-7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcap-ng0:
+  Installed: 0.8.3-1+b3
+  Candidate: 0.8.3-1+b3
+  Version table:
+ *** 0.8.3-1+b3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcap2:
+  Installed: 1:2.66-4+deb12u3+b1
+  Candidate: 1:2.66-4+deb12u3+b1
+  Version table:
+ *** 1:2.66-4+deb12u3+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcbor0.8:
+  Installed: 0.8.0-2+b1
+  Candidate: 0.8.0-2+b1
+  Version table:
+ *** 0.8.0-2+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcc1-0:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcolord2:
+  Installed: 1.4.6-2.2
+  Candidate: 1.4.6-2.2
+  Version table:
+ *** 1.4.6-2.2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcom-err2:
+  Installed: 1.47.0-2+b2
+  Candidate: 1.47.0-2+b2
+  Version table:
+ *** 1.47.0-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcrypt-dev:
+  Installed: 1:4.4.33-2
+  Candidate: 1:4.4.33-2
+  Version table:
+ *** 1:4.4.33-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcrypt1:
+  Installed: 1:4.4.33-2
+  Candidate: 1:4.4.33-2
+  Version table:
+ *** 1:4.4.33-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcryptsetup12:
+  Installed: 2:2.6.1-4~deb12u2
+  Candidate: 2:2.6.1-4~deb12u2
+  Version table:
+ *** 2:2.6.1-4~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libctf-nobfd0:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libctf0:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libcurl3-gnutls:
+  Installed: 7.88.1-10+deb12u15
+  Candidate: 7.88.1-10+deb12u15
+  Version table:
+ *** 7.88.1-10+deb12u15 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     7.88.1-10+deb12u5 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libcurl4:
+  Installed: 7.88.1-10+deb12u15
+  Candidate: 7.88.1-10+deb12u15
+  Version table:
+ *** 7.88.1-10+deb12u15 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     7.88.1-10+deb12u5 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libdatrie1:
+  Installed: 0.2.13-2+b1
+  Candidate: 0.2.13-2+b1
+  Version table:
+ *** 0.2.13-2+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdb5.3:
+  Installed: 5.3.28+dfsg2-1
+  Candidate: 5.3.28+dfsg2-1
+  Version table:
+ *** 5.3.28+dfsg2-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdbus-1-3:
+  Installed: 1.14.10-1~deb12u1
+  Candidate: 1.14.10-1~deb12u1
+  Version table:
+ *** 1.14.10-1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdconf1:
+  Installed: 0.40.0-4
+  Candidate: 0.40.0-4
+  Version table:
+ *** 0.40.0-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdebconfclient0:
+  Installed: 0.270
+  Candidate: 0.270
+  Version table:
+ *** 0.270 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdeflate0:
+  Installed: 1.14-1
+  Candidate: 1.14-1
+  Version table:
+ *** 1.14-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdevmapper1.02.1:
+  Installed: 2:1.02.185-2
+  Candidate: 2:1.02.185-2
+  Version table:
+ *** 2:1.02.185-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdpkg-perl:
+  Installed: 1.21.23
+  Candidate: 1.21.23
+  Version table:
+ *** 1.21.23 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libdrm-amdgpu1:
+  Installed: 2.4.114-1+b1
+  Candidate: 2.4.114-1+b1
+  Version table:
+ *** 2.4.114-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdrm-common:
+  Installed: 2.4.114-1
+  Candidate: 2.4.114-1
+  Version table:
+ *** 2.4.114-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libdrm-intel1:
+  Installed: 2.4.114-1+b1
+  Candidate: 2.4.114-1+b1
+  Version table:
+ *** 2.4.114-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdrm-nouveau2:
+  Installed: 2.4.114-1+b1
+  Candidate: 2.4.114-1+b1
+  Version table:
+ *** 2.4.114-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdrm-radeon1:
+  Installed: 2.4.114-1+b1
+  Candidate: 2.4.114-1+b1
+  Version table:
+ *** 2.4.114-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libdrm2:
+  Installed: 2.4.114-1+b1
+  Candidate: 2.4.114-1+b1
+  Version table:
+ *** 2.4.114-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libedit2:
+  Installed: 3.1-20221030-2
+  Candidate: 3.1-20221030-2
+  Version table:
+ *** 3.1-20221030-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libelf1:
+  Installed: 0.188-2.1
+  Candidate: 0.188-2.1
+  Version table:
+ *** 0.188-2.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libepoxy0:
+  Installed: 1.5.10-1
+  Candidate: 1.5.10-1
+  Version table:
+ *** 1.5.10-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liberror-perl:
+  Installed: 0.17029-2
+  Candidate: 0.17029-2
+  Version table:
+ *** 0.17029-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libexpat1:
+  Installed: 2.5.0-1+deb12u5
+  Candidate: 2.5.0-1+deb12u5
+  Version table:
+ *** 2.5.0-1+deb12u5 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.5.0-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libext2fs2:
+  Installed: 1.47.0-2+b2
+  Candidate: 1.47.0-2+b2
+  Version table:
+ *** 1.47.0-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfdisk1:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libffi-dev:
+  Installed: 3.4.4-1
+  Candidate: 3.4.4-1
+  Version table:
+ *** 3.4.4-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libffi8:
+  Installed: 3.4.4-1
+  Candidate: 3.4.4-1
+  Version table:
+ *** 3.4.4-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfido2-1:
+  Installed: 1.12.0-2+b1
+  Candidate: 1.12.0-2+b1
+  Version table:
+ *** 1.12.0-2+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfontconfig1:
+  Installed: 2.14.1-4
+  Candidate: 2.14.1-4
+  Version table:
+ *** 2.14.1-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfontenc1:
+  Installed: 1:1.1.4-1
+  Candidate: 1:1.1.4-1
+  Version table:
+ *** 1:1.1.4-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfreetype6:
+  Installed: 2.12.1+dfsg-5+deb12u4
+  Candidate: 2.12.1+dfsg-5+deb12u4
+  Version table:
+ *** 2.12.1+dfsg-5+deb12u4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libfribidi0:
+  Installed: 1.0.8-2.1
+  Candidate: 1.0.8-2.1
+  Version table:
+ *** 1.0.8-2.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgbm1:
+  Installed: 22.3.6-1+deb12u2
+  Candidate: 22.3.6-1+deb12u2
+  Version table:
+ *** 22.3.6-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgcc-12-dev:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgcc-s1:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgcrypt20:
+  Installed: 1.10.1-3+deb12u1
+  Candidate: 1.10.1-3+deb12u1
+  Version table:
+ *** 1.10.1-3+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgdbm-compat4:
+  Installed: 1.23-3
+  Candidate: 1.23-3
+  Version table:
+ *** 1.23-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgdbm-dev:
+  Installed: 1.23-3
+  Candidate: 1.23-3
+  Version table:
+ *** 1.23-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgdbm6:
+  Installed: 1.23-3
+  Candidate: 1.23-3
+  Version table:
+ *** 1.23-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgdk-pixbuf-2.0-0:
+  Installed: 2.42.10+dfsg-1+deb12u4
+  Candidate: 2.42.10+dfsg-1+deb12u4
+  Version table:
+ *** 2.42.10+dfsg-1+deb12u4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgdk-pixbuf2.0-common:
+  Installed: 2.42.10+dfsg-1+deb12u4
+  Candidate: 2.42.10+dfsg-1+deb12u4
+  Version table:
+ *** 2.42.10+dfsg-1+deb12u4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+libgl1-mesa-dri:
+  Installed: 22.3.6-1+deb12u2
+  Candidate: 22.3.6-1+deb12u2
+  Version table:
+ *** 22.3.6-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgl1:
+  Installed: 1.6.0-1
+  Candidate: 1.6.0-1
+  Version table:
+ *** 1.6.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libglapi-mesa:
+  Installed: 22.3.6-1+deb12u2
+  Candidate: 22.3.6-1+deb12u2
+  Version table:
+ *** 22.3.6-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libglib2.0-0:
+  Installed: 2.74.6-2+deb12u9
+  Candidate: 2.74.6-2+deb12u9
+  Version table:
+ *** 2.74.6-2+deb12u9 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.74.6-2+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libglvnd0:
+  Installed: 1.6.0-1
+  Candidate: 1.6.0-1
+  Version table:
+ *** 1.6.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libglx-mesa0:
+  Installed: 22.3.6-1+deb12u2
+  Candidate: 22.3.6-1+deb12u2
+  Version table:
+ *** 22.3.6-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libglx0:
+  Installed: 1.6.0-1
+  Candidate: 1.6.0-1
+  Version table:
+ *** 1.6.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgmp10:
+  Installed: 2:6.2.1+dfsg1-1.1
+  Candidate: 2:6.2.1+dfsg1-1.1
+  Version table:
+ *** 2:6.2.1+dfsg1-1.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgnutls30:
+  Installed: 3.7.9-2+deb12u7
+  Candidate: 3.7.9-2+deb12u7
+  Version table:
+ *** 3.7.9-2+deb12u7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgomp1:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgpg-error0:
+  Installed: 1.46-1
+  Candidate: 1.46-1
+  Version table:
+ *** 1.46-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgprofng0:
+  Installed: 2.40-2
+  Candidate: 2.40-2
+  Version table:
+ *** 2.40-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgraphite2-3:
+  Installed: 1.3.14-1+deb12u1
+  Candidate: 1.3.14-1+deb12u1
+  Version table:
+ *** 1.3.14-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgssapi-krb5-2:
+  Installed: 1.20.1-2+deb12u5
+  Candidate: 1.20.1-2+deb12u5
+  Version table:
+ *** 1.20.1-2+deb12u5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgtk-3-0:
+  Installed: 3.24.38-2~deb12u3
+  Candidate: 3.24.38-2~deb12u3
+  Version table:
+ *** 3.24.38-2~deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libgtk-3-common:
+  Installed: 3.24.38-2~deb12u3
+  Candidate: 3.24.38-2~deb12u3
+  Version table:
+ *** 3.24.38-2~deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libharfbuzz0b:
+  Installed: 6.0.0+dfsg-3
+  Candidate: 6.0.0+dfsg-3
+  Version table:
+ *** 6.0.0+dfsg-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libhogweed6:
+  Installed: 3.8.1-2
+  Candidate: 3.8.1-2
+  Version table:
+ *** 3.8.1-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libice6:
+  Installed: 2:1.0.10-1
+  Candidate: 2:1.0.10-1
+  Version table:
+ *** 2:1.0.10-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libicu72:
+  Installed: 72.1-3+deb12u1
+  Candidate: 72.1-3+deb12u1
+  Version table:
+ *** 72.1-3+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libidn2-0:
+  Installed: 2.3.3-1+b1
+  Candidate: 2.3.3-1+b1
+  Version table:
+ *** 2.3.3-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libip4tc2:
+  Installed: 1.8.9-2
+  Candidate: 1.8.9-2
+  Version table:
+ *** 1.8.9-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libisl23:
+  Installed: 0.25-1.1
+  Candidate: 0.25-1.1
+  Version table:
+ *** 0.25-1.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libitm1:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libjansson4:
+  Installed: 2.14-2
+  Candidate: 2.14-2
+  Version table:
+ *** 2.14-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libjbig0:
+  Installed: 2.1-6.1
+  Candidate: 2.1-6.1
+  Version table:
+ *** 2.1-6.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libjemalloc2:
+  Installed: 5.3.0-1
+  Candidate: 5.3.0-1
+  Version table:
+ *** 5.3.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libjpeg62-turbo:
+  Installed: 1:2.1.5-2
+  Candidate: 1:2.1.5-2
+  Version table:
+ *** 1:2.1.5-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libjson-c5:
+  Installed: 0.16-2
+  Candidate: 0.16-2
+  Version table:
+ *** 0.16-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libk5crypto3:
+  Installed: 1.20.1-2+deb12u5
+  Candidate: 1.20.1-2+deb12u5
+  Version table:
+ *** 1.20.1-2+deb12u5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libkeyutils1:
+  Installed: 1.6.3-2
+  Candidate: 1.6.3-2
+  Version table:
+ *** 1.6.3-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libklibc:
+  Installed: 2.0.12-1
+  Candidate: 2.0.12-1
+  Version table:
+ *** 2.0.12-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libkmod2:
+  Installed: 30+20221128-1
+  Candidate: 30+20221128-1
+  Version table:
+ *** 30+20221128-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libkrb5-3:
+  Installed: 1.20.1-2+deb12u5
+  Candidate: 1.20.1-2+deb12u5
+  Version table:
+ *** 1.20.1-2+deb12u5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libkrb5support0:
+  Installed: 1.20.1-2+deb12u5
+  Candidate: 1.20.1-2+deb12u5
+  Version table:
+ *** 1.20.1-2+deb12u5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libksba8:
+  Installed: 1.6.3-2
+  Candidate: 1.6.3-2
+  Version table:
+ *** 1.6.3-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblcms2-2:
+  Installed: 2.14-2+deb12u1
+  Candidate: 2.14-2+deb12u1
+  Version table:
+ *** 2.14-2+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libldap-2.5-0:
+  Installed: 2.5.13+dfsg-5
+  Candidate: 2.5.13+dfsg-5
+  Version table:
+ *** 2.5.13+dfsg-5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblerc4:
+  Installed: 4.0.0+ds-2
+  Candidate: 4.0.0+ds-2
+  Version table:
+ *** 4.0.0+ds-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libllvm15:
+  Installed: 1:15.0.6-4+b1
+  Candidate: 1:15.0.6-4+b1
+  Version table:
+ *** 1:15.0.6-4+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblsan0:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblz4-1:
+  Installed: 1.9.4-1
+  Candidate: 1.9.4-1
+  Version table:
+ *** 1.9.4-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblzf1:
+  Installed: 3.6-3
+  Candidate: 3.6-3
+  Version table:
+ *** 3.6-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+liblzma5:
+  Installed: 5.4.1-1+deb12u2
+  Candidate: 5.4.1-1+deb12u2
+  Version table:
+ *** 5.4.1-1+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.4.1-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libmd0:
+  Installed: 1.0.4-2
+  Candidate: 1.0.4-2
+  Version table:
+ *** 1.0.4-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libmount1:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libmpc3:
+  Installed: 1.3.1-1
+  Candidate: 1.3.1-1
+  Version table:
+ *** 1.3.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libmpfr6:
+  Installed: 4.2.0-1
+  Candidate: 4.2.0-1
+  Version table:
+ *** 4.2.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libncurses-dev:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libncurses6:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libncursesw6:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnettle8:
+  Installed: 3.8.1-2
+  Candidate: 3.8.1-2
+  Version table:
+ *** 3.8.1-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnghttp2-14:
+  Installed: 1.52.0-1+deb12u3
+  Candidate: 1.52.0-1+deb12u3
+  Version table:
+ *** 1.52.0-1+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnpth0:
+  Installed: 1.6-3
+  Candidate: 1.6-3
+  Version table:
+ *** 1.6-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnsl-dev:
+  Installed: 1.3.0-2
+  Candidate: 1.3.0-2
+  Version table:
+ *** 1.3.0-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnsl2:
+  Installed: 1.3.0-2
+  Candidate: 1.3.0-2
+  Version table:
+ *** 1.3.0-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnspr4:
+  Installed: 2:4.35-1
+  Candidate: 2:4.35-1
+  Version table:
+ *** 2:4.35-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libnss3:
+  Installed: 2:3.87.1-1+deb12u4
+  Candidate: 2:3.87.1-1+deb12u4
+  Version table:
+ *** 2:3.87.1-1+deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2:3.87.1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libp11-kit0:
+  Installed: 0.24.1-2
+  Candidate: 0.24.1-2
+  Version table:
+ *** 0.24.1-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpam-systemd:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+libpango-1.0-0:
+  Installed: 1.50.12+ds-1
+  Candidate: 1.50.12+ds-1
+  Version table:
+ *** 1.50.12+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpangocairo-1.0-0:
+  Installed: 1.50.12+ds-1
+  Candidate: 1.50.12+ds-1
+  Version table:
+ *** 1.50.12+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpangoft2-1.0-0:
+  Installed: 1.50.12+ds-1
+  Candidate: 1.50.12+ds-1
+  Version table:
+ *** 1.50.12+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpciaccess0:
+  Installed: 0.17-2
+  Candidate: 0.17-2
+  Version table:
+ *** 0.17-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpcre2-8-0:
+  Installed: 10.42-1+deb12u2
+  Candidate: 10.42-1+deb12u2
+  Version table:
+ *** 10.42-1+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     10.42-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libperl5.36:
+  Installed: 5.36.0-7+deb12u4
+  Candidate: 5.36.0-7+deb12u4
+  Version table:
+ *** 5.36.0-7+deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.36.0-7+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libpixman-1-0:
+  Installed: 0.42.2-1
+  Candidate: 0.42.2-1
+  Version table:
+ *** 0.42.2-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpng16-16:
+  Installed: 1.6.39-2+deb12u6
+  Candidate: 1.6.39-2+deb12u6
+  Version table:
+ *** 1.6.39-2+deb12u6 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.6.39-2+deb12u5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libpopt0:
+  Installed: 1.19+dfsg-1
+  Candidate: 1.19+dfsg-1
+  Version table:
+ *** 1.19+dfsg-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpq-dev:
+  Installed: 15.20-0+deb12u1
+  Candidate: 15.20-0+deb12u1
+  Version table:
+ *** 15.20-0+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     15.18-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libpq5:
+  Installed: 15.20-0+deb12u1
+  Candidate: 15.20-0+deb12u1
+  Version table:
+ *** 15.20-0+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     15.18-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libproc2-0:
+  Installed: 2:4.0.2-3
+  Candidate: 2:4.0.2-3
+  Version table:
+ *** 2:4.0.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpsl5:
+  Installed: 0.21.2-1
+  Candidate: 0.21.2-1
+  Version table:
+ *** 0.21.2-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpython3-stdlib:
+  Installed: 3.11.2-1+b1
+  Candidate: 3.11.2-1+b1
+  Version table:
+ *** 3.11.2-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libpython3.11-minimal:
+  Installed: 3.11.2-6+deb12u9
+  Candidate: 3.11.2-6+deb12u9
+  Version table:
+ *** 3.11.2-6+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.11.2-6+deb12u8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libpython3.11-stdlib:
+  Installed: 3.11.2-6+deb12u9
+  Candidate: 3.11.2-6+deb12u9
+  Version table:
+ *** 3.11.2-6+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.11.2-6+deb12u8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libquadmath0:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libreadline-dev:
+  Installed: 8.2-1.3
+  Candidate: 8.2-1.3
+  Version table:
+ *** 8.2-1.3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libreadline8:
+  Installed: 8.2-1.3
+  Candidate: 8.2-1.3
+  Version table:
+ *** 8.2-1.3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+librtmp1:
+  Installed: 2.4+20151223.gitfa8646d.1-2+b2
+  Candidate: 2.4+20151223.gitfa8646d.1-2+b2
+  Version table:
+ *** 2.4+20151223.gitfa8646d.1-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsasl2-2:
+  Installed: 2.1.28+dfsg-10+deb12u1
+  Candidate: 2.1.28+dfsg-10+deb12u1
+  Version table:
+ *** 2.1.28+dfsg-10+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.1.28+dfsg-10 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libsasl2-modules-db:
+  Installed: 2.1.28+dfsg-10+deb12u1
+  Candidate: 2.1.28+dfsg-10+deb12u1
+  Version table:
+ *** 2.1.28+dfsg-10+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.1.28+dfsg-10 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libseccomp2:
+  Installed: 2.5.4-1+deb12u1
+  Candidate: 2.5.4-1+deb12u1
+  Version table:
+ *** 2.5.4-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libselinux1:
+  Installed: 3.4-1+b6
+  Candidate: 3.4-1+b6
+  Version table:
+ *** 3.4-1+b6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsemanage-common:
+  Installed: 3.4-1
+  Candidate: 3.4-1
+  Version table:
+ *** 3.4-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libsemanage2:
+  Installed: 3.4-1+b5
+  Candidate: 3.4-1+b5
+  Version table:
+ *** 3.4-1+b5 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsensors-config:
+  Installed: 1:3.6.0-7.1
+  Candidate: 1:3.6.0-7.1
+  Version table:
+ *** 1:3.6.0-7.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libsensors5:
+  Installed: 1:3.6.0-7.1
+  Candidate: 1:3.6.0-7.1
+  Version table:
+ *** 1:3.6.0-7.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsepol2:
+  Installed: 3.4-2.1
+  Candidate: 3.4-2.1
+  Version table:
+ *** 3.4-2.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsm6:
+  Installed: 2:1.2.3-1
+  Candidate: 2:1.2.3-1
+  Version table:
+ *** 2:1.2.3-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsmartcols1:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libsqlite3-0:
+  Installed: 3.40.1-2+deb12u2
+  Candidate: 3.40.1-2+deb12u2
+  Version table:
+ *** 3.40.1-2+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libss2:
+  Installed: 1.47.0-2+b2
+  Candidate: 1.47.0-2+b2
+  Version table:
+ *** 1.47.0-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libssh2-1:
+  Installed: 1.10.0-3+deb12u1
+  Candidate: 1.10.0-3+deb12u1
+  Version table:
+ *** 1.10.0-3+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.10.0-3+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libssl-dev:
+  Installed: 3.0.22-1~deb12u2
+  Candidate: 3.0.22-1~deb12u2
+  Version table:
+ *** 3.0.22-1~deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.0.20-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     3.0.17-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+libssl3:
+  Installed: 3.0.22-1~deb12u2
+  Candidate: 3.0.22-1~deb12u2
+  Version table:
+ *** 3.0.22-1~deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.0.20-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     3.0.17-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+libstdc++-12-dev:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libstdc++6:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libsystemd-shared:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+libsystemd0:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+libtasn1-6:
+  Installed: 4.19.0-2+deb12u1
+  Candidate: 4.19.0-2+deb12u1
+  Version table:
+ *** 4.19.0-2+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libthai-data:
+  Installed: 0.1.29-1
+  Candidate: 0.1.29-1
+  Version table:
+ *** 0.1.29-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libthai0:
+  Installed: 0.1.29-1
+  Candidate: 0.1.29-1
+  Version table:
+ *** 0.1.29-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libtinfo6:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libtirpc-common:
+  Installed: 1.3.3+ds-1
+  Candidate: 1.3.3+ds-1
+  Version table:
+ *** 1.3.3+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+libtirpc-dev:
+  Installed: 1.3.3+ds-1
+  Candidate: 1.3.3+ds-1
+  Version table:
+ *** 1.3.3+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libtirpc3:
+  Installed: 1.3.3+ds-1
+  Candidate: 1.3.3+ds-1
+  Version table:
+ *** 1.3.3+ds-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libtsan2:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libubsan1:
+  Installed: 12.2.0-14+deb12u1
+  Candidate: 12.2.0-14+deb12u1
+  Version table:
+ *** 12.2.0-14+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libudev1:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+libunistring2:
+  Installed: 1.0-2
+  Candidate: 1.0-2
+  Version table:
+ *** 1.0-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libunwind8:
+  Installed: 1.6.2-3
+  Candidate: 1.6.2-3
+  Version table:
+ *** 1.6.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libuuid1:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libvulkan1:
+  Installed: 1.3.239.0-1
+  Candidate: 1.3.239.0-1
+  Version table:
+ *** 1.3.239.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libwayland-client0:
+  Installed: 1.21.0-1
+  Candidate: 1.21.0-1
+  Version table:
+ *** 1.21.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libwayland-cursor0:
+  Installed: 1.21.0-1
+  Candidate: 1.21.0-1
+  Version table:
+ *** 1.21.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libwayland-egl1:
+  Installed: 1.21.0-1
+  Candidate: 1.21.0-1
+  Version table:
+ *** 1.21.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libwayland-server0:
+  Installed: 1.21.0-1
+  Candidate: 1.21.0-1
+  Version table:
+ *** 1.21.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libwebp7:
+  Installed: 1.2.4-0.2+deb12u1
+  Candidate: 1.2.4-0.2+deb12u1
+  Version table:
+ *** 1.2.4-0.2+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libx11-6:
+  Installed: 2:1.8.4-2+deb12u2
+  Candidate: 2:1.8.4-2+deb12u2
+  Version table:
+ *** 2:1.8.4-2+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libx11-data:
+  Installed: 2:1.8.4-2+deb12u2
+  Candidate: 2:1.8.4-2+deb12u2
+  Version table:
+ *** 2:1.8.4-2+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+libx11-xcb1:
+  Installed: 2:1.8.4-2+deb12u2
+  Candidate: 2:1.8.4-2+deb12u2
+  Version table:
+ *** 2:1.8.4-2+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxau6:
+  Installed: 1:1.0.9-1
+  Candidate: 1:1.0.9-1
+  Version table:
+ *** 1:1.0.9-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxaw7:
+  Installed: 2:1.0.14-1
+  Candidate: 2:1.0.14-1
+  Version table:
+ *** 2:1.0.14-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-dri2-0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-dri3-0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-glx0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-present0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-randr0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-render0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-shm0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-sync1:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb-xfixes0:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcb1:
+  Installed: 1.15-1
+  Candidate: 1.15-1
+  Version table:
+ *** 1.15-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcomposite1:
+  Installed: 1:0.4.5-1
+  Candidate: 1:0.4.5-1
+  Version table:
+ *** 1:0.4.5-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxcursor1:
+  Installed: 1:1.2.1-1
+  Candidate: 1:1.2.1-1
+  Version table:
+ *** 1:1.2.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxdamage1:
+  Installed: 1:1.1.6-1
+  Candidate: 1:1.1.6-1
+  Version table:
+ *** 1:1.1.6-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxdmcp6:
+  Installed: 1:1.1.2-3
+  Candidate: 1:1.1.2-3
+  Version table:
+ *** 1:1.1.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxext6:
+  Installed: 2:1.3.4-1+b1
+  Candidate: 2:1.3.4-1+b1
+  Version table:
+ *** 2:1.3.4-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxfixes3:
+  Installed: 1:6.0.0-2
+  Candidate: 1:6.0.0-2
+  Version table:
+ *** 1:6.0.0-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxfont2:
+  Installed: 1:2.0.6-1+deb12u1
+  Candidate: 1:2.0.6-1+deb12u1
+  Version table:
+ *** 1:2.0.6-1+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:2.0.6-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+libxi6:
+  Installed: 2:1.8-1+b1
+  Candidate: 2:1.8-1+b1
+  Version table:
+ *** 2:1.8-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxinerama1:
+  Installed: 2:1.1.4-3
+  Candidate: 2:1.1.4-3
+  Version table:
+ *** 2:1.1.4-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxkbcommon0:
+  Installed: 1.5.0-1
+  Candidate: 1.5.0-1
+  Version table:
+ *** 1.5.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxkbfile1:
+  Installed: 1:1.1.0-1
+  Candidate: 1:1.1.0-1
+  Version table:
+ *** 1:1.1.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxml2:
+  Installed: 2.9.14+dfsg-1.3~deb12u6
+  Candidate: 2.9.14+dfsg-1.3~deb12u6
+  Version table:
+ *** 2.9.14+dfsg-1.3~deb12u6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.9.14+dfsg-1.3~deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+libxmu6:
+  Installed: 2:1.1.3-3
+  Candidate: 2:1.1.3-3
+  Version table:
+ *** 2:1.1.3-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxpm4:
+  Installed: 1:3.5.12-1.1+deb12u1
+  Candidate: 1:3.5.12-1.1+deb12u1
+  Version table:
+ *** 1:3.5.12-1.1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxrandr2:
+  Installed: 2:1.5.2-2+b1
+  Candidate: 2:1.5.2-2+b1
+  Version table:
+ *** 2:1.5.2-2+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxrender1:
+  Installed: 1:0.9.10-1.1
+  Candidate: 1:0.9.10-1.1
+  Version table:
+ *** 1:0.9.10-1.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxshmfence1:
+  Installed: 1.3-1
+  Candidate: 1.3-1
+  Version table:
+ *** 1.3-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxt6:
+  Installed: 1:1.2.1-1.1
+  Candidate: 1:1.2.1-1.1
+  Version table:
+ *** 1:1.2.1-1.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxxf86vm1:
+  Installed: 1:1.1.4-1+b2
+  Candidate: 1:1.1.4-1+b2
+  Version table:
+ *** 1:1.1.4-1+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libxxhash0:
+  Installed: 0.8.1-1
+  Candidate: 0.8.1-1
+  Version table:
+ *** 0.8.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libyaml-0-2:
+  Installed: 0.2.5-1
+  Candidate: 0.2.5-1
+  Version table:
+ *** 0.2.5-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libyaml-dev:
+  Installed: 0.2.5-1
+  Candidate: 0.2.5-1
+  Version table:
+ *** 0.2.5-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+libz3-4:
+  Installed: 4.8.12-3.1
+  Candidate: 4.8.12-3.1
+  Version table:
+ *** 4.8.12-3.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+linux-base:
+  Installed: 4.12.1~deb12u1
+  Candidate: 4.12.1~deb12u1
+  Version table:
+ *** 4.12.1~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+login:
+  Installed: 1:4.13+dfsg1-1+deb12u2
+  Candidate: 1:4.13+dfsg1-1+deb12u2
+  Version table:
+ *** 1:4.13+dfsg1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+logsave:
+  Installed: 1.47.0-2+b2
+  Candidate: 1.47.0-2+b2
+  Version table:
+ *** 1.47.0-2+b2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+m4:
+  Installed: 1.4.19-3
+  Candidate: 1.4.19-3
+  Version table:
+ *** 1.4.19-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+make:
+  Installed: 4.3-4.1
+  Candidate: 4.3-4.1
+  Version table:
+ *** 4.3-4.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+mawk:
+  Installed: 1.3.4.20200120-3.1
+  Candidate: 1.3.4.20200120-3.1
+  Version table:
+ *** 1.3.4.20200120-3.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+media-types:
+  Installed: 10.0.0
+  Candidate: 10.0.0
+  Version table:
+ *** 10.0.0 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+mount:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+ncurses-base:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+ncurses-bin:
+  Installed: 6.4-4
+  Candidate: 6.4-4
+  Version table:
+ *** 6.4-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+netbase:
+  Installed: 6.4
+  Candidate: 6.4
+  Version table:
+ *** 6.4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+openssh-client:
+  Installed: 1:9.2p1-2+deb12u10
+  Candidate: 1:9.2p1-2+deb12u10
+  Version table:
+ *** 1:9.2p1-2+deb12u10 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:9.2p1-2+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     1:9.2p1-2+deb12u7 500
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+openssl:
+  Installed: 3.0.22-1~deb12u2
+  Candidate: 3.0.22-1~deb12u2
+  Version table:
+ *** 3.0.22-1~deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.0.20-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+     3.0.17-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+passwd:
+  Installed: 1:4.13+dfsg1-1+deb12u2
+  Candidate: 1:4.13+dfsg1-1+deb12u2
+  Version table:
+ *** 1:4.13+dfsg1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+perl:
+  Installed: 5.36.0-7+deb12u4
+  Candidate: 5.36.0-7+deb12u4
+  Version table:
+ *** 5.36.0-7+deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.36.0-7+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+perl-base:
+  Installed: 5.36.0-7+deb12u4
+  Candidate: 5.36.0-7+deb12u4
+  Version table:
+ *** 5.36.0-7+deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.36.0-7+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+perl-modules-5.36:
+  Installed: 5.36.0-7+deb12u4
+  Candidate: 5.36.0-7+deb12u4
+  Version table:
+ *** 5.36.0-7+deb12u4 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     5.36.0-7+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+pinentry-curses:
+  Installed: 1.2.1-1
+  Candidate: 1.2.1-1
+  Version table:
+ *** 1.2.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+pipx:
+  Installed: 1.1.0-1
+  Candidate: 1.1.0-1
+  Version table:
+ *** 1.1.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+postgresql-client:
+  Installed: 15+248+deb12u2
+  Candidate: 15+248+deb12u2
+  Version table:
+ *** 15+248+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     15+248+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+postgresql-client-15:
+  Installed: 15.20-0+deb12u1
+  Candidate: 15.20-0+deb12u1
+  Version table:
+ *** 15.20-0+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     15.18-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+postgresql-client-common:
+  Installed: 248+deb12u2
+  Candidate: 248+deb12u2
+  Version table:
+ *** 248+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     248+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+procps:
+  Installed: 2:4.0.2-3
+  Candidate: 2:4.0.2-3
+  Version table:
+ *** 2:4.0.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+proxmox-kernel-6.8.12-4-pve-signed:
+  Installed: 6.8.12-4
+  Candidate: 6.8.12-4
+  Version table:
+ *** 6.8.12-4 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+        100 /var/lib/dpkg/status
+proxmox-kernel-6.8.12-9-pve-signed:
+  Installed: 6.8.12-9
+  Candidate: 6.8.12-9
+  Version table:
+ *** 6.8.12-9 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+        100 /var/lib/dpkg/status
+python3:
+  Installed: 3.11.2-1+b1
+  Candidate: 3.11.2-1+b1
+  Version table:
+ *** 3.11.2-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+python3-argcomplete:
+  Installed: 2.0.0-1
+  Candidate: 2.0.0-1
+  Version table:
+ *** 2.0.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-click:
+  Installed: 8.1.3-2
+  Candidate: 8.1.3-2
+  Version table:
+ *** 8.1.3-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-colorama:
+  Installed: 0.4.6-2
+  Candidate: 0.4.6-2
+  Version table:
+ *** 0.4.6-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-distutils:
+  Installed: 3.11.2-3
+  Candidate: 3.11.2-3
+  Version table:
+ *** 3.11.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-lib2to3:
+  Installed: 3.11.2-3
+  Candidate: 3.11.2-3
+  Version table:
+ *** 3.11.2-3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-minimal:
+  Installed: 3.11.2-1+b1
+  Candidate: 3.11.2-1+b1
+  Version table:
+ *** 3.11.2-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+python3-packaging:
+  Installed: 23.0-1
+  Candidate: 23.0-1
+  Version table:
+ *** 23.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-pip:
+  Installed: 23.0.1+dfsg-1
+  Candidate: 23.0.1+dfsg-1
+  Version table:
+ *** 23.0.1+dfsg-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-pip-whl:
+  Installed: 23.0.1+dfsg-1
+  Candidate: 23.0.1+dfsg-1
+  Version table:
+ *** 23.0.1+dfsg-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-pkg-resources:
+  Installed: 66.1.1-1+deb12u2
+  Candidate: 66.1.1-1+deb12u2
+  Version table:
+ *** 66.1.1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-setuptools:
+  Installed: 66.1.1-1+deb12u2
+  Candidate: 66.1.1-1+deb12u2
+  Version table:
+ *** 66.1.1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-setuptools-whl:
+  Installed: 66.1.1-1+deb12u2
+  Candidate: 66.1.1-1+deb12u2
+  Version table:
+ *** 66.1.1-1+deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-userpath:
+  Installed: 1.8.0-1
+  Candidate: 1.8.0-1
+  Version table:
+ *** 1.8.0-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3-venv:
+  Installed: 3.11.2-1+b1
+  Candidate: 3.11.2-1+b1
+  Version table:
+ *** 3.11.2-1+b1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+python3-wheel:
+  Installed: 0.38.4-2
+  Candidate: 0.38.4-2
+  Version table:
+ *** 0.38.4-2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+python3.11:
+  Installed: 3.11.2-6+deb12u9
+  Candidate: 3.11.2-6+deb12u9
+  Version table:
+ *** 3.11.2-6+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.11.2-6+deb12u8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+python3.11-minimal:
+  Installed: 3.11.2-6+deb12u9
+  Candidate: 3.11.2-6+deb12u9
+  Version table:
+ *** 3.11.2-6+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.11.2-6+deb12u8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+python3.11-venv:
+  Installed: 3.11.2-6+deb12u9
+  Candidate: 3.11.2-6+deb12u9
+  Version table:
+ *** 3.11.2-6+deb12u9 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.11.2-6+deb12u8 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+readline-common:
+  Installed: 8.2-1.3
+  Candidate: 8.2-1.3
+  Version table:
+ *** 8.2-1.3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+redis-tools:
+  Installed: 5:7.0.15-1~deb12u10
+  Candidate: 5:7.0.15-1~deb12u10
+  Version table:
+ *** 5:7.0.15-1~deb12u10 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5:7.0.15-1~deb12u7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+rpcsvc-proto:
+  Installed: 1.4.3-1
+  Candidate: 1.4.3-1
+  Version table:
+ *** 1.4.3-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+rsync:
+  Installed: 3.5.0+ds1-0+deb12u1
+  Candidate: 3.5.0+ds1-0+deb12u1
+  Version table:
+ *** 3.5.0+ds1-0+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.2.7-1+deb12u6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+sed:
+  Installed: 4.9-1+deb12u1
+  Candidate: 4.9-1+deb12u1
+  Version table:
+ *** 4.9-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+sensible-utils:
+  Installed: 0.0.17+nmu1
+  Candidate: 0.0.17+nmu1
+  Version table:
+ *** 0.0.17+nmu1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+shared-mime-info:
+  Installed: 2.2-1
+  Candidate: 2.2-1
+  Version table:
+ *** 2.2-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+systemd:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+systemd-sysv:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+sysvinit-utils:
+  Installed: 3.06-4
+  Candidate: 3.06-4
+  Version table:
+ *** 3.06-4 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+tar:
+  Installed: 1.34+dfsg-1.2+deb12u1
+  Candidate: 1.34+dfsg-1.2+deb12u1
+  Version table:
+ *** 1.34+dfsg-1.2+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+tini:
+  Installed: 0.19.0-1+b3
+  Candidate: 0.19.0-1+b3
+  Version table:
+ *** 0.19.0-1+b3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+tzdata:
+  Installed: 2026f-0+deb12u1
+  Candidate: 2026f-0+deb12u1
+  Version table:
+ *** 2026f-0+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     2026b-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+     2025b-0+deb12u1 500
+        500 https://deb.debian.org/debian bookworm-updates/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm-updates/main i386 Packages
+udev:
+  Installed: 252.39-1~deb12u2
+  Candidate: 252.39-1~deb12u2
+  Version table:
+ *** 252.39-1~deb12u2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     252.38-1~deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+     252.12-pmx1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+     252.11-pve1 500
+        500 http://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+usr-is-merged:
+  Installed: 37~deb12u1
+  Candidate: 37~deb12u1
+  Version table:
+ *** 37~deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+util-linux:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+util-linux-extra:
+  Installed: 2.38.1-5+deb12u3
+  Candidate: 2.38.1-5+deb12u3
+  Version table:
+ *** 2.38.1-5+deb12u3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.38.1-5+deb12u1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+wget:
+  Installed: 1.21.3-1+deb12u1
+  Candidate: 1.21.3-1+deb12u1
+  Version table:
+ *** 1.21.3-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+x11-common:
+  Installed: 1:7.7+23
+  Candidate: 1:7.7+23
+  Version table:
+ *** 1:7.7+23 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+x11-xkb-utils:
+  Installed: 7.7+7
+  Candidate: 7.7+7
+  Version table:
+ *** 7.7+7 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+xdg-utils:
+  Installed: 1.1.3-4.1
+  Candidate: 1.1.3-4.1
+  Version table:
+ *** 1.1.3-4.1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+xfonts-encodings:
+  Installed: 1:1.0.4-2.2
+  Candidate: 1:1.0.4-2.2
+  Version table:
+ *** 1:1.0.4-2.2 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+xfonts-scalable:
+  Installed: 1:1.0.3-1.3
+  Candidate: 1:1.0.3-1.3
+  Version table:
+ *** 1:1.0.3-1.3 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+xfonts-utils:
+  Installed: 1:7.7+6
+  Candidate: 1:7.7+6
+  Version table:
+ *** 1:7.7+6 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+xkb-data:
+  Installed: 2.35.1-1
+  Candidate: 2.35.1-1
+  Version table:
+ *** 2.35.1-1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+        100 /var/lib/dpkg/status
+xserver-common:
+  Installed: 2:21.1.7-3+deb12u13
+  Candidate: 2:21.1.7-3+deb12u13
+  Version table:
+ *** 2:21.1.7-3+deb12u13 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        500 http://security.debian.org/debian-security bookworm-security/main i386 Packages
+        100 /var/lib/dpkg/status
+     2:21.1.7-3+deb12u12 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+        500 https://deb.debian.org/debian bookworm/main i386 Packages
+xvfb:
+  Installed: 2:21.1.7-3+deb12u13
+  Candidate: 2:21.1.7-3+deb12u13
+  Version table:
+ *** 2:21.1.7-3+deb12u13 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2:21.1.7-3+deb12u12 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages
+xz-utils:
+  Installed: 5.4.1-1+deb12u2
+  Candidate: 5.4.1-1+deb12u2
+  Version table:
+ *** 5.4.1-1+deb12u2 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.4.1-1+deb12u1 500
+        500 https://deb.debian.org/debian bookworm/main amd64 Packages

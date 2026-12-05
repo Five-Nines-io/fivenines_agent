@@ -1,0 +1,104 @@
+{
+  "checks_enabled": false,
+  "commands": {
+    "apt-cache policy": {
+      "args_file": "policy.args",
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "policy.out"
+    },
+    "apt-config dump Acquire::http Acquire::https APT::Periodic": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "Acquire::http \"\";\nAcquire::http::User-Agent-Non-Interactive \"true\";\nAPT::Periodic \"\";\nAPT::Periodic::Enable \"0\";\n"
+    },
+    "apt-config shell LISTS Dir::State::lists/d STATUS Dir::State::status/f SOURCELIST Dir::Etc::sourcelist/f SOURCEPARTS Dir::Etc::sourceparts/d ARCH APT::Architecture": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "LISTS='/var/lib/apt/lists/'\nSTATUS='/var/lib/dpkg/status'\nSOURCELIST='/etc/apt/sources.list'\nSOURCEPARTS='/etc/apt/sources.list.d/'\nARCH='amd64'\n"
+    },
+    "apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dist-upgrade.out"
+    },
+    "apt-get indextargets": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "indextargets.out"
+    },
+    "apt-get indextargets --no-release-info": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "indextargets-no-release-info.out"
+    },
+    "dpkg-query -S /boot/vmlinuz-*": {
+      "rc": 1,
+      "stderr": "dpkg-query: no path found matching pattern /boot/vmlinuz-*\n",
+      "stdout": ""
+    },
+    "dpkg-query -W -f ${db:Status-Status}\t${db:Status-Want}\t${binary:Package}\t${Package}\t${Architecture}\t${Version}\n": {
+      "rc": 0,
+      "stderr": "",
+      "stdout_file": "dpkg-query-W.out"
+    }
+  },
+  "dirs": [
+    "/var/lib/dpkg/updates"
+  ],
+  "files": {
+    "/.dockerenv": {
+      "content": "",
+      "mtime": 1796384039
+    },
+    "/proc/locks": {
+      "content": "",
+      "mtime": 1796387639
+    },
+    "/run/systemd/container": {
+      "content": "docker\n",
+      "mtime": 1796384039
+    },
+    "/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-backports_InRelease": {
+      "from": "lists/archive.ubuntu.com_ubuntu_dists_noble-backports_InRelease",
+      "mtime": 1796327834
+    },
+    "/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates_InRelease": {
+      "from": "lists/archive.ubuntu.com_ubuntu_dists_noble-updates_InRelease",
+      "mtime": 1796375096
+    },
+    "/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_InRelease": {
+      "from": "lists/archive.ubuntu.com_ubuntu_dists_noble_InRelease",
+      "mtime": 1714057881
+    },
+    "/var/lib/apt/lists/lock": {
+      "content": "",
+      "mtime": 1796384039
+    },
+    "/var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_noble-security_InRelease": {
+      "from": "lists/security.ubuntu.com_ubuntu_dists_noble-security_InRelease",
+      "mtime": 1796363173
+    },
+    "/var/lib/dpkg/lock": {
+      "content": "",
+      "mtime": 1796384039
+    },
+    "/var/lib/dpkg/lock-frontend": {
+      "content": "",
+      "mtime": 1796384039
+    },
+    "/var/lib/dpkg/status": {
+      "content": "",
+      "mtime": 1796387625
+    }
+  },
+  "http": {},
+  "journal_readable": true,
+  "now": 1796387639,
+  "recorded": "Recorded on 2026-12-04 by GitHub Actions run 47335222322 (job noble-container): an ubuntu:24.04 container (apt 2.8.4, 1 vCPU), after a root apt-get update of its stock deb822 sources (archive.ubuntu.com noble, noble-updates, noble-backports, security.ubuntu.com noble-security, http); i386 foreign (zlib1g:i386), nftables and libnftables1 (phased at 30% in noble-updates) and tzdata installed at noble's version, bsdutils held, and /etc/machine-id set to one under which apt defers the phased upgrade. Every command was run as an unprivileged user with LC_ALL=C (apt-cache policy with the names sorted, duplicates included; apt prints a package once per name, so the agent's order and deduplication read the same rows). Release files trimmed to the entries of the configured targets. SYNTHETIC: the lock files' and /.dockerenv's mtimes and the check run id.",
+  "run_id": "00000000000000000000000000000000",
+  "symlinks": {
+    "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC"
+  },
+  "uname_release": "7.0.0-1020-azure"
+}

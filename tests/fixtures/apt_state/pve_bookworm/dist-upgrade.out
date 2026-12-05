@@ -1,0 +1,39 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  libpam0g pve-i18n
+The following packages will be upgraded:
+  libjs-extjs libpam-modules libpam-modules-bin libpam-runtime libssl3
+  libzstd1 openssl proxmox-archive-keyring proxmox-mini-journalreader
+  proxmox-termproxy proxmox-widget-toolkit tzdata
+12 upgraded, 0 newly installed, 0 to remove and 2 not upgraded.
+Inst libpam-modules-bin [1.5.2-6+deb12u2] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) [libpam-modules:amd64 on libpam-modules-bin:amd64] [libpam-modules:amd64 ]
+Conf libpam-modules-bin (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) [libpam-modules:amd64 ]
+Inst libpam-modules [1.5.2-6+deb12u2] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf libpam-modules (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Inst libpam-runtime [1.5.2-6+deb12u2] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [all])
+Conf libpam-runtime (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [all])
+Inst libzstd1 [1.5.4+dfsg2-5] (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libzstd1 (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst tzdata [2026b-0+deb12u1] (2026f-0+deb12u1 Debian-Security:12/oldstable-security [all])
+Inst libjs-extjs [7.0.0-3] (7.0.0-7 Proxmox Debian Repository:stable [all])
+Inst libssl3 [3.0.20-1~deb12u2] (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst openssl [3.0.20-1~deb12u2] (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst proxmox-archive-keyring [3.0] (3.3 Proxmox Debian Repository:stable [all])
+Inst proxmox-mini-journalreader [1.4.0] (1.5 Proxmox Debian Repository:stable [amd64])
+Inst proxmox-termproxy [1.0.0] (1.1.1 Proxmox Debian Repository:stable [amd64])
+Inst proxmox-widget-toolkit [4.0.3] (4.3.18 Proxmox Debian Repository:stable [all])
+Conf tzdata (2026f-0+deb12u1 Debian-Security:12/oldstable-security [all])
+Conf libjs-extjs (7.0.0-7 Proxmox Debian Repository:stable [all])
+Conf libssl3 (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf openssl (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf proxmox-archive-keyring (3.3 Proxmox Debian Repository:stable [all])
+Conf proxmox-mini-journalreader (1.5 Proxmox Debian Repository:stable [amd64])
+Conf proxmox-termproxy (1.1.1 Proxmox Debian Repository:stable [amd64])
+Conf proxmox-widget-toolkit (4.3.18 Proxmox Debian Repository:stable [all])

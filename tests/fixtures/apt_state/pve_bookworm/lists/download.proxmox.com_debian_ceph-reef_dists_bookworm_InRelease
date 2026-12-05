@@ -1,0 +1,30 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64
+Changelogs: https://metadata.cdn.proxmox.com/download/changelogs/ceph-reef/dists/bookworm/@CHANGEPATH@.changelog
+Codename: bookworm
+Components: no-subscription test
+Date: Thu, 26 Mar 2026 10:16:49 +0000
+Label: Proxmox Ceph 18 Reef Debian Repository
+Origin: Proxmox
+Suite: stable
+MD5Sum:
+SHA256:
+SHA512:
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEE9OE2xnzc5Brm3m/IEUCvj2OeDDkFAmnFB5YACgkQEUCvj2Oe
+DDmMfBAAwD5ORpXhV095SzQqDti2g4Kf4fLGax9mW08lM1cn2saqc1rlQv/0YluV
+YMgtxgXFvkEGxanDGuNgGMHksIYkpe5AsuCy98bi/ql4BnUnf/e8UYrq4DAAqk3j
+0aerHBYdjFPhI2b/DksyYbhgxSTCcZraySWDzPypY8V/a/F9bMZLHXL4nQJCYm7u
+bmaU1516e8bsr+MAVcW6JVEZkr/Bc+EUPFYGIiT/kVOzrtc4bBT/WxIo4N89jiRX
+/wEIH2oAy71iXx3HqjZI4PgANxxeLWHYjgrZ77d8S/chl4cnHzjcVFkXBemsZkZx
++HRjJ3CY9K4ku86CXp8Y3YMrZtyR1Fne9mo05HHwrC6F+PmvqrQCS5ektMBQRYvO
+IBc1KaD9b44aZCO5/J1sf+p0IUkkP42n0YnyeXTCXEBoM9SXWXQceQb7h40hy1Im
+Z28h6X3SBLg8rj0vNEGDgAzEj1GHeyk2l8AngHGQqDOndKUXJVqLiMLdGwPaQEct
+uI4fvpyEKMwDVQGy6cymA6JIKrzY8lRPeUuOL6OGysHNJ5b9ylnGiH/9chYx9o2l
+XajfIyCwaB1HqsNmGQiPbkQIYje7lfuOGBlwY13c8uwQY3lqQ2IeYdk3ek1vVg25
+Yo841NMWfaCLim/YSKk2vSAMtxVwKrM8rs/+6yr/CsDsmUY12AY=
+=HFLg
+-----END PGP SIGNATURE-----

@@ -54,11 +54,24 @@ def materialize(root, scenario_dir, inputs):
         os.symlink(link, target)
 
 
+def _spec(scenario_dir, commands, argv):
+    """The recorded answer to argv: by its exact words, or, for a command
+    whose arguments are a list (apt-cache policy of every installed
+    package), by its first words plus the argument list in its args_file."""
+    key = " ".join(argv)
+    if key in commands:
+        return commands[key]
+    for prefix, spec in commands.items():
+        if "args_file" in spec and key.startswith(prefix + " "):
+            words = _read(scenario_dir, spec["args_file"]).decode().split()
+            assert argv == prefix.split() + words, f"other arguments: {prefix!r}"
+            return spec
+    raise AssertionError(f"unexpected command: {key!r}")
+
+
 def fake_run(scenario_dir, commands):
     def run(argv, **_kwargs):
-        key = " ".join(argv)
-        assert key in commands, f"unexpected command: {key!r}"
-        spec = commands[key]
+        spec = _spec(scenario_dir, commands, argv)
         if "stdout_file" in spec:
             stdout = _read(scenario_dir, spec["stdout_file"])
         else:

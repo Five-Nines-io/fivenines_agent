@@ -1,0 +1,180 @@
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm/main amd64 Packages
+URI: http://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_main_binary-amd64_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm
+Label: Debian
+Origin: Debian
+Suite: oldstable
+Trusted: yes
+Version: 12.15
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian/dists/bookworm/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm/main i386 Packages
+URI: http://deb.debian.org/debian/dists/bookworm/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm_main_binary-i386_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm
+Label: Debian
+Origin: Debian
+Suite: oldstable
+Trusted: yes
+Version: 12.15
+Architecture: i386
+Base-URI: http://deb.debian.org/debian/dists/bookworm/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm-updates/main amd64 Packages
+URI: http://deb.debian.org/debian/dists/bookworm-updates/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_main_binary-amd64_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm-updates
+Label: Debian
+Origin: Debian
+Suite: oldstable-updates
+Trusted: yes
+Version: 12-updates
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian/dists/bookworm-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-updates
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian bookworm-updates/main i386 Packages
+URI: http://deb.debian.org/debian/dists/bookworm-updates/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian_dists_bookworm-updates_main_binary-i386_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm-updates
+Label: Debian
+Origin: Debian
+Suite: oldstable-updates
+Trusted: yes
+Version: 12-updates
+Architecture: i386
+Base-URI: http://deb.debian.org/debian/dists/bookworm-updates/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-updates
+Repo-URI: http://deb.debian.org/debian/
+Site: http://deb.debian.org/debian
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:1
+Target-Of: deb
+
+MetaKey: main/binary-amd64/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian-security bookworm-security/main amd64 Packages
+URI: http://deb.debian.org/debian-security/dists/bookworm-security/main/binary-amd64/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm-security
+Label: Debian-Security
+Origin: Debian
+Suite: oldstable-security
+Trusted: yes
+Version: 12
+Architecture: amd64
+Base-URI: http://deb.debian.org/debian-security/dists/bookworm-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-security
+Repo-URI: http://deb.debian.org/debian-security/
+Site: http://deb.debian.org/debian-security
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:2
+Target-Of: deb
+
+MetaKey: main/binary-i386/Packages
+ShortDesc: Packages
+Description: http://deb.debian.org/debian-security bookworm-security/main i386 Packages
+URI: http://deb.debian.org/debian-security/dists/bookworm-security/main/binary-i386/Packages
+Filename: /var/lib/apt/lists/deb.debian.org_debian-security_dists_bookworm-security_main_binary-i386_Packages.lz4
+Optional: no
+KeepCompressed: yes
+Codename: bookworm-security
+Label: Debian-Security
+Origin: Debian
+Suite: oldstable-security
+Trusted: yes
+Version: 12
+Architecture: i386
+Base-URI: http://deb.debian.org/debian-security/dists/bookworm-security/
+By-Hash: yes
+Component: main
+CompressionTypes: xz bz2 lzma gz lz4 zst uncompressed
+Created-By: Packages
+DefaultEnabled: yes
+Fallback-Of: 
+Identifier: Packages
+KeepCompressedAs: lz4 zst gz xz bz2 lzma uncompressed
+PDiffs: yes
+Release: bookworm-security
+Repo-URI: http://deb.debian.org/debian-security/
+Site: http://deb.debian.org/debian-security
+Sourcesentry: /etc/apt/sources.list.d/debian.sources:2
+Target-Of: deb
+
