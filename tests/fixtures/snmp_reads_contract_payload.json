@@ -1,5 +1,5 @@
 {
-  "description": "Shared SNMP template reads contract fixture between fivenines-agent and fivenines-server (agent #361 SNMP.3, epic fivenines_server#3084, design docs/designs/snmp-templates.md section 2 in the server repo). Source of truth: fivenines-agent tests/fixtures/snmp_reads_contract_payload.json, asserted by tests/test_snmp_reads_contract.py, which replays every scenario's recorded commands through the real collector (only subprocess.run is replaced, answering each argv the collector builds with what net-snmp printed for it) and requires the exact result. The server copies it byte for byte to spec/fixtures/snmp_reads_contract_payload.json (SNMP.8) and its spec ingests every result.",
+  "description": "Shared SNMP template reads contract fixture between fivenines-agent and fivenines-server (agent #361 SNMP.3, epic fivenines_server#3084, design docs/designs/snmp-templates.md section 2 in the server repo). Source of truth: fivenines-agent tests/fixtures/snmp_reads_contract_payload.json, asserted by tests/test_snmp_reads_contract.py, which replays every scenario's recorded commands through the real collector (only subprocess.run and subprocess.Popen are replaced, answering each argv the collector builds with what net-snmp printed for it) and requires the exact result. The server copies it byte for byte to spec/fixtures/snmp_reads_contract_payload.json (SNMP.8) and its spec ingests every result.",
   "agent_min_version": "1.25.0",
   "_agent_min_version_note": "The first agent release that reads sysObjectID and runs `reads`: Host::FEATURES_SUPPORTED_VERSIONS[\"snmp_reads\"]. An older agent sends neither `system.sys_object_id` nor `reads`, and ignores a `reads` key in its targets.",
   "lab": "Recorded 2026-12-10 with Debian 12's net-snmp 5.9.3 (snmpd, snmp, libsnmp40 packages, run unprivileged from dpkg-deb -x), snmpd answering on 127.0.0.1 with `override` rows for the tables it does not implement (Synology, UPS-MIB, ENTITY-SENSOR-MIB, Printer-MIB) and the real HOST-RESOURCES-MIB and UCD-SNMP-MIB of the lab host; the clients loaded no MIB (Debian's default). The agent's own collector ran every command. Then anonymised: the address renamed 172.16.10.10 (and its port dropped), hrStorageTable trimmed to the memory rows, /dev, /dev/shm and one data mount renamed /volume1, hrProcessorTable to 4 rows, the eth0 MAC replaced (Synology OUI 00:11:32). The timeout scenario was recorded against a port with no listener. The poll_commands (system, ifTable, ifXTable) are shared by every scenario.",
@@ -2383,6 +2383,47 @@
         "error": {
           "type": "timeout",
           "message": "Timeout: No Response from 172.16.10.10"
+        }
+      }
+    },
+    {
+      "name": "hex_wrapped_octet",
+      "note": "sysDescr read with `hex: true` (not a standard read; the shape only): net-snmp breaks a Hex-STRING after every 16 bytes, and the agent joins the lines back: the whole value, one space between pairs.",
+      "read": {
+        "id": "lab.descr_hex",
+        "get": [
+          "1.3.6.1.2.1.1.1.0"
+        ],
+        "hex": true,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ox",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.1.1.0"
+          ],
+          "stdout": ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E \n33 30 32 2B 20 23 36 34 35 37 30 20 53 4D 50 20 \n54 68 75 20 4A 75 6C 20 32 30 20 30 30 3A 30 36 \n3A 33 38 20 43 53 54 20 32 30 32 33 20 78 38 36 \n5F 36 34 \n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.2.1.1.1.0": "4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E 33 30 32 2B 20 23 36 34 35 37 30 20 53 4D 50 20 54 68 75 20 4A 75 6C 20 32 30 20 30 30 3A 30 36 3A 33 38 20 43 53 54 20 32 30 32 33 20 78 38 36 5F 36 34"
         }
       }
     },
