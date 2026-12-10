@@ -1373,6 +1373,26 @@ class TestAmbiguousWalk:
         assert cli.stopped == ["1.3.6.1.2.1.43.11.1.1.6"]
         assert result == {"error": {"type": "snmp_error", "message": snmp._AMBIGUOUS}}
 
+    def test_an_ambiguous_line_ends_the_walk_there(self):
+        cli = FakeCLI(
+            {
+                "1.3.6.1.2.1.43.11.1.1.6": (
+                    '.1.3.6.1.2.1.43.11.1.1.6.1 = STRING: "x\n'
+                    ".1.3.6.1.2.1.43.11.1.1.6.2 = INTEGER: 1\n"
+                    ".1.3.6.1.2.1.43.11.1.1.6.3 = INTEGER: 1\n"
+                ),
+            }
+        )
+        result, _ = _run(WALK, None, cli=cli)
+        assert cli.stopped == ["1.3.6.1.2.1.43.11.1.1.6"]
+        assert result["error"]["message"] == snmp._AMBIGUOUS
+
+    def test_text_inside_a_string_is_no_varbind_without_its_dot(self):
+        # -On prints every OID with its leading dot: `1 = on` in a vendor's
+        # multi-line text is text.
+        out = '.1.1 = STRING: "opts\n1 = on\n2.1 = off"\n.1.2 = INTEGER: 4\n'
+        assert _varbinds(out) == (['.1.1 = STRING: "opts', ".1.2 = INTEGER: 4"], False)
+
     def test_a_hinted_value_with_a_closed_inner_quote_keeps_every_row(self):
         cli = FakeCLI(
             {
@@ -1384,6 +1404,7 @@ class TestAmbiguousWalk:
             }
         )
         result, _ = _run(WALK, None, cli=cli)
+        # The leading quote goes in _parse_snmp_line (its strip, as on main).
         assert result == {
             "rows": {"1": {"6": 'DMZ" uplink'}, "2": {"6": "server rack 4"}},
             "truncated": False,

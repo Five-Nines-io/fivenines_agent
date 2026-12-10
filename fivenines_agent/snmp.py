@@ -231,6 +231,11 @@ _VARBIND_START = re.compile(r"\.?[0-9]+(?:\.[0-9]+)* = ")
 _HEX_LINE = re.compile(r"(?:[0-9A-Fa-f]{2} )*[0-9A-Fa-f]{2} ?")
 # A quoted string value, after its type: net-snmp escapes " and \ inside.
 _QUOTED_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9-]*: )?"(.*)', re.DOTALL)
+# A line that starts a varbind as the read commands print one (-On: the
+# OID with its leading dot). Inside a quoted string, only such a line is
+# taken for a varbind the string may hide (`1 = on` in a vendor's text is
+# none).
+_NUMERIC_VARBIND = re.compile(r"\.[0-9]+(?:\.[0-9]+)* = ")
 # A quote no backslash escapes.
 _UNESCAPED_QUOTE = re.compile(r'(?:^|[^\\])(?:\\\\)*"')
 # The error of a read whose output cannot be split into varbinds for sure.
@@ -734,7 +739,7 @@ class _Varbinds:
     def feed(self, line):
         """The varbinds `line` completes: [] or [the previous one]."""
         if self._in_quote:
-            if _VARBIND_START.match(line):
+            if _NUMERIC_VARBIND.match(line):
                 self.ambiguous = True
             self._in_quote = not _closes_quote(line)
             return []
@@ -812,7 +817,9 @@ def _walk_column(args, column_oid, deadline, stop):
     grouper = _Varbinds()
 
     def on_line(line):
-        return any(take(varbind) for varbind in grouper.feed(line))
+        stop = any(take(varbind) for varbind in grouper.feed(line))
+        # An ambiguous output is an error whatever follows: the walk ends.
+        return stop or grouper.ambiguous
 
     timeout, on_timeout = clip
     error = _stream_snmp_cmd(
