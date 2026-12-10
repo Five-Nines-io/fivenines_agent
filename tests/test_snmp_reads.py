@@ -1,0 +1,893 @@
+"""SNMP template reads (agent #361, SNMP.3; design section 2 of the server's
+docs/designs/snmp-templates.md): validation, the commands, the results,
+the schedule and the batch budget. The contract fixture's round trip is
+tests/test_snmp_reads_contract.py."""
+
+import subprocess
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from unittest.mock import patch
+
+import pytest
+
+from fivenines_agent import snmp
+from fivenines_agent.snmp import (
+    DEFAULT_EVERY,
+    DEFAULT_MAX_ROWS,
+    MAX_READS,
+    MAX_READS_SCANNED,
+    OID_SYS_OBJECT_ID,
+    SNMP_TIMEOUT,
+    SNMPCollector,
+    _column_cells,
+    _late,
+    _parse_reads,
+    _print_diagnostics,
+    _run_read_cmd,
+    _Ticket,
+)
+
+SYSTEM = """\
+.1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
+.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
+.1.3.6.1.2.1.1.3.0 = Timeticks: (100) 0:00:01.00
+.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.8072.3.2.10
+"""
+IFTABLE = """\
+.1.3.6.1.2.1.2.2.1.1.1 = INTEGER: 1
+.1.3.6.1.2.1.2.2.1.10.1 = Counter32: 10
+"""
+POLL = {
+    OID_SYS_OBJECT_ID: SYSTEM,
+    snmp.IF_TABLE_PREFIX: IFTABLE,
+    snmp.IF_XTABLE_PREFIX: "",
+}
+
+GET = {"id": "ups.status", "get": ["1.3.6.1.2.1.33.1.2.1.0"], "every": 300}
+GET_OUT = ".1.3.6.1.2.1.33.1.2.1.0 = INTEGER: 2\n"
+WALK = {
+    "id": "printer.supplies",
+    "walk": "1.3.6.1.2.1.43.11.1.1",
+    "columns": [6, 9],
+    "max_rows": 64,
+}
+WALK_OUT = {
+    "1.3.6.1.2.1.43.11.1.1.6": (
+        '.1.3.6.1.2.1.43.11.1.1.6.1.1 = STRING: "Black Toner"\n'
+        '.1.3.6.1.2.1.43.11.1.1.6.1.2 = STRING: "Waste Toner"\n'
+    ),
+    "1.3.6.1.2.1.43.11.1.1.9": (
+        ".1.3.6.1.2.1.43.11.1.1.9.1.1 = INTEGER: 63\n"
+        ".1.3.6.1.2.1.43.11.1.1.9.1.2 = INTEGER: -3\n"
+        ".1.3.6.1.2.1.43.11.1.1.9.1.3 = INTEGER: 5\n"
+    ),
+}
+WALK_ROWS = {
+    "rows": {
+        "1.1": {"6": "Black Toner", "9": "63"},
+        "1.2": {"6": "Waste Toner", "9": "-3"},
+    },
+    "truncated": False,
+}
+TIMEOUT = {"type": "timeout", "message": "Timeout: No Response from 10.0.0.1"}
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    for name in (
+        "_last_poll_times",
+        "_last_results",
+        "_polling_keys",
+        "_in_flight",
+        "_read_state",
+    ):
+        setattr(SNMPCollector, name, {})
+    yield
+    for name in (
+        "_last_poll_times",
+        "_last_results",
+        "_polling_keys",
+        "_in_flight",
+        "_read_state",
+    ):
+        setattr(SNMPCollector, name, {})
+
+
+class _Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def monotonic(self):
+        return self.now
+
+
+class FakeCLI:
+    """_run_snmp_cmd answering by the command's last argument: a stdout, an
+    error dict, or a callable(cmd, args, timeout, on_timeout)."""
+
+    def __init__(self, answers=None, clock=None, poll_seconds=0):
+        self.answers = dict(POLL)
+        self.answers.update(answers or {})
+        self.calls = []
+        self.clock = clock
+        self.poll_seconds = poll_seconds
+
+    def __call__(self, cmd, args, timeout, on_timeout=None):
+        self.calls.append((cmd, list(args), timeout, on_timeout))
+        key = args[-1]
+        if key == OID_SYS_OBJECT_ID and self.clock is not None:
+            self.clock.now += self.poll_seconds
+        answer = self.answers[key]
+        if callable(answer):
+            return answer(cmd, args, timeout, on_timeout)
+        if isinstance(answer, dict):
+            return None, answer
+        return answer, None
+
+    def read_calls(self):
+        return [c for c in self.calls if c[1][-1] not in POLL]
+
+
+def _target(reads=None, device_id="dev-1", **fields):
+    target = {
+        "device_id": device_id,
+        "ip": "10.0.0.1",
+        "version": "v2c",
+        "community": "public",
+        "interval": 60,
+        "capabilities": ["system", "if_table"],
+    }
+    if reads is not None:
+        target["reads"] = reads
+    target.update(fields)
+    return target
+
+
+def _tick(targets, tick, cli, clock=None):
+    patches = [patch.object(snmp, "_run_snmp_cmd", cli)]
+    if clock is not None:
+        clock.now = tick
+        patches.append(patch.object(snmp, "time", clock))
+    for p in patches:
+        p.start()
+    try:
+        return SNMPCollector(targets, tick).poll_all()["devices"]
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def _reads(devices):
+    assert len(devices) == 1
+    return devices[0].get("reads")
+
+
+# ================================================================
+# Validation (design 2.1)
+# ================================================================
+
+
+def _error_of(entry):
+    reads, errors = _parse_reads([dict(entry, id="x.y")])
+    assert reads == []
+    return errors["x.y"][1]
+
+
+class TestParseReads:
+    @pytest.mark.parametrize("raw", [None, {}, "reads", 3])
+    def test_not_a_list_is_no_reads(self, raw):
+        assert _parse_reads(raw) == ([], {})
+
+    def test_entries_that_cannot_be_keyed_are_skipped(self):
+        raw = [
+            "x",
+            None,
+            {"get": ["1.3"]},
+            {"id": 7, "get": ["1.3"]},
+            {"id": "", "get": ["1.3"]},
+            {"id": "a" * 65, "get": ["1.3"]},
+            {"id": {"deep": []}, "get": ["1.3"]},
+        ]
+        assert _parse_reads(raw) == ([], {})
+
+    def test_a_repeated_id_keeps_the_first(self):
+        reads, errors = _parse_reads(
+            [{"id": "a", "get": ["1.3"]}, {"id": "a", "walk": "1.3", "columns": [1]}]
+        )
+        assert [r.kind for r in reads] == ["get"]
+        assert errors == {}
+        reads, errors = _parse_reads(
+            [{"id": "a", "get": "bad"}, {"id": "a", "get": ["1.3"]}]
+        )
+        assert reads == [] and list(errors) == ["a"]
+
+    @pytest.mark.parametrize("read_id", ["Bad", "a..b", "a.", ".a", "a b", "a-b"])
+    def test_a_bad_id_is_a_config_error_under_that_id(self, read_id):
+        reads, errors = _parse_reads([{"id": read_id, "get": ["1.3"]}])
+        assert reads == []
+        assert errors[read_id][1].startswith("not a read id: ")
+
+    def test_past_the_32nd_read_each_answers_a_config_error(self):
+        raw = [{"id": "r{}".format(i), "get": ["1.3"]} for i in range(40)]
+        reads, errors = _parse_reads(raw)
+        assert len(reads) == MAX_READS
+        assert sorted(errors) == sorted("r{}".format(i) for i in range(32, 40))
+        assert errors["r32"] == (32, "more than 32 reads")
+
+    def test_a_hostile_list_is_looked_at_up_to_its_256th_entry(self):
+        raw = [{"id": "r{}".format(i), "get": ["1.3"]} for i in range(1000)]
+        reads, errors = _parse_reads(raw)
+        assert len(reads) + len(errors) == MAX_READS_SCANNED
+
+    def test_get_defaults_and_definition(self):
+        (read,), _ = _parse_reads(
+            [
+                {
+                    "id": "a",
+                    "get": ["1.3.6.1.2", "1.3.6.1.2", "1.3.6.1.4"],
+                    "max_rows": "x",
+                }
+            ]
+        )
+        assert read.kind == "get" and read.position == 0
+        assert read.oids == ("1.3.6.1.2", "1.3.6.1.4")  # asked once each
+        assert read.every == DEFAULT_EVERY and read.hex is False
+        assert read.definition == ("get", ("1.3.6.1.2", "1.3.6.1.4"), False)
+
+    def test_walk_defaults_and_definition(self):
+        (read,), _ = _parse_reads(
+            [
+                {
+                    "id": "a",
+                    "walk": "1.3.6",
+                    "columns": [3, 2, 3],
+                    "every": None,
+                    "max_rows": None,
+                    "hex": None,
+                    "unknown": 1,
+                }
+            ]
+        )
+        assert read.columns == (3, 2)
+        assert read.max_rows == DEFAULT_MAX_ROWS and read.every == DEFAULT_EVERY
+        assert read.definition == ("walk", "1.3.6", (3, 2), DEFAULT_MAX_ROWS, False)
+
+    def test_every_is_not_part_of_the_definition(self):
+        (a,), _ = _parse_reads([dict(GET, every=300)])
+        (b,), _ = _parse_reads([dict(GET, every=3600)])
+        assert a.definition == b.definition and a.every != b.every
+
+    @pytest.mark.parametrize(
+        "value, clamped", [(-5, 0), (0, 0), (90000, 86400), (10**30, 86400)]
+    )
+    def test_every_is_clamped(self, value, clamped):
+        (read,), _ = _parse_reads([dict(GET, every=value)])
+        assert read.every == clamped
+
+    @pytest.mark.parametrize(
+        "value, clamped", [(0, 1), (-3, 1), (5000, 1000), (12, 12)]
+    )
+    def test_max_rows_is_clamped(self, value, clamped):
+        (read,), _ = _parse_reads([dict(WALK, max_rows=value)])
+        assert read.max_rows == clamped
+
+    @pytest.mark.parametrize(
+        "entry, message",
+        [
+            (
+                {"get": ["1.3"], "walk": "1.3", "columns": [1]},
+                "a read has exactly one of get and walk",
+            ),
+            ({"every": 3}, "a read has exactly one of get and walk"),
+            ({"get": ["1.3"], "every": "300"}, "every is not an integer: '300'"),
+            ({"get": ["1.3"], "every": True}, "every is not an integer: a bool"),
+            ({"get": ["1.3"], "every": 3.5}, "every is not an integer: a float"),
+            ({"get": ["1.3"], "hex": "yes"}, "hex is not a boolean: 'yes'"),
+            ({"get": "1.3"}, "get is not a list of 1 to 20 OIDs"),
+            ({"get": []}, "get is not a list of 1 to 20 OIDs"),
+            ({"get": ["1.3"] * 21}, "get is not a list of 1 to 20 OIDs"),
+            ({"get": [".1.3"]}, "not a numeric OID: '.1.3'"),
+            ({"get": ["sysName.0"]}, "not a numeric OID: 'sysName.0'"),
+            ({"get": ["1.08"]}, "not a numeric OID: '1.08'"),
+            ({"get": [{"nested": [[]]}]}, "not a numeric OID: a dict"),
+            (
+                {"walk": ["1.3"], "columns": [1]},
+                "walk is not a numeric table entry OID: a list",
+            ),
+            (
+                {"walk": ".".join(["1"] * 128), "columns": [1]},
+                "walk is not a numeric table entry OID: '" + ".".join(["1"] * 32),
+            ),
+            ({"walk": "1.3"}, "columns is not a list of 1 to 16 column numbers"),
+            (
+                {"walk": "1.3", "columns": []},
+                "columns is not a list of 1 to 16 column numbers",
+            ),
+            (
+                {"walk": "1.3", "columns": list(range(1, 18))},
+                "columns is not a list of 1 to 16 column numbers",
+            ),
+            ({"walk": "1.3", "columns": [0]}, "not a column number: a int"),
+            ({"walk": "1.3", "columns": [True]}, "not a column number: a bool"),
+            ({"walk": "1.3", "columns": ["2"]}, "not a column number: '2'"),
+            ({"walk": "1.3", "columns": [2**32]}, "not a column number: a int"),
+            (
+                {"walk": "1.3", "columns": [2], "max_rows": 2.0},
+                "max_rows is not an integer: a float",
+            ),
+        ],
+    )
+    def test_a_read_that_cannot_run_is_a_config_error(self, entry, message):
+        assert _error_of(entry).startswith(message)
+
+    def test_a_long_oid_is_quoted_bounded(self):
+        error = _error_of({"get": ["x" * 5000]})
+        assert error == "not a numeric OID: {!r}".format("x" * 64)
+
+
+# ================================================================
+# Commands and results (design 2.3, 2.4)
+# ================================================================
+
+
+def _run(read, answers, deadline=None):
+    """One read through _run_read, the deadline far unless given."""
+    (parsed,), errors = _parse_reads([read])
+    assert errors == {}
+    cli = FakeCLI(answers)
+    collector = SNMPCollector([])
+    base_args = collector._build_base_args(_target())[0]
+    with patch.object(snmp, "_run_snmp_cmd", cli):
+        result = collector._run_read(
+            base_args, parsed, deadline or time.monotonic() + 1000
+        )
+    return result, cli.calls
+
+
+class TestGet:
+    def test_values_keyed_by_the_oids_as_sent(self):
+        read = {"id": "a", "get": ["1.3.6.1.2.1.33.1.2.1.0", "1.3.6.1.2.1.33.1.2.7.0"]}
+        out = (
+            ".1.3.6.1.2.1.33.1.2.1.0 = INTEGER: 2\n"
+            ".1.3.6.1.2.1.33.1.2.7.0 = No Such Object available on this agent at this OID\n"
+        )
+        result, calls = _run(read, {"1.3.6.1.2.1.33.1.2.7.0": out})
+        assert result == {
+            "values": {"1.3.6.1.2.1.33.1.2.1.0": "2", "1.3.6.1.2.1.33.1.2.7.0": None}
+        }
+        cmd, args, timeout, on_timeout = calls[0]
+        assert cmd == "snmpget" and timeout == SNMP_TIMEOUT + 5
+        assert on_timeout is None
+        assert args[-4:] == ["--", "10.0.0.1"] + read["get"]
+
+    def test_an_oid_answered_twice_or_never_is_left_out(self):
+        read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0", "1.3.3.0"]}
+        out = (
+            '.1.3.1.0 = STRING: "first\n'
+            '.1.3.1.0 = STRING: forged"\n'
+            ".1.3.2.0 = INTEGER: 4\n"
+        )
+        result, _ = _run(read, {"1.3.3.0": out})
+        assert result == {"values": {"1.3.2.0": "4"}}
+
+    def test_a_failed_get_is_its_error_redacted(self):
+        error = {"type": "snmp_error", "message": "password=hunter2 " + "x" * 900}
+        result, _ = _run({"id": "a", "get": ["1.3.1.0"]}, {"1.3.1.0": error})
+        assert result["error"]["type"] == "snmp_error"
+        assert "hunter2" not in result["error"]["message"]
+        assert len(result["error"]["message"]) <= 500
+
+    def test_hex_runs_the_command_with_ox_before_the_operands(self):
+        _, calls = _run({"id": "a", "get": ["1.3.1.0"], "hex": True}, {"1.3.1.0": ""})
+        args = calls[0][1]
+        after = args.index("-Ox") + 1
+        assert args[after:] == ["--", "10.0.0.1", "1.3.1.0"]
+
+
+class TestWalk:
+    def test_the_first_column_fixes_the_rows(self):
+        result, calls = _run(WALK, WALK_OUT)
+        assert result == WALK_ROWS  # index 1.3 is in column 9 only
+        assert [(c[0], c[1][-1], c[2]) for c in calls] == [
+            ("snmpbulkwalk", "1.3.6.1.2.1.43.11.1.1.6", SNMP_TIMEOUT * 3 + 5),
+            ("snmpbulkwalk", "1.3.6.1.2.1.43.11.1.1.9", SNMP_TIMEOUT * 3 + 5),
+        ]
+
+    def test_a_row_cap_keeps_the_first_rows_and_says_truncated(self):
+        result, _ = _run(dict(WALK, max_rows=1), WALK_OUT)
+        assert result == {
+            "rows": {"1.1": {"6": "Black Toner", "9": "63"}},
+            "truncated": True,
+        }
+
+    def test_exactly_max_rows_is_not_truncated(self):
+        result, _ = _run(dict(WALK, max_rows=2), WALK_OUT)
+        assert result == WALK_ROWS
+
+    def test_no_such_object_on_the_subtree_is_an_empty_table(self):
+        out = ".1.3.6.1.2.1.33.1.3.3.1.2 = No Such Object available on this agent at this OID\n"
+        result, _ = _run(
+            {"id": "a", "walk": "1.3.6.1.2.1.33.1.3.3.1", "columns": [2]},
+            {"1.3.6.1.2.1.33.1.3.3.1.2": out},
+        )
+        assert result == {"rows": {}, "truncated": False}
+
+    def test_a_timeout_mid_walk_is_an_error_never_a_short_table(self):
+        answers = dict(WALK_OUT)
+        answers["1.3.6.1.2.1.43.11.1.1.9"] = TIMEOUT
+        result, _ = _run(WALK, answers)
+        assert result == {"error": TIMEOUT}
+
+    def test_a_cell_printed_twice_is_dropped_from_its_row(self):
+        answers = dict(WALK_OUT)
+        answers["1.3.6.1.2.1.43.11.1.1.9"] = (
+            '.1.3.6.1.2.1.43.11.1.1.9.1.1 = STRING: "x\n'
+            ".1.3.6.1.2.1.43.11.1.1.9.1.1 = INTEGER: 1\n"
+            ".1.3.6.1.2.1.43.11.1.1.9.1.2 = INTEGER: -3\n"
+        )
+        result, _ = _run(WALK, answers)
+        assert result["rows"] == {
+            "1.1": {"6": "Black Toner"},
+            "1.2": {"6": "Waste Toner", "9": "-3"},
+        }
+
+    def test_cells_outside_the_column_or_with_no_index_are_ignored(self):
+        out = (
+            "garbage\n"
+            ".1.3.6.9.1 = INTEGER: 1\n"
+            ".1.3.6.2.1 = INTEGER: 1\n"
+            ".1.3.6.2. = INTEGER: 1\n"
+            ".1.3.6.2.1x = INTEGER: 1\n"
+            ".1.3.6.2.4 bogus = INTEGER: 1\n"
+            ".1.3.6.2.2 = No more variables left in this MIB View\n"
+        )
+        cells, repeated = _column_cells(out, "1.3.6.2.")
+        assert cells == {"1": "1"} and repeated == set()
+
+
+class TestRunReadCmd:
+    def test_no_time_left_runs_nothing(self):
+        with patch.object(snmp, "_run_snmp_cmd") as cmd:
+            stdout, error = _run_read_cmd("snmpget", [], 10, time.monotonic() - 1)
+        assert stdout is None and error["type"] == "deadline"
+        assert error["message"] == "Cut at the end of the 30s SNMP batch"
+        cmd.assert_not_called()
+
+    def test_a_timeout_past_the_deadline_is_clipped_to_it(self):
+        with patch.object(snmp, "_run_snmp_cmd", return_value=("", None)) as cmd:
+            _run_read_cmd("snmpget", ["a"], 10, time.monotonic() + 4)
+        (cmd_name, args, timeout), kwargs = cmd.call_args
+        assert 3 < timeout <= 4
+        assert kwargs["on_timeout"]["type"] == "deadline"
+
+    def test_the_clipped_kill_is_a_deadline_error(self):
+        with patch.object(
+            snmp.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("snmpget", 4),
+        ):
+            _, error = _run_read_cmd("snmpget", ["a"], 10, time.monotonic() + 4)
+            _, natural = _run_read_cmd("snmpget", ["a"], 10, time.monotonic() + 40)
+        assert error["type"] == "deadline"
+        assert natural == {"type": "timeout", "message": "Command timed out after 10s"}
+
+
+# ================================================================
+# In the poll (design 2.2, 2.3, 2.5)
+# ================================================================
+
+
+class TestReadsInThePoll:
+    def test_sys_object_id_is_read_with_the_system_oids(self):
+        cli = FakeCLI()
+        (device,) = _tick([_target()], 1000.0, cli)
+        assert device["system"]["sys_object_id"] == ".1.3.6.1.4.1.8072.3.2.10"
+        assert cli.calls[0][1][-4:] == [
+            snmp.OID_SYS_NAME,
+            snmp.OID_SYS_DESCR,
+            snmp.OID_SYS_UPTIME,
+            OID_SYS_OBJECT_ID,
+        ]
+        assert "reads" not in device  # an older server sends none
+
+    def test_sys_object_id_is_absent_on_no_such(self):
+        no_such = SYSTEM.replace(
+            "OID: .1.3.6.1.4.1.8072.3.2.10",
+            "No Such Object available on this agent at this OID",
+        )
+        (device,) = _tick([_target()], 1000.0, FakeCLI({OID_SYS_OBJECT_ID: no_such}))
+        assert "sys_object_id" not in device["system"]
+
+    def test_reads_ship_beside_system_and_interfaces_in_list_order(self):
+        cli = FakeCLI(dict(WALK_OUT, **{GET["get"][0]: GET_OUT}))
+        devices = _tick([_target([WALK, GET, {"id": "bad", "get": "x"}])], 1000.0, cli)
+        reads = _reads(devices)
+        assert list(reads) == ["printer.supplies", "ups.status", "bad"]
+        assert reads["printer.supplies"] == WALK_ROWS
+        assert reads["ups.status"] == {"values": {GET["get"][0]: "2"}}
+        assert reads["bad"]["error"]["type"] == "config_error"
+        assert devices[0]["interfaces"]
+
+    def test_no_read_runs_after_a_failed_poll(self):
+        cli = FakeCLI({snmp.IF_TABLE_PREFIX: TIMEOUT})
+        (device,) = _tick([_target([GET])], 1000.0, cli)
+        assert device == {"device_id": "dev-1", "error": TIMEOUT}
+        assert cli.read_calls() == []
+
+    def test_a_custom_oid_error_does_not_stop_the_reads(self):
+        cli = FakeCLI({GET["get"][0]: GET_OUT, "1.3.9.0": TIMEOUT})
+        target = _target([GET], custom_oids=[{"name": "x", "oid": "1.3.9.0"}])
+        (device,) = _tick([target], 1000.0, cli)
+        assert device["custom_metrics_error"] == TIMEOUT
+        assert "ups.status" in device["reads"]
+
+    def test_a_read_error_never_fails_the_device(self):
+        cli = FakeCLI({GET["get"][0]: TIMEOUT})
+        (device,) = _tick([_target([GET])], 1000.0, cli)
+        assert device["reads"] == {"ups.status": {"error": TIMEOUT}}
+        assert "error" not in device and device["interfaces"]
+
+    def test_the_replay_never_carries_reads(self):
+        cli = FakeCLI({GET["get"][0]: GET_OUT})
+        target = _target([GET])
+        (fresh,) = _tick([target], 1000.0, cli)
+        (cached,) = _tick([target], 1030.0, cli)
+        assert "reads" in fresh
+        assert cached["cached"] is True and "reads" not in cached
+        assert "reads" not in SNMPCollector._last_results["dev-1"]
+
+    def test_a_late_answer_carries_no_reads(self):
+        assert _late({"device_id": "d", "reads": {}, "system": {}}) == {
+            "device_id": "d",
+            "system": {},
+        }
+
+    def test_a_changed_read_list_does_not_repoll_the_device(self):
+        cli = FakeCLI({GET["get"][0]: GET_OUT})
+        _tick([_target([GET])], 1000.0, cli)
+        (device,) = _tick([_target([dict(GET, every=0)])], 1030.0, cli)
+        assert device["cached"] is True
+
+
+class TestSchedule:
+    def _due(self, reads, tick):
+        cli = FakeCLI({GET["get"][0]: GET_OUT, **WALK_OUT, "1.3.1.0": GET_OUT})
+        devices = _tick([_target(reads, interval=60)], tick, cli)
+        return sorted((_reads(devices) or {}))
+
+    def test_a_read_is_due_every_seconds_after_its_stamp(self):
+        assert self._due([GET], 1000.0) == ["ups.status"]
+        assert self._due([GET], 1240.0) == []
+        assert self._due([GET], 1300.0) == ["ups.status"]
+
+    def test_every_zero_is_every_poll(self):
+        read = dict(GET, every=0)
+        assert self._due([read], 1000.0) == ["ups.status"]
+        assert self._due([read], 1060.0) == ["ups.status"]
+
+    def test_a_changed_definition_is_due_at_once(self):
+        self._due([GET], 1000.0)
+        changed = dict(GET, get=["1.3.1.0"])
+        assert self._due([changed], 1060.0) == ["ups.status"]
+
+    def test_a_changed_every_keeps_the_schedule(self):
+        self._due([GET], 1000.0)
+        assert self._due([dict(GET, every=3600)], 1300.0) == []
+        assert self._due([dict(GET, every=60)], 1360.0) == ["ups.status"]
+
+    def test_a_read_no_longer_listed_is_forgotten(self):
+        self._due([GET, WALK], 1000.0)
+        self._due([WALK], 1060.0)
+        assert set(SNMPCollector._read_state["dev-1"]) == {"printer.supplies"}
+
+    def test_a_changed_target_resets_its_reads(self):
+        self._due([GET], 1000.0)
+        cli = FakeCLI({GET["get"][0]: GET_OUT})
+        devices = _tick([_target([GET], community="other")], 1060.0, cli)
+        assert list(_reads(devices)) == ["ups.status"]
+
+    def test_a_removed_device_loses_its_schedule(self):
+        self._due([GET], 1000.0)
+        _tick([_target(device_id="dev-2")], 1060.0, FakeCLI())
+        assert "dev-1" not in SNMPCollector._read_state
+
+    def test_order_detect_first_then_oldest_attempt(self):
+        reads, _ = _parse_reads(
+            [
+                {"id": "b", "get": ["1.3"]},
+                {"id": "c", "get": ["1.3"]},
+                {"id": "a", "get": ["1.3"]},
+                {"id": "detect.2", "get": ["1.3"], "every": 0},
+                {"id": "detect.1", "get": ["1.3"], "every": 0},
+                {"id": "d", "get": ["1.3"]},
+            ]
+        )
+        by_id = {r.id: r for r in reads}
+        SNMPCollector._read_state["dev-1"] = {
+            "b": (by_id["b"].definition, None, 50.0),  # cut: no stamp
+            "c": (by_id["c"].definition, None, 10.0),
+            "detect.2": (by_id["detect.2"].definition, 1.0, 99.0),
+        }
+        collector = SNMPCollector([], 1000.0)
+        order = [r.id for r in collector._due_reads("dev-1", reads)]
+        assert order == ["detect.2", "detect.1", "a", "d", "c", "b"]
+
+
+class TestBudget:
+    def test_less_than_snmp_timeout_left_starts_no_read(self):
+        clock = _Clock()
+        cli = FakeCLI({GET["get"][0]: GET_OUT}, clock, poll_seconds=26)
+        devices = _tick([_target([GET])], 1000.0, cli, clock)
+        assert _reads(devices) == {
+            "ups.status": {
+                "error": {
+                    "type": "deadline",
+                    "message": "Not started: less than 5s left of the 30s SNMP batch",
+                }
+            }
+        }
+        assert cli.read_calls() == []
+        assert SNMPCollector._read_state["dev-1"] == {}  # still due
+
+    def test_a_read_cut_by_the_deadline_takes_an_attempt_but_no_stamp(self):
+        clock = _Clock()
+
+        def killed_at_the_deadline(cmd, args, timeout, on_timeout):
+            clock.now += timeout
+            return None, on_timeout
+
+        cli = FakeCLI({GET["get"][0]: killed_at_the_deadline}, clock, poll_seconds=22)
+        devices = _tick([_target([GET])], 1000.0, cli, clock)
+        assert _reads(devices)["ups.status"]["error"] == {
+            "type": "deadline",
+            "message": "Cut at the end of the 30s SNMP batch",
+        }
+        assert cli.read_calls()[0][2] == pytest.approx(8.0)
+        definition, stamp, attempt = SNMPCollector._read_state["dev-1"]["ups.status"]
+        assert stamp is None and attempt == 1022.0
+        # Due on the next poll, though `every` has not passed.
+        clock2 = _Clock()
+        cli2 = FakeCLI({GET["get"][0]: GET_OUT}, clock2)
+        devices = _tick([_target([GET])], 1060.0, cli2, clock2)
+        assert _reads(devices)["ups.status"] == {"values": {GET["get"][0]: "2"}}
+        assert SNMPCollector._read_state["dev-1"]["ups.status"][1] == 1060.0
+
+    def test_a_cut_read_keeps_its_older_stamp(self):
+        clock = _Clock()
+        read = dict(GET, every=0)
+        _tick([_target([read])], 1000.0, FakeCLI({GET["get"][0]: GET_OUT}), clock)
+
+        def killed(cmd, args, timeout, on_timeout):
+            return None, on_timeout
+
+        cli = FakeCLI({GET["get"][0]: killed}, clock, poll_seconds=22)
+        _tick([_target([read])], 1060.0, cli, clock)
+        _, stamp, attempt = SNMPCollector._read_state["dev-1"]["ups.status"]
+        assert stamp == 1000.0 and attempt == 1082.0
+
+    def test_a_long_read_leaves_the_next_unstarted_and_due(self):
+        clock = _Clock()
+
+        def slow(cmd, args, timeout, on_timeout):
+            clock.now += 26  # 4s left: less than SNMP_TIMEOUT
+            return GET_OUT, None
+
+        cli = FakeCLI({GET["get"][0]: slow, "1.3.1.0": GET_OUT}, clock)
+        second = {"id": "second", "get": ["1.3.1.0"]}
+        devices = _tick([_target([GET, second])], 1000.0, cli, clock)
+        reads = _reads(devices)
+        assert reads["ups.status"] == {"values": {GET["get"][0]: "2"}}
+        assert reads["second"]["error"]["type"] == "deadline"
+        assert reads["second"]["error"]["message"].startswith("Not started")
+        assert set(SNMPCollector._read_state["dev-1"]) == {"ups.status"}
+
+    def test_a_walk_cut_between_columns_is_a_deadline_error(self):
+        clock = _Clock()
+
+        def first(cmd, args, timeout, on_timeout):
+            clock.now += 40
+            return WALK_OUT["1.3.6.1.2.1.43.11.1.1.6"], None
+
+        cli = FakeCLI(dict(WALK_OUT, **{"1.3.6.1.2.1.43.11.1.1.6": first}), clock)
+        devices = _tick([_target([WALK])], 1000.0, cli, clock)
+        assert _reads(devices)["printer.supplies"]["error"]["type"] == "deadline"
+        assert len(cli.read_calls()) == 1
+
+
+class _NoThreadForReads(ThreadPoolExecutor):
+    def submit(self, fn, *args, **kwargs):
+        if fn.__name__ == "_reads_accepted":
+            raise RuntimeError("can't start new thread")
+        return super().submit(fn, *args, **kwargs)
+
+
+class TestReadsJob:
+    def test_a_reads_job_that_cannot_start_answers_unknown_unstamped(self):
+        cli = FakeCLI({GET["get"][0]: GET_OUT})
+        with patch.object(snmp, "ThreadPoolExecutor", _NoThreadForReads):
+            devices = _tick([_target([GET])], 1000.0, cli)
+        assert _reads(devices)["ups.status"] == {
+            "error": {
+                "type": "unknown",
+                "message": "Not started: can't start new thread",
+            }
+        }
+        assert devices[0]["interfaces"]
+        assert SNMPCollector._read_state["dev-1"] == {}
+
+    def test_a_ticket_that_cannot_be_built_answers_unknown(self):
+        real = _Ticket
+        built = []
+
+        def ticket():
+            built.append(1)
+            if len(built) > 1:
+                raise MemoryError("no memory")
+            return real()
+
+        cli = FakeCLI({GET["get"][0]: GET_OUT})
+        with patch.object(snmp, "_Ticket", ticket):
+            devices = _tick([_target([GET])], 1000.0, cli)
+        assert _reads(devices)["ups.status"]["error"]["message"] == (
+            "Not started: no memory"
+        )
+
+    def test_a_refused_ticket_runs_nothing(self):
+        ticket = _Ticket()
+        ticket.decide(False)
+        collector = SNMPCollector([])
+        with patch.object(collector, "_run_reads") as run:
+            assert collector._reads_accepted(_target(), ticket, [], 0) is None
+        run.assert_not_called()
+
+    def test_a_reads_job_that_raises_answers_unknown_unstamped(self):
+        cli = FakeCLI()
+        with patch.object(SNMPCollector, "_run_reads", side_effect=RuntimeError("bug")):
+            devices = _tick([_target([GET])], 1000.0, cli)
+        assert _reads(devices)["ups.status"] == {
+            "error": {"type": "unknown", "message": "bug"}
+        }
+        assert SNMPCollector._read_state["dev-1"] == {}
+
+    def test_a_reads_job_past_its_grace_is_kept_in_flight(self):
+        release = threading.Event()
+
+        def stuck(self, target, due, deadline):
+            release.wait(5)
+            return []
+
+        cli = FakeCLI()
+        with patch.object(SNMPCollector, "_run_reads", stuck), patch.multiple(
+            snmp, EXECUTOR_TIMEOUT=1, READS_GRACE=0, SNMP_TIMEOUT=0
+        ):
+            devices = _tick([_target([GET])], 1000.0, cli)
+        try:
+            assert _reads(devices)["ups.status"]["error"]["type"] == "deadline"
+            assert devices[0]["interfaces"]
+            job, key, started, stuck_flag = SNMPCollector._in_flight["dev-1"]
+            assert key is None and started == 1000.0 and not stuck_flag
+            # Not polled while it runs, never replayed meanwhile.
+            assert _tick([_target([GET])], 1060.0, cli) == []
+        finally:
+            release.set()
+        job.result(5)
+        # Ended: dropped, and the device polled afresh.
+        devices = _tick([_target([GET])], 1120.0, FakeCLI({GET["get"][0]: GET_OUT}))
+        assert devices[0]["reads"]["ups.status"] == {"values": {GET["get"][0]: "2"}}
+        assert SNMPCollector._in_flight == {}
+
+    def test_reads_finishing_in_the_grace_are_read_beside_a_running_poll(self):
+        """Another device's poll still running at the deadline ends the
+        wait on polls; the reads job, whose commands the deadline kills, is
+        still waited on for its grace."""
+        slow_poll = threading.Event()
+
+        def cli(cmd, args, timeout, on_timeout=None):
+            if "10.0.0.2" in args:
+                slow_poll.wait(5)
+                return None, TIMEOUT  # ends its poll: no further command
+            if args[-1] == GET["get"][0]:
+                time.sleep(1.5)  # past the 1s deadline, within the grace
+                return GET_OUT, None
+            return POLL[args[-1]], None
+
+        targets = [_target([GET]), _target(device_id="dev-2", ip="10.0.0.2")]
+        try:
+            with patch.multiple(
+                snmp, EXECUTOR_TIMEOUT=1, READS_GRACE=3, SNMP_TIMEOUT=0
+            ):
+                devices = _tick(targets, 1000.0, cli)
+        finally:
+            slow_poll.set()
+        assert devices[0]["reads"] == {"ups.status": {"values": {GET["get"][0]: "2"}}}
+        assert devices[1]["error"]["message"].startswith("Executor timeout")
+        assert list(SNMPCollector._in_flight) == ["dev-2"]
+        SNMPCollector._in_flight["dev-2"][0].result(5)
+
+    def test_reads_queue_behind_every_poll_of_the_tick(self):
+        """One worker: the reads of the first device run only after the
+        second device's poll."""
+        order = []
+
+        def record(cmd, args, timeout, on_timeout=None):
+            order.append(args[-1] if args[-1] == GET["get"][0] else cmd)
+            return POLL.get(args[-1], GET_OUT), None
+
+        targets = [_target([GET]), _target([GET], device_id="dev-2", ip="10.0.0.2")]
+        with patch.object(snmp, "MAX_WORKERS", 1):
+            devices = _tick(targets, 1000.0, record)
+        assert order == [
+            "snmpget",
+            "snmpbulkwalk",
+            "snmpbulkwalk",
+            "snmpget",
+            "snmpbulkwalk",
+            "snmpbulkwalk",
+            GET["get"][0],
+            GET["get"][0],
+        ]
+        assert [d["device_id"] for d in devices] == ["dev-1", "dev-2"]
+        assert all("ups.status" in d["reads"] for d in devices)
+
+
+class TestDiagnostics:
+    def test_each_read_is_printed(self, capsys):
+        _print_diagnostics(
+            [
+                {
+                    "device_id": "dev-1",
+                    "system": {"sys_name": "APNAS"},
+                    "interfaces": [],
+                    "reads": {
+                        "ups.status": {"values": {"1.3": "2", "1.4": None}},
+                        "host_resources.storage": {
+                            "rows": {"1": {}},
+                            "truncated": False,
+                        },
+                        "printer.supplies": {"rows": {}, "truncated": True},
+                        "synology.disks": {"error": TIMEOUT},
+                        "bad\nid": {
+                            "error": {"type": "config_error", "message": "x\ny"}
+                        },
+                    },
+                }
+            ]
+        )
+        out = capsys.readouterr().out
+        assert "    ups.status  2 values, 1 No Such\n" in out
+        assert "    host_resources.storage  1 rows\n" in out
+        assert "    printer.supplies  0 rows (truncated)\n" in out
+        assert (
+            "    synology.disks  TIMEOUT: Timeout: No Response from 10.0.0.1\n" in out
+        )
+        assert "    bad id  CONFIG_ERROR: x y\n" in out
+
+
+def test_run_reads_logs_a_failed_read_at_debug():
+    (read,), _ = _parse_reads([GET])
+    with patch.object(
+        snmp, "_run_snmp_cmd", FakeCLI({GET["get"][0]: TIMEOUT})
+    ), patch.object(snmp, "log") as log:
+        outcomes = SNMPCollector([])._run_reads(
+            _target(), [read], time.monotonic() + 100
+        )
+    assert outcomes[0][1] == {"error": TIMEOUT}
+    assert outcomes[0][2] == "done"
+    assert log.call_args[0][1] == "debug"
+
+
+def test_a_finished_reads_future_is_applied_in_the_main_thread():
+    """_reads_answered reads the job's own outcomes: nothing the worker
+    wrote is shared."""
+    (read,), _ = _parse_reads([GET])
+    job = Future()
+    job.set_result([(read, {"values": {}}, "done", 999.0)])
+    answer = [{"device_id": "dev-1"}, {}]
+    SNMPCollector([])._reads_answered(_target(), answer, [read], job, 1000.0)
+    assert answer[1] == {"ups.status": (0, {"values": {}})}
+    assert SNMPCollector._read_state["dev-1"]["ups.status"] == (
+        read.definition,
+        1000.0,
+        999.0,
+    )
