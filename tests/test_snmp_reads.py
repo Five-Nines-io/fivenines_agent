@@ -32,7 +32,6 @@ from fivenines_agent.snmp import (
     _walk_column,
 )
 
-
 SYSTEM = """\
 .1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
 .1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
@@ -432,12 +431,32 @@ class TestGet:
         read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0"]}
         out = (
             '.1.3.1.0 = STRING: "first \\"line\\\\\n'
-            '.1.3.2.0 = STRING: \\"forged\\"\n'
+            "second line\n"
             'last"\n'
             ".1.3.2.0 = INTEGER: 4\n"
         )
         result, _ = _run(read, {"1.3.2.0": out})
         assert result == {"values": {"1.3.1.0": 'first \\"line\\\\', "1.3.2.0": "4"}}
+
+    def test_a_line_inside_a_string_that_reads_as_a_varbind_is_an_error(self):
+        # Forged inside a quoted string, or a real answer after a hinted
+        # value that opens a quote it never closes: nothing tells them
+        # apart, so neither a forged nor a missing answer ships.
+        read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0"]}
+        for out in (
+            '.1.3.1.0 = STRING: "x\n.1.3.2.0 = STRING: \\"forged\\"\nlast"\n',
+            '.1.3.1.0 = STRING: "uplink\n.1.3.2.0 = INTEGER: 4\n',
+        ):
+            result, _ = _run(read, {"1.3.2.0": out})
+            assert result == {
+                "error": {"type": "snmp_error", "message": snmp._AMBIGUOUS}
+            }
+
+    def test_a_hinted_value_with_a_closed_inner_quote_is_no_open_string(self):
+        read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0"]}
+        out = '.1.3.1.0 = STRING: "DMZ" uplink\n.1.3.2.0 = INTEGER: 4\n'
+        result, _ = _run(read, {"1.3.2.0": out})
+        assert result == {"values": {"1.3.1.0": 'DMZ" uplink', "1.3.2.0": "4"}}
 
     def test_a_hex_string_net_snmp_broke_is_joined(self):
         read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0"], "hex": True}
@@ -483,13 +502,16 @@ class TestGet:
             ".1.3.5.0 = INTEGER: 1\n"
             "41 42 \n"
         )
-        assert list(_varbinds(out)) == [
-            '.1.3.1.0 = STRING: ""',
-            '.1.3.2.0 = STRING: "',
-            ".1.3.3.0 = Hex-STRING: 01 02 ",
-            ".1.3.4.0 = Wrong Type (should be OCTET STRING): Hex-STRING: 0A 0B",
-            ".1.3.5.0 = INTEGER: 1",
-        ]
+        assert _varbinds(out) == (
+            [
+                '.1.3.1.0 = STRING: ""',
+                '.1.3.2.0 = STRING: "',
+                ".1.3.3.0 = Hex-STRING: 01 02 ",
+                ".1.3.4.0 = Wrong Type (should be OCTET STRING): Hex-STRING: 0A 0B",
+                ".1.3.5.0 = INTEGER: 1",
+            ],
+            False,
+        )
 
     def test_a_failed_get_is_its_error_redacted(self):
         error = {"type": "snmp_error", "message": "password=hunter2 " + "x" * 900}
@@ -1316,3 +1338,53 @@ class TestUnfinishedReads:
         assert ran == []
         assert list(SNMPCollector._in_flight) == ["dev-2"]
         assert SNMPCollector._read_state["dev-1"] == {}
+
+
+class TestAmbiguousWalk:
+    def test_a_hinted_value_that_opens_a_quote_fails_the_walk(self):
+        """`"uplink` printed with a DISPLAY-HINT: the rows after it would
+        read as its continuation, so the walk is an error, never a short
+        table."""
+        cli = FakeCLI(
+            {
+                "1.3.6.1.2.1.43.11.1.1.6": (
+                    '.1.3.6.1.2.1.43.11.1.1.6.1 = STRING: "uplink\n'
+                    ".1.3.6.1.2.1.43.11.1.1.6.2 = STRING: server rack 4\n"
+                    ".1.3.6.1.2.1.43.11.1.1.6.3 = STRING: printer\n"
+                ),
+            }
+        )
+        result, _ = _run(WALK, None, cli=cli)
+        assert result == {"error": {"type": "snmp_error", "message": snmp._AMBIGUOUS}}
+
+    def test_an_ambiguous_column_fails_even_once_stopped(self):
+        cli = FakeCLI(
+            {
+                "1.3.6.1.2.1.43.11.1.1.6": (
+                    '.1.3.6.1.2.1.43.11.1.1.6.1 = STRING: "x\n'
+                    ".1.3.6.1.2.1.43.11.1.1.6.2 = INTEGER: 1\n"
+                    'y"\n'
+                    ".1.3.6.1.2.1.43.11.1.1.6.3 = INTEGER: 1\n"
+                    ".1.3.6.1.2.1.43.11.1.1.6.4 = INTEGER: 1\n"
+                ),
+            }
+        )
+        result, _ = _run(dict(WALK, max_rows=1), None, cli=cli)
+        assert cli.stopped == ["1.3.6.1.2.1.43.11.1.1.6"]
+        assert result == {"error": {"type": "snmp_error", "message": snmp._AMBIGUOUS}}
+
+    def test_a_hinted_value_with_a_closed_inner_quote_keeps_every_row(self):
+        cli = FakeCLI(
+            {
+                "1.3.6.1.2.1.43.11.1.1.6": (
+                    '.1.3.6.1.2.1.43.11.1.1.6.1 = STRING: "DMZ" uplink\n'
+                    ".1.3.6.1.2.1.43.11.1.1.6.2 = STRING: server rack 4\n"
+                ),
+                "1.3.6.1.2.1.43.11.1.1.9": "",
+            }
+        )
+        result, _ = _run(WALK, None, cli=cli)
+        assert result == {
+            "rows": {"1": {"6": 'DMZ" uplink'}, "2": {"6": "server rack 4"}},
+            "truncated": False,
+        }

@@ -231,6 +231,13 @@ _VARBIND_START = re.compile(r"\.?[0-9]+(?:\.[0-9]+)* = ")
 _HEX_LINE = re.compile(r"(?:[0-9A-Fa-f]{2} )*[0-9A-Fa-f]{2} ?")
 # A quoted string value, after its type: net-snmp escapes " and \ inside.
 _QUOTED_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9-]*: )?"(.*)', re.DOTALL)
+# A quote no backslash escapes.
+_UNESCAPED_QUOTE = re.compile(r'(?:^|[^\\])(?:\\\\)*"')
+# The error of a read whose output cannot be split into varbinds for sure.
+_AMBIGUOUS = (
+    "A line inside a string reads as a varbind: the output cannot be read "
+    "for sure"
+)
 
 # What became of one read in a reads job (_reads_answered).
 _READ_DONE = "done"  # ran to an answer or an error: stamped
@@ -709,19 +716,26 @@ class _Varbinds:
     A Hex-STRING net-snmp broke after every 16 bytes is joined back (design
     2.4: the whole value, as hex pairs). A quoted string's continuation
     lines (net-snmp prints a newline as it is) are dropped, its first line
-    kept (design 2.4), so a line inside the string that reads as another
-    varbind is not one: no phantom cell or row. Without quotes (a string
-    printed with a DISPLAY-HINT) nothing tells a continuation line apart.
+    kept (design 2.4). A string printed with a DISPLAY-HINT has no quotes
+    of its own, so one that starts with a quote it does not close (an
+    ifAlias `"uplink`) reads like a quoted string still open, and the real
+    varbinds after it like its continuation; a quoted string can also carry
+    a line forged to read as a varbind. Nothing tells the two apart, so a
+    line inside a string that reads as a varbind makes the output
+    `ambiguous`: the read is an error, never a short or forged answer.
     """
 
     def __init__(self):
         self._pending = None
         self._hex = False
         self._in_quote = False
+        self.ambiguous = False
 
     def feed(self, line):
         """The varbinds `line` completes: [] or [the previous one]."""
         if self._in_quote:
+            if _VARBIND_START.match(line):
+                self.ambiguous = True
             self._in_quote = not _closes_quote(line)
             return []
         if self._hex and _HEX_LINE.fullmatch(line):
@@ -734,7 +748,11 @@ class _Varbinds:
             value = _WRONG_TYPE.sub("", line.split(" = ", 1)[1], count=1)
             self._hex = value.startswith("Hex-STRING: ")
             quoted = _QUOTED_VALUE.fullmatch(value)
-            self._in_quote = quoted is not None and not _closes_quote(quoted.group(1))
+            # Open only while no unescaped quote follows the opening one: a
+            # hinted value with one (`"DMZ" uplink`) is no quoted string.
+            self._in_quote = quoted is not None and not _UNESCAPED_QUOTE.search(
+                quoted.group(1)
+            )
             self._pending = line
         return done
 
@@ -747,11 +765,14 @@ class _Varbinds:
 
 
 def _varbinds(stdout):
-    """A read's whole output as complete varbind lines (see _Varbinds)."""
+    """A read's whole output as (complete varbind lines, ambiguous): see
+    _Varbinds."""
     grouper = _Varbinds()
+    varbinds = []
     for line in stdout.splitlines():
-        yield from grouper.feed(line)
-    yield from grouper.flush()
+        varbinds.extend(grouper.feed(line))
+    varbinds.extend(grouper.flush())
+    return varbinds, grouper.ambiguous
 
 
 def _index_key(index):
@@ -797,6 +818,9 @@ def _walk_column(args, column_oid, deadline, stop):
     error = _stream_snmp_cmd(
         "snmpbulkwalk", args + [column_oid], timeout, on_line, on_timeout
     )
+    if not error and grouper.ambiguous:
+        # Whether it stopped or not: what the string hid may have been rows.
+        error = {"type": "snmp_error", "message": _AMBIGUOUS}
     if error:
         return None, None, False, error
     if not state["stopped"]:
@@ -1269,14 +1293,16 @@ class SNMPCollector:
                         ),
                     )
                 for job, (target, answer, due, started) in jobs.items():
-                    if job.done():
-                        self._reads_answered(target, answer, due, job, stamp)
-                    elif job.cancel():
+                    # cancel() first: a job that ends between a done() and a
+                    # failed cancel() is read, not taken for one still running.
+                    if not job.done() and job.cancel():
                         # Still queued behind polls that outlived the
                         # deadline: it never runs, and nothing ran against
                         # the device, which is not kept busy for it.
                         for read in due:
                             answer[1][read.id] = (read.position, _deadline_error(False))
+                    elif job.done():
+                        self._reads_answered(target, answer, due, job, stamp)
                     else:
                         self._reads_abandoned(target, answer, due, job, started, stamp)
 
@@ -1426,8 +1452,11 @@ class SNMPCollector:
             )
             if error:
                 return _read_error(error["type"], error["message"])
+            varbinds, ambiguous = _varbinds(stdout)
+            if ambiguous:
+                return _read_error("snmp_error", _AMBIGUOUS)
             answers = {}
-            for parsed in map(_parse_snmp_line, _varbinds(stdout)):
+            for parsed in map(_parse_snmp_line, varbinds):
                 if parsed:
                     answers.setdefault(parsed[0], []).append(parsed[1])
             # An OID answered more than once (a multi-line string carried a
