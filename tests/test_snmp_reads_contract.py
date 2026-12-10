@@ -12,11 +12,13 @@ which must build each argv itself and produce the scenario's result exactly.
 
 import json
 import os
+import re
 
 import pytest
 
 from fivenines_agent import snmp
 from tests.snmp_reads_replay import replay
+
 
 FIXTURE = os.path.join(
     os.path.dirname(__file__), "fixtures", "snmp_reads_contract_payload.json"
@@ -87,7 +89,11 @@ def test_contract_covers_the_required_cases():
     assert results["timeout"]["error"]["type"] == "timeout"
     assert results["hex_printable_octet"]["rows"]["1"]["2"] == "40"
     assert results["printable_octet_without_hex"]["rows"]["1"]["2"] == "@"
-    assert results["opaque_float"]["rows"]["1"]["6"] == "30.129883"
+    # An Opaque Float ships as net-snmp prints it (the lab's live load).
+    assert re.fullmatch(r"[0-9]+\.[0-9]{6}", results["opaque_float"]["rows"]["1"]["6"])
+    # A Hex-STRING over 16 bytes, which net-snmp breaks, ships whole.
+    (descr,) = results["hex_wrapped_octet"]["values"].values()
+    assert re.fullmatch(r"[0-9A-F]{2}( [0-9A-F]{2}){16,}", descr)
     assert results["negative_integer_get"]["values"] == {
         "1.3.6.1.2.1.43.11.1.1.9.1.2": "-3"
     }

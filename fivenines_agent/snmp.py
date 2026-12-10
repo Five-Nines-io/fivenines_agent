@@ -218,10 +218,12 @@ _READ_ENTRY_OID = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,126}")
 # are killed AT the deadline (their timeouts are clipped to it), so this only
 # covers the kill and the parse. The run_privileged posture (+2s).
 READS_GRACE = 2
-# How much of one column's walk is read: past it the read is an snmp_error,
-# never a short table (design 2.3). max_rows bounds what ships, not what a
-# broad walk prints until the deadline.
-WALK_MAX_BYTES = 4 * 1024 * 1024
+# How much a device's reads may print in one poll, all reads together (one
+# column's walk alone may not print more): past it the read is an
+# snmp_error, never a short table (design 2.3), and so is every read after
+# it. max_rows bounds the rows that ship, not what a broad walk prints until
+# the deadline, nor how long each value is: this bounds what the reads keep.
+READS_MAX_BYTES = 4 * 1024 * 1024
 # How much of a streamed command's stderr is kept (the rest is drained).
 _STDERR_MAX_BYTES = 64 * 1024
 # A line that starts a varbind: "<numeric OID> = ...".
@@ -238,6 +240,10 @@ _QUOTED_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9-]*: )?"(.*)', re.DOTALL)
 _NUMERIC_VARBIND = re.compile(r"\.[0-9]+(?:\.[0-9]+)* = ")
 # A quote no backslash escapes.
 _UNESCAPED_QUOTE = re.compile(r'(?:^|[^\\])(?:\\\\)*"')
+# The error of a read past READS_MAX_BYTES.
+_OVER_BUDGET = "Output over the {} MB a device's reads may print per poll".format(
+    READS_MAX_BYTES // 2**20
+)
 # The error of a read whose output cannot be split into varbinds for sure.
 _AMBIGUOUS = (
     "A line inside a string reads as a varbind: the output cannot be read "
@@ -676,11 +682,18 @@ def _deadline_error(started):
 
 
 def _with_read_options(base_args, read):
-    """base_args for one read: -Ox (octet strings as hex) when it asks for
-    it, BEFORE the "--" that ends _build_base_args' options."""
-    if not read.hex:
-        return list(base_args)
-    return base_args[:-2] + ["-Ox"] + base_args[-2:]
+    """base_args for one read, its options BEFORE the "--" that ends
+    _build_base_args' options: -Ih always, -Ox (octet strings as hex) when
+    the read asks for it.
+
+    -Ih turns DISPLAY-HINTs off, so a read prints the same on a host that
+    loads MIBs as on one that loads none (measured on net-snmp 5.9.3 with
+    IF-MIB and SNMPv2-MIB loaded): a string quoted and escaped (with a hint
+    it is printed bare, newlines and all, so a line inside it reads as a
+    varbind), an octet string as hex under -Ox (a hint wins over -Ox:
+    ifPhysAddress printed 6:61:69:17:c2:6d)."""
+    options = ["-Ih", "-Ox"] if read.hex else ["-Ih"]
+    return base_args[:-2] + options + base_args[-2:]
 
 
 def _clipped(timeout, deadline):
@@ -735,9 +748,11 @@ class _Varbinds:
         self._hex = False
         self._in_quote = False
         self.ambiguous = False
+        self.started = False  # whether the last line fed starts a varbind
 
     def feed(self, line):
         """The varbinds `line` completes: [] or [the previous one]."""
+        self.started = False
         if self._in_quote:
             if _NUMERIC_VARBIND.match(line):
                 self.ambiguous = True
@@ -759,6 +774,7 @@ class _Varbinds:
                 quoted.group(1)
             )
             self._pending = line
+            self.started = True
         return done
 
     def flush(self):
@@ -774,8 +790,10 @@ def _varbinds(stdout):
     _Varbinds."""
     grouper = _Varbinds()
     varbinds = []
-    for line in stdout.splitlines():
-        varbinds.extend(grouper.feed(line))
+    # On "\n" only, as a walk reads its lines: str.splitlines() also splits
+    # on \x0c, \x1c-\x1e and U+2028 inside a value.
+    for line in stdout.split("\n"):
+        varbinds.extend(grouper.feed(line.rstrip("\r")))
     varbinds.extend(grouper.flush())
     return varbinds, grouper.ambiguous
 
@@ -785,45 +803,58 @@ def _index_key(index):
     return tuple(int(part) for part in index.split("."))
 
 
-def _walk_column(args, column_oid, deadline, stop):
+def _walk_column(args, column_oid, deadline, stop, budget=None):
     """One column's snmpbulkwalk, read as it prints, as (cells, repeated,
     stopped, error): {index: raw value} in walk order, {indexes printed more
     than once} (a forged continuation line: nothing tells which is real),
     whether `stop(index, cells)` ended the walk at a cell it did not keep,
     and the error. A No Such line (the walk of a subtree the device does
-    not implement) and a line outside the column carry no cell."""
+    not implement) and a line outside the column carry no cell. `budget`:
+    see _stream_snmp_cmd."""
     clip = _clipped(SNMP_TIMEOUT * 3 + 5, deadline)
     if clip is None:
         return None, None, False, _deadline_error(True)["error"]
     prefix = column_oid + "."
     cells, repeated, state = {}, set(), {"stopped": False}
 
-    def take(varbind):
+    def cell(varbind):
         # A varbind's OID is dotted numbers (_VARBIND_START), so is its
-        # index past the column's prefix.
+        # index past the column's prefix. (None, None): no cell.
         parsed = _parse_snmp_line(varbind)
         if not parsed or parsed[1] is None or not parsed[0].startswith(prefix):
-            return False
-        index = parsed[0][len(prefix) :]
-        if stop(index, cells):
-            state["stopped"] = True
-            return True
+            return None, None
+        return parsed[0][len(prefix) :], parsed[1]
+
+    def take(varbind):
+        index, value = cell(varbind)
+        if index is None:
+            return
         if index in cells:
             repeated.add(index)
         else:
-            cells[index] = parsed[1]
-        return False
+            cells[index] = value
 
     grouper = _Varbinds()
 
     def on_line(line):
-        stop = any(take(varbind) for varbind in grouper.feed(line))
-        # An ambiguous output is an error whatever follows: the walk ends.
-        return stop or grouper.ambiguous
+        for varbind in grouper.feed(line):
+            take(varbind)
+        if grouper.ambiguous:
+            return True  # an error whatever follows: the walk ends
+        if grouper.started:
+            # Decided on the varbind's first line: its index is known
+            # there, and a device that stalls after the row past max_rows
+            # has said enough for a truncated table.
+            index, _ = cell(line)
+            if index is not None and stop(index, cells):
+                state["stopped"] = True
+                return True
+        return False
 
     timeout, on_timeout = clip
     error = _stream_snmp_cmd(
-        "snmpbulkwalk", args + [column_oid], timeout, on_line, on_timeout
+        "snmpbulkwalk", args + [column_oid], timeout, on_line, on_timeout,
+        budget,
     )
     if not error and grouper.ambiguous:
         # Whether it stopped or not: what the string hid may have been rows.
@@ -987,14 +1018,19 @@ def _run_snmp_cmd(cmd, args, timeout, on_timeout=None):
         return None, {"type": "unknown", "message": str(e)}
 
 
-def _stream_snmp_cmd(cmd, args, timeout, on_line, on_timeout=None):
+def _stream_snmp_cmd(cmd, args, timeout, on_line, on_timeout=None, budget=None):
     """_run_snmp_cmd for a command read as it prints: each stdout line,
     decoded, goes to `on_line`, which returns True to end the command there
     (what was read is then the whole answer). Returns the error, or None.
 
-    Output past WALK_MAX_BYTES is an snmp_error, never a short answer, and
-    no line is read past it. Classified like _run_snmp_cmd otherwise.
+    `budget` ({"left": bytes}, shared by a device's reads, which it bounds
+    together: _run_reads) is what the command may print, READS_MAX_BYTES when
+    None; what it printed is taken off it. Output past it is an snmp_error,
+    never a short answer, and no line is read past it. Classified like
+    _run_snmp_cmd otherwise.
     """
+    if budget is None:
+        budget = {"left": READS_MAX_BYTES}
     try:
         proc = subprocess.Popen(
             [cmd] + args,
@@ -1008,15 +1044,18 @@ def _stream_snmp_cmd(cmd, args, timeout, on_line, on_timeout=None):
     outcome = {}
     stderr = []
 
+    limit = budget["left"]
+
     def read_stdout():
         size = 0
         try:
             while True:
-                line = proc.stdout.readline(WALK_MAX_BYTES + 1 - size)
+                line = proc.stdout.readline(limit + 1 - size)
                 if not line:
                     return  # the command's own end: never killed
                 size += len(line)
-                if size > WALK_MAX_BYTES:
+                budget["left"] = max(0, limit - size)
+                if size > limit:
                     outcome["over"] = True
                     break
                 if on_line(_decode_line(line).rstrip("\r\n")):
@@ -1036,8 +1075,21 @@ def _stream_snmp_cmd(cmd, args, timeout, on_line, on_timeout=None):
         threading.Thread(target=read_stdout, daemon=True),
         threading.Thread(target=read_stderr, daemon=True),
     ]
-    for reader in readers:
-        reader.start()
+    started = []
+    try:
+        for reader in readers:
+            reader.start()
+            started.append(reader)
+    except Exception as e:
+        # Out of threads (a pids limit): the command is not left running,
+        # nor blocked on a pipe nobody reads.
+        proc.kill()
+        proc.wait()
+        for reader in started:
+            reader.join()
+        proc.stdout.close()
+        proc.stderr.close()
+        return {"type": "unknown", "message": str(e)}
     timed_out = False
     try:
         proc.wait(timeout=timeout)
@@ -1054,7 +1106,7 @@ def _stream_snmp_cmd(cmd, args, timeout, on_line, on_timeout=None):
     if "over" in outcome:
         return {
             "type": "snmp_error",
-            "message": "Walk output over {} MB".format(WALK_MAX_BYTES // 2**20),
+            "message": _OVER_BUDGET,
         }
     if "stopped" in outcome:
         return None
@@ -1385,7 +1437,9 @@ class SNMPCollector:
     def _due_reads(self, device_id, reads):
         """The reads due this poll, in the order they run: detect.* first
         (in list order), then the others by last attempt, never attempted
-        first, list order on ties. A read is due once `every` seconds have
+        first, list order on ties. A detect.* read the deadline cut last
+        time (attempted, never stamped) goes by its attempt like the
+        others: first, a slow one would take every poll's time from them. A read is due once `every` seconds have
         passed since its due stamp (the tick start of its last attempt that
         the deadline did not cut), at once when never stamped or when its
         definition changed. Forgets the reads no longer listed."""
@@ -1400,15 +1454,15 @@ class SNMPCollector:
             if definition != read.definition:
                 stamp, attempt = None, None
             if stamp is None or now - stamp >= read.every:
-                due.append((read, attempt))
+                due.append((read, attempt, attempt is not None and stamp is None))
 
         def order(item):
-            read, attempt = item
-            if read.id.split(".", 1)[0] == "detect":
+            read, attempt, cut = item
+            if read.id.split(".", 1)[0] == "detect" and not cut:
                 return (0, 0.0, read.position)
             return (1, float("-inf") if attempt is None else attempt, read.position)
 
-        return [read for read, _ in sorted(due, key=order)]
+        return [read for read, _, _ in sorted(due, key=order)]
 
     def _reads_accepted(self, target, ticket, due, deadline, started):
         """Run `due` unless the job's submit() failed (see _Ticket)."""
@@ -1426,13 +1480,14 @@ class SNMPCollector:
         # The poll just built them from this same target.
         base_args = self._build_base_args(target)[0]
         outcomes = []
+        budget = {"left": READS_MAX_BYTES}  # all the reads together
         for read in due:
             if deadline - time.monotonic() < SNMP_TIMEOUT:
                 outcomes.append((read, _deadline_error(False), _READ_NOT_STARTED, None))
                 continue
             attempt = time.monotonic()
             started.append((read.id, attempt))
-            result = self._run_read(base_args, read, deadline)
+            result = self._run_read(base_args, read, deadline, budget)
             error = result.get("error")
             if error is not None:
                 log(
@@ -1447,7 +1502,7 @@ class SNMPCollector:
             outcomes.append((read, result, _READ_CUT if cut else _READ_DONE, attempt))
         return outcomes
 
-    def _run_read(self, base_args, read, deadline):
+    def _run_read(self, base_args, read, deadline, budget=None):
         """One read's result (design section 2.3): a `get`'s values keyed by
         the OIDs as sent (null: No Such), a `walk`'s rows keyed by index then
         column, or an error. A partial walk is an error, never a short
@@ -1459,6 +1514,11 @@ class SNMPCollector:
             )
             if error:
                 return _read_error(error["type"], error["message"])
+            if budget is not None:
+                if len(stdout) > budget["left"]:
+                    budget["left"] = 0
+                    return _read_error("snmp_error", _OVER_BUDGET)
+                budget["left"] -= len(stdout)
             varbinds, ambiguous = _varbinds(stdout)
             if ambiguous:
                 return _read_error("snmp_error", _AMBIGUOUS)
@@ -1496,6 +1556,7 @@ class SNMPCollector:
                 column_oid,
                 deadline,
                 first_column if position == 0 else later_column,
+                budget,
             )
             if error:
                 return _read_error(error["type"], error["message"])
@@ -1848,8 +1909,11 @@ class SNMPCollector:
             return None, error
 
         system = {}
+        object_ids = []
         for line in stdout.splitlines():
             parsed = _parse_snmp_line(line)
+            if parsed and parsed[0] == OID_SYS_OBJECT_ID:
+                object_ids.append(parsed[1])
             if not parsed or parsed[1] is None:
                 continue
             oid, val = parsed
@@ -1866,6 +1930,11 @@ class SNMPCollector:
                     system["sys_uptime"] = int(val) * 10
                 except (ValueError, TypeError):
                     system["sys_uptime"] = 0
+        if len(object_ids) > 1:
+            # Printed twice (a No Such included): a multi-line sysName or
+            # sysDescr can carry a line that reads as it, and it picks the
+            # device's templates. Absent, never the forged one.
+            system.pop("sys_object_id", None)
 
         return system, None
 

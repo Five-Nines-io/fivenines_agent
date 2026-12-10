@@ -32,6 +32,7 @@ from fivenines_agent.snmp import (
     _walk_column,
 )
 
+
 SYSTEM = """\
 .1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
 .1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
@@ -130,7 +131,7 @@ class FakeCLI:
             return None, answer
         return answer, None
 
-    def stream(self, cmd, args, timeout, on_line, on_timeout=None):
+    def stream(self, cmd, args, timeout, on_line, on_timeout=None, budget=None):
         """_stream_snmp_cmd over the same answers: each line to on_line
         until it asks to stop."""
         return _streamed(self, cmd, args, timeout, on_line, on_timeout, self.stopped)
@@ -156,7 +157,7 @@ def _stream_of(cli):
     if isinstance(cli, FakeCLI):
         return cli.stream
 
-    def stream(cmd, args, timeout, on_line, on_timeout=None):
+    def stream(cmd, args, timeout, on_line, on_timeout=None, budget=None):
         return _streamed(cli, cmd, args, timeout, on_line, on_timeout, [])
 
     return stream
@@ -523,8 +524,33 @@ class TestGet:
     def test_hex_runs_the_command_with_ox_before_the_operands(self):
         _, calls = _run({"id": "a", "get": ["1.3.1.0"], "hex": True}, {"1.3.1.0": ""})
         args = calls[0][1]
-        after = args.index("-Ox") + 1
-        assert args[after:] == ["--", "10.0.0.1", "1.3.1.0"]
+        after = args.index("-Ox") - 1
+        assert args[after:] == ["-Ih", "-Ox", "--", "10.0.0.1", "1.3.1.0"]
+
+    def test_every_read_turns_display_hints_off(self):
+        _, calls = _run({"id": "a", "get": ["1.3.1.0"]}, {"1.3.1.0": ""})
+        assert calls[0][1][-4:] == ["-Ih", "--", "10.0.0.1", "1.3.1.0"]
+        _, calls = _run(WALK, WALK_OUT)
+        assert all(c[1][-4] == "-Ih" and "-Ox" not in c[1] for c in calls)
+
+    def test_a_get_past_the_devices_budget_is_an_error(self):
+        (read,), _ = _parse_reads([GET])
+        collector = SNMPCollector([])
+        base_args = collector._build_base_args(_target())[0]
+        budget = {"left": len(GET_OUT) - 1}
+        with patch.object(snmp, "_run_snmp_cmd", FakeCLI({GET["get"][0]: GET_OUT})):
+            result = collector._run_read(
+                base_args, read, time.monotonic() + 100, budget
+            )
+            assert result == {
+                "error": {"type": "snmp_error", "message": snmp._OVER_BUDGET}
+            }
+            assert budget == {"left": 0}
+            budget = {"left": len(GET_OUT)}
+            assert "values" in collector._run_read(
+                base_args, read, time.monotonic() + 100, budget
+            )
+            assert budget == {"left": 0}
 
 
 class TestWalk:
@@ -583,6 +609,13 @@ class TestWalk:
             "truncated": False,
         }
         assert cli.stopped == ["1.3.6.1.2.1.43.11.1.1.9"]  # at 11, not at 10
+
+    def test_the_row_past_max_rows_stops_the_walk_on_its_first_line(self):
+        # A device that stalls after it: enough for a truncated table.
+        cli = FakeCLI(WALK_OUT)
+        result, _ = _run(dict(WALK, max_rows=1), None, cli=cli)
+        assert result["truncated"] is True and list(result["rows"]) == ["1.1"]
+        assert cli.stopped[0] == "1.3.6.1.2.1.43.11.1.1.6"
 
     def test_an_empty_first_column_stops_the_others_at_once(self):
         cli = FakeCLI(
@@ -718,6 +751,23 @@ class TestReadsInThePoll:
         (device,) = _tick([_target()], 1000.0, FakeCLI({OID_SYS_OBJECT_ID: no_such}))
         assert "sys_object_id" not in device["system"]
 
+    @pytest.mark.parametrize(
+        "real",
+        [
+            "OID: .1.3.6.1.4.1.8072.3.2.10",
+            "No Such Object available on this agent at this OID",
+        ],
+    )
+    def test_a_sys_object_id_printed_twice_is_absent(self, real):
+        # A multi-line sysDescr carrying a line that reads as sysObjectID.
+        forged = SYSTEM.replace(
+            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"\n',
+            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS\n'
+            '.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.6574.1"\n',
+        ).replace("OID: .1.3.6.1.4.1.8072.3.2.10", real)
+        (device,) = _tick([_target()], 1000.0, FakeCLI({OID_SYS_OBJECT_ID: forged}))
+        assert "sys_object_id" not in device["system"]
+
     def test_reads_ship_beside_system_and_interfaces_in_list_order(self):
         cli = FakeCLI(dict(WALK_OUT, **{GET["get"][0]: GET_OUT}))
         devices = _tick([_target([WALK, GET, {"id": "bad", "get": "x"}])], 1000.0, cli)
@@ -831,6 +881,23 @@ class TestSchedule:
         collector = SNMPCollector([], 1000.0)
         order = [r.id for r in collector._due_reads("dev-1", reads)]
         assert order == ["detect.2", "detect.1", "a", "d", "c", "b"]
+
+    def test_a_cut_detect_read_goes_by_its_attempt(self):
+        reads, _ = _parse_reads(
+            [
+                {"id": "detect.slow", "get": ["1.3"], "every": 0},
+                {"id": "a", "get": ["1.3"]},
+                {"id": "b", "get": ["1.3"]},
+            ]
+        )
+        by_id = {r.id: r for r in reads}
+        SNMPCollector._read_state["dev-1"] = {
+            "detect.slow": (by_id["detect.slow"].definition, None, 50.0),  # cut
+            "b": (by_id["b"].definition, None, 10.0),
+        }
+        collector = SNMPCollector([], 1000.0)
+        order = [r.id for r in collector._due_reads("dev-1", reads)]
+        assert order == ["a", "b", "detect.slow"]
 
 
 class TestBudget:
@@ -1171,9 +1238,9 @@ class TestStreamSnmpCmd:
             "import sys, time\n"
             "print('1234'); print('5678'); sys.stdout.flush(); time.sleep(30)"
         )
-        with patch.object(snmp, "WALK_MAX_BYTES", 8):
+        with patch.object(snmp, "READS_MAX_BYTES", 8):
             error = _stream_snmp_cmd(cmd, args, 20, lines.append)
-        assert error == {"type": "snmp_error", "message": "Walk output over 0 MB"}
+        assert error == {"type": "snmp_error", "message": snmp._OVER_BUDGET}
         assert lines == ["1234"]  # not a byte read past the cap
 
     def test_a_timeout(self):
@@ -1209,6 +1276,43 @@ class TestStreamSnmpCmd:
         )
         error = _stream_snmp_cmd(cmd, args, 10, lambda line: False)
         assert error == {"type": "snmp_error", "message": "x" * 65536}
+
+    @pytest.mark.parametrize("fails_at", [0, 1])
+    def test_a_reader_thread_that_cannot_start_leaves_no_command(self, fails_at):
+        started = []
+
+        class Thread(threading.Thread):
+            def start(self):
+                if len(started) == fails_at:
+                    raise RuntimeError("can't start new thread")
+                started.append(self)
+                super().start()
+
+        procs = []
+        real_popen = subprocess.Popen
+
+        def popen(*args, **kwargs):
+            procs.append(real_popen(*args, **kwargs))
+            return procs[-1]
+
+        cmd, args = _python("import time; print('a', flush=True); time.sleep(30)")
+        with patch.object(snmp.threading, "Thread", Thread), patch.object(
+            snmp.subprocess, "Popen", popen
+        ):
+            error = _stream_snmp_cmd(cmd, args, 20, lambda line: False)
+        assert error == {"type": "unknown", "message": "can't start new thread"}
+        assert procs[0].returncode is not None  # killed and waited for
+        assert procs[0].stdout.closed and procs[0].stderr.closed
+        assert all(not t.is_alive() for t in started)
+
+    def test_what_a_command_prints_is_taken_off_the_budget(self):
+        cmd, args = _python("print('1234'); print('5678')")
+        budget = {"left": 100}
+        assert _stream_snmp_cmd(cmd, args, 10, lambda line: False, None, budget) is None
+        assert budget == {"left": 90}
+        budget = {"left": 7}
+        error = _stream_snmp_cmd(cmd, args, 10, lambda line: False, None, budget)
+        assert error["message"] == snmp._OVER_BUDGET and budget == {"left": 0}
 
     def test_a_command_that_cannot_start_is_unknown(self):
         error = _stream_snmp_cmd("/nonexistent/snmpbulkwalk", [], 10, None)
