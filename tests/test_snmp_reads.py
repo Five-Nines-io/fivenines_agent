@@ -32,7 +32,6 @@ from fivenines_agent.snmp import (
     _walk_column,
 )
 
-
 SYSTEM = """\
 .1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
 .1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
@@ -882,6 +881,28 @@ class TestSchedule:
         order = [r.id for r in collector._due_reads("dev-1", reads)]
         assert order == ["detect.2", "detect.1", "a", "d", "c", "b"]
 
+    def test_a_detect_read_stamped_once_then_cut_goes_by_its_attempt(self):
+        clock = _Clock()
+        detect = {"id": "detect.slow", "get": ["1.3.9.0"], "every": 0}
+        other = {"id": "a", "get": ["1.3.1.0"], "every": 0}
+        answers = {"1.3.9.0": ".1.3.9.0 = INTEGER: 1\n", "1.3.1.0": GET_OUT}
+        _tick([_target([detect, other])], 1000.0, FakeCLI(answers), clock)
+
+        def killed(cmd, args, timeout, on_timeout):
+            clock.now += timeout
+            return None, on_timeout
+
+        # The poll takes 22s: the detect read is cut at the deadline.
+        cli = FakeCLI(dict(answers, **{"1.3.9.0": killed}), clock, poll_seconds=22)
+        _tick([_target([detect, other])], 1060.0, cli, clock)
+        assert SNMPCollector._read_state["dev-1"]["detect.slow"][1] is None
+        collector = SNMPCollector([], 1120.0)
+        (r1, r2), _ = _parse_reads([detect, other])
+        assert [r.id for r in collector._due_reads("dev-1", [r1, r2])] == [
+            "a",
+            "detect.slow",
+        ]
+
     def test_a_cut_detect_read_goes_by_its_attempt(self):
         reads, _ = _parse_reads(
             [
@@ -939,7 +960,9 @@ class TestBudget:
         assert _reads(devices)["ups.status"] == {"values": {GET["get"][0]: "2"}}
         assert SNMPCollector._read_state["dev-1"]["ups.status"][1] == 1060.0
 
-    def test_a_cut_read_keeps_its_older_stamp(self):
+    def test_a_cut_read_loses_its_older_stamp(self):
+        """Due on the next poll either way; without a stamp, _due_reads
+        knows it was cut (a detect.* one goes by its attempt then)."""
         clock = _Clock()
         read = dict(GET, every=0)
         _tick([_target([read])], 1000.0, FakeCLI({GET["get"][0]: GET_OUT}), clock)
@@ -950,7 +973,7 @@ class TestBudget:
         cli = FakeCLI({GET["get"][0]: killed}, clock, poll_seconds=22)
         _tick([_target([read])], 1060.0, cli, clock)
         _, stamp, attempt = SNMPCollector._read_state["dev-1"]["ups.status"]
-        assert stamp == 1000.0 and attempt == 1082.0
+        assert stamp is None and attempt == 1082.0
 
     def test_a_long_read_leaves_the_next_unstarted_and_due(self):
         clock = _Clock()
@@ -1365,7 +1388,7 @@ class TestUnfinishedReads:
         assert _reads(devices)["ups.status"] == {"values": {"1.3.1.0": "2"}}
 
     @pytest.mark.parametrize("same_definition", [True, False])
-    def test_an_abandoned_read_keeps_its_stamp_unless_redefined(self, same_definition):
+    def test_an_abandoned_read_takes_its_attempt_and_no_stamp(self, same_definition):
         read = dict(GET, every=0)
         (parsed,), _ = _parse_reads([read])
         definition = parsed.definition if same_definition else ("get", ("1.3",), False)
@@ -1385,7 +1408,7 @@ class TestUnfinishedReads:
         SNMPCollector._in_flight["dev-1"][0].result(5)
         assert SNMPCollector._read_state["dev-1"]["ups.status"] == (
             parsed.definition,
-            900.0 if same_definition else None,
+            None,
             1000.5,
         )
 

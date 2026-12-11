@@ -1438,8 +1438,8 @@ class SNMPCollector:
         """The reads due this poll, in the order they run: detect.* first
         (in list order), then the others by last attempt, never attempted
         first, list order on ties. A detect.* read the deadline cut last
-        time (attempted, never stamped) goes by its attempt like the
-        others: first, a slow one would take every poll's time from them. A read is due once `every` seconds have
+        time (attempted, no stamp) goes by its attempt like the others:
+        first, a slow one would take every poll's time from them. A read is due once `every` seconds have
         passed since its due stamp (the tick start of its last attempt that
         the deadline did not cut), at once when never stamped or when its
         definition changed. Forgets the reads no longer listed."""
@@ -1515,10 +1515,12 @@ class SNMPCollector:
             if error:
                 return _read_error(error["type"], error["message"])
             if budget is not None:
-                if len(stdout) > budget["left"]:
+                # In bytes, as a walk counts (at least what it printed).
+                size = len(stdout.encode("utf-8", errors="replace"))
+                if size > budget["left"]:
                     budget["left"] = 0
                     return _read_error("snmp_error", _OVER_BUDGET)
-                budget["left"] -= len(stdout)
+                budget["left"] -= size
             varbinds, ambiguous = _varbinds(stdout)
             if ambiguous:
                 return _read_error("snmp_error", _AMBIGUOUS)
@@ -1588,12 +1590,10 @@ class SNMPCollector:
             answer[1][read.id] = (read.position, result)
             if outcome == _READ_NOT_STARTED:
                 continue  # keeps its attempt time and its place
-            definition, old_stamp, _ = state.get(read.id, (None, None, None))
-            if definition != read.definition:
-                old_stamp = None
             # Cut by the deadline: a new attempt time (it goes behind the
-            # others next poll, so it cannot starve them) but no due stamp.
-            new_stamp = stamp if outcome == _READ_DONE else old_stamp
+            # others next poll, so it cannot starve them) and no due stamp
+            # (design 2.5), which is how _due_reads knows it was cut.
+            new_stamp = stamp if outcome == _READ_DONE else None
             state[read.id] = (read.definition, new_stamp, attempt)
 
     def _reads_abandoned(self, target, answer, due, job, started, stamp):
@@ -1612,10 +1612,7 @@ class SNMPCollector:
         for read in due:
             if read.id in attempts:
                 answer[1][read.id] = (read.position, _deadline_error(True))
-                definition, old_stamp, _ = state.get(read.id, (None, None, None))
-                if definition != read.definition:
-                    old_stamp = None
-                state[read.id] = (read.definition, old_stamp, attempts[read.id])
+                state[read.id] = (read.definition, None, attempts[read.id])
             else:
                 answer[1][read.id] = (read.position, _deadline_error(False))
         SNMPCollector._in_flight[device_id] = (job, None, stamp, False)
