@@ -57,7 +57,7 @@ _collector = None
 OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
 OID_SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
-# sysObjectID: what the server detects a device's template by (agent 1.25.0)
+# sysObjectID: what the server detects a device's template by (agent 1.24.4)
 OID_SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
 
 # ifTable and ifXTable prefixes
@@ -188,7 +188,7 @@ POLLING_FIELDS = (
     "capabilities", "custom_oids",
 )
 
-# --- Template reads (agent 1.25.0, server epic #3084, design section 2) ---
+# --- Template reads (agent 1.24.4, server epic #3084, design section 2) ---
 #
 # A target's "reads" list asks for scalars (`get`, one snmpget) and tables
 # (`walk`, one snmpbulkwalk per listed column), each on its own cadence. The
