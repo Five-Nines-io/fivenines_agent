@@ -1330,7 +1330,8 @@ class TestStreamSnmpCmd:
         assert all(not t.is_alive() for t in started)
 
     def test_what_a_command_prints_is_taken_off_the_budget(self):
-        cmd, args = _python("print('1234'); print('5678')")
+        # Raw bytes: print() would write CRLF on Windows.
+        cmd, args = _python("import sys; sys.stdout.buffer.write(b'1234\\n5678\\n')")
         budget = {"left": 100}
         assert _stream_snmp_cmd(cmd, args, 10, lambda line: False, None, budget) is None
         assert budget == {"left": 90}
