@@ -12,3 +12,12 @@ poetry==2.4.1
 # the manylinux builders' Python -- at 3.14. Everything here installs with
 # --only-binary, so hold it at the last release that has them there.
 rapidfuzz<3.14; python_version < "3.11"
+
+# filelock is not a direct need (poetry and virtualenv pull it in), but 4.3.0
+# fixes GHSA-fmp2-7mgr-gp5h and nine LOW advisories (all < 4.3.0) and needs
+# Python 3.11+: the manylinux builders' Python 3.10 keeps the newest release
+# that installs there. Never let a tool regenerate this file without
+# --universal: Dependabot's security update #359 did, dropped every
+# marker-conditional pin (typing-extensions, which dulwich imports on Python
+# before 3.12, among them) and broke every build on main, as #244 had (#255).
+filelock>=4.3.0; python_version >= "3.11"
