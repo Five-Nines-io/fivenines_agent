@@ -1014,7 +1014,7 @@ jobs:
           TAG_NAME: ${{ steps.release_info.outputs.TAG_NAME }}
 
       - name: Create Pre-Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.release_info.outputs.TAG_NAME }}
           name: "Test Build: ${{ steps.release_info.outputs.BRANCH_NAME }} (${{ steps.release_info.outputs.SHORT_SHA }})"
@@ -1306,7 +1306,7 @@ jobs:
           subject-checksums: release/SHA256SUMS
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Release ${{ steps.version.outputs.VERSION }}
           draft: false
