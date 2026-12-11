@@ -32,6 +32,7 @@ from fivenines_agent.snmp import (
     _walk_column,
 )
 
+
 SYSTEM = """\
 .1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
 .1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
