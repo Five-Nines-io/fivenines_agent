@@ -181,11 +181,13 @@ def _reset_collector_state():
     SNMPCollector._last_results = {}
     SNMPCollector._polling_keys = {}
     SNMPCollector._in_flight = {}
+    SNMPCollector._read_state = {}
     yield
     SNMPCollector._last_poll_times = {}
     SNMPCollector._last_results = {}
     SNMPCollector._polling_keys = {}
     SNMPCollector._in_flight = {}
+    SNMPCollector._read_state = {}
 
 
 class _Clock:
@@ -1630,14 +1632,15 @@ class TestBatchDeadline:
         assert third.submitted == []
 
     def test_pending_polls_share_one_batch_deadline(self):
-        """The first wait gets the whole budget, the rest what is left: no
-        poll gets a fresh 30s once the batch has spent it."""
+        """The pending polls are waited on together, for the whole budget
+        once: no poll gets a fresh 30s once the batch has spent it."""
         clock = _Clock(1000.0)
         waits = []
 
-        def fake_wait(futures, timeout):
-            waits.append(timeout)
+        def fake_wait(futures, timeout, return_when=None):
+            waits.append((len(futures), timeout))
             clock.now += timeout  # nothing finished: the wait ran out
+            return set(), set(futures)
 
         targets = [_make_target(device_id="dev-%d" % i) for i in range(3)]
         with patch("fivenines_agent.snmp.time", clock), patch(
@@ -1648,7 +1651,7 @@ class TestBatchDeadline:
         ):
             # The tick started 20s earlier: the budget is SNMP's own.
             SNMPCollector(targets, 980.0).poll_all()
-        assert waits == [30, 0.0, 0.0]
+        assert waits == [(3, 30)]
 
     def test_no_waiting_on_pending_polls_past_the_deadline(self):
         """Waiting 0.1s more on each pending poll stretched a big batch
@@ -2416,11 +2419,13 @@ class TestEdgeCases:
             del SNMPCollector._last_results
         del SNMPCollector._polling_keys
         del SNMPCollector._in_flight
+        del SNMPCollector._read_state
         collector = SNMPCollector([_make_target()])
         assert hasattr(SNMPCollector, "_last_poll_times")
         assert hasattr(SNMPCollector, "_last_results")
         assert SNMPCollector._polling_keys == {}
         assert SNMPCollector._in_flight == {}
+        assert SNMPCollector._read_state == {}
 
     @patch("fivenines_agent.snmp._run_snmp_cmd")
     def test_executor_timeout(self, mock_cmd):

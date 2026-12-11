@@ -1,0 +1,2713 @@
+{
+  "description": "Shared SNMP template reads contract fixture between fivenines-agent and fivenines-server (agent #361 SNMP.3, epic fivenines_server#3084, design docs/designs/snmp-templates.md section 2 in the server repo). Source of truth: fivenines-agent tests/fixtures/snmp_reads_contract_payload.json, asserted by tests/test_snmp_reads_contract.py, which replays every scenario's recorded commands through the real collector (only subprocess.run and subprocess.Popen are replaced, answering each argv the collector builds with what net-snmp printed for it) and requires the exact result. The server copies it byte for byte to spec/fixtures/snmp_reads_contract_payload.json (SNMP.8) and its spec ingests every result.",
+  "agent_min_version": "1.25.0",
+  "_agent_min_version_note": "The first agent release that reads sysObjectID and runs `reads`: Host::FEATURES_SUPPORTED_VERSIONS[\"snmp_reads\"]. An older agent sends neither `system.sys_object_id` nor `reads`, and ignores a `reads` key in its targets.",
+  "lab": "Recorded 2026-12-10 with Debian 12's net-snmp 5.9.3 (snmpd, snmp, libsnmp40 packages, run unprivileged from dpkg-deb -x), snmpd answering on 127.0.0.1 with `override` rows for the tables it does not implement (Synology, UPS-MIB, ENTITY-SENSOR-MIB, Printer-MIB) and the real HOST-RESOURCES-MIB and UCD-SNMP-MIB of the lab host; the clients loaded no MIB (Debian's default). The agent's own collector ran every command (each read with -Ih: DISPLAY-HINTs off). Then anonymised: the address renamed 172.16.10.10 (and its port dropped), hrStorageTable trimmed to the memory rows, /dev, /dev/shm and one data mount renamed /volume1, hrProcessorTable to 4 rows, the eth0 MAC replaced (Synology OUI 00:11:32). The timeout scenario was recorded against a port with no listener. The poll_commands (system, ifTable, ifXTable) are shared by every scenario.",
+  "config_contract": "target_example is one snmp_targets entry with `reads` (design 2.1). Each read: `id` ^[a-z0-9_]+(\\.[a-z0-9_]+)*$, at most 64 chars, a repeat ignored (the first wins); exactly one of `get` (1 to 20 numeric OIDs, no leading dot) and `walk` (a numeric table entry OID) with `columns` (1 to 16 integers >= 1); `max_rows` walk only, default 256, clamped to 1..1000; `every` seconds, default 300, clamped to 0..86400 (0 = every poll); `hex` default false (-Ox). At most 32 reads: the 33rd and beyond answer config_error. `reads` is not a polling field: changing it neither re-polls the device nor drops its cached result; a read whose definition (all but `every`) changes is due at once.",
+  "result_contract": "`reads` sits beside `system` and `interfaces` in a FRESH device entry only, keyed by read id; an id is absent when the read was not due. {values: {oid: raw|null}} for a get (null = No Such; an OID answered twice is left out); {rows: {index: {column: raw}}, truncated} for a walk (the first column fixes the rows; a column a row lacks is absent, never null; truncated = more than max_rows indexes, the first max_rows kept); {error: {type, message}} otherwise, type timeout | auth_error | snmp_error | unknown | deadline | config_error, message redacted and at most 500 chars. Never on a `cached: true` replay, a late answer, or an entry with `error`. Raw values are strings exactly as _parse_snmp_line returns them (design 2.4).",
+  "system_contract": "From 1.25.0 `system.sys_object_id` is sysObjectID as net-snmp prints it, leading dot kept, with or without `reads`; absent when the device answers No Such, and when the output carries it twice (a multi-line sysName or sysDescr can carry a line that reads as it): absent, never a forged value.",
+  "target_example": {
+    "device_id": "0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+    "ip": "172.16.10.10",
+    "version": "v2c",
+    "community": "public",
+    "interval": 60,
+    "capabilities": [
+      "if_table",
+      "system"
+    ],
+    "reads": [
+      {
+        "id": "detect.1",
+        "get": [
+          "1.3.6.1.4.1.6574.1.5.1.0"
+        ],
+        "every": 0
+      },
+      {
+        "id": "host_resources.storage",
+        "walk": "1.3.6.1.2.1.25.2.3.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "max_rows": 256,
+        "every": 300
+      },
+      {
+        "id": "ucd_snmp.memory",
+        "get": [
+          "1.3.6.1.4.1.2021.4.5.0",
+          "1.3.6.1.4.1.2021.4.6.0",
+          "1.3.6.1.4.1.2021.4.14.0",
+          "1.3.6.1.4.1.2021.4.15.0",
+          "1.3.6.1.4.1.2021.4.27.0",
+          "1.3.6.1.4.1.2021.4.3.0",
+          "1.3.6.1.4.1.2021.4.4.0"
+        ],
+        "every": 300
+      },
+      {
+        "id": "ups.status",
+        "get": [
+          "1.3.6.1.2.1.33.1.2.1.0",
+          "1.3.6.1.2.1.33.1.2.4.0"
+        ],
+        "every": 3600
+      },
+      {
+        "id": "entity_sensor.sensors",
+        "walk": "1.3.6.1.2.1.99.1.1.1",
+        "columns": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "max_rows": 512,
+        "every": 3600
+      },
+      {
+        "id": "synology.disks",
+        "walk": "1.3.6.1.4.1.6574.2.1.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          9,
+          11,
+          12,
+          13
+        ],
+        "max_rows": 128,
+        "every": 300
+      }
+    ]
+  },
+  "payload_example": {
+    "device_id": "0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+    "system": {
+      "sys_name": "APNAS",
+      "sys_descr": "Linux APNAS 4.4.302+ #64570 SMP Thu Jul 20 00:06:38 CST 2023 x86_64",
+      "sys_uptime": 4622890,
+      "sys_object_id": ".1.3.6.1.4.1.8072.3.2.10"
+    },
+    "interfaces": [
+      {
+        "if_index": 1,
+        "if_type": 24,
+        "if_admin_status": 0,
+        "if_oper_status": 0,
+        "if_name": "lo",
+        "if_speed": 10000000,
+        "if_alias": ""
+      },
+      {
+        "if_index": 2,
+        "if_type": 6,
+        "if_admin_status": 0,
+        "if_oper_status": 0,
+        "if_name": "eth0",
+        "if_speed": 10000000000,
+        "if_alias": ""
+      }
+    ],
+    "interface_metrics": [
+      {
+        "if_index": 1,
+        "bytes_in": 5606529110052,
+        "packets_in": 2709943357,
+        "discards_in": 0,
+        "errors_in": 0,
+        "bytes_out": 5606529110052,
+        "packets_out": 2709943357,
+        "discards_out": 0,
+        "errors_out": 0,
+        "broadcast_in": 0,
+        "broadcast_out": 0
+      },
+      {
+        "if_index": 2,
+        "bytes_in": 684227329662,
+        "packets_in": 468374591,
+        "discards_in": 0,
+        "errors_in": 0,
+        "bytes_out": 48169043845,
+        "packets_out": 106866786,
+        "discards_out": 0,
+        "errors_out": 0,
+        "broadcast_in": 0,
+        "broadcast_out": 0
+      }
+    ],
+    "hc_counters": true,
+    "reads": {
+      "detect.1": {
+        "values": {
+          "1.3.6.1.4.1.6574.1.5.1.0": "DS920+"
+        }
+      },
+      "host_resources.storage": {
+        "rows": {
+          "1": {
+            "2": ".1.3.6.1.2.1.25.2.1.2",
+            "3": "Physical memory",
+            "4": "1024",
+            "5": "64295964",
+            "6": "46195708"
+          },
+          "3": {
+            "2": ".1.3.6.1.2.1.25.2.1.3",
+            "3": "Virtual memory",
+            "4": "1024",
+            "5": "66393112",
+            "6": "48292684"
+          },
+          "6": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Memory buffers",
+            "4": "1024",
+            "5": "64295964",
+            "6": "2892036"
+          },
+          "7": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Cached memory",
+            "4": "1024",
+            "5": "18798748",
+            "6": "18798748"
+          },
+          "8": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Shared memory",
+            "4": "1024",
+            "5": "797720",
+            "6": "797720"
+          },
+          "10": {
+            "2": ".1.3.6.1.2.1.25.2.1.3",
+            "3": "Swap space",
+            "4": "1024",
+            "5": "2097148",
+            "6": "2096976"
+          },
+          "11": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Available memory",
+            "4": "1024",
+            "5": "38270876",
+            "6": "0"
+          },
+          "33": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/dev",
+            "4": "4096",
+            "5": "16384",
+            "6": "0"
+          },
+          "38": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/dev/shm",
+            "4": "4096",
+            "5": "524288",
+            "6": "0"
+          },
+          "39": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/volume1",
+            "4": "4096",
+            "5": "73763312",
+            "6": "55405898"
+          }
+        },
+        "truncated": false
+      },
+      "ucd_snmp.memory": {
+        "values": {
+          "1.3.6.1.4.1.2021.4.5.0": "64295964",
+          "1.3.6.1.4.1.2021.4.6.0": "18100256",
+          "1.3.6.1.4.1.2021.4.14.0": "2892036",
+          "1.3.6.1.4.1.2021.4.15.0": "18798748",
+          "1.3.6.1.4.1.2021.4.27.0": "38270876",
+          "1.3.6.1.4.1.2021.4.3.0": "2097148",
+          "1.3.6.1.4.1.2021.4.4.0": "172"
+        }
+      },
+      "ups.status": {
+        "values": {
+          "1.3.6.1.2.1.33.1.2.1.0": "2",
+          "1.3.6.1.2.1.33.1.2.4.0": "100"
+        }
+      },
+      "entity_sensor.sensors": {
+        "rows": {
+          "1001": {
+            "1": "8",
+            "2": "9",
+            "3": "0",
+            "4": "41",
+            "5": "1"
+          },
+          "1002": {
+            "1": "10",
+            "2": "9",
+            "3": "0",
+            "4": "5280",
+            "5": "1"
+          },
+          "1003": {
+            "1": "4",
+            "2": "8",
+            "3": "2",
+            "4": "1204",
+            "5": "3"
+          }
+        },
+        "truncated": false
+      },
+      "synology.disks": {
+        "rows": {
+          "0": {
+            "2": "Drive 1",
+            "3": "ST4000VN008-2DR166",
+            "4": "SATA",
+            "5": "1",
+            "6": "34",
+            "13": "1"
+          },
+          "1": {
+            "2": "Drive 2",
+            "3": "ST4000VN008-2DR166",
+            "4": "SATA",
+            "5": "1",
+            "6": "36",
+            "13": "2"
+          }
+        },
+        "truncated": false
+      }
+    }
+  },
+  "poll_commands": [
+    {
+      "argv": [
+        "snmpget",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.1.5.0",
+        "1.3.6.1.2.1.1.1.0",
+        "1.3.6.1.2.1.1.3.0",
+        "1.3.6.1.2.1.1.2.0"
+      ],
+      "stdout": ".1.3.6.1.2.1.1.5.0 = STRING: \"APNAS\"\n.1.3.6.1.2.1.1.1.0 = STRING: \"Linux APNAS 4.4.302+ #64570 SMP Thu Jul 20 00:06:38 CST 2023 x86_64\"\n.1.3.6.1.2.1.1.3.0 = Timeticks: (462289) 1:17:02.89\n.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.8072.3.2.10\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.2.2.1"
+      ],
+      "stdout": ".1.3.6.1.2.1.2.2.1.1.1 = INTEGER: 1\n.1.3.6.1.2.1.2.2.1.1.2 = INTEGER: 2\n.1.3.6.1.2.1.2.2.1.2.1 = STRING: \"lo\"\n.1.3.6.1.2.1.2.2.1.2.2 = STRING: \"eth0\"\n.1.3.6.1.2.1.2.2.1.3.1 = INTEGER: 24\n.1.3.6.1.2.1.2.2.1.3.2 = INTEGER: 6\n.1.3.6.1.2.1.2.2.1.4.1 = INTEGER: 65536\n.1.3.6.1.2.1.2.2.1.4.2 = INTEGER: 1500\n.1.3.6.1.2.1.2.2.1.5.1 = Gauge32: 10000000\n.1.3.6.1.2.1.2.2.1.5.2 = Gauge32: 4294967295\n.1.3.6.1.2.1.2.2.1.6.1 = \"\"\n.1.3.6.1.2.1.2.2.1.6.2 = Hex-STRING: 00 11 32 0A 0B 0C \n.1.3.6.1.2.1.2.2.1.7.1 = INTEGER: 1\n.1.3.6.1.2.1.2.2.1.7.2 = INTEGER: 1\n.1.3.6.1.2.1.2.2.1.8.1 = INTEGER: 1\n.1.3.6.1.2.1.2.2.1.8.2 = INTEGER: 1\n.1.3.6.1.2.1.2.2.1.9.1 = Timeticks: (0) 0:00:00.00\n.1.3.6.1.2.1.2.2.1.9.2 = Timeticks: (0) 0:00:00.00\n.1.3.6.1.2.1.2.2.1.10.1 = Counter32: 1596788772\n.1.3.6.1.2.1.2.2.1.10.2 = Counter32: 1327529598\n.1.3.6.1.2.1.2.2.1.11.1 = Counter32: 2709943357\n.1.3.6.1.2.1.2.2.1.11.2 = Counter32: 468374591\n.1.3.6.1.2.1.2.2.1.12.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.12.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.13.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.13.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.14.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.14.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.15.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.15.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.16.1 = Counter32: 1596788772\n.1.3.6.1.2.1.2.2.1.16.2 = Counter32: 924403589\n.1.3.6.1.2.1.2.2.1.17.1 = Counter32: 2709943357\n.1.3.6.1.2.1.2.2.1.17.2 = Counter32: 106866786\n.1.3.6.1.2.1.2.2.1.18.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.18.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.19.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.19.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.20.1 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.20.2 = Counter32: 0\n.1.3.6.1.2.1.2.2.1.21.1 = Gauge32: 0\n.1.3.6.1.2.1.2.2.1.21.2 = Gauge32: 0\n.1.3.6.1.2.1.2.2.1.22.1 = OID: .0.0\n.1.3.6.1.2.1.2.2.1.22.2 = OID: .0.0\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.31.1.1.1"
+      ],
+      "stdout": ".1.3.6.1.2.1.31.1.1.1.1.1 = STRING: \"lo\"\n.1.3.6.1.2.1.31.1.1.1.1.2 = STRING: \"eth0\"\n.1.3.6.1.2.1.31.1.1.1.2.1 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.2.2 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.3.1 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.3.2 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.4.1 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.4.2 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.5.1 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.5.2 = Counter32: 0\n.1.3.6.1.2.1.31.1.1.1.6.1 = Counter64: 5606529110052\n.1.3.6.1.2.1.31.1.1.1.6.2 = Counter64: 684227329662\n.1.3.6.1.2.1.31.1.1.1.7.1 = Counter64: 2709943357\n.1.3.6.1.2.1.31.1.1.1.7.2 = Counter64: 468374591\n.1.3.6.1.2.1.31.1.1.1.8.1 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.8.2 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.9.1 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.9.2 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.10.1 = Counter64: 5606529110052\n.1.3.6.1.2.1.31.1.1.1.10.2 = Counter64: 48169043845\n.1.3.6.1.2.1.31.1.1.1.11.1 = Counter64: 2709943357\n.1.3.6.1.2.1.31.1.1.1.11.2 = Counter64: 106866786\n.1.3.6.1.2.1.31.1.1.1.12.1 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.12.2 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.13.1 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.13.2 = Counter64: 0\n.1.3.6.1.2.1.31.1.1.1.15.1 = Gauge32: 10\n.1.3.6.1.2.1.31.1.1.1.15.2 = Gauge32: 10000\n.1.3.6.1.2.1.31.1.1.1.16.1 = INTEGER: 2\n.1.3.6.1.2.1.31.1.1.1.16.2 = INTEGER: 2\n.1.3.6.1.2.1.31.1.1.1.17.1 = INTEGER: 2\n.1.3.6.1.2.1.31.1.1.1.17.2 = INTEGER: 1\n.1.3.6.1.2.1.31.1.1.1.18.1 = \"\"\n.1.3.6.1.2.1.31.1.1.1.18.2 = \"\"\n.1.3.6.1.2.1.31.1.1.1.19.1 = Timeticks: (0) 0:00:00.00\n.1.3.6.1.2.1.31.1.1.1.19.2 = Timeticks: (0) 0:00:00.00\n",
+      "stderr": "",
+      "exit_code": 0
+    }
+  ],
+  "payload_commands": [
+    {
+      "argv": [
+        "snmpget",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.1.5.1.0"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.1.5.1.0 = STRING: \"DS920+\"\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.25.2.3.1.2"
+      ],
+      "stdout": ".1.3.6.1.2.1.25.2.3.1.2.1 = OID: .1.3.6.1.2.1.25.2.1.2\n.1.3.6.1.2.1.25.2.3.1.2.3 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.6 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.7 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.8 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.10 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.11 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.33 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.38 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.39 = OID: .1.3.6.1.2.1.25.2.1.4\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.25.2.3.1.3"
+      ],
+      "stdout": ".1.3.6.1.2.1.25.2.3.1.3.1 = STRING: \"Physical memory\"\n.1.3.6.1.2.1.25.2.3.1.3.3 = STRING: \"Virtual memory\"\n.1.3.6.1.2.1.25.2.3.1.3.6 = STRING: \"Memory buffers\"\n.1.3.6.1.2.1.25.2.3.1.3.7 = STRING: \"Cached memory\"\n.1.3.6.1.2.1.25.2.3.1.3.8 = STRING: \"Shared memory\"\n.1.3.6.1.2.1.25.2.3.1.3.10 = STRING: \"Swap space\"\n.1.3.6.1.2.1.25.2.3.1.3.11 = STRING: \"Available memory\"\n.1.3.6.1.2.1.25.2.3.1.3.33 = STRING: \"/dev\"\n.1.3.6.1.2.1.25.2.3.1.3.38 = STRING: \"/dev/shm\"\n.1.3.6.1.2.1.25.2.3.1.3.39 = STRING: \"/volume1\"\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.25.2.3.1.4"
+      ],
+      "stdout": ".1.3.6.1.2.1.25.2.3.1.4.1 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.3 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.6 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.7 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.8 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.10 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.11 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.33 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.38 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.39 = INTEGER: 4096\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.25.2.3.1.5"
+      ],
+      "stdout": ".1.3.6.1.2.1.25.2.3.1.5.1 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.3 = INTEGER: 66393112\n.1.3.6.1.2.1.25.2.3.1.5.6 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.7 = INTEGER: 18798748\n.1.3.6.1.2.1.25.2.3.1.5.8 = INTEGER: 797720\n.1.3.6.1.2.1.25.2.3.1.5.10 = INTEGER: 2097148\n.1.3.6.1.2.1.25.2.3.1.5.11 = INTEGER: 38270876\n.1.3.6.1.2.1.25.2.3.1.5.33 = INTEGER: 16384\n.1.3.6.1.2.1.25.2.3.1.5.38 = INTEGER: 524288\n.1.3.6.1.2.1.25.2.3.1.5.39 = INTEGER: 73763312\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.25.2.3.1.6"
+      ],
+      "stdout": ".1.3.6.1.2.1.25.2.3.1.6.1 = INTEGER: 46195708\n.1.3.6.1.2.1.25.2.3.1.6.3 = INTEGER: 48292684\n.1.3.6.1.2.1.25.2.3.1.6.6 = INTEGER: 2892036\n.1.3.6.1.2.1.25.2.3.1.6.7 = INTEGER: 18798748\n.1.3.6.1.2.1.25.2.3.1.6.8 = INTEGER: 797720\n.1.3.6.1.2.1.25.2.3.1.6.10 = INTEGER: 2096976\n.1.3.6.1.2.1.25.2.3.1.6.11 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.33 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.38 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.39 = INTEGER: 55405898\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpget",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.2021.4.5.0",
+        "1.3.6.1.4.1.2021.4.6.0",
+        "1.3.6.1.4.1.2021.4.14.0",
+        "1.3.6.1.4.1.2021.4.15.0",
+        "1.3.6.1.4.1.2021.4.27.0",
+        "1.3.6.1.4.1.2021.4.3.0",
+        "1.3.6.1.4.1.2021.4.4.0"
+      ],
+      "stdout": ".1.3.6.1.4.1.2021.4.5.0 = INTEGER: 64295964\n.1.3.6.1.4.1.2021.4.6.0 = INTEGER: 18100256\n.1.3.6.1.4.1.2021.4.14.0 = INTEGER: 2892036\n.1.3.6.1.4.1.2021.4.15.0 = INTEGER: 18798748\n.1.3.6.1.4.1.2021.4.27.0 = Counter64: 38270876\n.1.3.6.1.4.1.2021.4.3.0 = INTEGER: 2097148\n.1.3.6.1.4.1.2021.4.4.0 = INTEGER: 172\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpget",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.33.1.2.1.0",
+        "1.3.6.1.2.1.33.1.2.4.0"
+      ],
+      "stdout": ".1.3.6.1.2.1.33.1.2.1.0 = INTEGER: 2\n.1.3.6.1.2.1.33.1.2.4.0 = INTEGER: 100\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.99.1.1.1.1"
+      ],
+      "stdout": ".1.3.6.1.2.1.99.1.1.1.1.1001 = INTEGER: 8\n.1.3.6.1.2.1.99.1.1.1.1.1002 = INTEGER: 10\n.1.3.6.1.2.1.99.1.1.1.1.1003 = INTEGER: 4\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.99.1.1.1.2"
+      ],
+      "stdout": ".1.3.6.1.2.1.99.1.1.1.2.1001 = INTEGER: 9\n.1.3.6.1.2.1.99.1.1.1.2.1002 = INTEGER: 9\n.1.3.6.1.2.1.99.1.1.1.2.1003 = INTEGER: 8\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.99.1.1.1.3"
+      ],
+      "stdout": ".1.3.6.1.2.1.99.1.1.1.3.1001 = INTEGER: 0\n.1.3.6.1.2.1.99.1.1.1.3.1002 = INTEGER: 0\n.1.3.6.1.2.1.99.1.1.1.3.1003 = INTEGER: 2\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.99.1.1.1.4"
+      ],
+      "stdout": ".1.3.6.1.2.1.99.1.1.1.4.1001 = INTEGER: 41\n.1.3.6.1.2.1.99.1.1.1.4.1002 = INTEGER: 5280\n.1.3.6.1.2.1.99.1.1.1.4.1003 = INTEGER: 1204\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.2.1.99.1.1.1.5"
+      ],
+      "stdout": ".1.3.6.1.2.1.99.1.1.1.5.1001 = INTEGER: 1\n.1.3.6.1.2.1.99.1.1.1.5.1002 = INTEGER: 1\n.1.3.6.1.2.1.99.1.1.1.5.1003 = INTEGER: 3\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.2"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.2.0 = STRING: \"Drive 1\"\n.1.3.6.1.4.1.6574.2.1.1.2.1 = STRING: \"Drive 2\"\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.3"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.3.0 = STRING: \"ST4000VN008-2DR166\"\n.1.3.6.1.4.1.6574.2.1.1.3.1 = STRING: \"ST4000VN008-2DR166\"\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.4"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.4.0 = STRING: \"SATA\"\n.1.3.6.1.4.1.6574.2.1.1.4.1 = STRING: \"SATA\"\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.5"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.5.0 = INTEGER: 1\n.1.3.6.1.4.1.6574.2.1.1.5.1 = INTEGER: 1\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.6"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.6.0 = INTEGER: 34\n.1.3.6.1.4.1.6574.2.1.1.6.1 = INTEGER: 36\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.9"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.9 = No Such Object available on this agent at this OID\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.11"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.11 = No Such Object available on this agent at this OID\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.12"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.12 = No Such Object available on this agent at this OID\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "snmpbulkwalk",
+        "-t",
+        "5",
+        "-r",
+        "1",
+        "-On",
+        "-Oe",
+        "-OU",
+        "-v2c",
+        "-c",
+        "public",
+        "-Ih",
+        "--",
+        "172.16.10.10",
+        "1.3.6.1.4.1.6574.2.1.1.13"
+      ],
+      "stdout": ".1.3.6.1.4.1.6574.2.1.1.13.0 = INTEGER: 1\n.1.3.6.1.4.1.6574.2.1.1.13.1 = INTEGER: 2\n",
+      "stderr": "",
+      "exit_code": 0
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "detect_probe",
+      "note": "A detect.* probe (`every: 0`): Synology's modelName. A get's values are keyed by the OIDs as sent.",
+      "read": {
+        "id": "detect.1",
+        "get": [
+          "1.3.6.1.4.1.6574.1.5.1.0"
+        ],
+        "every": 0
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.1.5.1.0"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.1.5.1.0 = STRING: \"DS920+\"\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.4.1.6574.1.5.1.0": "DS920+"
+        }
+      }
+    },
+    {
+      "name": "get_with_no_such",
+      "note": "UPS-MIB upsIdent + upsBattery + upsOutputSource + upsAlarmsPresent: upsBatteryTemperature (.2.7.0) answers No Such Object, read as null. A Gauge32 and an INTEGER read alike.",
+      "read": {
+        "id": "ups.status",
+        "get": [
+          "1.3.6.1.2.1.33.1.1.1.0",
+          "1.3.6.1.2.1.33.1.1.2.0",
+          "1.3.6.1.2.1.33.1.2.1.0",
+          "1.3.6.1.2.1.33.1.2.2.0",
+          "1.3.6.1.2.1.33.1.2.3.0",
+          "1.3.6.1.2.1.33.1.2.4.0",
+          "1.3.6.1.2.1.33.1.2.5.0",
+          "1.3.6.1.2.1.33.1.2.7.0",
+          "1.3.6.1.2.1.33.1.4.1.0",
+          "1.3.6.1.2.1.33.1.6.1.0"
+        ],
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.33.1.1.1.0",
+            "1.3.6.1.2.1.33.1.1.2.0",
+            "1.3.6.1.2.1.33.1.2.1.0",
+            "1.3.6.1.2.1.33.1.2.2.0",
+            "1.3.6.1.2.1.33.1.2.3.0",
+            "1.3.6.1.2.1.33.1.2.4.0",
+            "1.3.6.1.2.1.33.1.2.5.0",
+            "1.3.6.1.2.1.33.1.2.7.0",
+            "1.3.6.1.2.1.33.1.4.1.0",
+            "1.3.6.1.2.1.33.1.6.1.0"
+          ],
+          "stdout": ".1.3.6.1.2.1.33.1.1.1.0 = STRING: \"APC\"\n.1.3.6.1.2.1.33.1.1.2.0 = STRING: \"Smart-UPS 1500\"\n.1.3.6.1.2.1.33.1.2.1.0 = INTEGER: 2\n.1.3.6.1.2.1.33.1.2.2.0 = INTEGER: 0\n.1.3.6.1.2.1.33.1.2.3.0 = INTEGER: 47\n.1.3.6.1.2.1.33.1.2.4.0 = INTEGER: 100\n.1.3.6.1.2.1.33.1.2.5.0 = INTEGER: 273\n.1.3.6.1.2.1.33.1.2.7.0 = No Such Object available on this agent at this OID\n.1.3.6.1.2.1.33.1.4.1.0 = INTEGER: 3\n.1.3.6.1.2.1.33.1.6.1.0 = Gauge32: 0\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.2.1.33.1.1.1.0": "APC",
+          "1.3.6.1.2.1.33.1.1.2.0": "Smart-UPS 1500",
+          "1.3.6.1.2.1.33.1.2.1.0": "2",
+          "1.3.6.1.2.1.33.1.2.2.0": "0",
+          "1.3.6.1.2.1.33.1.2.3.0": "47",
+          "1.3.6.1.2.1.33.1.2.4.0": "100",
+          "1.3.6.1.2.1.33.1.2.5.0": "273",
+          "1.3.6.1.2.1.33.1.2.7.0": null,
+          "1.3.6.1.2.1.33.1.4.1.0": "3",
+          "1.3.6.1.2.1.33.1.6.1.0": "0"
+        }
+      }
+    },
+    {
+      "name": "ucd_memory_get",
+      "note": "UCD-SNMP-MIB memory scalars: memSysAvail (.4.27.0) is a Counter64; the kB UNITS net-snmp prints on a host that loads MIBs are never shipped.",
+      "read": {
+        "id": "ucd_snmp.memory",
+        "get": [
+          "1.3.6.1.4.1.2021.4.5.0",
+          "1.3.6.1.4.1.2021.4.6.0",
+          "1.3.6.1.4.1.2021.4.14.0",
+          "1.3.6.1.4.1.2021.4.15.0",
+          "1.3.6.1.4.1.2021.4.27.0",
+          "1.3.6.1.4.1.2021.4.3.0",
+          "1.3.6.1.4.1.2021.4.4.0"
+        ],
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.2021.4.5.0",
+            "1.3.6.1.4.1.2021.4.6.0",
+            "1.3.6.1.4.1.2021.4.14.0",
+            "1.3.6.1.4.1.2021.4.15.0",
+            "1.3.6.1.4.1.2021.4.27.0",
+            "1.3.6.1.4.1.2021.4.3.0",
+            "1.3.6.1.4.1.2021.4.4.0"
+          ],
+          "stdout": ".1.3.6.1.4.1.2021.4.5.0 = INTEGER: 64295964\n.1.3.6.1.4.1.2021.4.6.0 = INTEGER: 17787288\n.1.3.6.1.4.1.2021.4.14.0 = INTEGER: 2892028\n.1.3.6.1.4.1.2021.4.15.0 = INTEGER: 18686772\n.1.3.6.1.4.1.2021.4.27.0 = Counter64: 37993556\n.1.3.6.1.4.1.2021.4.3.0 = INTEGER: 2097148\n.1.3.6.1.4.1.2021.4.4.0 = INTEGER: 172\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.4.1.2021.4.5.0": "64295964",
+          "1.3.6.1.4.1.2021.4.6.0": "17787288",
+          "1.3.6.1.4.1.2021.4.14.0": "2892028",
+          "1.3.6.1.4.1.2021.4.15.0": "18686772",
+          "1.3.6.1.4.1.2021.4.27.0": "37993556",
+          "1.3.6.1.4.1.2021.4.3.0": "2097148",
+          "1.3.6.1.4.1.2021.4.4.0": "172"
+        }
+      }
+    },
+    {
+      "name": "walk_with_rows",
+      "note": "HOST-RESOURCES-MIB hrStorageTable, the full table: rows keyed by index, then by column number as a string. hrStorageType is an OID value, leading dot kept.",
+      "read": {
+        "id": "host_resources.storage",
+        "walk": "1.3.6.1.2.1.25.2.3.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "max_rows": 256,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.2.1 = OID: .1.3.6.1.2.1.25.2.1.2\n.1.3.6.1.2.1.25.2.3.1.2.3 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.6 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.7 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.8 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.10 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.11 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.33 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.38 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.39 = OID: .1.3.6.1.2.1.25.2.1.4\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.3"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.3.1 = STRING: \"Physical memory\"\n.1.3.6.1.2.1.25.2.3.1.3.3 = STRING: \"Virtual memory\"\n.1.3.6.1.2.1.25.2.3.1.3.6 = STRING: \"Memory buffers\"\n.1.3.6.1.2.1.25.2.3.1.3.7 = STRING: \"Cached memory\"\n.1.3.6.1.2.1.25.2.3.1.3.8 = STRING: \"Shared memory\"\n.1.3.6.1.2.1.25.2.3.1.3.10 = STRING: \"Swap space\"\n.1.3.6.1.2.1.25.2.3.1.3.11 = STRING: \"Available memory\"\n.1.3.6.1.2.1.25.2.3.1.3.33 = STRING: \"/dev\"\n.1.3.6.1.2.1.25.2.3.1.3.38 = STRING: \"/dev/shm\"\n.1.3.6.1.2.1.25.2.3.1.3.39 = STRING: \"/volume1\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.4"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.4.1 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.3 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.6 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.7 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.8 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.10 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.11 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.33 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.38 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.39 = INTEGER: 4096\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.5"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.5.1 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.3 = INTEGER: 66393112\n.1.3.6.1.2.1.25.2.3.1.5.6 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.7 = INTEGER: 18686772\n.1.3.6.1.2.1.25.2.3.1.5.8 = INTEGER: 649604\n.1.3.6.1.2.1.25.2.3.1.5.10 = INTEGER: 2097148\n.1.3.6.1.2.1.25.2.3.1.5.11 = INTEGER: 37993556\n.1.3.6.1.2.1.25.2.3.1.5.33 = INTEGER: 16384\n.1.3.6.1.2.1.25.2.3.1.5.38 = INTEGER: 524288\n.1.3.6.1.2.1.25.2.3.1.5.39 = INTEGER: 73763312\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.6"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.6.1 = INTEGER: 46508676\n.1.3.6.1.2.1.25.2.3.1.6.3 = INTEGER: 48605652\n.1.3.6.1.2.1.25.2.3.1.6.6 = INTEGER: 2892028\n.1.3.6.1.2.1.25.2.3.1.6.7 = INTEGER: 18686772\n.1.3.6.1.2.1.25.2.3.1.6.8 = INTEGER: 649604\n.1.3.6.1.2.1.25.2.3.1.6.10 = INTEGER: 2096976\n.1.3.6.1.2.1.25.2.3.1.6.11 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.33 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.38 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.39 = INTEGER: 55415236\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "2": ".1.3.6.1.2.1.25.2.1.2",
+            "3": "Physical memory",
+            "4": "1024",
+            "5": "64295964",
+            "6": "46508676"
+          },
+          "3": {
+            "2": ".1.3.6.1.2.1.25.2.1.3",
+            "3": "Virtual memory",
+            "4": "1024",
+            "5": "66393112",
+            "6": "48605652"
+          },
+          "6": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Memory buffers",
+            "4": "1024",
+            "5": "64295964",
+            "6": "2892028"
+          },
+          "7": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Cached memory",
+            "4": "1024",
+            "5": "18686772",
+            "6": "18686772"
+          },
+          "8": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Shared memory",
+            "4": "1024",
+            "5": "649604",
+            "6": "649604"
+          },
+          "10": {
+            "2": ".1.3.6.1.2.1.25.2.1.3",
+            "3": "Swap space",
+            "4": "1024",
+            "5": "2097148",
+            "6": "2096976"
+          },
+          "11": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Available memory",
+            "4": "1024",
+            "5": "37993556",
+            "6": "0"
+          },
+          "33": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/dev",
+            "4": "4096",
+            "5": "16384",
+            "6": "0"
+          },
+          "38": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/dev/shm",
+            "4": "4096",
+            "5": "524288",
+            "6": "0"
+          },
+          "39": {
+            "2": ".1.3.6.1.2.1.25.2.1.4",
+            "3": "/volume1",
+            "4": "4096",
+            "5": "73763312",
+            "6": "55415236"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "walk_truncated",
+      "note": "The same table with max_rows 3: the first 3 indexes of the first column, in walk order, `truncated: true`. Later columns fill those rows only.",
+      "read": {
+        "id": "host_resources.storage",
+        "walk": "1.3.6.1.2.1.25.2.3.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "max_rows": 3,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.2.1 = OID: .1.3.6.1.2.1.25.2.1.2\n.1.3.6.1.2.1.25.2.3.1.2.3 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.6 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.7 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.8 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.10 = OID: .1.3.6.1.2.1.25.2.1.3\n.1.3.6.1.2.1.25.2.3.1.2.11 = OID: .1.3.6.1.2.1.25.2.1.1\n.1.3.6.1.2.1.25.2.3.1.2.33 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.38 = OID: .1.3.6.1.2.1.25.2.1.4\n.1.3.6.1.2.1.25.2.3.1.2.39 = OID: .1.3.6.1.2.1.25.2.1.4\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.3"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.3.1 = STRING: \"Physical memory\"\n.1.3.6.1.2.1.25.2.3.1.3.3 = STRING: \"Virtual memory\"\n.1.3.6.1.2.1.25.2.3.1.3.6 = STRING: \"Memory buffers\"\n.1.3.6.1.2.1.25.2.3.1.3.7 = STRING: \"Cached memory\"\n.1.3.6.1.2.1.25.2.3.1.3.8 = STRING: \"Shared memory\"\n.1.3.6.1.2.1.25.2.3.1.3.10 = STRING: \"Swap space\"\n.1.3.6.1.2.1.25.2.3.1.3.11 = STRING: \"Available memory\"\n.1.3.6.1.2.1.25.2.3.1.3.33 = STRING: \"/dev\"\n.1.3.6.1.2.1.25.2.3.1.3.38 = STRING: \"/dev/shm\"\n.1.3.6.1.2.1.25.2.3.1.3.39 = STRING: \"/volume1\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.4"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.4.1 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.3 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.6 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.7 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.8 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.10 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.11 = INTEGER: 1024\n.1.3.6.1.2.1.25.2.3.1.4.33 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.38 = INTEGER: 4096\n.1.3.6.1.2.1.25.2.3.1.4.39 = INTEGER: 4096\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.5"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.5.1 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.3 = INTEGER: 66393112\n.1.3.6.1.2.1.25.2.3.1.5.6 = INTEGER: 64295964\n.1.3.6.1.2.1.25.2.3.1.5.7 = INTEGER: 18686772\n.1.3.6.1.2.1.25.2.3.1.5.8 = INTEGER: 649604\n.1.3.6.1.2.1.25.2.3.1.5.10 = INTEGER: 2097148\n.1.3.6.1.2.1.25.2.3.1.5.11 = INTEGER: 37993556\n.1.3.6.1.2.1.25.2.3.1.5.33 = INTEGER: 16384\n.1.3.6.1.2.1.25.2.3.1.5.38 = INTEGER: 524288\n.1.3.6.1.2.1.25.2.3.1.5.39 = INTEGER: 73763312\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.2.3.1.6"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.2.3.1.6.1 = INTEGER: 46508676\n.1.3.6.1.2.1.25.2.3.1.6.3 = INTEGER: 48605652\n.1.3.6.1.2.1.25.2.3.1.6.6 = INTEGER: 2892028\n.1.3.6.1.2.1.25.2.3.1.6.7 = INTEGER: 18686772\n.1.3.6.1.2.1.25.2.3.1.6.8 = INTEGER: 649604\n.1.3.6.1.2.1.25.2.3.1.6.10 = INTEGER: 2096976\n.1.3.6.1.2.1.25.2.3.1.6.11 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.33 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.38 = INTEGER: 0\n.1.3.6.1.2.1.25.2.3.1.6.39 = INTEGER: 55415236\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "2": ".1.3.6.1.2.1.25.2.1.2",
+            "3": "Physical memory",
+            "4": "1024",
+            "5": "64295964",
+            "6": "46508676"
+          },
+          "3": {
+            "2": ".1.3.6.1.2.1.25.2.1.3",
+            "3": "Virtual memory",
+            "4": "1024",
+            "5": "66393112",
+            "6": "48605652"
+          },
+          "6": {
+            "2": ".1.3.6.1.2.1.25.2.1.1",
+            "3": "Memory buffers",
+            "4": "1024",
+            "5": "64295964",
+            "6": "2892028"
+          }
+        },
+        "truncated": true
+      }
+    },
+    {
+      "name": "host_resources_processors",
+      "note": "HOST-RESOURCES-MIB hrProcessorLoad: one column, multi-row.",
+      "read": {
+        "id": "host_resources.processors",
+        "walk": "1.3.6.1.2.1.25.3.3.1",
+        "columns": [
+          2
+        ],
+        "max_rows": 256,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.3.3.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.3.3.1.2.196608 = INTEGER: 54\n.1.3.6.1.2.1.25.3.3.1.2.196609 = INTEGER: 56\n.1.3.6.1.2.1.25.3.3.1.2.196610 = INTEGER: 54\n.1.3.6.1.2.1.25.3.3.1.2.196611 = INTEGER: 58\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "196608": {
+            "2": "54"
+          },
+          "196609": {
+            "2": "56"
+          },
+          "196610": {
+            "2": "54"
+          },
+          "196611": {
+            "2": "58"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "ucd_load",
+      "note": "UCD-SNMP-MIB laTable: laNames then laLoadInt (load x 100).",
+      "read": {
+        "id": "ucd_snmp.load",
+        "walk": "1.3.6.1.4.1.2021.10.1",
+        "columns": [
+          2,
+          5
+        ],
+        "max_rows": 256,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.2021.10.1.2"
+          ],
+          "stdout": ".1.3.6.1.4.1.2021.10.1.2.1 = STRING: \"Load-1\"\n.1.3.6.1.4.1.2021.10.1.2.2 = STRING: \"Load-5\"\n.1.3.6.1.4.1.2021.10.1.2.3 = STRING: \"Load-15\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.2021.10.1.5"
+          ],
+          "stdout": ".1.3.6.1.4.1.2021.10.1.5.1 = INTEGER: 1073\n.1.3.6.1.4.1.2021.10.1.5.2 = INTEGER: 1166\n.1.3.6.1.4.1.2021.10.1.5.3 = INTEGER: 1552\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "2": "Load-1",
+            "5": "1073"
+          },
+          "2": {
+            "2": "Load-5",
+            "5": "1166"
+          },
+          "3": {
+            "2": "Load-15",
+            "5": "1552"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "opaque_float",
+      "note": "UCD-SNMP-MIB laLoadFloat is an Opaque Float: shipped as its text (not a standard read; the shape only).",
+      "read": {
+        "id": "lab.load_float",
+        "walk": "1.3.6.1.4.1.2021.10.1",
+        "columns": [
+          2,
+          6
+        ],
+        "max_rows": 256,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.2021.10.1.2"
+          ],
+          "stdout": ".1.3.6.1.4.1.2021.10.1.2.1 = STRING: \"Load-1\"\n.1.3.6.1.4.1.2021.10.1.2.2 = STRING: \"Load-5\"\n.1.3.6.1.4.1.2021.10.1.2.3 = STRING: \"Load-15\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.2021.10.1.6"
+          ],
+          "stdout": ".1.3.6.1.4.1.2021.10.1.6.1 = Opaque: Float: 10.737793\n.1.3.6.1.4.1.2021.10.1.6.2 = Opaque: Float: 11.663086\n.1.3.6.1.4.1.2021.10.1.6.3 = Opaque: Float: 15.528809\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "2": "Load-1",
+            "6": "10.737793"
+          },
+          "2": {
+            "2": "Load-5",
+            "6": "11.663086"
+          },
+          "3": {
+            "2": "Load-15",
+            "6": "15.528809"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "entity_sensors",
+      "note": "ENTITY-SENSOR-MIB entPhySensorTable, indexed by entPhysicalIndex (rows faked with snmpd `override`: the lab implements no ENTITY-SENSOR-MIB).",
+      "read": {
+        "id": "entity_sensor.sensors",
+        "walk": "1.3.6.1.2.1.99.1.1.1",
+        "columns": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "max_rows": 512,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.99.1.1.1.1"
+          ],
+          "stdout": ".1.3.6.1.2.1.99.1.1.1.1.1001 = INTEGER: 8\n.1.3.6.1.2.1.99.1.1.1.1.1002 = INTEGER: 10\n.1.3.6.1.2.1.99.1.1.1.1.1003 = INTEGER: 4\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.99.1.1.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.99.1.1.1.2.1001 = INTEGER: 9\n.1.3.6.1.2.1.99.1.1.1.2.1002 = INTEGER: 9\n.1.3.6.1.2.1.99.1.1.1.2.1003 = INTEGER: 8\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.99.1.1.1.3"
+          ],
+          "stdout": ".1.3.6.1.2.1.99.1.1.1.3.1001 = INTEGER: 0\n.1.3.6.1.2.1.99.1.1.1.3.1002 = INTEGER: 0\n.1.3.6.1.2.1.99.1.1.1.3.1003 = INTEGER: 2\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.99.1.1.1.4"
+          ],
+          "stdout": ".1.3.6.1.2.1.99.1.1.1.4.1001 = INTEGER: 41\n.1.3.6.1.2.1.99.1.1.1.4.1002 = INTEGER: 5280\n.1.3.6.1.2.1.99.1.1.1.4.1003 = INTEGER: 1204\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.99.1.1.1.5"
+          ],
+          "stdout": ".1.3.6.1.2.1.99.1.1.1.5.1001 = INTEGER: 1\n.1.3.6.1.2.1.99.1.1.1.5.1002 = INTEGER: 1\n.1.3.6.1.2.1.99.1.1.1.5.1003 = INTEGER: 3\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1001": {
+            "1": "8",
+            "2": "9",
+            "3": "0",
+            "4": "41",
+            "5": "1"
+          },
+          "1002": {
+            "1": "10",
+            "2": "9",
+            "3": "0",
+            "4": "5280",
+            "5": "1"
+          },
+          "1003": {
+            "1": "4",
+            "2": "8",
+            "3": "2",
+            "4": "1204",
+            "5": "3"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "walk_no_such_object",
+      "note": "UPS-MIB upsInputTable on a device that implements none: snmpbulkwalk prints `No Such Object` for the column and exits 0. An empty table: `rows: {}`, `truncated: false` (prune all).",
+      "read": {
+        "id": "ups.input",
+        "walk": "1.3.6.1.2.1.33.1.3.3.1",
+        "columns": [
+          2,
+          3
+        ],
+        "max_rows": 8,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.33.1.3.3.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.33.1.3.3.1.2 = No Such Object available on this agent at this OID\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.33.1.3.3.1.3"
+          ],
+          "stdout": ".1.3.6.1.2.1.33.1.3.3.1.3 = No Such Object available on this agent at this OID\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {},
+        "truncated": false
+      }
+    },
+    {
+      "name": "multi_part_index",
+      "note": "Printer-MIB prtMarkerSuppliesTable, index hrDeviceIndex.prtMarkerSuppliesIndex: the row key is the dotted string \"1.1\". prtMarkerSuppliesMaxCapacity -2 (unknown) and prtMarkerSuppliesLevel -3 (some remaining) are negative INTEGERs.",
+      "read": {
+        "id": "printer.supplies",
+        "walk": "1.3.6.1.2.1.43.11.1.1",
+        "columns": [
+          6,
+          4,
+          5,
+          7,
+          8,
+          9
+        ],
+        "max_rows": 64,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.6"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.6.1.1 = STRING: \"Black Toner Cartridge\"\n.1.3.6.1.2.1.43.11.1.1.6.1.2 = STRING: \"Waste Toner Box\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.4"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.4.1.1 = INTEGER: 3\n.1.3.6.1.2.1.43.11.1.1.4.1.2 = INTEGER: 3\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.5"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.5.1.1 = INTEGER: 21\n.1.3.6.1.2.1.43.11.1.1.5.1.2 = INTEGER: 4\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.7"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.7.1.1 = INTEGER: 19\n.1.3.6.1.2.1.43.11.1.1.7.1.2 = INTEGER: 19\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.8"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.8.1.1 = INTEGER: 100\n.1.3.6.1.2.1.43.11.1.1.8.1.2 = INTEGER: -2\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.9"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.9.1.1 = INTEGER: 63\n.1.3.6.1.2.1.43.11.1.1.9.1.2 = INTEGER: -3\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1.1": {
+            "6": "Black Toner Cartridge",
+            "4": "3",
+            "5": "21",
+            "7": "19",
+            "8": "100",
+            "9": "63"
+          },
+          "1.2": {
+            "6": "Waste Toner Box",
+            "4": "3",
+            "5": "4",
+            "7": "19",
+            "8": "-2",
+            "9": "-3"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "negative_integer_get",
+      "note": "A negative INTEGER read by get (not a standard read; the shape only).",
+      "read": {
+        "id": "lab.supply_level",
+        "get": [
+          "1.3.6.1.2.1.43.11.1.1.9.1.2"
+        ],
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.43.11.1.1.9.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.43.11.1.1.9.1.2 = INTEGER: -3\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.2.1.43.11.1.1.9.1.2": "-3"
+        }
+      }
+    },
+    {
+      "name": "hex_printable_octet",
+      "note": "hrPrinterTable with `hex: true`: hrPrinterDetectedErrorState 0x40 (BITS: low toner) is read with -Ox and shipped as hex pairs, \"40\".",
+      "read": {
+        "id": "printer.printers",
+        "walk": "1.3.6.1.2.1.25.3.5.1",
+        "columns": [
+          1,
+          2
+        ],
+        "hex": true,
+        "max_rows": 16,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "-Ox",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.3.5.1.1"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.3.5.1.1.1 = INTEGER: 3\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "-Ox",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.3.5.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.3.5.1.2.1 = Hex-STRING: 40 \n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "1": "3",
+            "2": "40"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "printable_octet_without_hex",
+      "note": "The same octet without `hex`: net-snmp prints an all-printable octet string as STRING, \"@\". Why BITS reads set `hex`.",
+      "read": {
+        "id": "lab.printers_no_hex",
+        "walk": "1.3.6.1.2.1.25.3.5.1",
+        "columns": [
+          1,
+          2
+        ],
+        "max_rows": 16,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.3.5.1.1"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.3.5.1.1.1 = INTEGER: 3\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.25.3.5.1.2"
+          ],
+          "stdout": ".1.3.6.1.2.1.25.3.5.1.2.1 = STRING: \"@\"\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "1": {
+            "1": "3",
+            "2": "@"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "synology_disks",
+      "note": "SYNOLOGY-DISK-MIB diskTable (rows faked with `override`, index from 0). Columns the device does not implement (9, 11, 12 here, as on DSM 6) are ABSENT from every row, never null.",
+      "read": {
+        "id": "synology.disks",
+        "walk": "1.3.6.1.4.1.6574.2.1.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          9,
+          11,
+          12,
+          13
+        ],
+        "max_rows": 128,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.2"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.2.0 = STRING: \"Drive 1\"\n.1.3.6.1.4.1.6574.2.1.1.2.1 = STRING: \"Drive 2\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.3"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.3.0 = STRING: \"ST4000VN008-2DR166\"\n.1.3.6.1.4.1.6574.2.1.1.3.1 = STRING: \"ST4000VN008-2DR166\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.4"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.4.0 = STRING: \"SATA\"\n.1.3.6.1.4.1.6574.2.1.1.4.1 = STRING: \"SATA\"\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.5"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.5.0 = INTEGER: 1\n.1.3.6.1.4.1.6574.2.1.1.5.1 = INTEGER: 1\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.6"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.6.0 = INTEGER: 34\n.1.3.6.1.4.1.6574.2.1.1.6.1 = INTEGER: 36\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.9"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.9 = No Such Object available on this agent at this OID\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.11"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.11 = No Such Object available on this agent at this OID\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.12"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.12 = No Such Object available on this agent at this OID\n",
+          "stderr": "",
+          "exit_code": 0
+        },
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.13"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.2.1.1.13.0 = INTEGER: 1\n.1.3.6.1.4.1.6574.2.1.1.13.1 = INTEGER: 2\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "rows": {
+          "0": {
+            "2": "Drive 1",
+            "3": "ST4000VN008-2DR166",
+            "4": "SATA",
+            "5": "1",
+            "6": "34",
+            "13": "1"
+          },
+          "1": {
+            "2": "Drive 2",
+            "3": "ST4000VN008-2DR166",
+            "4": "SATA",
+            "5": "1",
+            "6": "36",
+            "13": "2"
+          }
+        },
+        "truncated": false
+      }
+    },
+    {
+      "name": "timeout",
+      "note": "The device does not answer the read (snmpbulkwalk's own -t 5 -r 1 timeout, exit 1): the read reports its error, the device's system and interfaces stand. A walk stops at its first failed column: a partial walk is an error, never a short table.",
+      "read": {
+        "id": "synology.disks",
+        "walk": "1.3.6.1.4.1.6574.2.1.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          9,
+          11,
+          12,
+          13
+        ],
+        "max_rows": 128,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpbulkwalk",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.2.1.1.2"
+          ],
+          "stdout": "",
+          "stderr": "Timeout: No Response from 172.16.10.10\n",
+          "exit_code": 1
+        }
+      ],
+      "result": {
+        "error": {
+          "type": "timeout",
+          "message": "Timeout: No Response from 172.16.10.10"
+        }
+      }
+    },
+    {
+      "name": "hex_wrapped_octet",
+      "note": "sysDescr read with `hex: true` (not a standard read; the shape only): net-snmp breaks a Hex-STRING after every 16 bytes, and the agent joins the lines back: the whole value, one space between pairs.",
+      "read": {
+        "id": "lab.descr_hex",
+        "get": [
+          "1.3.6.1.2.1.1.1.0"
+        ],
+        "hex": true,
+        "every": 300
+      },
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "-Ox",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.2.1.1.1.0"
+          ],
+          "stdout": ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E \n33 30 32 2B 20 23 36 34 35 37 30 20 53 4D 50 20 \n54 68 75 20 4A 75 6C 20 32 30 20 30 30 3A 30 36 \n3A 33 38 20 43 53 54 20 32 30 32 33 20 78 38 36 \n5F 36 34 \n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "result": {
+        "values": {
+          "1.3.6.1.2.1.1.1.0": "4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E 33 30 32 2B 20 23 36 34 35 37 30 20 53 4D 50 20 54 68 75 20 4A 75 6C 20 32 30 20 30 30 3A 30 36 3A 33 38 20 43 53 54 20 32 30 32 33 20 78 38 36 5F 36 34"
+        }
+      }
+    },
+    {
+      "name": "deadline",
+      "note": "The device's poll took 26 s of the 30 s batch: less than SNMP_TIMEOUT (5 s) was left, so the read never started. `deadline` is the agent's lack of time, not the device's fault; the read is not stamped and is due on the next poll.",
+      "read": {
+        "id": "synology.disks",
+        "walk": "1.3.6.1.4.1.6574.2.1.1",
+        "columns": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          9,
+          11,
+          12,
+          13
+        ],
+        "max_rows": 128,
+        "every": 300
+      },
+      "poll_seconds": 26,
+      "commands": [],
+      "result": {
+        "error": {
+          "type": "deadline",
+          "message": "Not started: less than 5s left of the 30s SNMP batch"
+        }
+      }
+    },
+    {
+      "name": "config_error",
+      "note": "A read the agent cannot run as sent (here a symbolic OID; also too many OIDs or columns, a wrong type, a bad id, the 33rd read and beyond): no command, a config_error, answered on every fresh poll of the device.",
+      "read": {
+        "id": "lab.bad_oid",
+        "get": [
+          "sysName.0"
+        ],
+        "every": 300
+      },
+      "commands": [],
+      "result": {
+        "error": {
+          "type": "config_error",
+          "message": "not a numeric OID: 'sysName.0'"
+        }
+      }
+    },
+    {
+      "name": "replay_without_reads",
+      "note": "Two ticks 30 s apart on a device polled every 60 s: the first entry is a fresh answer with its reads, the second the replay of that answer, `cached: true`, which never carries `reads`. A late answer (a poll that finished after its batch) carries none either.",
+      "read": {
+        "id": "detect.1",
+        "get": [
+          "1.3.6.1.4.1.6574.1.5.1.0"
+        ],
+        "every": 0
+      },
+      "interval": 60,
+      "ticks": [
+        1000.0,
+        1030.0
+      ],
+      "commands": [
+        {
+          "argv": [
+            "snmpget",
+            "-t",
+            "5",
+            "-r",
+            "1",
+            "-On",
+            "-Oe",
+            "-OU",
+            "-v2c",
+            "-c",
+            "public",
+            "-Ih",
+            "--",
+            "172.16.10.10",
+            "1.3.6.1.4.1.6574.1.5.1.0"
+          ],
+          "stdout": ".1.3.6.1.4.1.6574.1.5.1.0 = STRING: \"DS920+\"\n",
+          "stderr": "",
+          "exit_code": 0
+        }
+      ],
+      "entries": [
+        {
+          "device_id": "0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+          "system": {
+            "sys_name": "APNAS",
+            "sys_descr": "Linux APNAS 4.4.302+ #64570 SMP Thu Jul 20 00:06:38 CST 2023 x86_64",
+            "sys_uptime": 4622890,
+            "sys_object_id": ".1.3.6.1.4.1.8072.3.2.10"
+          },
+          "interfaces": [
+            {
+              "if_index": 1,
+              "if_type": 24,
+              "if_admin_status": 0,
+              "if_oper_status": 0,
+              "if_name": "lo",
+              "if_speed": 10000000,
+              "if_alias": ""
+            },
+            {
+              "if_index": 2,
+              "if_type": 6,
+              "if_admin_status": 0,
+              "if_oper_status": 0,
+              "if_name": "eth0",
+              "if_speed": 10000000000,
+              "if_alias": ""
+            }
+          ],
+          "interface_metrics": [
+            {
+              "if_index": 1,
+              "bytes_in": 5606529110052,
+              "packets_in": 2709943357,
+              "discards_in": 0,
+              "errors_in": 0,
+              "bytes_out": 5606529110052,
+              "packets_out": 2709943357,
+              "discards_out": 0,
+              "errors_out": 0,
+              "broadcast_in": 0,
+              "broadcast_out": 0
+            },
+            {
+              "if_index": 2,
+              "bytes_in": 684227329662,
+              "packets_in": 468374591,
+              "discards_in": 0,
+              "errors_in": 0,
+              "bytes_out": 48169043845,
+              "packets_out": 106866786,
+              "discards_out": 0,
+              "errors_out": 0,
+              "broadcast_in": 0,
+              "broadcast_out": 0
+            }
+          ],
+          "hc_counters": true,
+          "reads": {
+            "detect.1": {
+              "values": {
+                "1.3.6.1.4.1.6574.1.5.1.0": "DS920+"
+              }
+            }
+          }
+        },
+        {
+          "device_id": "0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+          "system": {
+            "sys_name": "APNAS",
+            "sys_descr": "Linux APNAS 4.4.302+ #64570 SMP Thu Jul 20 00:06:38 CST 2023 x86_64",
+            "sys_uptime": 4622890,
+            "sys_object_id": ".1.3.6.1.4.1.8072.3.2.10"
+          },
+          "interfaces": [
+            {
+              "if_index": 1,
+              "if_type": 24,
+              "if_admin_status": 0,
+              "if_oper_status": 0,
+              "if_name": "lo",
+              "if_speed": 10000000,
+              "if_alias": ""
+            },
+            {
+              "if_index": 2,
+              "if_type": 6,
+              "if_admin_status": 0,
+              "if_oper_status": 0,
+              "if_name": "eth0",
+              "if_speed": 10000000000,
+              "if_alias": ""
+            }
+          ],
+          "interface_metrics": [
+            {
+              "if_index": 1,
+              "bytes_in": 5606529110052,
+              "packets_in": 2709943357,
+              "discards_in": 0,
+              "errors_in": 0,
+              "bytes_out": 5606529110052,
+              "packets_out": 2709943357,
+              "discards_out": 0,
+              "errors_out": 0,
+              "broadcast_in": 0,
+              "broadcast_out": 0
+            },
+            {
+              "if_index": 2,
+              "bytes_in": 684227329662,
+              "packets_in": 468374591,
+              "discards_in": 0,
+              "errors_in": 0,
+              "bytes_out": 48169043845,
+              "packets_out": 106866786,
+              "discards_out": 0,
+              "errors_out": 0,
+              "broadcast_in": 0,
+              "broadcast_out": 0
+            }
+          ],
+          "hc_counters": true,
+          "cached": true
+        }
+      ]
+    }
+  ]
+}
