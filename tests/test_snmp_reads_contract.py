@@ -131,7 +131,7 @@ def test_example_matches_the_design():
 
 
 def test_agent_min_version_is_the_release_that_reads():
-    assert CONTRACT["agent_min_version"] == "1.25.0"
+    assert CONTRACT["agent_min_version"] == "1.24.4"
 
 
 def test_fixture_is_ascii_and_bounded_by_the_agents_limits():
