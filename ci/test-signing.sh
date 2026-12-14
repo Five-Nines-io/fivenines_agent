@@ -2684,9 +2684,13 @@ sed -n '/^write_sudoers_rules()/,/^}/p' "$ROOT/fivenines_common.sh" \
   | sed "s|/proc/mdstat|$SUD/mdstat|g; s|/sys/class/nvme|$SUD/nvme-class|g; s|/etc/sudoers.d|$SUD/sudoers.d|g; s|/etc/sudoers|$SUD/sudoers|g" \
   > "$SUD/write.sh"
 # Runs the rewritten write_sudoers_rules, mdadm and nvme the only tools found,
-# or no tool at all with $1 none.
+# no tool at all with $1 none, or all five with $1 all; under sudo with $2
+# empty, sudo-rs with $2 rs; a visudo that accepts everything with $3 empty,
+# or, with $3 notag, rejects what sudo-rs's rejects (NOLOG_OUTPUT, requiretty).
 md_rules_run() {
   _md_tools=${1:-}
+  _md_flavor=${2:-}
+  _md_visudo=${3:-}
   (
     # shellcheck source=/dev/null
     . "$SUD/write.sh"
@@ -2697,11 +2701,20 @@ md_rules_run() {
       case "$1" in
         mdadm) echo /sbin/mdadm ;;
         nvme) echo /usr/sbin/nvme ;;
+        smartctl) [ "$_md_tools" = all ] && echo /usr/sbin/smartctl ;;
+        fail2ban-client) [ "$_md_tools" = all ] && echo /usr/bin/fail2ban-client ;;
+        wg) [ "$_md_tools" = all ] && echo /usr/bin/wg ;;
         *) return 1 ;;
       esac
     }
     # shellcheck disable=SC2317,SC2329
-    visudo() { return 0; }
+    sudo_is_sudo_rs() { [ "$_md_flavor" = rs ]; }
+    # visudo -cf FILE.
+    # shellcheck disable=SC2317,SC2329
+    visudo() {
+      [ "$_md_visudo" = notag ] || return 0
+      ! grep -qe 'NOLOG_OUTPUT' -e 'requiretty' "$2"
+    }
     # shellcheck disable=SC2317,SC2329
     chown() { return 0; }
     # Not the host's own sudo -V.
@@ -2728,9 +2741,9 @@ check "--with-sudoers lets the account's commands run with no terminal, before i
 check "--with-sudoers holds nvme to version and smart-log, with an exact entry per controller listed" \
   "$(grep '/usr/sbin/nvme' "$SUD/sudoers.d/fivenines" 2>/dev/null | tr '\n' '|')" \
   "fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme version, /usr/sbin/nvme smart-log /dev/nvme0 -o json, /usr/sbin/nvme smart-log /dev/nvme12 -o json|fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme smart-log /dev/nvme[0-9] -o json, /usr/sbin/nvme smart-log /dev/nvme[1-9][0-9] -o json|"
-# Value: protects=the exact entries never share a line with a pattern, so a sudo-rs that refuses patterns in arguments (ad74f0a) rejects only the pattern line;
+# Value: protects=the exact entries never share a line with a pattern, so a visudo that refuses a pattern in arguments rejects only the pattern line;
 #   fails_when=the [0-9] or * entries go back on the line with --version / version;
-#   why_new=sudo-rs refusing a bracket is not released yet, so no image can show it; seam=as above; no_claim=which sudo-rs release refuses it
+#   why_new=no image of the matrix refuses a pattern line; seam=as above; no_claim=which sudo refuses it
 check "--with-sudoers puts every pattern on a line of its own, apart from the exact entries" \
   "$(grep '^fivenines' "$SUD/sudoers.d/fivenines" | grep -e ' --version' -e ' version' | grep -c '\[\|\*')|$(grep -c '^fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm --detail /dev/md\[0-9\], ' "$SUD/sudoers.d/fivenines")" "0|1"
 check "--with-sudoers gives md0 its exact --detail entry too, for sudo-rs" \
@@ -2738,6 +2751,24 @@ check "--with-sudoers gives md0 its exact --detail entry too, for sudo-rs" \
 check "--with-sudoers gives an md array named with a dash or a dot its exact --detail entry, and none to a name with a comma" \
   "$(grep '^fivenines' "$SUD/sudoers.d/fivenines" 2>/dev/null | grep -o ', /sbin/mdadm --detail /dev/md_[^,]*' | tr '\n' '|')|$(grep -c 'No sudoers entry for /dev/md_a,b' "$SUD/out")" \
   ", /sbin/mdadm --detail /dev/md_data-1|, /sbin/mdadm --detail /dev/md_home.0||1"
+# Value: protects=under sudo-rs no [0-9] line is written (0.2.13-0.2.15 accept it and never match it, 0.2.16 refuses it), every listed array and controller keeps its exact entry, fail2ban-client keeps its trailing "status *", no requiretty default is tried, and the wg rule loses NOLOG_OUTPUT only when its visudo refuses the tag;
+#   fails_when=the bracket lines come back under sudo-rs, the exact entries or "status *" go with them, the requiretty default is tried (and warned about) again, or the wg rule is not written there;
+#   why_new=a customer's sudo-rs 0.2.13 accepted the [0-9] lines and never matched them, and --with-sudoers never wrote its wg rule; seam=as above;
+#   no_claim=what sudo-rs itself matches (ci/test-sudo-mail.sh runs ubuntu:26.04's)
+md_rules_run all rs notag
+check "--with-sudoers under sudo-rs: no [0-9] line, no requiretty, the exact entries, status * and an untagged wg rule" \
+  "$(grep -c '\[' "$SUD/sudoers.d/fivenines")|$(grep -c 'requiretty' "$SUD/sudoers.d/fivenines")|$(grep -c 'rejects' "$SUD/out")|$(grep '^fivenines' "$SUD/sudoers.d/fivenines" | grep -e mdadm -e nvme -e fail2ban -e wg | tr '\n' '|')" \
+  "0|0|0|fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme version, /usr/sbin/nvme smart-log /dev/nvme0 -o json, /usr/sbin/nvme smart-log /dev/nvme12 -o json|fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm --version, /sbin/mdadm --detail /dev/md0, /sbin/mdadm --detail /dev/md_data-1, /sbin/mdadm --detail /dev/md_home.0|fivenines ALL=(ALL) NOPASSWD: /usr/bin/fail2ban-client version, /usr/bin/fail2ban-client status|fivenines ALL=(ALL) NOPASSWD: /usr/bin/fail2ban-client status *|fivenines ALL=(root) NOPASSWD: /usr/bin/wg show all dump|"
+md_rules_run all rs
+check "--with-sudoers under a sudo-rs whose visudo takes NOLOG_OUTPUT keeps the tag" \
+  "$(grep -c '^fivenines ALL=(root) NOPASSWD:NOLOG_OUTPUT: /usr/bin/wg show all dump$' "$SUD/sudoers.d/fivenines")" "1"
+# Value: protects=a sudo (not sudo-rs) whose visudo refuses NOLOG_OUTPUT gets no wg rule, never one its I/O log could record the keys of the dump through;
+#   fails_when=the untagged fallback runs whatever the sudo;
+#   why_new=the fallback is new; seam=as above; no_claim=that any sudo of the matrix refuses the tag (none does)
+md_rules_run all "" notag
+check "--with-sudoers under sudo never drops NOLOG_OUTPUT: no wg rule when the tag is refused, and the [0-9] lines are kept" \
+  "$(grep -c 'wg show all dump' "$SUD/sudoers.d/fivenines")|$(grep -c "visudo rejects 'fivenines ALL=(root) NOPASSWD:NOLOG_OUTPUT: /usr/bin/wg show all dump'" "$SUD/out")|$(grep -c '^fivenines .*\[0-9\]' "$SUD/sudoers.d/fivenines")" \
+  "0|1|2"
 # Value: protects=a rerun that finds no tool it may grant withdraws the file an earlier run wrote, whose rules may name a tool that is no longer root's alone;
 #   fails_when=the no-rule branch leaves /etc/sudoers.d/fivenines in place;
 #   why_new=the check above writes a file; seam=as above; no_claim=an operator's file, which the marker check before it already leaves alone

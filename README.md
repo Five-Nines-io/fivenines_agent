@@ -948,7 +948,6 @@ For full monitoring capabilities, add the following to `/etc/sudoers.d/fivenines
 
 ```
 Defaults:fivenines always_set_home
-Defaults:fivenines !requiretty
 fivenines ALL=(ALL) NOPASSWD: /usr/sbin/smartctl
 fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme version
 fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme smart-log /dev/nvme[0-9] -o json, /usr/sbin/nvme smart-log /dev/nvme[1-9][0-9] -o json
@@ -964,25 +963,58 @@ fivenines ALL=(ALL) NOPASSWD: /usr/bin/fail2ban-client status *
 fivenines ALL=(root) NOPASSWD:NOLOG_OUTPUT: /usr/bin/wg show all dump
 ```
 
-Every entry with a pattern (`[0-9]`, `*`) is on a line of its own. sudo-rs
-(the default sudo from Ubuntu 25.10) matches no `[0-9]` class, and its
-releases after 0.2.15 refuse a pattern in a command's arguments altogether,
-which makes its `visudo` reject the whole line. With sudo-rs, leave those
-lines out and list each device instead: `/sbin/mdadm --detail /dev/md0`,
-`/usr/sbin/nvme smart-log /dev/nvme0 -o json`, one more when a device
-appears. Without `fail2ban-client status *`, the agent reads the fail2ban
-summary but no jail.
+Without `fail2ban-client status *`, the agent reads the fail2ban summary but
+no jail.
 
-The first `Defaults` line gives the commands the account runs through sudo
-root's `HOME`: `fail2ban-client` is a Python script, and where sudo keeps the
+The `Defaults` line gives the commands the account runs through sudo root's
+`HOME`: `fail2ban-client` is a Python script, and where sudo keeps the
 caller's `HOME` (Ubuntu before 19.10, or `env_keep += HOME`) Python would run
-the files the account put in its own `~/.local` as root. The second matters
-on an older RHEL/CentOS 7 whose `/etc/sudoers` still sets `Defaults
-requiretty`: sudo then refuses every command run without a terminal, which is
-how the agent runs them. It does nothing where requiretty is not set. sudo
-applies `Defaults` lines in the order it reads them, so it works where
-requiretty is set before the `#includedir` line (as that RHEL 7 file does),
-not where a file read after `/etc/sudoers.d/fivenines` sets it again.
+the files the account put in its own `~/.local` as root.
+
+On an older RHEL/CentOS 7 whose `/etc/sudoers` still sets `Defaults
+requiretty`, also add:
+
+```
+Defaults:fivenines !requiretty
+```
+
+requiretty makes sudo refuse every command run without a terminal, which is
+how the agent runs them. sudo applies `Defaults` lines in the order it reads
+them, so this works where requiretty is set before the `#includedir` line (as
+that RHEL 7 file does), not where a file read after
+`/etc/sudoers.d/fivenines` sets it again. Leave it out everywhere else, and
+always under sudo-rs: sudo-rs has no requiretty, its `visudo` refuses the
+line, and then saves nothing at all.
+
+**sudo-rs** (Ubuntu's default sudo from 25.10, 26.04 LTS included; `sudo -V`
+prints `sudo-rs <version>`) reads three of these rules differently:
+
+- It matches no `[0-9]` class in a command's arguments. Releases 0.2.13 to
+  0.2.15 accept the two `[0-9]` lines but compare them as written, so they
+  never match and RAID and NVMe stop reporting; 0.2.16 and later refuse them.
+  Leave them out and list each array and NVMe controller instead
+  (`cat /proc/mdstat`, `ls /sys/class/nvme`), one more entry when a device
+  appears.
+- A lone `*` as the last argument means "any further arguments" (from
+  0.2.13), so `fail2ban-client status *` works as it is.
+- It has no I/O log, and its `visudo` refuses the `NOLOG_OUTPUT` tag: write
+  the WireGuard rule without it.
+
+For a host with arrays `md0` and `md127` and one NVMe controller:
+
+```
+Defaults:fivenines always_set_home
+fivenines ALL=(ALL) NOPASSWD: /usr/sbin/smartctl
+fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme version, /usr/sbin/nvme smart-log /dev/nvme0 -o json
+fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm --version, /sbin/mdadm --detail /dev/md0, /sbin/mdadm --detail /dev/md127
+fivenines ALL=(ALL) NOPASSWD: /usr/bin/fail2ban-client version, /usr/bin/fail2ban-client status
+fivenines ALL=(ALL) NOPASSWD: /usr/bin/fail2ban-client status *
+fivenines ALL=(root) NOPASSWD: /usr/bin/wg show all dump
+```
+
+sudo-rs's `visudo` saves nothing when one line of the file is refused, so
+check it with `sudo visudo -cf /etc/sudoers.d/fivenines`.
+`--with-sudoers` (below) detects sudo-rs and writes these rules itself.
 
 The mdadm and fail2ban rules name the commands the agent runs, and nothing
 else: a rule for the bare command would let the account run code as root
@@ -1021,7 +1053,8 @@ prints the interface private key and every peer's preshared key, and sudo's
 I/O log would capture that output to disk before the agent ever sees it. The
 agent itself never stores or transmits those keys. Keep the tag even if you do
 not log I/O today -- it costs nothing and survives someone enabling it later.
-(Needs sudo 1.8.7+, which every supported distribution ships.)
+(Needs sudo 1.8.7+, which every supported distribution ships. sudo-rs has no
+I/O log and refuses the tag; see above.)
 
 The installer can write these rules for you, with `--with-sudoers` on
 `fivenines_setup.sh` (a new installation, or a move with `--from-user`) or on
@@ -1031,7 +1064,9 @@ The installer can write these rules for you, with `--with-sudoers` on
 wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers
 ```
 
-It writes `/etc/sudoers.d/fivenines` with the rules above for each of
+It writes `/etc/sudoers.d/fivenines` with the rules above, plus the
+`!requiretty` line under sudo (it can come from an included file or LDAP, and
+does nothing where requiretty is not set), for each of
 smartctl, nvme, mdadm, fail2ban-client and wg installed on the host, naming the
 path sudo itself runs: the first one found in this host's `secure_path`, as
 `sudo -V` reports it (on RHEL-family hosts `/sbin:/bin:/usr/sbin:/usr/bin`,
@@ -1045,10 +1080,12 @@ controller `/sys/class/nvme` lists, on the line without patterns. An array
 created later needs the command run again when its name is not
 `md0`-`md999`, and under sudo-rs whatever its name, as does a controller
 under sudo-rs; otherwise the agent's read of it is refused, which on Debian
-and Ubuntu mails root.
-Each line is checked with the host's `visudo` on its own, and one this sudo
-rejects (a pattern line, under sudo-rs) is left out with a warning rather
-than written. A `/etc/sudoers.d/fivenines` you wrote
+and Ubuntu mails root. Under sudo-rs it writes no `!requiretty` line and no `[0-9]` line (the exact
+entries above are all sudo-rs can match), keeps `fail2ban-client status *`,
+and writes the WireGuard rule without `NOLOG_OUTPUT` when its `visudo`
+refuses the tag; under sudo a refused tag means no WireGuard rule, never one
+without it. Each line is checked with the host's `visudo` on its own, and one
+it rejects is left out with a warning rather than written. A `/etc/sudoers.d/fivenines` you wrote
 yourself is never touched: the installer marks its own with a first comment
 line, and `fivenines_uninstall.sh` removes only a marked one. Each
 `--with-sudoers` run rewrites a marked file, and removes it when none of the
@@ -2262,6 +2299,8 @@ read-only command and denies `wg set` and everything else. The agent process
 itself gets no capability. `NOLOG_OUTPUT` keeps the dump -- which contains the
 interface private key and every peer preshared key -- out of sudo's I/O log on
 hosts that enable one; see [Full Monitoring](#full-monitoring-recommended).
+Under sudo-rs, which has no I/O log and whose `visudo` refuses the tag, write
+`fivenines ALL=(root) NOPASSWD: /usr/bin/wg show all dump`.
 
 Until 1.17.6 the bundled systemd unit granted
 `AmbientCapabilities=CAP_NET_ADMIN` instead. That line is gone: it applied to
