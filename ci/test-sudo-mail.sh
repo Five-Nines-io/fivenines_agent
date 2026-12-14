@@ -349,7 +349,7 @@ else
       echo "    FAIL --with-sudoers: no $tool rule written"; fail=1
     fi
   done
-  if [ "$flavor" = sudo ] && ! grep -qx 'fivenines ALL=(root) NOPASSWD:NOLOG_OUTPUT: /usr/bin/wg show all dump' /etc/sudoers.d/fivenines; then
+  if [ "$flavor" = sudo ] && ! grep -qxE 'fivenines ALL=\(root\) NOPASSWD:NOLOG_OUTPUT: /[^ ]*/wg show all dump' /etc/sudoers.d/fivenines; then
     echo "    FAIL --with-sudoers: sudo's wg rule lost its NOLOG_OUTPUT tag"; fail=1
   fi
   old_ifs=$IFS
