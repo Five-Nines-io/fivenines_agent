@@ -570,6 +570,27 @@ sudo_secure_path() {
     printf '%s' "$secure_path"
 }
 
+# Whether the sudo this host runs is sudo-rs (Ubuntu's default from 25.10),
+# whose sudoers dialect differs from sudo's in what write_sudoers_rules
+# writes: no requiretty and no NOLOG_OUTPUT tag (its visudo refuses both
+# lines, and it has no I/O log for the tag to keep a dump out of), and no
+# bracket class in a command's arguments ([0-9] is compared as written, so it
+# never matches, from 0.2.13 to 0.2.15, and is refused from 0.2.16). sudo-rs
+# prints "sudo-rs <version>" for -V, sudo "Sudo version <version>". sudo-rs
+# reads no LDAP, so its -V cannot hang; sudo's is bounded like
+# sudo_secure_path, and a sudo that does not answer is taken for sudo.
+sudo_is_sudo_rs() {
+    sudo_version=$( { if command -v timeout > /dev/null 2>&1; then
+            LC_ALL=C timeout 10 sudo -V
+        else
+            LC_ALL=C sudo -V
+        fi; } 2>/dev/null | sed -n '1p')
+    case "$sudo_version" in
+        "sudo-rs" | "sudo-rs "*) return 0 ;;
+    esac
+    return 1
+}
+
 # sudoers_tool_path TOOL [SECURE_PATH]: the path a rule for TOOL names, or
 # nothing and a non-zero status when TOOL is not installed, or when anyone but
 # root could change what that path runs (root_only_chain): a rule there would
@@ -657,7 +678,18 @@ write_sudoers_rules() {
     # agent's included. Written whether or not one is set here: it can come
     # from an included file or from LDAP, and does nothing where none is. A
     # user's Defaults apply after the global ones, whatever the file order.
-    for sudoers_defaults in "Defaults:fivenines always_set_home" "Defaults:fivenines !requiretty"; do
+    # Not under sudo-rs, which has no requiretty: its visudo refuses the line.
+    sudoers_rs=0
+    sudoers_defaults_lines="Defaults:fivenines always_set_home|Defaults:fivenines !requiretty"
+    if sudo_is_sudo_rs; then
+        sudoers_rs=1
+        sudoers_defaults_lines="Defaults:fivenines always_set_home"
+        print_success "This host's sudo is sudo-rs: no requiretty default and no [0-9] pattern are written, and each array and NVMe controller listed now gets its own entry."
+    fi
+    sudoers_ifs=$IFS
+    IFS='|'
+    for sudoers_defaults in $sudoers_defaults_lines; do
+        IFS=$sudoers_ifs
         rm -f "$sudoers_one"
         printf '%s\n' "$sudoers_defaults" > "$sudoers_one" && chmod 440 "$sudoers_one"
         if visudo -cf "$sudoers_one" > /dev/null 2>&1; then
@@ -667,6 +699,7 @@ write_sudoers_rules() {
             print_warning "This host's visudo rejects '${sudoers_defaults}': not written."
         fi
     done
+    IFS=$sudoers_ifs
     sudoers_rules=0
     sudoers_secure_path=$(sudo_secure_path)
     for sudoers_tool in smartctl nvme mdadm fail2ban-client wg; do
@@ -675,10 +708,12 @@ write_sudoers_rules() {
         # arguments is held to the argv the agent runs. sudo matches a
         # wildcard across argument boundaries, so a pattern that must not
         # reach a further argument has no '*'. Entries with a pattern ([0-9],
-        # *) go on a line of their own ($sudoers_patterns), checked alone:
-        # sudo-rs matches no [0-9] class, and refuses any pattern in a
-        # command's arguments since ad74f0a (after 0.2.15), so its visudo
-        # rejects that line, never the exact entries beside it.
+        # *) go on a line of their own ($sudoers_patterns), checked alone, so
+        # a visudo that rejects a pattern rejects that line, never the exact
+        # entries beside it. Under sudo-rs no [0-9] line is written at all: a
+        # sudo-rs before 0.2.16 accepts it and never matches it, which would
+        # read as a rule that works. Its trailing lone '*' (any further
+        # arguments, from 0.2.13) is kept: fail2ban-client status *.
         sudoers_patterns=""
         case "$sudoers_tool" in
             mdadm)
@@ -692,10 +727,12 @@ write_sudoers_rules() {
                 # refused on every collection, and on Debian and Ubuntu sudo
                 # mails root each refusal. One created later needs this run
                 # again. Every array listed gets its exact entry, md0 too:
-                # sudo-rs (Ubuntu 25.10 on) matches no [0-9] class, so there
+                # under sudo-rs (Ubuntu 25.10 on), which gets no [0-9] line,
                 # only the arrays listed now can be read.
                 sudoers_rule="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} --version"
-                sudoers_patterns="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} --detail /dev/md[0-9], ${sudoers_path} --detail /dev/md[0-9][0-9], ${sudoers_path} --detail /dev/md[0-9][0-9][0-9]"
+                if [ "$sudoers_rs" -eq 0 ]; then
+                    sudoers_patterns="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} --detail /dev/md[0-9], ${sudoers_path} --detail /dev/md[0-9][0-9], ${sudoers_path} --detail /dev/md[0-9][0-9][0-9]"
+                fi
                 # One array name per line, never a space (awk prints the first
                 # field), so the words are the names.
                 # shellcheck disable=SC2013
@@ -715,10 +752,12 @@ write_sudoers_rules() {
                 # for as /dev/nvme[0-9] and /dev/nvme[1-9][0-9]. A bare rule
                 # allows format, sanitize and firmware commands, which erase or
                 # reflash a drive. Every controller the kernel lists gets its
-                # exact entry too: sudo-rs matches no [0-9] class, so there one
+                # exact entry too: under sudo-rs, which gets no [0-9] line, one
                 # added later needs this run again.
                 sudoers_rule="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} version"
-                sudoers_patterns="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} smart-log /dev/nvme[0-9] -o json, ${sudoers_path} smart-log /dev/nvme[1-9][0-9] -o json"
+                if [ "$sudoers_rs" -eq 0 ]; then
+                    sudoers_patterns="fivenines ALL=(ALL) NOPASSWD: ${sudoers_path} smart-log /dev/nvme[0-9] -o json, ${sudoers_path} smart-log /dev/nvme[1-9][0-9] -o json"
+                fi
                 for sudoers_nvme in /sys/class/nvme/nvme*; do
                     sudoers_nvme=${sudoers_nvme##*/}
                     case "$sudoers_nvme" in
@@ -738,8 +777,19 @@ write_sudoers_rules() {
             wg)
                 # The exact argv wireguard.py runs, never wg alone, which would
                 # let the agent reconfigure every tunnel. NOLOG_OUTPUT keeps
-                # the keys the dump prints out of an I/O log.
+                # the keys the dump prints out of an I/O log. sudo-rs has no
+                # I/O log, and its visudo refuses the tag ("ignored by
+                # sudo-rs"), so there, and only there, the rule goes without
+                # it when the tagged one is refused; a sudo refusing the tag
+                # gets no wg rule rather than one its I/O log could record.
                 sudoers_rule="fivenines ALL=(root) NOPASSWD:NOLOG_OUTPUT: ${sudoers_path} show all dump"
+                if [ "$sudoers_rs" -eq 1 ]; then
+                    rm -f "$sudoers_one"
+                    printf '%s\n' "$sudoers_rule" > "$sudoers_one" && chmod 440 "$sudoers_one"
+                    if ! visudo -cf "$sudoers_one" > /dev/null 2>&1; then
+                        sudoers_rule="fivenines ALL=(root) NOPASSWD: ${sudoers_path} show all dump"
+                    fi
+                fi
                 ;;
             *)
                 # smartctl: the agent passes options and a device that vary by

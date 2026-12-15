@@ -275,6 +275,20 @@ elif [ "$rc" -ne 0 ]; then
 else
   if visudo -c >/dev/null 2>&1; then echo "    ok   --with-sudoers: visudo -c is clean"
   else echo "    FAIL --with-sudoers: visudo -c"; visudo -c; fail=1; fi
+  # sudo_is_sudo_rs tells the two apart: under sudo-rs no line it would
+  # refuse or never match is even tried (requiretty, a [0-9] class), so the
+  # run warns about nothing.
+  if ( . /src/fivenines_common.sh; sudo_is_sudo_rs ); then detected=sudo-rs; else detected=sudo; fi
+  if [ "$detected" = "$flavor" ]; then echo "    ok   --with-sudoers: sudo_is_sudo_rs reads this sudo as $detected"
+  else echo "    FAIL --with-sudoers: sudo_is_sudo_rs reads this $flavor as $detected"; fail=1; fi
+  if [ "$flavor" = sudo-rs ]; then
+    if grep -q 'rejects' /tmp/with-sudoers.out; then
+      echo "    FAIL --with-sudoers under sudo-rs: a line was rejected"; fail=1
+    else echo "    ok   --with-sudoers under sudo-rs: no line rejected"; fi
+    if grep -q '\[' /etc/sudoers.d/fivenines; then
+      echo "    FAIL --with-sudoers under sudo-rs: a [0-9] line, which sudo-rs never matches, was written"; fail=1
+    else echo "    ok   --with-sudoers under sudo-rs: no [0-9] line"; fi
+  fi
   if grep -qx 'Defaults:fivenines always_set_home' /etc/sudoers.d/fivenines; then
     echo "    ok   --with-sudoers: the account's commands get root's HOME"
   elif [ "$flavor" = sudo-rs ]; then
@@ -311,14 +325,15 @@ else
       clear_mails
     fi
   elif [ "$flavor" = sudo-rs ]; then
-    echo "    info --with-sudoers: this sudo's visudo rejects !requiretty (sudo-rs has no requiretty)"
+    echo "    ok   --with-sudoers: no !requiretty line (sudo-rs has no requiretty, and its visudo refuses the line)"
   else
     echo "    FAIL --with-sudoers: no !requiretty line"; fail=1
   fi
   # Per tool, what the agent runs. A tool gets an exact line and, for mdadm,
   # nvme and fail2ban-client, a line of patterns, each written whole or not at
-  # all: real sudo must take all five tools; sudo-rs may reject the wg rule
-  # (no NOLOG_OUTPUT tag) and, after 0.2.15, every pattern line.
+  # all: every sudo must take all five tools. Under sudo-rs the wg rule goes
+  # without NOLOG_OUTPUT (its visudo refuses the tag, and it has no I/O log),
+  # and only fail2ban-client keeps a pattern line (a trailing "status *").
   allowed=""
   for tool in smartctl nvme mdadm fail2ban-client wg; do
     case $tool in
@@ -330,14 +345,13 @@ else
     esac
     if grep -qE "NOPASSWD:.* [^ ]*/$tool( |\$)" /etc/sudoers.d/fivenines; then
       allowed="$allowed|$argvs"
-    elif [ "$flavor" = sudo-rs ] && [ "$tool" = wg ]; then
-      # sudo-rs has no NOLOG_OUTPUT tag. Every other tool keeps at least its
-      # exact line, the patterns being on a line of their own.
-      echo "    info --with-sudoers: this sudo's visudo rejects the $tool rule, so it is not written"
     else
       echo "    FAIL --with-sudoers: no $tool rule written"; fail=1
     fi
   done
+  if [ "$flavor" = sudo ] && ! grep -qxE 'fivenines ALL=\(root\) NOPASSWD:NOLOG_OUTPUT: /[^ ]*/wg show all dump' /etc/sudoers.d/fivenines; then
+    echo "    FAIL --with-sudoers: sudo's wg rule lost its NOLOG_OUTPUT tag"; fail=1
+  fi
   old_ifs=$IFS
   IFS='|'
   for argv in ${allowed#|}; do
@@ -345,11 +359,6 @@ else
     want=$(printf '%s' "$argv" | sed 's|^/[^ ]*/||')
     out=$(sudo_as_fivenines "$argv")
     if [ "$out" = "$want" ]; then echo "    ok   --with-sudoers: fivenines runs $argv"
-    elif [ "$flavor" = sudo-rs ] && [ "$argv" = "/usr/bin/fail2ban-client status sshd" ] \
-      && ! grep -qF '/usr/bin/fail2ban-client status *' /etc/sudoers.d/fivenines; then
-      # Only the pattern line allows a jail, and a sudo-rs that refuses
-      # patterns rejected it: the agent then reads the summary but no jail.
-      echo "    info --with-sudoers: this sudo-rs rejects the status * line, so no jail is read"
     else echo "    FAIL --with-sudoers: fivenines cannot run $argv: '$out' $(cat /tmp/sudo.err)"; fail=1; fi
   done
   IFS=$old_ifs
