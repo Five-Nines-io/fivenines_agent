@@ -753,12 +753,10 @@ jobs:
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
-          # TODO: Remove allow_failure when rockylinux:10 image is GA and tests pass
           - distro: rockylinux:10
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
-            allow_failure: "1"
           - distro: fedora:latest
             binary: linux-amd64
             runner: ubuntu-latest
