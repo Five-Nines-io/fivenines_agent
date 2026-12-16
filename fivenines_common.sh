@@ -875,22 +875,19 @@ write_sudoers_rules() {
 # allows besides, and the local sudoers files that hold it: a rule line
 # (continuation lines joined, a comment dropped) for fivenines, ALL or a group
 # of the account, where the path starts a command (after "=", ":", ",", a
-# runas list or an option such as CWD=) with nothing, a lone "*", a "," or a
-# ":" after it; a file whose rule is not for fivenines alone is named with its
-# user list, since removing that rule takes it from the others too. Another
-# account's rule or an alias naming the same tool is not counted: told to
-# remove it, the operator would take another program's access and leave the
-# agent's. sudo reads no name in /etc/sudoers.d with a dot or a trailing "~".
-# Then the fix: on UNRAID, the flash file the README keeps the rules in (the
-# update script refuses UNRAID, and the next boot copies that file back over
-# /etc/sudoers.d/fivenines); else --with-sudoers, only where it can write
-# (find; sudo ships visudo, which a root shell reached through su without -
-# may not find on its PATH), after deleting /etc/sudoers.d/fivenines when that
-# file holds every one of these rules, and only beside no such file or one
-# that loses nothing to the installer's (comments, the two Defaults lines
-# write_sudoers_rules writes and fivenines rules naming only the five tools it
-# grants; write_sudoers_rules replaces a file with the marker and never writes
-# over another); and the README's rules.
+# runas list or an option such as CWD= after a runas list or a tag) with
+# nothing, a lone "*", a "," or a ":" after it; a file whose rule is not for
+# fivenines alone is named with its user list, since removing that rule takes
+# it from the others too. Another account's rule or an alias naming the same
+# tool is not counted: told to remove it, the operator would take another
+# program's access and leave the agent's. sudo reads no name in /etc/sudoers.d
+# with a dot or a trailing "~". Then the fix: on UNRAID, the flash file the
+# README keeps the rules in (the update script refuses UNRAID, and the next
+# boot copies that file back over /etc/sudoers.d/fivenines); beside an
+# /etc/sudoers.d/fivenines of the operator's (no marker), the README's rules,
+# by hand: write_sudoers_rules never writes over it, and deleting it could
+# take rules this function does not read; else --with-sudoers, where it can
+# write a file sudo reads, and the README's rules.
 warn_unpinned_sudoers_rules() {
     command -v sudo > /dev/null 2>&1 || return 0
     id fivenines > /dev/null 2>&1 || return 0
@@ -924,8 +921,6 @@ warn_unpinned_sudoers_rules() {
         print_warning "Recommended: narrow a sudo rule that gives the fivenines account more than the agent needs (the agent works as it is)."
     fi
     unpinned_groups=" $(id -Gn fivenines 2>/dev/null) "
-    unpinned_files=""
-    unpinned_elsewhere=""
     for unpinned_path do
         case "$unpinned_path" in
             */mdadm)
@@ -985,86 +980,35 @@ warn_unpinned_sudoers_rules() {
                 }
                 END { exit !found }' "$unpinned_file" 2>/dev/null) || continue
             unpinned_where="${unpinned_where:+${unpinned_where}; }${unpinned_file}${unpinned_for:+, a rule for ${unpinned_for}}"
-            case " $unpinned_files " in
-                *" $unpinned_file "*) ;;
-                *) unpinned_files="${unpinned_files:+${unpinned_files} }${unpinned_file}" ;;
-            esac
         done
-        [ -n "$unpinned_where" ] || unpinned_elsewhere=1
         printf '    %s\n' "- ${unpinned_path}, with any arguments (${unpinned_where:-not found in /etc/sudoers or /etc/sudoers.d: an alias, an included file, LDAP or sssd}). The agent runs only ${unpinned_runs}; any arguments also let the account ${unpinned_also}."
     done
     if [ "${SYSTEM_TYPE:-}" = "unraid" ]; then
         printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} in /boot/config/fivenines-sudoers (or /boot/config/go, wherever you keep ${unpinned_it}) with the rules of ${readme_rules}, then run the line you added to /boot/config/go once more (the README's UNRAID section)."
         return 0
     fi
-    if ! command -v find > /dev/null 2>&1; then
-        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules} (--with-sudoers cannot write them here: it needs find)."
+    # Anything at /etc/sudoers.d/fivenines but a regular file starting with
+    # the marker is the operator's (only a regular file is read: head would
+    # wait on a FIFO): write_sudoers_rules never writes over it, and what else
+    # it grants is not read here, so it is never offered for deletion.
+    if { [ -e /etc/sudoers.d/fivenines ] || [ -L /etc/sudoers.d/fivenines ]; } \
+        && { [ ! -f /etc/sudoers.d/fivenines ] \
+            || ! head -n 1 /etc/sudoers.d/fivenines 2>/dev/null | grep -qxF "$sudoers_marker"; }; then
+        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules}."
         return 0
     fi
-    # --with-sudoers writes /etc/sudoers.d/fivenines only where there is none
-    # or one that starts with the marker, and replacing or deleting it loses
-    # nothing only when it holds comments, the two Defaults lines
-    # write_sudoers_rules writes and fivenines rules whose every command is
-    # one of the five tools it grants.
-    if [ ! -e /etc/sudoers.d/fivenines ] && [ ! -L /etc/sudoers.d/fivenines ]; then
-        unpinned_fix=remove
-    elif [ -f /etc/sudoers.d/fivenines ] && awk '
-            /^[ \t]*([#@]include|#[0-9])/ { bad = 1; exit }
-            /^[ \t]*#/ && line == "" { next }
-            {
-                line = line " " $0
-                if (sub(/\\$/, "", line)) next
-                s = line
-                line = ""
-                sub(/[ \t]#([^0-9].*)?$/, "", s)
-                gsub(/[ \t]*,[ \t]*/, ",", s)
-                cnt = split(s, word, " ")
-                if (cnt == 0 || (cnt == 2 && word[1] == "Defaults:fivenines" \
-                    && (word[2] == "always_set_home" || word[2] == "!requiretty")))
-                    next
-                tags = s
-                gsub(/[A-Z_]+:/, "", tags)
-                if (word[1] != "fivenines" || index(tags, ":")) { bad = 1; exit }
-                sub(/^[^=]*=/, "", s)
-                n = split(s, cmd, ",")
-                for (k = 1; k <= n; k++) {
-                    c = cmd[k]
-                    do {
-                        c0 = c
-                        sub(/^[ \t]+/, "", c)
-                        sub(/^\([^)]*\)/, "", c)
-                        sub(/^[A-Z_]+:/, "", c)
-                        sub(/^[A-Z_]+=[^ \t]*/, "", c)
-                    } while (c != c0)
-                    split(c, w, " ")
-                    t = w[1]
-                    sub(/.*\//, "", t)
-                    if (w[1] !~ /^\// || t !~ /^(smartctl|nvme|mdadm|fail2ban-client|wg)$/) { bad = 1; exit }
-                }
-            }
-            END { exit bad }' /etc/sudoers.d/fivenines 2>/dev/null; then
-        if [ -z "$unpinned_elsewhere" ] && [ "$unpinned_files" = "/etc/sudoers.d/fivenines" ]; then
-            unpinned_fix=delete
-        elif head -n 1 /etc/sudoers.d/fivenines 2>/dev/null | grep -qxF "$sudoers_marker"; then
-            unpinned_fix=remove
-        else
-            unpinned_fix=readme
-        fi
-    else
-        unpinned_fix=readme
+    # What write_sudoers_rules needs to write a file sudo reads. visudo is
+    # also looked for where sudo installs it: a root shell reached through su
+    # without - may not have sbin on its PATH, and the update command below
+    # runs under sudo, whose secure_path has it.
+    if ! command -v find > /dev/null 2>&1 \
+        || { ! command -v visudo > /dev/null 2>&1 && [ ! -x /usr/sbin/visudo ] && [ ! -x /sbin/visudo ]; } \
+        || [ ! -d /etc/sudoers.d ] \
+        || ! grep -Eq '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d/?[[:space:]]*$' /etc/sudoers 2>/dev/null; then
+        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules} (--with-sudoers cannot write them here: it needs find, visudo and an /etc/sudoers.d that /etc/sudoers includes)."
+        return 0
     fi
-    case "$unpinned_fix" in
-        delete)
-            printf '    %s\n' "To narrow ${unpinned_it}, delete /etc/sudoers.d/fivenines and let the installer write the rules the agent needs:"
-            ;;
-        remove)
-            printf '    %s\n' "To narrow ${unpinned_it}, remove ${unpinned_it} and let the installer write the rules the agent needs:"
-            ;;
-        *)
-            printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules}."
-            return 0
-            ;;
-    esac
+    printf '    %s\n' "To narrow ${unpinned_it}, remove ${unpinned_it} and let the installer write the rules the agent needs:"
     printf '      %s\n' "wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers"
     printf '    %s\n' "or replace ${unpinned_it} by hand with the rules of ${readme_rules}."
     return 0
