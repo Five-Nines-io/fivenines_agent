@@ -83,6 +83,10 @@ else
   tail -20 "$DEPS_LOG" 2>/dev/null | sed 's/^/  | /' || true
   echo "--- end output ---"
 fi
+# Which sudo and which coreutils this image tests: Ubuntu ships sudo-rs and
+# the Rust coreutils by default since 25.10.
+echo "sudo: $(sudo --version 2>&1 | head -n 1)"
+echo "coreutils: $(cat --version 2>&1 | head -n 1)"
 
 # Background process PID (for cleanup)
 MOCK_PID=""

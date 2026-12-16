@@ -728,11 +728,24 @@ jobs:
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
+          - distro: ubuntu:24.04
+            binary: linux-amd64
+            runner: ubuntu-latest
+            skip_ldd: "0"
+          # Ubuntu's default sudo is sudo-rs since 25.10 (a customer runs 26.04).
+          - distro: ubuntu:26.04
+            binary: linux-amd64
+            runner: ubuntu-latest
+            skip_ldd: "0"
           - distro: debian:11
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
           - distro: debian:12
+            binary: linux-amd64
+            runner: ubuntu-latest
+            skip_ldd: "0"
+          - distro: debian:13
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
@@ -755,7 +768,19 @@ jobs:
             binary: linux-arm64
             runner: ubuntu-24.04-arm
             skip_ldd: "0"
+          - distro: ubuntu:24.04
+            binary: linux-arm64
+            runner: ubuntu-24.04-arm
+            skip_ldd: "0"
+          - distro: ubuntu:26.04
+            binary: linux-arm64
+            runner: ubuntu-24.04-arm
+            skip_ldd: "0"
           - distro: debian:12
+            binary: linux-arm64
+            runner: ubuntu-24.04-arm
+            skip_ldd: "0"
+          - distro: debian:13
             binary: linux-arm64
             runner: ubuntu-24.04-arm
             skip_ldd: "0"
