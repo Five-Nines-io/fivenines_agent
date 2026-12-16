@@ -119,7 +119,7 @@
     "upgrade": "Agent 1.24.4 onwards (absent before). What `apt-get dist-upgrade` would do now, from `LC_ALL=C apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade` run as the agent's user (a simulation: no lock, nothing installed, no apt-get update first). {hash, install, kept_back, phasing, truncated}, or null: the simulation failed (a non-zero exit: apt cannot plan, e.g. unmet dependencies or lists never fetched; or it timed out): what is pending is unknown, never 'nothing'. `hash`: as policy's. install: one per Inst line, sorted by name then arch, capped at 5,000 (truncated.install): {name, arch (as policy's), from (the installed version, null: a NEW package, e.g. a new kernel ABI pulled in by its metapackage), to (the version dist-upgrade would install), keys (policy's keys of the `to` version of that package: the suites offering it; [] when policy has no such row or version, which a policy truncated past this name can cause; null when policy is null)}. Removals (Remv lines) are not reported. kept_back: {name, arch} for each package apt lists under 'The following packages have been kept back:' (a held package with a newer candidate, an upgrade that would need a removal, a multi-arch sibling stuck at an older version), each once, sorted by name then arch, capped at 1,000 (truncated.kept_back). phasing: {name, arch} for each package listed under 'The following upgrades have been deferred due to phasing:' (apt 2.7+, Ubuntu 24.04 and later), each once, sorted by name then arch, capped at 1,000 (truncated.phasing): a phased update this host is not part of yet, which apt will install on its own later. apt 2.6 and older (Debian 12, Ubuntu 22.04's 2.4) print no such list and put a deferred phased update under kept_back: there phasing is [] and a phased update reads kept back. apt 3.0's `apt` spelling of both headers ('Not upgrading:', 'Not upgrading yet due to phasing:') is read too. truncated: {install, kept_back, phasing}. Full: prune rows that are gone, unless that list is truncated.",
     "journal_errors": "Present on Proxmox VE only (absent elsewhere). pveupdate's 'update apt database failed' lines of the last 48 h, newest first, capped at 50 (truncated.journal_errors, also true when journalctl's own 500-line read of the unit was full: an older failure may have been cut): {age_s, unit}, never the line itself. null: the journal cannot be read (no journal access, or the operator's journal_units.allow refuses pve-daily-update.service), which says nothing about failures. [] none.",
     "truncated": "{suites, components, targets_without_index, held, reboot_pkgs, dpkg_events, [journal_errors]}: true when that list was cut at its cap (components: some suite's components list, capped at 32). A truncated list prunes nothing and forbids a bare 0. dpkg_events is append only and never prunes anyway: true there means more events follow in the next payloads (dpkg_events_contract.cap). policy and upgrade carry their own truncated (a boolean for policy, {install, kept_back, phasing} for upgrade).",
-    "dpkg_events": "Step 3 (agent #351). The package changes dpkg logged that the server has not stored yet, oldest first, read from /var/log/dpkg.log and its rotated files (dpkg.log.1, dpkg.log.N.gz); history.log is never read. One event per `install`, `upgrade`, `remove` or `purge` line of the log: {key, time, transaction, action, name, arch, from, to}. `time`: the line's local time converted to UTC with the host's zone rules (dpkg_events_contract.time), ISO 8601 UTC to the second. `transaction`: the UTC time of the first line of the dpkg runs the event belongs to (one apt command: a dpkg run that starts more than 120 s after the line before it opens a new transaction); group events by (host, transaction) for a chart mark or an incident line. A transaction can arrive over several payloads (the cap, or a read during an apt run), always under the same id. `action`: install (from null), upgrade, downgrade, reinstall (dpkg logs all three as `upgrade`; the agent compares from and to with dpkg's rules), remove and purge (to null; purging a removed package is a second event). `name` and `arch` split dpkg's `name:arch` (arch null when the log names none; `all` is an arch). `from` and `to` are dpkg's versions as logged, epoch included. `key`: dpkg_events_contract.key. APPEND ONLY: insert each event, ignoring one whose key is already stored for the host (unique index on (host, key)); never prune, never replace. []: nothing new since the last payload stored (or no dpkg log on the host): insert nothing. null: the log could not be read this time (a file or directory unreadable, a damaged .gz, a file over 64 MiB decompressed, /etc/localtime unreadable, or a rotation during the read): insert nothing and assume nothing about changes in the window; the agent kept its cursor, so the events come in a later payload, unless they leave the 7-day window first. A list cut at 5,000 events: truncated.dpkg_events is true, the rest follows (dpkg_events_contract.cap). Absent: an agent that predates it."
+    "dpkg_events": "Step 3 (agent #351). The package changes dpkg logged that the server has not stored yet, oldest first, read from /var/log/dpkg.log and its rotated files (dpkg.log.1, dpkg.log.N.gz); history.log is never read. One event per `install`, `upgrade`, `remove` or `purge` line of the log: {key, time, transaction, action, name, arch, from, to}. `time`: the line's local time converted to UTC with the host's zone rules (dpkg_events_contract.time), ISO 8601 UTC to the second. `transaction`: the UTC time of the first line of the dpkg runs the event belongs to (one apt command: a dpkg run that starts more than 120 s after the line before it opens a new transaction); group events by (host, transaction) for a chart mark or an incident line. A transaction can arrive over several payloads (the cap, or a read during an apt run), always under the same id. `action`: install (from null), upgrade, downgrade, reinstall (dpkg logs all three as `upgrade`; the agent compares from and to with dpkg's rules), remove and purge (to null; purging a removed package is a second event). `name` and `arch` split dpkg's `name:arch` (arch null when the log names none; `all` is an arch). `from` and `to` are dpkg's versions as logged, epoch included. `key`: dpkg_events_contract.key. APPEND ONLY: insert each event, ignoring one whose key is already stored for the host (unique index on (host, key)); never prune, never replace. []: nothing new since the last payload stored (or no dpkg log on the host): insert nothing. null: the log could not be read this time (a file or directory unreadable, a damaged .gz, a file over 64 MiB decompressed, /etc/localtime unreadable, or a rotation during the read): insert nothing and assume nothing about changes in the window; the agent kept its cursor, so the events come in a later payload, unless they leave the 7-day window first. The agent moves past the events it sent only on the acknowledgment (dpkg_events_contract.ack): until then every payload sends them again, under the same keys. A list cut at its cap (5,000 events or 1,500,000 bytes of JSON): truncated.dpkg_events is true, the rest follows (dpkg_events_contract.cap). Absent: an agent that predates it."
   },
   "string_contract": "Every string is UTF-8 with invalid bytes replaced and NUL removed, capped at 256 characters (dist, component, identifier, architecture, language and update_package_lists at 64). The server scrubs again at ingest.",
   "scenarios": {
@@ -19788,7 +19788,7 @@
       "about": "SYNTHETIC (step 3): a Europe/Paris host read on 2026-10-26 at 12:00 UTC whose dpkg logs rotated twice that week. dpkg.log.2.gz holds a transaction older than 7 days (not sent) and one at 15:29:58 on 19 October (CEST, 13:29:58Z, sent). dpkg.log.1 crosses the night of 25 October: tzdata upgraded at 02:50 CEST (00:50:11Z), then htop installed at 02:10 CET, the second pass of the repeated hour (01:10:06Z, not 00:10:06Z). dpkg.log holds a downgrade and a reinstall (dpkg logs both as `upgrade`), then, five minutes later, a new transaction removing and purging htop (two events), and a last line still being written (not read). history.log is present and never read. The rest is never_updated_checks_off's.",
       "inputs": "tests/fixtures/apt_state/dpkg_dst_rotation/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "2832f1aa18479026da562107676ade065a39015c4a5ffcc9611d9198030ad22f",
+        "hash": "ed584c26e3d2dd76c238041a8f1c928adc21505715a1e3a312d17f83e2b4fd92",
         "status": "ok",
         "suites": [],
         "targets_without_index": [
@@ -19958,7 +19958,7 @@
         "upgrade": null,
         "dpkg_events": [
           {
-            "key": "dc7a9aeb28e6c0f7f5623babaeb63b3dc8e76d58c1d3b3f85b2b71be2e21b59e",
+            "key": "98fd9b15266414a74b0e03a066aaf60f1d7987f402d86a2d493a68562cb0e352",
             "time": "2026-10-19T13:29:59Z",
             "transaction": "2026-10-19T13:29:58Z",
             "action": "install",
@@ -19968,7 +19968,7 @@
             "to": "1.6-2.1"
           },
           {
-            "key": "dfe030d0b7d0afc20a62b5b8c959b30968df99022b46f48e16e85e80f78104a1",
+            "key": "3110904e3c5173a73113057dd1338c0fd95093e4ef4a943615b180215bcef8bb",
             "time": "2026-10-19T13:30:00Z",
             "transaction": "2026-10-19T13:29:58Z",
             "action": "install",
@@ -19978,7 +19978,7 @@
             "to": "1.6-2.1"
           },
           {
-            "key": "1e9089f6e2635093e376e7a860668b67ca28e4f0db19d0fd59e528178c5160ed",
+            "key": "6119da66246d73c7d3d2b62d748d67194741b9168991a3df758a1da2305ada5a",
             "time": "2026-10-25T00:50:11Z",
             "transaction": "2026-10-25T00:50:10Z",
             "action": "upgrade",
@@ -19988,7 +19988,7 @@
             "to": "2025b-0+deb12u2"
           },
           {
-            "key": "64165e200455f5e7393be89df1371bd78ed9ce6602ed71ec68464efed5097baf",
+            "key": "dcf6fb4090fab143dd07e401f639a5296d4061d802f272abee441486c99c4079",
             "time": "2026-10-25T01:10:06Z",
             "transaction": "2026-10-25T01:10:05Z",
             "action": "install",
@@ -19998,7 +19998,7 @@
             "to": "3.2.2-2"
           },
           {
-            "key": "01ab9e57ae0958c3faa66ba2cb47846e54da0d91aa857d21edc6fafa0500c088",
+            "key": "5bca18fc2eeba19883c92d2a1c1cac2e2d5d9183ac2a6f6af26384ba9e145202",
             "time": "2026-10-26T08:15:01Z",
             "transaction": "2026-10-26T08:15:00Z",
             "action": "downgrade",
@@ -20008,7 +20008,7 @@
             "to": "7.88.1-10+deb12u12"
           },
           {
-            "key": "94b00b0c320b0b6ede8dce4b00a8a7aed1ef8ed08f5f1f1d391089a65a84d1a8",
+            "key": "b97e96f483080bf12ef0759920f6126d57648baed41cec31f0788ea3bf0e9bc8",
             "time": "2026-10-26T08:15:02Z",
             "transaction": "2026-10-26T08:15:00Z",
             "action": "reinstall",
@@ -20018,7 +20018,7 @@
             "to": "7.2-1+deb12u1"
           },
           {
-            "key": "8f79ebc887e2e73f47d336993370e361c6ba48b60ae4e9de9dea8c121eb472f2",
+            "key": "9e11167baab21a1c3c4e7cf91a131605b434cd184a275b33b3f886ed4204762c",
             "time": "2026-10-26T08:20:00Z",
             "transaction": "2026-10-26T08:20:00Z",
             "action": "remove",
@@ -20028,7 +20028,7 @@
             "to": null
           },
           {
-            "key": "c05819b22f58702a828c9634844e9259ca0644530af695faedd14f6feb277121",
+            "key": "a99f339971c3082c963f32e07f176d183c86b453052c047852311d997cf2f382",
             "time": "2026-10-26T08:20:01Z",
             "transaction": "2026-10-26T08:20:00Z",
             "action": "purge",
@@ -20051,20 +20051,44 @@
   },
   "_step2_note": "policy and upgrade (agent #350, APT.8) ship in 1.24.4; agent_min_version stays 1.24.3, the release that ships the collector: treat their absence as an agent that predates them. Their scenario inputs were recorded on GitHub-hosted runners (runs 47335222322 and 47336355805): debian_bookworm, ubuntu_noble_phasing and pve_bookworm whole; the apt-get -s dist-upgrade and apt-cache policy outputs of the three older scenarios were recorded by apt 2.6.2 against their own lists.",
   "dpkg_events_contract": {
-    "key": "sha256 (lowercase hex) of the UTF-8 of five fields joined by a newline: the event's `time` as shipped (ISO 8601 UTC), dpkg's action word as logged (install, upgrade, remove or purge: a downgrade or a reinstall is `upgrade`), the package as logged (`name:arch`, or the name alone in a log without arches), and the old and the new version as logged (`<none>` where dpkg wrote it: an install's old version, a removal's new one). One log line read twice gives one key: after an agent reinstall, a lost or stale cursor or a payload posted twice, the unique index on (host, key) drops the copy. The key carries no host: index it per host (two hosts cloned from one image share their old log lines). key_examples are dpkg_dst_rotation's htop install and curl downgrade.",
+    "key": "sha256 (lowercase hex) of the UTF-8 of five fields joined by a newline: the line's timestamp AS LOGGED (dpkg.log's local `YYYY-MM-DD HH:MM:SS`, never the converted `time`, so a host whose /etc/localtime changed between two reads keeps its keys), dpkg's action word as logged (install, upgrade, remove or purge: a downgrade or a reinstall is `upgrade`), the package as logged (`name:arch`, or the name alone in a log without arches), and the old and the new version as logged (`<none>` where dpkg wrote it: an install's old version, a removal's new one). One log line read twice gives one key: after an agent reinstall, a lost or stale cursor, an unacknowledged payload or one posted twice, the unique index on (host, key) drops the copy. The key carries no host: index it per host (two hosts cloned from one image share their old log lines). Two lines alike to the second in the two passes of a repeated DST hour share a key (one event kept). key_examples are dpkg_dst_rotation's htop install (logged 02:10:06 CET, shipped 01:10:06Z) and curl downgrade.",
     "key_examples": [
       {
-        "key_string": "2026-10-25T01:10:06Z\ninstall\nhtop:amd64\n<none>\n3.2.2-2",
-        "key": "64165e200455f5e7393be89df1371bd78ed9ce6602ed71ec68464efed5097baf"
+        "key_string": "2026-10-25 02:10:06\ninstall\nhtop:amd64\n<none>\n3.2.2-2",
+        "key": "dcf6fb4090fab143dd07e401f639a5296d4061d802f272abee441486c99c4079"
       },
       {
-        "key_string": "2026-10-26T08:15:01Z\nupgrade\ncurl:amd64\n7.88.1-10+deb12u14\n7.88.1-10+deb12u12",
-        "key": "01ab9e57ae0958c3faa66ba2cb47846e54da0d91aa857d21edc6fafa0500c088"
+        "key_string": "2026-10-26 09:15:01\nupgrade\ncurl:amd64\n7.88.1-10+deb12u14\n7.88.1-10+deb12u12",
+        "key": "5bca18fc2eeba19883c92d2a1c1cac2e2d5d9183ac2a6f6af26384ba9e145202"
       }
     ],
     "time": "dpkg writes its local time without an offset. The agent converts each line with /etc/localtime's rules (the file dpkg itself reads; none means UTC, as in glibc), DST included. In the hour a fall-back repeats, a line whose first-pass time would go back before the previous line's is read in the second pass, so the log stays in order (dpkg_dst_rotation: htop installed at 02:10 CET reads 01:10:06Z, after tzdata at 02:50 CEST, 00:50:11Z). Known limits: a lone line of the repeated hour, with no earlier line of the same pass, reads as the first pass (an hour early), and a line written before the host's zone changed converts with the new rules; either can give a second key for one change only when a read without the cursor starts there. `tz` names the zone for display only.",
-    "cursor": "Agent-owned, never sent: <config_dir>/dpkg_log_cursor (/etc/fivenines_agent/dpkg_log_cursor for the system installation, the user's config dir for a user one), mode 0600, JSON {version, dev, ino, head, offset, time, transaction}: the file it stopped in (device, inode, sha256 of its first line), the byte offset past the last line read, that line's UTC time and the open transaction. Written only after the server answered the payload, or the unchanged message, with a 200 and a JSON object body, through a temp file (dpkg_log_cursor.tmp) and a rename. The next read resumes there while that file is still listed (logrotate renames dpkg.log to dpkg.log.1, keeping its inode); otherwise (compressed meanwhile, copytruncate, edited) it reads every file again and keeps the lines from the cursor's time on (lines of that second come again; their keys drop them). No cursor (a new host, an agent reinstall, a lost config dir, a move between the user and the system installation): the last 7 days. No event older than 7 days is ever sent, whatever the cursor says. --dry-run neither reads nor writes it.",
-    "cap": "At most 5,000 events a payload, the OLDEST first: truncated.dpkg_events is true, the cursor stops after the last event sent, and the agent reads and posts again 10 minutes later instead of the hour, until a read is not cut. A transaction cut there goes on in the next payload under the same id.",
+    "ack": {
+      "rule": "The agent moves its cursor past the events it sent ONLY on a 200 whose JSON object has \"status\": \"ok\" AND \"dpkg_events\": \"stored\". The server sends that acknowledgment to a full payload whose dpkg_events it stored (all of them, the duplicates it ignored included; [] and null included: nothing to store is stored), and to an unchanged message ({hash, unchanged: true}) when the payload stored under that hash carried its events. It never sends it with an answer that stores nothing ({\"status\": \"ignored\", ...}: a body over the server's cap, an unknown hash, contract drift, a host gone). Any other answer, a server that predates dpkg_events ({\"status\": \"ok\"} alone) included, leaves the cursor where it is: the next read sends the same events again under the same keys, until acknowledged or out of the 7-day window. So an agent may ship before the server that stores the events: it keeps them for 7 days.",
+      "acknowledged": {
+        "status": "ok",
+        "dpkg_events": "stored"
+      },
+      "not_acknowledged": [
+        {
+          "status": "ok"
+        },
+        {
+          "status": "ok",
+          "changed": true
+        },
+        {
+          "status": "ignored",
+          "reason": "body_too_large"
+        }
+      ]
+    },
+    "cursor": "Agent-owned, never sent: <config_dir>/dpkg_log_cursor (/etc/fivenines_agent/dpkg_log_cursor for the system installation, the user's config dir for a user one), mode 0600, JSON {version, dev, ino, head, offset, time, transaction}: the file it stopped in (device, inode, sha256 of its first line), the byte offset past the last line read, that line's UTC time and the open transaction. Written only on the acknowledgment (ack), through a temp file (dpkg_log_cursor.tmp) and a rename. The next read resumes there while that file is still listed (logrotate renames dpkg.log to dpkg.log.1, keeping its inode); otherwise (compressed meanwhile, copytruncate, edited) it reads every file again and keeps the lines from the cursor's time on (lines of that second come again; their keys drop them). No cursor (a new host, an agent reinstall, a lost config dir, a move between the user and the system installation): the last 7 days. No event older than 7 days is ever sent, whatever the cursor says. --dry-run neither reads nor writes it.",
+    "cap": {
+      "rule": "At most 5,000 events and at most 1,500,000 bytes of their JSON a payload, the OLDEST first: truncated.dpkg_events is true, the cursor stops (once acknowledged) after the last event sent, and the agent reads and posts again 10 minutes later instead of the hour, until a read is not cut. A transaction cut there goes on in the next payload under the same id.",
+      "bytes_at_cap": 1500000,
+      "measured": "json.dumps as the agent's synchronizer serializes it (', ' and ': ' separators, ASCII escapes), before gzip: 241 bytes an event on dpkg_dst_rotation, 246 on a Debian 12 host's real log (478 events), 305 for a long real one (a backports cloud kernel's headers); 5,000 real-shaped events are 1,228,606 bytes (265,204 gzipped at level 6). One event with every field at its scrub cap (name 256, arch 64, versions 256) is 1,047 bytes, 5,000 of them 5.2 MB: hence the byte budget, which bounds what dpkg_events adds to the inflated /apt_state body at 1,500,000 bytes (plus the key and truncated.dpkg_events, ~40 bytes), whatever the fields. Raise the server's body cap by 1,500,000."
+    },
     "dry_run": "--dry-run prints the events of the last 5 transactions of the last 7 days (truncated.dpkg_events true when it left older ones out); nothing is posted.",
     "never": "No field of history.log (Requested-By, Commandline), no file name or path, nothing of a log line beyond the fields above."
   },

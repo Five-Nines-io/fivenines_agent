@@ -110,6 +110,56 @@ def test_dpkg_event_key_examples():
     assert {e["key"] for e in examples} < keys
 
 
+def test_dpkg_event_keys_read_the_time_as_logged():
+    """The key hashes dpkg.log's local timestamp, not the shipped UTC time."""
+    contract = CONTRACT["dpkg_events_contract"]
+    events = SCENARIOS["dpkg_dst_rotation"]["payload"]["dpkg_events"]
+    by_key = {e["key"]: e for e in events}
+    for example in contract["key_examples"]:
+        logged = example["key_string"].split("\n")[0]
+        assert logged != by_key[example["key"]]["time"]
+    htop = contract["key_examples"][0]
+    assert htop["key_string"].startswith("2026-10-25 02:10:06\n")
+    assert by_key[htop["key"]]["time"] == "2026-10-25T01:10:06Z"
+
+
+@pytest.mark.parametrize("unchanged", [False, True])
+def test_dpkg_cursor_moves_only_on_the_acknowledgment(tmp_path, unchanged):
+    """The answers the contract lists: only the acknowledgment moves the
+    cursor, for a full payload and for an unchanged ping; anything else
+    sends the same events again."""
+    ack = CONTRACT["dpkg_events_contract"]["ack"]
+    payload = SCENARIOS["dpkg_dst_rotation"]["payload"]
+    config = {"apt_state_hash": payload["hash"]} if unchanged else {}
+    answers = list(ack["not_acknowledged"]) + [ack["acknowledged"]]
+    sent = []
+
+    def send(message):
+        sent.append(message)
+        return answers.pop(0)
+
+    worker = apt_state.AptStateWorker(send)
+    worker.update({"apt": True}, False)
+    with replayed("dpkg_dst_rotation", tmp_path), mock.patch.object(
+        apt_state, "apt_available", return_value=True
+    ), mock.patch.object(apt_state, "checks_enabled", return_value=False):
+        for _ in range(len(ack["not_acknowledged"])):
+            assert worker.cycle(config, False) is True
+            assert not os.path.exists(worker._dpkg_log.cursor_path)
+        worker.cycle(config, False)
+        assert os.path.exists(worker._dpkg_log.cursor_path)
+        # Acknowledged: the next read has nothing new.
+        assert worker._dpkg_log.read(
+            apt_state._now(),
+            apt_state._path(apt_state.DPKG_LOG),
+            apt_state._path(apt_state.LOCALTIME),
+        ) == ([], False)
+    if unchanged:
+        assert all(m == {"hash": payload["hash"], "unchanged": True} for m in sent)
+    else:
+        assert all(m["dpkg_events"] == payload["dpkg_events"] for m in sent)
+
+
 def test_history_log_is_never_read(tmp_path):
     """The scenario's history.log names a user and a command line: neither
     may ship, and the file is never opened."""

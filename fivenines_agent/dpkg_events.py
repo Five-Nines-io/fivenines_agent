@@ -28,18 +28,24 @@ The cursor is the agent's own: `<config_dir>/dpkg_log_cursor` (owner-only,
 written through a temp file and os.replace) holds the file it stopped in (its
 device, inode and the sha256 of its first line), the byte offset past the
 last line read, the UTC time of that line and the open transaction. It is
-written only once the server stored the payload (`commit`). The next read
+written only once the server says it stored the events (`acknowledged`:
+a 200 whose JSON object reads {"status": "ok", "dpkg_events": "stored"}, which
+only a server that stores them sends; any other answer, an "ignored" one or
+a server that predates the events included, leaves the cursor, and the same
+events are read again, under the same keys). The next read
 resumes there when that file is still listed (dpkg.log, or dpkg.log.1 after a
 rotation: a rename keeps the inode); otherwise (compressed meanwhile, lost,
 copytruncate) it reads every file again and keeps the lines from the cursor's
 time on, and with no cursor at all (the first run, a reinstall, a deleted
 config dir) the last BACKFILL seconds (7 days). Either way an event older
-than 7 days is never sent. Each event carries `key`, the sha256 of its UTC
-time, dpkg's action word, the package as logged (`name:arch`) and the two
-versions as logged, so a line read twice has one key: the server inserts
-ignoring duplicates.
+than 7 days is never sent. Each event carries `key`, the sha256 of the
+line's timestamp as logged (local time, never the converted one: a zone
+changed between two reads must not mint a new key), dpkg's action word, the
+package as logged (`name:arch`) and the two versions as logged, so a line
+read twice has one key: the server inserts ignoring duplicates.
 
-A read sends at most MAX_EVENTS events, the oldest first, and the cursor
+A read sends at most MAX_EVENTS events and MAX_EVENTS_BYTES of their JSON
+(the server caps the /apt_state body), the oldest first, and the cursor
 stops after the last one sent: `truncated` says the rest follows in the next
 posts, which the worker sends 10 minutes apart until it is drained.
 """
@@ -61,11 +67,20 @@ from fivenines_agent.env import restrict_to_owner
 from fivenines_agent.scrub import scrub_str
 
 CURSOR_FILE = "dpkg_log_cursor"
+# What the server answers once it stored the events: the only answer that
+# moves the cursor.
+ACK_FIELD = "dpkg_events"
+ACK_VALUE = "stored"
 CURSOR_VERSION = 1
 # The first run (no cursor) reads this far back; no event older is sent.
 BACKFILL = 7 * 86400
 # Events a payload carries at most; the cursor stops after the last one.
 MAX_EVENTS = 5000
+# ... and at most this many bytes of their JSON, as the synchronizer
+# serializes it (json.dumps, ", " between events). An event is ~245 bytes
+# on real logs (5,000: ~1.23 MB), ~1,050 with every field at its cap: this
+# bounds what the events add to the /apt_state body whatever their fields.
+MAX_EVENTS_BYTES = 1_500_000
 # --dry-run prints the events of the last transactions only.
 DRY_RUN_TRANSACTIONS = 5
 # A dpkg run starting more than this after the line before it opens a new
@@ -105,11 +120,21 @@ def _iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def event_key(time_iso, action, package, old, new):
-    """The idempotency key: sha256 (hex) of the UTC time, dpkg's action word,
-    the package as logged and both versions as logged (`<none>` included),
-    joined by newlines."""
-    text = "\n".join((time_iso, action, package, old, new))
+def acknowledged(response):
+    """True when the server's answer says it stored the dpkg events."""
+    return (
+        isinstance(response, dict)
+        and response.get("status") == "ok"
+        and response.get(ACK_FIELD) == ACK_VALUE
+    )
+
+
+def event_key(logged, action, package, old, new):
+    """The idempotency key: sha256 (hex) of the line's timestamp as logged
+    (`YYYY-MM-DD HH:MM:SS`, local time), dpkg's action word, the package as
+    logged and both versions as logged (`<none>` included), joined by
+    newlines."""
+    text = "\n".join((logged, action, package, old, new))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -139,7 +164,7 @@ def _upgrade_action(old, new):
     return "reinstall"
 
 
-def make_event(epoch, transaction, action, package, old, new):
+def make_event(logged, epoch, transaction, action, package, old, new):
     time_iso = _iso(epoch)
     name, _sep, arch = package.partition(":")
     old_v, new_v = _version(old), _version(new)
@@ -150,7 +175,7 @@ def make_event(epoch, transaction, action, package, old, new):
     else:
         kind, frm, to = action, old_v, None
     return {
-        "key": event_key(time_iso, action, package, old, new),
+        "key": event_key(logged, action, package, old, new),
         "time": time_iso,
         "transaction": _iso(transaction),
         "action": kind,
@@ -332,7 +357,8 @@ def lines(stream, start):
 
 
 def parse_line(line):
-    """(naive local datetime, words) of a dpkg.log line, None otherwise."""
+    """(naive local datetime, words, the timestamp as logged) of a dpkg.log
+    line, None otherwise."""
     if line is None:
         return None
     match = _STAMP.match(line)
@@ -346,7 +372,7 @@ def parse_line(line):
     words = line[rest:].decode("utf-8", "replace").split()
     if not words:
         return None
-    return local, words
+    return local, words, line[: rest - 1].decode("ascii")
 
 
 # --- The cursor ---------------------------------------------------------------
@@ -442,8 +468,9 @@ class DpkgLog:
     """The events since the cursor.
 
     read() returns them and keeps the cursor past them in `pending`; commit()
-    writes it once the server stored the payload. With cursor_path None (a
-    --dry-run, or the contract replay) no cursor is read or written. newest:
+    writes it once the server acknowledged the events (`acknowledged`). With
+    cursor_path None (a --dry-run, or the contract replay) no cursor is read
+    or written. newest:
     keep the events of the last DRY_RUN_TRANSACTIONS transactions of the
     backfill window instead of the oldest MAX_EVENTS.
     """
@@ -482,7 +509,7 @@ class DpkgLog:
         return events, truncated
 
     def commit(self):
-        """The server stored what read() returned: move the cursor past it."""
+        """The server acknowledged what read() returned: move the cursor past it."""
         self.more = self.pending_truncated
         cursor, self.pending = self.pending, None
         if cursor is None or self.cursor_path is None:
@@ -525,6 +552,8 @@ class DpkgLog:
                 prev, transaction = cursor["time"], cursor["transaction"]
         events = deque(maxlen=MAX_EVENTS) if self.newest else []
         dropped = False
+        # "[]" plus each event and its ", ".
+        size = 2
         position = None
         stamp = epoch = None
         for index in range(first, len(logs)):
@@ -539,7 +568,7 @@ class DpkgLog:
                 if parsed is None:
                     position = (log_file, end)
                     continue
-                local, words = parsed
+                local, words, logged = parsed
                 if local != stamp:
                     stamp, epoch = local, to_utc(zone, local, prev)
                 action = words[0]
@@ -550,12 +579,16 @@ class DpkgLog:
                     opened = epoch
                 event = None
                 if action in CHANGE_ACTIONS and len(words) == 4 and epoch >= floor:
-                    event = make_event(epoch, opened, action, *words[1:])
+                    event = make_event(logged, epoch, opened, action, *words[1:])
                 if event is not None:
                     if self.newest:
                         dropped = dropped or len(events) == MAX_EVENTS
-                    elif len(events) == MAX_EVENTS:
-                        return events, True, _cursor(log_file, begin, prev, transaction)
+                    else:
+                        grown = size + len(json.dumps(event)) + 2
+                        if len(events) == MAX_EVENTS or grown > MAX_EVENTS_BYTES:
+                            cut = _cursor(log_file, begin, prev, transaction)
+                            return events, True, cut
+                        size = grown
                     events.append(event)
                 prev, transaction = epoch, opened
                 position = (log_file, end)

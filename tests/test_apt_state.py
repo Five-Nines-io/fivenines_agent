@@ -2241,10 +2241,11 @@ class FakeDpkgLog:
         self.more = self.truncated
 
 
-# Value: protects=the dpkg cursor moves only once the server answered a
-# payload (full or unchanged), never on an error, an unavailable message, a
-# failed send or nothing sent; fails_when=commit moves before the send or on
-# any message; why_new=step 3 cursor rule (agent #351); seam=the send
+# Value: protects=the dpkg cursor moves only once the server said it stored
+# the events ({"status": "ok", "dpkg_events": "stored"}) for a full payload or
+# an unchanged ping, never on "ignored", a plain ok (a server that predates
+# them), an error, an unavailable message, a failed send or nothing sent;
+# fails_when=commit moves on any 200; why_new=step 3 cursor rule (agent #351); seam=the send
 # function; no_claim=the cursor file itself (tests/test_dpkg_events.py).
 def test_worker_cycle_commits_the_dpkg_cursor_only_after_a_stored_payload(
     monkeypatch,
@@ -2253,12 +2254,21 @@ def test_worker_cycle_commits_the_dpkg_cursor_only_after_a_stored_payload(
     worker = apt_state.AptStateWorker(lambda m: responses.pop(0))
     dpkg = FakeDpkgLog()
     worker._dpkg_log = dpkg
+    stored = {"status": "ok", "dpkg_events": "stored"}
+    full = {"hash": "h", "status": "ok"}
+    unchanged = {"hash": "h", "unchanged": True}
     for message, response, commits in (
-        ({"hash": "h", "status": "ok"}, None, 0),
-        ({"status": "error", "reason": "busy"}, {}, 0),
-        ({"status": "unavailable"}, {}, 0),
-        ({"hash": "h", "status": "ok"}, {}, 1),
-        ({"hash": "h", "unchanged": True}, {}, 2),
+        (full, None, 0),
+        ({"status": "error", "reason": "busy"}, stored, 0),
+        ({"status": "unavailable"}, stored, 0),
+        # Answered, not stored: a body over the server's cap, an unknown
+        # hash, a host gone.
+        (full, {"status": "ignored", "reason": "body_too_large"}, 0),
+        # A server that predates the events stores the rest, drops them.
+        (full, {"status": "ok", "changed": True}, 0),
+        (unchanged, {"status": "ok", "changed": False}, 0),
+        (full, stored, 1),
+        (unchanged, stored, 2),
     ):
         monkeypatch.setattr(worker, "message", lambda c, j, m=message: m)
         responses.append(response)

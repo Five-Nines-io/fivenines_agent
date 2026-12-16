@@ -120,7 +120,7 @@ def keys(events):
 def test_event_key_is_the_documented_recipe():
     import hashlib
 
-    fields = ("2026-12-16T06:25:02Z", "upgrade", "nginx:amd64", "1.0", "1.1")
+    fields = ("2026-12-16 07:25:02", "upgrade", "nginx:amd64", "1.0", "1.1")
     assert (
         dpkg_events.event_key(*fields)
         == hashlib.sha256("\n".join(fields).encode()).hexdigest()
@@ -130,10 +130,14 @@ def test_event_key_is_the_documented_recipe():
 def test_make_event_actions():
     t = epoch("2026-12-16 06:25:02")
     tx = epoch("2026-12-16 06:25:00")
-    ev = dpkg_events.make_event(t, tx, "install", "jq:amd64", "<none>", "1.6-2.1")
+    # Logged at 07:25:02 local (UTC+1): the key reads the time as logged.
+    logged = "2026-12-16 07:25:02"
+    ev = dpkg_events.make_event(
+        logged, t, tx, "install", "jq:amd64", "<none>", "1.6-2.1"
+    )
     assert ev == {
         "key": dpkg_events.event_key(
-            "2026-12-16T06:25:02Z", "install", "jq:amd64", "<none>", "1.6-2.1"
+            logged, "install", "jq:amd64", "<none>", "1.6-2.1"
         ),
         "time": "2026-12-16T06:25:02Z",
         "transaction": "2026-12-16T06:25:00Z",
@@ -144,33 +148,47 @@ def test_make_event_actions():
         "to": "1.6-2.1",
     }
     # An install over leftover conffiles logs their version: not installed.
-    leftover = dpkg_events.make_event(t, tx, "install", "jq:amd64", "1.5", "1.6")
+    leftover = dpkg_events.make_event(
+        logged, t, tx, "install", "jq:amd64", "1.5", "1.6"
+    )
     assert leftover["from"] is None
     assert leftover["key"] != ev["key"]
 
     def action(old, new):
-        return dpkg_events.make_event(t, tx, "upgrade", "p:all", old, new)["action"]
+        return dpkg_events.make_event(logged, t, tx, "upgrade", "p:all", old, new)[
+            "action"
+        ]
 
     assert action("1:1.0-1", "1:1.0-2") == "upgrade"
     assert action("2.0", "1:1.0") == "upgrade"
     assert action("1.0-2", "1.0-1") == "downgrade"
     assert action("1.0~rc1", "1.0~rc1") == "reinstall"
     assert action("<none>", "1.0") == "upgrade"
-    removed = dpkg_events.make_event(t, tx, "remove", "libfoo1", "2.0", "<none>")
+    removed = dpkg_events.make_event(
+        logged, t, tx, "remove", "libfoo1", "2.0", "<none>"
+    )
     assert (removed["action"], removed["arch"], removed["from"], removed["to"]) == (
         "remove",
         None,
         "2.0",
         None,
     )
-    purged = dpkg_events.make_event(t, tx, "purge", "libfoo1:i386", "2.0", "<none>")
+    purged = dpkg_events.make_event(
+        logged, t, tx, "purge", "libfoo1:i386", "2.0", "<none>"
+    )
     assert (purged["action"], purged["arch"]) == ("purge", "i386")
 
 
 def test_make_event_scrubs_and_caps():
     t = epoch("2026-12-16 06:25:02")
     ev = dpkg_events.make_event(
-        t, t, "install", "x" * 300 + ":" + "a" * 100, "<none>", "1\x00"
+        "2026-12-16 06:25:02",
+        t,
+        t,
+        "install",
+        "x" * 300 + ":" + "a" * 100,
+        "<none>",
+        "1\x00",
     )
     assert len(ev["name"]) == dpkg_events.FIELD_MAX
     assert len(ev["arch"]) == dpkg_events.ARCH_MAX
@@ -365,11 +383,27 @@ def test_parse_line():
     assert dpkg_events.parse_line(b"garbage") is None
     assert dpkg_events.parse_line(b"2026-13-45 10:00:00 startup x") is None
     assert dpkg_events.parse_line(b"2026-12-16 10:00:00  ") is None
-    local, words = dpkg_events.parse_line(
+    local, words, logged = dpkg_events.parse_line(
         b"2026-12-16 10:00:00 upgrade p:amd64 1.0 1.\xff1"
     )
     assert local == datetime(2026, 12, 16, 10)
     assert words == ["upgrade", "p:amd64", "1.0", "1.\ufffd1"]
+    assert logged == "2026-12-16 10:00:00"
+
+
+def test_acknowledged():
+    assert dpkg_events.acknowledged({"status": "ok", "dpkg_events": "stored"})
+    for answer in (
+        None,
+        {},
+        [],
+        {"status": "ok"},
+        {"status": "ok", "changed": True},
+        {"status": "ignored", "reason": "too_large", "dpkg_events": "stored"},
+        {"status": "ok", "dpkg_events": "ignored"},
+        {"status": "ok", "dpkg_events": True},
+    ):
+        assert not dpkg_events.acknowledged(answer), answer
 
 
 # --- the cursor ---------------------------------------------------------------
@@ -571,6 +605,24 @@ def test_a_lost_cursor_sends_the_same_keys(tmp_path):
     assert len(set(keys(first))) == 3
 
 
+# Value: protects=a host whose zone changed between two reads (a lost
+# cursor, a reinstall) sends the same keys for the same lines, while `time`
+# follows the zone; fails_when=the key hashes the converted UTC time;
+# why_new=controller decision on the APT.11 contract (key on the time as
+# logged); seam=the zone file; no_claim=a line logged twice in one second.
+def test_a_zone_change_keeps_the_keys(tmp_path, paris):
+    host = Host(tmp_path)
+    host.write(
+        "dpkg.log",
+        apt_run(NOW - 2 * DAY, install("a"), ("remove", "b:all", "1", "<none>")),
+    )
+    utc, _ = host.read()
+    host.localtime = paris
+    local, _ = host.read()
+    assert keys(local) == keys(utc)
+    assert [e["time"] for e in local] != [e["time"] for e in utc]
+
+
 # Value: protects=a backfill or a dist-upgrade larger than the cap is sent
 # in order, cut after MAX_EVENTS, and drained over the next reads with no
 # event lost or repeated and its transaction id kept; fails_when=the cursor
@@ -596,6 +648,35 @@ def test_the_cap_is_drained_in_order(tmp_path):
         assert host.read() == ([], False)
     assert [e["name"] for e in seen] == [f"p{i}" for i in range(7)] + ["q0", "q1"]
     assert len({e["transaction"] for e in seen[:7]}) == 1
+
+
+# Value: protects=the events never add more than MAX_EVENTS_BYTES of JSON
+# to the /apt_state body, whatever their fields' length, and the rest is
+# drained like the count cap; fails_when=the byte budget is dropped or
+# counted on another serialization than the synchronizer's; why_new=
+# controller decision on the APT.11 contract (cap.bytes_at_cap, the server's
+# 6 MB body cap); seam=MAX_EVENTS_BYTES; no_claim=the gzip size.
+def test_the_byte_budget_cuts_like_the_count(tmp_path):
+    host = Host(tmp_path)
+    long = "v" * 300
+    host.write(
+        "dpkg.log",
+        apt_run(
+            NOW - DAY, *[("upgrade", f"p{i}:amd64", long, long + "1") for i in range(5)]
+        ),
+    )
+    whole, _ = host.read()
+    sizes = [len(json.dumps(e)) for e in whole]
+    budget = 2 + sizes[0] + sizes[1] + 4
+    seen = []
+    with mock.patch.object(dpkg_events, "MAX_EVENTS_BYTES", budget):
+        for expected in (2, 2, 1):
+            events, truncated = host.read_commit()
+            assert len(events) == expected
+            assert len(json.dumps(events)) <= budget
+            seen += events
+    assert truncated is False
+    assert seen == whole
 
 
 def test_a_cap_stop_inside_a_compressed_file_resumes_there(tmp_path):

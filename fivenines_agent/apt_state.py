@@ -2223,8 +2223,10 @@ class AptStateWorker(Thread):
             return False
         if message.get("status") == "unavailable":
             self._unavailable_sent_at = time.monotonic()
-        if "hash" in message:
-            # The server stored the payload (or holds it under that hash):
-            # the dpkg events it carried are not sent again.
+        if "hash" in message and dpkg_events.acknowledged(response):
+            # The server says it stored the dpkg events the payload (or the
+            # one stored under that hash) carried: they are not sent again.
+            # Any other answer ("ignored", or a server that predates them)
+            # keeps the cursor, and they are read again under their keys.
             self._dpkg_log.commit()
         return True
