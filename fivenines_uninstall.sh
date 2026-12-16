@@ -145,14 +145,6 @@ else
   echo "Skipping service management (test mode)"
 fi
 
-# Uninstall fivenines_agent (legacy pipx)
-if su - fivenines -s /bin/bash -c 'pipx list | grep -q fivenines_agent' 2>/dev/null; then
-  echo "Uninstalling fivenines_agent..."
-  su - fivenines -s /bin/bash -c 'pipx uninstall fivenines_agent' || true
-else
-  echo "fivenines_agent is not installed."
-fi
-
 # Remove the /etc/fivenines_agent directory
 if [ -d /etc/fivenines_agent ]; then
   echo "Removing /etc/fivenines_agent directory..."

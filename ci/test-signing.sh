@@ -2780,7 +2780,12 @@ check "--with-sudoers removes its earlier file when no tool may be granted any m
 # Value: protects=a bare mdadm or fail2ban-client rule sudo lists for the fivenines account is named at every install and update, a pinned one never;
 #   fails_when=a bare item at the end of a line, before a comma or right after another bare one is missed, or an item with arguments is named;
 #   why_new=new function; seam=sudo and id overridden; no_claim=real sudo's listing format (ci/test-sudo-mail.sh checks it)
-sed -n '/^warn_unpinned_sudoers_rules()/,/^}/p' "$ROOT/fivenines_common.sh" > "$SUD/unpinned.sh"
+# /etc/sudoers and /etc/sudoers.d rewritten to scratch ones, where the rules
+# are looked for.
+mkdir -p "$SUD/unp/sudoers.d"
+: > "$SUD/unp/sudoers"
+sed -n '/^warn_unpinned_sudoers_rules()/,/^}/p' "$ROOT/fivenines_common.sh" \
+  | sed "s|/etc/sudoers.d|$SUD/unp/sudoers.d|g; s|/etc/sudoers|$SUD/unp/sudoers|g" > "$SUD/unpinned.sh"
 # Prints what warn_unpinned_sudoers_rules says over the listing in $1.
 unpinned_run() {
   _listing=$1
@@ -2795,8 +2800,9 @@ unpinned_run() {
         'User fivenines may run the following commands on host:'
       cat "$_listing"
     }
+    # The account exists, and is in the groups fivenines and adm.
     # shellcheck disable=SC2317,SC2329
-    id() { return 0; }
+    id() { [ "$1" != "-Gn" ] || echo 'fivenines adm'; }
     # timeout runs the sudo above, not a sudo binary.
     # shellcheck disable=SC2317,SC2329
     timeout() { shift; "$@"; }
@@ -2814,13 +2820,146 @@ printf '%s\n' '    (ALL) NOPASSWD: /usr/sbin/smartctl' \
   '    (ALL) NOPASSWD: /usr/sbin/nvme version, /usr/sbin/nvme smart-log /dev/nvme[0-9] -o json, /usr/sbin/nvme smart-log /dev/nvme0 -o json' \
   '    (ALL) NOPASSWD: /usr/bin/fail2ban-client version, /usr/bin/fail2ban-client status, /usr/bin/fail2ban-client status *' \
   '    (root) NOPASSWD: NOLOG_OUTPUT: /usr/bin/wg show all dump' > "$SUD/pinned"
+# The tools a listing's rules name, one per line of the warning.
+unpinned_named() {
+  unpinned_run "$1" | sed -n 's|^    - \(/[^,]*\), with any arguments .*|\1|p' | tr '\n' ' '
+}
 check "the bare mdadm and fail2ban-client rules sudo lists are named, the pinned ones are not" \
-  "$(unpinned_run "$SUD/bare" | grep -c 'run /sbin/mdadm /usr/bin/fail2ban-client with any arguments')|$(unpinned_run "$SUD/adjacent" | grep -c 'run /sbin/mdadm /usr/bin/fail2ban-client with any arguments')|$(unpinned_run "$SUD/pinned")" "1|1|"
+  "$(unpinned_named "$SUD/bare")|$(unpinned_named "$SUD/adjacent")|$(unpinned_run "$SUD/pinned")" \
+  "/sbin/mdadm /usr/bin/fail2ban-client |/sbin/mdadm /usr/bin/fail2ban-client |"
 # Value: protects=the "mdadm *", "fail2ban-client *" and "nvme *" rules the fivenines settings page gave are named too, "smartctl *" (what --with-sudoers grants anyway) is not;
 #   fails_when=only a bare path counts as unpinned again, or a pinned "status *" item is named;
 #   why_new=those rules carry a trailing "*" the bare-path match missed; seam=as above; no_claim=real sudo's listing (ci/test-sudo-mail.sh)
 check "the settings page's starred mdadm, fail2ban-client and nvme rules are named, smartctl's is not" \
-  "$(unpinned_run "$SUD/starred" | grep -c 'run /usr/bin/fail2ban-client /usr/sbin/mdadm /usr/sbin/nvme with any arguments')" "1"
+  "$(unpinned_named "$SUD/starred")" "/usr/bin/fail2ban-client /usr/sbin/mdadm /usr/sbin/nvme "
+# Value: protects=the warning names only the risk of the tools it lists (an nvme rule alone said mdadm and fail2ban-client ran code as root, and read as a failed update), and the local file that holds each rule;
+#   fails_when=the risk sentences go back to one line for every tool, a commented-out line or a pinned entry is taken for the rule, or a name sudo skips in sudoers.d is searched;
+#   why_new=the warning used to name no file and every tool's risk; seam=sudo, id and the sudoers paths as above; no_claim=sudo's own reading of the files (an alias, an #include)
+printf '%s\n' '    (root) NOPASSWD: /usr/sbin/nvme *' '    (root) NOPASSWD: /usr/sbin/smartctl *' > "$SUD/nvme-only"
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/smartctl *' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' \
+  > "$SUD/unp/sudoers.d/fivenines"
+printf '%s\n' '# fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' 'fivenines ALL=(ALL) NOPASSWD: /usr/sbin/nvme version' \
+  > "$SUD/unp/sudoers"
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' > "$SUD/unp/sudoers.d/fivenines.bak"
+unpinned_run "$SUD/nvme-only" > "$SUD/unp/out"
+check "an nvme rule alone is named with its file and its own risk, and the fix deletes that file" \
+  "$(grep -c 'mdadm\|fail2ban\|as root' "$SUD/unp/out")|$(grep -c "^    - /usr/sbin/nvme, with any arguments ($SUD/unp/sudoers.d/fivenines)\. .*format, erase or reflash a drive\.\$" "$SUD/unp/out")|$(grep -c "^    To narrow it, delete $SUD/unp/sudoers.d/fivenines and let the installer" "$SUD/unp/out")|$(grep -c '^      wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers$' "$SUD/unp/out")" \
+  "0|1|1|1"
+# Value: protects=--with-sudoers is offered only where it can write its file: never beside an /etc/sudoers.d/fivenines of the operator's that the rule is not in (write_sudoers_rules leaves one alone), and a rule found in no local file says so;
+#   fails_when=the command is printed whatever /etc/sudoers.d/fivenines holds, or an unknown source prints an empty file list;
+#   why_new=as above; seam=as above; no_claim=LDAP or sssd themselves
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/bin/wg show all dump' > "$SUD/unp/sudoers.d/fivenines"
+printf '%s\n' '    (ALL) NOPASSWD: /sbin/mdadm' '    (root) NOPASSWD: /usr/bin/fail2ban-client *' > "$SUD/two"
+printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /usr/sbin/smartctl, /sbin/mdadm' > "$SUD/unp/sudoers"
+unpinned_run "$SUD/two" > "$SUD/unp/out"
+check "beside an operator's /etc/sudoers.d/fivenines only the README's rules are offered, and an unknown source is said" \
+  "$(grep -c "^    - /sbin/mdadm, with any arguments ($SUD/unp/sudoers)\. " "$SUD/unp/out")|$(grep -c "^    - /usr/bin/fail2ban-client, with any arguments (not found in $SUD/unp/sudoers or $SUD/unp/sudoers.d: an alias, " "$SUD/unp/out")|$(grep -c 'wget\|--with-sudoers' "$SUD/unp/out")|$(grep -c '^    To narrow them, replace them with the rules of the README' "$SUD/unp/out")" \
+  "1|1|0|1"
+# Value: protects=a bare mdadm or fail2ban-client rule is told with that tool's own commands and root risk, never nvme's drive risk;
+#   fails_when=a tool's case pattern stops matching (it falls to nvme's sentence) or two tools' sentences are swapped;
+#   why_new=only nvme's sentence is asserted above; seam=as above; no_claim=the wording beyond each tool's commands and risk
+check "mdadm and fail2ban-client are each told with their own commands and risk, not nvme's" \
+  "$(grep -c '^    - /sbin/mdadm, .* The agent runs only "mdadm --version" and "mdadm --detail"; any arguments also let the account run any program as root (mdadm --monitor --program)\.$' "$SUD/unp/out")|$(grep -c '^    - /usr/bin/fail2ban-client, .* The agent runs only "fail2ban-client version" and "fail2ban-client status"; any arguments also let the account run any command as root (a jail action)\.$' "$SUD/unp/out")|$(grep -c 'nvme\|reflash' "$SUD/unp/out")" \
+  "1|1|0"
+printf '%s\n' '# Managed by the fivenines agent installer (--with-sudoers)' > "$SUD/unp/sudoers.d/fivenines"
+unpinned_run "$SUD/two" > "$SUD/unp/out"
+check "with the installer's own /etc/sudoers.d/fivenines, --with-sudoers is offered after removing the rules" \
+  "$(grep -c '^    To narrow them, remove them and let the installer' "$SUD/unp/out")|$(grep -c -- '--with-sudoers$' "$SUD/unp/out")" "1|1"
+# Value: protects=the settings page's three rules, all in /etc/sudoers.d/fivenines, name that file once each and get the delete fix, under the plural header;
+#   fails_when=a file holding several rules is counted once per rule (the delete fix is lost), an editor's "~" backup is searched, or the header goes;
+#   why_new=every file above holds one such rule; seam=as above; no_claim=which file sudo itself read each rule from
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/smartctl *' \
+  'fivenines ALL=(root) NOPASSWD: /usr/sbin/mdadm *' 'fivenines ALL=(root) NOPASSWD: /usr/bin/fail2ban-client *' \
+  > "$SUD/unp/sudoers.d/fivenines"
+cp "$SUD/unp/sudoers.d/fivenines" "$SUD/unp/sudoers.d/fivenines~"
+: > "$SUD/unp/sudoers"
+unpinned_run "$SUD/starred" > "$SUD/unp/out"
+check "the settings page's three rules, all in /etc/sudoers.d/fivenines: each names that file alone, and the fix deletes it" \
+  "$(grep -c 'Recommended: narrow the sudo rules .*(the agent works as it is)\.$' "$SUD/unp/out")|$(grep -c "^    - /.*, with any arguments ($SUD/unp/sudoers.d/fivenines)\. " "$SUD/unp/out")|$(grep -c "^    To narrow them, delete $SUD/unp/sudoers.d/fivenines and let the installer" "$SUD/unp/out")|$(grep -c -- '--with-sudoers$' "$SUD/unp/out")" \
+  "1|3|1|1"
+rm -f "$SUD/unp/sudoers.d/fivenines~"
+# Value: protects=--with-sudoers is not offered beside a dangling /etc/sudoers.d/fivenines link, which write_sudoers_rules will not write over;
+#   fails_when=the link test goes ([ -e ] alone), so the command is printed where write_sudoers_rules refuses, or the singular header goes;
+#   why_new=only a regular file of the operator's is checked above; seam=as above; no_claim=a link to a file, which reads as that file
+rm -f "$SUD/unp/sudoers.d/fivenines"
+ln -s "$SUD/unp/missing" "$SUD/unp/sudoers.d/fivenines"
+unpinned_run "$SUD/nvme-only" > "$SUD/unp/out"
+check "a dangling /etc/sudoers.d/fivenines link gets only the README's rules, under the singular header" \
+  "$(grep -c 'Recommended: narrow a sudo rule .*(the agent works as it is)\.$' "$SUD/unp/out")|$(grep -c '^    To narrow it, replace it with the rules of the README' "$SUD/unp/out")|$(grep -c 'wget\|--with-sudoers' "$SUD/unp/out")" \
+  "1|1|0"
+rm -f "$SUD/unp/sudoers.d/fivenines"
+# Value: protects=a bare rule is traced to every local rule line for fivenines, ALL or a group of the account naming it after "=", ":" or ",", before "," (on a continuation line too) or a comment, and to no other account's rule or alias;
+#   fails_when=the matcher stops at a line's first mention, drops a separator, takes /usr/sbin/mdadm or an entry with arguments (on a continuation line) for /sbin/mdadm, counts another account's rule, a group the account is not in or an alias, or keeps one file;
+#   why_new=above, the path is only after a space, at a line's end or before " *"; seam=as above, id -Gn stubbed; no_claim=how sudo itself resolves a group, a host or an alias
+printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /usr/sbin/mdadm *, /sbin/mdadm --detail /dev/md0' > "$SUD/unp/sudoers"
+printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm --version,/sbin/mdadm' > "$SUD/unp/sudoers.d/a"
+printf '%s\n' 'fivenines,nagios ALL=/sbin/mdadm, /usr/sbin/smartctl' > "$SUD/unp/sudoers.d/b"
+printf '%s \\\n%s\n' 'fivenines ALL=(ALL) NOPASSWD:/sbin/mdadm' '    , /usr/sbin/smartctl' > "$SUD/unp/sudoers.d/c"
+printf '%s\n' '%adm ALL=(ALL) NOPASSWD: /sbin/mdadm  # from an earlier README' > "$SUD/unp/sudoers.d/d"
+printf '%s \\\n%s\n' 'fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm' '    --detail /dev/md0' > "$SUD/unp/sudoers.d/e"
+printf '%s\n' 'nagios ALL=(root) NOPASSWD: /sbin/mdadm' '%nagios ALL=(root) NOPASSWD: /sbin/mdadm' \
+  'Cmnd_Alias RAID = /sbin/mdadm' 'telegraf ALL=(ALL) NOPASSWD: RAID' > "$SUD/unp/sudoers.d/nagios"
+printf '%s\n' '    (ALL) NOPASSWD: /sbin/mdadm' > "$SUD/one"
+unpinned_run "$SUD/one" > "$SUD/unp/out"
+check "a bare rule names each local file that holds it for the account, whatever separates it, and with no /etc/sudoers.d/fivenines the fix removes it" \
+  "$(grep -c "^    - /sbin/mdadm, with any arguments ($SUD/unp/sudoers.d/a, $SUD/unp/sudoers.d/b, $SUD/unp/sudoers.d/c, $SUD/unp/sudoers.d/d)\. " "$SUD/unp/out")|$(grep -c '^    To narrow it, remove it and let the installer' "$SUD/unp/out")|$(grep -c -- '--with-sudoers$' "$SUD/unp/out")" \
+  "1|1|1"
+rm -f "$SUD/unp/sudoers.d/a" "$SUD/unp/sudoers.d/b" "$SUD/unp/sudoers.d/c" "$SUD/unp/sudoers.d/d" "$SUD/unp/sudoers.d/e"
+rm -f "$SUD/unp/sudoers.d/fivenines" "$SUD/unp/sudoers.d/fivenines.bak"
+: > "$SUD/unp/sudoers"
+# Value: protects=the delete fix is offered only when /etc/sudoers.d/fivenines holds every listed rule: another account's rule naming the tool elsewhere does not take it away, a rule found in no local file does;
+#   fails_when=another account's file joins the files (the fix falls back to the README), or a rule from LDAP, an alias or an include is ignored and the operator is told that deleting the file removes it;
+#   why_new=the checks above have every rule in local files; seam=as above; no_claim=sudo's own reading of LDAP or sssd
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' > "$SUD/unp/sudoers.d/fivenines"
+printf '%s\n' 'netdata ALL=(root) NOPASSWD: /usr/sbin/nvme' > "$SUD/unp/sudoers.d/netdata"
+unpinned_run "$SUD/nvme-only" > "$SUD/unp/out"
+_with_other=$(grep -c "^    - /usr/sbin/nvme, with any arguments ($SUD/unp/sudoers.d/fivenines)\. " "$SUD/unp/out")"|"$(grep -c "^    To narrow it, delete $SUD/unp/sudoers.d/fivenines and" "$SUD/unp/out")
+printf '%s\n' '    (root) NOPASSWD: /usr/sbin/nvme *' '    (ALL) NOPASSWD: /sbin/mdadm' > "$SUD/mixed"
+unpinned_run "$SUD/mixed" > "$SUD/unp/out"
+check "another account's rule elsewhere keeps the delete fix, a rule found in no local file loses it" \
+  "$_with_other|$(grep -c "^    - /sbin/mdadm, with any arguments (not found in " "$SUD/unp/out")|$(grep -c 'delete\|wget' "$SUD/unp/out")|$(grep -c '^    To narrow them, replace them with the rules of the README' "$SUD/unp/out")" \
+  "1|1|1|0|1"
+# Value: protects=on UNRAID the fix names the flash file and the /boot/config/go line the README keeps the rules in, never the update script (which refuses UNRAID) nor deleting /etc/sudoers.d/fivenines (which the next boot copies back);
+#   fails_when=the UNRAID branch goes, or comes after the --with-sudoers fix;
+#   why_new=the setup script warns on UNRAID too; seam=SYSTEM_TYPE as fivenines_setup.sh sets it; no_claim=an UNRAID host itself
+_out=$(SYSTEM_TYPE=unraid; unpinned_run "$SUD/nvme-only")
+check "on UNRAID the fix is the flash file and the go line, never the update script or a delete" \
+  "$(printf '%s\n' "$_out" | grep -c 'fivenines_update.sh\|delete')|$(printf '%s\n' "$_out" | grep -c '^    To narrow it, replace it in /boot/config/fivenines-sudoers (or /boot/config/go, wherever you keep it) with the rules of the README.*, then run the line you added to /boot/config/go once more')" \
+  "0|1"
+# Value: protects=the --with-sudoers command the warning prints keeps the #160 download rule (-O NAME, one URL, that same NAME run);
+#   fails_when=the printed command loses -O or runs another file;
+#   why_new=the lint ran over README.md and the UNRAID hint only; seam=the lint's own helpers; no_claim=that the URL resolves
+unpinned_run "$SUD/nvme-only" > "$SUD/unp/out"
+check "the --with-sudoers command the warning prints passes the wget lint" \
+  "$(wget_commands - < "$SUD/unp/out" | wc -l | tr -d ' ')|$(wget_commands - < "$SUD/unp/out" | unpinned_wgets)" "1|"
+# Value: protects=a sudoers command path with a wildcard is told as sudo lists it, once, with its file, never expanded against this host's files;
+#   fails_when=the list of paths is word-split with globbing on;
+#   why_new=the paths used to be printed in one string; seam=as above; no_claim=how sudo matches the wildcard
+mkdir -p "$SUD/g/a" "$SUD/g/b"
+: > "$SUD/g/a/nvme"
+: > "$SUD/g/b/nvme"
+printf '%s\n' "fivenines ALL=(root) NOPASSWD: $SUD/g/*/nvme" > "$SUD/unp/sudoers.d/fivenines"
+printf '%s\n' "    (root) NOPASSWD: $SUD/g/*/nvme" > "$SUD/wild"
+unpinned_run "$SUD/wild" > "$SUD/unp/out"
+check "a wildcard path is named as sudo lists it, once, with its file" \
+  "$(grep -c '^    - ' "$SUD/unp/out")|$(grep -cF -- "- $SUD/g/*/nvme, with any arguments ($SUD/unp/sudoers.d/fivenines). " "$SUD/unp/out")|$(grep -c 'Recommended: narrow a sudo rule' "$SUD/unp/out")" \
+  "1|1|1"
+rm -f "$SUD/unp/sudoers.d/fivenines" "$SUD/unp/sudoers.d/netdata"
+# Value: protects=the three remaining fix states: a rule found nowhere with no /etc/sudoers.d/fivenines (remove it, --with-sudoers), the installer's own file holding a bare rule (delete it), a directory at that path (README only: write_sudoers_rules will not write there);
+#   fails_when=an unknown source loses the --with-sudoers fix, the marker file loses the delete fix, or a directory gets the command;
+#   why_new=the checks above leave these states unasserted; seam=as above; no_claim=how such a marker file came to hold a bare rule
+unpinned_run "$SUD/one" > "$SUD/unp/out"
+_nowhere=$(grep -c "^    - /sbin/mdadm, with any arguments (not found in " "$SUD/unp/out")$(grep -c '^    To narrow it, remove it and let the installer' "$SUD/unp/out")$(grep -c -- '--with-sudoers$' "$SUD/unp/out")
+printf '%s\n' '# Managed by the fivenines agent installer (--with-sudoers)' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' \
+  > "$SUD/unp/sudoers.d/fivenines"
+_marker=$(unpinned_run "$SUD/nvme-only" | grep -c "^    To narrow it, delete $SUD/unp/sudoers.d/fivenines and")
+rm -f "$SUD/unp/sudoers.d/fivenines"
+mkdir "$SUD/unp/sudoers.d/fivenines"
+unpinned_run "$SUD/nvme-only" > "$SUD/unp/out"
+check "a rule found nowhere gets the --with-sudoers fix, the installer's file the delete fix, a directory the README only" \
+  "$_nowhere|$_marker|$(grep -c '^    To narrow it, replace it with the rules of the README' "$SUD/unp/out")$(grep -c 'wget\|--with-sudoers' "$SUD/unp/out")" \
+  "111|1|10"
+rmdir "$SUD/unp/sudoers.d/fivenines"
 
 # --with-sudoers: the paths a rule may name (fivenines_common.sh, held to its
 # copies in fivenines_setup.sh and fivenines_update.sh by ci/build-scripts.sh).

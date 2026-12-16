@@ -217,8 +217,10 @@ check_line_pair USER_INSTALL_FILES \
     "$(grep "^USER_INSTALL_FILES=" "$SCRIPT_DIR/fivenines_setup_user.sh")" \
     "fivenines_setup.sh / fivenines_setup_user.sh"
 
+# write_sudoers_rules and warn_unpinned_sudoers_rules both set it: one
+# spelling between them, the one the uninstaller removes.
 check_line_pair "the sudoers marker" \
-    "$(sed -n 's/^    sudoers_marker="\(.*\)"$/\1/p' "$COMMON")" \
+    "$(sed -n 's/^    sudoers_marker="\(.*\)"$/\1/p' "$COMMON" | sort -u)" \
     "$(sed -n 's/^SUDOERS_MARKER="\(.*\)"$/\1/p' "$SCRIPT_DIR/fivenines_uninstall.sh")" \
     "fivenines_common.sh / fivenines_uninstall.sh"
 
