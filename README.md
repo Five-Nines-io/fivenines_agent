@@ -528,9 +528,25 @@ wget -T 3 -q -O fivenines_setup.sh https://releases.fivenines.io/latest/fivenine
 > **Note:** UNRAID rebuilds `/etc` from RAM on every boot, so a sudoers rule
 > written to `/etc/sudoers.d/fivenines` (see [Permissions](#permissions))
 > survives until the next reboot and then silently disappears -- SMART, RAID,
-> fail2ban and WireGuard would go back to reporting unavailable. Keep the rule
-> on the flash drive and re-install it at boot from `/boot/config/go`,
-> validating with `visudo -cf` before copying it into place.
+> fail2ban and WireGuard would go back to reporting unavailable. Keep all of
+> fivenines' sudo rules in one file on the flash drive,
+> `/boot/config/fivenines-sudoers`, and add each collector's lines to that
+> same file: two files copied to `/etc/sudoers.d/fivenines` at boot would
+> leave one collector without its rules after the next reboot. Then add this
+> line to `/boot/config/go` once:
+>
+> ```bash
+> visudo -cf /boot/config/fivenines-sudoers && install -m 0440 -o root -g root /boot/config/fivenines-sudoers /etc/sudoers.d/fivenines
+> ```
+>
+> It checks the file, then installs it owned by root and writable by nobody:
+> sudo ignores a file in `/etc/sudoers.d` that another account owns or that
+> others can write to. Once the rules are in the file, run the same line once
+> yourself, so they apply without a reboot, and again after each change to
+> the file: removing an old `*` rule (see [Permissions](#permissions))
+> included, since the copy in `/etc/sudoers.d` keeps granting it until then.
+> `--with-sudoers` is no substitute here: it writes
+> `/etc/sudoers.d/fivenines`, which the next boot loses.
 
 What it does differently:
 
@@ -944,7 +960,8 @@ The agent runs as the `fivenines` user and automatically detects available monit
 
 ### Full Monitoring (Recommended)
 
-For full monitoring capabilities, add the following to `/etc/sudoers.d/fivenines`:
+For full monitoring capabilities, add the following to `/etc/sudoers.d/fivenines`
+(on UNRAID, to `/boot/config/fivenines-sudoers`: see [UNRAID](#unraid)):
 
 ```
 Defaults:fivenines always_set_home
@@ -1038,7 +1055,10 @@ An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
 `mdadm *`, `fail2ban-client *` and `nvme *`: if your sudoers files still have
 one, replace it with the rules above. The setup and update scripts warn while
-sudo still lists one for the `fivenines` account.
+sudo still lists one for the `fivenines` account. On UNRAID, remove it from
+`/boot/config/fivenines-sudoers` or `/boot/config/go`, wherever you keep it,
+then run the line you added to `/boot/config/go` once more (see
+[UNRAID](#unraid)), so the copy in `/etc/sudoers.d/fivenines` loses it too.
 
 The WireGuard rule pins the **exact command**, on purpose: `sudo` matches the
 full argument list, so this grants one read-only dump and denies `wg set` and
