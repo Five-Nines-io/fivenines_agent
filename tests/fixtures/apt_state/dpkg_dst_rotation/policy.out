@@ -1,0 +1,12 @@
+apt:
+  Installed: 2.6.2
+  Candidate: 2.6.2
+  Version table:
+ *** 2.6.2 100
+        100 /var/lib/dpkg/status
+base-files:
+  Installed: 12.4+deb12u15
+  Candidate: 12.4+deb12u15
+  Version table:
+ *** 12.4+deb12u15 100
+        100 /var/lib/dpkg/status

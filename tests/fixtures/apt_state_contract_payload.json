@@ -5,10 +5,10 @@
   "endpoint": "POST /apt_state, gzip JSON, Authorization: Bearer <host token>, the same transport as /packages. Sent by its own worker thread, never inside /collect. The server answers 200 WITH A JSON OBJECT BODY (e.g. {'status': 'ok'}) for anything it stored or deliberately ignored: an empty body or any non-200 status is retried within the send (request_options.retry attempts, 3 by default), and a `null` body, like those, makes the agent post again within 10 minutes instead of the hour.",
   "config_contract": "The agent reads four TOP-LEVEL keys of /collect's config, never nested (a nested collector dict is splatted into a collector as kwargs by older agents): `apt` (any truthy value: true) turns the collector on, absent or false leaves it idle; `apt_state_hash` (a string, or absent) is the hash of the last FULL payload the server stored for this host; `apt_policy_hash` and `apt_upgrade_hash` (strings, or absent) are the `hash` of the `policy` and `upgrade` sections the server stored (messages.section_unchanged). The agent reads the state when `apt` first appears, then every hour (every 10 minutes after a failed POST). When the payload's hash equals `apt_state_hash`, and each of `policy` and `upgrade` that is not null and has a config key has the hash that key names (an absent key reads as a server that stores no section), it posts {hash, unchanged: true} instead of the payload, so a section stored under another hash comes back whole; otherwise each section whose hash equals its config key is sent as {hash, unchanged: true} inside the full payload.",
   "messages": {
-    "full": "A payload as in the scenarios below: {hash, status: 'ok', suites, targets_without_index, unreadable_sources, checks, periodic, held, reboot, tz, policy, upgrade, [journal_errors], truncated}. The server replaces what it stored for the host, child rows included (pruning what is gone), except a list named true in a `truncated`: write its rows, prune nothing; and except a section sent unchanged (messages.section_unchanged): keep what is stored for it.",
+    "full": "A payload as in the scenarios below: {hash, status: 'ok', suites, targets_without_index, unreadable_sources, checks, periodic, held, reboot, tz, policy, upgrade, dpkg_events, [journal_errors], truncated}. The server replaces what it stored for the host, child rows included (pruning what is gone), except a list named true in a `truncated`: write its rows, prune nothing; and except a section sent unchanged (messages.section_unchanged): keep what is stored for it; and except dpkg_events, which is appended (field_contract.dpkg_events).",
     "unchanged": {
       "example": {
-        "hash": "1a807560ba3853dcf8ab48e42f8c6ad94abe40d9bf8ce268dff9b5c741635997",
+        "hash": "f843a211e559fdfe818a58eedf63a3d043b06801c56cf5167ba19d2bb475f20f",
         "unchanged": true
       },
       "rule": "The content is the one the server stored under that hash: refresh received_at (every age the stored payload carried keeps the time the server derived from it), keep every row. If the hash is not the stored one, ignore the message (answer 200) and set apt_state_hash to the stored hash or drop it: the agent then posts the full payload within the hour."
@@ -104,7 +104,7 @@
     }
   ],
   "field_contract": {
-    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed and each of `policy` and `upgrade` reduced to {hash} (its own hash; null stays null), plus the identities the ages are measured from (the mtimes of /run/reboot-required, of the update stamp and of the timer stamp, and the journal lines' timestamps). An age that only grew keeps the hash; a new stamp, file or journal line changes it, and so does a section whose hash changed. So a message with a section sent unchanged has the same hash as the full payload. Store it and return it as config['apt_state_hash'].",
+    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed and each of `policy` and `upgrade` reduced to {hash} (its own hash; null stays null), plus the identities the ages are measured from (the mtimes of /run/reboot-required, of the update stamp and of the timer stamp, and the journal lines' timestamps). An age that only grew keeps the hash; a new stamp, file or journal line changes it, and so does a section whose hash changed. So a message with a section sent unchanged has the same hash as the full payload. dpkg_events counts like any other list, so a payload carrying events the server has not stored has a new hash. Store it and return it as config['apt_state_hash'], in the same transaction as the events. The agent sends the unchanged message only when its read found no event to send (dpkg_events [] or null): an unchanged message never carries events.",
     "status": "'ok' on a full payload.",
     "suites": "List, sorted by key, capped at 64 (truncated.suites). One per suite apt has a release file for (InRelease, else Release): {key, host, scheme (as apt reaches it: http, https, file, mirror+file, tor+https...; https when apt reaches the same key both ways), dist (the suite as written in sources, './' for a flat repository), origin, label, suite, codename (the release file's header, null when absent), date, valid_until (the header's Date and Valid-Until as ISO 8601 UTC, null when absent or unreadable; repository timestamps, not the agent's clock), release_file ('InRelease' or 'Release'), components (sorted, capped at 32: truncated.components), check (below)}. [] means apt has no release file at all (apt update never ran). Absent: an agent that predates it. Full: prune suites that are gone.",
     "suites[].check": "The last repository check of the suite (every 6 h), or null: checks off, or no check yet for a suite added since the last run (it is checked within the hour). {outcome, scheme, status, remote_date, reason, detail}, every key always present. outcome 'not_modified': 304. 'modified': 200, remote_date = the remote release file's Date (ISO 8601 UTC); a 200 is not 'behind' by itself (rule 7 needs the Date to be newer than the local one for more than 48 h). 'rejected': 200 that proves nothing, reason 'future_date' (the Date is more than 1 h ahead of the agent's clock: never sent) or 'no_date'. 'http_error': any other status in `status` (401/403: refused without credentials; 404/410). 'error': no HTTP answer, reason dns, connect, tls, timeout, proxy, redirect (more than 3, from https to http (apt refuses it too), to another scheme, or to a URI with a credential) or protocol. 'skipped': no request was sent, reason 'not_checkable' with detail scheme (not plain http/https: file:, cdrom:, mirror+file:, tor+...), userinfo (apt reaches it with user:password@), query (a token in the URI), proxy_auto_detect, proxy_credentials, proxy_scheme (apt's proxy for it cannot be used without a credential or by the agent) redirect_elsewhere (the release file redirects to another host or port than the repository's (an http repository's redirect to https on its own host, default ports, is followed): apt would follow it, the agent does not, so no blind request reaches loopback or the local network) or config_unreadable (apt-config could not read one of apt's configuration files, which may hold the proxy: the route is unknown, so nothing is sent), reason 'budget' (the run's 10 minutes were spent, or its remainder cut the check short: never reported as the repository's timeout) or reason 'stalled' (this suite's own check from an earlier run, abandoned at 12 s (its 10 s plus a 2 s grace), has still not ended: its repository was not asked again; every other suite is checked as usual). `scheme` is the scheme the answer came over: 'http' when the suite is reached over plain http (an https check never follows a redirect to http); rule 7 counts only 'https' answers, for lag and for fresh. The agent checks through apt's own proxy (Acquire::http(s)::Proxy, per host first), never with a credential, at most 64 suites a run, 10 s each, If-Modified-Since = the local release file's mtime.",
@@ -118,7 +118,8 @@
     "policy": "Agent 1.24.4 onwards (absent before). What apt would install from where, per package, from ONE `LC_ALL=C apt-cache policy <names>` run as the agent's user against the lists as they are (the agent never runs apt-get update). {hash, rows, truncated}, or null: apt-cache policy failed or timed out (unknown, never 'no package'). `hash`: section_unchanged; sha256 (hex) of the section without `hash`, JSON with sorted keys and ',' ':' separators, ASCII. The names asked: every name an Inst line of the simulated dist-upgrade names (new packages included), then every installed package (dpkg status other than not-installed and config-files) by dpkg's ${binary:Package} name, each once, at most 10,000 (truncated true: the names past the cap were not asked, the upgrade's first). rows: sorted by name then arch, one per package apt printed: {name, arch, installed, candidate, versions}. arch: the package's architecture (apt prints a foreign one as name:arch: zlib1g:i386 is {zlib1g, i386}; an Architecture: all package reads the host's native architecture, as apt files it). installed: the installed version, null when not installed (a package only an Inst line names: dist-upgrade would install it new). candidate: the version apt would install, null when none. versions: newest first as apt prints them, at most three, each once: the installed version, the candidate and the newest version any source lists (apt's full table, every version of every suite, is not shipped). Each {version, priority, phased, keys}: priority is the version's pin priority as apt prints it (500 by default, 100 for the installed version only the dpkg status lists, 1 for NotAutomatic suites such as backports, 990 a target release, -1 never installed); phased is the percentage apt prints as '(phased N%)' for a version its repository phases (Ubuntu; apt 2.2 and later, so 22.04's 2.4 too), null otherwise: on apt before 2.7 a kept_back package whose candidate carries phased is a deferred phased update, not a held one; keys are the repository keys (key_contract) of every suite whose index lists that version, sorted, capped at 16 (no truncated flag: no real host has more), [] when only the dpkg status lists it (installed from a local .deb, or a version every suite has since dropped: obsolete). apt names each source by the index target's description, which the agent maps to the key of the suite it belongs to; a source line apt prints that no configured target names (the dpkg status) adds no key. Full: prune rows that are gone, unless truncated.",
     "upgrade": "Agent 1.24.4 onwards (absent before). What `apt-get dist-upgrade` would do now, from `LC_ALL=C apt-get -s -o Debug::NoLocking=true -o quiet=1 dist-upgrade` run as the agent's user (a simulation: no lock, nothing installed, no apt-get update first). {hash, install, kept_back, phasing, truncated}, or null: the simulation failed (a non-zero exit: apt cannot plan, e.g. unmet dependencies or lists never fetched; or it timed out): what is pending is unknown, never 'nothing'. `hash`: as policy's. install: one per Inst line, sorted by name then arch, capped at 5,000 (truncated.install): {name, arch (as policy's), from (the installed version, null: a NEW package, e.g. a new kernel ABI pulled in by its metapackage), to (the version dist-upgrade would install), keys (policy's keys of the `to` version of that package: the suites offering it; [] when policy has no such row or version, which a policy truncated past this name can cause; null when policy is null)}. Removals (Remv lines) are not reported. kept_back: {name, arch} for each package apt lists under 'The following packages have been kept back:' (a held package with a newer candidate, an upgrade that would need a removal, a multi-arch sibling stuck at an older version), each once, sorted by name then arch, capped at 1,000 (truncated.kept_back). phasing: {name, arch} for each package listed under 'The following upgrades have been deferred due to phasing:' (apt 2.7+, Ubuntu 24.04 and later), each once, sorted by name then arch, capped at 1,000 (truncated.phasing): a phased update this host is not part of yet, which apt will install on its own later. apt 2.6 and older (Debian 12, Ubuntu 22.04's 2.4) print no such list and put a deferred phased update under kept_back: there phasing is [] and a phased update reads kept back. apt 3.0's `apt` spelling of both headers ('Not upgrading:', 'Not upgrading yet due to phasing:') is read too. truncated: {install, kept_back, phasing}. Full: prune rows that are gone, unless that list is truncated.",
     "journal_errors": "Present on Proxmox VE only (absent elsewhere). pveupdate's 'update apt database failed' lines of the last 48 h, newest first, capped at 50 (truncated.journal_errors, also true when journalctl's own 500-line read of the unit was full: an older failure may have been cut): {age_s, unit}, never the line itself. null: the journal cannot be read (no journal access, or the operator's journal_units.allow refuses pve-daily-update.service), which says nothing about failures. [] none.",
-    "truncated": "{suites, components, targets_without_index, held, reboot_pkgs, [journal_errors]}: true when that list was cut at its cap (components: some suite's components list, capped at 32). A truncated list prunes nothing and forbids a bare 0. policy and upgrade carry their own truncated (a boolean for policy, {install, kept_back, phasing} for upgrade)."
+    "truncated": "{suites, components, targets_without_index, held, reboot_pkgs, dpkg_events, [journal_errors]}: true when that list was cut at its cap (components: some suite's components list, capped at 32). A truncated list prunes nothing and forbids a bare 0. dpkg_events is append only and never prunes anyway: true there means more events follow in the next payloads (dpkg_events_contract.cap). policy and upgrade carry their own truncated (a boolean for policy, {install, kept_back, phasing} for upgrade).",
+    "dpkg_events": "Step 3 (agent #351). The package changes dpkg logged that the server has not stored yet, oldest first, read from /var/log/dpkg.log and its rotated files (dpkg.log.1, dpkg.log.N.gz); history.log is never read. One event per `install`, `upgrade`, `remove` or `purge` line of the log: {key, time, transaction, action, name, arch, from, to}. `time`: the line's local time converted to UTC with the host's zone rules (dpkg_events_contract.time), ISO 8601 UTC to the second. `transaction`: the UTC time of the first line of the dpkg runs the event belongs to (one apt command: a dpkg run that starts more than 120 s after the line before it opens a new transaction); group events by (host, transaction) for a chart mark or an incident line. A transaction can arrive over several payloads (the cap, or a read during an apt run), always under the same id. `action`: install (from null), upgrade, downgrade, reinstall (dpkg logs all three as `upgrade`; the agent compares from and to with dpkg's rules), remove and purge (to null; purging a removed package is a second event). `name` and `arch` split dpkg's `name:arch` (arch null when the log names none; `all` is an arch). `from` and `to` are dpkg's versions as logged, epoch included. `key`: dpkg_events_contract.key. APPEND ONLY: insert each event, ignoring one whose key is already stored for the host (unique index on (host, key)); never prune, never replace. []: nothing new since the last payload stored (or no dpkg log on the host): insert nothing. null: the log could not be read this time (a file or directory unreadable, a damaged .gz, a file over 64 MiB decompressed, /etc/localtime unreadable, or a rotation during the read): insert nothing and assume nothing about changes in the window; the agent kept its cursor, so the events come in a later payload, unless they leave the 7-day window first. The agent moves past the events it sent only on the acknowledgment (dpkg_events_contract.ack): until then every payload sends them again, under the same keys. A list cut at its cap (5,000 events or 1,500,000 bytes of JSON): truncated.dpkg_events is true, the rest follows (dpkg_events_contract.cap). Absent: an agent that predates it."
   },
   "string_contract": "Every string is UTF-8 with invalid bytes replaced and NUL removed, capped at 256 characters (dist, component, identifier, architecture, language and update_package_lists at 64). The server scrubs again at ingest.",
   "scenarios": {
@@ -126,7 +127,7 @@
       "about": "A Debian 12 container, recorded (apt 2.6.2): the stock bookworm, bookworm-updates and bookworm-security suites over http, i386 a foreign architecture. `upgrade`: seven upgrades, each `to` offered by bookworm-security alone (keys: that suite's key), and the held libpam0g kept back while the other libpam packages upgrade; no phasing (Debian does not phase). `policy`: one row per installed package (zlib1g:i386 with arch i386); every installed version is still listed by a suite, so none has keys [].",
       "inputs": "tests/fixtures/apt_state/debian_bookworm/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "effef9d3e201318cfc5d7498f69e0ee75e0f36f32d71070b8539c373110327bf",
+        "hash": "02b662f79025cd235e08661ef87ca5785c22fe45d13b8d064e24b74403a0b70d",
         "status": "ok",
         "suites": [
           {
@@ -2134,12 +2135,14 @@
             "phasing": false
           }
         },
+        "dpkg_events": [],
         "truncated": {
           "suites": false,
           "components": false,
           "targets_without_index": false,
           "held": false,
-          "reboot_pkgs": false
+          "reboot_pkgs": false,
+          "dpkg_events": false
         }
       }
     },
@@ -2147,7 +2150,7 @@
       "about": "Ubuntu 24.04, recorded (apt 2.8.4) under a machine-id outside the 30% that noble-updates' nftables 1.0.9-1ubuntu0.2 is phased to: nftables and libnftables1 are in `upgrade.phasing`, not in install, and their policy candidate version carries phased 30 (apt 2.2+ prints it; the candidate is the phased version, which dist-upgrade defers). The held bsdutils is kept back; tzdata's `to` is listed by both noble-updates and noble-security, so its keys name both suites.",
       "inputs": "tests/fixtures/apt_state/ubuntu_noble_phasing/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "4e73c0efa53f5c85be2374c6ddf01ec738435a775d720cb2ce4f1db5ae46fddf",
+        "hash": "cad8c59122e85148f81d5888774fd4c87cbc4ce98240751d0e6e76e29a3f5aee",
         "status": "ok",
         "suites": [
           {
@@ -4194,12 +4197,14 @@
             "phasing": false
           }
         },
+        "dpkg_events": [],
         "truncated": {
           "suites": false,
           "components": false,
           "targets_without_index": false,
           "held": false,
-          "reboot_pkgs": false
+          "reboot_pkgs": false,
+          "dpkg_events": false
         }
       }
     },
@@ -4207,7 +4212,7 @@
       "about": "A Proxmox VE 8 node without a subscription, recorded (apt 2.6.2): download.proxmox.com pve-no-subscription indexed, enterprise.proxmox.com answered 401 (never fetched: its targets in targets_without_index, and no policy version names its key), a ceph sources file the agent's user cannot read. `upgrade`: twelve upgrades, the Proxmox ones keyed to pve-no-subscription and the Debian ones to bookworm-security; the held pve-i18n and libpam0g kept back.",
       "inputs": "tests/fixtures/apt_state/pve_bookworm/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "70922fc5474d4f687dc2519d60b1efe78d1d74055eab300e09cd5b74df8a6779",
+        "hash": "81b4ea4ca8e6b14f1d191630ea558eb8a8628ba655920df23005274dff28f345",
         "status": "ok",
         "suites": [
           {
@@ -6461,12 +6466,14 @@
             "phasing": false
           }
         },
+        "dpkg_events": [],
         "truncated": {
           "suites": false,
           "components": false,
           "targets_without_index": false,
           "held": false,
-          "reboot_pkgs": false
+          "reboot_pkgs": false,
+          "dpkg_events": false
         }
       }
     },
@@ -6474,7 +6481,7 @@
       "about": "A Proxmox VE 8 node without a subscription: enterprise.proxmox.com answered 401, so its suite has no release file and every one of its targets is in targets_without_index (rule 2, never fetched; its foreign-arch and Translation targets too, since nothing tells which ones its InRelease would list); the Debian suites and pve-no-subscription are indexed and checked (deb.debian.org over https, the others over plain http: unauthenticated, rule 7 ignores them); bookworm-updates answered 200 with a newer remote Date; one sources file is unreadable; pveupdate logged two failed apt updates in 48 h; a held package; no /run/reboot-required but a newer kernel package is installed than the running one; no APT::Periodic (PVE updates through pve-daily-update), the apt-daily timer still fires. Step 2 (`policy`, `upgrade`): the same apt-get and apt-cache commands replayed against these lists by apt 2.6.2: 24 pending installs, among them proxmox-kernel-6.8.12-43-pve-signed with from null (a new kernel package dist-upgrade pulls in through proxmox-kernel-6.8), and the held ceph-common not upgradable (nothing newer offered), so kept_back is [].",
       "inputs": "tests/fixtures/apt_state/pve_no_subscription/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "1a807560ba3853dcf8ab48e42f8c6ad94abe40d9bf8ce268dff9b5c741635997",
+        "hash": "f843a211e559fdfe818a58eedf63a3d043b06801c56cf5167ba19d2bb475f20f",
         "status": "ok",
         "suites": [
           {
@@ -13630,6 +13637,7 @@
             "phasing": false
           }
         },
+        "dpkg_events": [],
         "journal_errors": [
           {
             "age_s": 7199,
@@ -13646,6 +13654,7 @@
           "targets_without_index": false,
           "held": false,
           "reboot_pkgs": false,
+          "dpkg_events": false,
           "journal_errors": false
         }
       }
@@ -13654,7 +13663,7 @@
       "about": "Ubuntu 24.04 with deb822 sources: three http suites through apt's proxy (security.ubuntu.com DIRECT), one answering 304, one 200 with a newer Date, one 200 with a Date in the future (rejected, never sent); apt.postgresql.org kept as a Release without InRelease, its https check timed out; a local flat file: repository (host 'file', skipped: not checkable); a private PPA reached with a user:password URI that answered 401 (never fetched, its credential absent from the payload); /run/reboot-required with its packages; one Livepatch patch loaded; the update stamp 9 days old while the timer fired 7 hours ago (apt's periodic update failing); a lowlatency kernel (6.8.0-52) installed beside the generic ones, newer than any of them: newest_installed is the generic 6.8.0-51 all the same (agent #348: the running kernel's flavour only). Step 2: replayed by apt 2.6.2 against these lists: 175 pending installs (new packages with from null, the new kernel ABI linux-image-6.8.0-151-generic among them), acme-tool from the flat file: repository (its key, host 'file'), and the i386 libc6 that holds back its amd64 sibling: libc6, libgcc-s1, gcc-14-base and libstdc++6 kept back.",
       "inputs": "tests/fixtures/apt_state/ubuntu_noble/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "a821728a4a895916887b866bacc6e82c8d3945861bda03902e9b218c1d8a6be3",
+        "hash": "68c89bd22e6bfb363077a48647797c3a5f520d855e22165fc457992d1687ce5a",
         "status": "ok",
         "suites": [
           {
@@ -19581,12 +19590,14 @@
             "phasing": false
           }
         },
+        "dpkg_events": [],
         "truncated": {
           "suites": false,
           "components": false,
           "targets_without_index": false,
           "held": false,
-          "reboot_pkgs": false
+          "reboot_pkgs": false,
+          "dpkg_events": false
         }
       }
     },
@@ -19594,7 +19605,7 @@
       "about": "A Debian 12 container whose apt lists were never fetched: suites [] and every configured target in targets_without_index; the local opt-out turned the repository checks off; no periodic stamp; no kernel package (a container shares the host's kernel); the journal is not readable but this is not a PVE node, so journal_errors is absent. Step 2: `apt-get -s dist-upgrade` exits 100 (unmet dependencies: no list to resolve against), so `upgrade` is null (unknown, never 'nothing pending'); `policy` lists the installed packages with only the dpkg status as a source (keys [], candidate the installed version).",
       "inputs": "tests/fixtures/apt_state/never_updated_checks_off/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "8ff40c1d02b145409680c7bb5caeb93c716af53d526477effc6a21ea78d78034",
+        "hash": "7e4765748c88329e3201ed04c583272e248a2d51bfb38ab2b550a13dbeeb34e9",
         "status": "ok",
         "suites": [],
         "targets_without_index": [
@@ -19762,15 +19773,324 @@
           "truncated": false
         },
         "upgrade": null,
+        "dpkg_events": [],
         "truncated": {
           "suites": false,
           "components": false,
           "targets_without_index": false,
           "held": false,
-          "reboot_pkgs": false
+          "reboot_pkgs": false,
+          "dpkg_events": false
+        }
+      }
+    },
+    "dpkg_dst_rotation": {
+      "about": "SYNTHETIC (step 3): a Europe/Paris host read on 2026-10-26 at 12:00 UTC whose dpkg logs rotated twice that week. dpkg.log.2.gz holds a transaction older than 7 days (not sent) and one at 15:29:58 on 19 October (CEST, 13:29:58Z, sent). dpkg.log.1 crosses the night of 25 October: tzdata upgraded at 02:50 CEST (00:50:11Z), then htop installed at 02:10 CET, the second pass of the repeated hour (01:10:06Z, not 00:10:06Z). dpkg.log holds a downgrade and a reinstall (dpkg logs both as `upgrade`), then, five minutes later, a new transaction removing and purging htop (two events), and a last line still being written (not read). history.log is present and never read. The rest is never_updated_checks_off's.",
+      "inputs": "tests/fixtures/apt_state/dpkg_dst_rotation/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "ed584c26e3d2dd76c238041a8f1c928adc21505715a1e3a312d17f83e2b4fd92",
+        "status": "ok",
+        "suites": [],
+        "targets_without_index": [
+          {
+            "key": "152ede3e24c7167e68b2a7dcbb4d68625f58f29a63a2ac9cf9e2f2c12c5df198",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-security",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "152ede3e24c7167e68b2a7dcbb4d68625f58f29a63a2ac9cf9e2f2c12c5df198",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-security",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "28ca8774a50be7305b6f60ea5adf5e12beba5ab63e5942fa6e202fd383b643e7",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "589504db0a79264be706a09b6bae90785e5f813b389f948f84fa0e264b255855",
+            "host": "cli.github.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "589504db0a79264be706a09b6bae90785e5f813b389f948f84fa0e264b255855",
+            "host": "cli.github.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "59bb73660dd5d8cd1ce46f2d010a9b713f8c684c1191b2a22727b5921ec062ce",
+            "host": "dl.google.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "59bb73660dd5d8cd1ce46f2d010a9b713f8c684c1191b2a22727b5921ec062ce",
+            "host": "dl.google.com",
+            "scheme": "https",
+            "dist": "stable",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          },
+          {
+            "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-updates",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "all",
+            "language": null
+          },
+          {
+            "key": "cc2285d4ab12568844a8fbcf17600dca3530a69cb95d1875893b9f0cbcfc00e2",
+            "host": "deb.debian.org",
+            "scheme": "http",
+            "dist": "bookworm-updates",
+            "component": "main",
+            "identifier": "Packages",
+            "architecture": "amd64",
+            "language": null
+          }
+        ],
+        "unreadable_sources": 0,
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "periodic": {
+          "update_package_lists": null,
+          "enabled": false,
+          "interval_s": 0,
+          "update_stamp_age_s": null,
+          "timer_last_trigger_age_s": null
+        },
+        "held": [],
+        "reboot": {
+          "required": false,
+          "required_age_s": null,
+          "pkgs": [],
+          "livepatch_patches": null,
+          "kernel": {
+            "running": "6.8.0-149-generic",
+            "running_package": null,
+            "running_package_installed": false,
+            "newest_installed": null,
+            "container": "docker"
+          }
+        },
+        "tz": "Europe/Paris",
+        "policy": {
+          "hash": "7ec4af549d52bf857589337c2b17a6820a694021bb0b519fdfa4fa94fb26fcda",
+          "rows": [
+            {
+              "name": "apt",
+              "arch": "amd64",
+              "installed": "2.6.2",
+              "candidate": "2.6.2",
+              "versions": [
+                {
+                  "version": "2.6.2",
+                  "priority": 100,
+                  "phased": null,
+                  "keys": []
+                }
+              ]
+            },
+            {
+              "name": "base-files",
+              "arch": "amd64",
+              "installed": "12.4+deb12u15",
+              "candidate": "12.4+deb12u15",
+              "versions": [
+                {
+                  "version": "12.4+deb12u15",
+                  "priority": 100,
+                  "phased": null,
+                  "keys": []
+                }
+              ]
+            }
+          ],
+          "truncated": false
+        },
+        "upgrade": null,
+        "dpkg_events": [
+          {
+            "key": "98fd9b15266414a74b0e03a066aaf60f1d7987f402d86a2d493a68562cb0e352",
+            "time": "2026-10-19T13:29:59Z",
+            "transaction": "2026-10-19T13:29:58Z",
+            "action": "install",
+            "name": "jq",
+            "arch": "amd64",
+            "from": null,
+            "to": "1.6-2.1"
+          },
+          {
+            "key": "3110904e3c5173a73113057dd1338c0fd95093e4ef4a943615b180215bcef8bb",
+            "time": "2026-10-19T13:30:00Z",
+            "transaction": "2026-10-19T13:29:58Z",
+            "action": "install",
+            "name": "libjq1",
+            "arch": "amd64",
+            "from": null,
+            "to": "1.6-2.1"
+          },
+          {
+            "key": "6119da66246d73c7d3d2b62d748d67194741b9168991a3df758a1da2305ada5a",
+            "time": "2026-10-25T00:50:11Z",
+            "transaction": "2026-10-25T00:50:10Z",
+            "action": "upgrade",
+            "name": "tzdata",
+            "arch": "all",
+            "from": "2025b-0+deb12u1",
+            "to": "2025b-0+deb12u2"
+          },
+          {
+            "key": "dcf6fb4090fab143dd07e401f639a5296d4061d802f272abee441486c99c4079",
+            "time": "2026-10-25T01:10:06Z",
+            "transaction": "2026-10-25T01:10:05Z",
+            "action": "install",
+            "name": "htop",
+            "arch": "amd64",
+            "from": null,
+            "to": "3.2.2-2"
+          },
+          {
+            "key": "5bca18fc2eeba19883c92d2a1c1cac2e2d5d9183ac2a6f6af26384ba9e145202",
+            "time": "2026-10-26T08:15:01Z",
+            "transaction": "2026-10-26T08:15:00Z",
+            "action": "downgrade",
+            "name": "curl",
+            "arch": "amd64",
+            "from": "7.88.1-10+deb12u14",
+            "to": "7.88.1-10+deb12u12"
+          },
+          {
+            "key": "b97e96f483080bf12ef0759920f6126d57648baed41cec31f0788ea3bf0e9bc8",
+            "time": "2026-10-26T08:15:02Z",
+            "transaction": "2026-10-26T08:15:00Z",
+            "action": "reinstall",
+            "name": "nano",
+            "arch": "amd64",
+            "from": "7.2-1+deb12u1",
+            "to": "7.2-1+deb12u1"
+          },
+          {
+            "key": "9e11167baab21a1c3c4e7cf91a131605b434cd184a275b33b3f886ed4204762c",
+            "time": "2026-10-26T08:20:00Z",
+            "transaction": "2026-10-26T08:20:00Z",
+            "action": "remove",
+            "name": "htop",
+            "arch": "amd64",
+            "from": "3.2.2-2",
+            "to": null
+          },
+          {
+            "key": "a99f339971c3082c963f32e07f176d183c86b453052c047852311d997cf2f382",
+            "time": "2026-10-26T08:20:01Z",
+            "transaction": "2026-10-26T08:20:00Z",
+            "action": "purge",
+            "name": "htop",
+            "arch": "amd64",
+            "from": "3.2.2-2",
+            "to": null
+          }
+        ],
+        "truncated": {
+          "suites": false,
+          "components": false,
+          "targets_without_index": false,
+          "held": false,
+          "reboot_pkgs": false,
+          "dpkg_events": false
         }
       }
     }
   },
-  "_step2_note": "policy and upgrade (agent #350, APT.8) ship in 1.24.4; agent_min_version stays 1.24.3, the release that ships the collector: treat their absence as an agent that predates them. Their scenario inputs were recorded on GitHub-hosted runners (runs 47335222322 and 47336355805): debian_bookworm, ubuntu_noble_phasing and pve_bookworm whole; the apt-get -s dist-upgrade and apt-cache policy outputs of the three older scenarios were recorded by apt 2.6.2 against their own lists."
+  "_step2_note": "policy and upgrade (agent #350, APT.8) ship in 1.24.4; agent_min_version stays 1.24.3, the release that ships the collector: treat their absence as an agent that predates them. Their scenario inputs were recorded on GitHub-hosted runners (runs 47335222322 and 47336355805): debian_bookworm, ubuntu_noble_phasing and pve_bookworm whole; the apt-get -s dist-upgrade and apt-cache policy outputs of the three older scenarios were recorded by apt 2.6.2 against their own lists.",
+  "dpkg_events_contract": {
+    "key": "sha256 (lowercase hex) of the UTF-8 of five fields joined by a newline: the line's timestamp AS LOGGED (dpkg.log's local `YYYY-MM-DD HH:MM:SS`, never the converted `time`, so a host whose /etc/localtime changed between two reads keeps its keys), dpkg's action word as logged (install, upgrade, remove or purge: a downgrade or a reinstall is `upgrade`), the package as logged (`name:arch`, or the name alone in a log without arches), and the old and the new version as logged (`<none>` where dpkg wrote it: an install's old version, a removal's new one). One log line read twice gives one key: after an agent reinstall, a lost or stale cursor, an unacknowledged payload or one posted twice, the unique index on (host, key) drops the copy. The key carries no host: index it per host (two hosts cloned from one image share their old log lines). Two lines alike to the second in the two passes of a repeated DST hour share a key (one event kept). key_examples are dpkg_dst_rotation's htop install (logged 02:10:06 CET, shipped 01:10:06Z) and curl downgrade.",
+    "key_examples": [
+      {
+        "key_string": "2026-10-25 02:10:06\ninstall\nhtop:amd64\n<none>\n3.2.2-2",
+        "key": "dcf6fb4090fab143dd07e401f639a5296d4061d802f272abee441486c99c4079"
+      },
+      {
+        "key_string": "2026-10-26 09:15:01\nupgrade\ncurl:amd64\n7.88.1-10+deb12u14\n7.88.1-10+deb12u12",
+        "key": "5bca18fc2eeba19883c92d2a1c1cac2e2d5d9183ac2a6f6af26384ba9e145202"
+      }
+    ],
+    "time": "dpkg writes its local time without an offset. The agent converts each line with /etc/localtime's rules (the file dpkg itself reads; none means UTC, as in glibc), DST included. In the hour a fall-back repeats, a line whose first-pass time would go back before the previous line's is read in the second pass, so the log stays in order (dpkg_dst_rotation: htop installed at 02:10 CET reads 01:10:06Z, after tzdata at 02:50 CEST, 00:50:11Z). Known limits: a lone line of the repeated hour, with no earlier line of the same pass, reads as the first pass (an hour early), and a line written before the host's zone changed converts with the new rules; either can give a second key for one change only when a read without the cursor starts there. `tz` names the zone for display only.",
+    "ack": {
+      "rule": "The agent moves its cursor past the events it sent ONLY on a 200 whose JSON object has \"status\": \"ok\" AND \"dpkg_events\": \"stored\". The server sends that acknowledgment to a full payload whose dpkg_events it stored (all of them, the duplicates it ignored included; [] and null included: nothing to store is stored), and to an unchanged message ({hash, unchanged: true}) whose hash is the stored one: the agent sends one only when its read found no new event (dpkg_events [] or null), so there is nothing to store; while events are pending it sends the full payload, even when its hash is the stored one (the payload stored under that hash may have reached a server that dropped them). It never sends it with an answer that stores nothing ({\"status\": \"ignored\", ...}: a body over the server's cap, an unknown hash, contract drift, a host gone). Any other answer, a server that predates dpkg_events ({\"status\": \"ok\"} alone) included, leaves the cursor where it is: the next read sends the same events again under the same keys, until acknowledged or out of the 7-day window. So an agent may ship before the server that stores the events: it keeps them for 7 days.",
+      "acknowledged": {
+        "status": "ok",
+        "dpkg_events": "stored"
+      },
+      "not_acknowledged": [
+        {
+          "status": "ok"
+        },
+        {
+          "status": "ok",
+          "changed": true
+        },
+        {
+          "status": "ignored",
+          "reason": "body_too_large"
+        }
+      ]
+    },
+    "cursor": "Agent-owned, never sent: <config_dir>/dpkg_log_cursor (/etc/fivenines_agent/dpkg_log_cursor for the system installation, the user's config dir for a user one), mode 0600, JSON {version, dev, ino, head, offset, time, transaction}: the file it stopped in (device, inode, sha256 of its first line), the byte offset past the last line read, that line's UTC time and the open transaction. Written only on the acknowledgment (ack), through a temp file (dpkg_log_cursor.tmp) and a rename. The next read resumes there while that file is still listed (logrotate renames dpkg.log to dpkg.log.1, keeping its inode); otherwise (compressed meanwhile, copytruncate, edited) it reads every file again and keeps the lines from the cursor's time on (lines of that second come again; their keys drop them). No cursor (a new host, an agent reinstall, a lost config dir, a move between the user and the system installation): the last 7 days. No event older than 7 days is ever sent, whatever the cursor says. --dry-run neither reads nor writes it.",
+    "cap": {
+      "rule": "At most 5,000 events and at most 1,500,000 bytes of their JSON a payload, the OLDEST first: truncated.dpkg_events is true, the cursor stops (once acknowledged) after the last event sent, and the agent reads and posts again 10 minutes later instead of the hour, until a read is not cut. A transaction cut there goes on in the next payload under the same id.",
+      "bytes_at_cap": 1500000,
+      "measured": "json.dumps as the agent's synchronizer serializes it (', ' and ': ' separators, ASCII escapes), before gzip: 241 bytes an event on dpkg_dst_rotation, 246 on a Debian 12 host's real log (478 events), 305 for a long real one (a backports cloud kernel's headers); 5,000 real-shaped events are 1,228,606 bytes (265,204 gzipped at level 6). One event with every field at its scrub cap (name 256, arch 64, versions 256) is 1,047 bytes, 5,000 of them 5.2 MB: hence the byte budget, which bounds what dpkg_events adds to the inflated /apt_state body at 1,500,000 bytes (plus the key and truncated.dpkg_events, ~40 bytes), whatever the fields. Raise the server's body cap by 1,500,000."
+    },
+    "dry_run": "--dry-run prints the events of the last 5 transactions of the last 7 days (truncated.dpkg_events true when it left older ones out); nothing is posted.",
+    "never": "No field of history.log (Requested-By, Commandline), no file name or path, nothing of a log line beyond the fields above."
+  },
+  "_step3_note": "dpkg_events (agent #351, APT.11) ships in the first agent release after 1.24.5; agent_min_version stays 1.24.3, the release that ships the collector: treat its absence as an agent that predates it, never as 'no change'. dpkg_dst_rotation is SYNTHETIC (dpkg's line format as dpkg 1.21 writes it, checked against a Debian 12 host's own log); the other scenarios have no dpkg log ([])."
 }
