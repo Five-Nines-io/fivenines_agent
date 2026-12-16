@@ -211,6 +211,19 @@ def test_load_zone(tmp_path):
     big.write_bytes(b"x" * (dpkg_events.ZONE_MAX_BYTES + 1))
     with pytest.raises(dpkg_events.Unreadable):
         dpkg_events.load_zone(str(big))
+    # open() on a FIFO would wait for a writer: refused unread.
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(dpkg_events.Unreadable):
+        dpkg_events.load_zone(str(fifo))
+    with mock.patch.object(dpkg_events.os, "open", side_effect=PermissionError):
+        with pytest.raises(dpkg_events.Unreadable):
+            dpkg_events.load_zone(str(junk))
+    # A cut TZif raises struct.error, not ValueError: still unreadable.
+    cut = tmp_path / "cut"
+    cut.write_bytes(b"TZif2" + b"\0" * 10)
+    with pytest.raises(dpkg_events.Unreadable):
+        dpkg_events.load_zone(str(cut))
 
 
 @pytest.fixture
@@ -425,6 +438,9 @@ GOOD = {
     [
         ({}, True),
         ({"time": None, "transaction": None}, True),
+        # One without the other is no cursor a read writes.
+        ({"time": None}, False),
+        ({"transaction": None}, False),
         ({"version": 2}, False),
         ({"dev": -1}, False),
         ({"offset": True}, False),
@@ -810,6 +826,7 @@ def test_dry_run_keeps_the_last_transactions(tmp_path):
         ("zone", "timezone_unreadable"),
         ("fifo", "not_a_file"),
         ("too_large", "too_large"),
+        ("too_large_gz", "too_large"),
     ],
 )
 def test_an_unreadable_log_is_null(tmp_path, capsys, breakage, reason):
@@ -827,18 +844,23 @@ def test_an_unreadable_log_is_null(tmp_path, capsys, breakage, reason):
         os.mkdir(host.localtime)
     elif breakage == "fifo":
         os.mkfifo(host.dir / "dpkg.log.1")
-    if breakage in ("damaged_gz", "cut_gz"):
-        # Its cursor gone, the read goes through every file.
+    elif breakage == "too_large_gz":
+        # A .gz's size is known only read: past the cap, the read stops.
+        many = [install(f"c{i}") for i in range(20)]
+        host.write("dpkg.log.2.gz", apt_run(NOW - 2 * DAY, *many), compress=True)
+    if breakage in ("damaged_gz", "cut_gz", "too_large_gz"):
+        # Its cursor gone (an agent restarted after losing it), the read
+        # goes through every file.
         os.unlink(host.cursor)
-    patch = mock.patch.object(
-        dpkg_events, "LOG_MAX_BYTES", 10 if breakage == "too_large" else 1 << 30
-    )
+        host.dpkg = dpkg_events.DpkgLog(host.cursor)
+    cap = {"too_large": 10, "too_large_gz": os.path.getsize(host.log)}
+    patch = mock.patch.object(dpkg_events, "LOG_MAX_BYTES", cap.get(breakage, 1 << 30))
     with patch:
         assert host.read() == (None, False)
         assert host.dpkg.pending is None
         host.dpkg.commit()
         assert host.read() == (None, False)
-    if breakage not in ("damaged_gz", "cut_gz"):
+    if breakage not in ("damaged_gz", "cut_gz", "too_large_gz"):
         assert dpkg_events.load_cursor(host.cursor) == before
     out = capsys.readouterr().out
     # Once at error, then at debug while the same failure lasts.
@@ -852,6 +874,77 @@ def test_a_rotation_during_the_read_is_null(tmp_path, capsys):
     with mock.patch.object(dpkg_events, "_identities", return_value={}):
         assert host.read() == (None, False)
     assert "dpkg.log not read: rotated" in capsys.readouterr().out
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["a"]
+
+
+def test_an_uncompressed_log_over_the_cap_is_refused_unread(tmp_path):
+    host = Host(tmp_path)
+    host.write("dpkg.log", apt_run(NOW - DAY, install("a")))
+    size = os.path.getsize(host.log)
+    with mock.patch.object(dpkg_events, "LOG_MAX_BYTES", size - 1):
+        with mock.patch.object(dpkg_events._LogFile, "stream") as stream:
+            with pytest.raises(dpkg_events.Unreadable) as raised:
+                dpkg_events.open_logs(host.log)
+    assert raised.value.reason == "too_large"
+    stream.assert_not_called()
+    with mock.patch.object(dpkg_events, "LOG_MAX_BYTES", size):
+        logs = dpkg_events.open_logs(host.log)
+    dpkg_events.close_logs(logs)
+    assert [f.name for f in logs] == ["dpkg.log"]
+
+
+# Value: protects=an exception the read did not expect (a parser bug, a
+# value no rule covers) makes the events null, never the whole apt_state
+# read failed, and is logged at error once a streak; fails_when=it escapes
+# or is logged every read; why_new=review F3; seam=to_utc; no_claim=which
+# exceptions a real log can raise.
+def test_an_unexpected_exception_is_null(tmp_path, capsys):
+    host = Host(tmp_path)
+    host.write("dpkg.log", apt_run(NOW - DAY, install("a")))
+    with mock.patch.object(dpkg_events, "to_utc", side_effect=ValueError("x")):
+        assert host.read() == (None, False)
+        assert host.dpkg.pending is None
+        assert host.read() == (None, False)
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["a"]
+    with mock.patch.object(dpkg_events, "to_utc", side_effect=ValueError("x")):
+        assert host.read() == (None, False)
+    out = capsys.readouterr().out
+    # At error, at debug while it lasts (not printed at the default level),
+    # at error again after a good read.
+    assert out.count("[ERROR]") == 2
+    assert out.count("dpkg.log not read: ValueError") == 2
+
+
+# Value: protects=a cursor file with one of time/transaction null (no read
+# writes one) is ignored, the read backfilling, instead of crashing every
+# read on `epoch - None`; fails_when=valid_cursor accepts it; why_new=review
+# T1; seam=the cursor file; no_claim=how such a file came to be.
+def test_a_half_null_cursor_is_ignored(tmp_path, capsys):
+    host = Host(tmp_path)
+    host.write("dpkg.log", apt_run(NOW - DAY, install("a")))
+    st = os.stat(host.log)
+    with open(host.log, "rb") as f:
+        head = dpkg_events.hashlib.sha256(f.readline()).hexdigest()
+    cursor = dict(GOOD, dev=st.st_dev, ino=st.st_ino, head=head, offset=0)
+    with open(host.cursor, "w") as f:
+        json.dump(dict(cursor, time=None), f)
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["a"]
+    assert "not read" not in capsys.readouterr().out
+
+
+def test_a_lost_cursor_without_a_time_backfills(tmp_path):
+    host = Host(tmp_path)
+    host.write(
+        "dpkg.log",
+        apt_run(NOW - 8 * DAY, install("old")) + apt_run(NOW - DAY, install("a")),
+    )
+    # Its file is gone (another inode): the read starts at the 7-day floor.
+    dpkg_events.save_cursor(
+        host.cursor, dict(GOOD, dev=0, ino=0, time=None, transaction=None)
+    )
     events, _ = host.read()
     assert [e["name"] for e in events] == ["a"]
 
@@ -880,8 +973,12 @@ def test_commit_without_a_cursor_path_or_a_writable_dir(tmp_path, capsys):
     out = capsys.readouterr().out
     assert out.count("[ERROR]") == 1
     assert "cannot save the cursor" in out
+    # The acknowledged cursor is kept in memory: the next read resumes past
+    # the events it covers, never sends them again.
+    host.append(apt_run(NOW - 60, install("b")))
+    events, _ = broken.read(NOW, host.log, host.localtime)
+    assert [e["name"] for e in events] == ["b"]
     broken.cursor_path = host.cursor
-    broken.read(NOW, host.log, host.localtime)
     broken.commit()
     assert broken._save_failed is False
     assert os.path.exists(host.cursor)

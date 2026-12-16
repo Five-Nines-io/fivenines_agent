@@ -57,7 +57,6 @@ import json
 import os
 import re
 import stat
-import zlib
 from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -192,17 +191,25 @@ def make_event(logged, epoch, transaction, action, package, old, new):
 def load_zone(path):
     """/etc/localtime's rules; UTC when there is none (glibc's default)."""
     try:
-        with open(path, "rb") as f:
-            data = f.read(ZONE_MAX_BYTES + 1)
+        # O_NONBLOCK: open() on a FIFO would wait for a writer.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return timezone.utc
     except OSError:
         raise Unreadable("timezone_unreadable")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Unreadable("timezone_unreadable")
+        data = os.read(fd, ZONE_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
     if len(data) > ZONE_MAX_BYTES:
         raise Unreadable("timezone_unreadable")
     try:
         return ZoneInfo.from_file(io.BytesIO(data))
-    except (ValueError, OSError, IndexError, EOFError):
+    except Exception:
+        # ValueError, struct.error (a cut TZif), ...: whatever the parser
+        # raises, the zone is unreadable.
         raise Unreadable("timezone_unreadable")
 
 
@@ -221,9 +228,8 @@ def to_utc(zone, local, prev):
 
 
 class _LogFile:
-    def __init__(self, name, path, compressed, handle, st):
+    def __init__(self, name, compressed, handle, st):
         self.name = name
-        self.path = path
         self.compressed = compressed
         self.handle = handle
         self.st = st
@@ -310,8 +316,12 @@ def open_logs(log_path):
             if not stat.S_ISREG(st.st_mode):
                 os.close(fd)
                 raise Unreadable("not_a_file")
+            if not compressed and st.st_size > LOG_MAX_BYTES:
+                # Known before reading it (a .gz's size is known only read).
+                os.close(fd)
+                raise Unreadable("too_large")
             handle = os.fdopen(fd, "rb")
-            logs.append(_LogFile(name, path, compressed, handle, st))
+            logs.append(_LogFile(name, compressed, handle, st))
     except BaseException:
         close_logs(logs)
         raise
@@ -388,7 +398,9 @@ def valid_cursor(cursor):
     for field in ("dev", "ino", "offset"):
         if not _is_count(cursor.get(field)):
             return False
-    # Both null when the reads so far found no dated line.
+    # Both null when the reads so far found no dated line, never one alone.
+    if (cursor.get("time") is None) != (cursor.get("transaction") is None):
+        return False
     for field in ("time", "transaction"):
         if cursor.get(field) is not None and not _is_count(cursor.get(field)):
             return False
@@ -484,6 +496,7 @@ class DpkgLog:
         self.more = False
         self._failure = None
         self._save_failed = False
+        self._committed = None
 
     def read(self, now, log_path, localtime_path):
         """(events, truncated): events None when the log cannot be read."""
@@ -496,8 +509,10 @@ class DpkgLog:
             log(f"dpkg_events: dpkg.log not read: {e.reason}", level)
             self._failure = e.reason
             return None, False
-        except (OSError, EOFError, zlib.error) as e:
-            # A read error, or a damaged or half-written .gz.
+        except Exception as e:
+            # A read error, a damaged or half-written .gz (OSError, EOFError,
+            # zlib.error), or a line the parser did not expect: the events
+            # read null, never the whole apt_state read failed.
             reason = type(e).__name__
             level = "error" if reason != self._failure else "debug"
             log(f"dpkg_events: dpkg.log not read: {reason}", level)
@@ -514,6 +529,9 @@ class DpkgLog:
         cursor, self.pending = self.pending, None
         if cursor is None or self.cursor_path is None:
             return
+        # Kept in memory too: the next read resumes past these events even
+        # when the file cannot be written.
+        self._committed = cursor
         try:
             save_cursor(self.cursor_path, cursor)
         except OSError as e:
@@ -536,8 +554,8 @@ class DpkgLog:
             close_logs(logs)
 
     def _scan(self, logs, zone, now):
-        cursor = None
-        if self.cursor_path is not None and not self.newest:
+        cursor = self._committed
+        if cursor is None and self.cursor_path is not None and not self.newest:
             cursor = load_cursor(self.cursor_path)
         floor = now - BACKFILL
         first, offset, prev, transaction = 0, 0, None, None
@@ -597,10 +615,7 @@ class DpkgLog:
             cursor_out = _cursor(position[0], position[1], prev, transaction)
         if not self.newest:
             return events, False, cursor_out
-        recent = []
-        for event in events:
-            if event["transaction"] not in recent:
-                recent.append(event["transaction"])
+        recent = list(dict.fromkeys(e["transaction"] for e in events))
         keep = set(recent[-DRY_RUN_TRANSACTIONS:])
         shown = [e for e in events if e["transaction"] in keep]
         return shown, dropped or len(shown) < len(events), None

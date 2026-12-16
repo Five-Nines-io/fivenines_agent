@@ -126,8 +126,9 @@ def test_dpkg_event_keys_read_the_time_as_logged():
 @pytest.mark.parametrize("unchanged", [False, True])
 def test_dpkg_cursor_moves_only_on_the_acknowledgment(tmp_path, unchanged):
     """The answers the contract lists: only the acknowledgment moves the
-    cursor, for a full payload and for an unchanged ping; anything else
-    sends the same events again."""
+    cursor; anything else sends the same events again. With the payload's
+    hash already stored (unchanged), the full payload still goes while its
+    events are pending: never the unchanged ping."""
     ack = CONTRACT["dpkg_events_contract"]["ack"]
     payload = SCENARIOS["dpkg_dst_rotation"]["payload"]
     config = {"apt_state_hash": payload["hash"]} if unchanged else {}
@@ -154,10 +155,9 @@ def test_dpkg_cursor_moves_only_on_the_acknowledgment(tmp_path, unchanged):
             apt_state._path(apt_state.DPKG_LOG),
             apt_state._path(apt_state.LOCALTIME),
         ) == ([], False)
-    if unchanged:
-        assert all(m == {"hash": payload["hash"], "unchanged": True} for m in sent)
-    else:
-        assert all(m["dpkg_events"] == payload["dpkg_events"] for m in sent)
+    assert len(sent) == len(ack["not_acknowledged"]) + 1
+    assert all(m["dpkg_events"] == payload["dpkg_events"] for m in sent)
+    assert all(m["hash"] == payload["hash"] for m in sent)
 
 
 def test_history_log_is_never_read(tmp_path):

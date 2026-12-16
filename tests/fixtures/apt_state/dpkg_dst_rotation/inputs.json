@@ -56,6 +56,10 @@
       "content": "1: POSIX  ADVISORY  WRITE 812 00:19:1043 0 EOF\n2: FLOCK  ADVISORY  WRITE 655 00:19:977 0 EOF\n",
       "mtime": 1796162400
     },
+    "/usr/share/zoneinfo/Europe/Paris": {
+      "from": "Europe-Paris.tzif",
+      "mtime": 1793570400
+    },
     "/var/lib/apt/lists/lock": {
       "content": "",
       "mtime": 1793570400
@@ -92,10 +96,10 @@
   "http": {},
   "journal_readable": false,
   "now": 1793016000,
-  "recorded": "SYNTHETIC, step 3 (agent #351): the dpkg log files are written in dpkg 1.21's line format (as recorded on a Debian 12 host), on a Europe/Paris host read on 2026-10-26 at 12:00 UTC, whose logs rotated twice that week: dpkg.log.2.gz (older than 7 days but for one transaction), dpkg.log.1 (the night of 25 October, when 02:00-02:59 runs twice: a tzdata upgrade at 02:50 CEST, then an install at 02:10 CET, an hour LATER), and dpkg.log (a downgrade and a reinstall, then a remove and a purge five minutes later, and a last line still being written). history.log is present and must not be read (its Commandline and Requested-By never ship). Everything else is never_updated_checks_off's: apt-get indextargets (both forms) recorded on 2026-12-01 in a Debian 12 container whose apt lists were never fetched, apt-get -s dist-upgrade refusing on unmet dependencies (upgrade null), dpkg-query and the other host files synthetic.",
+  "recorded": "SYNTHETIC, step 3 (agent #351): the dpkg log files are written in dpkg 1.21's line format (as recorded on a Debian 12 host), on a Europe/Paris host read on 2026-10-26 at 12:00 UTC, whose logs rotated twice that week: dpkg.log.2.gz (older than 7 days but for one transaction), dpkg.log.1 (the night of 25 October, when 02:00-02:59 runs twice: a tzdata upgrade at 02:50 CEST, then an install at 02:10 CET, an hour LATER), and dpkg.log (a downgrade and a reinstall, then a remove and a purge five minutes later, and a last line still being written). history.log is present and must not be read (its Commandline and Requested-By never ship). Everything else is never_updated_checks_off's: apt-get indextargets (both forms) recorded on 2026-12-01 in a Debian 12 container whose apt lists were never fetched, apt-get -s dist-upgrade refusing on unmet dependencies (upgrade null), dpkg-query and the other host files synthetic. /etc/localtime is a relative link (as timedatectl writes it) to a copy of Europe/Paris's TZif (Europe-Paris.tzif, from a Debian host's tzdata), so the replay never reads the test host's tzdata.",
   "run_id": null,
   "symlinks": {
-    "/etc/localtime": "/usr/share/zoneinfo/Europe/Paris"
+    "/etc/localtime": "../usr/share/zoneinfo/Europe/Paris"
   },
   "uname_release": "6.8.0-149-generic"
 }

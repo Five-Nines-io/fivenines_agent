@@ -2197,8 +2197,14 @@ class AptStateWorker(Thread):
         if payload["status"] != "ok":
             log(f"apt_state: read failed: {payload['reason']}", "error")
             return payload
-        if payload["hash"] == config.get("apt_state_hash") and sections_stored(
-            payload, config
+        # Never the unchanged ping while dpkg events are pending: the payload
+        # stored under that hash may have carried them to a server that did
+        # not store them (one that predates them), and an acknowledgment of
+        # the ping would move the cursor past them.
+        if (
+            payload["hash"] == config.get("apt_state_hash")
+            and sections_stored(payload, config)
+            and not payload.get("dpkg_events")
         ):
             return {"hash": payload["hash"], "unchanged": True}
         return unchanged_sections(payload, config)
@@ -2224,8 +2230,8 @@ class AptStateWorker(Thread):
         if message.get("status") == "unavailable":
             self._unavailable_sent_at = time.monotonic()
         if "hash" in message and dpkg_events.acknowledged(response):
-            # The server says it stored the dpkg events the payload (or the
-            # one stored under that hash) carried: they are not sent again.
+            # The server says it stored the dpkg events the payload carried
+            # (an unchanged ping carries none): they are not sent again.
             # Any other answer ("ignored", or a server that predates them)
             # keeps the cursor, and they are read again under their keys.
             self._dpkg_log.commit()

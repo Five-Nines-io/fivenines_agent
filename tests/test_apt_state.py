@@ -2151,6 +2151,27 @@ def test_worker_message_full_unchanged_and_error(monkeypatch):
     assert worker.message({}, True) == {"status": "error", "reason": "busy"}
 
 
+# Value: protects=while dpkg events are pending the full payload goes even
+# under the stored hash: the payload stored under it may have reached a
+# server that dropped them, and an acknowledged ping would move the cursor
+# past them; fails_when=the ping goes with events pending; why_new=review
+# R1; seam=collect_apt_state; no_claim=the server's answer.
+@pytest.mark.parametrize(
+    "events, unchanged", [([{"key": "k"}], False), ([], True), (None, True)]
+)
+def test_worker_message_never_pings_with_pending_events(monkeypatch, events, unchanged):
+    monkeypatch.setattr(apt_state, "apt_available", lambda: True)
+    payload = {"hash": "h", "status": "ok", "dpkg_events": events}
+    monkeypatch.setattr(apt_state, "collect_apt_state", lambda *a, **k: dict(payload))
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker._enabled = True
+    message = worker.message({"apt_state_hash": "h"}, True)
+    if unchanged:
+        assert message == {"hash": "h", "unchanged": True}
+    else:
+        assert message == payload
+
+
 def test_worker_cycle(monkeypatch):
     sent = []
     responses = []
