@@ -74,8 +74,16 @@ set -u
 flavor=$1
 fail=0
 
+. /etc/os-release
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
+  # Debian 11's LTS ended in 2026-08: its security suite's packages left
+  # deb.debian.org's pool for archive.debian.org (deb.debian.org answers 404
+  # for them, with the suite's index still listing them).
+  if [ "${VERSION_CODENAME:-}" = bullseye ]; then
+    sed -i 's|deb.debian.org/debian-security|archive.debian.org/debian-security|' \
+      /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null
+  fi
   apt-get update -qq >/dev/null
   pkg=sudo
   [ "$flavor" = sudo-rs ] && pkg=sudo-rs
@@ -87,7 +95,6 @@ else
   # change a tool: without it, it rightly grants nothing. The others are in
   # every image so far, named in case one drops them.
   python=python3
-  . /etc/os-release
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
   dnf install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
@@ -119,15 +126,17 @@ tool_path() {
     smartctl) pkg=smartmontools fallback=/usr/sbin/smartctl ;;
     nvme) pkg=nvme-cli fallback=/usr/sbin/nvme ;;
     mdadm) pkg=mdadm fallback=/usr/sbin/mdadm ;;
-    fail2ban-client) pkg=fail2ban fallback=/usr/bin/fail2ban-client ;;
+    # On Fedora and EPEL, fail2ban is a metapackage: the client is in
+    # fail2ban-server.
+    fail2ban-client) pkg="fail2ban fail2ban-server" fallback=/usr/bin/fail2ban-client ;;
     wg) pkg=wireguard-tools fallback=/usr/bin/wg ;;
   esac
-  found=$(package_files "$pkg" | grep -E "^/(usr/)?s?bin/$1\$" | sort -u)
+  found=$(for p in $pkg; do package_files "$p"; done | grep -E "^/(usr/)?s?bin/$1\$" | sort -u)
   if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
-    echo "  $1: $found (package $pkg)" >&2
+    echo "  $1: $found (from $pkg)" >&2
     printf '%s' "$found"
   else
-    echo "  info $1: package $pkg gives '$(printf '%s' "$found" | tr '\n' ' ')' here, so the stub goes to $fallback, which is not read from the package" >&2
+    echo "  info $1: $pkg give '$(printf '%s' "$found" | tr '\n' ' ')' here, so the stub goes to $fallback, which is not read from the package" >&2
     printf '%s' "$fallback"
   fi
 }
