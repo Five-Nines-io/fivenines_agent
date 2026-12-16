@@ -1,0 +1,20 @@
+2026-10-26 09:15:00 startup archives unpack
+2026-10-26 09:15:01 upgrade curl:amd64 7.88.1-10+deb12u14 7.88.1-10+deb12u12
+2026-10-26 09:15:01 status half-configured curl:amd64 7.88.1-10+deb12u14
+2026-10-26 09:15:01 status unpacked curl:amd64 7.88.1-10+deb12u12
+2026-10-26 09:15:02 upgrade nano:amd64 7.2-1+deb12u1 7.2-1+deb12u1
+2026-10-26 09:15:02 status half-configured nano:amd64 7.2-1+deb12u1
+2026-10-26 09:15:02 status unpacked nano:amd64 7.2-1+deb12u1
+2026-10-26 09:15:03 startup packages configure
+2026-10-26 09:15:03 configure curl:amd64 7.88.1-10+deb12u12 <none>
+2026-10-26 09:15:03 status installed curl:amd64 7.88.1-10+deb12u12
+2026-10-26 09:15:03 configure nano:amd64 7.2-1+deb12u1 <none>
+2026-10-26 09:15:03 status installed nano:amd64 7.2-1+deb12u1
+2026-10-26 09:20:00 startup packages remove
+2026-10-26 09:20:00 remove htop:amd64 3.2.2-2 <none>
+2026-10-26 09:20:00 status half-installed htop:amd64 3.2.2-2
+2026-10-26 09:20:00 status config-files htop:amd64 3.2.2-2
+2026-10-26 09:20:01 startup packages purge
+2026-10-26 09:20:01 purge htop:amd64 3.2.2-2 <none>
+2026-10-26 09:20:01 status config-files htop:amd64 3.2.2-2
+2026-10-26 09:20:01 status not-inst

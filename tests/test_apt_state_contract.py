@@ -19,7 +19,7 @@ from unittest import mock
 
 import pytest
 
-from fivenines_agent import apt_state
+from fivenines_agent import apt_state, dpkg_events
 from tests.apt_state_replay import collect, load_contract, replayed
 
 # apt_state reads a Debian-family host (apt, dpkg, /proc/locks, os.uname,
@@ -41,6 +41,7 @@ def test_scenario_round_trip(name, tmp_path):
 def test_scenarios_cover_the_flagship_cases():
     assert sorted(SCENARIOS) == [
         "debian_bookworm",
+        "dpkg_dst_rotation",
         "never_updated_checks_off",
         "pve_bookworm",
         "pve_no_subscription",
@@ -63,6 +64,82 @@ def test_scenarios_cover_the_flagship_cases():
     # Step 2: nothing pending is unknown, never an empty plan.
     assert never["upgrade"] is None
     assert never["policy"]["rows"]
+
+
+def test_step3_flagship_case():
+    """dpkg_dst_rotation: rotated files (.1 and .2.gz) read in order, the
+    repeated hour of a DST fall-back read in order, nothing older than 7
+    days, dpkg's `upgrade` split into downgrade and reinstall, a transaction
+    per apt run, and the line being written left for the next read."""
+    events = SCENARIOS["dpkg_dst_rotation"]["payload"]["dpkg_events"]
+    assert [(e["time"], e["action"], e["name"]) for e in events] == [
+        ("2026-10-19T13:29:59Z", "install", "jq"),
+        ("2026-10-19T13:30:00Z", "install", "libjq1"),
+        ("2026-10-25T00:50:11Z", "upgrade", "tzdata"),
+        # 02:10 CET, the second 02:10 of the night: after tzdata, not before.
+        ("2026-10-25T01:10:06Z", "install", "htop"),
+        ("2026-10-26T08:15:01Z", "downgrade", "curl"),
+        ("2026-10-26T08:15:02Z", "reinstall", "nano"),
+        ("2026-10-26T08:20:00Z", "remove", "htop"),
+        ("2026-10-26T08:20:01Z", "purge", "htop"),
+    ]
+    assert [e["transaction"] for e in events] == [
+        "2026-10-19T13:29:58Z",
+        "2026-10-19T13:29:58Z",
+        "2026-10-25T00:50:10Z",
+        "2026-10-25T01:10:05Z",
+        "2026-10-26T08:15:00Z",
+        "2026-10-26T08:15:00Z",
+        "2026-10-26T08:20:00Z",
+        "2026-10-26T08:20:00Z",
+    ]
+    assert len({e["key"] for e in events}) == len(events)
+    for name, scenario in SCENARIOS.items():
+        if name != "dpkg_dst_rotation":
+            assert scenario["payload"]["dpkg_events"] == []
+        assert scenario["payload"]["truncated"]["dpkg_events"] is False
+
+
+def test_dpkg_event_key_examples():
+    for example in CONTRACT["dpkg_events_contract"]["key_examples"]:
+        fields = example["key_string"].split("\n")
+        assert len(fields) == 5
+        assert dpkg_events.event_key(*fields) == example["key"]
+    keys = {e["key"] for e in SCENARIOS["dpkg_dst_rotation"]["payload"]["dpkg_events"]}
+    examples = CONTRACT["dpkg_events_contract"]["key_examples"]
+    assert {e["key"] for e in examples} < keys
+
+
+def test_history_log_is_never_read(tmp_path):
+    """The scenario's history.log names a user and a command line: neither
+    may ship, and the file is never opened."""
+    opened = []
+    real_open = open
+
+    def tracking_open(path, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if "w" not in mode:
+            # Reads only: the replay itself writes the scenario's files.
+            opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    real_os_open = os.open
+
+    def tracking_os_open(path, flags, *args, **kwargs):
+        if not flags & (os.O_WRONLY | os.O_RDWR):
+            opened.append(str(path))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    with mock.patch("builtins.open", tracking_open), mock.patch.object(
+        os, "open", tracking_os_open
+    ):
+        payload = collect("dpkg_dst_rotation", tmp_path)
+    assert payload == SCENARIOS["dpkg_dst_rotation"]["payload"]
+    assert any(p.endswith("var/log/dpkg.log.1") for p in opened)
+    assert not any("history.log" in p for p in opened)
+    for text in _strings(payload):
+        assert "alice" not in text
+        assert "Commandline" not in text
 
 
 def _pending(name):

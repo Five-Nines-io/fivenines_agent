@@ -2006,6 +2006,50 @@ def test_collect_apt_state_checks_not_due_and_journal(root, monkeypatch):
     assert payload["truncated"]["journal_errors"] is False
 
 
+def test_collect_apt_state_dpkg_events(root, monkeypatch):
+    """Step 3: the host's dpkg.log (under the root) through the worker's
+    DpkgLog, null when it cannot be read, and covered by the hash."""
+    patch_read(monkeypatch, fake_state())
+    monkeypatch.setattr(apt_state, "_now", lambda: NOW)
+    put(
+        root,
+        apt_state.DPKG_LOG,
+        "%s startup archives unpack\n%s install jq:amd64 <none> 1.6-2.1\n"
+        % ((time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(NOW - 60)),) * 2),
+    )
+    dpkg = apt_state.dpkg_events.DpkgLog(str(root / "cursor"))
+    payload = apt_state.collect_apt_state(
+        apt_state.RepositoryChecks(), True, run_checks=False, dpkg_log=dpkg
+    )
+    assert [e["name"] for e in payload["dpkg_events"]] == ["jq"]
+    assert payload["truncated"]["dpkg_events"] is False
+    assert dpkg.pending is not None
+    empty = apt_state.collect_apt_state(
+        apt_state.RepositoryChecks(),
+        True,
+        run_checks=False,
+        dpkg_log=FakeRead(([], False)),
+    )
+    assert empty["dpkg_events"] == []
+    assert empty["hash"] != payload["hash"]
+    failed = apt_state.collect_apt_state(
+        apt_state.RepositoryChecks(),
+        True,
+        run_checks=False,
+        dpkg_log=FakeRead((None, False)),
+    )
+    assert failed["dpkg_events"] is None
+    assert failed["hash"] != empty["hash"]
+
+
+class FakeRead:
+    def __init__(self, answer):
+        self.answer = answer
+
+    def read(self, now, log_path, localtime_path):
+        return self.answer
+
+
 def test_collect_apt_state_checks_off(root, monkeypatch):
     sleeps = []
     patch_read(monkeypatch, fake_state([check_target("k1")]), sleeps)
@@ -2030,8 +2074,9 @@ def test_dry_run_payload(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: True)
     seen = {}
 
-    def collect(checks, journal_readable, sleep, check_budget):
+    def collect(checks, journal_readable, sleep, check_budget, dpkg_log):
         seen["args"] = (checks, journal_readable, sleep(30), check_budget)
+        seen["dpkg_log"] = dpkg_log
         return {"status": "ok"}
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
@@ -2039,6 +2084,9 @@ def test_dry_run_payload(monkeypatch):
     assert isinstance(seen["args"][0], apt_state.RepositoryChecks)
     # In the tick: no lock wait, a short check run.
     assert seen["args"][1:] == (False, False, apt_state.DRY_RUN_CHECK_BUDGET)
+    # The last transactions, the cursor neither read nor written.
+    assert seen["dpkg_log"].newest is True
+    assert seen["dpkg_log"].cursor_path is None
 
 
 # --- the worker ---------------------------------------------------------------
@@ -2076,8 +2124,9 @@ def test_worker_message_full_unchanged_and_error(monkeypatch):
     answers = []
     seen = {}
 
-    def collect(checks, journal_readable, sleep):
+    def collect(checks, journal_readable, sleep, dpkg_log):
         seen["sleep"] = sleep
+        seen["dpkg_log"] = dpkg_log
         return answers.pop(0)
 
     monkeypatch.setattr(apt_state, "collect_apt_state", collect)
@@ -2092,6 +2141,7 @@ def test_worker_message_full_unchanged_and_error(monkeypatch):
     }
     assert worker._unavailable_sent_at is None
     assert seen["sleep"] == worker._stop_event.wait
+    assert seen["dpkg_log"] is worker._dpkg_log
     answers.append({"hash": "h", "status": "ok", "suites": []})
     assert worker.message({"apt_state_hash": "h"}, True) == {
         "hash": "h",
@@ -2173,6 +2223,81 @@ def test_worker_thread_reads_when_enabled_and_stops(monkeypatch):
     assert not worker.is_alive()
 
 
+def test_worker_keeps_its_dpkg_cursor_in_the_config_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    worker = apt_state.AptStateWorker(lambda m: {})
+    assert worker._dpkg_log.cursor_path == str(tmp_path / "dpkg_log_cursor")
+    assert worker._dpkg_log.newest is False
+
+
+class FakeDpkgLog:
+    def __init__(self):
+        self.commits = 0
+        self.more = False
+        self.truncated = False
+
+    def commit(self):
+        self.commits += 1
+        self.more = self.truncated
+
+
+# Value: protects=the dpkg cursor moves only once the server answered a
+# payload (full or unchanged), never on an error, an unavailable message, a
+# failed send or nothing sent; fails_when=commit moves before the send or on
+# any message; why_new=step 3 cursor rule (agent #351); seam=the send
+# function; no_claim=the cursor file itself (tests/test_dpkg_events.py).
+def test_worker_cycle_commits_the_dpkg_cursor_only_after_a_stored_payload(
+    monkeypatch,
+):
+    responses = []
+    worker = apt_state.AptStateWorker(lambda m: responses.pop(0))
+    dpkg = FakeDpkgLog()
+    worker._dpkg_log = dpkg
+    for message, response, commits in (
+        ({"hash": "h", "status": "ok"}, None, 0),
+        ({"status": "error", "reason": "busy"}, {}, 0),
+        ({"status": "unavailable"}, {}, 0),
+        ({"hash": "h", "status": "ok"}, {}, 1),
+        ({"hash": "h", "unchanged": True}, {}, 2),
+    ):
+        monkeypatch.setattr(worker, "message", lambda c, j, m=message: m)
+        responses.append(response)
+        worker.cycle({}, True)
+        assert dpkg.commits == commits
+    monkeypatch.setattr(worker, "message", lambda c, j: None)
+    dpkg.more = True
+    assert worker.cycle({}, True) is True
+    assert dpkg.commits == 2
+    # Nothing committed this cycle: no drain either.
+    assert dpkg.more is False
+
+
+# Value: protects=a read cut at the dpkg events cap is followed by the next
+# one DRAIN_INTERVAL later, not an hour; fails_when=the worker ignores
+# `more`; why_new=step 3 cap (agent #351); seam=cycle; no_claim=the cap.
+def test_worker_drains_dpkg_events_sooner(monkeypatch):
+    worker = apt_state.AptStateWorker(lambda m: {})
+    dpkg = FakeDpkgLog()
+    dpkg.truncated = True
+    worker._dpkg_log = dpkg
+    worker._enabled = True
+
+    def cycle(config, journal_readable):
+        dpkg.commit()
+        worker._stop_event.set()
+        return True
+
+    monkeypatch.setattr(worker, "cycle", cycle)
+    before = time.monotonic()
+    worker.run()
+    assert dpkg.more is True
+    assert (
+        before + apt_state.DRAIN_INTERVAL - 5
+        < worker._next_run
+        < before + apt_state.DRAIN_INTERVAL + 5
+    )
+
+
 def test_worker_stops_while_idle():
     worker = apt_state.AptStateWorker(lambda m: {})
     worker.start()
@@ -2227,7 +2352,7 @@ def test_worker_posts_nothing_when_stopped_mid_read(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: True)
     worker = apt_state.AptStateWorker(lambda m: {})
 
-    def collect(checks, journal_readable, sleep):
+    def collect(checks, journal_readable, sleep, dpkg_log):
         worker._stop_event.set()
         return {"status": "error", "reason": "locked"}
 
@@ -2346,7 +2471,7 @@ def test_worker_posts_nothing_when_switched_off_mid_read(monkeypatch):
     worker = apt_state.AptStateWorker(lambda m: {})
     worker.update({"apt": True}, True)
 
-    def collect(checks, journal_readable, sleep):
+    def collect(checks, journal_readable, sleep, dpkg_log):
         worker.update({}, False)
         return {"hash": "h", "status": "ok"}
 

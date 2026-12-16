@@ -60,10 +60,11 @@ from email.utils import formatdate, parsedate_to_datetime
 from threading import Event, Lock, Thread
 from urllib.parse import urljoin, urlsplit
 
-from fivenines_agent import journal_policy
+from fivenines_agent import dpkg_events, journal_policy
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.debug import log
+from fivenines_agent.env import config_dir
 from fivenines_agent.packages import _DPKG_STATUS_ABSENT
 from fivenines_agent.scrub import log_safe, scrub_str
 from fivenines_agent.subprocess_utils import get_clean_env
@@ -78,6 +79,8 @@ RETRY_INTERVAL = 600
 UNAVAILABLE_INTERVAL = 86400
 # Repository checks run every 6 hours (Amendment A1).
 CHECK_INTERVAL = 6 * 3600
+# While a read's dpkg events were cut at their cap, the rest follows sooner.
+DRAIN_INTERVAL = 600
 
 # --- Bounds -------------------------------------------------------------------
 
@@ -158,6 +161,8 @@ CONTAINER_MARK = "/run/systemd/container"
 DOCKER_MARK = "/.dockerenv"
 PODMAN_MARK = "/run/.containerenv"
 BOOT_KERNEL_PREFIX = "/boot/vmlinuz-"
+# dpkg's log (step 3, dpkg_events); its rotated files sit beside it.
+DPKG_LOG = "/var/log/dpkg.log"
 SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 
 _ROOT = "/"
@@ -1974,9 +1979,12 @@ def collect_apt_state(
     sleep=None,
     run_checks=None,
     check_budget=CHECK_RUN_BUDGET,
+    dpkg_log=None,
 ):
     """One read: the full payload ({status: ok, hash, ...}) or
-    {status: error, reason}. Runs the repository checks when they are due."""
+    {status: error, reason}. Runs the repository checks when they are due.
+    dpkg_log (a dpkg_events.DpkgLog) keeps the cursor of the dpkg events;
+    without one, the events of the last 7 days are read."""
     if sleep is None:
         sleep = _sleep
     if run_checks is None:
@@ -2014,12 +2022,16 @@ def collect_apt_state(
     journal, journal_truncated = _journal_errors(
         _Reader(), journal_readable, now, identities
     )
+    if dpkg_log is None:
+        dpkg_log = dpkg_events.DpkgLog()
+    events, events_truncated = dpkg_log.read(now, _path(DPKG_LOG), _path(LOCALTIME))
     truncated = {
         "suites": state.suites_truncated,
         "components": state.components_truncated,
         "targets_without_index": state.targets_truncated,
         "held": state.held_truncated,
         "reboot_pkgs": reboot_truncated,
+        "dpkg_events": events_truncated,
     }
     payload = {
         "status": "ok",
@@ -2033,6 +2045,7 @@ def collect_apt_state(
         "tz": _timezone(),
         "policy": _with_hash(state.policy),
         "upgrade": _with_hash(state.upgrade),
+        "dpkg_events": events,
     }
     if journal is not _ABSENT:
         payload["journal_errors"] = journal
@@ -2077,7 +2090,9 @@ def _sleep(seconds):
 
 def dry_run_payload(journal_readable):
     """--dry-run: one read, printed with the tick's data. It runs in the
-    tick, so its checks get DRY_RUN_CHECK_BUDGET and a lock is not waited for."""
+    tick, so its checks get DRY_RUN_CHECK_BUDGET and a lock is not waited for.
+    Its dpkg_events are the last transactions of the last 7 days, the cursor
+    neither read nor written."""
     if not apt_available():
         return {"status": "unavailable"}
     return collect_apt_state(
@@ -2085,6 +2100,7 @@ def dry_run_payload(journal_readable):
         journal_readable,
         sleep=lambda _seconds: False,
         check_budget=DRY_RUN_CHECK_BUDGET,
+        dpkg_log=dpkg_events.DpkgLog(newest=True),
     )
 
 
@@ -2112,6 +2128,9 @@ class AptStateWorker(Thread):
         self._next_run = 0.0
         self._checks = RepositoryChecks()
         self._unavailable_sent_at = None
+        self._dpkg_log = dpkg_events.DpkgLog(
+            os.path.join(config_dir(), dpkg_events.CURSOR_FILE)
+        )
 
     def update(self, config, journal_readable):
         enabled = apt_requested(config)
@@ -2146,10 +2165,14 @@ class AptStateWorker(Thread):
             if not enabled or not due:
                 continue
             ok = self.cycle(config, journal_readable)
+            if not ok:
+                interval = RETRY_INTERVAL
+            elif self._dpkg_log.more:
+                interval = DRAIN_INTERVAL
+            else:
+                interval = RUN_INTERVAL
             with self._lock:
-                self._next_run = time.monotonic() + (
-                    RUN_INTERVAL if ok else RETRY_INTERVAL
-                )
+                self._next_run = time.monotonic() + interval
 
     def message(self, config, journal_readable):
         """What this cycle posts, or None when there is nothing to post."""
@@ -2160,7 +2183,10 @@ class AptStateWorker(Thread):
             return {"status": "unavailable"}
         self._unavailable_sent_at = None
         payload = collect_apt_state(
-            self._checks, journal_readable, sleep=self._stop_event.wait
+            self._checks,
+            journal_readable,
+            sleep=self._stop_event.wait,
+            dpkg_log=self._dpkg_log,
         )
         with self._lock:
             enabled = self._enabled
@@ -2179,6 +2205,7 @@ class AptStateWorker(Thread):
 
     def cycle(self, config, journal_readable):
         """One read and its POST. True when nothing needs a sooner retry."""
+        self._dpkg_log.more = False
         try:
             message = self.message(config, journal_readable)
         except Exception as e:
@@ -2196,4 +2223,8 @@ class AptStateWorker(Thread):
             return False
         if message.get("status") == "unavailable":
             self._unavailable_sent_at = time.monotonic()
+        if "hash" in message:
+            # The server stored the payload (or holds it under that hash):
+            # the dpkg events it carried are not sent again.
+            self._dpkg_log.commit()
         return True

@@ -1227,11 +1227,18 @@ The agent works without sudo, but these features will be unavailable (this is al
   `-generic`), on Proxmox VE a failing nightly
   `pveupdate`, and what is pending: the upgrades `apt-get dist-upgrade` would
   install and from which repository, the packages it keeps back, the phased
-  updates it defers, and each package's installed and candidate versions.
+  updates it defers, and each package's installed and candidate versions;
+  and every package change dpkg made (install, upgrade, downgrade, reinstall,
+  remove, purge), timed and grouped by apt command, from `/var/log/dpkg.log`
+  and its rotated files (the last 7 days on the first read; apt's
+  `history.log`, which names who ran what, is never read).
   Read hourly as the agent's own user through `apt-get indextargets`,
   `apt-get -s dist-upgrade` (a simulation that never takes apt's lock), `apt-cache policy`, `dpkg-query`
   and the files apt and dpkg already keep: no sudo, no `apt-get update`,
-  and the agent writes nothing (an agent running as root lets apt refresh its
+  and the agent writes nothing outside its own configuration directory, where
+  it keeps where it stopped reading dpkg's log (`dpkg_log_cursor`;
+  deleting it only makes the next read send the last 7 days again, which
+  fivenines recognises) (an agent running as root lets apt refresh its
   own stale package caches, `/var/cache/apt/*.bin`, as any `apt-cache` run
   does; the system installation runs as the `fivenines` account). The two
   pending reads take about 2.5 s an hour on a 1 vCPU host with 700 packages

@@ -1,0 +1,23 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+You might want to run 'apt --fix-broken install' to correct these.
+The following packages have unmet dependencies:
+ apt : Depends: adduser but it is not installable
+       Depends: gpgv but it is not installable or
+                gpgv2 but it is not installable or
+                gpgv1 but it is not installable
+       Depends: libapt-pkg6.0 (>= 2.6.2) but it is not installable
+       Depends: debian-archive-keyring but it is not installable
+       Depends: libc6 (>= 2.34) but it is not installable
+       Depends: libgcc-s1 (>= 3.0) but it is not installable
+       Depends: libgnutls30 (>= 3.7.5) but it is not installable
+       Depends: libseccomp2 (>= 2.4.2) but it is not installable
+       Depends: libstdc++6 (>= 11) but it is not installable
+       Depends: libsystemd0 but it is not installable
+       Recommends: ca-certificates but it is not installable
+ base-files : PreDepends: awk but it is not installable
