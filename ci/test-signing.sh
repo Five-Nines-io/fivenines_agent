@@ -2806,9 +2806,21 @@ unpinned_run() {
     # timeout runs the sudo above, not a sudo binary.
     # shellcheck disable=SC2317,SC2329
     timeout() { shift; "$@"; }
-    warn_unpinned_sudoers_rules
+    # --with-sudoers needs visudo, which this runner may lack; with
+    # UNPINNED_NO_VISUDO set, PATH is one without find or visudo.
+    if [ -z "${UNPINNED_NO_VISUDO:-}" ]; then
+      # shellcheck disable=SC2317,SC2329
+      visudo() { :; }
+      warn_unpinned_sudoers_rules
+    else
+      PATH="$SUD/minbin" warn_unpinned_sudoers_rules
+    fi
   ) 2>&1
 }
+mkdir -p "$SUD/minbin"
+for _tool in awk sed grep sort tr head cat; do
+  ln -s "$(command -v "$_tool")" "$SUD/minbin/$_tool"
+done
 printf '%s\n' '    (ALL) NOPASSWD: /usr/sbin/smartctl' '    (ALL) NOPASSWD: /sbin/mdadm' \
   '    (ALL) NOPASSWD: /usr/sbin/smartctl, /usr/bin/fail2ban-client ' > "$SUD/bare"
 printf '%s\n' '    (ALL) NOPASSWD: /sbin/mdadm, /usr/bin/fail2ban-client' > "$SUD/adjacent"
@@ -2888,8 +2900,8 @@ check "a dangling /etc/sudoers.d/fivenines link gets only the README's rules, un
   "$(grep -c 'Recommended: narrow a sudo rule .*(the agent works as it is)\.$' "$SUD/unp/out")|$(grep -c '^    To narrow it, replace it with the rules of the README' "$SUD/unp/out")|$(grep -c 'wget\|--with-sudoers' "$SUD/unp/out")" \
   "1|1|0"
 rm -f "$SUD/unp/sudoers.d/fivenines"
-# Value: protects=a bare rule is traced to every local rule line for fivenines, ALL or a group of the account naming it after "=", ":" or ",", before "," (on a continuation line too) or a comment, and to no other account's rule or alias;
-#   fails_when=the matcher stops at a line's first mention, drops a separator, takes /usr/sbin/mdadm or an entry with arguments (on a continuation line) for /sbin/mdadm, counts another account's rule, a group the account is not in or an alias, or keeps one file;
+# Value: protects=a bare rule is traced to every local rule line for fivenines, ALL or a group of the account (a user list with blanks after its commas too) where the path starts a command, after "=", ":" or ",", before ",", ":" (on a continuation line too) or a comment, and to no other account's rule, alias, comment or argument; a rule not for fivenines alone is named with its user list;
+#   fails_when=the matcher stops at a line's first mention, drops a separator, takes /usr/sbin/mdadm, an entry with arguments (on a continuation line), a path in a comment or another command's argument for /sbin/mdadm, counts another account's rule, a group the account is not in or an alias, misses "bob, fivenines", drops the user list, or keeps one file;
 #   why_new=above, the path is only after a space, at a line's end or before " *"; seam=as above, id -Gn stubbed; no_claim=how sudo itself resolves a group, a host or an alias
 printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /usr/sbin/mdadm *, /sbin/mdadm --detail /dev/md0' > "$SUD/unp/sudoers"
 printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm --version,/sbin/mdadm' > "$SUD/unp/sudoers.d/a"
@@ -2897,14 +2909,18 @@ printf '%s\n' 'fivenines,nagios ALL=/sbin/mdadm, /usr/sbin/smartctl' > "$SUD/unp
 printf '%s \\\n%s\n' 'fivenines ALL=(ALL) NOPASSWD:/sbin/mdadm' '    , /usr/sbin/smartctl' > "$SUD/unp/sudoers.d/c"
 printf '%s\n' '%adm ALL=(ALL) NOPASSWD: /sbin/mdadm  # from an earlier README' > "$SUD/unp/sudoers.d/d"
 printf '%s \\\n%s\n' 'fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm' '    --detail /dev/md0' > "$SUD/unp/sudoers.d/e"
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /sbin/mdadm --version # was /sbin/mdadm' > "$SUD/unp/sudoers.d/f"
+printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /bin/echo /sbin/mdadm' > "$SUD/unp/sudoers.d/g"
+printf '%s\n' 'bob, fivenines ALL=(ALL) NOPASSWD: /sbin/mdadm' > "$SUD/unp/sudoers.d/h"
+printf '%s\n' 'fivenines ALL=/sbin/mdadm : otherhost=/bin/true' > "$SUD/unp/sudoers.d/i"
 printf '%s\n' 'nagios ALL=(root) NOPASSWD: /sbin/mdadm' '%nagios ALL=(root) NOPASSWD: /sbin/mdadm' \
   'Cmnd_Alias RAID = /sbin/mdadm' 'telegraf ALL=(ALL) NOPASSWD: RAID' > "$SUD/unp/sudoers.d/nagios"
 printf '%s\n' '    (ALL) NOPASSWD: /sbin/mdadm' > "$SUD/one"
 unpinned_run "$SUD/one" > "$SUD/unp/out"
 check "a bare rule names each local file that holds it for the account, whatever separates it, and with no /etc/sudoers.d/fivenines the fix removes it" \
-  "$(grep -c "^    - /sbin/mdadm, with any arguments ($SUD/unp/sudoers.d/a, $SUD/unp/sudoers.d/b, $SUD/unp/sudoers.d/c, $SUD/unp/sudoers.d/d)\. " "$SUD/unp/out")|$(grep -c '^    To narrow it, remove it and let the installer' "$SUD/unp/out")|$(grep -c -- '--with-sudoers$' "$SUD/unp/out")" \
+  "$(grep -c "^    - /sbin/mdadm, with any arguments ($SUD/unp/sudoers.d/a; $SUD/unp/sudoers.d/b, a rule for fivenines,nagios; $SUD/unp/sudoers.d/c; $SUD/unp/sudoers.d/d, a rule for %adm; $SUD/unp/sudoers.d/h, a rule for bob,fivenines; $SUD/unp/sudoers.d/i)\. " "$SUD/unp/out")|$(grep -c '^    To narrow it, remove it and let the installer' "$SUD/unp/out")|$(grep -c -- '--with-sudoers$' "$SUD/unp/out")" \
   "1|1|1"
-rm -f "$SUD/unp/sudoers.d/a" "$SUD/unp/sudoers.d/b" "$SUD/unp/sudoers.d/c" "$SUD/unp/sudoers.d/d" "$SUD/unp/sudoers.d/e"
+for _f in a b c d e f g h i; do rm -f "$SUD/unp/sudoers.d/$_f"; done
 rm -f "$SUD/unp/sudoers.d/fivenines" "$SUD/unp/sudoers.d/fivenines.bak"
 : > "$SUD/unp/sudoers"
 # Value: protects=the delete fix is offered only when /etc/sudoers.d/fivenines holds every listed rule: another account's rule naming the tool elsewhere does not take it away, a rule found in no local file does;
@@ -2960,6 +2976,24 @@ check "a rule found nowhere gets the --with-sudoers fix, the installer's file th
   "$_nowhere|$_marker|$(grep -c '^    To narrow it, replace it with the rules of the README' "$SUD/unp/out")$(grep -c 'wget\|--with-sudoers' "$SUD/unp/out")" \
   "111|1|10"
 rmdir "$SUD/unp/sudoers.d/fivenines"
+# Value: protects=the delete fix is offered only when deleting /etc/sudoers.d/fivenines loses nothing: comments, the installer's two Defaults lines and fivenines rules naming the five tools only, and where --with-sudoers can write (find and visudo);
+#   fails_when=another account's rule, another command of the account, another Defaults line or an include in that file still gets "delete", or the command is printed on a host without visudo;
+#   why_new=the delete fix used to check only that the listed rules were in that file; seam=as above, PATH without find or visudo; no_claim=what an operator keeps in such a file
+_keeps=""
+for _extra in 'backup ALL=(root) NOPASSWD: /usr/bin/rsync' 'fivenines ALL=(root) NOPASSWD: /usr/local/bin/backup-check' \
+  'Defaults:fivenines !mail_badpass' '#includedir /etc/sudoers.local' 'fivenines ALL=(root) NOPASSWD: ALL'; do
+  printf '%s\n' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/nvme *' "$_extra" > "$SUD/unp/sudoers.d/fivenines"
+  _keeps="$_keeps$(unpinned_run "$SUD/nvme-only" | grep -c '^    To narrow it, replace it with the rules of the README.*)\.$')"
+done
+printf '%s\n' '# Managed by the fivenines agent installer (--with-sudoers)' 'Defaults:fivenines always_set_home' \
+  'Defaults:fivenines !requiretty' 'fivenines ALL=(root) NOPASSWD: /usr/sbin/smartctl, NOLOG_OUTPUT: /usr/bin/wg show all dump' \
+  '# fivenines ALL=(root) NOPASSWD: /usr/bin/rsync' 'fivenines ALL=(root) NOPASSWD: CWD=/ /usr/sbin/nvme *' > "$SUD/unp/sudoers.d/fivenines"
+_ours=$(unpinned_run "$SUD/nvme-only" | grep -c "^    To narrow it, delete $SUD/unp/sudoers.d/fivenines and")
+_out=$(UNPINNED_NO_VISUDO=1; unpinned_run "$SUD/nvme-only")
+check "the delete fix only for a file holding nothing else, and no --with-sudoers without find and visudo" \
+  "$_keeps|$_ours|$(printf '%s\n' "$_out" | grep -c '^    To narrow it, replace it with the rules of the README.* (--with-sudoers cannot write them here: it needs find and visudo)\.$')$(printf '%s\n' "$_out" | grep -c 'delete\|wget')" \
+  "11111|1|10"
+rm -f "$SUD/unp/sudoers.d/fivenines"
 
 # --with-sudoers: the paths a rule may name (fivenines_common.sh, held to its
 # copies in fivenines_setup.sh and fivenines_update.sh by ci/build-scripts.sh).
