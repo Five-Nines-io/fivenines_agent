@@ -102,7 +102,7 @@ This directory builds the Windows MSI installer for the fivenines agent.
   service demand-start with the LocalSystem placeholder (WiX sets no account
   there); `CreateServiceAccount.ps1` switches it to the service account with
   `sc.exe config` and reads the account back from the service's registry key
-  (`ObjectName`, compared by SID) before it succeeds, and only then does
+  (`ObjectName`, a local account stored as `.\name`, compared by SID) before it succeeds, and only then does
   `ConfigureServiceStart` make it Automatic (Delayed Start). An install or
   upgrade cut short in between leaves a service no boot starts.
 - **User rights through the LSA policy API.** `SeServiceLogonRight` is

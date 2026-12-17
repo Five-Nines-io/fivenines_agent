@@ -100,6 +100,7 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", TOKEN_ACL, DELEGATE_WMI),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, SETUP),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, UPDATE),
+        ("Resolve-ServiceAccountSid", TOKEN_ACL, CREATE_ACCOUNT),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),

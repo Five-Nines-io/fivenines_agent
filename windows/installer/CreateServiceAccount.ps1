@@ -483,6 +483,23 @@ function Initialize-AccountRightsType {
 "@
 }
 
+# The SID of the account a service's ObjectName names (.\name and
+# <ComputerName>\name are the local account name). Kept identical in
+# SetTokenFileAcl.ps1, DelegateWmiStorageNamespace.ps1 and the bootstraps.
+function Resolve-ServiceAccountSid {
+    param([Parameter(Mandatory=$true)][string]$Account)
+
+    $name = $Account
+    if ($name.Contains('\')) {
+        $parts = $name.Split('\', 2)
+        if ($parts[0] -eq '.' -or $parts[0] -eq $env:COMPUTERNAME) {
+            $name = $parts[1]
+        }
+    }
+    $ntAccount = New-Object System.Security.Principal.NTAccount($name)
+    return $ntAccount.Translate([System.Security.Principal.SecurityIdentifier])
+}
+
 # The agent's two directories, which the account step grants the account
 # FullControl on (see Grant-AgentDirectory) and -PlanOnly checks first.
 $programData = if ($env:ProgramData) { $env:ProgramData } else { Join-Path $env:SystemDrive "ProgramData" }
@@ -880,12 +897,11 @@ if ($LASTEXITCODE -ne 0) {
 # Read back what the SCM stored before succeeding: the service is
 # demand-start until ConfigureServiceStart, which runs only once this action
 # succeeded, so it never becomes automatic while still the LocalSystem
-# placeholder. By SID, as the bootstraps resolve it (Resolve-ServiceAccountSid):
-# the stored name is spelled as sc.exe was given it.
+# placeholder. By SID, as the bootstraps resolve it (Resolve-ServiceAccountSid,
+# below): the SCM stores a local account as .\name.
 $objectName = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName).ObjectName
 try {
-    $storedSid = ([System.Security.Principal.NTAccount]$objectName).Translate(
-        [System.Security.Principal.SecurityIdentifier]).Value
+    $storedSid = (Resolve-ServiceAccountSid $objectName).Value
 } catch {
     $storedSid = $null
 }
