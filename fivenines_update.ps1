@@ -313,9 +313,17 @@ function ConvertTo-MsiPasswordArgument {
 function Get-MsiProductCode {
     param([string]$MsiPath)
 
+    return Get-MsiProperty -MsiPath $MsiPath -Name "ProductCode"
+}
+
+# One value of an MSI file's Property table (read-only), or $null. $Name is
+# one of this script's constants, never input.
+function Get-MsiProperty {
+    param([string]$MsiPath, [string]$Name)
+
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($MsiPath, 0))
-    $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("SELECT Value FROM Property WHERE Property = 'ProductCode'"))
+    $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("SELECT Value FROM Property WHERE Property = '$Name'"))
     try {
         [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
         $record = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)
@@ -327,6 +335,186 @@ function Get-MsiProductCode {
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com)
         }
     }
+}
+
+# A token as the server hands them out: a host's per-host token is a UUID,
+# an enrollment token 64 hex digits. It reaches msiexec as TOKEN=<value>,
+# and msiexec has no escape for a quote inside a property value, so anything
+# but one word of this alphabet is refused before msiexec runs (the agent
+# refuses to write such a token to the TOKEN file, too).
+function Test-AgentToken {
+    param([string]$Token)
+
+    return [bool]($Token -cmatch '^[A-Za-z0-9._-]{1,256}\z')
+}
+
+# The release signing public key: release_signing_pubkey in
+# fivenines_common.sh embeds the same one (tests/test_windows_installer.py
+# keeps them equal). ECDSA P-256, SHA-256.
+function Get-ReleaseSigningKey {
+    return @'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYEeNw0yIcXeLpQifrLGT7iU02K9R
+36O9k+TrWYiVYF2xyCrykF3qFkwOOAl+gbFmi6c/9oFsMFcuinr8p9UJtw==
+-----END PUBLIC KEY-----
+'@
+}
+
+# openssl writes an ECDSA signature in DER, SEQUENCE { INTEGER r, INTEGER s };
+# .NET verifies the IEEE P1363 form, r and s as 32 bytes each. Anything that
+# is not exactly that DER is refused.
+function ConvertFrom-DerEcdsaSignature {
+    param([byte[]]$Der)
+
+    if (-not $Der -or $Der.Length -lt 8 -or $Der.Length -gt 72 -or $Der[0] -ne 0x30 -or $Der[1] -ne ($Der.Length - 2)) {
+        throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+    }
+    $p1363 = New-Object byte[] 64
+    $pos = 2
+    foreach ($half in @(0, 1)) {
+        if ($pos + 2 -gt $Der.Length -or $Der[$pos] -ne 0x02) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        $length = [int]$Der[$pos + 1]
+        $start = $pos + 2
+        if ($length -lt 1 -or $length -gt 33 -or $start + $length -gt $Der.Length) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        $skip = 0
+        while ($skip -lt $length - 1 -and $Der[$start + $skip] -eq 0) { $skip++ }
+        $count = $length - $skip
+        if ($count -gt 32) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        [Array]::Copy($Der, $start + $skip, $p1363, $half * 32 + 32 - $count, $count)
+        $pos = $start + $length
+    }
+    if ($pos -ne $Der.Length) {
+        throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+    }
+    return ,$p1363
+}
+
+# Whether $Signature (openssl's DER) is the release key's signature over
+# $Manifest. The key is imported from its 65-byte uncompressed point, after
+# the fixed P-256 SubjectPublicKeyInfo header: ECDsa.Create(ECParameters)
+# is in .NET Framework 4.7 and later (Windows 10 1709, Server 2019), which
+# has no ImportSubjectPublicKeyInfo.
+function Test-ReleaseManifestSignature {
+    param([byte[]]$Manifest, [byte[]]$Signature, [string]$PublicKey = (Get-ReleaseSigningKey))
+
+    $base64 = (($PublicKey -split "`r?`n") | Where-Object { $_ -and $_ -notlike "-----*" }) -join ""
+    $spki = [Convert]::FromBase64String($base64)
+    $header = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04)
+    if ($spki.Length -ne 91) { throw "The embedded release key is not an ECDSA P-256 key." }
+    for ($i = 0; $i -lt $header.Length; $i++) {
+        if ($spki[$i] -ne $header[$i]) { throw "The embedded release key is not an ECDSA P-256 key." }
+    }
+    $point = New-Object System.Security.Cryptography.ECPoint
+    $point.X = [byte[]]$spki[27..58]
+    $point.Y = [byte[]]$spki[59..90]
+    $parameters = New-Object System.Security.Cryptography.ECParameters
+    $parameters.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
+    $parameters.Q = $point
+    $ecdsa = [System.Security.Cryptography.ECDsa]::Create($parameters)
+    try {
+        $p1363 = ConvertFrom-DerEcdsaSignature $Signature
+        return $ecdsa.VerifyData($Manifest, $p1363, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    } finally {
+        $ecdsa.Dispose()
+    }
+}
+
+# The digest a sha256sum-format manifest lists for $Name, lowercase, or
+# $null. The name is matched exactly and whole (case included), "*name"
+# being the binary-mode spelling of the same entry: sha256_from_sums in the
+# Linux installers reads it the same way.
+function Get-ManifestDigest {
+    param([string]$Manifest, [string]$Name)
+
+    foreach ($line in ($Manifest -split "`n")) {
+        $m = [regex]::Match($line.TrimEnd("`r"), '^([0-9a-fA-F]{64}) [ *](.+)$')
+        if ($m.Success -and $m.Groups[2].Value -ceq $Name) {
+            return $m.Groups[1].Value.ToLowerInvariant()
+        }
+    }
+    return $null
+}
+
+# Checks the downloaded MSI before anything reads it with msiexec, and
+# returns its ProductVersion. Throws, with nothing changed, when:
+#   * the release's SHA256SUMS, fetched ONCE from the directory the MSI was
+#     downloaded from into $WorkDir, does not carry the release key's
+#     signature (SHA256SUMS.sig), or does not list the MSI's SHA-256: the
+#     Linux installers check every artifact the same way, and the signing
+#     key lives in the release pipeline, never on a mirror;
+#   * the MSI carries an Authenticode signature that is not Valid (an
+#     unsigned MSI is installed on the manifest's word: releases are not
+#     Authenticode-signed yet);
+#   * its ProductVersion is older than $InstalledVersion (a downgrade).
+# FIVENINES_AGENT_SHA256=<digest> checks the MSI against that digest instead
+# of the manifest (a build no stable release lists), and
+# FIVENINES_SKIP_VERIFY=1 skips both digest and Authenticode checks, loudly:
+# the same two overrides the Linux installers read.
+function Confirm-ReleaseMsi {
+    param([string]$MsiPath, [string]$MsiUrl, [string]$WorkDir, [string]$InstalledVersion)
+
+    $name = [System.IO.Path]::GetFileName(([Uri]$MsiUrl).AbsolutePath)
+    $actual = (Get-FileHash -LiteralPath $MsiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($env:FIVENINES_SKIP_VERIFY -eq "1") {
+        Write-Warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED MSI."
+    } else {
+        if ($env:FIVENINES_AGENT_SHA256) {
+            $expected = $env:FIVENINES_AGENT_SHA256.Trim().ToLowerInvariant()
+            $source = "FIVENINES_AGENT_SHA256"
+        } else {
+            $base = $MsiUrl.Substring(0, $MsiUrl.LastIndexOf("/") + 1)
+            $sumsPath = Join-Path $WorkDir "SHA256SUMS"
+            $sigPath = Join-Path $WorkDir "SHA256SUMS.sig"
+            try {
+                Invoke-WebRequest -Uri ($base + "SHA256SUMS") -OutFile $sumsPath -UseBasicParsing
+                Invoke-WebRequest -Uri ($base + "SHA256SUMS.sig") -OutFile $sigPath -UseBasicParsing
+            } catch {
+                throw ("Could not download the release's SHA256SUMS and SHA256SUMS.sig from {0}: {1}" -f $base, $_)
+            }
+            $manifest = [System.IO.File]::ReadAllBytes($sumsPath)
+            $signature = [System.IO.File]::ReadAllBytes($sigPath)
+            if (-not (Test-ReleaseManifestSignature -Manifest $manifest -Signature $signature)) {
+                throw "The release signature (SHA256SUMS.sig) does NOT verify against the embedded public key: someone may be serving files fivenines.io did not publish."
+            }
+            Write-Host "Release signature verified against the embedded public key."
+            $expected = Get-ManifestDigest -Manifest ([System.Text.Encoding]::ASCII.GetString($manifest)) -Name $name
+            if (-not $expected) { throw "$name is not listed in the release's signed SHA256SUMS." }
+            $source = "the signed SHA256SUMS"
+        }
+        if ($actual -ne $expected) {
+            throw ("Checksum mismatch for {0}: expected {1} ({2}), got {3}." -f $name, $expected, $source, $actual)
+        }
+        Write-Host ("Verified {0} (sha256 {1}) against {2}." -f $name, $actual, $source)
+        $authenticode = Get-AuthenticodeSignature -LiteralPath $MsiPath
+        if ($authenticode.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
+            Write-Host "The MSI carries no Authenticode signature; its SHA-256 is what was checked."
+        } elseif ($authenticode.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+            throw ("The MSI's Authenticode signature is {0} ({1})." -f $authenticode.Status, $authenticode.StatusMessage)
+        } else {
+            Write-Host ("Authenticode signature valid: {0}" -f $authenticode.SignerCertificate.Subject)
+        }
+    }
+    # Unreadable, the file is no MSI: msiexec refuses it, and so does the
+    # account preflight, whose ProductCode read says why.
+    try {
+        $version = Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion"
+    } catch {
+        Write-Warning ("Could not read the MSI's ProductVersion: {0}" -f $_)
+        return $null
+    }
+    $new = $null
+    $old = $null
+    if ($InstalledVersion -and [version]::TryParse([string]$version, [ref]$new) -and [version]::TryParse($InstalledVersion, [ref]$old) -and $new -lt $old) {
+        throw ("The downloaded MSI is version {0}, older than the installed {1}: refusing to downgrade the agent." -f $version, $InstalledVersion)
+    }
+    return $version
 }
 
 # Resolve an account name, as the installed service's StartName spells it, to
@@ -578,6 +766,12 @@ if ([string]::IsNullOrWhiteSpace($token)) {
     Write-Error "TOKEN file is empty."
     exit 1
 }
+# The token goes to msiexec as TOKEN=<value>: anything but one word of the
+# token alphabet is refused (Test-AgentToken).
+if (-not (Test-AgentToken $token)) {
+    Write-Error ("{0} does not hold a fivenines token (letters, digits, '.', '_' and '-' only, at most 256). Nothing was changed: reinstall with fivenines_setup.ps1 -Token <token>." -f $tokenPath)
+    exit 1
+}
 
 Write-Host "Downloading $MsiUrl..."
 try {
@@ -586,6 +780,15 @@ try {
     Write-Error "Download failed: $_"
     exit 1
 }
+
+# Before msiexec reads it at all (the preflight's msiexec /a included).
+try {
+    $msiVersion = Confirm-ReleaseMsi -MsiPath $MsiPath -MsiUrl $MsiUrl -WorkDir $WorkDir -InstalledVersion ([string]$installed.DisplayVersion)
+} catch {
+    Write-Error ("Refusing to install {0}: {1} Nothing was changed." -f $MsiPath, $_) -ErrorAction Continue
+    exit 1
+}
+Write-Host ("MSI version: {0}" -f $msiVersion)
 Unblock-File -Path $MsiPath
 
 $applied = $false

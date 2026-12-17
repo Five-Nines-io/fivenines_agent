@@ -103,6 +103,13 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", TOKEN_ACL, CREATE_ACCOUNT),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
+        ("Get-MsiProperty", SETUP, UPDATE),
+        ("Test-AgentToken", SETUP, UPDATE),
+        ("Get-ReleaseSigningKey", SETUP, UPDATE),
+        ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
+        ("Test-ReleaseManifestSignature", SETUP, UPDATE),
+        ("Get-ManifestDigest", SETUP, UPDATE),
+        ("Confirm-ReleaseMsi", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
@@ -793,7 +800,7 @@ def test_bootstrap_checks_the_password_first_and_hands_it_to_msiexec(path):
     )
     assert convert, f"{path} does not convert -ServiceAccountPassword"
     assert convert.start() < code.index(
-        "Invoke-WebRequest"
+        "Invoke-WebRequest -Uri $MsiUrl"
     ), f"{path} downloads the MSI before checking -ServiceAccountPassword"
     msiexec = re.search(r"Invoke-Msiexec -Arguments \$(\w+)", code)
     assert msiexec, f"{path} does not run msiexec"
@@ -819,7 +826,7 @@ def test_bootstrap_resolves_a_relative_msi_path_first(path):
     )
     assert resolve, f"{path} does not resolve -MsiPath"
     assert resolve.start() < code.index(
-        "Invoke-WebRequest"
+        "Invoke-WebRequest -Uri $MsiUrl"
     ), f"{path} uses -MsiPath before resolving it"
 
 
@@ -1350,3 +1357,77 @@ def _assert_checked_deferred_before_start(wxs, action):
         step = after[step]
     assert action in chain[1:], f"{action} does not run before StartAgentService"
     assert step == "InstallServices", "the chain does not start after InstallServices"
+
+
+def _pem_body(text):
+    match = re.search(
+        r"-----BEGIN PUBLIC KEY-----\n(.*?)-----END PUBLIC KEY-----", text, re.S
+    )
+    assert match, "no public key"
+    return "".join(match.group(1).split())
+
+
+# Value: protects=the release key the Windows bootstraps check SHA256SUMS.sig with; fails_when=the key is rotated in fivenines_common.sh (and the four shell installers) but not in the two bootstraps, which would then refuse every release, or the other way round; why_new=ci/build-scripts.sh compares the shell copies only; seam=none; no_claim=that the key verifies a release, which windows.yml checks against the published SHA256SUMS
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_embeds_the_release_key_of_the_shell_installers(path):
+    shell = _pem_body(_function_text("fivenines_common.sh", "release_signing_pubkey"))
+    assert _pem_body(_function(path, "Get-ReleaseSigningKey")) == shell
+
+
+def _function_text(path, name):
+    match = re.search(r"(?ms)^%s\(\) \{.*?^\}" % re.escape(name), _read(path))
+    assert match, f"{name} not found in {path}"
+    return match.group(0)
+
+
+def _main(path):
+    """The script's top level: its comments and every function removed."""
+    raw = _read(path)
+    for match in re.finditer(r"(?ms)^function [\w-]+ \{.*?^\}", _read(path)):
+        raw = raw.replace(match.group(0), "")
+    return _strip_comments(raw)
+
+
+# Value: protects=the MSI the bootstraps hand to an elevated msiexec; fails_when=the check against the signed SHA256SUMS moves after the preflight's msiexec /a or the install's msiexec /i, or its refusal stops exiting; why_new=windows.yml tests the helpers, and its E2E pins a digest, so the order of the main flow runs nowhere unpinned; seam=none; no_claim=that the check itself is right, which windows.yml proves under PowerShell 5.1
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_checks_the_msi_before_msiexec_reads_it(path):
+    code = _main(path)
+    download = code.index("Invoke-WebRequest -Uri $MsiUrl -OutFile $MsiPath")
+    check = re.search(
+        r"\$msiVersion = Confirm-ReleaseMsi -MsiPath \$MsiPath -MsiUrl \$MsiUrl -WorkDir \$WorkDir ",
+        code,
+    )
+    assert check, f"{path} does not check the MSI"
+    assert download < check.start()
+    after = code.split(check.group(0), 1)[1]
+    handled = after[: after.index("Invoke-AccountPreflight")]
+    assert re.match(
+        r"[^\n]*\n\} catch \{\n\s*Write-Error [^\n]*\n\s*exit 1\n\}", handled
+    ), f"{path} goes on after a refused MSI"
+    for msiexec in ("Invoke-AccountPreflight", "Invoke-Msiexec", "Unblock-File"):
+        assert check.start() < code.index(
+            msiexec
+        ), f"{path} runs {msiexec} before the MSI is checked"
+    # The manifest is fetched once, in the one helper, beside the MSI.
+    helper = _function(path, "Confirm-ReleaseMsi")
+    assert helper.count('($base + "SHA256SUMS")') == 1
+    assert helper.count('($base + "SHA256SUMS.sig")') == 1
+    assert "Join-Path $WorkDir" in helper
+
+
+# Value: protects=msiexec's command line, where TOKEN=<value> is one argument only while the value is one word without a quote; fails_when=a bootstrap passes -Token or the TOKEN file to msiexec unchecked, or with another alphabet than the agent's; why_new=the agent-side check covers only what the agent writes; seam=none; no_claim=that the server's tokens fit, which the server's generators (UUID, hex) do
+@pytest.mark.parametrize("path, variable", [(SETUP, "Token"), (UPDATE, "token")])
+def test_bootstrap_validates_the_token_before_msiexec(path, variable):
+    code = _main(path)
+    check = code.index("if (-not (Test-AgentToken $%s)) {" % variable)
+    assert check < code.index("Invoke-WebRequest -Uri $MsiUrl")
+    assert check < code.index('"TOKEN=$%s"' % variable)
+    download = code.index("Invoke-WebRequest -Uri $MsiUrl")
+    assert "exit 1" in code[:download].split("Test-AgentToken", 1)[1]
+    pattern = re.search(
+        r"-cmatch '\^(\[[^\]]+\]\{\d+,\d+\})\\z'", _function(path, "Test-AgentToken")
+    )
+    assert pattern, "Test-AgentToken's pattern changed shape"
+    from fivenines_agent.synchronizer import TOKEN_PATTERN
+
+    assert pattern.group(1) == TOKEN_PATTERN.pattern

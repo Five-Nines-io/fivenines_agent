@@ -1058,6 +1058,13 @@ jobs:
             @('Resolve-ServiceAccountSid', 'windows/installer/SetTokenFileAcl.ps1', 'fivenines_update.ps1'),
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Test-AgentToken', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-ReleaseSigningKey', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('ConvertFrom-DerEcdsaSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Test-ReleaseManifestSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-ManifestDigest', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Confirm-ReleaseMsi', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-PreflightVerdict', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Invoke-AccountPreflight', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('New-PrivateWorkDirectory', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1092,6 +1099,127 @@ jobs:
           $arg = ConvertTo-MsiPasswordArgument (ConvertTo-SecureString 'p a$s\w;rd' -AsPlainText -Force)
           if ($arg -ne 'SERVICEACCOUNTPASSWORD="p a$s\w;rd"') { throw "unexpected msiexec argument: $arg" }
           Write-Host "ConvertTo-MsiPasswordArgument refuses '', a quote, a trailing backslash and a leading '-'."
+
+      # The bootstraps' release check, under Windows PowerShell 5.1 (and its
+      # .NET Framework): the release's real SHA256SUMS verifies against the
+      # embedded key and a changed byte does not; signatures openssl makes,
+      # and ones whose r or s is short (a DER integer under 32 bytes), all
+      # convert and verify; malformed DER, another key and a name the
+      # manifest does not list exactly are refused; the token alphabet.
+      - name: Verify the bootstraps' release signature check
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($fn in @('Get-ReleaseSigningKey', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Test-AgentToken')) {
+            $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
+            if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
+            Invoke-Expression $m.Value
+          }
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          $dir = Join-Path $env:RUNNER_TEMP "release-check"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+          # The published release, as the bootstraps fetch it.
+          $sums = Join-Path $dir "SHA256SUMS"
+          $sig = Join-Path $dir "SHA256SUMS.sig"
+          Invoke-WebRequest -Uri "https://releases.fivenines.io/latest/SHA256SUMS" -OutFile $sums -UseBasicParsing
+          Invoke-WebRequest -Uri "https://releases.fivenines.io/latest/SHA256SUMS.sig" -OutFile $sig -UseBasicParsing
+          $manifest = [IO.File]::ReadAllBytes($sums)
+          $signature = [IO.File]::ReadAllBytes($sig)
+          if (-not (Test-ReleaseManifestSignature -Manifest $manifest -Signature $signature)) { throw "the published SHA256SUMS does not verify" }
+          $changed = [byte[]]$manifest.Clone()
+          $changed[0] = $changed[0] -bxor 1
+          if (Test-ReleaseManifestSignature -Manifest $changed -Signature $signature) { throw "a changed SHA256SUMS verifies" }
+          $text = [Text.Encoding]::ASCII.GetString($manifest)
+          if (-not (Get-ManifestDigest -Manifest $text -Name "fivenines-agent-windows-amd64.msi")) { throw "the MSI is not found in the published SHA256SUMS" }
+          Write-Host "The published SHA256SUMS verifies; a changed byte does not."
+
+          # Signatures openssl makes with a key of its own.
+          $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles "Git\usr\bin\openssl.exe" }
+          # Windows PowerShell 5.1 turns a native command's stderr into a
+          # terminating error under "Stop": openssl ec writes to it.
+          function Invoke-OpenSsl {
+            $ErrorActionPreference = "Continue"
+            & $openssl @args 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "openssl $($args -join ' ') failed" }
+          }
+          $key = Join-Path $dir "test.key"
+          $pub = Join-Path $dir "test.pub"
+          Invoke-OpenSsl ecparam -name prime256v1 -genkey -noout -out $key
+          Invoke-OpenSsl ec -in $key -pubout -out $pub
+          $pem = Get-Content $pub -Raw
+          $data = Join-Path $dir "data"
+          $out = Join-Path $dir "data.sig"
+          for ($i = 0; $i -lt 20; $i++) {
+            [IO.File]::WriteAllText($data, "line $i $(Get-Random)`n")
+            Invoke-OpenSsl dgst -sha256 -sign $key -out $out $data
+            $bytes = [IO.File]::ReadAllBytes($data)
+            $der = [IO.File]::ReadAllBytes($out)
+            if (-not (Test-ReleaseManifestSignature -Manifest $bytes -Signature $der -PublicKey $pem)) { throw "an openssl signature does not verify ($i)" }
+            if (Test-ReleaseManifestSignature -Manifest $bytes -Signature $der) { throw "another key's signature verifies against the release key" }
+          }
+          Write-Host "20 openssl signatures verify against their own key, none against the release key."
+
+          # Short r or s: P1363 from .NET, written as minimal DER integers.
+          function ConvertTo-Der([byte[]]$P1363) {
+            $parts = foreach ($half in 0, 1) {
+              $v = [byte[]]$P1363[($half * 32)..($half * 32 + 31)]
+              $skip = 0
+              while ($skip -lt 31 -and $v[$skip] -eq 0) { $skip++ }
+              $v = [byte[]]$v[$skip..31]
+              if ($v[0] -ge 0x80) { $v = [byte[]](@(0) + $v) }
+              ,([byte[]](@(0x02, $v.Length) + $v))
+            }
+            $body = [byte[]]($parts[0] + $parts[1])
+            return ,([byte[]](@(0x30, $body.Length) + $body))
+          }
+          $ecdsa = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+          $q = $ecdsa.ExportParameters($false).Q
+          $spki = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04) + $q.X + $q.Y
+          $netPem = "-----BEGIN PUBLIC KEY-----`n" + [Convert]::ToBase64String([byte[]]$spki) + "`n-----END PUBLIC KEY-----`n"
+          $short = 0
+          for ($i = 0; $i -lt 5000 -and $short -lt 3; $i++) {
+            $bytes = [Text.Encoding]::ASCII.GetBytes("manifest $i")
+            $p1363 = $ecdsa.SignData($bytes, [Security.Cryptography.HashAlgorithmName]::SHA256)
+            if ($p1363[0] -ne 0 -and $p1363[32] -ne 0) { continue }
+            $short++
+            if (-not (Test-ReleaseManifestSignature -Manifest $bytes -Signature (ConvertTo-Der $p1363) -PublicKey $netPem)) { throw "a signature with a short r or s does not verify" }
+          }
+          if ($short -lt 3) { throw "no signature with a short r or s in 5000 tries" }
+          Write-Host "Signatures whose r or s is a short DER integer verify."
+
+          # Malformed DER is refused, never read as some other signature.
+          $good = [IO.File]::ReadAllBytes($sig)
+          $bad = @(
+            [byte[]]@(),
+            [byte[]]($good + 0),
+            [byte[]](@(0x31) + $good[1..($good.Length - 1)]),
+            [byte[]](@(0x30, ($good[1] + 1)) + $good[2..($good.Length - 1)]),
+            [byte[]](0x30, 0x06, 0x02, 0x01, 0x01, 0x03, 0x01, 0x01)
+          )
+          foreach ($b in $bad) {
+            $refused = $false
+            try { $refused = -not (Test-ReleaseManifestSignature -Manifest $manifest -Signature $b) } catch { $refused = $true }
+            if (-not $refused) { throw "a malformed signature was accepted" }
+          }
+          Write-Host "Malformed DER signatures are refused."
+
+          # Exact names only, as sha256_from_sums reads them.
+          $d = "a" * 64
+          $list = "$d  fivenines-agent-windows-amd64.msi.old`r`n$('b' * 64) *fivenines-agent-windows-amd64.msi`n"
+          if ((Get-ManifestDigest -Manifest $list -Name "fivenines-agent-windows-amd64.msi") -ne ("b" * 64)) { throw "the binary-mode entry is not read" }
+          if (Get-ManifestDigest -Manifest $list -Name "fivenines-agent-windows-amd64.MSI") { throw "a name of another case matched" }
+          if (Get-ManifestDigest -Manifest $list -Name "windows-amd64.msi") { throw "a suffix matched" }
+          Write-Host "Manifest names match exactly."
+
+          foreach ($t in @("0f8fad5b-d9cb-469f-a165-70867728950e", ("a" * 64), ("a" * 256))) {
+            if (-not (Test-AgentToken $t)) { throw "token '$t' refused" }
+          }
+          foreach ($t in @("", "tok en", 'tok"en', "tok`nen", "tok`n", ("a" * 257), "TRANSFORMS=x y", "t$([char]0xe9)")) {
+            if (Test-AgentToken $t) { throw "token '$t' accepted" }
+          }
+          Write-Host "Test-AgentToken accepts UUID and hex tokens and refuses whitespace, quotes and overlong values."
 
       # The bootstraps' verdict on the plan the MSI's account step prints,
       # case by case under Windows PowerShell 5.1 (Get-PreflightVerdict is
@@ -1706,6 +1834,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $msiUrl = "file:///" + (Resolve-Path fivenines-agent.msi).Path.Replace('\', '/')
+          # This build is in no signed SHA256SUMS: its digest is pinned, as
+          # an operator pins a build no stable release lists.
+          $env:FIVENINES_AGENT_SHA256 = (Get-FileHash fivenines-agent.msi -Algorithm SHA256).Hash
           $tokenPath = Join-Path $env:ProgramData "fivenines_agent\TOKEN"
           $token = (Get-Content $tokenPath -Raw).Trim()
           function Invoke-Update($Password, $Log, $Url = $msiUrl) {
@@ -1775,7 +1906,10 @@ jobs:
           # An MSI whose ProductCode cannot be read (any file that is not
           # one): it may be this very version, so a password is refused.
           $refused = $null
+          # Pinned to its own digest, so it reaches the preflight.
+          $env:FIVENINES_AGENT_SHA256 = (Get-FileHash README.md -Algorithm SHA256).Hash
           try { Invoke-Update $password "update-unreadable.log" ("file:///" + (Resolve-Path README.md).Path.Replace('\', '/')) } catch { $refused = "$_" }
+          $env:FIVENINES_AGENT_SHA256 = (Get-FileHash fivenines-agent.msi -Algorithm SHA256).Hash
           if (-not $refused -or $refused -notmatch "ProductCode") { throw "an MSI whose ProductCode cannot be read was not refused: $refused" }
           if (Test-Path "update-unreadable.log") { throw "msiexec ran although the preflight refused" }
           Assert-Installed

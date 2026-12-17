@@ -252,6 +252,21 @@ iwr https://releases.fivenines.io/latest/fivenines_setup.ps1 -OutFile setup.ps1
 .\setup.ps1 -Token TOKEN
 ```
 
+Before `msiexec` reads the downloaded MSI, `setup.ps1` and `update.ps1` check
+it as the Linux installers check their tarball (see
+[Verifying a release artifact](#verifying-a-release-artifact)): they fetch the
+release's `SHA256SUMS` and `SHA256SUMS.sig` once, from the directory the MSI
+came from, verify the signature against the public key embedded in the script,
+and compare the MSI's SHA-256 with the one the manifest lists. An MSI that
+carries an Authenticode signature must also have a valid one, and `update.ps1`
+(or `setup.ps1` over an installed agent) refuses an MSI older than the
+installed version. Any failure stops the script before anything is changed.
+The token is checked too: letters, digits, `.`, `_` and `-` only, as the
+dashboard issues them. To install a build no stable release lists, pin its
+digest with `$env:FIVENINES_AGENT_SHA256 = "<sha256>"` before running the
+script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
+(the same two overrides as the Linux installers).
+
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
 > and a downloaded MSI carries Mark-of-the-Web, which makes a silent `/qn`
@@ -635,6 +650,10 @@ existing installation left exactly where it was -- if either does not match.
 There is no quiet "carry on anyway" path: a `SHA256SUMS` that cannot be
 downloaded, or that does not list the tarball, aborts the install too, so the
 check cannot be silently downgraded by suppressing one request.
+
+The Windows `fivenines_setup.ps1` and `fivenines_update.ps1` check the MSI the
+same way, against the same signed manifest and key, before `msiexec` reads it
+(see [Windows Installation](#windows-installation)).
 
 From **v1.18.1** this covers the **startup definitions** as well as the agent
 tarball: the systemd unit, the Alpine/OpenRC init script and the UNRAID boot
