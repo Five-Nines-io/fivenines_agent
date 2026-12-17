@@ -88,6 +88,18 @@ the install and update scripts stop with `Unsupported architecture` or
 [Alpine Linux (OpenRC)](#alpine-linux-openrc) and [UNRAID](#unraid) for the
 platform-specific notes.
 
+What the agent runs is root's: `/opt/fivenines`, the agent's home directory,
+is `root:root 0755` and so is everything the installer unpacks in it, so the
+`fivenines` account can read and run its binary but cannot change it, or
+leave anything there for the next install or update to act on. Earlier
+releases gave that directory to the account; the next install or update takes
+it back (files the account created in it stay, untouched). Only the config
+directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
+agent's to write. A file you place in the home directory for the agent, such
+as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode
+`0600`. On SELinux hosts the policy module is built and loaded from a fresh
+private directory.
+
 On systemd hosts the bundled unit is sandbox-hardened (agent version
 **1.17.4+**): `UMask=0077` (state files the agent writes -- the per-host
 token, capture, inventory and sudo-refusal state -- are owner-only, `0600`), `PrivateTmp=true`

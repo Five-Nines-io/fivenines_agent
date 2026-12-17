@@ -250,7 +250,19 @@ vm_sudo tar -xzf /tmp/agent.tar.gz -C /opt/fivenines/
 
 # 4. Set permissions and create symlink (like the setup script does)
 AGENT_SUBDIR=$(vm_sudo "ls /opt/fivenines/ | head -1")
-vm_sudo "sh -c 'ln -sf /opt/fivenines/$AGENT_SUBDIR/$AGENT_SUBDIR /opt/fivenines/fivenines_agent && chown -R fivenines:fivenines /opt/fivenines && chmod -R 755 /opt/fivenines/$AGENT_SUBDIR'"
+vm_sudo "sh -c 'ln -sf /opt/fivenines/$AGENT_SUBDIR/$AGENT_SUBDIR /opt/fivenines/fivenines_agent && chown -R 0:0 /opt/fivenines && chmod -R 755 /opt/fivenines/$AGENT_SUBDIR'"
+
+# 4b. A directory under the name the policy module used to be built in, made
+# beforehand by another account, holding a module of its own whose m4 runs a
+# command at build time. The setup builds in a fresh directory of root's
+# instead: nothing of this one may be built or loaded.
+cat > "$WORK_DIR/fivenines_planted.te" << 'PLANTED'
+policy_module(fivenines_planted, 1.0)
+syscmd(`touch /tmp/fivenines_planted_ran')
+PLANTED
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/fivenines_planted.te" testuser@127.0.0.1:/tmp/fivenines_planted.te
+vm_run "mkdir -p /tmp/fivenines_agent_selinux && cp /tmp/fivenines_planted.te /tmp/fivenines_agent_selinux/"
 
 # 5. Create and upload a test wrapper script that calls setup_selinux_contexts
 # We use a heredoc to create it locally, then scp it to the VM
@@ -272,8 +284,9 @@ print_warning() { printf '%b\n' "${YELLOW}[!]${NC} $1"; }
 setup_selinux_contexts
 WRAPPER
 
-# Extract just the setup_selinux_contexts function from the setup script
-sed -n '/^setup_selinux_contexts()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
+# Extract just the setup_selinux_contexts function, and make_work_dir it
+# builds in, from the setup script
+sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
 
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/run_selinux_setup.sh" testuser@127.0.0.1:/tmp/run_selinux_setup.sh
@@ -285,6 +298,12 @@ vm_sudo "sh /tmp/run_selinux_setup.sh /opt/fivenines/$AGENT_SUBDIR" 2>&1
 
 SETUP_OUTPUT=$(vm_sudo "semodule -l 2>/dev/null | grep fivenines" || true)
 echo "semodule output: $SETUP_OUTPUT"
+
+if echo "$SETUP_OUTPUT" | grep -q "fivenines_planted" || vm_sudo "test -e /tmp/fivenines_planted_ran"; then
+  echo "[FAIL] The module planted under /tmp/fivenines_agent_selinux was built or loaded"
+  exit 1
+fi
+echo "[PASS] The module planted under /tmp/fivenines_agent_selinux was neither built nor loaded"
 
 if echo "$SETUP_OUTPUT" | grep -q "fivenines_agent"; then
   echo "[PASS] SELinux policy module loaded: $SETUP_OUTPUT"

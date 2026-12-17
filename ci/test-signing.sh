@@ -3589,6 +3589,118 @@ check "--from-system refuses a release uninstaller the signed manifest does not 
 printf '#!/bin/sh\necho genuine uninstaller\n' > "$MIRROR/fivenines_uninstall.sh"
 publish_mirror
 
+# Where root writes by name in a directory of the agent account's: the
+# install directory (claim_install_dir, install_agent_tree) and the token
+# (write_system_token).
+# Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, and the install directory and the agent tree end up root's;
+#   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, or write_system_token writes through a TOKEN link or leaves the directory root's;
+#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown is a shell function recording its calls (not root), /etc/fivenines_agent is rewritten to the scratch directory;
+#   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour)
+ROOTDIRS="$WORK/rootdirs"
+rm -rf "$ROOTDIRS"
+mkdir -p "$ROOTDIRS"
+sed -n '/^claim_install_dir()/,/^}/p;/^install_agent_tree()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
+sed -n '/^write_system_token()/,/^}/p' "$ROOT/fivenines_setup.sh" \
+  | sed "s|/etc/fivenines_agent|$ROOTDIRS/etc|g" > "$ROOTDIRS/token.sh"
+mkdir -p "$ROOTDIRS/src/fivenines-agent-linux-amd64" "$ROOTDIRS/nox/fivenines-agent-linux-amd64"
+printf '#!/bin/sh\n' > "$ROOTDIRS/src/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+: > "$ROOTDIRS/nox/fivenines-agent-linux-amd64/other"
+( cd "$ROOTDIRS/src" && tar -czf "$ROOTDIRS/agent.tar.gz" fivenines-agent-linux-amd64 )
+( cd "$ROOTDIRS/nox" && tar -czf "$ROOTDIRS/noexec.tar.gz" fivenines-agent-linux-amd64 )
+printf 'not a tarball' > "$ROOTDIRS/bad.tar.gz"
+# Runs install_agent_tree into a fresh install directory whose launcher name
+# holds $1 (link-to-dir, dir, file or nothing) and whose agent tree holds a
+# file of the previous release; prints its status, what the directory the
+# link named holds, where the launcher points, whether the old file is gone,
+# and the chown calls made.
+tree_run() {
+  (
+    # shellcheck disable=SC2329
+    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "${ROOTDIRS:?}/opt" "$ROOTDIRS/decoy" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/opt/fivenines-agent-linux-amd64" "$ROOTDIRS/decoy"
+    : > "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file"
+    case "$1" in
+      link-to-dir) ln -s "$ROOTDIRS/decoy" "$ROOTDIRS/opt/fivenines_agent" ;;
+      dir) mkdir "$ROOTDIRS/opt/fivenines_agent" ;;
+      file) : > "$ROOTDIRS/opt/fivenines_agent" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/tree.sh"
+    rc=0
+    install_agent_tree "${2:-$ROOTDIRS/agent.tar.gz}" "$ROOTDIRS/opt" fivenines-agent-linux-amd64 > /dev/null 2>&1 || rc=$?
+    old="kept"
+    [ -e "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file" ] || old="gone"
+    printf '%s|%s|%s|%s|%s' "$rc" "$(ls -A "$ROOTDIRS/decoy")" \
+      "$(readlink "$ROOTDIRS/opt/fivenines_agent" | sed "s|$ROOTDIRS/||")" "$old" \
+      "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
+  )
+}
+LAUNCHER="opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+check "the agent tree replaces a launcher link to a directory, never writing into it" \
+  "$(tree_run link-to-dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+check "the agent tree replaces a directory at the launcher's name" \
+  "$(tree_run dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+check "the agent tree replaces a file at the launcher's name (the old single-binary install)" \
+  "$(tree_run file | cut -d'|' -f1,3)" "0|$LAUNCHER"
+check "the agent tree is unpacked where nothing stood" "$(tree_run none | cut -d'|' -f1,3)" "0|$LAUNCHER"
+check "a tarball that does not unpack is status 1" "$(tree_run none "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1)" "1"
+check "a tarball without the executable is status 2, with no launcher link" \
+  "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3)" "2|"
+# claim_install_dir: prints its status and the chown calls made.
+claim_run() {
+  (
+    # shellcheck disable=SC2329
+    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/claimed"
+    case "$1" in
+      link) ln -s "$ROOTDIRS/claimed" "$ROOTDIRS/claim" ;;
+      file) : > "$ROOTDIRS/claim" ;;
+      dir) mkdir "$ROOTDIRS/claim" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/tree.sh"
+    rc=0
+    claim_install_dir "$ROOTDIRS/claim" > /dev/null 2>&1 || rc=$?
+    printf '%s|%s' "$rc" "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
+  )
+}
+check "the install directory is taken back by root" "$(claim_run dir)" "0|chown 0:0 claim "
+check "a missing install directory is created root's" "$(claim_run none)" "0|chown 0:0 claim "
+check "a link at the install directory's path is refused, untouched" "$(claim_run link)" "1|"
+check "a file at the install directory's path is refused" "$(claim_run file)" "1|"
+# write_system_token: prints its status, the token file's kind and content,
+# what the file a link there named holds, and the chown calls made.
+token_run() {
+  (
+    # shellcheck disable=SC2329
+    chown() { printf '%s ' "chown $*" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "${ROOTDIRS:?}/etc" "$ROOTDIRS/victim" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/etc"
+    printf 'untouched' > "$ROOTDIRS/victim"
+    case "$1" in
+      link) ln -s "$ROOTDIRS/victim" "$ROOTDIRS/etc/TOKEN" ;;
+      dir) mkdir "$ROOTDIRS/etc/TOKEN" ;;
+      file) printf 'old-token' > "$ROOTDIRS/etc/TOKEN" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/token.sh"
+    rc=0
+    write_system_token "new-token" > /dev/null 2>&1 || rc=$?
+    kind="file"
+    [ -L "$ROOTDIRS/etc/TOKEN" ] && kind="link"
+    printf '%s|%s|%s|%s|%s|%s' "$rc" "$kind" "$(cat "$ROOTDIRS/etc/TOKEN" 2>/dev/null)" \
+      "$(cat "$ROOTDIRS/victim")" "$(stat -c '%a' "$ROOTDIRS/etc")" "$(cat "$ROOTDIRS/chown.log")"
+  )
+}
+check "the token replaces a link at its name, never writing through it" \
+  "$(token_run link)" \
+  "0|file|new-token|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc "
+check "the token replaces an earlier token" "$(token_run file | cut -d'|' -f1-3,5)" "0|file|new-token|750"
+check "a directory at the token's name fails the write, and the directory is given back" \
+  "$(token_run dir | cut -d'|' -f1,5)" "1|750"
+
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
