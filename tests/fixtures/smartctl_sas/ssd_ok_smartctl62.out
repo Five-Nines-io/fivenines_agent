@@ -1,0 +1,30 @@
+smartctl 6.2 2013-07-26 r3841 [x86_64-linux-3.10.0-123.el7.x86_64] (local build)
+Copyright (C) 2002-13, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               TOSHIBA
+Product:              PX02SMF040
+Revision:             3504
+User Capacity:        400,088,457,216 bytes [400 GB]
+Logical block size:   512 bytes
+Rotation Rate:        Solid State Device
+Logical Unit id:      0x5000039000000007
+Serial number:        TESTSERIAL0000007
+Device type:          disk
+Transport protocol:   SAS
+Local Time is:        Thu Dec 17 10:31:55 2026 UTC
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: OK
+
+SS Media used endurance indicator: 7%
+Current Drive Temperature:     29 C
+Drive Trip Temperature:        70 C
+
+Manufactured in week 22 of year 2015
+Accumulated start-stop cycles:  18
+Elements in grown defect list: 0
+

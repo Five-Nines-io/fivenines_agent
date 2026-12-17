@@ -1051,6 +1051,27 @@ drive. It covers `/dev/nvme0` to `/dev/nvme99`, the controllers smartctl
 lists. A drive in a USB enclosure is read through smartctl only: nvme-cli
 cannot reach it behind the bridge, so the agent never runs it there.
 
+For every drive `smartctl --scan` lists, one `smartctl -i -A -H -l ssd` gives
+the agent its health verdict, its temperature and, for an SSD, its wear. A
+SATA drive gives them as its overall-health self-assessment, its temperature
+attribute and its Device Statistics endurance indicator (else a vendor wear
+attribute). A SAS (SCSI) drive gives them in its own words:
+
+- the verdict from `SMART Health Status:`. `OK` is reported as `PASSED`; any
+  other status is an informational exception the drive raised (`Failure
+  prediction threshold exceeded`, `Media impending failure endurance limit
+  met`, `Warning - specified temperature exceeded`...), which smartctl counts
+  as a failing drive, and is reported as `FAILED`, so the Disk Health (SMART)
+  alert fires for it;
+- the temperature from `Current Drive Temperature:`;
+- an SSD's wear from `Percentage used endurance indicator:` (`SS Media used
+  endurance indicator:` on smartctl 6.2), the percentage of its rated
+  endurance used, which passes 100 on a drive past it.
+
+A drive behind a MegaRAID controller (`smartctl --scan` lists it as
+`/dev/bus/0 -d megaraid,N`) is not read yet
+([#376](https://github.com/Five-Nines-io/fivenines_agent/issues/376)).
+
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
 `mdadm *`, `fail2ban-client *` and `nvme *`: if your sudoers files still have

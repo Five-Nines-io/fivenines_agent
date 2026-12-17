@@ -1,0 +1,37 @@
+smartctl 7.2 2020-12-30 r5155 [x86_64-linux-5.15.0-127-generic] (local build)
+Copyright (C) 2002-20, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               HGST
+Product:              HUS726T4TAL5204
+Revision:             C2D0
+Compliance:           SPC-4
+User Capacity:        4,000,787,030,016 bytes [4.00 TB]
+Logical block size:   512 bytes
+Physical block size:  4096 bytes
+LU is fully provisioned
+Rotation Rate:        7200 rpm
+Form Factor:          3.5 inches
+Logical Unit id:      0x5000cca000000004
+Serial number:        TESTSERIAL0000004
+Device type:          disk
+Transport protocol:   SAS (SPL-3)
+Local Time is:        Thu Dec 17 10:20:03 2026 UTC
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: FAILURE PREDICTION THRESHOLD EXCEEDED [asc=5d, ascq=0]
+
+Current Drive Temperature:     41 C
+Drive Trip Temperature:        85 C
+
+Accumulated power on time, hours:minutes 52117:44
+Manufactured in week 14 of year 2017
+Specified cycle count over device lifetime:  50000
+Accumulated start-stop cycles:  31
+Specified load-unload count over device lifetime:  600000
+Accumulated load-unload cycles:  2118
+Elements in grown defect list: 1873
+

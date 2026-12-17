@@ -1,3 +1,4 @@
+import os
 import time
 from unittest import mock
 from unittest.mock import patch
@@ -1547,3 +1548,191 @@ def test_sudo_probe_none_when_the_listed_tool_fails(monkeypatch):
     assert smart_storage.nvme_cli_available() is False
     assert smart_storage.nvme_cli_available() is False
     assert run.call_count == 4
+
+
+# --- SAS (SCSI) drives (server #3010, agent #253) --------------------------
+#
+# The smartctl outputs in fixtures/smartctl_sas/ are NOT captures of real
+# drives: they are built from the strings smartmontools' scsiprint.cpp and
+# scsicmds.cpp print, in their order (the directory's README cites each one).
+# Before #3010 a SAS drive shipped its name and device_type "ata" only: no
+# verdict, so the server's smart_disk_health alert could never fire for one,
+# no temperature and no wear.
+
+SAS_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "smartctl_sas")
+
+
+def _sas_output(name):
+    with open(os.path.join(SAS_FIXTURES, name)) as f:
+        return f.read()
+
+
+def _run_sas(monkeypatch, output):
+    run = mock.Mock(return_value=_proc(0, output))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    return smart_storage.get_storage_info("/dev/sdc"), run.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "fixture, expected",
+    [
+        (
+            "hdd_ok.out",
+            {"smart_overall_health": "PASSED", "temperature_celsius": 34},
+        ),
+        (
+            "hdd_failed.out",
+            {"smart_overall_health": "FAILED", "temperature_celsius": 41},
+        ),
+        (
+            "ssd_ok.out",
+            {
+                "smart_overall_health": "PASSED",
+                "temperature_celsius": 31,
+                "percentage_used": 3,
+            },
+        ),
+        (
+            # Past its rated endurance: shipped as read, like NVMe's.
+            "ssd_failed.out",
+            {
+                "smart_overall_health": "FAILED",
+                "temperature_celsius": 38,
+                "percentage_used": 103,
+            },
+        ),
+        (
+            # smartctl 6.2 names the endurance figure "SS Media used".
+            "ssd_ok_smartctl62.out",
+            {
+                "smart_overall_health": "PASSED",
+                "temperature_celsius": 29,
+                "percentage_used": 7,
+            },
+        ),
+    ],
+)
+def test_sas_drive_ships_verdict_temperature_and_wear(monkeypatch, fixture, expected):
+    """The whole entry, exactly: the ATA keys the server reads, nothing from
+    the identity, the start-stop, grown defect or Seagate vendor lines."""
+    info, cmd = _run_sas(monkeypatch, _sas_output(fixture))
+
+    assert cmd == ["sudo", "-n", "smartctl", "-i", "-A", "-H", "-l", "ssd", "/dev/sdc"]
+    assert info == {"device": "sdc", "device_type": "scsi", **expected}
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        # smartmontools 7.4 scsicmds.cpp scsiGetIEString, asc 0x5d and 0x0b
+        "Failure prediction threshold exceeded [asc=5d, ascq=0]",
+        "Hardware impending failure general hard drive failure [asc=5d, ascq=10]",
+        "spare area exhaustion failure prediction threshold exceeded [asc=5d, ascq=3]",
+        "Failure prediction threshold exceeded (false) [asc=5d, ascq=ff]",
+        "Warning - specified temperature exceeded [asc=b, ascq=1]",
+        "Warning - high critical temperature limit exceeded [asc=b, ascq=a]",
+        # up to 7.3 (strs_for_asc_5d / strs_for_asc_b), one with a colon
+        "MEDIA FAILURE PREDICTION THRESHOLD EXCEEDED [asc=5d, ascq=1]",
+        "FAILURE PREDICTION THRESHOLD EXCEEDED: ascq=0x4 [asc=5d, ascq=4]",
+        "WARNING - ENCLOSURE DEGRADED [asc=b, ascq=2]",
+    ],
+)
+def test_every_sas_exception_ships_failed(monkeypatch, status):
+    """smartctl counts every informational exception as failing (smart_status
+    passed false, exit status bit 3). The server alerts on FAILED only and
+    keeps a word it cannot read as an unknown verdict, so a warning shipped
+    verbatim ("Warning - ...", no "FAIL" in it) would never alert."""
+    output = _sas_output("hdd_ok.out").replace(
+        "SMART Health Status: OK", f"SMART Health Status: {status}"
+    )
+    assert status in output
+
+    info, _ = _run_sas(monkeypatch, output)
+
+    assert info["smart_overall_health"] == "FAILED"
+
+
+def test_sas_temperature_not_available_ships_no_temperature(monkeypatch):
+    output = _sas_output("hdd_ok.out").replace(
+        "Current Drive Temperature:     34 C",
+        "Current Drive Temperature:     <not available>",
+    )
+    assert "<not available>" in output
+
+    info, _ = _run_sas(monkeypatch, output)
+
+    assert "temperature_celsius" not in info
+    assert info["smart_overall_health"] == "PASSED"
+
+
+def test_sas_drive_without_smart_is_still_scsi(monkeypatch):
+    """No informational exceptions page and no temperature: smartctl prints
+    neither a verdict nor a temperature, and the information section's
+    Vendor line alone names the drive SCSI. No verdict ships (the server
+    keeps the one it had)."""
+    info, _ = _run_sas(
+        monkeypatch,
+        SMARTCTL_74_BANNER + "=== START OF INFORMATION SECTION ===\n"
+        "Vendor:               HP\n"
+        "Product:              EG0300FBDBR\n"
+        "Rotation Rate:        10000 rpm\n"
+        "SMART support is:     Unavailable - device lacks SMART capability.\n"
+        "\n"
+        "=== START OF READ SMART DATA SECTION ===\n"
+        "Elements in grown defect list: 0\n"
+        "\n",
+    )
+
+    assert info == {"device": "sdc", "device_type": "scsi"}
+
+
+def test_scsi_information_without_a_data_section_names_no_type(monkeypatch):
+    """smartctl stopped after the information section: no data section, so
+    no device_type at all (as for an ATA drive in the same case)."""
+    info, _ = _run_sas(
+        monkeypatch,
+        SMARTCTL_74_BANNER + "=== START OF INFORMATION SECTION ===\n"
+        "Vendor:               SEAGATE\n"
+        "Product:              ST4000NM0025\n",
+    )
+
+    assert info == {"device": "sdc"}
+
+
+def test_ata_and_nvme_reads_stay_ata_and_nvme(monkeypatch):
+    """The SCSI words are SCSI only: an ATA read keeps its type, and so does
+    an NVMe read, whose "Temperature:" is not "Current Drive Temperature"."""
+    info, _ = _run_health(
+        monkeypatch, INTEL_S4510_INFO, INTEL_S4510_ATTRIBUTES, INTEL_S4510_DEVSTAT
+    )
+    assert info["device_type"] == "ata"
+
+    nvme = mock.Mock(
+        return_value=_proc(
+            0,
+            "=== START OF INFORMATION SECTION ===\n"
+            "Model Number:                       Samsung SSD 980 PRO 1TB\n"
+            "PCI Vendor/Subsystem ID:            0x144d\n"
+            "\n"
+            "=== START OF SMART DATA SECTION ===\n"
+            "SMART overall-health self-assessment test result: PASSED\n"
+            "Temperature:                        41 Celsius\n",
+        )
+    )
+    monkeypatch.setattr(smart_storage, "run_privileged", nvme)
+    info = smart_storage.get_storage_info("/dev/nvme0")
+    assert info == {
+        "device": "nvme0",
+        "device_type": "nvme",
+        "smart_overall_health": "PASSED",
+    }
+
+
+def test_percentage_used_scsi_ssd_and_hdd():
+    calc = smart_storage.calculate_percentage_used
+    ssd = {"device_type": "scsi", "rotation_rate": "Solid State Device"}
+    assert calc(ssd, endurance_used=3) == 3
+    assert calc(ssd, endurance_used=255) == 255
+    assert calc(ssd) is None
+    hdd = {"device_type": "scsi", "rotation_rate": "10000 rpm"}
+    assert calc(hdd, endurance_used=3) is None

@@ -1,0 +1,36 @@
+smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.8.0-147-generic] (local build)
+Copyright (C) 2002-23, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               HGST
+Product:              HUSMM1640ASS204
+Revision:             C2C2
+Compliance:           SPC-4
+User Capacity:        400,088,457,216 bytes [400 GB]
+Logical block size:   512 bytes
+Physical block size:  4096 bytes
+LU is resource provisioned, LBPRZ=1
+Rotation Rate:        Solid State Device
+Form Factor:          2.5 inches
+Logical Unit id:      0x5000cca000000005
+Serial number:        TESTSERIAL0000005
+Device type:          disk
+Transport protocol:   SAS (SPL-4)
+Local Time is:        Thu Dec 17 10:25:19 2026 UTC
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: OK
+
+Percentage used endurance indicator: 3%
+Current Drive Temperature:     31 C
+Drive Trip Temperature:        70 C
+
+Accumulated power on time, hours:minutes 30122:41
+Manufactured in week 07 of year 2019
+Accumulated start-stop cycles:  71
+Accumulated load-unload cycles:  0
+Elements in grown defect list: 0
+

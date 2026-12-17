@@ -99,8 +99,40 @@ LIFE_ATTRIBUTE_FALLBACK_ORDER = ['231', '232', '233', '177', '202']
 # fallback order always decided. -l ssd adds ATA Device Statistics page 7, the
 # drive's own "Percentage Used Endurance Indicator". Both ride the same spawn;
 # -l ssd exists since smartmontools 5.42 (2011), is ignored for NVMe, and a
-# drive without the page prints no value row.
+# drive without the page prints no value row. On a SCSI (SAS) drive -l ssd
+# prints the Solid State Media log page's endurance figure instead (#253).
 HEALTH_SMARTCTL_ARGS = ['-i', '-A', '-H', '-l', 'ssd']
+
+# A SCSI (SAS) drive's read (server #3010, agent #253). smartctl prints it under
+# the same "READ SMART DATA SECTION" header as ATA, but in its own words
+# (smartmontools scsiprint.cpp, the same from 6.2 to 7.5):
+# - the verdict: scsiGetSmartData writes "SMART Health Status: OK", or the
+#   informational exception the drive raised, "SMART Health Status: <text>
+#   [asc=.., ascq=..]" (7.4: "Failure prediction threshold exceeded", "Media
+#   impending failure endurance limit met", "Warning - specified temperature
+#   exceeded"...; up to 7.3 the same in capitals). smartctl counts every such
+#   exception as failing (smart_status.passed false, exit status bit 3), so
+#   OK ships as ATA's PASSED and anything else as FAILED: the server alerts
+#   on FAILED only, and kept anything else as a verdict it cannot read;
+# - the temperature: "Current Drive Temperature:     <N> C" (under -H, or
+#   under -A when the drive has the Temperature log page; "<not available>"
+#   when it reports none);
+# - an SSD's wear: scsiPrintSSMedia writes "Percentage used endurance
+#   indicator: <N>%" (smartmontools 6.3 on; 6.2 wrote "SS Media used
+#   endurance indicator: <N>%"), the SCSI equivalent of NVMe Percentage Used
+#   and ATA Device Statistics page 7: same meaning and scale, it passes 100.
+SCSI_HEALTH_STATUS = "SMART Health Status"
+SCSI_HEALTH_OK = "OK"
+SCSI_TEMPERATURE = "Current Drive Temperature"
+SCSI_ENDURANCE = frozenset({
+    "Percentage used endurance indicator",
+    "SS Media used endurance indicator",
+})
+# INFORMATION section keys only scsiGetDriveInfo prints (ataprint.cpp and
+# nvmeprint.cpp print none of them): a SAS drive whose read carries none of
+# the three lines above (no informational exceptions page, no temperature)
+# is still tagged scsi.
+SCSI_INFORMATION_KEYS = frozenset({"Vendor", "Product", "Transport protocol"})
 
 # Names smartctl's drive database gives the life ids above (177/202/231/232/
 # 233) on drives where that id measures something else (#230): an attribute
@@ -218,6 +250,7 @@ def calculate_percentage_used(
     Calculate unified percentage_used for a drive.
 
     For NVMe: uses percent_used verbatim
+    For SAS SSD: the Solid State Media endurance indicator (endurance_used)
     For SATA SSD: the drive's Device Statistics endurance indicator
     (endurance_used) when it reports one, else 100 - the normalized VALUE of
     the vendor-specific attribute or of the fallback order, skipping any
@@ -244,9 +277,10 @@ def calculate_percentage_used(
     if 'rpm' in results.get('rotation_rate', ''):
         return None
 
-    # ATA Device Statistics page 7: the drive's own wear figure, standardized
-    # (ACS-3) with the meaning and scale of NVMe Percentage Used, so it needs
-    # no vendor table and wins over every attribute heuristic.
+    # ATA Device Statistics page 7, or a SAS SSD's Solid State Media page: the
+    # drive's own wear figure, standardized (ACS-3, SBC-3) with the meaning
+    # and scale of NVMe Percentage Used, so it needs no vendor table and wins
+    # over every attribute heuristic.
     if endurance_used is not None:
         return endurance_used
 
@@ -419,6 +453,11 @@ def get_storage_info(device, nvme_available=lambda: False):
     identity and the endurance indicator only feed percentage_used: the entry
     ships the same keys as before #230 (smart_storage_identification carries
     the identity).
+
+    A SCSI (SAS) drive's read (see SCSI_HEALTH_STATUS) ships the same keys as
+    an ATA drive's: smart_overall_health (PASSED or FAILED), temperature_celsius
+    and percentage_used, with device_type "scsi" (smartctl's own name for it)
+    where it read "ata" before.
     """
     try:
         results = {
@@ -435,6 +474,7 @@ def get_storage_info(device, nvme_available=lambda: False):
         identity = {}
         attribute_names = {}
         endurance_used = None
+        scsi = False
         # Skip header lines until we find the SMART data section
         found_section = False
         current_section = None
@@ -457,6 +497,8 @@ def get_storage_info(device, nvme_available=lambda: False):
                 key = key.strip()
                 if sep and key in STORAGE_IDENTIFICATION_ATTRIBUTES:
                     identity[STORAGE_IDENTIFICATION_ATTRIBUTES[key]] = value.strip()
+                elif sep and key in SCSI_INFORMATION_KEYS:
+                    scsi = True
                 continue
             if not found_section:
                 continue
@@ -503,6 +545,25 @@ def get_storage_info(device, nvme_available=lambda: False):
                 results["smart_overall_health"] = value
             elif key == "Critical Warning":
                 results["critical_warning"] = safe_int_conversion(value, 16)
+            elif key == SCSI_HEALTH_STATUS:
+                scsi = True
+                results["smart_overall_health"] = (
+                    "PASSED" if value == SCSI_HEALTH_OK else "FAILED"
+                )
+            elif key == SCSI_TEMPERATURE:
+                scsi = True
+                temperature = safe_temperature_conversion(value)
+                if temperature is not None:
+                    results["temperature_celsius"] = temperature
+            elif key in SCSI_ENDURANCE:
+                scsi = True
+                endurance_used = safe_int_conversion(value)
+
+        # smartctl's SCSI printer writes the ATA header too: name it for what
+        # it is. Only percentage_used read device_type here, and the server
+        # reads none of it (it keys on the device name).
+        if scsi and current_section == "ata":
+            results["device_type"] = "scsi"
 
         # If it's an NVMe device and nvme-cli is available, get enhanced info.
         # The probe is memoized by the caller, so this runs `nvme version` at
