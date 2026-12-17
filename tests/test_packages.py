@@ -123,10 +123,23 @@ def test_get_distro_no_id_line():
 # --- _get_packages_dpkg ---
 
 
+def _dpkg_result(returncode=0, stdout="", stderr=""):
+    """dpkg-query's completed process. The reader takes its output as BYTES
+    and decodes it itself (a .deb's Source is free text), so the mocked output
+    is encoded here, UTF-8, unless a test passes bytes of its own."""
+
+    def _bytes(value):
+        return value if isinstance(value, bytes) else value.encode("utf-8")
+
+    return MagicMock(
+        returncode=returncode, stdout=_bytes(stdout), stderr=_bytes(stderr)
+    )
+
+
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_success(mock_run, mock_env):
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="installed\topenssl\t3.0.11-1\ninstalled\tzlib\t1.2.13\n",
     )
@@ -153,7 +166,7 @@ def test_get_packages_dpkg_drops_removed_but_not_purged(mock_run, mock_env):
     stanza behind in the config-files state with a real version string, so it
     reaches /packages indistinguishable from an installed package and the
     backend attributes CVEs to software that is not on the machine."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
             "installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
@@ -177,7 +190,7 @@ def test_get_packages_dpkg_keeps_both_versions_of_a_multiarch_pair(
     name; the arches can sit at DIFFERENT versions (they are held and upgraded
     independently), and both are real software on the disk. Collapsing on name
     would keep whichever came last and delete the finding for the other."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
             "installed\tlibc6\t2.36-9+deb12u7\n"
@@ -200,7 +213,7 @@ def test_get_packages_dpkg_drops_a_versionless_line_on_status_first(
     that list it at all, no version either. The status check has to come FIRST:
     the empty version is only a hard error for a state whose files are on disk,
     so checking it earlier would fail every read on a host carrying one."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="not-installed\ttelnet\t\ninstalled\tbash\t5.2.21-2\n",
     )
@@ -235,7 +248,7 @@ def test_get_packages_dpkg_keeps_every_state_whose_files_are_on_disk(
     intervenes. Dropping one would delete the findings for software that is on
     the disk, for as long as the host stays broken -- a false all-clear, which
     is the one direction this must never fail in."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout=f"{status}\topenssl\t3.0.11-1\n"
     )
     assert _get_packages_dpkg() == [{"name": "openssl", "version": "3.0.11-1"}]
@@ -251,7 +264,7 @@ def test_get_packages_dpkg_drops_the_two_states_with_no_files(
     purpose, so unlike an unrecognized status they must not fail the read. The
     companion line proves it: it still comes back, which an aborted read would
     not."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=f"{status}\topenssl\t3.0.11-1\ninstalled\tbash\t5.2.21-2\n",
     )
@@ -279,7 +292,7 @@ def test_get_packages_dpkg_drops_known_non_installed_states_silently(
     logging one would put a 200-char error per removed package into EVERY
     tick's telemetry payload, forever. Only the unknown-status and malformed
     cases below are allowed to say anything."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
             "".join(
@@ -309,7 +322,7 @@ def test_get_packages_dpkg_asks_for_the_status_word_not_the_triplet(
     output: by the time dpkg has rendered 'installed', a held package is
     indistinguishable from any other, so asserting on a mocked line proves
     nothing. Assert the request instead."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="installed\tcontainerd.io\t1.7.24-1\n"
     )
     assert _get_packages_dpkg() == [{"name": "containerd.io", "version": "1.7.24-1"}]
@@ -324,7 +337,7 @@ def test_get_packages_dpkg_aborts_on_a_full_status_triplet(mock_run, mock_env):
     """And if the format ever regressed to ${Status}, EVERY line would carry
     the triplet -- outside dpkg's vocabulary, so the read fails loudly and the
     host goes quiet, rather than shipping a manufactured empty set."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="hold ok installed\tcontainerd.io\t1.7.24-1\n"
     )
     assert _get_packages_dpkg() == []
@@ -341,7 +354,7 @@ def test_get_packages_dpkg_normalizes_whitespace_around_every_field(
     one day; a padded VERSION has to be trimmed before it lands in the payload,
     since the server matches advisories on that string and the delta hash is
     computed from it."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="  installed \t openssl \t 3.0.11-1 \n"
     )
     assert _get_packages_dpkg() == [{"name": "openssl", "version": "3.0.11-1"}]
@@ -353,7 +366,7 @@ def test_get_packages_dpkg_pins_the_locale(mock_run, mock_env):
     """The parser matches dpkg's status words byte-for-byte, so the reader pins
     the locale itself rather than resting on get_clean_env()'s default (mocked
     to {} here, i.e. a helper that pins nothing)."""
-    mock_run.return_value = MagicMock(returncode=0, stdout="")
+    mock_run.return_value = _dpkg_result(returncode=0, stdout="")
     _get_packages_dpkg()
     assert mock_run.call_args[1]["env"]["LC_ALL"] == "C"
 
@@ -384,7 +397,7 @@ def test_get_packages_dpkg_discards_whole_read_on_malformed_line(
     """Same rule as the rpm reader: one unparseable line fails the whole read.
     /packages replaces the host's package set, so shipping the lines we did
     understand would auto-resolve the vulnerabilities of the ones we did not."""
-    mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
     assert _get_packages_dpkg() == []
 
 
@@ -398,7 +411,7 @@ def test_get_packages_dpkg_row_with_all_fields_empty_is_not_silently_skipped(
     listed. The blank-line guard must not eat it: `not line.strip()` would,
     because strip() takes tabs, and the surviving lines would then ship as a
     short list -- the one failure /packages turns into deleted findings."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="installed\tbash\t5.2.21-2\n\t\t\n"
     )
     assert _get_packages_dpkg() == []
@@ -417,7 +430,7 @@ def test_get_packages_dpkg_unrecognized_status_aborts_it_does_not_skip_the_line(
     says nothing, an unknown status says something. Skipping is the dangerous
     guess. dpkg is no longer answering the question we asked, and /packages
     would delete the findings for whatever we failed to account for."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="reinstreq\topenssl\t3.0.11-1\ninstalled\tbash\t5.2.21-2\n",
     )
@@ -440,7 +453,7 @@ def test_get_packages_dpkg_on_disk_row_without_a_version_aborts_the_read(
     row without one means the output is not what we asked for -- and a package
     we cannot version is a package the server cannot match an advisory against.
     The companion row AFTER it proves the read stopped rather than skipping."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="installed\topenssl\t\ninstalled\tbash\t5.2.21-2\n",
     )
@@ -460,7 +473,7 @@ def test_get_packages_dpkg_whitespace_only_version_aborts_the_read(mock_run, moc
     empty and fails the read like any other. It must never reach the payload as
     version '', which the server would compare against every advisory for that
     package name."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="installed\topenssl\t   \ninstalled\tbash\t5.2.21-2\n",
     )
@@ -516,7 +529,7 @@ def test_get_packages_dpkg_names_the_rule_that_rejected_the_line(
     to the wrong investigation. The tests above only count the messages, which
     cannot see a reason argument that is wrong, duplicated across call sites,
     or dropped from the format string entirely."""
-    mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
     start_log_capture()
     try:
         assert _get_packages_dpkg() == []
@@ -536,7 +549,7 @@ def test_get_packages_dpkg_discards_read_rather_than_shipping_a_prefix(
 ):
     """The lines BEFORE the bad one are discarded too, not sent as a short
     list."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="installed\tbash\t5.2.21-2\nopenssl\t3.0.11-1\n"
     )
     assert _get_packages_dpkg() == []
@@ -545,7 +558,7 @@ def test_get_packages_dpkg_discards_read_rather_than_shipping_a_prefix(
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_failure(mock_run, mock_env):
-    mock_run.return_value = MagicMock(returncode=1, stderr="error")
+    mock_run.return_value = _dpkg_result(returncode=1, stderr="error")
     result = _get_packages_dpkg()
     assert result == []
 
@@ -555,7 +568,7 @@ def test_get_packages_dpkg_failure(mock_run, mock_env):
 def test_get_packages_dpkg_bounds_the_stderr_it_logs(mock_run, mock_env):
     """This message rides the next tick's telemetry payload, so a dpkg database
     error printing one line per package must not inflate the metrics POST."""
-    mock_run.return_value = MagicMock(returncode=1, stderr="boom\n" * 20_000)
+    mock_run.return_value = _dpkg_result(returncode=1, stderr="boom\n" * 20_000)
     start_log_capture()
     try:
         assert _get_packages_dpkg() == []
@@ -571,7 +584,7 @@ def test_get_packages_dpkg_bounds_the_stderr_it_logs(mock_run, mock_env):
 def test_get_packages_dpkg_bounds_the_rejected_line_it_logs(mock_run, mock_env):
     """Same telemetry bound for the parse rejection, and !r-quoted so a crafted
     package name cannot smuggle control characters into the logs."""
-    mock_run.return_value = MagicMock(returncode=0, stdout="x" * 100_000 + "\n")
+    mock_run.return_value = _dpkg_result(returncode=0, stdout="x" * 100_000 + "\n")
     start_log_capture()
     try:
         assert _get_packages_dpkg() == []
@@ -593,7 +606,7 @@ def test_get_packages_dpkg_escapes_control_characters_in_the_rejected_line(
     into the telemetry payload -- so a name carrying an xterm title-setting
     escape sequence must arrive as the characters \\x1b and \\x07, not as the
     control bytes themselves."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="\x1b]0;pwned\x07\t3.0.11-1\n"
     )
     start_log_capture()
@@ -621,7 +634,7 @@ def test_get_packages_dpkg_escapes_control_characters_in_the_stderr_it_logs(
     under the cap -- so dropping the !r would leave every existing assertion
     green while control bytes went to an operator's terminal and into the
     telemetry payload."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=1,
         stderr="dpkg-query: error: package '\x1b]0;pwned\x07' is not installed\n",
     )
@@ -640,7 +653,7 @@ def test_get_packages_dpkg_escapes_control_characters_in_the_stderr_it_logs(
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_empty_lines(mock_run, mock_env):
-    mock_run.return_value = MagicMock(returncode=0, stdout="")
+    mock_run.return_value = _dpkg_result(returncode=0, stdout="")
     result = _get_packages_dpkg()
     assert result == []
 
@@ -648,7 +661,7 @@ def test_get_packages_dpkg_empty_lines(mock_run, mock_env):
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_blank_lines_are_tolerated(mock_run, mock_env):
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout="\ninstalled\tbash\t5.2.21-2\n\n"
     )
     assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
@@ -663,7 +676,7 @@ def test_get_packages_dpkg_trusts_a_read_that_warned_on_stderr(mock_run, mock_en
     which is exactly the state an interrupted upgrade leaves behind -- and
     discarding those reads would blind the host until someone repaired the
     database by hand. The exit code and the parse are the gates, not stderr."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="installed\tbash\t5.2.21-2\n",
         stderr="dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 4\n",
@@ -1068,7 +1081,7 @@ def test_get_installed_packages_dpkg_end_to_end_excludes_removed_packages(
         "/usr/bin/dpkg-query" if cmd == "dpkg-query" else None
     )
     # Unordered on purpose: nothing promises dpkg-query sorts its output.
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
             "installed\topenssl\t3.0.13-0ubuntu3.4\n"
@@ -1267,7 +1280,7 @@ def test_get_packages_dpkg_reads_the_source_of_debian_13_binaries(mock_run, mock
     binary versioned unlike its source (binNMU and epoch included), none for a
     binary carrying its source's version, and none -- never a failed read --
     for a Source line the agent cannot read: that package is still sent."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout=_recorded_dpkg_query_output()
     )
     assert _get_packages_dpkg() == _TRIXIE_PACKAGES
@@ -1348,6 +1361,11 @@ def test_live_dpkg_query_aborts_on_its_own_source_fields(tmp_path):
             ("util-linux", "2.41.5-0+deb13u1"),
         ),
         ("bash (5.2.37-2)", "5.2.37-2+b10", ("bash", "5.2.37-2")),
+        # A binNMU of a security upload (`~`), a capital, a name starting with
+        # a digit: all in the grammars the server keeps.
+        ("foo (1.0-1~deb13u1)", "1.0-1~deb13u1+b1", ("foo", "1.0-1~deb13u1")),
+        ("foo (1.0RC1-1)", "1.0RC1-1+b1", ("foo", "1.0RC1-1")),
+        ("389-ds-base (3.1.2-1)", "3.1.2-1+b1", ("389-ds-base", "3.1.2-1")),
         # No version named: the binary carries its source's.
         ("openssl", "3.5.9-1~deb13u1", None),
         ("", "3.5.9-1~deb13u1", None),
@@ -1435,6 +1453,11 @@ def test_source_identity_bounds_each_part_at_the_servers_200_characters():
                 }
             ],
         ),
+        # A fold dpkg-query prints with a tab (measured): the same rule.
+        (
+            "installed\ta\t1.0-1\tvendor\n\t(0.9)\ninstalled\tok\t2.0\t\n",
+            [{"name": "a", "version": "1.0-1"}, {"name": "ok", "version": "2.0"}],
+        ),
         # After a line WITHOUT the Source column, a padded line is a package,
         # as it always was.
         (
@@ -1449,8 +1472,59 @@ def test_source_identity_bounds_each_part_at_the_servers_200_characters():
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_source_column(mock_run, mock_env, stdout, expected):
-    mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
     assert _get_packages_dpkg() == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Each printed raw by dpkg-query 1.22.22 (measured): line breaks other
+        # than \n, which str.splitlines() and text mode would break on, and
+        # bytes that are not UTF-8.
+        b"ven\rdor (0.9)",
+        b"ven\x0cdor (0.9)",
+        b"ven\x0bdor (0.9)",
+        b"ven\x1cdor (0.9)",
+        b"ven\xc2\x85dor (0.9)",
+        b"ven\xe2\x80\xa8dor (0.9)",
+        b"ven\xe2\x80\xa9dor (0.9)",
+        b"caf\xe9 (0.9)",
+        b"foo (0.9\xff)",
+    ],
+)
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_sources_bytes_never_cost_the_read(
+    mock_run, mock_env, source
+):
+    """A Source is a .deb's free text: whatever bytes it holds cost that
+    package its pair, never the read of every package on the host."""
+    mock_run.return_value = _dpkg_result(
+        stdout=b"installed\tb\t1.0-1\t" + source + b"\ninstalled\tok\t2.0\t\n"
+    )
+    assert _get_packages_dpkg() == [
+        {"name": "b", "version": "1.0-1"},
+        {"name": "ok", "version": "2.0"},
+    ]
+
+
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_trailing_carriage_return_is_padding(mock_run, mock_env):
+    """Read as bytes, a \r is part of the line, and around the Source it is
+    whitespace like any other: stripped, as the server strips the image's."""
+    mock_run.return_value = _dpkg_result(
+        stdout=b"installed\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\r\n"
+    )
+    assert _get_packages_dpkg() == [
+        {
+            "name": "libfoo1",
+            "version": "2.0-1+b1",
+            "source_name": "foo",
+            "source_version": "2.0-1",
+        }
+    ]
 
 
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
@@ -1459,7 +1533,7 @@ def test_get_packages_dpkg_a_folded_source_never_forges_a_package(mock_run, mock
     """A Source is whatever a .deb's control file says. Folded, its next lines
     come out of dpkg-query starting with whitespace, and however they read --
     here exactly like a package row -- they are the rest of that Source."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout="installed\tevil\t1.0\tevil (0.9)\n installed\tfake\t9.9\t\n",
     )
@@ -1473,7 +1547,7 @@ def test_get_packages_dpkg_a_leading_continuation_is_still_a_malformed_line(
 ):
     """Nothing to continue before the first row: the line is judged as a row,
     and a row it is not."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0, stdout=" (1.0)\ninstalled\tbash\t5.2.21-2\t\n"
     )
     assert _get_packages_dpkg() == []
@@ -1760,7 +1834,7 @@ def test_get_packages_dpkg_collapses_multiarch_duplicates(mock_run, mock_env):
     reason as the rpm reader, which has collapsed them since #123; leaving the
     two readers on opposite policies for the identical situation, on the same
     replace-semantics endpoint, is the part worth pinning."""
-    mock_run.return_value = MagicMock(
+    mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
             "installed\tlibc6\t2.36-9\n"

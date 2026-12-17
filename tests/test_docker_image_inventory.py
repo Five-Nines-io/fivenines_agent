@@ -1647,6 +1647,9 @@ def test_parse_dpkg_status_reads_the_source_identity():
         "\n"
         "Package: vendor-tools\nStatus: install ok installed\n"
         "Source: vendor\n (3.0-1)\nVersion: 3.1-1\n"
+        "\n"
+        "Package: vendor-utils\nStatus: install ok installed\n"
+        "Source: vendor (3.0-1)\n more\nVersion: 3.1-1\n"
     )
     pkgs, truncated = _parse_dpkg_status(text)
     assert pkgs == [
@@ -1664,6 +1667,7 @@ def test_parse_dpkg_status_reads_the_source_identity():
             "ecosystem": None,
         },
         {"name": "vendor-tools", "version": "3.1-1", "ecosystem": None},
+        {"name": "vendor-utils", "version": "3.1-1", "ecosystem": None},
     ]
     assert truncated is False
 

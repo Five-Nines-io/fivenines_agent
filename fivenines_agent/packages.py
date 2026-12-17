@@ -333,17 +333,27 @@ def _get_packages_dpkg():
     result = subprocess.run(
         ["dpkg-query", "-W", "-f", _DPKG_QUERYFORMAT],
         capture_output=True,
-        text=True,
         timeout=30,
         env=env,
     )
+    # Bytes, decoded here: the Source column is a .deb's free text, printed as
+    # stored (measured on 1.22.22: a Source carrying \r, \f, U+0085, U+2028 or
+    # a latin-1 byte comes out raw). Decoded strictly, one non-UTF-8 byte would
+    # raise and lose the read; read in text mode, \r would become a newline;
+    # and str.splitlines() also breaks on \f, \v, \x1c-\x1e, U+0085, U+2028
+    # and U+2029. Each would have cost the whole read for one package's
+    # Source, so lines end at \n alone and an undecodable byte becomes U+FFFD,
+    # which no source name or version admits (that package keeps no pair).
+    # ${db:Status-Status}, ${Package} and ${Version} are dpkg-validated ASCII.
+    stdout = result.stdout.decode("utf-8", errors="replace")
     if result.returncode != 0:
         # !r for the same reason as the rejected-line message: dpkg-query quotes
         # content from /var/lib/dpkg/status in its own errors, so a newline or
         # an escape sequence in a package field would otherwise reach an
         # operator's terminal verbatim and forge extra lines in the telemetry
         # buffer this rides in. Truncation bounds the size, repr bounds content.
-        log(f"dpkg-query failed: {result.stderr[:_LOG_LINE_CHARS]!r}", "error")
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        log(f"dpkg-query failed: {stderr[:_LOG_LINE_CHARS]!r}", "error")
         return []
     packages = {}
     # deb822 folds a field over lines that start with a space or a tab, and
@@ -356,12 +366,12 @@ def _get_packages_dpkg():
     # .deb's control file says.
     folding = False
     folded_key = None
-    for line in result.stdout.splitlines():
-        # `not line`, NOT `not line.strip()`. splitlines() never yields a line
-        # containing its own terminator, so the only genuinely blank line is the
-        # empty string. strip() would also swallow "\t\t" -- a row that carries
-        # its separators but rendered every field empty -- and that is a broken
-        # read, not a blank line: skipping it silently would ship the surviving
+    for line in stdout.split("\n"):
+        # `not line`, NOT `not line.strip()`. A line never contains its own
+        # terminator, so the only genuinely blank line is the empty string
+        # (the one after the last newline included). strip() would also
+        # swallow "\t\t" -- a row that carries its separators but rendered
+        # every field empty -- and that is a broken read, not a blank line: skipping it silently would ship the surviving
         # lines as a short list, which is the one failure /packages turns into
         # deleted findings. Let the parser judge anything with content in it.
         if not line:

@@ -273,7 +273,7 @@ def test_debian_host_posts_only_packages_whose_files_are_on_disk(
         "/usr/bin/dpkg-query" if cmd == "dpkg-query" else None
     )
     mock_run.return_value = MagicMock(
-        returncode=0, stdout=UBUNTU_DPKG_QUERY_OUTPUT
+        returncode=0, stdout=UBUNTU_DPKG_QUERY_OUTPUT.encode()
     )
     os_release = 'NAME="Ubuntu"\nID="ubuntu"\nVERSION_ID="24.04"\n'
     send_fn = MagicMock(return_value={"status": "ok", "changed": True})
@@ -320,7 +320,7 @@ def test_debian_13_host_posts_the_source_of_binaries_versioned_unlike_it(
     mock_which.side_effect = lambda cmd: (
         "/usr/bin/dpkg-query" if cmd == "dpkg-query" else None
     )
-    with open(_DEBIAN_13_DPKG_QUERY_OUTPUT, encoding="utf-8", newline="") as f:
+    with open(_DEBIAN_13_DPKG_QUERY_OUTPUT, "rb") as f:
         mock_run.return_value = MagicMock(returncode=0, stdout=f.read())
     os_release = 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="13"\n'
     send_fn = MagicMock(return_value={"status": "ok", "changed": True})
@@ -367,7 +367,7 @@ def test_debian_host_sends_nothing_when_dpkg_output_is_untrustworthy(
     )
     mock_run.return_value = MagicMock(
         returncode=0,
-        stdout="installed\tbash\t5.2.21-2\nreinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
+        stdout=b"installed\tbash\t5.2.21-2\nreinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
     )
     send_fn = MagicMock()
 
