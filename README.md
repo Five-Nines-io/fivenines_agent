@@ -1051,11 +1051,12 @@ drive. It covers `/dev/nvme0` to `/dev/nvme99`, the controllers smartctl
 lists. A drive in a USB enclosure is read through smartctl only: nvme-cli
 cannot reach it behind the bridge, so the agent never runs it there.
 
-For every drive `smartctl --scan` lists, one `smartctl -i -A -H -l ssd` gives
-the agent its health verdict, its temperature and, for an SSD, its wear. A
-SATA drive gives them as its overall-health self-assessment, its temperature
-attribute and its Device Statistics endurance indicator (else a vendor wear
-attribute). A SAS (SCSI) drive gives them in its own words:
+For a SATA or SAS drive `smartctl --scan` lists, one `smartctl -i -A -H -l
+ssd` gives the agent its health verdict and, when the drive reports them, its
+temperature and, for an SSD, its wear. A SATA drive gives them as its
+overall-health self-assessment, its temperature attribute and its Device
+Statistics endurance indicator (else a vendor wear attribute). A SAS (SCSI)
+drive gives them in its own words:
 
 - the verdict from `SMART Health Status:`. `OK` is reported as `PASSED`; any
   other status is an informational exception the drive raised (`Failure
@@ -1065,7 +1066,9 @@ attribute). A SAS (SCSI) drive gives them in its own words:
   alert fires for it (a warning about the enclosure, `Warning - enclosure
   degraded`, raises it on each drive that reports it, possibly several
   drives of one enclosure at once);
-- the temperature from `Current Drive Temperature:`;
+- the temperature from `Current Drive Temperature:` (`0 C`, which smartctl
+  prints for a device that reports no temperature, such as a virtual disk, is
+  not reported);
 - an SSD's wear from `Percentage used endurance indicator:` (`SS Media used
   endurance indicator:` on smartctl 6.2), the percentage of its rated
   endurance used, which passes 100 on a drive past it.

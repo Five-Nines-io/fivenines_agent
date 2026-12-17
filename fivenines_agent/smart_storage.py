@@ -112,17 +112,22 @@ HEALTH_SMARTCTL_ARGS = ['-i', '-A', '-H', '-l', 'ssd']
 #   impending failure endurance limit met", "Warning - specified temperature
 #   exceeded"...; up to 7.3 the same in capitals). smartctl counts every such
 #   exception as failing (smart_status.passed false, exit status bit 3), so
-#   OK ships as ATA's PASSED and anything else as FAILED: the server alerts
-#   on FAILED only, and kept anything else as a verdict it cannot read;
+#   OK ships as ATA's PASSED and an exception (SCSI_HEALTH_EXCEPTION) as
+#   FAILED: the server alerts on FAILED only, and kept anything else as a
+#   verdict it cannot read. Any other value (an empty or cut line) is none;
 # - the temperature: "Current Drive Temperature:     <N> C" (under -H, or
 #   under -A when the drive has the Temperature log page; "<not available>"
-#   when it reports none);
+#   when the drive reports none). A device with
+#   neither page (a VMware, Hyper-V or QEMU virtual disk, a SAN LUN, a USB
+#   bridge read as SCSI) prints "0 C" from 6.6 on, scsiCheckIE's default
+#   (6.2 left the line out): 0 is no reading, never shipped;
 # - an SSD's wear: scsiPrintSSMedia writes "Percentage used endurance
 #   indicator: <N>%" (smartmontools 6.3 on; 6.2 wrote "SS Media used
 #   endurance indicator: <N>%"), the SCSI equivalent of NVMe Percentage Used
 #   and ATA Device Statistics page 7: same meaning and scale, it passes 100.
 SCSI_HEALTH_STATUS = "SMART Health Status"
 SCSI_HEALTH_OK = "OK"
+SCSI_HEALTH_EXCEPTION = re.compile(r".+ \[asc=[0-9a-f]+, ascq=[0-9a-f]+\]")
 SCSI_TEMPERATURE = "Current Drive Temperature"
 SCSI_ENDURANCE = frozenset({
     "Percentage used endurance indicator",
@@ -547,13 +552,14 @@ def get_storage_info(device, nvme_available=lambda: False):
                 results["critical_warning"] = safe_int_conversion(value, 16)
             elif key == SCSI_HEALTH_STATUS:
                 scsi = True
-                results["smart_overall_health"] = (
-                    "PASSED" if value == SCSI_HEALTH_OK else "FAILED"
-                )
+                if value == SCSI_HEALTH_OK:
+                    results["smart_overall_health"] = "PASSED"
+                elif SCSI_HEALTH_EXCEPTION.fullmatch(value):
+                    results["smart_overall_health"] = "FAILED"
             elif key == SCSI_TEMPERATURE:
                 scsi = True
                 temperature = safe_temperature_conversion(value)
-                if temperature is not None:
+                if temperature:
                     results["temperature_celsius"] = temperature
             elif key in SCSI_ENDURANCE:
                 scsi = True

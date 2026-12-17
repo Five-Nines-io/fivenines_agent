@@ -1570,8 +1570,8 @@ def _sas_output(name):
         return f.read()
 
 
-def _run_sas(monkeypatch, output):
-    run = mock.Mock(return_value=_proc(0, output))
+def _run_sas(monkeypatch, output, returncode=0):
+    run = mock.Mock(return_value=_proc(returncode, output))
     monkeypatch.setattr(smart_storage, "run_privileged", run)
     return smart_storage.get_storage_info("/dev/sdc"), run.call_args.args[0]
 
@@ -1618,7 +1618,10 @@ def _run_sas(monkeypatch, output):
 def test_sas_drive_ships_verdict_temperature_and_wear(monkeypatch, fixture, expected):
     """The whole entry, exactly: the ATA keys the server reads, nothing from
     the identity, the start-stop, grown defect or Seagate vendor lines."""
-    info, cmd = _run_sas(monkeypatch, _sas_output(fixture))
+    # smartctl exits with bit 3 (8) set when the drive reports a failure: the
+    # read is the same whatever the exit status.
+    failing = expected["smart_overall_health"] == "FAILED"
+    info, cmd = _run_sas(monkeypatch, _sas_output(fixture), 8 if failing else 0)
 
     assert cmd == ["sudo", "-n", "smartctl", "-i", "-A", "-H", "-l", "ssd", "/dev/sdc"]
     assert info == {"device": "sdc", "device_type": "scsi", **expected}
@@ -1650,9 +1653,27 @@ def test_every_sas_exception_ships_failed(monkeypatch, status):
     )
     assert status in output
 
-    info, _ = _run_sas(monkeypatch, output)
+    info, _ = _run_sas(monkeypatch, output, 8)
 
     assert info["smart_overall_health"] == "FAILED"
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["", "O", "Failure prediction threshold exceeded", "Failure prediction [asc=5d"],
+)
+def test_an_empty_or_cut_sas_verdict_ships_no_verdict(monkeypatch, status):
+    """smartctl writes OK or "<text> [asc=.., ascq=..]" (6.2 to 7.5); any
+    other value is a line it did not finish, which proves no failure and
+    must not raise the Disk Health alert."""
+    output = _sas_output("hdd_ok.out").replace(
+        "SMART Health Status: OK", f"SMART Health Status: {status}"
+    )
+
+    info, _ = _run_sas(monkeypatch, output)
+
+    assert "smart_overall_health" not in info
+    assert info["device_type"] == "scsi"
 
 
 def test_sas_temperature_not_available_ships_no_temperature(monkeypatch):
@@ -1684,6 +1705,33 @@ def test_sas_drive_without_smart_is_still_scsi(monkeypatch):
         "=== START OF READ SMART DATA SECTION ===\n"
         "Elements in grown defect list: 0\n"
         "\n",
+    )
+
+    assert info == {"device": "sdc", "device_type": "scsi"}
+
+
+def test_virtual_disk_ships_no_zero_temperature(monkeypatch):
+    """A QEMU, VMware or Hyper-V disk has neither an informational exceptions
+    nor a Temperature log page: smartctl 6.6+ prints scsiCheckIE's default,
+    0 C (smartmontools 7.4 scsicmds.cpp line 2038, scsiprint.cpp 406-417).
+    Shipped, every virtual disk would read 0 C."""
+    info, _ = _run_sas(
+        monkeypatch,
+        SMARTCTL_74_BANNER + "=== START OF INFORMATION SECTION ===\n"
+        "Vendor:               QEMU\n"
+        "Product:              QEMU HARDDISK\n"
+        "Revision:             2.5+\n"
+        "Device type:          disk\n"
+        "Local Time is:        Thu Dec 17 17:00:00 2026 UTC\n"
+        "SMART support is:     Unavailable - device lacks SMART capability.\n"
+        "\n"
+        "=== START OF READ SMART DATA SECTION ===\n"
+        "Current Drive Temperature:     0 C\n"
+        "Drive Trip Temperature:        0 C\n"
+        "\n"
+        "Error Counter logging not supported\n"
+        "\n"
+        "Device does not support Self Test logging\n",
     )
 
     assert info == {"device": "sdc", "device_type": "scsi"}
