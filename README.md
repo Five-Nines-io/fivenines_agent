@@ -1058,14 +1058,16 @@ overall-health self-assessment, its temperature attribute and its Device
 Statistics endurance indicator (else a vendor wear attribute). A SAS (SCSI)
 drive gives them in its own words:
 
-- the verdict from `SMART Health Status:`. `OK` is reported as `PASSED`; any
-  other status is an informational exception the drive raised (`Failure
-  prediction threshold exceeded`, `Media impending failure endurance limit
-  met`, `Warning - specified temperature exceeded`...), which smartctl counts
-  as a failing drive, and is reported as `FAILED`, so the Disk Health (SMART)
-  alert fires for it (a warning about the enclosure, `Warning - enclosure
-  degraded`, raises it on each drive that reports it, possibly several
-  drives of one enclosure at once);
+- the verdict from `SMART Health Status:`. `OK` is reported as `PASSED`.
+  Any other status is an informational exception the drive raised, which
+  smartctl counts as a failing drive. Only a failure the drive predicts
+  (`Failure prediction threshold exceeded`, `Media impending failure
+  endurance limit met`...) is reported as `FAILED` and raises the Disk Health
+  (SMART) alert. Every other status is reported as `WARNING`, which does not
+  raise it: a warning (`Warning - specified temperature exceeded`, `Warning -
+  background self-test failed`, `Warning - enclosure degraded`...) and the
+  test exception an operator can ask the drive for (`Failure prediction
+  threshold exceeded (false)`);
 - the temperature from `Current Drive Temperature:` (`0 C`, which smartctl
   prints for a device that reports no temperature, such as a virtual disk, is
   not reported);

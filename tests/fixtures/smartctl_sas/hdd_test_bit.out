@@ -1,0 +1,47 @@
+smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.8.0-147-generic] (local build)
+Copyright (C) 2002-23, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               SEAGATE
+Product:              ST8000NM0075
+Revision:             E002
+Compliance:           SPC-4
+User Capacity:        4,000,787,030,016 bytes [4.00 TB]
+Logical block size:   512 bytes
+LU is fully provisioned
+Rotation Rate:        7200 rpm
+Form Factor:          3.5 inches
+Logical Unit id:      0x5000c50000000006
+Serial number:        TESTSERIAL0000006
+Device type:          disk
+Transport protocol:   SAS (SPL-4)
+Local Time is:        Thu Dec 17 10:12:41 2026 UTC
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: Failure prediction threshold exceeded (false) [asc=5d, ascq=ff]
+
+Current Drive Temperature:     36 C
+Drive Trip Temperature:        60 C
+
+Accumulated power on time, hours:minutes 41234:17
+Manufactured in week 32 of year 2018
+Specified cycle count over device lifetime:  10000
+Accumulated start-stop cycles:  52
+Specified load-unload count over device lifetime:  300000
+Accumulated load-unload cycles:  1207
+Elements in grown defect list: 0
+
+Vendor (Seagate Cache) information
+  Blocks sent to initiator = 3876543210
+  Blocks received from initiator = 2765432109
+  Blocks read from cache and sent to initiator = 123456789
+  Number of read and write commands whose size <= segment size = 98765432
+  Number of read and write commands whose size > segment size = 1234
+
+Vendor (Seagate/Hitachi) factory information
+  number of hours powered up = 41234.28
+  number of minutes until next internal SMART test = 23
+

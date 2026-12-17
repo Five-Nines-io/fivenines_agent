@@ -111,10 +111,16 @@ HEALTH_SMARTCTL_ARGS = ['-i', '-A', '-H', '-l', 'ssd']
 #   [asc=.., ascq=..]" (7.4: "Failure prediction threshold exceeded", "Media
 #   impending failure endurance limit met", "Warning - specified temperature
 #   exceeded"...; up to 7.3 the same in capitals). smartctl counts every such
-#   exception as failing (smart_status.passed false, exit status bit 3), so
-#   OK ships as ATA's PASSED and an exception (SCSI_HEALTH_EXCEPTION) as
-#   FAILED: the server alerts on FAILED only, and kept anything else as a
-#   verdict it cannot read. Any other value (an empty or cut line) is none;
+#   exception as failing (smart_status.passed false, exit status bit 3), but
+#   only asc 0x5D is the drive predicting its own failure: OK ships as ATA's
+#   PASSED, asc 0x5D as FAILED, the one alert word (the server alerts on
+#   FAILED only). asc 0x5D ascq 0xFF is the IE mode page TEST bit ("(false)":
+#   the operator asked for a test exception), and every other asc (0x0B
+#   warnings: a temperature limit, a failed background self-test, an
+#   enclosure degraded...; any asc a later smartctl adds) ships as WARNING,
+#   never as the drive's text: the server maps any verdict containing FAIL to
+#   FAILED, so "Enclosure services failure" verbatim would alert. Any other
+#   value (an empty or cut line) is no verdict;
 # - the temperature: "Current Drive Temperature:     <N> C" (under -H, or
 #   under -A when the drive has the Temperature log page; "<not available>"
 #   when the drive reports none). A device with
@@ -127,7 +133,10 @@ HEALTH_SMARTCTL_ARGS = ['-i', '-A', '-H', '-l', 'ssd']
 #   and ATA Device Statistics page 7: same meaning and scale, it passes 100.
 SCSI_HEALTH_STATUS = "SMART Health Status"
 SCSI_HEALTH_OK = "OK"
-SCSI_HEALTH_EXCEPTION = re.compile(r".+ \[asc=[0-9a-f]+, ascq=[0-9a-f]+\]")
+SCSI_HEALTH_EXCEPTION = re.compile(r".+ \[asc=([0-9a-f]+), ascq=([0-9a-f]+)\]")
+SCSI_ASC_IMPENDING_FAILURE = 0x5D
+SCSI_ASCQ_TEST = 0xFF
+SCSI_HEALTH_WARNING = "WARNING"
 SCSI_TEMPERATURE = "Current Drive Temperature"
 SCSI_ENDURANCE = frozenset({
     "Percentage used endurance indicator",
@@ -460,9 +469,9 @@ def get_storage_info(device, nvme_available=lambda: False):
     the identity).
 
     A SCSI (SAS) drive's read (see SCSI_HEALTH_STATUS) ships the same keys as
-    an ATA drive's: smart_overall_health (PASSED or FAILED), temperature_celsius
-    and percentage_used, with device_type "scsi" (smartctl's own name for it)
-    where it read "ata" before.
+    an ATA drive's: smart_overall_health (PASSED, FAILED or WARNING),
+    temperature_celsius and percentage_used, with device_type "scsi"
+    (smartctl's own name for it) where it read "ata" before.
     """
     try:
         results = {
@@ -552,10 +561,13 @@ def get_storage_info(device, nvme_available=lambda: False):
                 results["critical_warning"] = safe_int_conversion(value, 16)
             elif key == SCSI_HEALTH_STATUS:
                 scsi = True
+                exception = SCSI_HEALTH_EXCEPTION.fullmatch(value)
                 if value == SCSI_HEALTH_OK:
                     results["smart_overall_health"] = "PASSED"
-                elif SCSI_HEALTH_EXCEPTION.fullmatch(value):
-                    results["smart_overall_health"] = "FAILED"
+                elif exception:
+                    results["smart_overall_health"] = scsi_exception_verdict(
+                        int(exception.group(1), 16), int(exception.group(2), 16)
+                    )
             elif key == SCSI_TEMPERATURE:
                 scsi = True
                 temperature = safe_temperature_conversion(value)
@@ -599,6 +611,13 @@ def get_storage_info(device, nvme_available=lambda: False):
     except Exception as e:
         log(f"Error fetching storage info for device: {device}: {e}", 'error')
         return None
+
+def scsi_exception_verdict(asc, ascq):
+    """FAILED for a failure the drive predicts (asc 0x5D), WARNING for any
+    other informational exception (see SCSI_HEALTH_STATUS)."""
+    if asc == SCSI_ASC_IMPENDING_FAILURE and ascq != SCSI_ASCQ_TEST:
+        return "FAILED"
+    return SCSI_HEALTH_WARNING
 
 def safe_int_conversion(value, base=10):
     """Safely convert a string to integer, handling various formats."""

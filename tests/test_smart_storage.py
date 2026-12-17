@@ -1613,15 +1613,31 @@ def _run_sas(monkeypatch, output, returncode=0):
                 "percentage_used": 7,
             },
         ),
+        (
+            # asc 5d ascq ff: the TEST bit's exception, not a prediction.
+            "hdd_test_bit.out",
+            {"smart_overall_health": "WARNING", "temperature_celsius": 36},
+        ),
+        (
+            # asc 0b: a warning, not a failure the drive predicts.
+            "hdd_warning_selftest.out",
+            {"smart_overall_health": "WARNING", "temperature_celsius": 37},
+        ),
+        (
+            # asc 35, which no smartctl up to 7.5 names: WARNING, not the
+            # text, whose "failure" the server would read as FAILED.
+            "hdd_asc35.out",
+            {"smart_overall_health": "WARNING", "temperature_celsius": 39},
+        ),
     ],
 )
 def test_sas_drive_ships_verdict_temperature_and_wear(monkeypatch, fixture, expected):
     """The whole entry, exactly: the ATA keys the server reads, nothing from
     the identity, the start-stop, grown defect or Seagate vendor lines."""
-    # smartctl exits with bit 3 (8) set when the drive reports a failure: the
-    # read is the same whatever the exit status.
-    failing = expected["smart_overall_health"] == "FAILED"
-    info, cmd = _run_sas(monkeypatch, _sas_output(fixture), 8 if failing else 0)
+    # smartctl exits with bit 3 (8) set for every informational exception:
+    # the read is the same whatever the exit status.
+    exception = expected["smart_overall_health"] != "PASSED"
+    info, cmd = _run_sas(monkeypatch, _sas_output(fixture), 8 if exception else 0)
 
     assert cmd == ["sudo", "-n", "smartctl", "-i", "-A", "-H", "-l", "ssd", "/dev/sdc"]
     assert info == {"device": "sdc", "device_type": "scsi", **expected}
@@ -1630,24 +1646,19 @@ def test_sas_drive_ships_verdict_temperature_and_wear(monkeypatch, fixture, expe
 @pytest.mark.parametrize(
     "status",
     [
-        # smartmontools 7.4 scsicmds.cpp scsiGetIEString, asc 0x5d and 0x0b
+        # smartmontools 7.4 scsicmds.cpp scsiGetIEString, asc 0x5d
         "Failure prediction threshold exceeded [asc=5d, ascq=0]",
         "Hardware impending failure general hard drive failure [asc=5d, ascq=10]",
         "spare area exhaustion failure prediction threshold exceeded [asc=5d, ascq=3]",
-        "Failure prediction threshold exceeded (false) [asc=5d, ascq=ff]",
-        "Warning - specified temperature exceeded [asc=b, ascq=1]",
-        "Warning - high critical temperature limit exceeded [asc=b, ascq=a]",
-        # up to 7.3 (strs_for_asc_5d / strs_for_asc_b), one with a colon
+        "Media impending failure endurance limit met [asc=5d, ascq=73]",
+        # up to 7.3 (strs_for_asc_5d), one with a colon
         "MEDIA FAILURE PREDICTION THRESHOLD EXCEEDED [asc=5d, ascq=1]",
         "FAILURE PREDICTION THRESHOLD EXCEEDED: ascq=0x4 [asc=5d, ascq=4]",
-        "WARNING - ENCLOSURE DEGRADED [asc=b, ascq=2]",
     ],
 )
-def test_every_sas_exception_ships_failed(monkeypatch, status):
-    """smartctl counts every informational exception as failing (smart_status
-    passed false, exit status bit 3). The server alerts on FAILED only and
-    keeps a word it cannot read as an unknown verdict, so a warning shipped
-    verbatim ("Warning - ...", no "FAIL" in it) would never alert."""
+def test_a_predicted_sas_failure_ships_failed(monkeypatch, status):
+    """asc 0x5D is the drive predicting its own failure: the one SAS status
+    that raises the Disk Health alert (the server alerts on FAILED only)."""
     output = _sas_output("hdd_ok.out").replace(
         "SMART Health Status: OK", f"SMART Health Status: {status}"
     )
@@ -1656,6 +1667,36 @@ def test_every_sas_exception_ships_failed(monkeypatch, status):
     info, _ = _run_sas(monkeypatch, output, 8)
 
     assert info["smart_overall_health"] == "FAILED"
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        # asc 0x5d ascq 0xff: the IE mode page TEST bit (7.4, then <= 7.3)
+        "Failure prediction threshold exceeded (false) [asc=5d, ascq=ff]",
+        "FAILURE PREDICTION THRESHOLD EXCEEDED (FALSE) [asc=5d, ascq=ff]",
+        # asc 0x0b warnings (7.4, then <= 7.3), two whose text says "failure"
+        "Warning - specified temperature exceeded [asc=b, ascq=1]",
+        "Warning - background self-test failed [asc=b, ascq=3]",
+        "Warning - high critical temperature limit exceeded [asc=b, ascq=a]",
+        "Warning - microcode digital signature validation failure [asc=b, ascq=13]",
+        "WARNING - ENCLOSURE DEGRADED [asc=b, ascq=2]",
+        # an asc no smartctl up to 7.5 names (enclosure services failure)
+        "Enclosure services failure [asc=35, ascq=0]",
+    ],
+)
+def test_any_other_sas_exception_ships_warning(monkeypatch, status):
+    """Anything but a predicted failure ships the word WARNING, which the
+    server keeps without alerting. Never the drive's text: the server maps any
+    verdict containing FAIL to FAILED, so "... failure" would alert."""
+    output = _sas_output("hdd_ok.out").replace(
+        "SMART Health Status: OK", f"SMART Health Status: {status}"
+    )
+    assert status in output
+
+    info, _ = _run_sas(monkeypatch, output, 8)
+
+    assert info["smart_overall_health"] == "WARNING"
 
 
 @pytest.mark.parametrize(
@@ -1826,7 +1867,7 @@ def test_every_sas_fixture_names_its_source():
     outputs = sorted(n for n in os.listdir(SAS_FIXTURES) if n.endswith(".out"))
     readme = _sas_output("README.md")
 
-    assert len(outputs) == 5
+    assert len(outputs) == 8
     assert "NOT captured from real drives" in readme
     for name in outputs:
         assert f"| `{name}` |" in readme
