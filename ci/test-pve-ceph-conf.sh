@@ -32,6 +32,21 @@ trap 'rm -rf "$WORK"' EXIT
 
 sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_common.sh" > "$WORK/fn.sh"
 
+# The probe of /etc/pve runs ls in a child shell, which no function reaches:
+# an ls first on PATH records each call in $PROBE_LOG and, with $PROBE_HANGS,
+# never answers in time (25 seconds).
+REAL_LS="$(command -v ls)"
+mkdir -p "$WORK/stubs"
+cat > "$WORK/stubs/ls" <<STUB
+#!/bin/sh
+echo "ls \$*" >> "\$PROBE_LOG"
+if [ -n "\${PROBE_HANGS:-}" ]; then
+  sleep 25
+fi
+exec "$REAL_LS" "\$@"
+STUB
+command chmod 755 "$WORK/stubs/ls"
+
 PASS=0
 FAIL=0
 check() {
@@ -51,7 +66,9 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # $CHOWN_FAILS (a regex, empty: never), and chmod failing for the arguments in
 # $CHMOD_FAILS; with $AWK_PROBE set, awk records the directory's mode in
 # $CASE/mode_at_read when it runs, with $AWK_FAILS it fails (status 2), and
-# with $TIMEOUT_HANGS timeout reports the probe it bounds as timed out (124).
+# with $PROBE_HANGS the probe of the source's directory never answers in time
+# and kill only records its arguments in $CASE/kill.log (a probe stuck in the
+# kernel does not die either). The probe's ls calls go to $CASE/probe.log.
 # Setup: $1 the case name, $2 the source
 # (may not exist). A function SETUP, when defined, runs in the directory
 # before the call. Leaves the output in $CASE/out, the status in $CASE/rc.
@@ -88,13 +105,15 @@ run_case() {
       command awk "$@"
     }
     # shellcheck disable=SC2317,SC2329
-    timeout() {
-      echo "timeout $1" >> "$CASE/timeout.log"
-      if [ -n "${TIMEOUT_HANGS:-}" ]; then
-        return 124
+    kill() {
+      echo "kill $1" >> "$CASE/kill.log"
+      if [ -z "${PROBE_HANGS:-}" ]; then
+        command kill "$@"
       fi
-      command timeout "$@"
     }
+    PATH="$WORK/stubs:$PATH"
+    PROBE_LOG="$CASE/probe.log"
+    export PATH PROBE_LOG
     # shellcheck disable=SC2317,SC2329
     chmod() {
       if [ -n "${CHMOD_FAILS:-}" ] && printf '%s\n' "$*" | grep -qE "$CHMOD_FAILS"; then
@@ -278,18 +297,25 @@ AWK_FAILS=""
 check "a source read that fails: said as such, the copy stays" \
   "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(grep -c 'cannot be read' "$CASE/out")|$(grep -c 'names no monitor' "$CASE/out")" "last|1|0"
 
-# Value: protects=a deadlocked pmxcfs (probe timed out) never hangs the install or the update, and nothing is touched;
-#   fails_when=the probe goes, its timeout status is ignored, or it runs after the first stat of the source;
-#   why_new=the bound is new; seam=timeout stubbed to report 124; no_claim=a real FUSE deadlock
-TIMEOUT_HANGS=1
+# Value: protects=a deadlocked pmxcfs never hangs the install or the update, even when the probe cannot be killed, and nothing is touched;
+#   fails_when=the probe goes, it is waited for past its bound (or after the kill), the bound changes, or it runs after the first stat of the source;
+#   why_new=the bound is new; seam=ls on PATH hangs, kill only recorded; no_claim=a real FUSE deadlock
+PROBE_HANGS=1
+export PROBE_HANGS
 setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+STARTED=$(date +%s)
 run_case stalled "$FIXTURES/pve8_ceph.conf"
-TIMEOUT_HANGS=""
+TOOK=$(( $(date +%s) - STARTED ))
+PROBE_HANGS=""
 check "a source that does not answer: nothing touched, said, status 0" \
   "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")" "last||1|0"
-check "the probe is bounded to 10 seconds" "$(cat "$CASE/timeout.log")" "timeout 10"
+check "the probe is abandoned after 10 seconds, never waited for" \
+  "$([ "$TOOK" -ge 9 ] && [ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")|$(cut -d' ' -f1-2 "$CASE/kill.log")" "bounded|kill -9"
+run_case probed "$FIXTURES/pve8_ceph.conf"
+check "a source that answers: probed once, nothing killed" \
+  "$(sed "s#$FIXTURES#F#" "$CASE/probe.log")|$([ -e "$CASE/kill.log" ] && echo killed)|$(cat "$CASE/rc")" "ls -a F||0"
 run_case probe_skipped "$WORK/no-pve/ceph.conf"
-check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/timeout.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
+check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/probe.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
 
 # Value: protects=an empty quoted mon_host is no monitor, and DNS discovery (mon_dns_srv_name alone) is one;
 #   fails_when=the "" value is copied as a monitor, or a DNS-only cluster writes no copy;

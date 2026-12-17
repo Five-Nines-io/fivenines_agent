@@ -1159,14 +1159,32 @@ write_pve_ceph_conf() {
     done
     # A pmxcfs that is up but deadlocked never answers a stat or a read, and
     # the update calls this with the agent stopped: asked first in a child
-    # that timeout ends (where there is one), and left alone if it hangs.
-    if [ "$pcc_listed" = "1" ] && command -v timeout > /dev/null 2>&1; then
-        timeout 10 sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; exit 0' \
-            sh "$pcc_srcdir" "$pcc_src" > /dev/null 2>&1
-        if [ "$?" = "124" ]; then
-            print_warning "${pcc_srcdir} did not answer in 10 seconds (is pve-cluster hung?): the copy of the Proxmox VE Ceph configuration was left as it is."
-            return 0
-        fi
+    # that is abandoned, never waited for, when it has not answered in 10
+    # seconds (a lookup queued behind it sleeps uninterruptibly, which no
+    # signal ends, so neither does a wait). Whether it ended is read from
+    # /proc, where it shows as a zombie until the shell reaps it.
+    if [ "$pcc_listed" = "1" ]; then
+        sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; exit 0' \
+            sh "$pcc_srcdir" "$pcc_src" > /dev/null 2>&1 &
+        pcc_probe=$!
+        pcc_tenths=0
+        while :; do
+            case $(sed 's/.*) //' "/proc/${pcc_probe}/stat" 2> /dev/null) in
+                "" | Z*) break ;;
+            esac
+            if [ "$pcc_tenths" -ge 100 ]; then
+                kill -9 "$pcc_probe" 2> /dev/null
+                print_warning "${pcc_srcdir} did not answer in 10 seconds (is pve-cluster hung?): the copy of the Proxmox VE Ceph configuration was left as it is."
+                return 0
+            fi
+            if sleep 0.2 2> /dev/null; then
+                pcc_tenths=$((pcc_tenths + 2))
+            else
+                sleep 1
+                pcc_tenths=$((pcc_tenths + 10))
+            fi
+        done
+        wait "$pcc_probe" 2> /dev/null
     fi
     if [ ! -e "$pcc_src" ] && [ ! -e "$pcc_dest" ] && [ ! -L "$pcc_dest" ]; then
         return 0
