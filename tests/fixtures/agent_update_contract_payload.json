@@ -16,7 +16,7 @@
   },
   "config_contract": {
     "agent_update": "TOP-LEVEL, never nested: {version, retry?}. version fullmatches (0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}; retry [A-Za-z0-9:._-]{1,64}. Level-triggered: send it on every /collect answer while it differs from client_version. A config the agent never received (before its first fetch) changes nothing; an absent or invalid key removes a pending request.",
-    "health": "The updater judges a new version by two records the agent writes in its config directory: progress (after each completed tick whose payload was queued: pid, version, boot_id, uptime, time, ticks) and acked (after each METRICS payload: ok, network and answer counts and the last outcome; the start-up get_config never counts). An answer that is not a config object counts as answer, as does an HTTP error status or an unreadable body."
+    "health": "The updater judges a new version by two records the agent writes in its config directory: progress (pid, version, boot_id, uptime, time, ticks, idle_ticks, interval: ticks counts collection ticks whose payload was queued; idle_ticks counts passes of the loop while the server's config sets enabled false, so a host switched off is not rolled back for collecting nothing) and acked (after each METRICS payload: ok, network and answer counts and the last outcome; the start-up get_config never counts). An answer that is not a config object counts as answer, as does an HTTP error status or an unreadable body. Do not expect a host with enabled false to confirm an update: it is kept unconfirmed."
   },
   "scenarios": {
     "no_updater": {

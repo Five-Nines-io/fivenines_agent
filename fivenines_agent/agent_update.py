@@ -7,9 +7,10 @@ The agent decides nothing, downloads nothing and runs nothing for an update
   written when it differs from the agent's own, removed when the config no
   longer asks for one. The updater (root) reads it as untrusted input.
 - `progress` (config dir): after each completed collection tick, this
-  process's PID, version, boot id, /proc/uptime and tick count, so the
-  updater can tell a new version that collects from one that crash-loops,
-  on a clock no NTP step moves.
+  process's PID, version, boot id, /proc/uptime, tick count and collection
+  interval, so the updater can tell a new version that collects from one
+  that crash-loops, on a clock no NTP step moves. A host the server's config
+  disables collects nothing: each pass of its loop counts as an idle tick.
 - `acked` (config dir): after each METRICS payload, whether the server
   answered it with a config object, and when not, the failure's class
   (`network` or `answer`). Never after the start-up get_config, which the
@@ -266,14 +267,29 @@ class HealthRecords:
         self.progress_path = os.path.join(directory, PROGRESS_FILE)
         self.acked_path = os.path.join(directory, ACKED_FILE)
         self.ticks = 0
+        self.idle_ticks = 0
         self._sends = {outcome: 0 for outcome in SEND_OUTCOMES}
         self._lock = threading.Lock()
 
-    def tick_completed(self):
-        """A collection tick ended with its payload queued."""
+    def tick_completed(self, interval):
+        """A collection tick ended with its payload queued. `interval` is the
+        collection interval it ran under (the updater's health timeout is
+        3 of them, at least 5 minutes)."""
         self.ticks += 1
+        self._write_progress(interval)
+
+    def tick_idle(self, interval):
+        """A pass of the loop for a host the server's config disables: no
+        collection to judge, but the loop runs (the updater keeps a version
+        such a host runs, unconfirmed, rather than rolling it back)."""
+        self.idle_ticks += 1
+        self._write_progress(interval)
+
+    def _write_progress(self, interval):
         lines = _identity_lines(self.own_version)
         lines.append(f"ticks={self.ticks}")
+        lines.append(f"idle_ticks={self.idle_ticks}")
+        lines.append(f"interval={max(1, int(interval))}")
         write_state_file(self.progress_path, "\n".join(lines) + "\n")
 
     def metrics_sent(self, outcome):

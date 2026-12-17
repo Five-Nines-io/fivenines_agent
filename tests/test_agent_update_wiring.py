@@ -63,10 +63,13 @@ def test_an_enabled_tick_relays_the_request_and_records_progress(*_mocks):
     agent = make_agent(config)
     order = []
     agent.queue.put.side_effect = lambda item: order.append("queued")
-    agent.health_records.tick_completed.side_effect = lambda: order.append("progress")
+    agent.health_records.tick_completed.side_effect = lambda interval: order.append(
+        ("progress", interval)
+    )
     run_one_tick(agent)
     agent.update_request.apply.assert_called_once_with(config)
-    assert order[:2] == ["queued", "progress"]
+    assert order[:2] == ["queued", ("progress", 60)]
+    agent.health_records.tick_idle.assert_not_called()
 
 
 @patch("fivenines_agent.agent.dry_run", return_value=False)
@@ -76,6 +79,22 @@ def test_a_disabled_host_relays_the_request_without_progress(_dr):
     run_one_tick(agent)
     agent.update_request.apply.assert_called_once_with(config)
     agent.health_records.tick_completed.assert_not_called()
+    agent.health_records.tick_idle.assert_called_once_with(60)
+
+
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+def test_no_idle_tick_before_the_first_config(_dr):
+    config = {"enabled": None}
+    agent = make_agent(config)
+    run_one_tick(agent)
+    agent.health_records.tick_idle.assert_not_called()
+
+
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+def test_a_disabled_host_without_health_records(_dr):
+    agent = make_agent({"enabled": False})
+    agent.health_records = None
+    run_one_tick(agent)
 
 
 @patch("fivenines_agent.agent.systemd_inventory_sync", return_value=True)

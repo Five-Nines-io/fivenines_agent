@@ -419,6 +419,13 @@ class Agent:
                         # every pass, so the queued poll adds nothing.
                         if self.config.get("enabled") is not None:
                             self.queue.put({"get_config": True, **self.static_data})
+                            # The server switched this host off: its loop
+                            # runs, with nothing to collect (an update the
+                            # updater judges is kept, unconfirmed).
+                            if self.health_records is not None:
+                                self.health_records.tick_idle(
+                                    self._collection_interval(self.config)
+                                )
                         exit_event.wait(25)
                         continue
 
@@ -486,7 +493,9 @@ class Agent:
                         # release whose payload never serializes is not
                         # healthy, however many collections it runs.
                         if self.health_records is not None:
-                            self.health_records.tick_completed()
+                            self.health_records.tick_completed(
+                                self._collection_interval(self.config)
+                            )
                     self._wait_interval(running_time)
             exit_code = 0
 

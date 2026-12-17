@@ -244,14 +244,16 @@ def test_progress_counts_completed_ticks(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_update, "boot_id", lambda: "abc-123")
     monkeypatch.setattr(agent_update, "uptime", lambda: "4242.17")
     records = HealthRecords("1.25.0", str(tmp_path))
-    records.tick_completed()
-    records.tick_completed()
+    records.tick_completed(60)
+    records.tick_completed(30.5)
     values = _lines(tmp_path / "progress")
     assert values["pid"] == str(os.getpid())
     assert values["version"] == "1.25.0"
     assert values["boot_id"] == "abc-123"
     assert values["uptime"] == "4242.17"
     assert values["ticks"] == "2"
+    assert values["idle_ticks"] == "0"
+    assert values["interval"] == "30"
     assert int(values["time"]) > 0
     assert stat.S_IMODE((tmp_path / "progress").stat().st_mode) == 0o600
 
@@ -259,9 +261,18 @@ def test_progress_counts_completed_ticks(tmp_path, monkeypatch):
 def test_progress_without_proc_leaves_boot_id_and_uptime_out(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_update, "boot_id", lambda: None)
     monkeypatch.setattr(agent_update, "uptime", lambda: None)
-    HealthRecords("1.25.0", str(tmp_path)).tick_completed()
+    HealthRecords("1.25.0", str(tmp_path)).tick_completed(60)
     values = _lines(tmp_path / "progress")
     assert "boot_id" not in values and "uptime" not in values
+
+
+def test_idle_ticks_count_apart(tmp_path):
+    records = HealthRecords("1.25.0", str(tmp_path))
+    records.tick_idle(0.2)
+    records.tick_idle(60)
+    records.tick_completed(60)
+    values = _lines(tmp_path / "progress")
+    assert (values["ticks"], values["idle_ticks"]) == ("1", "2")
 
 
 def test_acked_counts_each_outcome(tmp_path):
