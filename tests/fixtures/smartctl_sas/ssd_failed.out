@@ -1,0 +1,34 @@
+smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.8.0-147-generic] (local build)
+Copyright (C) 2002-23, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               SAMSUNG
+Product:              MZILT800HBHQ0D3
+Revision:             DSG8
+Compliance:           SPC-5
+User Capacity:        800,166,076,416 bytes [800 GB]
+Logical block size:   512 bytes
+Physical block size:  4096 bytes
+LU is resource provisioned, LBPRZ=1
+Rotation Rate:        Solid State Device
+Form Factor:          2.5 inches
+Logical Unit id:      0x5002538000000006
+Serial number:        TESTSERIAL0000006
+Device type:          disk
+Transport protocol:   SAS (SPL-4)
+Local Time is:        Thu Dec 17 10:28:47 2026 UTC
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: Media impending failure endurance limit met [asc=5d, ascq=73]
+Current Drive Temperature:     38 C
+Drive Trip Temperature:        70 C
+
+Percentage used endurance indicator: 103%
+Accumulated power on time, hours:minutes 48810:05
+Manufactured in week 41 of year 2019
+Accumulated start-stop cycles:  12
+Elements in grown defect list: 0
+

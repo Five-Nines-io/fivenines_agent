@@ -1100,6 +1100,34 @@ drive. It covers `/dev/nvme0` to `/dev/nvme99`, the controllers smartctl
 lists. A drive in a USB enclosure is read through smartctl only: nvme-cli
 cannot reach it behind the bridge, so the agent never runs it there.
 
+For a SATA or SAS drive `smartctl --scan` lists, one `smartctl -i -A -H -l
+ssd` gives the agent its health verdict and, when the drive reports them, its
+temperature and, for an SSD, its wear. A SATA drive gives them as its
+overall-health self-assessment, its temperature attribute and its Device
+Statistics endurance indicator (else a vendor wear attribute). A SAS (SCSI)
+drive gives them in its own words:
+
+- the verdict from `SMART Health Status:`. `OK` is reported as `PASSED`.
+  Any other status is an informational exception the drive raised, which
+  smartctl counts as a failing drive. Only a failure the drive predicts
+  (`Failure prediction threshold exceeded`, `Media impending failure
+  endurance limit met`...) is reported as `FAILED` and raises the Disk Health
+  (SMART) alert. Every other status is reported as `WARNING`, which does not
+  raise it: a warning (`Warning - specified temperature exceeded`, `Warning -
+  background self-test failed`, `Warning - enclosure degraded`...) and the
+  test exception an operator can ask the drive for (`Failure prediction
+  threshold exceeded (false)`);
+- the temperature from `Current Drive Temperature:` (`0 C`, which smartctl
+  prints for a device that reports no temperature, such as a virtual disk, is
+  not reported);
+- an SSD's wear from `Percentage used endurance indicator:` (`SS Media used
+  endurance indicator:` on smartctl 6.2), the percentage of its rated
+  endurance used, which passes 100 on a drive past it.
+
+A drive behind a MegaRAID controller (`smartctl --scan` lists it as
+`/dev/bus/0 -d megaraid,N`) is not read yet
+([#376](https://github.com/Five-Nines-io/fivenines_agent/issues/376)).
+
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
 `mdadm *`, `fail2ban-client *` and `nvme *`: if your sudoers files still have
