@@ -35,6 +35,7 @@ fi
 # build while the user scripts refused it (issue #170).
 SHARED_FUNCTIONS="detect_libc select_agent_binary make_work_dir compute_sha256 \
 sha256_from_sums verify_sha256 release_signing_pubkey verify_sums_signature \
+load_release_manifest is_release_version release_version_older refuse_older_release record_release_version \
 verification_preflight verify_from_manifest verify_agent_tarball"
 
 # Only the two SYSTEM installers place the startup definitions (systemd unit,

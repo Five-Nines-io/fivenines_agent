@@ -16,7 +16,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # (fivenines-agent-*, the update's .old backup among them) and the agent's
 # temporary sudo_refusals.* files are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh agent.pid agent.log"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp"
 
 # Colors for output
