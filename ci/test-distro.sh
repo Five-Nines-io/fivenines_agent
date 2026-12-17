@@ -506,7 +506,7 @@ else
     DIR_STAT=$(stat -c '%U:%G %a' /etc/fivenines_agent 2>/dev/null || echo missing)
     if [ "$COPY_STAT" != "fivenines:fivenines 600" ] || [ "$DIR_STAT" != "fivenines:fivenines 750" ]; then
       record_result "pve-ceph-conf" "FAIL" "copy $COPY_STAT, config dir $DIR_STAT"
-    elif ! grep -q '^	mon_host = 10.10.10.11 10.10.10.12 10.10.10.13$' "$PVE_COPY" || grep -q keyring "$PVE_COPY"; then
+    elif ! grep -q '^	mon_host = 10.10.10.11 10.10.10.12 10.10.10.13$' "$PVE_COPY" || grep -q '^[[:space:]]*keyring' "$PVE_COPY"; then
       record_result "pve-ceph-conf" "FAIL" "copy content"
       cat "$PVE_COPY"
     else

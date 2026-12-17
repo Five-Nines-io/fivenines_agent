@@ -1378,14 +1378,20 @@ def test_base_args_pve_conf_is_passed_with_c():
     args = ceph._base_args({"name": "ceph"}, "/etc/fivenines_agent/pve_ceph.conf")
     assert args[args.index("-c") + 1] == "/etc/fivenines_agent/pve_ceph.conf"
     assert args.count("-c") == 1
-    # The key is still looked for where it always was: no --keyring.
+    # The key is still looked for where it always was: no --keyring, and the
+    # cluster named ceph (ceph would otherwise name it after the file,
+    # pve_ceph, and look for /etc/ceph/pve_ceph.client.fivenines.keyring).
     assert "--keyring" not in args
+    assert args[args.index("--cluster") + 1] == "ceph"
+    assert args.count("--cluster") == 1
 
 
 def test_base_args_server_conf_wins_over_pve_conf():
     args = ceph._base_args({"name": "ceph", "conf": "/srv/c.conf"}, "/x/pve_ceph.conf")
     assert args[args.index("-c") + 1] == "/srv/c.conf"
     assert args.count("-c") == 1
+    # A server conf keeps ceph's own naming, as before the copy existed.
+    assert "--cluster" not in args
 
 
 def test_poll_uses_the_pve_copy(clock, pve_node):

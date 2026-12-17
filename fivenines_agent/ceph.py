@@ -357,7 +357,14 @@ def _base_args(cluster, pve_conf=None):
     name = cluster.get("name") or "ceph"
     if name != "ceph":
         args += ["--cluster", str(name)]
-    conf = cluster.get("conf") or pve_conf
+    conf = cluster.get("conf")
+    if not conf and pve_conf:
+        # ceph names the cluster after a -c file it is not told otherwise:
+        # through pve_ceph.conf it would be "pve_ceph", and the key looked
+        # for at /etc/ceph/pve_ceph.client.<id>.keyring instead of the
+        # ceph.client.<id>.keyring the README has the operator create.
+        args += ["--cluster", "ceph"]
+        conf = pve_conf
     if conf:
         args += ["-c", str(conf)]
     cid = cluster.get("id") or "fivenines"

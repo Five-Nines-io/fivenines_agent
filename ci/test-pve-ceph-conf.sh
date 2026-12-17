@@ -484,32 +484,38 @@ else
 # ---------------------------------------------------------------------------
 # --ceph-conf: the copies against the real ceph-conf and ceph CLI.
 # ---------------------------------------------------------------------------
+# Each copy under the name the agent passes (pve_ceph.conf), each original
+# under PVE's (ceph.conf): ceph names the cluster after a -c file it is not
+# told otherwise, and the key path follows the cluster name.
 for f in pve8 pve5; do
   run_case "$f" "$FIXTURES/${f}_ceph.conf"
-  cp "$CASE/dir/pve_ceph.conf" "$WORK/${f}_copy.conf"
-  cp "$FIXTURES/${f}_ceph.conf" "$WORK/${f}_orig.conf"
+  mkdir -p "$WORK/w/$f"
+  cp "$CASE/dir/pve_ceph.conf" "$WORK/w/$f/pve_ceph.conf"
+  cp "$FIXTURES/${f}_ceph.conf" "$WORK/w/$f/ceph.conf"
 done
-chmod 644 "$WORK"/*.conf
-chmod 755 "$WORK"
+chmod 644 "$WORK"/w/*/*.conf
+chmod 755 "$WORK" "$WORK/w" "$WORK"/w/*
 IMAGE="debian:bookworm-slim"
 # The $ in the inline script is meant for the container's shell.
 # shellcheck disable=SC2016
-OUT=$(docker run --rm -v "$WORK:/w:ro" "$IMAGE" sh -c '
+OUT=$(docker run --rm -v "$WORK/w:/w:ro" "$IMAGE" sh -c '
   apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends ceph-common > /dev/null 2>&1 || { echo "apt failed"; exit 1; }
   echo "version=$(ceph --version | cut -d" " -f3)"
+  # The copy is read as the agent passes it: --cluster ceph -c pve_ceph.conf.
   for f in pve8 pve5; do
-    echo "$f.copy.stderr=$(ceph-conf -c /w/${f}_copy.conf --lookup fsid 2>&1 >/dev/null)"
-    echo "$f.copy.fsid=$(ceph-conf -c /w/${f}_copy.conf --lookup fsid)"
-    echo "$f.copy.keyring=$(ceph-conf -c /w/${f}_copy.conf --name client.fivenines --show-config-value keyring)"
-    echo "$f.orig.keyring=$(ceph-conf -c /w/${f}_orig.conf --name client.fivenines --show-config-value keyring)"
+    echo "$f.copy.stderr=$(ceph-conf --cluster ceph -c /w/$f/pve_ceph.conf --lookup fsid 2>&1 >/dev/null)"
+    echo "$f.copy.fsid=$(ceph-conf --cluster ceph -c /w/$f/pve_ceph.conf --lookup fsid)"
+    echo "$f.copy.keyring=$(ceph-conf --cluster ceph -c /w/$f/pve_ceph.conf --name client.fivenines --show-config-value keyring)"
+    echo "$f.orig.keyring=$(ceph-conf -c /w/$f/ceph.conf --name client.fivenines --show-config-value keyring)"
   done
-  echo "pve8.copy.mon_host=$(ceph-conf -c /w/pve8_copy.conf --lookup mon_host)"
-  echo "pve5.copy.mon_addr=$(ceph-conf -c /w/pve5_copy.conf -s mon.pve1 --lookup mon_addr)"
+  echo "pve8.copy.nocluster.keyring=$(ceph-conf -c /w/pve8/pve_ceph.conf --name client.fivenines --show-config-value keyring)"
+  echo "pve8.copy.mon_host=$(ceph-conf --cluster ceph -c /w/pve8/pve_ceph.conf --lookup mon_host)"
+  echo "pve5.copy.mon_addr=$(ceph-conf --cluster ceph -c /w/pve5/pve_ceph.conf -s mon.pve1 --lookup mon_addr)"
   # Monitors that no longer answer (the copy older than a change of
   # monitors): the agent classifies this stderr as an unreachable cluster.
   mkdir -p /etc/ceph
   printf "[client.fivenines]\n\tkey = %s\n" "$(ceph-authtool --gen-print-key)" > /etc/ceph/ceph.client.fivenines.keyring
-  timeout 60 ceph --connect-timeout 5 -c /w/pve8_copy.conf --name client.fivenines status -f json > /dev/null 2> /tmp/err
+  timeout 60 ceph --connect-timeout 5 --cluster ceph -c /w/pve8/pve_ceph.conf --name client.fivenines status -f json > /dev/null 2> /tmp/err
   echo "stale.rc=$?"
   echo "stale.stderr=$(tr "\n" " " < /tmp/err)"
 ' 2>&1)
@@ -532,6 +538,10 @@ check "the PVE 8 copy looks for the key in /etc/ceph first" \
   "$(field pve8.copy.keyring | cut -d, -f1)" "/etc/ceph/ceph.client.fivenines.keyring"
 check "the PVE 5 copy looks for the key in /etc/ceph first" \
   "$(field pve5.copy.keyring | cut -d, -f1)" "/etc/ceph/ceph.client.fivenines.keyring"
+# Why the agent passes --cluster ceph with the copy: without it, ceph names
+# the cluster after the file and looks for a key the README never creates.
+check "without --cluster, ceph would name the cluster after the copy" \
+  "$(field pve8.copy.nocluster.keyring | cut -d, -f1)" "/etc/ceph/pve_ceph.client.fivenines.keyring"
 STALE=$(field stale.stderr | tr '[:upper:]' '[:lower:]')
 check "monitors that do not answer: ceph fails" "$(field stale.rc | grep -qvx 0 && echo failed)" "failed"
 # The words fivenines_agent/ceph.py's _classify_error reads as unreachable.
