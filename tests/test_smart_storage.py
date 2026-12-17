@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from unittest import mock
 from unittest.mock import patch
@@ -42,6 +43,11 @@ def clock(monkeypatch):
     c = _FakeClock()
     monkeypatch.setattr(cache_mod, "time", c)
     yield c
+
+
+def _dev(path):
+    """A disk smartctl --scan lists without a controller option."""
+    return smart_storage.plain_device(path)
 
 
 def _proc(returncode=0, stdout=""):
@@ -198,12 +204,14 @@ def test_identification_no_nvme_device_does_not_fetch_nvme_version(monkeypatch):
     """
     monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
     monkeypatch.setattr(
-        smart_storage, "list_storage_devices", lambda: ["/dev/sda", "/dev/sdb"]
+        smart_storage,
+        "list_storage_devices",
+        lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
     )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.split("/")[-1]},
+        lambda dev: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value="nvme 2.1")
@@ -223,12 +231,14 @@ def test_identification_with_nvme_device_fetches_nvme_version_once(monkeypatch):
     """An NVMe device present -> nvme version fetched once and reported."""
     monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
     monkeypatch.setattr(
-        smart_storage, "list_storage_devices", lambda: ["/dev/sda", "/dev/nvme0"]
+        smart_storage,
+        "list_storage_devices",
+        lambda: [_dev("/dev/sda"), _dev("/dev/nvme0")],
     )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.split("/")[-1]},
+        lambda dev: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value="nvme 2.1")
@@ -245,11 +255,13 @@ def test_identification_with_nvme_device_fetches_nvme_version_once(monkeypatch):
 def test_identification_nvme_present_but_cli_unavailable(monkeypatch):
     """NVMe device present but nvme-cli unusable -> version fetch returns None."""
     monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
-    monkeypatch.setattr(smart_storage, "list_storage_devices", lambda: ["/dev/nvme0"])
+    monkeypatch.setattr(
+        smart_storage, "list_storage_devices", lambda: [_dev("/dev/nvme0")]
+    )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.split("/")[-1]},
+        lambda dev: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value=None)
@@ -309,14 +321,14 @@ def test_identification_cache_hit_within_ttl(clock):
     calls = []
 
     def fake_id(dev):
-        calls.append(dev)
-        return {"device": dev.split("/")[-1]}
+        calls.append(dev.path)
+        return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
         get_smartctl_version=lambda: "7.0",
         get_nvme_cli_version=lambda: None,
-        list_storage_devices=lambda: ["/dev/sda"],
+        list_storage_devices=lambda: [_dev("/dev/sda")],
         get_storage_identification=fake_id,
     ):
         smart_storage.smart_storage_identification()
@@ -338,7 +350,7 @@ def test_health_probes_nvme_availability_once_for_multi_nvme(monkeypatch):
     monkeypatch.setattr(
         smart_storage,
         "list_storage_devices",
-        lambda: ["/dev/nvme0", "/dev/nvme1", "/dev/nvme2"],
+        lambda: [_dev("/dev/nvme0"), _dev("/dev/nvme1"), _dev("/dev/nvme2")],
     )
     monkeypatch.setattr(
         smart_storage.subprocess, "run", lambda *_a, **_k: _nvme_smartctl_proc()
@@ -370,7 +382,9 @@ def test_health_no_nvme_section_never_probes(monkeypatch):
     triggers a probe.
     """
     monkeypatch.setattr(
-        smart_storage, "list_storage_devices", lambda: ["/dev/sda", "/dev/sdb"]
+        smart_storage,
+        "list_storage_devices",
+        lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
     )
     monkeypatch.setattr(
         smart_storage.subprocess, "run", lambda *_a, **_k: _ata_smartctl_proc()
@@ -425,11 +439,11 @@ def test_health_happy_filters_none(monkeypatch):
     """A device whose info collection failed (None) is dropped from the payload."""
 
     def fake_info(dev, nvme_available=None):
-        return None if dev == "/dev/sdb" else {"device": "sda"}
+        return None if dev.path == "/dev/sdb" else {"device": "sda"}
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: ["/dev/sda", "/dev/sdb"],
+        list_storage_devices=lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
         get_storage_info=fake_info,
     ):
         assert smart_storage.smart_storage_health() == [{"device": "sda"}]
@@ -454,12 +468,12 @@ def test_health_cache_hit_within_ttl(clock):
     calls = []
 
     def fake_info(dev, nvme_available=None):
-        calls.append(dev)
-        return {"device": dev.split("/")[-1]}
+        calls.append(dev.path)
+        return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: ["/dev/sda"],
+        list_storage_devices=lambda: [_dev("/dev/sda")],
         get_storage_info=fake_info,
     ):
         first = smart_storage.smart_storage_health()
@@ -474,12 +488,12 @@ def test_health_recomputes_after_ttl(clock):
     calls = []
 
     def fake_info(dev, nvme_available=None):
-        calls.append(dev)
-        return {"device": dev.split("/")[-1]}
+        calls.append(dev.path)
+        return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: ["/dev/sda"],
+        list_storage_devices=lambda: [_dev("/dev/sda")],
         get_storage_info=fake_info,
     ):
         smart_storage.smart_storage_health()
@@ -511,7 +525,9 @@ def test_get_storage_info_honors_nvme_available_flag(monkeypatch):
     monkeypatch.setattr(smart_storage, "get_nvme_enhanced_info", enhanced)
 
     # Probe says nvme-cli is usable -> enhanced info is fetched AND merged.
-    res = smart_storage.get_storage_info("/dev/nvme0", nvme_available=lambda: True)
+    res = smart_storage.get_storage_info(
+        _dev("/dev/nvme0"), nvme_available=lambda: True
+    )
     enhanced.assert_called_once_with("/dev/nvme0")
     assert res["device"] == "nvme0"
     assert res["device_type"] == "nvme"
@@ -522,7 +538,9 @@ def test_get_storage_info_honors_nvme_available_flag(monkeypatch):
     # Probe says nvme-cli is not usable -> enhanced info is skipped, but the
     # smartctl-parsed fields are still present.
     enhanced.reset_mock()
-    res2 = smart_storage.get_storage_info("/dev/nvme0", nvme_available=lambda: False)
+    res2 = smart_storage.get_storage_info(
+        _dev("/dev/nvme0"), nvme_available=lambda: False
+    )
     enhanced.assert_not_called()
     assert "percent_used" not in res2
     assert res2["critical_warning"] == 12
@@ -541,7 +559,9 @@ def test_get_storage_info_needs_an_nvme_section_on_an_nvme_controller(monkeypatc
     monkeypatch.setattr(smart_storage, "get_nvme_enhanced_info", enhanced)
     nvme_available = mock.Mock(return_value=True)
 
-    res = smart_storage.get_storage_info("/dev/nvme0", nvme_available=nvme_available)
+    res = smart_storage.get_storage_info(
+        _dev("/dev/nvme0"), nvme_available=nvme_available
+    )
 
     assert res["device_type"] == "ata"
     enhanced.assert_not_called()
@@ -572,14 +592,18 @@ def test_get_storage_info_never_runs_nvme_cli_on_a_usb_enclosure(monkeypatch):
     nvme_available = mock.Mock(return_value=True)
 
     for device in ("/dev/sdb", "/dev/nvme0n1", "/dev/nvme100"):
-        res = smart_storage.get_storage_info(device, nvme_available=nvme_available)
+        res = smart_storage.get_storage_info(
+            _dev(device), nvme_available=nvme_available
+        )
         assert res["device_type"] == "nvme"
         assert res["smart_overall_health"] == "PASSED"
         assert "percent_used" not in res
     enhanced.assert_not_called()
     nvme_available.assert_not_called()
 
-    res = smart_storage.get_storage_info("/dev/nvme12", nvme_available=nvme_available)
+    res = smart_storage.get_storage_info(
+        _dev("/dev/nvme12"), nvme_available=nvme_available
+    )
     enhanced.assert_called_once_with("/dev/nvme12")
     assert res["percent_used"] == 5
 
@@ -610,8 +634,8 @@ def test_data_path_subprocess_calls_set_timeout(monkeypatch):
     )
 
     smart_storage.list_storage_devices()
-    smart_storage.get_storage_info("/dev/sda")
-    smart_storage.get_storage_identification("/dev/sda")
+    smart_storage.get_storage_info(_dev("/dev/sda"))
+    smart_storage.get_storage_identification(_dev("/dev/sda"))
     smart_storage.get_nvme_enhanced_info("/dev/nvme0")
 
     assert seen, "no subprocess calls were made"
@@ -640,7 +664,7 @@ def test_identification_runs_smartctl_in_the_c_locale(monkeypatch):
         )
 
     monkeypatch.setattr(smart_storage.subprocess, "run", locale_aware_smartctl)
-    info = smart_storage.get_storage_identification("/dev/sda")
+    info = smart_storage.get_storage_identification(_dev("/dev/sda"))
     assert info["total_capacity"] == "500,107,862,016 bytes [500 GB]"
 
 
@@ -653,8 +677,8 @@ def test_data_path_degrades_on_timeout(monkeypatch):
     monkeypatch.setattr(smart_storage.subprocess, "run", boom)
 
     assert smart_storage.list_storage_devices() == []
-    assert smart_storage.get_storage_info("/dev/sda") is None
-    assert smart_storage.get_storage_identification("/dev/sda") is None
+    assert smart_storage.get_storage_info(_dev("/dev/sda")) is None
+    assert smart_storage.get_storage_identification(_dev("/dev/sda")) is None
     assert smart_storage.get_nvme_enhanced_info("/dev/nvme0") == {}
 
 
@@ -883,9 +907,9 @@ def test_list_storage_devices_parses_scan_and_drops_partitions(monkeypatch):
     monkeypatch.setattr(smart_storage, "run_privileged", run)
 
     assert smart_storage.list_storage_devices() == [
-        "/dev/sda",
-        "/dev/sdb",
-        "/dev/nvme0",
+        _dev("/dev/sda"),
+        _dev("/dev/sdb"),
+        _dev("/dev/nvme0"),
     ]
     cmd = run.call_args.args[0]
     assert cmd[0] == "sudo"
@@ -930,7 +954,7 @@ def test_get_storage_info_parses_ata_attribute_table(monkeypatch):
     run = mock.Mock(return_value=_proc(0, SMARTCTL_AH_SAMSUNG_SSD))
     monkeypatch.setattr(smart_storage, "run_privileged", run)
 
-    info = smart_storage.get_storage_info("/dev/sda")
+    info = smart_storage.get_storage_info(_dev("/dev/sda"))
 
     cmd = run.call_args.args[0]
     assert cmd[0] == "sudo"
@@ -974,7 +998,7 @@ def test_get_storage_info_bad_attribute_row_is_skipped_and_logged(monkeypatch):
     log = mock.Mock()
     monkeypatch.setattr(smart_storage, "log", log)
 
-    info = smart_storage.get_storage_info("/dev/sda")
+    info = smart_storage.get_storage_info(_dev("/dev/sda"))
 
     assert "power_cycle_count" not in info
     assert info["reallocated_sector_ct"] == 0
@@ -999,7 +1023,9 @@ def test_get_storage_info_nvme_end_to_end_with_nvme_cli(monkeypatch):
 
     monkeypatch.setattr(smart_storage, "run_privileged", fake_run)
 
-    info = smart_storage.get_storage_info("/dev/nvme0", nvme_available=lambda: True)
+    info = smart_storage.get_storage_info(
+        _dev("/dev/nvme0"), nvme_available=lambda: True
+    )
 
     assert info == {
         "device": "nvme0",
@@ -1027,7 +1053,7 @@ def test_get_storage_info_maps_identification_keys_in_section(monkeypatch):
         smart_storage, "run_privileged", mock.Mock(return_value=_proc(0, out))
     )
 
-    info = smart_storage.get_storage_info("/dev/sdb")
+    info = smart_storage.get_storage_info(_dev("/dev/sdb"))
 
     assert info["device_model"] == "ST2000DM008-2FR102"
     assert info["rotation_rate"] == "7200 rpm"
@@ -1044,7 +1070,7 @@ def test_get_storage_identification_parses_information_section(monkeypatch):
     run = mock.Mock(return_value=_proc(0, SMARTCTL_I_SAMSUNG_SSD))
     monkeypatch.setattr(smart_storage, "run_privileged", run)
 
-    info = smart_storage.get_storage_identification("/dev/sda")
+    info = smart_storage.get_storage_identification(_dev("/dev/sda"))
 
     cmd = run.call_args.args[0]
     assert cmd[0] == "sudo"
@@ -1232,7 +1258,7 @@ TOSHIBA_HK6_DEVSTAT = (
 def _run_health(monkeypatch, *parts):
     run = mock.Mock(return_value=_proc(0, SMARTCTL_74_BANNER + "".join(parts)))
     monkeypatch.setattr(smart_storage, "run_privileged", run)
-    return smart_storage.get_storage_info("/dev/sdb"), run.call_args.args[0]
+    return smart_storage.get_storage_info(_dev("/dev/sdb")), run.call_args.args[0]
 
 
 @pytest.mark.parametrize(
@@ -1390,7 +1416,9 @@ def test_nvme_identity_from_info_section_ships_unchanged_entry(monkeypatch):
 
     monkeypatch.setattr(smart_storage, "run_privileged", fake_run)
 
-    info = smart_storage.get_storage_info("/dev/nvme0", nvme_available=lambda: True)
+    info = smart_storage.get_storage_info(
+        _dev("/dev/nvme0"), nvme_available=lambda: True
+    )
 
     assert info == {
         "device": "nvme0",
@@ -1518,7 +1546,7 @@ def test_nvme_probe_refused_once_is_not_asked_every_tick(monkeypatch, tmp_path):
             ["sudo", "-n", "nvme", "smart-log", "/dev/nvme0", "-o", "json"],
         ),
         (
-            lambda: smart_storage.get_storage_identification("/dev/sda"),
+            lambda: smart_storage.get_storage_identification(_dev("/dev/sda")),
             ["sudo", "-n", "smartctl", "-i", "/dev/sda"],
         ),
     ],
@@ -1573,7 +1601,7 @@ def _sas_output(name):
 def _run_sas(monkeypatch, output, returncode=0):
     run = mock.Mock(return_value=_proc(returncode, output))
     monkeypatch.setattr(smart_storage, "run_privileged", run)
-    return smart_storage.get_storage_info("/dev/sdc"), run.call_args.args[0]
+    return smart_storage.get_storage_info(_dev("/dev/sdc")), run.call_args.args[0]
 
 
 @pytest.mark.parametrize(
@@ -1851,7 +1879,7 @@ def test_ata_and_nvme_reads_stay_ata_and_nvme(monkeypatch):
         )
     )
     monkeypatch.setattr(smart_storage, "run_privileged", nvme)
-    info = smart_storage.get_storage_info("/dev/nvme0")
+    info = smart_storage.get_storage_info(_dev("/dev/nvme0"))
     assert info == {
         "device": "nvme0",
         "device_type": "nvme",
@@ -1877,5 +1905,417 @@ def test_every_sas_fixture_names_its_source():
 
     assert len(outputs) == 8
     assert "NOT captured from real drives" in readme
+    for name in outputs:
+        assert f"| `{name}` |" in readme
+
+
+# --- disks behind a MegaRAID controller (#376) -----------------------------
+#
+# smartctl --scan lists each disk behind a MegaRAID controller (Dell PERC and
+# others) on the controller's node, named only by its -d option:
+# `/dev/bus/0 -d megaraid,8`. Before #376 the agent kept the first word: every
+# such disk was read without its option (smartctl cannot find it alone) and
+# named `0`, an entry with nothing in it. The files in
+# fixtures/smartctl_megaraid/ are real captures (see its README).
+
+MEGARAID_FIXTURES = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "tests/fixtures/smartctl_megaraid",
+)
+
+# What smartctl prints for /dev/bus/0 without -d (smartmontools os_linux.cpp
+# autodetect_smart_device knows no "bus/" form) and for a PERC virtual disk
+# (a real capture, smartctl 6.6, henrygd/beszel#1396).
+NO_DEVICE_TYPE = (
+    "smartctl 7.1 2020-04-05 r5049 [x86_64-linux-4.18.0-394.el8.x86_64] (local build)\n"
+    "Copyright (C) 2002-19, Bruce Allen, Christian Franke, www.smartmontools.org\n"
+    "\n"
+    "/dev/bus/0: Unable to detect device type\n"
+    "Please specify device type with the -d option.\n"
+)
+PERC_VIRTUAL_DISK = (
+    "smartctl 6.6 2017-11-05 r4594 [x86_64-linux-4.19.0-16-amd64] (local build)\n"
+    "Copyright (C) 2002-17, Bruce Allen, Christian Franke, www.smartmontools.org\n"
+    "\n"
+    "Smartctl open device: /dev/sda failed: DELL or MegaRaid controller, "
+    "please try adding '-d megaraid,N'\n"
+)
+
+
+def _megaraid_output(name):
+    with open(os.path.join(MEGARAID_FIXTURES, name)) as f:
+        return f.read()
+
+
+def _megaraid(bus, disk):
+    return smart_storage.StorageDevice(
+        f"/dev/bus/{bus}", f"bus{bus}-megaraid{disk}", f"megaraid,{disk}"
+    )
+
+
+def _scan(monkeypatch, output):
+    run = mock.Mock(return_value=_proc(0, output.encode()))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    logged = []
+    monkeypatch.setattr(
+        smart_storage, "log", lambda msg, level="info": logged.append((level, msg))
+    )
+    return smart_storage.list_storage_devices(), logged
+
+
+def test_scan_of_a_perc_keeps_each_megaraid_disk_with_its_option(monkeypatch):
+    """The real scan of a PERC H730P: each disk behind it keeps its -d option
+    and gets its own name; the virtual disk and the NVMe drives off the
+    controller read as before (sda, nvme0, nvme1, no option)."""
+    devices, logged = _scan(monkeypatch, _megaraid_output("scan_perc_h730p.out"))
+
+    assert devices == [
+        smart_storage.StorageDevice("/dev/sda", "sda", None),
+        smart_storage.StorageDevice("/dev/bus/0", "bus0-megaraid0", "megaraid,0"),
+        smart_storage.StorageDevice("/dev/bus/0", "bus0-megaraid1", "megaraid,1"),
+        smart_storage.StorageDevice("/dev/nvme0", "nvme0", None),
+        smart_storage.StorageDevice("/dev/nvme1", "nvme1", None),
+    ]
+    assert logged == []
+
+
+def test_scan_of_one_controller_with_24_disks_names_each_once(monkeypatch):
+    """A real scan with 24 disks on one controller (device ids 30 to 74, with
+    gaps): 24 distinct names, each one the server keeps, none of them `0`."""
+    devices, logged = _scan(monkeypatch, _megaraid_output("scan_megaraid_24_disks.out"))
+
+    names = [device.name for device in devices]
+    assert names[:2] == ["sda", "sdb"]
+    controller = devices[2:]
+    assert len(controller) == 24 == len({device.name for device in controller})
+    assert controller[0] == _megaraid(0, 30)
+    assert controller[-1] == _megaraid(0, 74)
+    assert all(
+        device.smartctl_target() == ["-d", device.smartctl_type, "/dev/bus/0"]
+        for device in controller
+    )
+    # The server's IoDeviceFilter::NAME_FORMAT, written in Ruby's terms.
+    assert all(re.fullmatch(r"[\w.:+-]{1,64}", name, re.ASCII) for name in names)
+    assert "0" not in names
+    assert logged == []
+
+
+def test_the_same_disk_id_on_two_controllers_gets_two_names(monkeypatch):
+    """A device id is unique per controller only: the bus keeps two
+    controllers' disk 8 apart."""
+    devices, _ = _scan(
+        monkeypatch,
+        "/dev/bus/0 -d megaraid,8 # /dev/bus/0 [megaraid_disk_08], SCSI device\n"
+        "/dev/bus/1 -d megaraid,8 # /dev/bus/1 [megaraid_disk_08], SCSI device\n"
+        "/dev/bus/12 -d megaraid,65535 # /dev/bus/12 [megaraid_disk_65535], SCSI device\n",
+    )
+
+    assert devices == [_megaraid(0, 8), _megaraid(1, 8), _megaraid(12, 65535)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/dev/sda -d scsi # /dev/sda, SCSI device",
+        "/dev/sdb -d sat # /dev/sdb [SAT], ATA device",
+        "/dev/sdc -d sntjmicron # /dev/sdc [USB NVMe JMicron], NVMe device",
+        "/dev/nvme0 -d nvme # /dev/nvme0, NVMe device",
+        "/dev/sdd",
+    ],
+)
+def test_a_disk_off_any_controller_is_read_by_its_path_alone(monkeypatch, line):
+    """Plain --scan prints a type it has not checked: `-d scsi` for every
+    SATA disk (its SAT layer is found only when smartctl opens it), and
+    `smartctl -d scsi` would read a SATA disk as SCSI, without its attributes.
+    Such a disk is read as before #376, by its path alone."""
+    devices, _ = _scan(monkeypatch, line + "\n")
+
+    path = line.split()[0]
+    assert devices == [smart_storage.StorageDevice(path, path.split("/")[-1], None)]
+    assert devices[0].smartctl_target() == [path]
+
+
+def test_an_sssraid_disk_is_left_as_it_was(monkeypatch):
+    """3SNIC sssraid disks (smartmontools 7.4+: `/dev/bsg/sssraidN -d
+    sssraid,E,S`) are not read: no fixture, and no agreed name. They keep
+    their pre-#376 entry, named after the controller's node."""
+    devices, logged = _scan(
+        monkeypatch,
+        "/dev/bsg/sssraid0 -d sssraid,0,3 # /dev/bsg/sssraid0 [sssraid_disk_00_03], SCSI device\n",
+    )
+
+    assert devices == [
+        smart_storage.StorageDevice("/dev/bsg/sssraid0", "sssraid0", None)
+    ]
+    assert logged == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # a controller node without its option, or with another one
+        "/dev/bus/0",
+        "/dev/bus/0 # /dev/bus/0, SCSI device",
+        "/dev/bus/0 -d scsi # /dev/bus/0, SCSI device",
+        "/dev/bus/0 -d",
+        # a MegaRAID option in a shape smartctl does not print (%d)
+        "/dev/bus/0 -d megaraid # /dev/bus/0, SCSI device",
+        "/dev/bus/0 -d megaraid,08 # /dev/bus/0 [megaraid_disk_08], SCSI device",
+        "/dev/bus/0 -d megaraid,8,1 # /dev/bus/0 [megaraid_disk_08], SCSI device",
+        "/dev/bus/0 -d megaraid,-8 # /dev/bus/0 [megaraid_disk_08], SCSI device",
+        "/dev/bus/0 -d megaraid,123456 # /dev/bus/0 [megaraid_disk_123456], SCSI device",
+        "/dev/bus/00 -d megaraid,8 # /dev/bus/00 [megaraid_disk_08], SCSI device",
+        "/dev/bus/0/1 -d megaraid,8 # /dev/bus/0/1 [megaraid_disk_08], SCSI device",
+        "/dev/bus/x -d megaraid,8 # /dev/bus/x [megaraid_disk_08], SCSI device",
+        # a MegaRAID option on a node that is not a controller's
+        "/dev/sdb -d megaraid,8 # /dev/sdb [megaraid_disk_08], SCSI device",
+        # a first word that is not a device (smartctl's glob warning goes to
+        # stdout), and names the server would not keep
+        "glob(3) found 1100 > MAX=1024 devices matching pattern /dev/sd[a-z][a-z]: ignoring 76 paths",
+        "Warning: /dev/sdz is not a device",
+        "sda -d scsi # sda, SCSI device",
+        "/dev/disk/by-id/" + "x" * 65 + " -d scsi # SCSI device",
+        "/dev/sd\u00e9 -d scsi # SCSI device",
+        "/dev/sd(a) -d scsi # SCSI device",
+        "/dev/ -d scsi # SCSI device",
+    ],
+)
+def test_an_unreadable_scan_line_is_skipped_with_an_error(monkeypatch, line):
+    """Left out with an error logged, never an entry with nothing in it (what
+    every MegaRAID disk was before #376: `0`). The lines around it still
+    count."""
+    devices, logged = _scan(
+        monkeypatch,
+        "/dev/sda -d scsi # /dev/sda, SCSI device\n"
+        + line
+        + "\n/dev/bus/0 -d megaraid,9 # /dev/bus/0 [megaraid_disk_09], SCSI device\n",
+    )
+
+    assert devices == [_dev("/dev/sda"), _megaraid(0, 9)]
+    assert len(logged) == 1
+    level, message = logged[0]
+    assert level == "error"
+    assert message.startswith("smartctl --scan: skipped")
+
+
+def test_blank_and_comment_scan_lines_name_no_disk(monkeypatch):
+    """Not a disk, and not an error. (Before #376 a blank line became an
+    entry named ``.)"""
+    devices, logged = _scan(
+        monkeypatch,
+        "\n   \n# /dev/sdb -d scsi # /dev/sdb, SCSI device open failed\n"
+        "/dev/sda -d scsi # /dev/sda, SCSI device\n",
+    )
+
+    assert devices == [_dev("/dev/sda")]
+    assert logged == []
+
+
+@pytest.mark.parametrize(
+    "fixture, disk, expected",
+    [
+        (
+            "sas_hdd_megaraid.out",
+            45,
+            {"smart_overall_health": "PASSED", "temperature_celsius": 29},
+        ),
+        (
+            "sas_ssd_megaraid.out",
+            5,
+            {
+                "smart_overall_health": "PASSED",
+                "temperature_celsius": 33,
+                "percentage_used": 0,
+            },
+        ),
+    ],
+)
+def test_a_sas_disk_behind_a_megaraid_ships_its_verdict(
+    monkeypatch, fixture, disk, expected
+):
+    """The whole entry, exactly, under the disk's own name: smartctl reads a
+    SAS disk behind the controller in its SCSI words (#380's rules)."""
+    run = mock.Mock(return_value=_proc(0, _megaraid_output(fixture)))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    info = smart_storage.get_storage_info(_megaraid(0, disk))
+
+    assert run.call_args.args[0] == [
+        "sudo",
+        "-n",
+        "smartctl",
+        "-i",
+        "-A",
+        "-H",
+        "-l",
+        "ssd",
+        "-d",
+        f"megaraid,{disk}",
+        "/dev/bus/0",
+    ]
+    assert info == {"device": f"bus0-megaraid{disk}", "device_type": "scsi", **expected}
+
+
+def test_a_sata_ssd_behind_a_perc_ships_its_verdict(monkeypatch):
+    """A SATA SSD behind a PERC H730P is read through its SAT layer. The PERC
+    answers no SMART RETURN STATUS, so smartctl decides the verdict from the
+    attribute thresholds and says so on two lines that are not the verdict."""
+    run = mock.Mock(return_value=_proc(0, _megaraid_output("sata_ssd_perc_h730p.out")))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    info = smart_storage.get_storage_info(_megaraid(0, 0))
+
+    assert run.call_args.args[0][-3:] == ["-d", "megaraid,0", "/dev/bus/0"]
+    assert info["device"] == "bus0-megaraid0"
+    assert info["device_type"] == "ata"
+    assert info["smart_overall_health"] == "PASSED"
+    assert info["temperature_celsius"] == 27
+    # The Device Statistics endurance indicator (0), not attribute 233 or 202.
+    assert info["percentage_used"] == 0
+    assert info["reallocated_sector_ct"] == 0
+
+
+@pytest.mark.parametrize(
+    "status, verdict",
+    [
+        ("Failure prediction threshold exceeded [asc=5d, ascq=0]", "FAILED"),
+        ("Warning - background self-test failed [asc=b, ascq=3]", "WARNING"),
+    ],
+)
+def test_a_failing_sas_disk_behind_a_megaraid_raises_its_verdict(
+    monkeypatch, status, verdict
+):
+    """#380's SAS rule applies behind the controller: only a failure the
+    drive predicts (asc 0x5D) is FAILED."""
+    output = _megaraid_output("sas_hdd_megaraid.out").replace(
+        "SMART Health Status: OK", f"SMART Health Status: {status}"
+    )
+    run = mock.Mock(return_value=_proc(8, output))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    info = smart_storage.get_storage_info(_megaraid(0, 45))
+
+    assert info["device"] == "bus0-megaraid45"
+    assert info["smart_overall_health"] == verdict
+    assert info["temperature_celsius"] == 29
+
+
+def test_a_failing_sata_disk_behind_a_perc_ships_failed(monkeypatch):
+    """smartctl's attribute-check failure (ataprint.cpp, with -A: no Failed
+    Attributes table) ships as SATA's -H verdict always has, `FAILED!`, which
+    the server reads as FAILED."""
+    output = (
+        _megaraid_output("sata_ssd_perc_h730p.out")
+        .replace(
+            "SMART overall-health self-assessment test result: PASSED\n",
+            "SMART overall-health self-assessment test result: FAILED!\n"
+            "Drive failure expected in less than 24 hours. SAVE ALL DATA.\n",
+        )
+        .replace(
+            "Warning: This result is based on an Attribute check.\n",
+            "Warning: This result is based on an Attribute check.\n"
+            "See vendor-specific Attribute list for failed Attributes.\n",
+        )
+    )
+    run = mock.Mock(return_value=_proc(24, output))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    info = smart_storage.get_storage_info(_megaraid(0, 1))
+
+    assert info["device"] == "bus0-megaraid1"
+    assert info["smart_overall_health"] == "FAILED!"
+
+
+def test_a_megaraid_disk_is_identified_with_its_option(monkeypatch):
+    run = mock.Mock(return_value=_proc(0, _megaraid_output("sata_ssd_perc_h730p.out")))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    info = smart_storage.get_storage_identification(_megaraid(0, 1))
+
+    assert run.call_args.args[0] == [
+        "sudo",
+        "-n",
+        "smartctl",
+        "-i",
+        "-d",
+        "megaraid,1",
+        "/dev/bus/0",
+    ]
+    assert info["device"] == "bus0-megaraid1"
+    assert info["device_model"] == "MTFDDAK480TDS"
+    assert info["serial_number"] == "TESTSERIAL000001"
+
+
+def test_a_megaraid_disk_never_reaches_nvme_cli(monkeypatch):
+    """An NVMe drive behind a PERC 12 is read through the controller: nvme-cli
+    cannot reach it, and the sudoers rule names only /dev/nvmeN."""
+    run = mock.Mock(return_value=_nvme_smartctl_proc())
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    nvme_available = mock.Mock(return_value=True)
+
+    info = smart_storage.get_storage_info(_megaraid(0, 0), nvme_available)
+
+    assert info["device"] == "bus0-megaraid0"
+    nvme_available.assert_not_called()
+    run.assert_called_once()
+
+
+def _perc_host(cmd, **_kwargs):
+    """A PERC H730P host as smartctl answers it: the real scan, the real SATA
+    SSD read for a disk named with its -d option, and what smartctl prints
+    for the controller's node without one."""
+    if cmd[-1] == "--scan":
+        return _proc(0, _megaraid_output("scan_perc_h730p.out").encode())
+    if cmd[-1] == "/dev/bus/0":
+        if cmd[-3] == "-d" and cmd[-2] in ("megaraid,0", "megaraid,1"):
+            return _proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))
+        return _proc(1, NO_DEVICE_TYPE)
+    if cmd[-1] == "/dev/sda":
+        return _proc(2, PERC_VIRTUAL_DISK)
+    return _nvme_smartctl_proc()
+
+
+def test_a_perc_host_reports_each_disk_behind_it(monkeypatch):
+    """End to end: each disk behind the PERC ships its own entry with its
+    verdict; the virtual disk and the NVMe drives keep their names. Before
+    #376 the two disks were two entries named `0`, with nothing in them."""
+    monkeypatch.setattr(smart_storage, "run_privileged", _perc_host)
+    monkeypatch.setattr(smart_storage, "nvme_cli_available", lambda: False)
+
+    health = smart_storage.smart_storage_health()
+
+    assert [entry["device"] for entry in health] == [
+        "sda",
+        "bus0-megaraid0",
+        "bus0-megaraid1",
+        "nvme0",
+        "nvme1",
+    ]
+    assert health[0] == {"device": "sda"}
+    for entry in health[1:3]:
+        assert entry["smart_overall_health"] == "PASSED"
+        assert entry["temperature_celsius"] == 27
+        assert entry["percentage_used"] == 0
+
+    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.1")
+    monkeypatch.setattr(smart_storage, "get_nvme_cli_version", lambda: None)
+    identification = smart_storage.smart_storage_identification()
+    assert [entry["device"] for entry in identification] == [
+        "sda",
+        "bus0-megaraid0",
+        "bus0-megaraid1",
+        "nvme0",
+        "nvme1",
+    ]
+    assert identification[1]["device_model"] == "MTFDDAK480TDS"
+
+
+def test_every_megaraid_fixture_names_its_source():
+    """Each fixture is a real capture: its README row names where it was
+    published, and the README says what was cut."""
+    outputs = sorted(n for n in os.listdir(MEGARAID_FIXTURES) if n.endswith(".out"))
+    readme = _megaraid_output("README.md")
+
+    assert len(outputs) == 5
     for name in outputs:
         assert f"| `{name}` |" in readme

@@ -1124,9 +1124,15 @@ drive gives them in its own words:
   endurance indicator:` on smartctl 6.2), the percentage of its rated
   endurance used, which passes 100 on a drive past it.
 
-A drive behind a MegaRAID controller (`smartctl --scan` lists it as
-`/dev/bus/0 -d megaraid,N`) is not read yet
-([#376](https://github.com/Five-Nines-io/fivenines_agent/issues/376)).
+A drive behind a MegaRAID controller (Broadcom / LSI MegaRAID, Dell PERC
+and others) is read too: `smartctl --scan` lists it as
+`/dev/bus/0 -d megaraid,8`, and the agent reads it with that `-d` option
+and reports it as `bus0-megaraid8` (the command that reads it by hand is
+`smartctl -a -d megaraid,8 /dev/bus/0`). A SAS drive behind it gives the SAS
+verdict above, a SATA drive the SATA one. The smartctl rule above covers
+it, and so does a `smartctl *` rule.
+The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
+of their own and are still listed with none.
 
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page

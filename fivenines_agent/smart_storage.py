@@ -2,10 +2,12 @@ import json
 import re
 import shutil
 import subprocess
+from typing import NamedTuple, Optional
 
 from fivenines_agent import sudo_refusals
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
+from fivenines_agent.scrub import log_safe
 from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
 
 
@@ -404,8 +406,100 @@ def is_partition(device):
         return True
     return False
 
+
+# A disk behind a MegaRAID controller (#376: LSI / Broadcom MegaRAID, Dell
+# PERC, many Supermicro and Lenovo servers). `smartctl --scan` lists each one
+# on its controller's node, named only by the -d option smartctl needs to
+# reach it (smartmontools os_linux.cpp get_dev_megasas, the same from 6.x to
+# 7.5: "/dev/bus/<host> -d megaraid,<device id>"), and smartctl cannot find it
+# without that option. Read through /dev/bus/<host>, smartctl opens only the
+# controller's ioctl node, never a block device (which an open O_RDWR makes
+# the kernel rescan for partitions, smartmontools ticket #1304). Such a disk
+# is named bus<host>-megaraid<device id>, which names the command an
+# administrator runs to read it (smartctl -d megaraid,8 /dev/bus/0) and stays
+# unique across controllers. smartctl prints both numbers with %d: a leading
+# zero, or a number a u16 device id or a SCSI host number never reaches, is
+# not one of its lines.
+_MEGARAID_TYPE = re.compile(r"megaraid,(0|[1-9][0-9]{0,4})")
+_MEGARAID_BUS = re.compile(r"/dev/bus/(0|[1-9][0-9]{0,9})")
+
+# The names the server keeps for a disk (its IoDeviceFilter::NAME_FORMAT,
+# `\A[\w.:+-]{1,64}\z`, ASCII): the key of the Disk health table, the
+# `device` label of the disk_temperature and disk_health_percentage series,
+# and the threshold device picker, which refuses any other name.
+_DISK_NAME = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
+
+
+class StorageDevice(NamedTuple):
+    """A disk `smartctl --scan` lists.
+
+    path is the node smartctl is given, name the entry's `device` (the
+    server's key for the disk), and smartctl_type the -d option smartctl needs
+    to reach it: None for every disk but one behind a MegaRAID controller.
+    """
+
+    path: str
+    name: str
+    smartctl_type: Optional[str] = None
+
+    def smartctl_target(self):
+        """The words naming this disk on a smartctl command line."""
+        if self.smartctl_type is None:
+            return [self.path]
+        return ["-d", self.smartctl_type, self.path]
+
+
+def plain_device(path):
+    """A disk smartctl finds by its path alone, named after it (sda, nvme0)."""
+    return StorageDevice(path, path.split('/')[-1])
+
+
+def parse_scan_line(line):
+    """The disk one `smartctl --scan` line names, or None.
+
+    smartctl prints `<path> -d <type> # <info>, <protocol> device`. The -d
+    option is kept for a MegaRAID disk only: for every other line plain
+    --scan prints a type it has not checked (`-d scsi` for a SATA disk, whose
+    SAT layer smartctl detects only when it opens the device), and passing it
+    would read that disk as SCSI, without its attributes. Such a disk is read
+    by its path alone, as before #376.
+
+    A line naming no disk (blank, or a comment) is None. So is, with an error
+    logged, a line that does not name a disk the agent can read and report: a
+    first word that is not a /dev path, a MegaRAID line in another shape, a
+    /dev/bus node without its MegaRAID option, or a name the server would not
+    keep. Such a disk is left out, never reported as an entry with nothing in
+    it, which is what every MegaRAID disk was before #376 (`0`).
+    """
+    words = line.split('#', 1)[0].split()
+    if not words:
+        return None
+    path = words[0]
+    smartctl_type = words[2] if words[1:2] == ['-d'] and len(words) > 2 else None
+    megaraid = _MEGARAID_TYPE.fullmatch(smartctl_type or '')
+    if megaraid or path.startswith('/dev/bus/'):
+        bus = _MEGARAID_BUS.fullmatch(path)
+        if not (megaraid and bus):
+            log(f"smartctl --scan: skipped a controller line the agent cannot read: {log_safe(line)}", 'error')
+            return None
+        device = StorageDevice(
+            path, f"bus{bus.group(1)}-megaraid{megaraid.group(1)}", smartctl_type
+        )
+    elif not path.startswith('/dev/'):
+        log(f"smartctl --scan: skipped a line naming no device: {log_safe(line)}", 'error')
+        return None
+    elif is_partition(path):
+        return None
+    else:
+        device = plain_device(path)
+    if not _DISK_NAME.fullmatch(device.name):
+        log(f"smartctl --scan: skipped a disk whose name the server would not keep: {log_safe(line)}", 'error')
+        return None
+    return device
+
+
 def list_storage_devices():
-    """List all storage devices using smartctl."""
+    """List the disks smartctl finds (StorageDevice, see parse_scan_line)."""
     devices = []
     try:
         result = run_privileged(
@@ -415,8 +509,8 @@ def list_storage_devices():
         )
         lines = result.stdout.decode().splitlines()
         for line in lines:
-            device = line.split(' ')[0]
-            if not is_partition(device):
+            device = parse_scan_line(line)
+            if device is not None:
                 devices.append(device)
     except Exception as e:
         log(f"Error fetching storage devices: {e}", 'error')
@@ -455,7 +549,8 @@ def get_nvme_enhanced_info(device):
         return {}
 
 def get_storage_info(device, nvme_available=lambda: False):
-    """Get storage device information using smartctl and optionally nvme-cli.
+    """Get a disk's health (device: a StorageDevice) using smartctl and
+    optionally nvme-cli.
 
     nvme_available is a zero-arg callable, memoized once per collection tick by
     the caller. It is consulted only for devices whose parsed SMART output is
@@ -472,13 +567,19 @@ def get_storage_info(device, nvme_available=lambda: False):
     an ATA drive's: smart_overall_health (PASSED, FAILED or WARNING),
     temperature_celsius and percentage_used, with device_type "scsi"
     (smartctl's own name for it) where it read "ata" before.
+
+    A disk behind a MegaRAID controller (#376) is read with its -d option and
+    reported under its own name (see parse_scan_line). smartctl reads it as
+    the drive it is: a SAS drive in its SCSI words, a SATA drive through its
+    SAT layer (smartmontools linux_megaraid_device::autodetect_open), so the
+    rules above apply to it unchanged.
     """
     try:
         results = {
-            "device": device.split('/')[-1]
+            "device": device.name
         }
         proc_result = run_privileged(
-            ['sudo', '-n', 'smartctl', *HEALTH_SMARTCTL_ARGS, device],
+            ['sudo', '-n', 'smartctl', *HEALTH_SMARTCTL_ARGS, *device.smartctl_target()],
             capture_output=True, text=True,
             timeout=_DATA_SUBPROCESS_TIMEOUT,
             env=get_clean_env()
@@ -588,10 +689,10 @@ def get_storage_info(device, nvme_available=lambda: False):
         # most once per tick no matter how many NVMe devices are present.
         if (
             current_section == "nvme"
-            and _NVME_CONTROLLER.fullmatch(device)
+            and _NVME_CONTROLLER.fullmatch(device.path)
             and nvme_available()
         ):
-            nvme_info = get_nvme_enhanced_info(device)
+            nvme_info = get_nvme_enhanced_info(device.path)
             results.update(nvme_info)
 
         # Calculate unified percentage_used
@@ -609,7 +710,7 @@ def get_storage_info(device, nvme_available=lambda: False):
         return results
 
     except Exception as e:
-        log(f"Error fetching storage info for device: {device}: {e}", 'error')
+        log(f"Error fetching storage info for device: {device.name}: {e}", 'error')
         return None
 
 def scsi_exception_verdict(asc, ascq):
@@ -685,16 +786,16 @@ def get_nvme_cli_version():
     return out.split('\n')[0].strip() or None
 
 def get_storage_identification(device):
-    """Get storage device identification using smartctl."""
+    """Get a disk's identification (device: a StorageDevice) using smartctl."""
     try:
         result = run_privileged(
-            ["sudo", "-n", "smartctl", "-i", device],
+            ["sudo", "-n", "smartctl", "-i", *device.smartctl_target()],
             capture_output=True, text=True, check=True,
             timeout=_DATA_SUBPROCESS_TIMEOUT,
             env=get_clean_env()
         )
 
-        results = { "device": device.split('/')[-1] }
+        results = {"device": device.name}
         for line in result.stdout.splitlines():
             # Split on first occurrence of colon to handle values that might contain colons
             parts = line.split(':', 1)
@@ -710,7 +811,7 @@ def get_storage_identification(device):
 
         return results
     except Exception as e:
-        log(f"Error fetching storage identification for device: {device}: {e}", 'error')
+        log(f"Error fetching storage identification for device: {device.name}: {e}", 'error')
         return None
 
 @debug('smart_storage_identification')
@@ -746,7 +847,7 @@ def _compute_storage_identification():
     # self-checks via `sudo -n` and returns None when nvme-cli is unusable,
     # so it doubles as the availability gate. The key stays in the payload
     # (null when absent) to keep the per-device shape stable.
-    has_nvme = any(is_nvme_device(dev) for dev in devices)
+    has_nvme = any(is_nvme_device(dev.path) for dev in devices)
     tool_versions = {
         "smartctl_version": smartctl_version,
         "nvme_cli_version": get_nvme_cli_version() if has_nvme else None,
