@@ -547,6 +547,9 @@ check "monitors that do not answer: ceph fails" "$(field stale.rc | grep -qvx 0 
 # The words fivenines_agent/ceph.py's _classify_error reads as unreachable.
 check "monitors that do not answer: an error the agent reads as unreachable" \
   "$(printf '%s' "$STALE" | grep -qE 'connect|unreachable|no mon|timed out|timeout' && echo unreachable)" "unreachable"
+# It found the key the README creates: a missing key fails the same way.
+check "monitors that do not answer: the key was found" \
+  "$(printf '%s' "$STALE" | grep -q 'keyring' && echo "keyring: $STALE" || echo found)" "found"
 
 fi
 

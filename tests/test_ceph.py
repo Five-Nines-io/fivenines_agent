@@ -1381,9 +1381,16 @@ def test_base_args_pve_conf_is_passed_with_c():
     # The key is still looked for where it always was: no --keyring, and the
     # cluster named ceph (ceph would otherwise name it after the file,
     # pve_ceph, and look for /etc/ceph/pve_ceph.client.fivenines.keyring).
-    assert "--keyring" not in args
-    assert args[args.index("--cluster") + 1] == "ceph"
-    assert args.count("--cluster") == 1
+    assert args == [
+        "--connect-timeout",
+        str(ceph.CONNECT_TIMEOUT),
+        "--cluster",
+        "ceph",
+        "-c",
+        "/etc/fivenines_agent/pve_ceph.conf",
+        "--name",
+        "client.fivenines",
+    ]
 
 
 def test_base_args_server_conf_wins_over_pve_conf():
