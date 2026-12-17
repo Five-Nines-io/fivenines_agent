@@ -314,6 +314,21 @@ function ConvertTo-MsiPasswordArgument {
 }
 
 
+# Whether the service is registered to log on as an account other than
+# LocalSystem (its ObjectName, resolved by Resolve-ServiceAccountSid's rule).
+# A failed upgrade can leave a service an earlier release's rollback
+# recreated before its account step ran, i.e. as LocalSystem: such a service
+# is never started by this script. Unreadable or unresolvable reads as no.
+function Test-ServiceRunsAsAgentAccount {
+    try {
+        $objectName = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName -ErrorAction Stop).ObjectName
+        if (-not $objectName) { return $false }
+        return (Resolve-ServiceAccountSid $objectName).Value -ne "S-1-5-18"
+    } catch {
+        return $false
+    }
+}
+
 # The ProductCode of an MSI file, read from its Property table (read-only).
 # Equal to the installed agent's, msiexec /i only runs the MSI in maintenance
 # mode, which never reaches the account step.
@@ -815,7 +830,11 @@ if (-not $applied) {
         # installer is setting up (a 1618 never ran this package). sc.exe
         # start returns once the SCM accepts it, so it cannot hang here.
         if ($agentWasRunning -and (Select-String -LiteralPath $LogFile -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {
-            & sc.exe start fivenines-agent | Out-Null
+            if (Test-ServiceRunsAsAgentAccount) {
+                & sc.exe start fivenines-agent | Out-Null
+            } else {
+                Write-Warning "The fivenines-agent service is not registered to run as its own account (LocalSystem, or unreadable): it was not started. Run fivenines_setup.ps1 again."
+            }
         }
         # Continue: under "Stop" Write-Error would end the script with 1.
         Write-Error "msiexec failed with exit code $exitCode. See $LogFile." -ErrorAction Continue

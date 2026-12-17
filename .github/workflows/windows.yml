@@ -1059,6 +1059,7 @@ jobs:
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Test-ServiceRunsAsAgentAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-AgentToken', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-ReleaseSigningKey', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1921,9 +1922,19 @@ jobs:
           # would move it back to fivenines-agent without the rest of an
           # install, so it is refused, and the service keeps its account.
           # sc.exe needs no password for LocalSystem.
+          # The failed-upgrade fallback starts the service only while it runs
+          # as its own account (Test-ServiceRunsAsAgentAccount).
+          foreach ($fn in @('Resolve-ServiceAccountSid', 'Test-ServiceRunsAsAgentAccount')) {
+            $m = [regex]::Match((Get-Content fivenines_update.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
+            if (-not $m.Success) { throw "$fn not found in fivenines_update.ps1" }
+            Invoke-Expression $m.Value
+          }
+          if (-not (Test-ServiceRunsAsAgentAccount)) { throw "the service's own account read as not its own" }
           $scOut = & sc.exe config fivenines-agent obj= LocalSystem 2>&1
           if ($LASTEXITCODE -ne 0) { throw "sc.exe config obj= LocalSystem failed: $scOut" }
           try {
+            if (Test-ServiceRunsAsAgentAccount) { throw "a LocalSystem service read as running as its own account" }
+            Write-Host "Test-ServiceRunsAsAgentAccount: true for fivenines-agent, false for LocalSystem."
             $refused = $null
             try { Invoke-Update $password "update-other-account.log" } catch { $refused = "$_" }
             if (-not $refused -or $refused -notmatch "runs as 'LocalSystem'") { throw "the step for an account the service does not run as was not refused: $refused" }

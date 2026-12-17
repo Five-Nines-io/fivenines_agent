@@ -104,6 +104,7 @@ def _constant(path, name):
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-MsiProperty", SETUP, UPDATE),
+        ("Test-ServiceRunsAsAgentAccount", SETUP, UPDATE),
         ("Test-AgentToken", SETUP, UPDATE),
         ("Get-ReleaseSigningKey", SETUP, UPDATE),
         ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
@@ -1108,7 +1109,10 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
         # The agent an upgrade stopped is started again first (#293).
-        r"(\s*if \(\$agentWasRunning [^\n]+\{\n\s*& sc\.exe start [^\n]+\n\s*\}\n)?"
+        # Only when it runs as its own account, never as LocalSystem.
+        r"(\s*if \(\$agentWasRunning [^\n]+\{\n"
+        r"\s*if \(Test-ServiceRunsAsAgentAccount\) \{\n\s*& sc\.exe start [^\n]+\n"
+        r"\s*\} else \{\n\s*Write-Warning [^\n]+\n\s*\}\n\s*\}\n)?"
         r"\s*Write-Error [^\n]+ -ErrorAction Continue\n"
         r"\s*exit \$exitCode\n",
         outside,
@@ -1310,12 +1314,20 @@ def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
     )
     assert failed, "no msiexec failure branch"
     lines = [line.strip() for line in failed.group(1).splitlines()]
-    assert lines[:3] == [
+    assert lines[:4] == [
         "if ($agentWasRunning -and (Select-String -LiteralPath $LogFile"
         ' -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {',
+        "if (Test-ServiceRunsAsAgentAccount) {",
         "& sc.exe start fivenines-agent | Out-Null",
-        "}",
+        "} else {",
     ], lines
+    # Never a LocalSystem service: the check resolves the registered account
+    # and refuses SYSTEM's SID, or anything it cannot read.
+    check = _function(path, "Test-ServiceRunsAsAgentAccount")
+    assert "Services\\fivenines-agent" in check and "-Name ObjectName" in check
+    assert '(Resolve-ServiceAccountSid $objectName).Value -ne "S-1-5-18"' in check
+    assert re.search(r"\} catch \{\s*return \$false\s*\}", check)
+    assert check.count("return $true") == 0
     assert "Start-Service" not in failed.group(1)
     # The line it looks for is the one the MSI's stop prints.
     assert "'fivenines-agent: ' + $s.Status" in _read(PRODUCT_WXS)
