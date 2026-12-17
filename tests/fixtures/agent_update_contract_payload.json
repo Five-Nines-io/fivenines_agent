@@ -11,7 +11,7 @@
     "last_run_age_s": "Whole seconds since the updater's last run, whatever it did; null when unknown or in the future (a clock step). A large value means the trigger is not firing.",
     "high_water": "Highest version ever committed on the host (A1), or null.",
     "on_disk": "Versions on disk that were committed healthy here, ascending, at most 8: with high_water, what the updater accepts at or below the high-water mark.",
-    "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary (signature, hash, version_mismatch, check_imports, below_high_water, failed_before, health_timeout, crash_loop, disk_space, download, needs_password, reboot_pending, disabled, locked, ...) or null, never free text. age_s whole seconds since the attempt's last change.",
+    "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary, or null, never free text. Refused or failed before any switch: signature, hash, version_mismatch (the signed manifest, its digest, or its VERSION or the binary's --version against the target), check_imports, migration_hook (the release's --check-imports or its migration hook failed as the agent account: the release itself is broken), below_high_water, failed_before (a release older than one this host ran, or one that failed here, asked again without a new retry nonce), disk_space, download (the host or the mirrors, not the release). Rolled back after the switch: health_timeout, crash_loop, api_error (the API rejected the new version's payloads). Failed: interrupted (the updater died while switching; the previous release runs). Reserved for later updaters: needs_password, reboot_pending, disabled, locked. The agent ships any [a-z][a-z_]{0,31} word, so a reader must tolerate a word it does not know. age_s whole seconds since the attempt's last change.",
     "error": "null, or why the status file could not be read: unreadable, not_regular, too_large, malformed (then every other field is empty and enabled false)."
   },
   "config_contract": {
@@ -150,6 +150,29 @@
           "from": "1.24.6",
           "result": "refused",
           "reason": "below_high_water",
+          "age_s": 30
+        },
+        "error": null
+      }
+    },
+    "refused_migration_hook": {
+      "description": "1.25.1 was downloaded and verified, but its migration hook failed as the agent account: refused before any switch, 1.25.1 joins the failed set (a release failure for the rollout gate, like check_imports).",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965570\nhigh_water=1.25.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.1\nlast_from=1.25.0\nlast_result=refused\nlast_reason=migration_hook\nlast_at=1765965570\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 30,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.24.6",
+          "1.25.0"
+        ],
+        "last": {
+          "version": "1.25.1",
+          "from": "1.25.0",
+          "result": "refused",
+          "reason": "migration_hook",
           "age_s": 30
         },
         "error": null

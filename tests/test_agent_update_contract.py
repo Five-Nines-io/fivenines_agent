@@ -29,6 +29,7 @@ SCENARIOS = [
     "kept_unconfirmed",
     "rolled_back",
     "refused",
+    "refused_migration_hook",
     "failed_download",
     "disabled_locally",
     "updater_not_running",
