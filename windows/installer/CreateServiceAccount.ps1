@@ -366,6 +366,123 @@ public static class FiveninesLogon {
     }
 }
 
+# User rights (the account's SeServiceLogonRight) are granted and removed
+# through the LSA policy API, compiled once per process like FiveninesLogon:
+# by SID, exactly, for that one right of that one account, and through no
+# file. The secedit round-trip it replaces wrote an export and a database in
+# %TEMP%, rewrote the whole USER_RIGHTS area from an export re-encoded
+# in ASCII (a localized principal name read back as '?'), matched the SID as
+# a substring and never read secedit's exit code (#261).
+# Kept identical in CreateServiceAccount.ps1 and fivenines_uninstall.ps1.
+function Initialize-AccountRightsType {
+    if ("FiveninesAccountRights" -as [type]) { return }
+    Add-Type -TypeDefinition @"
+    using System;
+    using System.ComponentModel;
+    using System.Runtime.InteropServices;
+    using System.Security.Principal;
+
+    public static class FiveninesAccountRights {
+        [StructLayout(LayoutKind.Sequential)]
+        struct ObjectAttributes {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct UnicodeString {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+
+        [DllImport("advapi32.dll")]
+        static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes, uint access, out IntPtr policy);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaEnumerateAccountRights(IntPtr policy, byte[] sid, out IntPtr rights, out uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, UnicodeString[] rights, uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaRemoveAccountRights(IntPtr policy, byte[] sid, [MarshalAs(UnmanagedType.U1)] bool allRights, UnicodeString[] rights, uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaFreeMemory(IntPtr buffer);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaClose(IntPtr policy);
+        [DllImport("advapi32.dll")]
+        static extern int LsaNtStatusToWinError(uint status);
+
+        const uint POLICY_CREATE_ACCOUNT = 0x10, POLICY_LOOKUP_NAMES = 0x800;
+        // The SID has no LSA account object: it holds no right at all.
+        const uint STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034;
+
+        static Win32Exception Failure(string what, uint status) {
+            int code = LsaNtStatusToWinError(status);
+            return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+        }
+
+        static byte[] Binary(string sid) {
+            SecurityIdentifier parsed = new SecurityIdentifier(sid);
+            byte[] binary = new byte[parsed.BinaryLength];
+            parsed.GetBinaryForm(binary, 0);
+            return binary;
+        }
+
+        static IntPtr Open() {
+            ObjectAttributes attributes = new ObjectAttributes();
+            attributes.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+            IntPtr policy;
+            uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES, out policy);
+            if (status != 0) { throw Failure("cannot open the local security policy", status); }
+            return policy;
+        }
+
+        static bool Holds(IntPtr policy, byte[] sid, string right) {
+            IntPtr rights;
+            uint count;
+            uint status = LsaEnumerateAccountRights(policy, sid, out rights, out count);
+            if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return false; }
+            if (status != 0) { throw Failure("cannot read the account's rights", status); }
+            try {
+                int size = Marshal.SizeOf(typeof(UnicodeString));
+                for (int i = 0; i < count; i++) {
+                    UnicodeString entry = (UnicodeString)Marshal.PtrToStructure(new IntPtr(rights.ToInt64() + (long)i * size), typeof(UnicodeString));
+                    if (string.Equals(Marshal.PtrToStringUni(entry.Buffer, entry.Length / 2), right, StringComparison.Ordinal)) { return true; }
+                }
+                return false;
+            } finally {
+                LsaFreeMemory(rights);
+            }
+        }
+
+        // True when the right was granted now, false when the account held it.
+        public static bool Grant(string sid, string right) { return Change(sid, right, true); }
+        // True when the right was removed now, false when the account lacked it.
+        public static bool Revoke(string sid, string right) { return Change(sid, right, false); }
+
+        static bool Change(string sid, string right, bool grant) {
+            byte[] binary = Binary(sid);
+            IntPtr policy = Open();
+            UnicodeString[] rights = new UnicodeString[1];
+            try {
+                if (Holds(policy, binary, right) == grant) { return false; }
+                rights[0].Buffer = Marshal.StringToHGlobalUni(right);
+                rights[0].Length = (ushort)(right.Length * 2);
+                rights[0].MaximumLength = (ushort)(right.Length * 2 + 2);
+                uint status = grant
+                    ? LsaAddAccountRights(policy, binary, rights, 1)
+                    : LsaRemoveAccountRights(policy, binary, false, rights, 1);
+                if (status != 0) { throw Failure((grant ? "cannot grant " : "cannot remove ") + right, status); }
+                if (Holds(policy, binary, right) != grant) { throw new InvalidOperationException(right + " did not change"); }
+                return true;
+            } finally {
+                if (rights[0].Buffer != IntPtr.Zero) { Marshal.FreeHGlobal(rights[0].Buffer); }
+                LsaClose(policy);
+            }
+        }
+    }
+"@
+}
+
 # The agent's two directories, which the account step grants the account
 # FullControl on (see Grant-AgentDirectory) and -PlanOnly checks first.
 $programData = if ($env:ProgramData) { $env:ProgramData } else { Join-Path $env:SystemDrive "ProgramData" }
@@ -716,42 +833,18 @@ foreach ($groupSid in @($PERFORMANCE_MONITOR_USERS_SID, $USERS_SID)) {
     }
 }
 
-# Grant SeServiceLogonRight via secedit. Without this, SCM refuses to start
+# Grant SeServiceLogonRight. Without this, SCM refuses to start
 # any service under a non-built-in account ("Cannot start service ... on
 # computer '.'.") and emits no Event Log entry. On a domain controller this
 # is the DC's own policy, which the Default Domain Controllers Policy leaves
 # undefined; a GPO that does define "Log on as a service" for the DCs
 # replaces it at the next refresh and must list the account itself.
-$tmpCfg = Join-Path $env:TEMP "fnsetup_secpolicy.cfg"
-$tmpDb  = Join-Path $env:TEMP "fnsetup_secpolicy.sdb"
-try {
-    secedit /export /cfg $tmpCfg /areas USER_RIGHTS /quiet | Out-Null
-    $content = Get-Content $tmpCfg
-    $found = $false
-    for ($i = 0; $i -lt $content.Length; $i++) {
-        if ($content[$i] -match '^SeServiceLogonRight\s*=') {
-            if ($content[$i] -notmatch [regex]::Escape("*$sid")) {
-                $content[$i] = $content[$i].TrimEnd() + ",*$sid"
-            }
-            $found = $true
-            break
-        }
-    }
-    if (-not $found) {
-        $appended = @()
-        foreach ($line in $content) {
-            $appended += $line
-            if ($line -match '^\[Privilege Rights\]') {
-                $appended += "SeServiceLogonRight = *$sid"
-            }
-        }
-        $content = $appended
-    }
-    $content | Set-Content -Encoding ascii $tmpCfg
-    secedit /configure /db $tmpDb /cfg $tmpCfg /areas USER_RIGHTS /quiet | Out-Null
+# Through the LSA policy API (Initialize-AccountRightsType, above).
+Initialize-AccountRightsType
+if ([FiveninesAccountRights]::Grant($sid, "SeServiceLogonRight")) {
     Write-Host ("Granted SeServiceLogonRight to '{0}'." -f $bareName)
-} finally {
-    Remove-Item $tmpCfg, $tmpDb -ErrorAction SilentlyContinue
+} else {
+    Write-Host ("'{0}' already holds SeServiceLogonRight (ok)." -f $bareName)
 }
 
 # Grant the service account FullControl on the config + log dirs. The MSI
@@ -783,5 +876,20 @@ $scArgs = @("config", "fivenines-agent", "obj=", $qualified, "password=", $Passw
 $scOut = & sc.exe @scArgs 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw ("sc.exe config failed (exit {0}): {1}" -f $LASTEXITCODE, ($scOut -join "`n"))
+}
+# Read back what the SCM stored before succeeding: the service is
+# demand-start until ConfigureServiceStart, which runs only once this action
+# succeeded, so it never becomes automatic while still the LocalSystem
+# placeholder. By SID, as the bootstraps resolve it (Resolve-ServiceAccountSid):
+# the stored name is spelled as sc.exe was given it.
+$objectName = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName).ObjectName
+try {
+    $storedSid = ([System.Security.Principal.NTAccount]$objectName).Translate(
+        [System.Security.Principal.SecurityIdentifier]).Value
+} catch {
+    $storedSid = $null
+}
+if ($storedSid -ne $sid) {
+    throw ("Service 'fivenines-agent' runs as '{0}' after sc.exe config, not as '{1}' ({2})." -f $objectName, $qualified, $sid)
 }
 Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualified)

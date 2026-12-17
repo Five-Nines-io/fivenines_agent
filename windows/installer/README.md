@@ -98,6 +98,22 @@ This directory builds the Windows MSI installer for the fivenines agent.
   step); the ACE is written through the last handle. No `/T` and no walk of
   its own: Windows propagates the inheritable ACE to the existing children
   that inherit it.
+- **Never an automatic LocalSystem service.** `ServiceInstall` registers the
+  service demand-start with the LocalSystem placeholder (WiX sets no account
+  there); `CreateServiceAccount.ps1` switches it to the service account with
+  `sc.exe config` and reads the account back from the service's registry key
+  (`ObjectName`, compared by SID) before it succeeds, and only then does
+  `ConfigureServiceStart` make it Automatic (Delayed Start). An install or
+  upgrade cut short in between leaves a service no boot starts.
+- **User rights through the LSA policy API.** `SeServiceLogonRight` is
+  granted (`CreateServiceAccount.ps1`) and removed (`fivenines_uninstall.ps1`)
+  with `LsaAddAccountRights`/`LsaRemoveAccountRights` on the account's SID
+  (`Initialize-AccountRightsType`, identical in both): no secedit export or
+  database on disk, and no other right or principal rewritten. The secedit
+  round-trip re-encoded its UTF-16 export in ASCII (a localized principal name
+  became `?`), matched the SID as a substring and never read its exit code
+  (#261). The uninstall compiles the type with `TEMP` pointed at its private
+  work directory.
 - **The WMI namespace ACL in binary.** `DelegateWmiStorageNamespace.ps1` reads
   and writes `root\Microsoft\Windows\Storage`'s descriptor with
   `__SystemSecurity` `GetSD`/`SetSD` and `RawSecurityDescriptor`, never

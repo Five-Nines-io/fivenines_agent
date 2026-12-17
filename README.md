@@ -401,7 +401,11 @@ as `LocalSystem` and never as an administrator:
   Monitor Users** (for the PDH handle-count metric), plus, on a domain
   controller, `Domain Users`, the primary group of every domain account; and it
   is granted exactly one privilege: `SeServiceLogonRight`, which the SCM
-  requires to start a service under a non-built-in account. Re-installs rotate
+  requires to start a service under a non-built-in account (through the LSA
+  policy API, for that account's SID alone). The service is registered
+  demand-start and becomes Automatic (Delayed Start) only once it has been
+  switched to that account, so no boot can start it under the `LocalSystem`
+  placeholder Windows Installer registers it with. Re-installs rotate
   the password. If the account
   already exists and was **not** created by the MSI, the install stops and asks
   for `SERVICEACCOUNTPASSWORD` instead of clobbering credentials your

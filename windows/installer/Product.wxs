@@ -168,17 +168,27 @@
              is registered with LocalSystem as a placeholder; immediately
              after InstallServices, the CreateServiceAccount custom action
              provisions the dedicated low-priv account (auto-generating a
-             random password if the deployer didn't supply one) and runs
-             'sc.exe config' to flip the service to that account. The window
-             during which the service is configured as LocalSystem is bounded
-             by a single MSI execute pass and we don't auto-start, so the
-             service never actually runs as LocalSystem. -->
+             random password if the deployer didn't supply one), runs
+             'sc.exe config' to flip the service to that account and reads
+             the account back from the service's registry key before it
+             succeeds.
+
+             Start="demand", not "auto": the placeholder must never be one a
+             boot starts. An install or upgrade cut short between
+             InstallServices and the account switch (a power loss, a crash, a
+             rollback left for the next boot) would otherwise leave an
+             automatic service running as LocalSystem, reading a config
+             directory the service account can already write on an upgrade.
+             The service becomes Automatic (Delayed Start) only through
+             ConfigureServiceStart, which runs after CreateServiceAccount (and
+             only once it succeeded: a failed custom action rolls the install
+             back). -->
         <ServiceInstall Id="FivninesAgentService"
                         Type="ownProcess"
                         Name="fivenines-agent"
                         DisplayName="Fivenines Monitoring Agent"
                         Description="Collects server metrics and reports them to the fivenines API."
-                        Start="auto"
+                        Start="demand"
                         ErrorControl="normal"
                         Vital="yes" />
         <!-- The delayed start and the restart on failure are set by the
@@ -346,7 +356,10 @@
          now re-reads the servers after a failed lookup (dns_resolver.py), so
          the delay is not what keeps it reporting, but it spares every boot
          that race. Return="check": a service left without it is the bug this
-         fixes, so the install fails rather than ship it silently. -->
+         fixes, so the install fails rather than ship it silently. It is also
+         what makes the service automatic at all (ServiceInstall registers it
+         demand-start, above), so it is scheduled after CreateServiceAccount:
+         no boot ever starts the LocalSystem placeholder. -->
     <SetProperty Id="ConfigureServiceStart"
                  Value="&quot;sc.exe&quot; config fivenines-agent start= delayed-auto"
                  Before="ConfigureServiceStart"
@@ -445,7 +458,9 @@
              3. DelegateWmi: grant the service account read on the WMI Storage
                 namespace so the disk-health collector works without admin.
              4. ConfigureServiceStart, ConfigureServiceRecovery: the delayed
-                start and the restart on failure (sc.exe, see above).
+                start and the restart on failure (sc.exe, see above). The
+                service is demand-start until ConfigureServiceStart, so it
+                must stay after CreateServiceAccount.
              5. StartAgentService: now that the service account, TOKEN, and
                 WMI delegation are all in place, kick the service. Bootstraps
                 (fivenines_setup.ps1, fivenines_update.ps1) still call
