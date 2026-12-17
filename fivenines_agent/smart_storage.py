@@ -46,10 +46,10 @@ _passes = {"identification": 0, "health": 0}
 # server can push a 5s interval). It does not read in a tick whose
 # identification pass refreshed, from its probe on, a scan that timed out
 # included: the two would not fit under WatchdogSec=90 together (at most one
-# tick in ten minutes). In turn, the identification pass does not refresh before a health
-# pass has read since its last refresh (_health_read): under an interval of
-# 600s or more its cache expires every tick, which would otherwise keep health
-# from ever reading; it sends its last entries meanwhile. A tick whose health
+# tick in ten minutes). In turn, the identification pass does not refresh
+# before a health pass has reached its reads since its last refresh
+# (_health_read): under an interval of 600s or more its cache expires every
+# tick, which would otherwise keep health from ever reading; it sends its last entries meanwhile. A tick whose health
 # pass does not read sends [], which the server reads as a failed report: it
 # keeps every disk's verdict.
 HEALTH_MIN_INTERVAL = 45
@@ -1002,7 +1002,6 @@ def smart_storage_health():
     if identified or (last is not None and started - last < HEALTH_MIN_INTERVAL):
         return []
     _last_health_start[0] = started
-    _health_read[0] = True
     return _compute_storage_health()
 
 
@@ -1015,6 +1014,9 @@ def _compute_storage_health():
     if not devices:
         log("No storage devices found", 'error')
         return []
+    # Only a health pass that reaches its reads lets identification refresh
+    # again (see HEALTH_MIN_INTERVAL): one whose scan failed read nothing.
+    _health_read[0] = True
 
     # Probe nvme-cli at most once per tick (memoized), only when the scan
     # lists an NVMe controller (get_storage_info consults it only for one),

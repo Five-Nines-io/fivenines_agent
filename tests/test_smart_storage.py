@@ -2893,3 +2893,37 @@ def test_health_reads_every_other_tick_under_a_long_interval(monkeypatch, clock)
 
     # (identification refreshed, health read), tick after tick.
     assert read == [(True, False), (False, True), (True, False), (False, True)]
+
+
+def test_health_reads_under_a_long_interval_when_every_other_scan_times_out(
+    monkeypatch, clock
+):
+    """Value: protects=under a 900s interval with scans that answer and time
+    out in turn, a health pass whose scan timed out does not count as a read,
+    so identification waits and the next health scan, which answers, reads
+    the disks; fails_when=the health pass counts as read before its scan
+    answered, identification takes every scan that answers and health never
+    reads a disk (round-4 targeted codex finding 1); why_new=the epic
+    owner's round-4 decision; seam=run_privileged; no_claim=none beyond
+    protects."""
+    scans = iter([1, 60] * 4)
+    _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (1, PASSED_SSD))
+    real_run = smart_storage.run_privileged
+
+    def run(cmd, timeout, **kwargs):
+        if cmd[-1] == "--scan" and next(scans) > timeout:
+            clock.t += timeout + 2
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return real_run(cmd, timeout, **kwargs)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    verdicts = []
+    for _tick in range(6):
+        smart_storage.smart_storage_identification()
+        health = smart_storage.smart_storage_health()
+        verdicts.append({e.get("smart_overall_health") for e in health})
+        clock.t += 900
+
+    # Tick 1 identification scans; tick 2 health's scan times out; tick 3
+    # health reads; tick 4 identification's refresh times out; tick 5 reads.
+    assert verdicts == [set(), set(), {"PASSED"}, set(), {"PASSED"}, set()]
