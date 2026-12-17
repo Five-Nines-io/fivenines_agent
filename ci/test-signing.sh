@@ -50,6 +50,11 @@ sed -n '/^release_signing_pubkey()/,/^}/p
         /^sha256_from_sums()/,/^}/p
         /^verify_sha256()/,/^}/p
         /^verify_from_manifest()/,/^}/p
+        /^load_release_manifest()/,/^}/p
+        /^is_release_version()/,/^}/p
+        /^release_version_older()/,/^}/p
+        /^refuse_older_release()/,/^}/p
+        /^record_release_version()/,/^}/p
         /^verify_agent_tarball()/,/^}/p
         /^install_verified_release_file()/,/^}/p
         /^select_agent_binary()/,/^}/p' "$COMMON" > "$WORK/funcs.sh"
@@ -3200,7 +3205,17 @@ download_with_fallback() {
   cp "$MIRROR/$1" "$2" 2>/dev/null
 }
 
+# Every run fetches the manifest once (load_release_manifest) and keeps it:
+# the checks below that change the mirror between two calls stand for two
+# runs, each starting with no manifest.
+uncached() {
+  RELEASE_MANIFEST=""
+  RELEASE_VERSION=""
+  "$@"
+}
+
 publish_mirror() {
+  [ -f "$MIRROR/VERSION" ] || printf '1.24.7\n' > "$MIRROR/VERSION"
   ( cd "$MIRROR" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -exec sha256sum {} + \
       | sed 's| \./| |' > SHA256SUMS )
   openssl dgst -sha256 -sign "$WORK/test.key" -out "$MIRROR/SHA256SUMS.sig" "$MIRROR/SHA256SUMS"
@@ -3211,15 +3226,15 @@ printf 'agent bytes\n' > "$MIRROR/fivenines-agent-linux-amd64.tar.gz"
 publish_mirror
 
 cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
-verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 check "a genuine artifact verifies against the signed manifest" "$?" "0"
 
 printf 'ExecStart=/tmp/evil\n' > "$WORK/staged.service"
-verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 check "a swapped artifact is rejected" "$?" "1"
 
 cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
-verify_from_manifest "$WORK/staged.service" "not-in-the-manifest" > /dev/null 2>&1
+uncached verify_from_manifest "$WORK/staged.service" "not-in-the-manifest" > /dev/null 2>&1
 check "an artifact missing from the manifest is rejected" "$?" "1"
 
 # A mirror that rewrote both the file and the manifest, but cannot re-sign.
@@ -3228,7 +3243,7 @@ printf 'ExecStart=/tmp/evil\n' > "$MIRROR/fivenines-agent.service"
 publish_mirror
 cp "$WORK/genuine.sig" "$MIRROR/SHA256SUMS.sig"
 cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
-verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 check "a rewritten manifest with a stale signature is rejected" "$?" "1"
 
 # Back to a consistent, genuinely signed mirror.
@@ -3239,7 +3254,7 @@ cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
 (
   # shellcheck disable=SC2317,SC2329
   command() { no_openssl_command "$@"; }
-  verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "without openssl the install fails closed by default" "$?" "1"
 
@@ -3247,9 +3262,118 @@ cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
 (
   # shellcheck disable=SC2317,SC2329
   command() { no_openssl_command "$@"; }
-  FIVENINES_ALLOW_UNSIGNED=1 verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  FIVENINES_ALLOW_UNSIGNED=1 uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "FIVENINES_ALLOW_UNSIGNED=1 is the documented way through" "$?" "0"
+
+# One manifest per run (load_release_manifest), with the release's VERSION.
+# Value: protects=every file of a run is checked against ONE signed manifest that names the release's VERSION, and an older release than the recorded one is refused;
+#   fails_when=the manifest is fetched again per file (a later file can then be checked against another release's genuinely signed manifest), a manifest without a VERSION or with a VERSION it does not cover is taken, or refuse_older_release lets an older release through, trusts a record that is not root's for the system installers, or ignores FIVENINES_ALLOW_DOWNGRADE;
+#   why_new=the manifest used to be read again for every file; seam=the mirror double above, its downloads counted;
+#   no_claim=that the two mirrors serve the same manifest (the release pipeline's job)
+cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
+cp "$MIRROR/fivenines-agent-linux-amd64.tar.gz" "$WORK/staged.tgz"
+# Two files of one run, the mirror switching to another genuinely signed
+# release in between: the second file is checked against the first manifest.
+two_files_one_run() {
+  (
+    rm -f "$WORK/fetches"
+    # shellcheck disable=SC2317,SC2329
+    download_release_file() { echo "$1" >> "$WORK/fetches"; cp "$MIRROR/$1" "$2" 2>/dev/null; }
+    RELEASE_MANIFEST=""
+    RELEASE_VERSION=""
+    verify_from_manifest "$WORK/staged.tgz" "fivenines-agent-linux-amd64.tar.gz" > /dev/null 2>&1 || exit 1
+    # The other release: its own unit, its own manifest, genuinely signed.
+    cp -R "$MIRROR" "$WORK/mirror.first"
+    printf 'ExecStart=/opt/fivenines/other-release\n' > "$MIRROR/fivenines-agent.service"
+    publish_mirror
+    cp "$MIRROR/fivenines-agent.service" "$WORK/other.service"
+    rc=0
+    verify_from_manifest "$WORK/other.service" "fivenines-agent.service" > /dev/null 2>&1 || rc=$?
+    rm -rf "$MIRROR"
+    mv "$WORK/mirror.first" "$MIRROR"
+    printf '%s|%s|%s' "$rc" "$RELEASE_VERSION" "$(tr '\n' ' ' < "$WORK/fetches")"
+  )
+}
+check "a second file of the run is checked against the run's manifest, fetched once" \
+  "$(two_files_one_run)" "1|1.24.7|SHA256SUMS SHA256SUMS.sig VERSION "
+# A manifest that names no VERSION (an older release's), and one whose
+# VERSION is not the file it lists.
+publish_without_version() {
+  rm -f "$MIRROR/VERSION"
+  ( cd "$MIRROR" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -exec sha256sum {} + \
+      | sed 's| \./| |' > SHA256SUMS )
+  openssl dgst -sha256 -sign "$WORK/test.key" -out "$MIRROR/SHA256SUMS.sig" "$MIRROR/SHA256SUMS"
+}
+publish_without_version
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+check "a signed manifest that names no VERSION is refused" "$?" "1"
+printf '1.24.7\n' > "$MIRROR/VERSION"
+publish_mirror
+printf '9.9.9\n' > "$MIRROR/VERSION"
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+check "a VERSION the manifest does not cover is refused" "$?" "1"
+printf 'latest\n' > "$MIRROR/VERSION"
+publish_mirror
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+check "a VERSION that is not a version number is refused" "$?" "1"
+printf '1.24.7\n' > "$MIRROR/VERSION"
+publish_mirror
+for _pair in "1.24.6 1.24.7 0" "1.24.7 1.24.7 1" "1.24.8 1.24.7 1" "1.9.0 1.10.0 0" "2.0.0 1.99.99 1" \
+  "1.24.07 1.24.8 0" "0.9.9 1.0.0 0"; do
+  # shellcheck disable=SC2086
+  set -- $_pair
+  _rc=1
+  release_version_older "$1" "$2" && _rc=0
+  check "release $1 is $( [ "$3" = 0 ] && echo older || echo 'not older') than $2" "$_rc" "$3"
+done
+for _v in "1.24.7:0" "12.3.456:0" "1.24:1" "1.24.7.1:1" "1..7:1" ".1.2:1" "1.2.:1" "v1.2.3:1" "1.2.3-rc1:1" ":1"; do
+  _rc=0
+  is_release_version "${_v%:*}" || _rc=1
+  check "is_release_version '${_v%:*}'" "$_rc" "${_v#*:}"
+done
+# refuse_older_release: the record, its owner, the override.
+older_run() {
+  (
+    RELEASE_VERSION="$1"
+    rm -rf "$WORK/rec"
+    mkdir -p "$WORK/rec"
+    if [ -n "$2" ]; then
+      printf '%s\n' "$2" > "$WORK/rec/release_version"
+      chmod "${4:-644}" "$WORK/rec/release_version"
+    fi
+    # The system installers' owner check, with this test's own uid standing
+    # for root's.
+    # shellcheck disable=SC2317,SC2329
+    stat() { command stat "$@" | sed "s/^$(id -u) /0 /"; }
+    rc=0
+    FIVENINES_ALLOW_DOWNGRADE="${5:-}" refuse_older_release "$WORK/rec/release_version" "$3" > /dev/null 2>&1 || rc=$?
+    echo "$rc"
+  )
+}
+check "an older release than the recorded one is refused" "$(older_run 1.24.6 1.24.7 root)" "1"
+check "the recorded release itself is taken again" "$(older_run 1.24.7 1.24.7 root)" "0"
+check "a newer release is taken" "$(older_run 1.25.0 1.24.7 root)" "0"
+check "no record, nothing to compare" "$(older_run 1.24.6 "" root)" "0"
+check "no manifest read this run, nothing to compare" "$(older_run "" 1.24.7 root)" "0"
+check "a record others can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 666)" "0"
+check "a record its group can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 664)" "0"
+check "a record that is not a version is ignored" "$(older_run 1.24.6 garbage root)" "0"
+check "the user installers take their own record" "$(older_run 1.24.6 1.24.7 "")" "1"
+check "FIVENINES_ALLOW_DOWNGRADE=1 takes an older release" "$(older_run 1.24.6 1.24.7 root 644 1)" "0"
+(
+  # shellcheck disable=SC2317,SC2329
+  stat() { echo "1000 644"; }
+  RELEASE_VERSION=1.24.6
+  printf '1.24.7\n' > "$WORK/rec/release_version"
+  refuse_older_release "$WORK/rec/release_version" root > /dev/null 2>&1
+)
+check "a record that is not root's is ignored by the system installers" "$?" "0"
+rm -rf "$WORK/rec" && mkdir -p "$WORK/rec"
+( RELEASE_VERSION=1.24.7; record_release_version "$WORK/rec/release_version" )
+check "the installed release is recorded" "$(cat "$WORK/rec/release_version")" "1.24.7"
+( RELEASE_VERSION=""; record_release_version "$WORK/rec/release_version" )
+check "an install of an unknown release removes the record" "$(ls -A "$WORK/rec")" ""
 
 # ---------------------------------------------------------------------------
 # verification_preflight: the check that has to fail BEFORE the updater stops
@@ -3332,22 +3456,22 @@ check "the update script preflights BEFORE it stops the agent" \
 cp "$MIRROR/fivenines-agent-linux-amd64.tar.gz" "$WORK/agent.tgz"
 GOOD_SHA=$(sha256sum "$WORK/agent.tgz" | cut -d' ' -f1)
 
-FIVENINES_AGENT_SHA256="$GOOD_SHA" verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
+FIVENINES_AGENT_SHA256="$GOOD_SHA" uncached verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
 check "an operator-pinned digest that matches is accepted" "$?" "0"
 
-FIVENINES_AGENT_SHA256=deadbeef verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
+FIVENINES_AGENT_SHA256=deadbeef uncached verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
 check "an operator-pinned digest that mismatches is fatal" "$?" "1"
 
-FIVENINES_SKIP_VERIFY=1 verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
+FIVENINES_SKIP_VERIFY=1 uncached verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
 check "FIVENINES_SKIP_VERIFY=1 waives the tarball check" "$?" "0"
 
 (
   DOWNLOAD_SOURCE=""
-  verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
+  uncached verify_agent_tarball "$WORK/agent.tgz" "x" > /dev/null 2>&1
 )
 check "a tarball from no known mirror warns but installs" "$?" "0"
 
-verify_agent_tarball "$WORK/agent.tgz" "fivenines-agent-linux-amd64.tar.gz" > /dev/null 2>&1
+uncached verify_agent_tarball "$WORK/agent.tgz" "fivenines-agent-linux-amd64.tar.gz" > /dev/null 2>&1
 check "a mirror-served tarball goes through the manifest" "$?" "0"
 
 # ---------------------------------------------------------------------------
@@ -3363,11 +3487,11 @@ DEST="$WORK/dest/fivenines-agent.service"
 
 # A destination directory that does not exist is a clean refusal, not an
 # invented /etc/systemd/system on a host that runs no systemd.
-install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 check "a missing destination directory is refused" "$?" "1"
 
 mkdir -p "$WORK/dest"
-install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 check "a verified unit is installed" "$?" "0"
 check "the installed unit is the published one" \
   "$(cat "$DEST" 2>/dev/null)" "ExecStart=/opt/fivenines/fivenines_agent"
@@ -3377,12 +3501,12 @@ check "the installed unit is mode 644" "$(file_mode "$DEST")" "644"
 
 # The mirror now serves a unit the manifest does not cover.
 printf 'ExecStart=/tmp/evil\n' > "$MIRROR/fivenines-agent.service"
-install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 check "a tampered unit is refused" "$?" "1"
 check "a refused unit leaves the installed one untouched" \
   "$(cat "$DEST" 2>/dev/null)" "ExecStart=/opt/fivenines/fivenines_agent"
-check "a refused unit leaves nothing staged" \
-  "$(find "$WORK_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')" "0"
+check "a refused unit leaves nothing staged but the run's manifest" \
+  "$(find "$WORK_DIR" -mindepth 1 ! -name release-SHA256SUMS 2>/dev/null | wc -l | tr -d ' ')" "0"
 
 # ---------------------------------------------------------------------------
 # verify_from_manifest: the remaining policy branches.
@@ -3403,14 +3527,14 @@ cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
 (
   # shellcheck disable=SC2317,SC2329
   download_release_file() { [ "$1" = "SHA256SUMS" ] && return 1; cp "$MIRROR/$1" "$2" 2>/dev/null; }
-  verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "an unreachable manifest is fatal" "$?" "1"
 
 # Deleting one file must not be a downgrade: the signature is fetched
 # unconditionally and its absence is fatal, not "cannot check".
 mv "$MIRROR/SHA256SUMS.sig" "$WORK/parked.sig"
-verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 check "a mirror that drops SHA256SUMS.sig is rejected" "$?" "1"
 mv "$WORK/parked.sig" "$MIRROR/SHA256SUMS.sig"
 
@@ -3420,7 +3544,7 @@ cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
 (
   # shellcheck disable=SC2317,SC2329
   release_signing_pubkey() { :; }
-  verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "no embedded key degrades to checksum-only" "$?" "0"
 
@@ -3428,7 +3552,7 @@ check "no embedded key degrades to checksum-only" "$?" "0"
 (
   # shellcheck disable=SC2317,SC2329
   release_signing_pubkey() { :; }
-  FIVENINES_REQUIRE_SIGNATURE=1 verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  FIVENINES_REQUIRE_SIGNATURE=1 uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "FIVENINES_REQUIRE_SIGNATURE=1 refuses an unsigned install" "$?" "1"
 
@@ -3438,16 +3562,22 @@ printf 'ExecStart=/tmp/evil\n' > "$WORK/staged.service"
 (
   # shellcheck disable=SC2317,SC2329
   command() { no_openssl_command "$@"; }
-  FIVENINES_ALLOW_UNSIGNED=1 verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+  FIVENINES_ALLOW_UNSIGNED=1 uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
 )
 check "FIVENINES_ALLOW_UNSIGNED=1 still enforces the checksum" "$?" "1"
 
-# The downloaded manifest and signature are scratch: they live next to the
-# staged file inside the work dir, and every path removes them.
+# The run's manifest stays in the run's private directory (WORK_DIR), for the
+# next file of the run; the signature and VERSION go.
 cp "$MIRROR/fivenines-agent.service" "$WORK/staged.service"
-verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
-check "a verified artifact leaves no manifest droppings" \
-  "$(ls "$WORK/staged.service.SHA256SUMS" "$WORK/staged.service.SHA256SUMS.sig" 2>/dev/null || echo gone)" "gone"
+rm -rf "$WORK/runwork"
+mkdir -p "$WORK/runwork"
+(
+  # shellcheck disable=SC2030
+  WORK_DIR="$WORK/runwork"
+  uncached verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1
+)
+check "a verified artifact keeps only the run's manifest, in the run's directory" \
+  "$(ls -A "$WORK/runwork")" "release-SHA256SUMS"
 
 # ---------------------------------------------------------------------------
 # install_verified_release_file: the remaining branches.
@@ -3457,11 +3587,11 @@ check "a verified artifact leaves no manifest droppings" \
 # it in place, which is exactly what the next checks compare against.
 printf 'ExecStart=/opt/fivenines/fivenines_agent\n' > "$MIRROR/fivenines-agent.service"
 publish_mirror
-install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 
 # A mirror that serves nothing at all: no install, and the working unit that
 # is already on disk is left alone.
-install_verified_release_file "not-published-at-all" "$DEST" 644 > /dev/null 2>&1
+uncached install_verified_release_file "not-published-at-all" "$DEST" 644 > /dev/null 2>&1
 check "a failed download installs nothing" "$?" "1"
 check "a failed download leaves the installed unit untouched" \
   "$(cat "$DEST" 2>/dev/null)" "ExecStart=/opt/fivenines/fivenines_agent"
@@ -3471,13 +3601,13 @@ check "a failed download leaves the installed unit untouched" \
 (
   # shellcheck disable=SC2317,SC2329
   download_with_fallback() { DOWNLOAD_SOURCE=""; cp "$MIRROR/$1" "$2" 2>/dev/null; }
-  install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+  uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 )
 check "an artifact from no known mirror is refused" "$?" "1"
 
 # The documented escape hatch installs without a check, and says so.
 printf 'ExecStart=/tmp/unverified\n' > "$MIRROR/fivenines-agent.service"
-FIVENINES_SKIP_VERIFY=1 install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+FIVENINES_SKIP_VERIFY=1 uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 check "FIVENINES_SKIP_VERIFY=1 installs without verifying" "$?" "0"
 check "the skipped-verify install really wrote the file" \
   "$(cat "$DEST" 2>/dev/null)" "ExecStart=/tmp/unverified"
@@ -3490,7 +3620,7 @@ publish_mirror
 (
   # shellcheck disable=SC2317,SC2329
   chmod() { return 1; }
-  install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+  uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 )
 check "a filesystem that cannot chmod is still a successful install" "$?" "0"
 check "the un-chmod-able install still wrote the verified bytes" \
@@ -3513,11 +3643,12 @@ publish_mirror
 (
   # shellcheck disable=SC2317,SC2329
   mv() { return 1; }
-  install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
+  uncached install_verified_release_file "fivenines-agent.service" "$DEST" 644 > /dev/null 2>&1
 )
 check "a destination that cannot be written is a failed install" "$?" "1"
-check "a failed mv leaves nothing staged" \
-  "$(find "$WORK_DIR" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')" "0"
+# shellcheck disable=SC2031
+check "a failed mv leaves nothing staged but the run's manifest" \
+  "$(find "$WORK_DIR" -mindepth 1 ! -name release-SHA256SUMS 2>/dev/null | wc -l | tr -d ' ')" "0"
 
 # T9: the release workflow is what puts the three startup definitions under
 # SHA256SUMS in the first place. The mirror double above is synthetic, so
@@ -3529,9 +3660,12 @@ WORKFLOW="$ROOT/.github/workflows/build-release.yml"
 for asset in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh fivenines_uninstall.sh; do
   check "${asset} is staged into both release jobs" \
     "$(grep -c "cp ${asset} release/" "$WORKFLOW")" "2"
-  check "${asset} is uploaded by both release jobs" \
-    "$(grep -c "release/${asset}\$" "$WORKFLOW")" "2"
+  check "${asset} is uploaded by the pre-release job" \
+    "$(grep -c "release/${asset}\$" "$WORKFLOW")" "1"
 done
+# The release job uploads every file it staged and signed, whatever its name.
+check "the release job uploads every file of its signed set" \
+  "$(grep -c '^            release/\*$' "$WORKFLOW")" "1"
 
 check "no installer fetches from the unsigned main-branch URL" \
   "$(grep -l 'GITHUB_RAW_URL' "$ROOT/fivenines_setup.sh" "$ROOT/fivenines_update.sh" \
@@ -3576,10 +3710,12 @@ publish_mirror
 # (emptied here): what they set is not restored.
 unset FIVENINES_TEST_MODE FIVENINES_SKIP_VERIFY
 # Prints fetch_system_uninstaller's status and what it left to run.
+# The subshells above that set WORK_DIR do not reach this function.
+# shellcheck disable=SC2031
 fetch_uninstaller() {
   rm -rf "$WORK_DIR"
   mkdir -p "$WORK_DIR"
-  fetch_system_uninstaller > /dev/null 2>&1
+  uncached fetch_system_uninstaller > /dev/null 2>&1
   printf '%s|%s' "$?" "$(tail -n 1 "$WORK_DIR/fivenines_uninstall.sh" 2>/dev/null)"
 }
 check "--from-system takes a release uninstaller the signed manifest covers" "$(fetch_uninstaller)" "0|echo genuine uninstaller"
@@ -3588,6 +3724,118 @@ check "--from-system refuses a release uninstaller the signed manifest does not 
   "$(fetch_uninstaller | cut -d'|' -f1)" "1"
 printf '#!/bin/sh\necho genuine uninstaller\n' > "$MIRROR/fivenines_uninstall.sh"
 publish_mirror
+
+# Where root writes by name in a directory of the agent account's: the
+# install directory (claim_install_dir, install_agent_tree) and the token
+# (write_system_token).
+# Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, and the install directory and the agent tree end up root's;
+#   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, or write_system_token writes through a TOKEN link or leaves the directory root's;
+#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown is a shell function recording its calls (not root), /etc/fivenines_agent is rewritten to the scratch directory;
+#   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour)
+ROOTDIRS="$WORK/rootdirs"
+rm -rf "$ROOTDIRS"
+mkdir -p "$ROOTDIRS"
+sed -n '/^claim_install_dir()/,/^}/p;/^install_agent_tree()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
+sed -n '/^write_system_token()/,/^}/p' "$ROOT/fivenines_setup.sh" \
+  | sed "s|/etc/fivenines_agent|$ROOTDIRS/etc|g" > "$ROOTDIRS/token.sh"
+mkdir -p "$ROOTDIRS/src/fivenines-agent-linux-amd64" "$ROOTDIRS/nox/fivenines-agent-linux-amd64"
+printf '#!/bin/sh\n' > "$ROOTDIRS/src/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+: > "$ROOTDIRS/nox/fivenines-agent-linux-amd64/other"
+( cd "$ROOTDIRS/src" && tar -czf "$ROOTDIRS/agent.tar.gz" fivenines-agent-linux-amd64 )
+( cd "$ROOTDIRS/nox" && tar -czf "$ROOTDIRS/noexec.tar.gz" fivenines-agent-linux-amd64 )
+printf 'not a tarball' > "$ROOTDIRS/bad.tar.gz"
+# Runs install_agent_tree into a fresh install directory whose launcher name
+# holds $1 (link-to-dir, dir, file or nothing) and whose agent tree holds a
+# file of the previous release; prints its status, what the directory the
+# link named holds, where the launcher points, whether the old file is gone,
+# and the chown calls made.
+tree_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "${ROOTDIRS:?}/opt" "$ROOTDIRS/decoy" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/opt/fivenines-agent-linux-amd64" "$ROOTDIRS/decoy"
+    : > "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file"
+    case "$1" in
+      link-to-dir) ln -s "$ROOTDIRS/decoy" "$ROOTDIRS/opt/fivenines_agent" ;;
+      dir) mkdir "$ROOTDIRS/opt/fivenines_agent" ;;
+      file) : > "$ROOTDIRS/opt/fivenines_agent" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/tree.sh"
+    rc=0
+    install_agent_tree "${2:-$ROOTDIRS/agent.tar.gz}" "$ROOTDIRS/opt" fivenines-agent-linux-amd64 > /dev/null 2>&1 || rc=$?
+    old="kept"
+    [ -e "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file" ] || old="gone"
+    printf '%s|%s|%s|%s|%s' "$rc" "$(ls -A "$ROOTDIRS/decoy")" \
+      "$(readlink "$ROOTDIRS/opt/fivenines_agent" | sed "s|$ROOTDIRS/||")" "$old" \
+      "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
+  )
+}
+LAUNCHER="opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+check "the agent tree replaces a launcher link to a directory, never writing into it" \
+  "$(tree_run link-to-dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+check "the agent tree replaces a directory at the launcher's name" \
+  "$(tree_run dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+check "the agent tree replaces a file at the launcher's name (the old single-binary install)" \
+  "$(tree_run file | cut -d'|' -f1,3)" "0|$LAUNCHER"
+check "the agent tree is unpacked where nothing stood" "$(tree_run none | cut -d'|' -f1,3)" "0|$LAUNCHER"
+check "a tarball that does not unpack is status 1" "$(tree_run none "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1)" "1"
+check "a tarball without the executable is status 2, with no launcher link" \
+  "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3)" "2|"
+# claim_install_dir: prints its status and the chown calls made.
+claim_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/claimed"
+    case "$1" in
+      link) ln -s "$ROOTDIRS/claimed" "$ROOTDIRS/claim" ;;
+      file) : > "$ROOTDIRS/claim" ;;
+      dir) mkdir "$ROOTDIRS/claim" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/tree.sh"
+    rc=0
+    claim_install_dir "$ROOTDIRS/claim" > /dev/null 2>&1 || rc=$?
+    printf '%s|%s' "$rc" "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
+  )
+}
+check "the install directory is taken back by root" "$(claim_run dir)" "0|chown 0:0 claim "
+check "a missing install directory is created root's" "$(claim_run none)" "0|chown 0:0 claim "
+check "a link at the install directory's path is refused, untouched" "$(claim_run link)" "1|"
+check "a file at the install directory's path is refused" "$(claim_run file)" "1|"
+# write_system_token: prints its status, the token file's kind and content,
+# what the file a link there named holds, and the chown calls made.
+token_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    chown() { printf '%s ' "chown $*" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/chown.log"; }
+    rm -rf "${ROOTDIRS:?}/etc" "$ROOTDIRS/victim" "$ROOTDIRS/chown.log"
+    mkdir -p "$ROOTDIRS/etc"
+    printf 'untouched' > "$ROOTDIRS/victim"
+    case "$1" in
+      link) ln -s "$ROOTDIRS/victim" "$ROOTDIRS/etc/TOKEN" ;;
+      dir) mkdir "$ROOTDIRS/etc/TOKEN" ;;
+      file) printf 'old-token' > "$ROOTDIRS/etc/TOKEN" ;;
+    esac
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/token.sh"
+    rc=0
+    write_system_token "new-token" > /dev/null 2>&1 || rc=$?
+    kind="file"
+    [ -L "$ROOTDIRS/etc/TOKEN" ] && kind="link"
+    printf '%s|%s|%s|%s|%s|%s' "$rc" "$kind" "$(cat "$ROOTDIRS/etc/TOKEN" 2>/dev/null)" \
+      "$(cat "$ROOTDIRS/victim")" "$(stat -c '%a' "$ROOTDIRS/etc")" "$(cat "$ROOTDIRS/chown.log")"
+  )
+}
+check "the token replaces a link at its name, never writing through it" \
+  "$(token_run link)" \
+  "0|file|new-token|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc "
+check "the token replaces an earlier token" "$(token_run file | cut -d'|' -f1-3,5)" "0|file|new-token|750"
+check "a directory at the token's name fails the write, and the directory is given back" \
+  "$(token_run dir | cut -d'|' -f1,5)" "1|750"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

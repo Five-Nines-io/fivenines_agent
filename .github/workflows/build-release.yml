@@ -1207,6 +1207,18 @@ jobs:
             exit 1
           fi
 
+      # A published version is never rewritten: a re-run of this tag, or a
+      # workflow_dispatch on it, stops here rather than replacing assets
+      # hosts may already have checked.
+      - name: Refuse a tag already released
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::A release ${GITHUB_REF_NAME} already exists. Published versions are write-once: tag a new version."
+            exit 1
+          fi
+
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1235,6 +1247,16 @@ jobs:
           # Run as root by fivenines_setup_user.sh --from-system, which
           # verifies it like the startup definitions, on either mirror.
           cp fivenines_uninstall.sh release/
+          # The install, update and uninstall scripts both mirrors serve: one
+          # signed manifest covers every file of the release, on GitHub and
+          # on R2 alike (before, sync-to-r2 built and signed a second one).
+          cp fivenines_setup.sh fivenines_setup_user.sh fivenines_update.sh \
+            fivenines_update_user.sh fivenines_uninstall_user.sh release/
+          cp fivenines_setup.ps1 fivenines_update.ps1 fivenines_uninstall.ps1 release/
+          # The release's version, under the same signature: the installers
+          # refuse a manifest without it, and a release older than the one
+          # installed (an older release's manifest is genuinely signed too).
+          printf '%s\n' "${GITHUB_REF#refs/tags/v}" > release/VERSION
           ls -la release/
 
       - name: Extract version from tag
@@ -1344,12 +1366,29 @@ jobs:
         with:
           subject-checksums: release/SHA256SUMS
 
+      # The exact files the manifest lists, signature included, for
+      # sync-to-r2: R2 publishes these bytes, never a set of its own. Named
+      # outside the fivenines-agent-* pattern the jobs download builds by.
+      - name: Hand the signed release to sync-to-r2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Release ${{ steps.version.outputs.VERSION }}
           draft: false
           prerelease: false
+          # Never replace an asset already there, and let GitHub pick the
+          # latest release by version: an older tag released later must not
+          # become releases/latest, the installers' fallback mirror.
+          overwrite_files: false
+          make_latest: legacy
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             ### Checksums
@@ -1363,19 +1402,10 @@ jobs:
             Every asset also carries a signed build-provenance attestation
             tying it to this tag and workflow; see
             [Build provenance](https://github.com/${{ github.repository }}#build-provenance).
+          # Every file the manifest lists, and the manifest and its
+          # signature: what sync-to-r2 publishes on R2, byte for byte.
           files: |
-            release/fivenines-agent-linux-amd64.tar.gz
-            release/fivenines-agent-linux-arm64.tar.gz
-            release/fivenines-agent-alpine-amd64.tar.gz
-            release/fivenines-agent-alpine-arm64.tar.gz
-            release/*.spk
-            release/fivenines-agent-windows-amd64.msi
-            release/fivenines-agent.service
-            release/fivenines-agent.openrc
-            release/fivenines_script.sh
-            release/fivenines_uninstall.sh
-            release/SHA256SUMS
-            release/SHA256SUMS.sig
+            release/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1387,145 +1417,62 @@ jobs:
     # One writer to latest/ at a time: two tag runs syncing at once could leave
     # one run's SHA256SUMS next to the other's signature or binaries, and every
     # installer would refuse the mismatch. A second sync waits for the first;
-    # GitHub keeps one pending job per group, so a third replaces the second
-    # (refusing an older tag over a newer one is a TODO, see TODOS.md).
+    # GitHub keeps one pending job per group, so a third replaces the second,
+    # and the sync itself writes latest/ for the highest v* tag only.
     concurrency:
       group: r2-latest
       cancel-in-progress: false
-    # Same environment as the release job, for the same secrets.
+    # Same environment as the release job, for the R2 credentials. The
+    # signing key is no longer read here: R2 publishes the set the release
+    # job signed (and attested).
     environment:
       name: release
       url: https://releases.fivenines.io/${{ github.ref_name }}/SHA256SUMS
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Download build artifacts
+      # The release job's signed set, as is: one manifest, built and signed
+      # once, published identically on GitHub and on R2.
+      - name: Download the signed release
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts
-          pattern: fivenines-agent-*
-          merge-multiple: false
+          name: signed-release
+          path: r2-upload/release
 
-      - name: Prepare files for R2
+      # Nothing reaches the bucket unless the set is exactly what the signed
+      # manifest lists: the signature verifies against the key the
+      # installers embed, every file matches its digest, and no file is
+      # there that the manifest does not list. latest/ is what every
+      # installer and updater reads, and they all abort on a missing or bad
+      # signature once a public key is embedded.
+      - name: Check the signed release
+        working-directory: r2-upload/release
         run: |
-          mkdir -p r2-upload/latest
-
-          # Copy release binaries (glibc)
-          cp artifacts/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64.tar.gz r2-upload/latest/
-          cp artifacts/fivenines-agent-linux-arm64/fivenines-agent-linux-arm64.tar.gz r2-upload/latest/
-
-          # Copy release binaries (Alpine/musl)
-          cp artifacts/fivenines-agent-alpine-amd64/fivenines-agent-alpine-amd64.tar.gz r2-upload/latest/
-          cp artifacts/fivenines-agent-alpine-arm64/fivenines-agent-alpine-arm64.tar.gz r2-upload/latest/
-
-          # Copy Synology SPK packages
-          cp artifacts/fivenines-agent-synology-amd64/*.spk r2-upload/latest/
-          cp artifacts/fivenines-agent-synology-arm64/*.spk r2-upload/latest/
-
-          # Copy Windows MSI
-          cp artifacts/fivenines-agent-windows-amd64/fivenines-agent-windows-amd64.msi r2-upload/latest/
-
-          # Copy static files (service, OpenRC, and boot script)
-          cp fivenines-agent.service r2-upload/latest/
-          cp fivenines-agent.openrc r2-upload/latest/
-          cp fivenines_script.sh r2-upload/latest/
-
-          # Copy install/update/uninstall scripts
-          cp fivenines_setup.sh r2-upload/latest/
-          cp fivenines_setup_user.sh r2-upload/latest/
-          cp fivenines_update.sh r2-upload/latest/
-          cp fivenines_update_user.sh r2-upload/latest/
-          cp fivenines_uninstall.sh r2-upload/latest/
-          cp fivenines_uninstall_user.sh r2-upload/latest/
-
-          # Windows install/update/uninstall PowerShell bootstrap scripts
-          cp fivenines_setup.ps1 r2-upload/latest/
-          cp fivenines_update.ps1 r2-upload/latest/
-          cp fivenines_uninstall.ps1 r2-upload/latest/
-
-          # Manifest over everything this prefix serves, so the installers
-          # (and operators) can verify whatever they pulled from R2. It is
-          # generated here rather than copied from the release job because
-          # R2 also carries the install scripts and service units.
-          ( cd r2-upload/latest && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' \
-              | sort -z \
-              | xargs -0 sha256sum > SHA256SUMS )
-
-          ls -la r2-upload/latest/
-          cat r2-upload/latest/SHA256SUMS
-
-      # Detached ECDSA P-256 signature over SHA256SUMS. The private key lives
-      # in the `release` environment, never in the release bucket - that is the
-      # whole point: a mirror that rewrites the manifest cannot re-sign it.
-      # Skipped when the secret is not configured (forks, or before the key
-      # exists), the same shape as the Authenticode step above.
-      - name: Sign SHA256SUMS
-        if: env.RELEASE_SIGNING_KEY != ''
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        working-directory: r2-upload/latest
-        run: |
-          KEY="$RUNNER_TEMP/release-signing.key"
-          PUB="$RUNNER_TEMP/release-signing.pub"
-          ( umask 077; printf '%s\n' "$RELEASE_SIGNING_KEY" > "$KEY" )
-
-          openssl dgst -sha256 -sign "$KEY" -out SHA256SUMS.sig SHA256SUMS
-
-          # A signature that does not verify must never ship: every installer
-          # with the key armed would refuse to install.
-          openssl ec -in "$KEY" -pubout -out "$PUB" 2>/dev/null
-          openssl dgst -sha256 -verify "$PUB" -signature SHA256SUMS.sig SHA256SUMS
-
-          # A valid signature made with the WRONG key is worse than no
-          # signature: every agent embeds one public key verbatim and would
-          # refuse the release outright. Compare the key derived from the
-          # secret against the one the installers actually carry, in DER so
-          # PEM line-wrapping cannot make two identical keys look different.
           EMBEDDED="$RUNNER_TEMP/embedded.pub"
           sed -n '/-----BEGIN PUBLIC KEY-----/,/-----END PUBLIC KEY-----/p' \
             "$GITHUB_WORKSPACE/fivenines_common.sh" > "$EMBEDDED"
           if [ -s "$EMBEDDED" ]; then
-            if ! cmp -s \
-              <(openssl pkey -pubin -in "$PUB" -outform DER) \
-              <(openssl pkey -pubin -in "$EMBEDDED" -outform DER); then
-              echo "::error::RELEASE_SIGNING_KEY does not match the public key embedded in the install scripts. Every agent would refuse this release."
-              rm -f "$KEY" "$PUB" "$EMBEDDED"
-              exit 1
-            fi
-            echo "Signing key matches the public key embedded in the install scripts."
+            openssl dgst -sha256 -verify "$EMBEDDED" -signature SHA256SUMS.sig SHA256SUMS
           else
-            echo "::warning::No public key is embedded in the install scripts, so nothing verifies this signature yet."
+            echo "::warning::No public key is embedded in the install scripts: the manifest is published unverified."
           fi
-
-          rm -f "$KEY" "$PUB" "$EMBEDDED"
-          echo "Signed SHA256SUMS ($(wc -c < SHA256SUMS.sig) byte signature)"
-
-      # latest/ is what every installer and updater reads, and they all abort on
-      # a missing signature once a public key is embedded. An unsigned sync --
-      # say, the signing key missing from the `release` environment -- would
-      # stop every install fleet-wide, so refuse before touching the bucket.
-      - name: Refuse to publish an unsigned manifest
-        run: |
-          if grep -q 'BEGIN PUBLIC KEY' fivenines_common.sh && [ ! -s r2-upload/latest/SHA256SUMS.sig ]; then
-            echo "::error::The install scripts embed a release signing public key, but no SHA256SUMS.sig was produced for R2. Is RELEASE_SIGNING_KEY set in the release environment?"
+          sha256sum --strict -c SHA256SUMS
+          LISTED=$(awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS | sort)
+          PRESENT=$(find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig -printf '%f\n' | sort)
+          if [ "$LISTED" != "$PRESENT" ]; then
+            echo "::error::The files to publish are not exactly the ones SHA256SUMS lists."
+            diff <(printf '%s\n' "$LISTED") <(printf '%s\n' "$PRESENT") || true
             exit 1
           fi
-
-      # R2 also serves what the GitHub release does not: the install, update
-      # and uninstall scripts. Driven by the R2 manifest like the release job's
-      # step, so the binaries it also lists get a second attestation from the
-      # same run -- harmless, and nothing on this mirror goes unattested.
-      - name: Attest build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: r2-upload/latest/SHA256SUMS
+          if [ "$(cat VERSION)" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::VERSION says $(cat VERSION), the tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
 
       # Pinned and checksum-verified, never `curl .../install.sh | sudo bash`:
       # this job holds the R2 write credentials and the release signing key,
@@ -1560,20 +1507,41 @@ jobs:
           EOF
 
       - name: Sync to R2
+        env:
+          BUCKET: ${{ secrets.R2_BUCKET_NAME }}
         run: |
-          # Upload to /latest/ (always the most recent release)
-          rclone sync r2-upload/latest/ r2:${{ secrets.R2_BUCKET_NAME }}/latest/ --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
-
-          # Also upload to versioned path for reference
           VERSION="${GITHUB_REF#refs/tags/}"
-          rclone sync r2-upload/latest/ r2:${{ secrets.R2_BUCKET_NAME }}/${VERSION}/ --s3-no-check-bucket --verbose --header-upload "Cache-Control: max-age=31536000, immutable"
+
+          # The version prefix is write-once: a prefix that already holds
+          # anything is never touched again, and --immutable refuses to
+          # modify a file that exists.
+          if [ -n "$(rclone lsf "r2:${BUCKET}/${VERSION}/" --s3-no-check-bucket 2>/dev/null)" ]; then
+            echo "::error::r2:${VERSION}/ already holds files. Published versions are write-once: tag a new version."
+            exit 1
+          fi
+          rclone copy r2-upload/release/ "r2:${BUCKET}/${VERSION}/" --immutable --s3-no-check-bucket --verbose --header-upload "Cache-Control: max-age=31536000, immutable"
+
+          # latest/ follows the highest v* tag only: re-running an older tag,
+          # or a backport tagged after a newer release, must not roll every
+          # install back (its signature is genuine too).
+          HIGHEST=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
+          if [ "$VERSION" != "$HIGHEST" ]; then
+            echo "::warning::${VERSION} is not the highest v* tag (${HIGHEST}): published under ${VERSION}/ only, latest/ left as it is."
+            exit 0
+          fi
+
+          # The manifest and its signature last: until they land, latest/
+          # still names the previous release, and an installer that meets the
+          # new files under it refuses them rather than mixing releases.
+          rclone sync r2-upload/release/ "r2:${BUCKET}/latest/" --exclude 'SHA256SUMS*' --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
+          rclone copy r2-upload/release/ "r2:${BUCKET}/latest/" --include 'SHA256SUMS*' --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
 
           echo "Files synced to R2:"
           echo "  - https://releases.fivenines.io/latest/fivenines-agent-linux-amd64.tar.gz"
           echo "  - https://releases.fivenines.io/latest/fivenines-agent-linux-arm64.tar.gz"
           echo "  - https://releases.fivenines.io/latest/fivenines-agent-alpine-amd64.tar.gz"
           echo "  - https://releases.fivenines.io/latest/fivenines-agent-alpine-arm64.tar.gz"
-          for spk in r2-upload/latest/*.spk; do echo "  - https://releases.fivenines.io/latest/$(basename $spk)"; done
+          for spk in r2-upload/release/*.spk; do echo "  - https://releases.fivenines.io/latest/$(basename $spk)"; done
           echo "  - https://releases.fivenines.io/latest/fivenines-agent-windows-amd64.msi"
           echo "  - https://releases.fivenines.io/latest/fivenines_setup.ps1"
           echo "  - https://releases.fivenines.io/latest/fivenines_update.ps1"
@@ -1582,6 +1550,6 @@ jobs:
           echo "  - https://releases.fivenines.io/latest/fivenines-agent.openrc"
           echo "  - https://releases.fivenines.io/latest/fivenines_script.sh"
           echo "  - https://releases.fivenines.io/latest/SHA256SUMS"
-          if [ -s r2-upload/latest/SHA256SUMS.sig ]; then
+          if [ -s r2-upload/release/SHA256SUMS.sig ]; then
             echo "  - https://releases.fivenines.io/latest/SHA256SUMS.sig"
           fi

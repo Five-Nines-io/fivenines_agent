@@ -17,7 +17,7 @@
 #      removes %ProgramFiles%\fivenines-agent + the config + log dirs).
 #   4. Unless -KeepAccount, removes the local fivenines-agent user.
 #   5. Removes the SeServiceLogonRight grant for that SID (it lingers in the
-#      LSA after the user is deleted - tidy up so secedit /export is clean)
+#      LSA after the user is deleted - removed by SID through the LSA policy API)
 #      and its read access to the WMI Storage namespace (an ACE naming a
 #      deleted account broke the next install's WMI delegation).
 #
@@ -432,8 +432,126 @@ function Remove-WmiStorageGrant {
     Write-Host ("Removed {0} WMI Storage namespace grant(s) for {1}." -f $removed, $Sid)
 }
 
+# User rights (the account's SeServiceLogonRight) are granted and removed
+# through the LSA policy API, compiled once per process like FiveninesLogon:
+# by SID, exactly, for that one right of that one account, and through no
+# file. The secedit round-trip it replaces wrote an export and a database in
+# %TEMP%, rewrote the whole USER_RIGHTS area from an export re-encoded
+# in ASCII (a localized principal name read back as '?'), matched the SID as
+# a substring and never read secedit's exit code (#261).
+# Kept identical in CreateServiceAccount.ps1 and fivenines_uninstall.ps1.
+function Initialize-AccountRightsType {
+    if ("FiveninesAccountRights" -as [type]) { return }
+    Add-Type -TypeDefinition @"
+    using System;
+    using System.ComponentModel;
+    using System.Runtime.InteropServices;
+    using System.Security.Principal;
+
+    public static class FiveninesAccountRights {
+        [StructLayout(LayoutKind.Sequential)]
+        struct ObjectAttributes {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct UnicodeString {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+
+        [DllImport("advapi32.dll")]
+        static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes, uint access, out IntPtr policy);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaEnumerateAccountRights(IntPtr policy, byte[] sid, out IntPtr rights, out uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, UnicodeString[] rights, uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaRemoveAccountRights(IntPtr policy, byte[] sid, [MarshalAs(UnmanagedType.U1)] bool allRights, UnicodeString[] rights, uint count);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaFreeMemory(IntPtr buffer);
+        [DllImport("advapi32.dll")]
+        static extern uint LsaClose(IntPtr policy);
+        [DllImport("advapi32.dll")]
+        static extern int LsaNtStatusToWinError(uint status);
+
+        const uint POLICY_CREATE_ACCOUNT = 0x10, POLICY_LOOKUP_NAMES = 0x800;
+        // The SID has no LSA account object: it holds no right at all.
+        const uint STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034;
+
+        static Win32Exception Failure(string what, uint status) {
+            int code = LsaNtStatusToWinError(status);
+            return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+        }
+
+        static byte[] Binary(string sid) {
+            SecurityIdentifier parsed = new SecurityIdentifier(sid);
+            byte[] binary = new byte[parsed.BinaryLength];
+            parsed.GetBinaryForm(binary, 0);
+            return binary;
+        }
+
+        static IntPtr Open() {
+            ObjectAttributes attributes = new ObjectAttributes();
+            attributes.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+            IntPtr policy;
+            uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES, out policy);
+            if (status != 0) { throw Failure("cannot open the local security policy", status); }
+            return policy;
+        }
+
+        static bool Holds(IntPtr policy, byte[] sid, string right) {
+            IntPtr rights;
+            uint count;
+            uint status = LsaEnumerateAccountRights(policy, sid, out rights, out count);
+            if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return false; }
+            if (status != 0) { throw Failure("cannot read the account's rights", status); }
+            try {
+                int size = Marshal.SizeOf(typeof(UnicodeString));
+                for (int i = 0; i < count; i++) {
+                    UnicodeString entry = (UnicodeString)Marshal.PtrToStructure(new IntPtr(rights.ToInt64() + (long)i * size), typeof(UnicodeString));
+                    if (string.Equals(Marshal.PtrToStringUni(entry.Buffer, entry.Length / 2), right, StringComparison.Ordinal)) { return true; }
+                }
+                return false;
+            } finally {
+                LsaFreeMemory(rights);
+            }
+        }
+
+        // True when the right was granted now, false when the account held it.
+        public static bool Grant(string sid, string right) { return Change(sid, right, true); }
+        // True when the right was removed now, false when the account lacked it.
+        public static bool Revoke(string sid, string right) { return Change(sid, right, false); }
+
+        static bool Change(string sid, string right, bool grant) {
+            byte[] binary = Binary(sid);
+            IntPtr policy = Open();
+            UnicodeString[] rights = new UnicodeString[1];
+            try {
+                if (Holds(policy, binary, right) == grant) { return false; }
+                rights[0].Buffer = Marshal.StringToHGlobalUni(right);
+                rights[0].Length = (ushort)(right.Length * 2);
+                rights[0].MaximumLength = (ushort)(right.Length * 2 + 2);
+                uint status = grant
+                    ? LsaAddAccountRights(policy, binary, rights, 1)
+                    : LsaRemoveAccountRights(policy, binary, false, rights, 1);
+                if (status != 0) { throw Failure((grant ? "cannot grant " : "cannot remove ") + right, status); }
+                if (Holds(policy, binary, right) != grant) { throw new InvalidOperationException(right + " did not change"); }
+                return true;
+            } finally {
+                if (rights[0].Buffer != IntPtr.Zero) { Marshal.FreeHGlobal(rights[0].Buffer); }
+                LsaClose(policy);
+            }
+        }
+    }
+"@
+}
+
+
 # Capture the SID before deleting the account so we can clean up the
-# SeServiceLogonRight grant secedit left behind. The account goes through the
+# SeServiceLogonRight grant. The account goes through the
 # ADSI WinNT provider, as in CreateServiceAccount.ps1: the LocalAccounts
 # cmdlets find no account at all on a domain controller.
 $entry = Get-WinNTUser "fivenines-agent"
@@ -458,39 +576,29 @@ if ($entry) {
         Write-Host ("Keeping domain account fivenines-agent (Description={0}): other domain controllers may run the agent as it. Delete it in Active Directory once none does." -f $description)
     }
 
-    # Strip the account's SeServiceLogonRight entry from this machine's
-    # security policy. secedit /export shows it as a dangling *S-1-5-21-...
-    # after the user is gone, which is cosmetic but ugly; on a domain
-    # controller that keeps the account, the service it was granted for is
-    # gone from this DC.
-    $tmpCfg = Join-Path $env:TEMP "fnuninstall_secpolicy.cfg"
-    $tmpDb  = Join-Path $env:TEMP "fnuninstall_secpolicy.sdb"
+    # Strip the account's SeServiceLogonRight from this machine's security
+    # policy (an entry for a deleted account lingers as a bare SID): on a
+    # domain controller that keeps the account, the service it was granted
+    # for is gone from this DC. By SID, through the LSA policy API
+    # (Initialize-AccountRightsType). Windows PowerShell 5.1 compiles the
+    # type with csc in %TEMP%, so TEMP points at this run's private work
+    # directory meanwhile, as the bootstraps do for the account step: an
+    # administrator's own %TEMP% is writable by their unelevated processes.
+    # A failure must not stop the uninstall.
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
     try {
-        secedit /export /cfg $tmpCfg /areas USER_RIGHTS /quiet | Out-Null
-        $content = Get-Content $tmpCfg
-        $changed = $false
-        for ($i = 0; $i -lt $content.Length; $i++) {
-            if ($content[$i] -match '^SeServiceLogonRight\s*=') {
-                $original = $content[$i]
-                # Match either ',*<sid>' (in the middle / end of the list)
-                # or '= *<sid>,' (start of list) or '= *<sid>' (only entry).
-                $updated = $original -replace [regex]::Escape(",*$sid"), ""
-                $updated = $updated -replace [regex]::Escape("*$sid,"), ""
-                $updated = $updated -replace [regex]::Escape("*$sid"), ""
-                if ($updated -ne $original) {
-                    $content[$i] = $updated
-                    $changed = $true
-                }
-                break
-            }
+        $env:TEMP = $WorkDir
+        $env:TMP = $WorkDir
+        Initialize-AccountRightsType
+        if ([FiveninesAccountRights]::Revoke($sid, "SeServiceLogonRight")) {
+            Write-Host "Removed the account's SeServiceLogonRight."
         }
-        if ($changed) {
-            $content | Set-Content -Encoding ascii $tmpCfg
-            secedit /configure /db $tmpDb /cfg $tmpCfg /areas USER_RIGHTS /quiet | Out-Null
-            Write-Host "Cleaned up orphaned SeServiceLogonRight grant."
-        }
+    } catch {
+        Write-Warning ("Could not remove SeServiceLogonRight from {0}: {1}" -f $sid, $_.Exception.GetBaseException().Message)
     } finally {
-        Remove-Item $tmpCfg, $tmpDb -ErrorAction SilentlyContinue
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
     }
 } else {
     Write-Host "fivenines-agent local account already gone; nothing to remove."

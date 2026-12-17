@@ -35,6 +35,7 @@ fi
 # build while the user scripts refused it (issue #170).
 SHARED_FUNCTIONS="detect_libc select_agent_binary make_work_dir compute_sha256 \
 sha256_from_sums verify_sha256 release_signing_pubkey verify_sums_signature \
+load_release_manifest is_release_version release_version_older refuse_older_release record_release_version \
 verification_preflight verify_from_manifest verify_agent_tarball"
 
 # Only the two SYSTEM installers place the startup definitions (systemd unit,
@@ -43,7 +44,7 @@ verification_preflight verify_from_manifest verify_agent_tarball"
 # the one above, which would report it "MISSING" from the user scripts that
 # have no business installing a service at all. The --with-sudoers helpers
 # are system-only for the same reason: they write a root-read sudoers file.
-SYSTEM_FUNCTIONS="install_verified_release_file root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
+SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
 sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules"
 
 ALL_SCRIPTS="$SCRIPT_DIR/fivenines_setup.sh \

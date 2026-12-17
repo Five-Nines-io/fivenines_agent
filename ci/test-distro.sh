@@ -320,16 +320,19 @@ else
   PERMS_OK=false
 fi
 
-# Check install dir ownership
-if [ -d "$INSTALL_DIR" ]; then
-  OWNER=$(stat -c '%U:%G' "$INSTALL_DIR" 2>/dev/null || stat -f '%Su:%Sg' "$INSTALL_DIR" 2>/dev/null || echo "unknown")
-  if [ "$OWNER" = "fivenines:fivenines" ]; then
-    echo "  Install dir owner: $OWNER (OK)"
-  else
-    echo "  Install dir owner: $OWNER (EXPECTED fivenines:fivenines)"
-    PERMS_OK=false
+# Check install dir ownership: root's alone (claim_install_dir), and so is
+# the agent tree (install_agent_tree), which the agent only reads and runs.
+for owned in "$INSTALL_DIR" "$INSTALLED_BINARY"; do
+  if [ -e "$owned" ]; then
+    OWNER=$(stat -c '%u:%g %a' "$owned" 2>/dev/null || echo "unknown")
+    if [ "$OWNER" = "0:0 755" ]; then
+      echo "  $owned owner and mode: $OWNER (OK)"
+    else
+      echo "  $owned owner and mode: $OWNER (EXPECTED 0:0 755)"
+      PERMS_OK=false
+    fi
   fi
-fi
+done
 
 if [ "$PERMS_OK" = true ]; then
   record_result "file-permissions" "PASS" ""
@@ -370,6 +373,81 @@ else
   cat "${OUTPUT_DIR}/update_output" 2>/dev/null || true
   echo "--- end output ---"
 fi
+
+# ---------------------------------------------------------------
+# Test 6b: Links the agent account left where root writes
+# ---------------------------------------------------------------
+# Earlier releases gave /opt/fivenines to the fivenines account, and
+# /etc/fivenines_agent is still its own: a process of that account could
+# leave a link at a name root writes by. A re-install and an update over
+# them must replace the links, never write through them.
+echo ""
+echo "=== Test 6b: Links left by the agent account ==="
+
+LINK_DECOY_FILE="/root/fivenines-decoy-file"
+LINK_DECOY_DIR="/root/fivenines-decoy-dir"
+rm -rf "$LINK_DECOY_FILE" "$LINK_DECOY_DIR"
+printf 'untouched' > "$LINK_DECOY_FILE"
+chmod 644 "$LINK_DECOY_FILE"
+mkdir -p "$LINK_DECOY_DIR"
+LINKS_OK=true
+# An install directory as an earlier release left it, then the links.
+chown fivenines:fivenines "$INSTALL_DIR"
+if ! su -s /bin/sh fivenines -c "rm -f '$TOKEN_FILE' && ln -s '$LINK_DECOY_FILE' '$TOKEN_FILE' \
+    && rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent'" \
+    > "${OUTPUT_DIR}/links_plant_output" 2>&1; then
+  record_result "planted-links" "FAIL" "could not plant the links as fivenines"
+  cat "${OUTPUT_DIR}/links_plant_output" 2>/dev/null || true
+else
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_setup.sh" "test-token-ci-relink" > "${OUTPUT_DIR}/relink_output" 2>&1; then
+    echo "  re-install failed"
+    cat "${OUTPUT_DIR}/relink_output" 2>/dev/null || true
+    LINKS_OK=false
+  fi
+  if [ "$(cat "$LINK_DECOY_FILE")" != "untouched" ] \
+    || [ "$(stat -c '%u %a' "$LINK_DECOY_FILE" 2>/dev/null)" != "0 644" ]; then
+    echo "  the file the TOKEN link named was written or handed over: $(stat -c '%u %a' "$LINK_DECOY_FILE" 2>/dev/null)"
+    LINKS_OK=false
+  fi
+  if [ -L "$TOKEN_FILE" ] || [ "$(cat "$TOKEN_FILE" 2>/dev/null)" != "test-token-ci-relink" ] \
+    || [ "$(stat -c '%U %a' "$TOKEN_FILE" 2>/dev/null)" != "fivenines 600" ] \
+    || [ "$(stat -c '%U %a' /etc/fivenines_agent 2>/dev/null)" != "fivenines 750" ]; then
+    echo "  TOKEN or its directory not as expected"
+    LINKS_OK=false
+  fi
+  if [ -n "$(ls -A "$LINK_DECOY_DIR")" ]; then
+    echo "  a link was written into the directory the launcher link named: $(ls -A "$LINK_DECOY_DIR")"
+    LINKS_OK=false
+  fi
+  if [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
+    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
+    echo "  launcher link or install dir owner not as expected"
+    LINKS_OK=false
+  fi
+  # The same for the update, over an install directory an earlier release left.
+  chown fivenines:fivenines "$INSTALL_DIR"
+  su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent'" \
+    > /dev/null 2>&1 || LINKS_OK=false
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/relink_update_output" 2>&1; then
+    echo "  update failed"
+    cat "${OUTPUT_DIR}/relink_update_output" 2>/dev/null || true
+    LINKS_OK=false
+  fi
+  if [ -n "$(ls -A "$LINK_DECOY_DIR")" ] \
+    || [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
+    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
+    echo "  the update followed the launcher link, or left the install dir to the account"
+    LINKS_OK=false
+  fi
+  if [ "$LINKS_OK" = true ]; then
+    record_result "planted-links" "PASS" "replaced, never followed"
+  else
+    record_result "planted-links" "FAIL" "see the output above"
+  fi
+fi
+rm -rf "$LINK_DECOY_FILE" "$LINK_DECOY_DIR"
 
 # ---------------------------------------------------------------
 # Test 7: Checksum mismatch aborts without touching the install

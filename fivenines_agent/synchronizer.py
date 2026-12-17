@@ -2,6 +2,7 @@ import gzip
 import http.client
 import json
 import os
+import re
 import socket
 import ssl
 import threading
@@ -76,6 +77,19 @@ def serialize_payload(data):
     input as-is instead of re-serializing.
     """
     return gzip.compress(json.dumps(data).encode("utf-8"), compresslevel=GZIP_LEVEL)
+
+
+# What a token the server hands out looks like: a host's per-host token is a
+# UUID, an enrollment token 64 hex digits. The TOKEN file is read back by the
+# Windows update bootstrap and passed to an elevated msiexec as a property,
+# and msiexec has no escape for a quote, so a token that is not one word of
+# this alphabet must never reach the file (the bootstraps refuse it too).
+TOKEN_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,256}")
+
+
+def valid_token(token):
+    """True when `token` is a string of the token alphabet, 1-256 chars."""
+    return isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) is not None
 
 
 class QueuedPayload(NamedTuple):
@@ -301,6 +315,15 @@ class Synchronizer(Thread):
 
     def _swap_token(self, new_token):
         """Persist the per-host token received after enrollment."""
+        if not valid_token(new_token):
+            # Kept out of the log: the value may be a real token with one
+            # stray character, and log lines reach the journal.
+            log(
+                "Synchronizer Error: the server sent a token outside the "
+                "token alphabet; keeping the current one",
+                "error",
+            )
+            return
         log("Received per-host token, saving...", "info")
         self.token = new_token
         token_path = os.path.join(config_dir(), "TOKEN")
@@ -322,7 +345,10 @@ class Synchronizer(Thread):
                 f.write(new_token)
             log("Token swapped successfully", "info")
         except PermissionError:
-            log(f"Permission denied writing to {token_path}. Proceeding with in-memory token.", "warn")
+            log(
+                f"Permission denied writing to {token_path}. Proceeding with in-memory token.",
+                "warn",
+            )
         except Exception as e:
             log(f"Error saving token: {e}", "error")
 
@@ -453,9 +479,7 @@ class Synchronizer(Thread):
         the guard free and retries as the fetcher.
         """
         if not self._config_fetch_lock.acquire(blocking=False):
-            if wait_timeout and self._config_fetch_lock.acquire(
-                timeout=wait_timeout
-            ):
+            if wait_timeout and self._config_fetch_lock.acquire(timeout=wait_timeout):
                 self._config_fetch_lock.release()
             return
         try:

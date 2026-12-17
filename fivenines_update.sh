@@ -260,9 +260,10 @@ download_release_file() {
 # scripts fetch with wget directly while the user scripts go through
 # download_file (wget or curl). Each script defines its own, just above its
 # copy of these functions.
-# Check one downloaded artifact against the signed manifest the same mirror
-# publishes. Shared by the agent tarball and by the startup definitions the
-# system installers drop into place as root, so both get the same proof.
+# Check one downloaded artifact against the run's signed manifest
+# (load_release_manifest). Shared by the agent tarball and by the startup
+# definitions the system installers drop into place as root, so both get the
+# same proof, from the same manifest.
 #
 # The two layers do different jobs. The digest alone proves the bytes arrived
 # intact and are the ones that mirror published - a truncated download, a
@@ -272,33 +273,78 @@ download_release_file() {
 # not in the bucket, so a manifest the attacker rewrote will not verify
 # (issue #143).
 verify_from_manifest() {
-    file="$1"
-    asset_name="$2"
+    # Names of their own: sh has no local variables, and verify_sha256, which
+    # load_release_manifest calls, sets file.
+    vfm_file="$1"
+    vfm_asset="$2"
 
-    sums_path="${file}.SHA256SUMS"
-    sig_path="${sums_path}.sig"
-    rm -f "$sums_path" "$sig_path"
+    load_release_manifest "$vfm_file" "$vfm_asset" || return 1
 
-    if ! download_release_file "SHA256SUMS" "$sums_path"; then
-        print_error "Could not download SHA256SUMS from the mirror that served ${asset_name}."
-        rm -f "$sums_path" "$sig_path"
+    vfm_sha256=$(sha256_from_sums "$RELEASE_MANIFEST" "$vfm_asset" || true)
+    if [ -z "$vfm_sha256" ]; then
+        print_error "${vfm_asset} is not listed in the published SHA256SUMS."
+        return 1
+    fi
+
+    verify_sha256 "$vfm_file" "$vfm_sha256" "$vfm_asset"
+}
+
+# Fetch the release's signed manifest ONCE per run, and check every file of
+# the run against that one copy (verify_from_manifest). Fetched again for each
+# file, as earlier releases did, two files of one install could be checked
+# against two different, each genuinely signed, manifests: one release's
+# agent with another release's unit. The manifest comes from the mirror that
+# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
+# same signed manifest on both mirrors, so a later file from the other mirror
+# is checked against it too.
+#
+# The manifest must also list VERSION, the release's version, which is
+# fetched and checked like any other file, then read into RELEASE_VERSION
+# (refuse_older_release compares it with the installed one): an older,
+# genuinely signed release no longer passes for the current one.
+#
+# The copy lives in WORK_DIR (the private directory of the run; next to the
+# first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
+# that file's name on the mirror, for the messages. Sets
+# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
+# when the manifest cannot be trusted.
+load_release_manifest() {
+    if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
+        return 0
+    fi
+    RELEASE_MANIFEST=""
+    RELEASE_VERSION=""
+
+    lrm_dir="${WORK_DIR:-}"
+    if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
+        lrm_dir=$(dirname "$1")
+    fi
+    lrm_sums="${lrm_dir}/release-SHA256SUMS"
+    lrm_sig="${lrm_sums}.sig"
+    lrm_version_file="${lrm_dir}/release-VERSION"
+    rm -f "$lrm_sums" "$lrm_sig" "$lrm_version_file"
+
+    if ! download_release_file "SHA256SUMS" "$lrm_sums"; then
+        print_error "Could not download SHA256SUMS from the mirror that served ${2}."
+        rm -f "$lrm_sums" "$lrm_sig"
         return 1
     fi
 
     # Fetch the signature unconditionally. Whether its absence is fatal is
     # verify_sums_signature's decision, not the download's - otherwise an
     # attacker could downgrade the check by dropping one request.
-    download_release_file "SHA256SUMS.sig" "$sig_path" || true
+    download_release_file "SHA256SUMS.sig" "$lrm_sig" || true
 
-    sig_status=0
-    verify_sums_signature "$sums_path" "$sig_path" || sig_status=$?
+    lrm_sig_status=0
+    verify_sums_signature "$lrm_sums" "$lrm_sig" || lrm_sig_status=$?
+    rm -f "$lrm_sig"
 
-    if [ "$sig_status" -eq 1 ]; then
-        rm -f "$sums_path" "$sig_path"
+    if [ "$lrm_sig_status" -eq 1 ]; then
+        rm -f "$lrm_sums"
         return 1
     fi
 
-    if [ "$sig_status" -eq 3 ]; then
+    if [ "$lrm_sig_status" -eq 3 ]; then
         # No openssl here, so the signature cannot be checked at all. Fail
         # closed: a digest read out of a manifest nobody authenticated only
         # proves the mirror agrees with itself, which is free for whoever
@@ -309,29 +355,124 @@ verify_from_manifest() {
             print_error "  apk add openssl  |  apt-get install -y openssl  |  yum install -y openssl"
             print_error "To install anyway, with checksum-only verification, re-run with"
             print_error "FIVENINES_ALLOW_UNSIGNED=1 (see the README)."
-            rm -f "$sums_path" "$sig_path"
+            rm -f "$lrm_sums"
             return 1
         fi
         print_warning "FIVENINES_ALLOW_UNSIGNED=1 - the release signature was NOT checked."
-    elif [ "$sig_status" -eq 2 ]; then
+    elif [ "$lrm_sig_status" -eq 2 ]; then
         # No key embedded in this script: the rotation escape hatch.
         if [ "${FIVENINES_REQUIRE_SIGNATURE:-}" = "1" ]; then
             print_error "FIVENINES_REQUIRE_SIGNATURE=1, but this installer embeds no public key."
-            rm -f "$sums_path" "$sig_path"
+            rm -f "$lrm_sums"
             return 1
         fi
         print_warning "Release signature not checked - falling back to the published checksum."
     fi
 
-    expected_sha256=$(sha256_from_sums "$sums_path" "$asset_name" || true)
-    rm -f "$sums_path" "$sig_path"
-
-    if [ -z "$expected_sha256" ]; then
-        print_error "${asset_name} is not listed in the published SHA256SUMS."
+    # The release's version, under the same signature.
+    lrm_version_sha256=$(sha256_from_sums "$lrm_sums" "VERSION" || true)
+    if [ -z "$lrm_version_sha256" ]; then
+        print_error "The published SHA256SUMS lists no VERSION: it is not a release this installer can check."
+        rm -f "$lrm_sums"
+        return 1
+    fi
+    if ! download_release_file "VERSION" "$lrm_version_file" \
+        || ! verify_sha256 "$lrm_version_file" "$lrm_version_sha256" "VERSION"; then
+        print_error "Could not verify the release's VERSION against the published SHA256SUMS."
+        rm -f "$lrm_sums" "$lrm_version_file"
+        return 1
+    fi
+    lrm_version=$(head -n 1 "$lrm_version_file" | tr -d '\r')
+    rm -f "$lrm_version_file"
+    if ! is_release_version "$lrm_version"; then
+        print_error "The release's VERSION is not a version number."
+        rm -f "$lrm_sums"
         return 1
     fi
 
-    verify_sha256 "$file" "$expected_sha256" "$asset_name"
+    RELEASE_MANIFEST="$lrm_sums"
+    RELEASE_VERSION="$lrm_version"
+    print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
+    return 0
+}
+
+# A release version as VERSION spells it: MAJOR.MINOR.PATCH, digits only.
+is_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    [ "$(printf '%s' "$1" | tr -cd '.' | wc -c | tr -d ' ')" -eq 2 ]
+}
+
+# Is release version $1 older than $2? Both MAJOR.MINOR.PATCH
+# (is_release_version), compared number by number.
+release_version_older() {
+    rvo_a="$1"
+    rvo_b="$2"
+    for rvo_i in 1 2 3; do
+        rvo_x=$(printf '%s' "$rvo_a" | cut -d. -f"$rvo_i")
+        rvo_y=$(printf '%s' "$rvo_b" | cut -d. -f"$rvo_i")
+        # Leading zeros are decimal here, never octal.
+        rvo_x=$(printf '%s' "$rvo_x" | sed 's/^0*//')
+        rvo_y=$(printf '%s' "$rvo_y" | sed 's/^0*//')
+        if [ "${rvo_x:-0}" -lt "${rvo_y:-0}" ]; then
+            return 0
+        fi
+        if [ "${rvo_x:-0}" -gt "${rvo_y:-0}" ]; then
+            return 1
+        fi
+    done
+    return 1
+}
+
+# Refuse to install a release older than the installed one. The installed
+# version is the one record_release_version wrote at the last install or
+# update ($1, in the install directory); with $2 = root, a record that is not
+# root's, or that others can write, is ignored (the system installers: in
+# earlier releases the install directory was the agent account's). Nothing to compare
+# when no manifest was read this run (a pinned digest, a custom URL,
+# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
+# the operator's way back to an older release.
+refuse_older_release() {
+    ror_record="$1"
+    ror_owner="${2:-}"
+    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+        return 0
+    fi
+    if [ "$ror_owner" = "root" ]; then
+        # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+    fi
+    ror_installed=$(head -n 1 "$ror_record" 2>/dev/null | tr -d '\r')
+    if ! is_release_version "$ror_installed"; then
+        return 0
+    fi
+    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+        return 0
+    fi
+    if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        return 0
+    fi
+    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
+    print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
+    return 1
+}
+
+# Record the version just installed ($1: the record's path in the install
+# directory), for the next run's refuse_older_release; removed when this run
+# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+record_release_version() {
+    rm -f "$1" || return 1
+    if [ -z "${RELEASE_VERSION:-}" ]; then
+        return 0
+    fi
+    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -518,6 +659,54 @@ install_verified_release_file() {
     if ! mv "$staging_dest" "$dest"; then
         rm -f "$staging_dest"
         return 1
+    fi
+    return 0
+}
+
+# Root acts by name inside the agent's install directory: it removes the
+# previous tree, unpacks the new one, makes the launcher link and sets modes.
+# A name root acts on in a directory another account can write is that
+# account's choice: a link there is followed (ln -sf writes inside the
+# directory a link names), and a hard link to a file of root's would be handed
+# over by a recursive chown. So the install directory is root's alone,
+# 0755, before any of it, and stays so: the agent only reads and runs what is
+# in it. Earlier releases gave it to the fivenines account, whose home
+# directory it is: an existing one is taken back here, and what that account
+# left in it stays, untouched. Refuses a link or anything but a directory at
+# the path itself.
+claim_install_dir() {
+    cid_dir="$1"
+    if [ -L "$cid_dir" ] || { [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; }; then
+        print_error "${cid_dir} is not a directory."
+        return 1
+    fi
+    if ! mkdir -p "$cid_dir" || ! chown 0:0 "$cid_dir" || ! chmod 755 "$cid_dir"; then
+        print_error "Could not make ${cid_dir} root's alone."
+        return 1
+    fi
+    return 0
+}
+
+# Unpack a verified agent tarball into the install directory claim_install_dir
+# made root's: the previous tree, and whatever stands at the launcher's name
+# (a file, a link, a directory), are removed first, so nothing found there is
+# followed; the new tree is root's (tar run as root keeps the archive's
+# owners otherwise), every file 0755, and the launcher a new link to its
+# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
+# executable at the expected path, 3 when the tree's owner, modes or link
+# cannot be set.
+install_agent_tree() {
+    iat_tarball="$1"
+    iat_dir="$2"
+    iat_name="$3"
+    rm -rf "${iat_dir:?}/${iat_name:?}" "${iat_dir:?}/fivenines_agent" || return 3
+    tar -xzf "$iat_tarball" -C "$iat_dir" || return 1
+    if [ ! -f "${iat_dir}/${iat_name}/${iat_name}" ] || [ -L "${iat_dir}/${iat_name}" ]; then
+        return 2
+    fi
+    if ! chown -R 0:0 "${iat_dir}/${iat_name}" || ! chmod -R 755 "${iat_dir}/${iat_name}" \
+        || ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        return 3
     fi
     return 0
 }
@@ -1566,40 +1755,40 @@ if ! verify_agent_tarball "$TARBALL_PATH" "$TARBALL_NAME"; then
     fi
     exit_with_error "Refusing to install an unverified agent tarball."
 fi
-
-# Remove old installation if it exists
-if [ -d "$AGENT_DIR" ]; then
-        print_warning "Removing previous installation..."
-        rm -rf "$AGENT_DIR"
+# The installed release is recorded root's in the install directory
+# (record_release_version); an older release than that one is refused.
+if ! refuse_older_release "${INSTALL_DIR}/release_version" root; then
+    rm -f "$TARBALL_PATH"
+    print_error "The previous agent is still installed and was not touched."
+    if [ "$SYSTEM_TYPE" = "openrc" ]; then
+        print_error "Restart it with: rc-service fivenines-agent start"
+    else
+        print_error "Restart it with: systemctl start fivenines-agent"
+    fi
+    exit_with_error "Refusing to replace the installed agent with an older release."
 fi
 
-# Also remove old single-binary format if present
-if [ -f "${INSTALL_DIR}/fivenines_agent" ]; then
-        print_warning "Removing old single-binary installation..."
-        rm -f "${INSTALL_DIR}/fivenines_agent"
-fi
-
-# Extract the tarball
+# The previous tree (and an old single-binary install at the launcher's
+# name) goes, the new one is root's, and the launcher at a fixed path for the
+# service is a new link, in an install directory root's alone
+# (claim_install_dir, install_agent_tree).
+claim_install_dir "$INSTALL_DIR" || exit_with_error "Could not prepare $INSTALL_DIR: nothing was replaced. Start the agent again (systemctl start fivenines-agent, or rc-service fivenines-agent start) and re-run this update."
 print_warning "Extracting agent to $INSTALL_DIR..."
-tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || exit_with_error "Failed to extract agent"
-
-# Clean up the tarball
+tree_rc=0
+install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
 rm -f "$TARBALL_PATH"
-
-# Verify extraction was successful
-if [ ! -f "$AGENT_EXECUTABLE" ]; then
-        exit_with_error "Agent executable not found after extraction at $AGENT_EXECUTABLE"
-fi
-
-# Create/update symlink at a fixed path for the systemd service
-ln -sf "$AGENT_EXECUTABLE" "${INSTALL_DIR}/fivenines_agent"
+case "$tree_rc" in
+        0) ;;
+        1) exit_with_error "Failed to extract agent" ;;
+        2) exit_with_error "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
+        *) exit_with_error "Could not set the owner, modes or launcher link of $AGENT_DIR" ;;
+esac
 
 # Remove old wrapper script if it exists
 rm -f "${INSTALL_DIR}/run_agent.sh"
 
-# Set permissions
-chown -R fivenines:fivenines "$INSTALL_DIR"
-chmod -R 755 "$AGENT_DIR"
+record_release_version "${INSTALL_DIR}/release_version" \
+  || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 
 # Heal installs set up before the config dir was owned by the agent user:
 # without ownership of /etc/fivenines_agent the agent can never persist
