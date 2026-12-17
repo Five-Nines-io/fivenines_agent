@@ -119,8 +119,8 @@ HEALTH_SMARTCTL_ARGS = ['-i', '-A', '-H', '-l', 'ssd']
 #   under -A when the drive has the Temperature log page; "<not available>"
 #   when the drive reports none). A device with
 #   neither page (a VMware, Hyper-V or QEMU virtual disk, a SAN LUN, a USB
-#   bridge read as SCSI) prints "0 C" from 6.6 on, scsiCheckIE's default
-#   (6.2 left the line out): 0 is no reading, never shipped;
+#   bridge read as SCSI) prints "0 C" from 6.5 on, scsiCheckIE's default
+#   (before 6.5 the line was left out): 0 is no reading, never shipped;
 # - an SSD's wear: scsiPrintSSMedia writes "Percentage used endurance
 #   indicator: <N>%" (smartmontools 6.3 on; 6.2 wrote "SS Media used
 #   endurance indicator: <N>%"), the SCSI equivalent of NVMe Percentage Used

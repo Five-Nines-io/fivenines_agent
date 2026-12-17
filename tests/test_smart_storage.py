@@ -1712,7 +1712,7 @@ def test_sas_drive_without_smart_is_still_scsi(monkeypatch):
 
 def test_virtual_disk_ships_no_zero_temperature(monkeypatch):
     """A QEMU, VMware or Hyper-V disk has neither an informational exceptions
-    nor a Temperature log page: smartctl 6.6+ prints scsiCheckIE's default,
+    nor a Temperature log page: smartctl 6.5+ prints scsiCheckIE's default,
     0 C (smartmontools 7.4 scsicmds.cpp line 2038, scsiprint.cpp 406-417).
     Shipped, every virtual disk would read 0 C."""
     info, _ = _run_sas(
