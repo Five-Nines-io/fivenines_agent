@@ -1622,6 +1622,59 @@ def test_parse_dpkg_status_keeps_multiarch_rows_at_different_versions():
     assert truncated is False
 
 
+def test_parse_dpkg_status_reads_the_source_identity():
+    """`Source: name (version)` gives the pair (#3251), with the host reader's
+    rule (packages.source_identity): only when that version differs from the
+    stanza's, never for a Source without a version or a folded one, and the
+    pair of the FIRST stanza of a (name, version). A folded field after the
+    Source line does not reach it."""
+    text = (
+        "Package: libldb2\nStatus: install ok installed\n"
+        "Source: samba (2:4.22.11+dfsg-0+deb13u3)\n"
+        "Version: 2:2.11.0+samba4.22.11+dfsg-0+deb13u3\n"
+        "Description: LDAP-like embedded database\n ldb is a LDAP-like database.\n"
+        "\n"
+        "Package: libldb2\nStatus: install ok installed\nArchitecture: i386\n"
+        "Source: samba\n (2:4.22.11+dfsg-0+deb13u3)\n"
+        "Version: 2:2.11.0+samba4.22.11+dfsg-0+deb13u3\n"
+        "\n"
+        "Package: libssl3t64\nStatus: install ok installed\nSource: openssl\n"
+        "Version: 3.5.9-1~deb13u1\n"
+        "\n"
+        "Package: samba-libs\nStatus: install ok installed\n"
+        "Source: samba (2:4.22.11+dfsg-0+deb13u3)\n"
+        "Version: 2:4.22.11+dfsg-0+deb13u3\n"
+        "\n"
+        "Package: vendor-tools\nStatus: install ok installed\n"
+        "Source: vendor\n (3.0-1)\nVersion: 3.1-1\n"
+    )
+    pkgs, truncated = _parse_dpkg_status(text)
+    assert pkgs == [
+        {
+            "name": "libldb2",
+            "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+            "ecosystem": None,
+            "source_name": "samba",
+            "source_version": "2:4.22.11+dfsg-0+deb13u3",
+        },
+        {"name": "libssl3t64", "version": "3.5.9-1~deb13u1", "ecosystem": None},
+        {
+            "name": "samba-libs",
+            "version": "2:4.22.11+dfsg-0+deb13u3",
+            "ecosystem": None,
+        },
+        {"name": "vendor-tools", "version": "3.1-1", "ecosystem": None},
+    ]
+    assert truncated is False
+
+
+def test_parse_apk_installed_never_carries_a_source_pair():
+    """apk records its origin (o:) but never a version unlike the package's,
+    and the server reads source fields only for Debian and Ubuntu."""
+    pkgs, _ = _parse_apk_installed("P:busybox\nV:1.36.1-r29\no:busybox\n")
+    assert pkgs == [{"name": "busybox", "version": "1.36.1-r29", "ecosystem": None}]
+
+
 def test_build_inventory_invalidates_client_on_daemon_error():
     """The uploader thread owns its per-thread docker client slot; a
     daemon-level failure must invalidate it so the NEXT job re-resolves the

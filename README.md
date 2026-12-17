@@ -1298,7 +1298,12 @@ The agent works without sudo, but these features will be unavailable (this is al
   to be scanned as if it were still installed -- on one Ubuntu 24.04 host,
   eleven removed kernel ABIs accounted for about 94% of the vulnerabilities
   reported, and no amount of `apt autoremove --purge` could clear them (agent
-  version **1.17.2+**)
+  version **1.17.2+**). A Debian/Ubuntu binary versioned unlike the source it
+  was built from (Debian 13's `libldb2` `2:2.11.0+samba4.22.11...`, built from
+  `samba` `2:4.22.11...`; an epoch-1 `bsdutils` from `util-linux`; a binNMU's
+  `+bN`) is reported with that source and its version, read from dpkg's
+  `Source:` field, because security advisories name the source and its
+  versions
 - APT state on Debian, Ubuntu and Proxmox VE (collected once the dashboard
   enables it): the repositories apt is configured with and whether each one's
   index is there and fresh, held packages, a pending reboot (including a newer
@@ -1617,7 +1622,9 @@ idiom -- records a package as `hold ok installed`, and agents before version
 froze at an old version, the ones most likely to carry a CVE, went unscanned
 while the image still rendered as clean. Packages awaiting trigger processing
 are scanned for the same reason. Entries that are removed but not purged stay
-excluded -- their files are gone.
+excluded -- their files are gone. A package whose `Source:` line names another
+version than its own (`Source: samba (2:4.22.11...)` on `libldb2`) is reported
+with that source and its version, as on a host.
 
 Because an image digest is immutable, each image is extracted **once, ever** --
 not once per tick. Completed digests are recorded on disk and survive a restart.

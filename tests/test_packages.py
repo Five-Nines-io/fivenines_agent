@@ -1,6 +1,8 @@
 """Tests for fivenines_agent.packages module."""
 
 import hashlib
+import os
+import shutil
 import subprocess
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -8,6 +10,7 @@ import pytest
 
 from fivenines_agent.debug import start_log_capture, stop_log_capture
 from fivenines_agent.packages import (
+    _DPKG_QUERYFORMAT,
     _DPKG_STATUS_ABSENT,
     _DPKG_STATUS_KNOWN,
     _get_packages_apk,
@@ -20,7 +23,9 @@ from fivenines_agent.packages import (
     get_installed_packages,
     get_packages_hash,
     packages_available,
+    source_identity,
 )
+from fivenines_agent.subprocess_utils import get_clean_env
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +141,7 @@ def test_get_packages_dpkg_success(mock_run, mock_env):
         "dpkg-query",
         "-W",
         "-f",
-        "${db:Status-Status}\t${Package}\t${Version}\n",
+        "${db:Status-Status}\t${Package}\t${Version}\t${Source}\n",
     ]
     assert args[1]["timeout"] == 30
 
@@ -359,8 +364,6 @@ def test_get_packages_dpkg_pins_the_locale(mock_run, mock_env):
         # A dropped field: what a dpkg that did not know ${db:Status-Status}
         # would print if it dropped the field instead of failing.
         "openssl\t3.0.11-1\n",
-        # An extra field.
-        "installed\topenssl\t3.0.11-1\tamd64\n",
         # The status field rendered empty.
         "\topenssl\t3.0.11-1\n",
         # An empty package name.
@@ -1180,6 +1183,302 @@ def test_get_installed_packages_exception(mock_dpkg, mock_which):
     assert result == []
 
 
+# --- source identity (#3251) ---
+
+_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "dpkg_source_identity")
+_DPKG_QUERY_OUT = os.path.join(_FIXTURES, "dpkg-query.out")
+
+# What _get_packages_dpkg makes of tests/fixtures/dpkg_source_identity/status,
+# whose dpkg-query output (dpkg-query.out) was recorded with Debian 13's own
+# dpkg-query 1.22.22 (trixie's dpkg and libraries, run with --admindir, the
+# debs checked against trixie's Packages SHA256) on 2026-12-17; Ubuntu 22.04's
+# 1.21.23 prints the same bytes. The bash, bsdutils, libldb2, libssl3t64,
+# libtalloc2 and openssl stanzas are trixie's and trixie-security's own amd64
+# ones; the vendor-* stanzas are the Source lines a third-party .deb could carry.
+_TRIXIE_PACKAGES = [
+    # A binNMU of a same-name source: +b10 is the binary's alone.
+    {
+        "name": "bash",
+        "version": "5.2.37-2+b10",
+        "source_name": "bash",
+        "source_version": "5.2.37-2",
+    },
+    # An epoch-1 binary of an epoch-0 source.
+    {
+        "name": "bsdutils",
+        "version": "1:2.41.5-0+deb13u1",
+        "source_name": "util-linux",
+        "source_version": "2.41.5-0+deb13u1",
+    },
+    # The bug: samba's CVEs compared with 2:2.11.0, a libldb2 version.
+    {
+        "name": "libldb2",
+        "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+        "source_name": "samba",
+        "source_version": "2:4.22.11+dfsg-0+deb13u3",
+    },
+    # `Source: openssl`, no version: the binary carries its source's.
+    {"name": "libssl3t64", "version": "3.5.9-1~deb13u1"},
+    # amd64 and i386 rows of one Multi-Arch: same package: one entry.
+    {
+        "name": "libtalloc2",
+        "version": "2:2.6.0+samba4.22.11+dfsg-0+deb13u3",
+        "source_name": "samba",
+        "source_version": "2:4.22.11+dfsg-0+deb13u3",
+    },
+    # No Source line at all.
+    {"name": "openssl", "version": "3.5.9-1~deb13u1"},
+    # `vendor-agent (2.0_rc1)`: outside dpkg's version grammar.
+    {"name": "vendor-agent", "version": "2.0-1"},
+    # `vendor ()`: no version.
+    {"name": "vendor-empty", "version": "1.0-1"},
+    # `vendor (1:)`: dpkg would refuse it, the server's grammar keeps it (it
+    # does not police the epoch), so it is sent: the agent mirrors what the
+    # server keeps, never more nor less.
+    {
+        "name": "vendor-epoch",
+        "version": "1.0-1",
+        "source_name": "vendor",
+        "source_version": "1:",
+    },
+    # A Source folded onto its next line: no pair.
+    {"name": "vendor-folded", "version": "3.1-1"},
+    # `vendor<TAB>(4.0-1)`: a tab is whitespace to the shape, as to the server.
+    {
+        "name": "vendor-tab",
+        "version": "4.1-1",
+        "source_name": "vendor",
+        "source_version": "4.0-1",
+    },
+    # `vendor` then ` (3.0-1)` on a continuation line: no pair.
+    {"name": "vendor-tools", "version": "3.1-1"},
+]
+
+
+def _recorded_dpkg_query_output():
+    with open(_DPKG_QUERY_OUT, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_reads_the_source_of_debian_13_binaries(mock_run, mock_env):
+    """The real dpkg-query output of a Debian 13 database: a pair for each
+    binary versioned unlike its source (binNMU and epoch included), none for a
+    binary carrying its source's version, and none -- never a failed read --
+    for a Source line the agent cannot read: that package is still sent."""
+    mock_run.return_value = MagicMock(
+        returncode=0, stdout=_recorded_dpkg_query_output()
+    )
+    assert _get_packages_dpkg() == _TRIXIE_PACKAGES
+
+
+_LIVE_DPKG_QUERY = shutil.which("dpkg-query")
+
+
+def _admindir(tmp_path):
+    admindir = tmp_path / "dpkg"
+    (admindir / "updates").mkdir(parents=True)
+    (admindir / "info").mkdir()
+    (admindir / "available").write_text("")
+    with open(os.path.join(_FIXTURES, "status"), encoding="utf-8") as f:
+        (admindir / "status").write_text(f.read())
+    return str(admindir)
+
+
+@pytest.mark.skipif(_LIVE_DPKG_QUERY is None, reason="no dpkg-query on PATH")
+def test_live_dpkg_query_prints_the_recorded_output(tmp_path):
+    """The recording is what dpkg itself prints: re-asked of the dpkg-query on
+    this machine (the CI runner's) for the same database, with the agent's own
+    format string and environment."""
+    result = subprocess.run(
+        [
+            _LIVE_DPKG_QUERY,
+            "--admindir",
+            _admindir(tmp_path),
+            "-W",
+            "-f",
+            _DPKG_QUERYFORMAT,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=get_clean_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == _recorded_dpkg_query_output()
+
+
+@pytest.mark.skipif(_LIVE_DPKG_QUERY is None, reason="no dpkg-query on PATH")
+def test_live_dpkg_query_aborts_on_its_own_source_fields(tmp_path):
+    """Why the raw ${Source} is read and not dpkg's virtual ${source:Package} /
+    ${source:Version}: one Source version dpkg cannot parse (vendor-agent's
+    `2.0_rc1`) makes dpkg-query exit non-zero for the WHOLE listing, which
+    would blind every host carrying such a third-party package."""
+    result = subprocess.run(
+        [
+            _LIVE_DPKG_QUERY,
+            "--admindir",
+            _admindir(tmp_path),
+            "-W",
+            "-f",
+            "${Package}\t${source:Package}\t${source:Version}\n",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=get_clean_env(),
+    )
+    assert result.returncode != 0
+    assert "bad syntax" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "source, version, expected",
+    [
+        # Debian 13's samba split, its epoch-1 util-linux binary, a binNMU.
+        (
+            "samba (2:4.22.11+dfsg-0+deb13u3)",
+            "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+            ("samba", "2:4.22.11+dfsg-0+deb13u3"),
+        ),
+        (
+            "util-linux (2.41.5-0+deb13u1)",
+            "1:2.41.5-0+deb13u1",
+            ("util-linux", "2.41.5-0+deb13u1"),
+        ),
+        ("bash (5.2.37-2)", "5.2.37-2+b10", ("bash", "5.2.37-2")),
+        # No version named: the binary carries its source's.
+        ("openssl", "3.5.9-1~deb13u1", None),
+        ("", "3.5.9-1~deb13u1", None),
+        ("   ", "3.5.9-1~deb13u1", None),
+        # The same version: nothing to say (the server would drop it).
+        ("foo (2.0-1)", "2.0-1", None),
+        # ... even when the binary's version is padded, which the server strips
+        # (Ruby's strip set, NUL included) before comparing.
+        ("foo (2.0-1)", " 2.0-1\t", None),
+        ("foo (2.0-1)", "2.0-1\x00", None),
+        ("foo (2.0-1)", "\x00 2.0-1 \x00", None),
+        # The shape: padding around and between the parts is fine.
+        ("  foo   (1.0)  ", "2.0", ("foo", "1.0")),
+        ("foo\t(1.0)", "2.0", ("foo", "1.0")),
+        # Anything else is no pair.
+        ("foo (1.0", "2.0", None),
+        ("foo (1.0) extra", "2.0", None),
+        ("(1.0)", "2.0", None),
+        ("foo ()", "2.0", None),
+        ("foo ( 1.0 )", "2.0", None),
+        ("foo (1.0 2)", "2.0", None),
+        ("foo(1.0)", "2.0", None),
+        ("foo\u00a0(1.0)", "2.0", None),
+        # The server's version grammar: a digit first, then [A-Za-z0-9.+~:-].
+        ("foo (a1.0)", "2.0", None),
+        ("foo (1.0_rc1)", "2.0", None),
+        ("foo (1.0\u00e9)", "2.0", None),
+        ("foo (1:)", "2.0", ("foo", "1:")),
+        # The server's name grammar: [A-Za-z0-9] first, then [A-Za-z0-9+._-]
+        # (capitals and `_` are Alpine's widening, kept by the server).
+        ("-foo (1.0)", "2.0", None),
+        ("caf\u00e9 (1.0)", "2.0", None),
+        ("foo/bar (1.0)", "2.0", None),
+        ("Foo_bar+1.x (1.0)", "2.0", ("Foo_bar+1.x", "1.0")),
+    ],
+)
+def test_source_identity(source, version, expected):
+    pair = source_identity(source, version)
+    if expected is None:
+        assert pair == {}
+    else:
+        assert pair == {"source_name": expected[0], "source_version": expected[1]}
+
+
+def test_source_identity_bounds_each_part_at_the_servers_200_characters():
+    name = "a" * 200
+    ver = "1" * 200
+    assert source_identity(f"{name} ({ver})", "2.0") == {
+        "source_name": name,
+        "source_version": ver,
+    }
+    assert source_identity(f"{name}a ({ver})", "2.0") == {}
+    assert source_identity(f"{name} ({ver}1)", "2.0") == {}
+
+
+@pytest.mark.parametrize(
+    "stdout, expected",
+    [
+        # The pre-#3251 line, without the Source column, is still read.
+        ("installed\tbash\t5.2.21-2\n", [{"name": "bash", "version": "5.2.21-2"}]),
+        # An empty Source column: no pair.
+        ("installed\tbash\t5.2.21-2\t\n", [{"name": "bash", "version": "5.2.21-2"}]),
+        # Everything after the third tab is the Source, tabs included.
+        (
+            "installed\tbash\t5.2.21-2\tbash\t(5.2.21-1)\textra\n",
+            [{"name": "bash", "version": "5.2.21-2"}],
+        ),
+        # A config-files package's folded Source is skipped with it.
+        (
+            "config-files\ttelnet\t0.17\tinetutils\n (2:2.6-3)\n"
+            "installed\tbash\t5.2.21-2\n",
+            [{"name": "bash", "version": "5.2.21-2"}],
+        ),
+        # The first row of a (name, version) is kept, pair included; a fold on
+        # a later twin does not reach it.
+        (
+            "installed\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\n"
+            "installed\tlibfoo1\t2.0-1+b1\tfoo\n (2.0-1)\n",
+            [
+                {
+                    "name": "libfoo1",
+                    "version": "2.0-1+b1",
+                    "source_name": "foo",
+                    "source_version": "2.0-1",
+                }
+            ],
+        ),
+        # After a line WITHOUT the Source column, a padded line is a package,
+        # as it always was.
+        (
+            "installed\tbash\t5.2.21-2\n  installed \t openssl \t 3.0.11-1 \n",
+            [
+                {"name": "bash", "version": "5.2.21-2"},
+                {"name": "openssl", "version": "3.0.11-1"},
+            ],
+        ),
+    ],
+)
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_source_column(mock_run, mock_env, stdout, expected):
+    mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+    assert _get_packages_dpkg() == expected
+
+
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_folded_source_never_forges_a_package(mock_run, mock_env):
+    """A Source is whatever a .deb's control file says. Folded, its next lines
+    come out of dpkg-query starting with whitespace, and however they read --
+    here exactly like a package row -- they are the rest of that Source."""
+    mock_run.return_value = MagicMock(
+        returncode=0,
+        stdout="installed\tevil\t1.0\tevil (0.9)\n installed\tfake\t9.9\t\n",
+    )
+    assert _get_packages_dpkg() == [{"name": "evil", "version": "1.0"}]
+
+
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_leading_continuation_is_still_a_malformed_line(
+    mock_run, mock_env
+):
+    """Nothing to continue before the first row: the line is judged as a row,
+    and a row it is not."""
+    mock_run.return_value = MagicMock(
+        returncode=0, stdout=" (1.0)\ninstalled\tbash\t5.2.21-2\t\n"
+    )
+    assert _get_packages_dpkg() == []
+
+
 # --- get_packages_hash ---
 
 
@@ -1199,6 +1498,79 @@ def test_get_packages_hash_empty():
 def test_get_packages_hash_deterministic():
     packages = [{"name": "a", "version": "1"}, {"name": "b", "version": "2"}]
     assert get_packages_hash(packages) == get_packages_hash(packages)
+
+
+# The two vectors fivenines_server pins for its SQL restatement of this hash
+# (Osv::FamilyRescan.agent_packages_hash_sql, spec/services/osv/family_rescan_spec.rb
+# "recomputes the agent's packages_hash exactly" and "... of an inventory
+# carrying source identities"). The server proves a host's stored inventory
+# current by recomputing the hash from it: change the formula here and every
+# Debian host reads unproven there. Same inputs, same hex, in both repos.
+_SERVER_VECTOR_WITHOUT_SOURCES = (
+    [
+        {"name": "libc6", "version": "2.36-9+deb12u4"},
+        {"name": "tzdata", "version": "2024a-0+deb12u1"},
+        {"name": "zlib1g", "version": "1:1.3.dfsg+really1.3.1-1+b1"},
+        {"name": "caf\u00e9", "version": "1.0~r\u00e9c-1"},
+    ],
+    "d3f4e57139e3cd0e38202e2f0fbd0f7d574ad54184c47252cb8affed80cd4714",
+)
+_SERVER_VECTOR_WITH_SOURCES = (
+    [
+        {"name": "libc6", "version": "2.36-9+deb12u4"},
+        {
+            "name": "libldb2",
+            "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+            "source_name": "samba",
+            "source_version": "2:4.22.11+dfsg-0+deb13u3",
+        },
+        {
+            "name": "libbrotli1",
+            "version": "1.0.9-2+b6",
+            "source_name": "brotli",
+            "source_version": "1.0.9-2",
+        },
+        {"name": "caf\u00e9", "version": "1.0~r\u00e9c-1"},
+    ],
+    "ab5f32c2b0daf867a96309bad348d13904f64a951e90112b646320ae5b840c5a",
+)
+
+
+@pytest.mark.parametrize(
+    "packages, expected",
+    [_SERVER_VECTOR_WITHOUT_SOURCES, _SERVER_VECTOR_WITH_SOURCES],
+)
+def test_get_packages_hash_matches_the_servers_vectors(packages, expected):
+    assert get_packages_hash(packages) == expected
+
+
+def test_get_packages_hash_line_of_a_package_carrying_its_source():
+    """`name=version<TAB>source_name=source_version<NEWLINE>`, and only for a
+    package carrying both fields."""
+    packages = [
+        {
+            "name": "libldb2",
+            "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+            "source_name": "samba",
+            "source_version": "2:4.22.11+dfsg-0+deb13u3",
+        },
+        {"name": "openssl", "version": "3.5.9-1~deb13u1"},
+        {"name": "half", "version": "1.0", "source_name": "x"},
+    ]
+    expected = hashlib.sha256(
+        b"libldb2=2:2.11.0+samba4.22.11+dfsg-0+deb13u3"
+        b"\tsamba=2:4.22.11+dfsg-0+deb13u3\n"
+        b"openssl=3.5.9-1~deb13u1\n"
+        b"half=1.0\n"
+    ).hexdigest()
+    assert get_packages_hash(packages) == expected
+
+
+def test_get_packages_hash_moves_when_a_source_pair_appears():
+    """An inventory that starts carrying its pairs is another inventory: the
+    host is pushed again once, not deduplicated against its old stamp."""
+    stripped = [{"name": p["name"], "version": p["version"]} for p in _TRIXIE_PACKAGES]
+    assert get_packages_hash(_TRIXIE_PACKAGES) != get_packages_hash(stripped)
 
 
 # --- T9: Windows registry-based software inventory ---

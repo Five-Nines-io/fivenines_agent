@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 
@@ -148,7 +149,87 @@ _DPKG_STATUS_ABSENT = frozenset({"not-installed", "config-files"})
 # substitutes nothing at all -- so the line arrives with an EMPTY status rather
 # than an error. _parse_dpkg_line rejects that and the read fails, which is why
 # the empty-status case below is a hard error and not a skip.
-_DPKG_QUERYFORMAT = "${db:Status-Status}\t${Package}\t${Version}\n"
+#
+# ${Source} is the package's RAW Source field (#3251, see source_identity), last
+# on the line so a tab inside it cannot shift the other fields. Empty when the
+# package has none, which is what a package built from a source of its own name
+# and version carries. A plain control field, so every dpkg-query prints it.
+# Deliberately NOT dpkg's virtual ${source:Package} / ${source:Version} fields,
+# although every dpkg this reader accepts has them (dpkg 1.16.2, 2012, per its
+# changelog, before the 1.17.11 the status column needs; Ubuntu 20.04, the
+# oldest Debian-family release the matrix tests, ships 1.19.7): measured on
+# dpkg 1.21.23 and on Debian 13's 1.22.22, ONE stanza whose Source names a
+# version dpkg cannot parse (`Source: foo (1:)`, `foo ()`, `foo (1.0_x)`) makes
+# dpkg-query print "version ... has bad syntax" and exit 2 for the WHOLE
+# listing, where this format lists every package and leaves that one without a
+# source.
+_DPKG_QUERYFORMAT = "${db:Status-Status}\t${Package}\t${Version}\t${Source}\n"
+
+# A binary versioned unlike its source (#3251): Debian 13's libldb2 is
+# 2:2.11.0+samba4.22.11+dfsg-0+deb13u3, built from samba 2:4.22.11+dfsg-0+deb13u3,
+# and OSV's Debian and Ubuntu advisories name the SOURCE and its versions. dpkg
+# records that as `Source: samba (2:4.22.11+dfsg-0+deb13u3)`, a version in
+# parentheses exactly when the binary's differs (a binNMU's `+bN` included);
+# `Source: name` alone, or no Source at all, means the binary carries its
+# source's version. The shape is the server's own status-file parser's
+# (Tools::PackageDb::Dpkg, /\A(\S+)\s+\((\S+)\)\z/), ASCII classes as Ruby's.
+_DPKG_SOURCE_FIELD = re.compile(r"(\S+)\s+\((\S+)\)", re.ASCII)
+# What the server keeps (Osv::BinaryMaps::Writer.clean_name / clean_version,
+# applied by Osv::PackageSource.fields): dpkg's package-name and version
+# grammars, 1 to 200 characters each. A pair the server would drop must not be
+# sent: the stored payload would lose it, the hash the server recomputes from it
+# (Osv::FamilyRescan.agent_packages_hash_sql) would never equal this agent's,
+# and the host would read as unproven and be re-pushed every cycle.
+_SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._\-]*")
+_SOURCE_VERSION = re.compile(r"[0-9][A-Za-z0-9.+~:\-]*")
+_SOURCE_FIELD_MAX = 200
+# Ruby's String#strip set (NUL and ASCII whitespace), which the server applies
+# to the binary's version before comparing the source's with it.
+_RUBY_STRIP = "\x00\t\n\v\f\r "
+
+
+def _stripped(value):
+    """*value* stripped of Python's whitespace and of Ruby's strip set, until
+    neither removes anything: never less than the server's `strip`, so a pair
+    the server would find equal to the binary's version is never sent."""
+    while True:
+        bare = value.strip().strip(_RUBY_STRIP)
+        if bare == value:
+            return value
+        value = bare
+
+
+def source_identity(source_field, version):
+    """{"source_name", "source_version"} for a package dpkg says was built from
+    a source at ANOTHER version than its own, or {} (#3251).
+
+    *source_field* is the raw Source field (`samba (2:4.22.11+dfsg-0+deb13u3)`,
+    `openssl`, or empty), *version* the binary's version as sent. Both fields or
+    neither, and only when the source's version differs from the binary's
+    (exact strings: a binNMU `1.0-1+b1` built from `1.0-1` is such a pair).
+    Anything else is no pair, never an error: a Source without a version, a
+    malformed one, or one outside the grammar the server keeps. Shared by the
+    host reader and the Docker image reader, so the two cannot drift.
+
+    No pair is not neutral: from an agent that sends any pair, the server reads
+    a package without one as built from its own version (dpkg's word), so an
+    unreadable Source costs that ONE package the comparison every package had
+    before #3251, never the read.
+    """
+    match = _DPKG_SOURCE_FIELD.fullmatch(source_field.strip())
+    if match is None:
+        return {}
+    name, source_version = match.group(1), match.group(2)
+    if len(name) > _SOURCE_FIELD_MAX or len(source_version) > _SOURCE_FIELD_MAX:
+        return {}
+    if not _SOURCE_NAME.fullmatch(name):
+        return {}
+    if not _SOURCE_VERSION.fullmatch(source_version):
+        return {}
+    if source_version in (version, _stripped(version)):
+        return {}
+    return {"source_name": name, "source_version": source_version}
+
 
 # Stands in for a status field that rendered empty, so the rejection can name
 # the cause. Deliberately not a member of _DPKG_STATUS_KNOWN: it still fails the
@@ -157,18 +238,25 @@ _DPKG_STATUS_MISSING = "<empty>"
 
 
 def _parse_dpkg_line(line):
-    """STATUS<TAB>NAME<TAB>VERSION -> (status, name, version).
+    """STATUS<TAB>NAME<TAB>VERSION<TAB>SOURCE -> (status, name, version, source).
 
-    Returns None when the line is not exactly that shape; the caller then
-    discards the WHOLE read, so this has no lenient path -- see
-    _get_packages_dpkg. An empty VERSION is accepted here and judged by the
-    caller instead: dpkg prints no version for a package it only knows about,
-    and only the status says whether that is legal.
+    SOURCE is the raw Source field (_DPKG_QUERYFORMAT), returned as printed and
+    judged by source_identity alone: everything after the third tab, tabs
+    included, so a Source carrying a tab costs its own pair, never the read.
+    The pre-#3251 line without it (STATUS<TAB>NAME<TAB>VERSION) is still read,
+    with None for its source.
+
+    Returns None when the line is not that shape; the caller then discards the
+    WHOLE read, so this has no lenient path -- see _get_packages_dpkg. An empty
+    VERSION is accepted here and judged by the caller instead: dpkg prints no
+    version for a package it only knows about, and only the status says
+    whether that is legal.
     """
-    fields = line.split("\t")
-    if len(fields) != 3:
+    fields = line.split("\t", 3)
+    if len(fields) < 3:
         return None
-    status, name, version = (field.strip() for field in fields)
+    source = fields[3] if len(fields) == 4 else None
+    status, name, version = (field.strip() for field in fields[:3])
     if not name:
         return None
     if not status:
@@ -178,8 +266,8 @@ def _parse_dpkg_line(line):
         # that host arrives shaped correctly with an empty first field. Telling
         # that operator "malformed line" would send them hunting a corrupt
         # database instead of an unsupported dpkg.
-        return _DPKG_STATUS_MISSING, name, version
-    return status, name, version
+        return _DPKG_STATUS_MISSING, name, version, source
+    return status, name, version, source
 
 
 def _log_rejected_dpkg_line(reason, line):
@@ -258,6 +346,16 @@ def _get_packages_dpkg():
         log(f"dpkg-query failed: {result.stderr[:_LOG_LINE_CHARS]!r}", "error")
         return []
     packages = {}
+    # deb822 folds a field over lines that start with a space or a tab, and
+    # dpkg-query prints a folded Source as it is stored, newlines included
+    # (measured on 1.22.22: `Source:` with its value on the next line prints an
+    # empty first line). So after a line that carried the Source column, a line
+    # starting with whitespace is the rest of that Source: it is skipped, and the
+    # package it belongs to keeps no pair. Never read as a package of its own:
+    # dpkg prints every record from its status word, and a Source is whatever a
+    # .deb's control file says.
+    folding = False
+    folded_key = None
     for line in result.stdout.splitlines():
         # `not line`, NOT `not line.strip()`. splitlines() never yields a line
         # containing its own terminator, so the only genuinely blank line is the
@@ -268,11 +366,20 @@ def _get_packages_dpkg():
         # deleted findings. Let the parser judge anything with content in it.
         if not line:
             continue
+        if folding and line[0] in " \t":
+            if folded_key is not None:
+                entry = packages[folded_key]
+                entry.pop("source_name", None)
+                entry.pop("source_version", None)
+                folded_key = None
+            continue
         parsed = _parse_dpkg_line(line)
         if parsed is None:
             _log_rejected_dpkg_line("malformed line", line)
             return []
-        status, name, version = parsed
+        status, name, version, source = parsed
+        folding = source is not None
+        folded_key = None
         # A status outside dpkg's closed vocabulary means dpkg is not answering
         # the question we asked. Keeping the line would put a package of unknown
         # provenance on the CVE surface and dropping it would delete findings,
@@ -298,8 +405,17 @@ def _get_packages_dpkg():
         # the two rows apart -- they are one package. Same rule, same reason as
         # _get_packages_rpm. Genuinely different versions of one name (several
         # kernels) keep their own rows: an old vulnerable kernel still installed
-        # is still a finding.
-        packages[(name, version)] = {"name": name, "version": version}
+        # is still a finding. The FIRST row of a (name, version) is kept, source
+        # pair included: one version of one package is one upload of one
+        # source, so the rows agree, and dpkg lists them in a fixed order.
+        key = (name, version)
+        if key not in packages:
+            packages[key] = {
+                "name": name,
+                "version": version,
+                **source_identity(source or "", version),
+            }
+            folded_key = key
     return list(packages.values())
 
 
@@ -580,9 +696,26 @@ def get_installed_packages():
         return []
 
 
+def _hash_line(package):
+    """One package's line: `name=version`, then `\tsource_name=source_version`
+    when the package carries its source identity (#3251), then a newline."""
+    line = f"{package['name']}={package['version']}"
+    if "source_name" in package and "source_version" in package:
+        line += f"\t{package['source_name']}={package['source_version']}"
+    return line + "\n"
+
+
 def get_packages_hash(packages):
-    """Compute SHA256 hash of package list for delta optimization."""
-    content = "".join(f"{p['name']}={p['version']}\n" for p in packages)
+    """Compute SHA256 hash of package list for delta optimization.
+
+    The server recomputes it from the payload it stored
+    (Osv::FamilyRescan.agent_packages_hash_sql) to prove a host's inventory
+    current, so the formula is a contract: sha256 (lowercase hex) of the UTF-8
+    lines in the payload's order. A package without a source pair hashes as it
+    did before #3251, so an older agent's inventory and this one's agree
+    wherever no binary is versioned unlike its source.
+    """
+    content = "".join(_hash_line(p) for p in packages)
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
