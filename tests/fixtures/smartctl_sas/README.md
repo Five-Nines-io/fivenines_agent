@@ -17,7 +17,7 @@ Sources (smartmontools, `smartmontools/` directory of the GitHub mirror):
 | `ssd_ok_smartctl62.out` | 6.2 | SAS SSD on CentOS 7.0-7.3's smartctl: `SS Media used endurance indicator: 7%` |
 | `hdd_test_bit.out` | 7.4 | SAS HDD, `Failure prediction threshold exceeded (false) [asc=5d, ascq=ff]`: the IE mode page TEST bit, ships WARNING |
 | `hdd_warning_selftest.out` | 7.4 | SAS HDD, `Warning - background self-test failed [asc=b, ascq=3]`, ships WARNING |
-| `hdd_asc35.out` | none (hypothetical) | SAS HDD, `Enclosure services failure [asc=35, ascq=0]`. No smartctl from 6.2 to 7.5 prints it: `scsiGetIEString` names asc 0x0B and 0x5D only, and prints no line for any other asc. The file guards a later smartctl, or a patched one, that names more: the status ships WARNING, never the text, which the server would read as FAILED |
+| `hdd_asc35.out` | none (hypothetical) | SAS HDD, `Enclosure services failure [asc=35, ascq=0]`. No smartctl from 6.2 to 7.5 prints it: `scsiGetIEString` names asc 0x0B and 0x5D only, and for any other asc `scsiGetSmartData` prints `SMART Health Status: OK` (when the drive has the IE mode page, else no line), so such a drive reads PASSED today. The file guards a later smartctl, or a patched one, that names more: the status ships WARNING, never the text, which the server would read as FAILED |
 
 `hdd_test_bit.out`, `hdd_warning_selftest.out` and `hdd_asc35.out` are
 `hdd_ok.out` with another drive's identity, temperature and status line.

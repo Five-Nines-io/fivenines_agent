@@ -1654,6 +1654,8 @@ def test_sas_drive_ships_verdict_temperature_and_wear(monkeypatch, fixture, expe
         # up to 7.3 (strs_for_asc_5d), one with a colon
         "MEDIA FAILURE PREDICTION THRESHOLD EXCEEDED [asc=5d, ascq=1]",
         "FAILURE PREDICTION THRESHOLD EXCEEDED: ascq=0x4 [asc=5d, ascq=4]",
+        # an ascq no table names, the one just below the TEST bit's
+        "FAILURE PREDICTION THRESHOLD EXCEEDED: ascq=0xfe [asc=5d, ascq=fe]",
     ],
 )
 def test_a_predicted_sas_failure_ships_failed(monkeypatch, status):
@@ -1701,7 +1703,13 @@ def test_any_other_sas_exception_ships_warning(monkeypatch, status):
 
 @pytest.mark.parametrize(
     "status",
-    ["", "O", "Failure prediction threshold exceeded", "Failure prediction [asc=5d"],
+    [
+        "",
+        "O",
+        "Failure prediction threshold exceeded",
+        "Failure prediction [asc=5d",
+        "Failure prediction threshold exceeded [asc=5d, ascq=0",
+    ],
 )
 def test_an_empty_or_cut_sas_verdict_ships_no_verdict(monkeypatch, status):
     """smartctl writes OK or "<text> [asc=.., ascq=..]" (6.2 to 7.5); any
