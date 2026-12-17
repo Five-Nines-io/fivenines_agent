@@ -672,6 +672,7 @@ jobs:
             ci/test-signing.sh \
             ci/test-32bit-userland.sh \
             ci/test-sudo-mail.sh \
+            ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/requirements/compile.sh
 
@@ -682,6 +683,12 @@ jobs:
       # drifted copy of those in one installer is a security regression.
       - name: Verify shared functions are in sync
         run: sh ci/build-scripts.sh --check
+
+      # The copy of a Proxmox VE node's Ceph client settings the system
+      # installers write for the agent (fivenines_server#3011): the real
+      # function on PVE 8 and PVE 5 files, chown stubbed.
+      - name: Verify the Proxmox VE Ceph configuration copy
+        run: sh ci/test-pve-ceph-conf.sh
 
       # ci/test-signing.sh only fakes getconf; the installers' 32-bit userland
       # refusal (#170) rests on the real one printing 32 under a 64-bit kernel.
@@ -703,6 +710,15 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: sh ci/test-sudo-mail.sh
+
+      # The same copies read by the real ceph-conf and ceph CLI (Debian 12's
+      # ceph-common, in a container): they parse, name the monitors, send the
+      # key lookup to /etc/ceph rather than /etc/pve/priv, and monitors that no
+      # longer answer give the error the agent reports as unreachable.
+      - name: Verify the Proxmox VE Ceph configuration copy with real ceph
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: sh ci/test-pve-ceph-conf.sh --ceph-conf
 
   # Distro regression testing
   test-distro-matrix:

@@ -1182,6 +1182,137 @@ detect_system() {
   fi
 }
 
+# Ceph on Proxmox VE (fivenines_server#3011): the cluster's configuration is
+# /etc/pve/ceph.conf (/etc/ceph/ceph.conf links to it), and pmxcfs serves every
+# file there root:www-data 0640 whatever chmod says, so the agent's account
+# cannot read it -- and the www-data group is no way out: it also reads the
+# nodes' TLS private keys (/etc/pve/nodes/*/pve-ssl.key, pve-www.key). Root
+# copies what a Ceph CLIENT reads into the agent's config directory instead,
+# where the agent finds it (fivenines_agent/ceph.py, when the dashboard sends
+# no config path and the default one is unreadable): the fsid, the monitors
+# (mon_host, and the legacy [mon.<id>] mon_addr), the auth_* and ms_* settings
+# a client uses. Only those keys, named one by one: never a keyring path (PVE
+# puts `keyring = /etc/pve/priv/$cluster.$name.keyring` in [client], in
+# [global] on PVE 5, and ceph would then look for client.fivenines' key where
+# the agent cannot read), nor any other setting. A ceph.conf holds no secret,
+# and this one holds none of the keys that could name one (key, keyfile).
+# Rewritten by every install and update, so a change of monitors reaches it
+# with the next update; removed when the node no longer has a ceph.conf.
+#
+# Never writes over, nor removes, a file at that name whose first line is not
+# the marker below (a copy the operator made by hand). Root acts by name in a
+# directory of the agent's account, so the directory is root's alone for the
+# duration (as for import_user_state): no process of that account can put a
+# link or a FIFO where root reads or writes. A host without the source and
+# without a copy is not touched at all. A copy that cannot be made is a
+# warning: the agent runs without it. Returns 1 only when the directory could
+# not be given back to the account.
+write_pve_ceph_conf() {
+    pcc_src="$1"
+    pcc_dir="$2"
+    pcc_owner="$3"
+    pcc_dest="${pcc_dir}/pve_ceph.conf"
+    pcc_marker="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewritten by every install and update."
+    if [ ! -e "$pcc_src" ] && [ ! -e "$pcc_dest" ] && [ ! -L "$pcc_dest" ]; then
+        return 0
+    fi
+    if [ -L "$pcc_dir" ] || [ ! -d "$pcc_dir" ]; then
+        print_warning "${pcc_dir} is not a directory: no copy of the Proxmox VE Ceph configuration was written."
+        return 0
+    fi
+    if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
+        print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
+        if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
+            print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
+            return 1
+        fi
+        return 0
+    fi
+    pcc_ours=1
+    if [ -L "$pcc_dest" ] || { [ -e "$pcc_dest" ] && [ ! -f "$pcc_dest" ]; }; then
+        pcc_ours=0
+    elif [ -f "$pcc_dest" ] && [ "$(head -c 200 "$pcc_dest" | head -n 1)" != "$pcc_marker" ]; then
+        pcc_ours=0
+    fi
+    if [ "$pcc_ours" = "0" ]; then
+        print_warning "${pcc_dest} was not written by this installer: left as it is."
+    elif [ ! -e "$pcc_src" ]; then
+        if rm -f "$pcc_dest"; then
+            print_success "Removed ${pcc_dest}: this node has no Ceph configuration any more."
+        fi
+    elif [ ! -f "$pcc_src" ] || [ ! -r "$pcc_src" ]; then
+        print_warning "${pcc_src} cannot be read: no copy of the Proxmox VE Ceph configuration was written."
+    elif ! pcc_body=$(awk '
+        function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+        # A quoted value is kept with its quotes; an unquoted one ends at a
+        # comment (# or ;), as ceph reads it.
+        function value_of(v,   q, c) {
+            v = trim(v)
+            q = substr(v, 1, 1)
+            if (q == "\"" || q == "\047") {
+                c = index(substr(v, 2), q)
+                return c ? substr(v, 1, c + 1) : ""
+            }
+            c = match(v, /[#;]/)
+            if (c) v = substr(v, 1, c - 1)
+            return trim(v)
+        }
+        BEGIN {
+            n = split("fsid mon_host mon_dns_srv_name auth_client_required auth_cluster_required auth_service_required auth_supported ms_bind_ipv4 ms_bind_ipv6 ms_bind_msgr1 ms_bind_msgr2 ms_client_mode ms_cluster_mode ms_service_mode ms_mon_client_mode ms_mon_cluster_mode ms_mon_service_mode", w, " ")
+            for (i = 1; i <= n; i++) keep[w[i]] = 1
+        }
+        {
+            line = $0
+            while (line ~ /\\$/ && (getline more) > 0) line = substr(line, 1, length(line) - 1) more
+            line = trim(line)
+            if (line == "" || line ~ /^[#;]/) next
+            if (substr(line, 1, 1) == "[") {
+                c = index(line, "]")
+                sec = c ? trim(substr(line, 2, c - 2)) : ""
+                next
+            }
+            c = index(line, "=")
+            if (!c) next
+            # ceph reads a space in a key as an underscore (PVE 5 wrote
+            # "mon addr"), and a dash too.
+            key = trim(substr(line, 1, c - 1))
+            gsub(/[ \t-]+/, "_", key)
+            val = value_of(substr(line, c + 1))
+            if (val == "") next
+            if (sec == "global" && (key in keep)) {
+                g[++ng] = key " = " val
+                if (key == "mon_host") mons = 1
+            } else if (sec ~ /^mon\.[A-Za-z0-9_.-]+$/ && key == "mon_addr") {
+                if (!(sec in seen)) { seen[sec] = 1; order[++nm] = sec }
+                addr[sec] = val
+                mons = 1
+            }
+        }
+        END {
+            if (!mons) exit 3
+            print "# Written as root from /etc/pve/ceph.conf, which only root and www-data"
+            print "# can read: what a client needs (no keyring path, no other setting)."
+            print "# After a change of monitors, run the agent update again."
+            print "[global]"
+            for (i = 1; i <= ng; i++) print "\t" g[i]
+            for (i = 1; i <= nm; i++) printf "[%s]\n\tmon_addr = %s\n", order[i], addr[order[i]]
+        }' "$pcc_src"); then
+        print_warning "${pcc_src} names no monitor: no copy of the Proxmox VE Ceph configuration was written."
+    elif ! rm -f "$pcc_dest" \
+        || ! (set -C && umask 077 && printf '%s\n%s\n' "$pcc_marker" "$pcc_body" > "$pcc_dest") \
+        || ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dest" || ! chmod 600 "$pcc_dest"; then
+        rm -f "$pcc_dest"
+        print_warning "Could not write ${pcc_dest}: the agent cannot read the Proxmox VE Ceph configuration."
+    else
+        print_success "Wrote ${pcc_dest}: the Ceph monitors of this Proxmox VE node, for the agent."
+    fi
+    if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
+        print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
+        return 1
+    fi
+    return 0
+}
+
 setup_selinux_contexts() {
   # Detect SELinux mode using getenforce (part of libselinux-utils, guaranteed
   # on every SELinux system). Falls back to sestatus if getenforce is missing.
@@ -2521,6 +2652,11 @@ if [ "$FROM_USER" = "1" ]; then
   trap 'exit_with_contact "Interrupted."' INT TERM HUP
   import_user_state || exit_with_contact "Could not carry the state of $FROM_USER_NAME's agent over."
 fi
+
+# Ceph on Proxmox VE: a copy of the cluster's client settings the agent can
+# read, before the service starts (write_pve_ceph_conf; nothing elsewhere).
+write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
+  || exit_with_contact "Could not give /etc/fivenines_agent back to the fivenines account: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run."
 
 # Before the service starts, so the agent's first capability probe sees them.
 # A file this run may create where there was none is recorded before it is

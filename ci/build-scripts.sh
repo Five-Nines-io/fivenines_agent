@@ -105,6 +105,13 @@ for func in $SYSTEM_FUNCTIONS; do
     check_function_in "$func" $SYSTEM_SCRIPTS
 done
 
+# Ceph on Proxmox VE (fivenines_server#3011): the copy of the cluster's
+# client settings both system scripts write as root into the agent's config
+# directory. Checked on its own line rather than added to SYSTEM_FUNCTIONS.
+# The script list is deliberately word-split into separate arguments.
+# shellcheck disable=SC2086
+check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS
+
 # Functions the verification chain DEPENDS on but which cannot be canonical:
 # download_with_fallback and download_release_file fetch with wget in the
 # system scripts and through download_file (wget or curl) in the user scripts.

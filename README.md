@@ -2591,7 +2591,19 @@ sudo chown fivenines /etc/ceph/ceph.client.fivenines.keyring
 sudo chmod 600 /etc/ceph/ceph.client.fivenines.keyring
 ```
 
-`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs). Non-default cluster names, config paths, keyring paths and client ids can be set per cluster from the dashboard.
+`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs; on Proxmox VE it is not, see [below](#proxmox-ve-ceph-managed-by-proxmox)). The server-side target also has fields for a cluster name, a config path, a keyring path and a client id, but no dashboard screen sets them yet: every host polls the default target described here.
+
+### Proxmox VE (Ceph managed by Proxmox)
+
+On a Proxmox VE node whose Ceph was set up by Proxmox (`pveceph`, or the Ceph panel of the web interface), the cluster's configuration is `/etc/pve/ceph.conf`, and `/etc/ceph/ceph.conf` is a link to it. The Proxmox cluster file system (pmxcfs) serves every file under `/etc/pve` as `root:www-data`, mode 0640, and its permissions cannot be changed: the `fivenines` account cannot read the cluster's configuration, so `ceph` cannot find the monitors.
+
+Do not add `fivenines` to the `www-data` group to work around it: that group also reads the private keys of every node's web certificate (`/etc/pve/nodes/*/pve-ssl.key`, `pveproxy-ssl.key`) and `/etc/pve/pve-www.key`.
+
+Instead, the [system installer](#standard-installation-linux) and every [update](#standard-update-with-sudoroot), which run as root, write `/etc/fivenines_agent/pve_ceph.conf` (owned by `fivenines`, mode 0600) with what a Ceph client reads from `/etc/pve/ceph.conf`: the `fsid`, the monitors (`mon_host`, or the `mon_addr` of each `[mon.<id>]` section on older nodes), and the `auth_*` and `ms_*` client settings. Nothing else is copied, in particular not the `keyring = /etc/pve/priv/$cluster.$name.keyring` line Proxmox writes, which would send `ceph` looking for the agent's key in `/etc/pve/priv` (root only). A `ceph.conf` holds no secret. When the dashboard sends no config path and `/etc/ceph/ceph.conf` cannot be read, the agent runs `ceph` with `-c /etc/fivenines_agent/pve_ceph.conf`. There is nothing to configure: create the `client.fivenines` key with the commands [above](#authentication-no-sudo-required), which work on Proxmox VE as they are (`/etc/ceph` is a real directory there, only `ceph.conf` in it links to `/etc/pve`), then install or update the agent.
+
+- **After a change of monitors** (one added, removed or given a new address), run the update again on each node with the agent: only an install or an update rewrites the copy. Until then, a copy whose monitors no longer answer reports the cluster as unreachable, with an error message that names the copy and says to run the update.
+- A node without `/etc/pve/ceph.conf` gets no copy, and an update removes the copy once the node no longer has one. A file of your own at that path (one whose first line is not the installer's) is never overwritten nor removed.
+- A [user-level installation](#user-level-installation-no-sudoroot-access) runs without root and writes no copy. Move it to the system installation first (`sudo bash fivenines_setup.sh --from-user`, see [Switching Between User-Level and System Installation](#switching-between-user-level-and-system-installation)).
 
 The `use_sudo` per-cluster option is accepted but **reserved**: this version always uses keyring auth (the agent logs a notice and proceeds). No sudoers entry is needed or honored for Ceph.
 
