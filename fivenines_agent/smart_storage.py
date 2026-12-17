@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,20 +24,48 @@ _cache = TTLCache()
 _DATA_SUBPROCESS_TIMEOUT = 30
 
 # Every disk behind a MegaRAID controller (#376) is read through that
-# controller, one disk after another. When a read through /dev/bus/<host>
-# times out, the controller itself has stopped answering (a firmware fault,
-# an online controller reset), and each other disk behind it would wait its
-# own full timeout too: 24 disks at 30s + 2s is far past WatchdogSec=90. So
-# the disks behind that controller are not read for CONTROLLER_STALL_BACKOFF
-# seconds (left out, like a disk whose own read timed out), and one read per
-# backoff tells whether it answers again. Keyed by the controller's node.
+# controller, one disk after another: through /dev/bus/<host> with its -d
+# option, and, for a disk the controller passes through or a virtual disk, as
+# a /dev/sdX on the same SCSI host (_begin_pass). A read through a controller
+# that times out ends the reads through it for the pass, so a controller that
+# stops answering (a firmware fault, an online controller reset) costs one
+# 30s + 2s read per pass, not one per disk (24 disks: far past
+# WatchdogSec=90). What follows depends on whether the controller answered
+# another read in that pass: if not, the controller is taken for stalled and
+# no disk behind it is read for CONTROLLER_STALL_BACKOFF seconds
+# (_stalled_controllers, by node); if it did, only that disk is taken for
+# slow (a dying drive in error recovery) and is not read for as long
+# (_slow_disks), so it never hides the others. A disk whose last read timed
+# out is read after the other disks behind its controller (_timed_out), so a
+# slow disk first in scan order cannot have its controller taken for stalled
+# on every retry. Disks off any MegaRAID controller are read as before #376.
 CONTROLLER_STALL_BACKOFF = 120
 _stalled_controllers: dict[str, float] = {}
+_slow_disks: dict["StorageDevice", float] = {}
+_timed_out: set["StorageDevice"] = set()
 
-# The serial number each disk's last read printed, by StorageDevice (see
-# _one_entry_per_disk). Filled by get_storage_info and
-# get_storage_identification, cleared at the start of each pass.
-_serials: dict["StorageDevice", str] = {}
+# The pass under way: the controller node each disk is read through, the
+# controllers that answered a read and those that timed out, and whether a
+# disk was left out with its controller (its identification is then not
+# cached, see smart_storage_identification). Reset by _begin_pass.
+_pass_controllers: dict["StorageDevice", str] = {}
+_pass_answered: set[str] = set()
+_pass_timed_out: set[str] = set()
+_pass_skipped: list[bool] = [False]
+
+# The agent reads identification, then health, back to back in the same
+# tick (collectors.py). The controllers an identification pass timed out on
+# are kept for a health pass that starts within SAME_TICK seconds of its end,
+# so that tick waits on at most one timed-out read per controller: the two
+# paths of a dying passed-through disk (/dev/sdX, and its MegaRAID entry)
+# would otherwise cost one timeout each.
+SAME_TICK = 5
+_identification_timed_out: dict = {"ended": None, "controllers": set()}
+
+# What each disk's read in the pass printed about its identity, by
+# StorageDevice (see _one_entry_per_disk): its serial number and its world
+# wide name. Filled by get_storage_info and get_storage_identification.
+_identities: dict["StorageDevice", set] = {}
 
 # SMART attributes where normalized VALUE (0-100%) is more meaningful than RAW_VALUE
 # These typically represent wear/life percentages
@@ -515,39 +544,140 @@ def parse_scan_line(line):
     return device
 
 
-def _controller_stalled(device):
-    """Whether device is behind a controller that recently stopped answering
-    (see CONTROLLER_STALL_BACKOFF); such a disk is not read."""
-    if device.smartctl_type is None:
+# The SCSI host a block device is on, in the path its sysfs `device` link
+# resolves to (/sys/devices/pci0000:00/.../host0/target0:2:0/0:2:0:0).
+_SYSFS_SCSI_HOST = re.compile(r"/host(0|[1-9][0-9]{0,9})/")
+
+
+def _scsi_host(path):
+    """The SCSI host number of the disk at path (/dev/sdb), or None."""
+    target = os.path.realpath(f"/sys/block/{path.rsplit('/', 1)[-1]}/device")
+    match = _SYSFS_SCSI_HOST.search(target)
+    return match.group(1) if match else None
+
+
+def _controller(device):
+    """The MegaRAID controller node device is read through, or None."""
+    if device.smartctl_type is not None:
+        return _pass_controllers.get(device, device.path)
+    return _pass_controllers.get(device)
+
+
+def _begin_pass(devices):
+    """Start a pass over devices: the per-pass state reset (the timeouts of
+    the identification pass of the same tick kept, see SAME_TICK), the
+    controller each disk is read through, and the order to read them in
+    (indexes into devices: a disk whose last read timed out last)."""
+    _identities.clear()
+    _pass_controllers.clear()
+    _pass_answered.clear()
+    _pass_timed_out.clear()
+    _pass_skipped[0] = False
+    ended = _identification_timed_out["ended"]
+    if ended is not None and time.monotonic() - ended < SAME_TICK:
+        _pass_timed_out.update(_identification_timed_out["controllers"])
+    controllers = {d.path for d in devices if d.smartctl_type is not None}
+    for device in devices:
+        if device.smartctl_type is not None:
+            _pass_controllers[device] = device.path
+        elif controllers:
+            host = _scsi_host(device.path)
+            if host is not None and f"/dev/bus/{host}" in controllers:
+                _pass_controllers[device] = f"/dev/bus/{host}"
+    return sorted(range(len(devices)), key=lambda i: devices[i] in _timed_out)
+
+
+def _left_out(device):
+    """Whether device is not read in this pass (see CONTROLLER_STALL_BACKOFF)."""
+    controller = _controller(device)
+    if controller is None:
         return False
-    if time.monotonic() < _stalled_controllers.get(device.path, 0):
-        log(f"smartctl: {device.name} not read: {device.path} did not answer a recent read", 'debug')
-        return True
-    _stalled_controllers.pop(device.path, None)
-    return False
+    now = time.monotonic()
+    if controller in _pass_timed_out:
+        why = f"a read through {controller} timed out in this pass"
+        _pass_skipped[0] = True
+    elif now < _stalled_controllers.get(controller, 0):
+        why = f"{controller} did not answer a recent read"
+        _pass_skipped[0] = True
+    elif now < _slow_disks.get(device, 0):
+        # Left out for as long as it stays slow: an identification without
+        # it is as complete as it gets meanwhile.
+        why = "it did not answer a recent read"
+    else:
+        _stalled_controllers.pop(controller, None)
+        _slow_disks.pop(device, None)
+        return False
+    log(f"smartctl: {device.name} not read: {why}", 'debug')
+    return True
+
+
+def _read_answered(device):
+    """Note that smartctl answered a read of device."""
+    controller = _controller(device)
+    if controller is not None:
+        _pass_answered.add(controller)
+        _timed_out.discard(device)
 
 
 def _read_failed(device, error):
-    """Note a timed-out read through a controller: the disks behind it are not
-    read for CONTROLLER_STALL_BACKOFF seconds."""
-    if device.smartctl_type is not None and isinstance(error, subprocess.TimeoutExpired):
-        _stalled_controllers[device.path] = time.monotonic() + CONTROLLER_STALL_BACKOFF
+    """Note a failed read of device (see CONTROLLER_STALL_BACKOFF)."""
+    controller = _controller(device)
+    if controller is None:
+        return
+    if not isinstance(error, subprocess.TimeoutExpired):
+        # smartctl ran and answered, with an error (check=True).
+        _read_answered(device)
+        return
+    _timed_out.add(device)
+    _pass_timed_out.add(controller)
+    until = time.monotonic() + CONTROLLER_STALL_BACKOFF
+    if controller in _pass_answered:
+        _slow_disks[device] = until
         log(
-            f"smartctl: {device.path} did not answer in time: the disks behind it"
+            f"smartctl: {device.name} did not answer in time while {controller}"
+            f" answered other reads: it is not read for {CONTROLLER_STALL_BACKOFF}s",
+            'error',
+        )
+    else:
+        _stalled_controllers[controller] = until
+        log(
+            f"smartctl: {controller} did not answer in time: the disks behind it"
             f" are not read for {CONTROLLER_STALL_BACKOFF}s",
             'error',
         )
 
 
-# The line naming a drive's serial number: `Serial Number:` (ATA, NVMe),
-# `Serial number:` (SCSI).
+# The lines naming a drive's identity: its serial number (`Serial Number:`
+# for ATA and NVMe, `Serial number:` for SCSI) and its world wide name (ATA's
+# `LU WWN Device Id: 5 000c50 0a1b2c3d4`, SCSI's `Logical Unit id:
+# 0x5000c500a1b2c3d4`: the same NAA name, which a SATA drive read through a
+# SCSI translation layer reports in the SCSI words).
 _SERIAL_KEYS = frozenset({"Serial Number", "Serial number"})
+_WWN_KEYS = frozenset({"LU WWN Device Id", "Logical Unit id"})
 
 
-def _note_serial(device, key, value):
-    """Remember the serial number a read of device printed (see _serials)."""
-    if key in _SERIAL_KEYS and value.strip():
-        _serials[device] = value.strip()
+def _note_identity(device, key, value):
+    """Remember what a read of device printed about its identity."""
+    value = value.strip()
+    if not value:
+        return
+    if key in _SERIAL_KEYS:
+        _identities.setdefault(device, set()).add(("serial", value))
+    elif key in _WWN_KEYS:
+        wwn = value.lower().replace(" ", "")
+        _identities.setdefault(device, set()).add(("wwn", wwn.removeprefix("0x")))
+
+
+def _read_pass(devices, read, health):
+    """read(device) for each device, one entry per physical disk (see
+    _one_entry_per_disk), in scan order."""
+    entries = [None] * len(devices)
+    for index in _begin_pass(devices):
+        entries[index] = read(devices[index])
+    if not health:
+        _identification_timed_out["ended"] = time.monotonic()
+        _identification_timed_out["controllers"] = set(_pass_timed_out)
+    return _one_entry_per_disk(devices, entries)
 
 
 def _one_entry_per_disk(devices, entries):
@@ -558,23 +688,33 @@ def _one_entry_per_disk(devices, entries):
     controller in HBA mode) is listed twice by `smartctl --scan`: as
     /dev/sdX, and behind the controller as /dev/bus/<host> -d megaraid,<id>
     (smartd leaves the second out as "same identity"). The MegaRAID entry is
-    left out when a disk read by its path printed the same serial number, so
-    such a disk keeps the name it was reported under before #376 and is not
-    reported (and alerted on) twice.
+    left out when a disk on the same controller (same SCSI host), read by its
+    path, printed the same serial number or world wide name, so such a disk
+    keeps the name it was reported under before #376 and is not reported (and
+    alerted on) twice. What only the read through the controller found is
+    added to the disk's entry (a verdict the path read could not get).
     """
-    plain = {
-        _serials.get(device)
-        for device, entry in zip(devices, entries)
-        if entry is not None and device.smartctl_type is None
-    }
-    plain.discard(None)
+    plain = {}
+    for device, entry in zip(devices, entries):
+        controller = _pass_controllers.get(device)
+        if entry is not None and device.smartctl_type is None and controller:
+            for identity in _identities.get(device, ()):
+                plain.setdefault((controller, identity), entry)
     kept = []
     for device, entry in zip(devices, entries):
         if entry is None:
             continue
-        if device.smartctl_type is not None and _serials.get(device) in plain:
-            log(f"smartctl: {device.name} left out: the same disk as one read by its path", 'debug')
-            continue
+        if device.smartctl_type is not None:
+            same = [
+                plain[key]
+                for identity in sorted(_identities.get(device, ()))
+                if (key := (device.path, identity)) in plain
+            ]
+            if same:
+                for name, value in entry.items():
+                    same[0].setdefault(name, value)
+                log(f"smartctl: {device.name} left out: the same disk as {same[0]['device']}", 'debug')
+                continue
         kept.append(entry)
     return kept
 
@@ -655,7 +795,7 @@ def get_storage_info(device, nvme_available=lambda: False):
     SAT layer (smartmontools linux_megaraid_device::autodetect_open), so the
     rules above apply to it unchanged.
     """
-    if _controller_stalled(device):
+    if _left_out(device):
         return None
     try:
         results = {
@@ -667,6 +807,7 @@ def get_storage_info(device, nvme_available=lambda: False):
             timeout=_DATA_SUBPROCESS_TIMEOUT,
             env=get_clean_env()
         )
+        _read_answered(device)
         storage_stats = proc_result.stdout.splitlines()
 
         identity = {}
@@ -693,7 +834,7 @@ def get_storage_info(device, nvme_available=lambda: False):
             if current_section == "info":
                 key, sep, value = stats.partition(":")
                 key = key.strip()
-                _note_serial(device, key, value)
+                _note_identity(device, key, value)
                 if sep and key in STORAGE_IDENTIFICATION_ATTRIBUTES:
                     identity[STORAGE_IDENTIFICATION_ATTRIBUTES[key]] = value.strip()
                 elif sep and key in SCSI_INFORMATION_KEYS:
@@ -872,7 +1013,7 @@ def get_nvme_cli_version():
 
 def get_storage_identification(device):
     """Get a disk's identification (device: a StorageDevice) using smartctl."""
-    if _controller_stalled(device):
+    if _left_out(device):
         return None
     try:
         result = run_privileged(
@@ -881,6 +1022,7 @@ def get_storage_identification(device):
             timeout=_DATA_SUBPROCESS_TIMEOUT,
             env=get_clean_env()
         )
+        _read_answered(device)
 
         results = {"device": device.name}
         for line in result.stdout.splitlines():
@@ -891,7 +1033,7 @@ def get_storage_identification(device):
 
             key = parts[0].strip()
             value = parts[1].strip()
-            _note_serial(device, key, value)
+            _note_identity(device, key, value)
 
             # Use direct mapping to get standardized key
             if key in STORAGE_IDENTIFICATION_ATTRIBUTES:
@@ -907,14 +1049,20 @@ def get_storage_identification(device):
 def smart_storage_identification():
     """Collect storage identification for all storage devices.
     Uses smartctl for all devices. Cached for 10 minutes (identification only
-    changes on hotswapped drives).
+    changes on hotswapped drives), unless the disks behind a MegaRAID
+    controller were left out after a timeout (see CONTROLLER_STALL_BACKOFF):
+    that list is read again on the next tick, so they are back once it
+    answers.
     """
     return _cache.get_or_compute(
-        "identification", 600, _compute_storage_identification
+        "identification", 600, _compute_storage_identification,
+        store_if=lambda _data: not _pass_skipped[0],
     )
 
 
 def _compute_storage_identification():
+    # Only this pass decides whether its list is cached (store_if above).
+    _pass_skipped[0] = False
     # Preserve the prior failure contract: if smartctl's version is unreadable,
     # emit nothing rather than a partial payload (the backend reads this shape).
     # get_smartctl_version() self-checks via `sudo -n`, so it doubles as the
@@ -941,10 +1089,7 @@ def _compute_storage_identification():
         "smartctl_version": smartctl_version,
         "nvme_cli_version": get_nvme_cli_version() if has_nvme else None,
     }
-    _serials.clear()
-    data = _one_entry_per_disk(
-        devices, [get_storage_identification(dev) for dev in devices]
-    )
+    data = _read_pass(devices, get_storage_identification, health=False)
     for device_info in data:
         device_info.update(tool_versions)
     return data
@@ -991,7 +1136,6 @@ def _compute_storage_health():
     # devices whose parsed SMART output is NVMe, matching the per-device
     # gate in get_storage_info. Hosts with no NVMe device never probe.
     nvme_probe = _memoized_nvme_probe()
-    _serials.clear()
-    return _one_entry_per_disk(
-        devices, [get_storage_info(dev, nvme_probe) for dev in devices]
+    return _read_pass(
+        devices, lambda dev: get_storage_info(dev, nvme_probe), health=True
     )

@@ -116,6 +116,12 @@ bridge that advertises ATA Device Statistics but hangs reading page 7 costs that
 device's whole health read (the old `-A -H` alone would have answered), and three
 such devices outlast `WatchdogSec=90`. Accepted when #230 shipped rather than
 splitting the call, since only the bound here ends the restart loop.
+Since #376 the disks behind a MegaRAID controller are real reads too (before, each
+failed at once), so a PERC with 24 disks makes 48 reads in the start-up tick
+(identification, then health), as a 24-disk HBA host already did. A TIMEOUT is
+bounded (at most one per controller per tick, `CONTROLLER_STALL_BACKOFF`), but
+answers that are merely slow (2s each: 96s) add up with no deadline, which only
+this bound ends.
 
 ## Proxmox backups phase 2 -- server half tracked in fivenines_server#1164
 
