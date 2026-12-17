@@ -231,6 +231,20 @@ CHOWN_FAILS=""
 check "a directory not made root's: no copy, given back, status 0" \
   "$(ls -A "$CASE/dir")|$(chown_log)|$(cat "$CASE/rc")" "|chown 0:0 D|chown fivenines:fivenines D||0"
 
+CHOWN_FAILS='^0:0 |^fivenines:fivenines [^ ]*/dir$'
+run_case claim_and_giveback_fail "$FIXTURES/pve8_ceph.conf"
+CHOWN_FAILS=""
+check "a directory neither made root's nor given back: status 1, said once" \
+  "$(ls -A "$CASE/dir")|$(cat "$CASE/rc")|$(grep -c 'Could not give' "$CASE/out")" "|1|1"
+
+# Value: protects=a source that is not a regular file (a FIFO would hang awk) or cannot be read is warned about, never read;
+#   fails_when=the -f/-r guard goes;
+#   why_new=no other case has a non-regular source; seam=none; no_claim=pmxcfs (root reads it there)
+mkdir -p "$WORK/srcdir"
+run_case src_not_file "$WORK/srcdir"
+check "a source that is no regular file: nothing written, said, status 0" \
+  "$(ls -A "$CASE/dir")|$(grep -c 'cannot be read' "$CASE/out")|$(cat "$CASE/rc")" "|1|0"
+
 # Value: protects=a link or a file at the config directory's path is not written through;
 #   fails_when=the directory check goes;
 #   why_new=the copy is new; seam=none; no_claim=none

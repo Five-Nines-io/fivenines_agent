@@ -403,10 +403,11 @@ fi
 # Test 7b: Proxmox VE Ceph configuration copy (fivenines_server#3011)
 # ---------------------------------------------------------------
 # On a PVE node the agent's account cannot read /etc/pve/ceph.conf: the
-# update (as root) copies what a Ceph client reads into the config
-# directory, the account's 0600, and removes the copy once the node has no
-# ceph.conf any more. The content and the refusals are checked by
-# ci/test-pve-ceph-conf.sh; this runs the real chown, as root, on each image.
+# install (as root) copies what a Ceph client reads into the config
+# directory, the account's 0600, and an update removes the copy once the
+# node has no ceph.conf any more. The content, the rewrite and the refusals
+# are checked by ci/test-pve-ceph-conf.sh; this runs the real install and
+# update, and the real chown, as root, on each image.
 echo ""
 echo "=== Test 7b: Proxmox VE Ceph configuration copy ==="
 
@@ -414,8 +415,8 @@ PVE_COPY="/etc/fivenines_agent/pve_ceph.conf"
 mkdir -p /etc/pve
 cp "${SCRIPTS_DIR}/tests/fixtures/pve_ceph/pve8_ceph.conf" /etc/pve/ceph.conf
 make_tarball
-if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/pve_ceph_output" 2>&1; then
-  record_result "pve-ceph-conf" "FAIL" "update failed with /etc/pve/ceph.conf present"
+if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_setup.sh" "test-token-ci-setup" > "${OUTPUT_DIR}/pve_ceph_output" 2>&1; then
+  record_result "pve-ceph-conf" "FAIL" "install failed with /etc/pve/ceph.conf present"
   cat "${OUTPUT_DIR}/pve_ceph_output" 2>/dev/null || true
 else
   COPY_STAT=$(stat -c '%U:%G %a' "$PVE_COPY" 2>/dev/null || echo missing)
