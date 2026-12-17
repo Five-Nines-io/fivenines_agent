@@ -1903,17 +1903,19 @@ jobs:
           Assert-Installed
           Write-Host "fivenines_setup.ps1 with a relative -MsiPath applied the password in place, kept TOKEN and said so."
 
-          # An MSI whose ProductCode cannot be read (any file that is not
-          # one): it may be this very version, so a password is refused.
+          # A file Windows Installer cannot read (any file that is not an
+          # MSI) is refused before msiexec, by the MSI check's ProductVersion
+          # read (the preflight's ProductCode read would refuse it next: it
+          # may be this very version, to which a password does not apply).
           $refused = $null
           # Pinned to its own digest, so it reaches the preflight.
           $env:FIVENINES_AGENT_SHA256 = (Get-FileHash README.md -Algorithm SHA256).Hash
           try { Invoke-Update $password "update-unreadable.log" ("file:///" + (Resolve-Path README.md).Path.Replace('\', '/')) } catch { $refused = "$_" }
           $env:FIVENINES_AGENT_SHA256 = (Get-FileHash fivenines-agent.msi -Algorithm SHA256).Hash
-          if (-not $refused -or $refused -notmatch "ProductCode") { throw "an MSI whose ProductCode cannot be read was not refused: $refused" }
+          if (-not $refused -or $refused -notmatch "cannot read the MSI's ProductVersion") { throw "a file Windows Installer cannot read was not refused: $refused" }
           if (Test-Path "update-unreadable.log") { throw "msiexec ran although the preflight refused" }
           Assert-Installed
-          Write-Host "An unreadable ProductCode is refused before msiexec."
+          Write-Host "A file Windows Installer cannot read is refused before msiexec."
 
           # The service moved to another account (LocalSystem here): the step
           # would move it back to fivenines-agent without the rest of an

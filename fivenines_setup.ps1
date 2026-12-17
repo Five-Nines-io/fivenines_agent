@@ -499,6 +499,15 @@ function Confirm-ReleaseMsi {
             throw ("Checksum mismatch for {0}: expected {1} ({2}), got {3}." -f $name, $expected, $source, $actual)
         }
         Write-Host ("Verified {0} (sha256 {1}) against {2}." -f $name, $actual, $source)
+    }
+    # Read before the Authenticode check, which has nothing to say about a
+    # file that is no MSI.
+    try {
+        $version = Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion"
+    } catch {
+        throw ("Windows Installer cannot read the MSI's ProductVersion: {0}" -f $_)
+    }
+    if ($env:FIVENINES_SKIP_VERIFY -ne "1") {
         $authenticode = Get-AuthenticodeSignature -LiteralPath $MsiPath
         if ($authenticode.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
             Write-Host "The MSI carries no Authenticode signature; its SHA-256 is what was checked."
@@ -507,14 +516,6 @@ function Confirm-ReleaseMsi {
         } else {
             Write-Host ("Authenticode signature valid: {0}" -f $authenticode.SignerCertificate.Subject)
         }
-    }
-    # Unreadable, the file is no MSI: msiexec refuses it, and so does the
-    # account preflight, whose ProductCode read says why.
-    try {
-        $version = Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion"
-    } catch {
-        Write-Warning ("Could not read the MSI's ProductVersion: {0}" -f $_)
-        return $null
     }
     $new = $null
     $old = $null
