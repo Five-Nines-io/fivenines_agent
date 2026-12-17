@@ -20092,5 +20092,5 @@
     "dry_run": "--dry-run prints the events of the last 5 transactions of the last 7 days (truncated.dpkg_events true when it left older ones out); nothing is posted.",
     "never": "No field of history.log (Requested-By, Commandline), no file name or path, nothing of a log line beyond the fields above."
   },
-  "_step3_note": "dpkg_events (agent #351, APT.11) ships in the first agent release after 1.24.5; agent_min_version stays 1.24.3, the release that ships the collector: treat its absence as an agent that predates it, never as 'no change'. dpkg_dst_rotation is SYNTHETIC (dpkg's line format as dpkg 1.21 writes it, checked against a Debian 12 host's own log); the other scenarios have no dpkg log ([])."
+  "_step3_note": "dpkg_events (agent #351, APT.11) ships in 1.24.6; agent_min_version stays 1.24.3, the release that ships the collector: treat its absence as an agent that predates it, never as 'no change'. dpkg_dst_rotation is SYNTHETIC (dpkg's line format as dpkg 1.21 writes it, checked against a Debian 12 host's own log); the other scenarios have no dpkg log ([])."
 }
