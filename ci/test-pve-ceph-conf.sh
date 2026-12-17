@@ -49,9 +49,10 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # Runs write_pve_ceph_conf SRC on a fresh config directory (mode 750), with
 # chown recorded in $CASE/chown.log and failing for the arguments in
 # $CHOWN_FAILS (a regex, empty: never), and chmod failing for the arguments in
-# $CHMOD_FAILS. Setup: $1 the case name, $2 the source (may not exist). A
-# function SETUP, when defined, runs in the directory before the call. Leaves
-# the output in $CASE/out, the status in $CASE/rc.
+# $CHMOD_FAILS; with $AWK_PROBE set, awk records the directory's mode in
+# $CASE/mode_at_read when it runs. Setup: $1 the case name, $2 the source
+# (may not exist). A function SETUP, when defined, runs in the directory
+# before the call. Leaves the output in $CASE/out, the status in $CASE/rc.
 run_case() {
   CASE="$WORK/$1"
   mkdir -p "$CASE/dir"
@@ -73,6 +74,13 @@ run_case() {
         return 1
       fi
       return 0
+    }
+    # shellcheck disable=SC2317,SC2329
+    awk() {
+      if [ -n "${AWK_PROBE:-}" ]; then
+        stat -c '%a' "$CASE/dir" > "$CASE/mode_at_read"
+      fi
+      command awk "$@"
     }
     # shellcheck disable=SC2317,SC2329
     chmod() {
@@ -166,11 +174,38 @@ check "no source, no copy: no file, nothing said" "$(ls -A "$CASE/dir")|$(cat "$
 # Value: protects=a node whose Ceph went away loses the copy; a file of the operator's at that name is never removed nor overwritten;
 #   fails_when=the removal goes, or the marker check goes or reads past the first line;
 #   why_new=the copy is new; seam=chown stubbed; no_claim=none
+# A live pmxcfs serves .version beside ceph.conf.
+mkdir -p "$WORK/pve-live"
+: > "$WORK/pve-live/.version"
 setup_case() { printf '%s\n%s\n' "$MARKER" "[global]" > pve_ceph.conf; }
-run_case gone "$WORK/no-such.conf"
-check "no source any more: the installer's copy is removed" "$(ls -A "$CASE/dir")|$(cat "$CASE/rc")" "|0"
+run_case gone "$WORK/pve-live/ceph.conf"
+check "no source any more: the installer's copy is removed" \
+  "$(ls -A "$CASE/dir")|$(grep -c 'no Ceph configuration any more' "$CASE/out")|$(cat "$CASE/rc")" "|1|0"
+setup_case() { printf '%s\n%s\n' "$MARKER" "[global]" > pve_ceph.conf; }
+run_case gone_dir "$WORK/no-pve/ceph.conf"
+check "no /etc/pve at all (no longer a PVE node): the copy is removed" "$(ls -A "$CASE/dir")|$(cat "$CASE/rc")" "|0"
+
+# Value: protects=a cluster file system that is not mounted (pve-cluster stopped, or crashed: ENOTCONN) never costs the copy;
+#   fails_when=the copy is removed on a source that is merely absent, as before the review;
+#   why_new=only case with /etc/pve present but not served; seam=chown stubbed; no_claim=the ENOTCONN stat itself (a FUSE mount)
+mkdir -p "$WORK/pve-down"
+setup_case() { printf '%s\nkept\n' "$MARKER" > pve_ceph.conf; }
+run_case unmounted "$WORK/pve-down/ceph.conf"
+check "/etc/pve not mounted: the copy stays, said, status 0" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(grep -c 'is not mounted' "$CASE/out")|$(cat "$CASE/rc")|$(chown_log)" \
+  "kept|1|0|chown 0:0 D|chown fivenines:fivenines D|"
+
+# Value: protects=the source is read before the directory is made root's, so a read that hangs on pmxcfs and an interrupt leave the agent's directory as it was;
+#   fails_when=the claim moves back before the read;
+#   why_new=the read's order is new; seam=awk replaced by a function recording the directory's mode; no_claim=a real pmxcfs hang
+AWK_PROBE=1
+run_case read_first "$FIXTURES/pve8_ceph.conf"
+AWK_PROBE=""
+check "the source is read while the directory is still 0750, the copy written after" \
+  "$(cat "$CASE/mode_at_read")|$(mode_of "$CASE/dir/pve_ceph.conf")" "750|600"
+
 setup_case() { printf '%s\n%s\n' "[global]" "$MARKER" > pve_ceph.conf; }
-run_case foreign_gone "$WORK/no-such.conf"
+run_case foreign_gone "$WORK/pve-live/ceph.conf"
 check "no source: the operator's file stays, said" \
   "$(head -n 1 "$CASE/dir/pve_ceph.conf")|$(grep -c 'not written by this installer' "$CASE/out")" "[global]|1"
 setup_case() { printf 'mine\n' > pve_ceph.conf; }

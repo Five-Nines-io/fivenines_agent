@@ -1294,9 +1294,10 @@ def test_pve_conf_used_for_the_default_cluster(pve_node):
     assert ceph._pve_conf({}) == pve_node
 
 
-def test_pve_conf_name_is_the_one_the_installer_writes():
-    # fivenines_common.sh write_pve_ceph_conf writes ${dir}/pve_ceph.conf.
-    assert ceph.PVE_CONF_NAME == "pve_ceph.conf"
+def test_default_conf_is_the_one_ceph_reads_first():
+    # The copy stands in for the file ceph itself reads for the cluster "ceph"
+    # (its name, pve_ceph.conf, is checked against the installer in
+    # tests/test_pve_ceph_conf_installer.py).
     assert ceph.DEFAULT_CONF == "/etc/ceph/ceph.conf"
 
 

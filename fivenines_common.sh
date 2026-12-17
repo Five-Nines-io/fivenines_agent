@@ -1151,6 +1151,91 @@ write_pve_ceph_conf() {
         print_warning "${pcc_dir} is not a directory: no copy of the Proxmox VE Ceph configuration was written."
         return 0
     fi
+    # The source is read before the directory is made root's: a read that
+    # hangs on pmxcfs, then an interrupt, would otherwise leave the agent's
+    # directory root-only.
+    pcc_body=""
+    pcc_srcdir=$(dirname "$pcc_src")
+    # Listed by its parent even where a stat of it fails (ENOTCONN).
+    pcc_listed=0
+    for pcc_entry in "$(dirname "$pcc_srcdir")"/* "$(dirname "$pcc_srcdir")"/.*; do
+        if [ "$pcc_entry" = "$pcc_srcdir" ]; then
+            pcc_listed=1
+        fi
+    done
+    if [ -e "$pcc_src" ]; then
+        pcc_state="write"
+    elif [ -e "${pcc_srcdir}/.version" ] || [ "$pcc_listed" = "0" ]; then
+        # pmxcfs serves .version: the cluster file system is up and has no
+        # ceph.conf, or the directory itself is gone (no longer a PVE node).
+        pcc_state="gone"
+    else
+        # The empty mount point (pve-cluster stopped), or a stat that fails
+        # with ENOTCONN after a crash: nothing tells whether Ceph is still
+        # configured.
+        pcc_state="unmounted"
+    fi
+    if [ "$pcc_state" = "write" ]; then
+        if [ ! -f "$pcc_src" ] || [ ! -r "$pcc_src" ]; then
+            pcc_state="unreadable"
+        elif ! pcc_body=$(awk '
+            function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+            # A quoted value is kept with its quotes; an unquoted one ends at a
+            # comment (# or ;), as ceph reads it.
+            function value_of(v,   q, c) {
+                v = trim(v)
+                q = substr(v, 1, 1)
+                if (q == "\"" || q == "\047") {
+                    c = index(substr(v, 2), q)
+                    return c ? substr(v, 1, c + 1) : ""
+                }
+                c = match(v, /[#;]/)
+                if (c) v = substr(v, 1, c - 1)
+                return trim(v)
+            }
+            BEGIN {
+                n = split("fsid mon_host mon_dns_srv_name auth_client_required auth_cluster_required auth_service_required auth_supported ms_bind_ipv4 ms_bind_ipv6 ms_bind_msgr1 ms_bind_msgr2 ms_client_mode ms_cluster_mode ms_service_mode ms_mon_client_mode ms_mon_cluster_mode ms_mon_service_mode", w, " ")
+                for (i = 1; i <= n; i++) keep[w[i]] = 1
+            }
+            {
+                line = $0
+                while (line ~ /\\$/ && (getline more) > 0) line = substr(line, 1, length(line) - 1) more
+                line = trim(line)
+                if (line == "" || line ~ /^[#;]/) next
+                if (substr(line, 1, 1) == "[") {
+                    c = index(line, "]")
+                    sec = c ? trim(substr(line, 2, c - 2)) : ""
+                    next
+                }
+                c = index(line, "=")
+                if (!c) next
+                # ceph reads a space in a key as an underscore (PVE 5 wrote
+                # "mon addr"), and a dash too.
+                key = trim(substr(line, 1, c - 1))
+                gsub(/[ \t-]+/, "_", key)
+                val = value_of(substr(line, c + 1))
+                if (val == "") next
+                if (sec == "global" && (key in keep)) {
+                    g[++ng] = key " = " val
+                    if (key == "mon_host") mons = 1
+                } else if (sec ~ /^mon\.[A-Za-z0-9_.-]+$/ && key == "mon_addr") {
+                    if (!(sec in seen)) { seen[sec] = 1; order[++nm] = sec }
+                    addr[sec] = val
+                    mons = 1
+                }
+            }
+            END {
+                if (!mons) exit 3
+                print "# Written as root from /etc/pve/ceph.conf, which only root and www-data"
+                print "# can read: what a client needs (no keyring path, no other setting)."
+                print "# After a change of monitors, run the agent update again."
+                print "[global]"
+                for (i = 1; i <= ng; i++) print "\t" g[i]
+                for (i = 1; i <= nm; i++) printf "[%s]\n\tmon_addr = %s\n", order[i], addr[order[i]]
+            }' "$pcc_src"); then
+            pcc_state="nomon"
+        fi
+    fi
     if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
         print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
         if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
@@ -1167,67 +1252,15 @@ write_pve_ceph_conf() {
     fi
     if [ "$pcc_ours" = "0" ]; then
         print_warning "${pcc_dest} was not written by this installer: left as it is."
-    elif [ ! -e "$pcc_src" ]; then
+    elif [ "$pcc_state" = "gone" ]; then
         if rm -f "$pcc_dest"; then
             print_success "Removed ${pcc_dest}: this node has no Ceph configuration any more."
         fi
-    elif [ ! -f "$pcc_src" ] || [ ! -r "$pcc_src" ]; then
+    elif [ "$pcc_state" = "unmounted" ]; then
+        print_warning "${pcc_srcdir} is not mounted (is pve-cluster running?): ${pcc_dest} was left as it is."
+    elif [ "$pcc_state" = "unreadable" ]; then
         print_warning "${pcc_src} cannot be read: no copy of the Proxmox VE Ceph configuration was written."
-    elif ! pcc_body=$(awk '
-        function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-        # A quoted value is kept with its quotes; an unquoted one ends at a
-        # comment (# or ;), as ceph reads it.
-        function value_of(v,   q, c) {
-            v = trim(v)
-            q = substr(v, 1, 1)
-            if (q == "\"" || q == "\047") {
-                c = index(substr(v, 2), q)
-                return c ? substr(v, 1, c + 1) : ""
-            }
-            c = match(v, /[#;]/)
-            if (c) v = substr(v, 1, c - 1)
-            return trim(v)
-        }
-        BEGIN {
-            n = split("fsid mon_host mon_dns_srv_name auth_client_required auth_cluster_required auth_service_required auth_supported ms_bind_ipv4 ms_bind_ipv6 ms_bind_msgr1 ms_bind_msgr2 ms_client_mode ms_cluster_mode ms_service_mode ms_mon_client_mode ms_mon_cluster_mode ms_mon_service_mode", w, " ")
-            for (i = 1; i <= n; i++) keep[w[i]] = 1
-        }
-        {
-            line = $0
-            while (line ~ /\\$/ && (getline more) > 0) line = substr(line, 1, length(line) - 1) more
-            line = trim(line)
-            if (line == "" || line ~ /^[#;]/) next
-            if (substr(line, 1, 1) == "[") {
-                c = index(line, "]")
-                sec = c ? trim(substr(line, 2, c - 2)) : ""
-                next
-            }
-            c = index(line, "=")
-            if (!c) next
-            # ceph reads a space in a key as an underscore (PVE 5 wrote
-            # "mon addr"), and a dash too.
-            key = trim(substr(line, 1, c - 1))
-            gsub(/[ \t-]+/, "_", key)
-            val = value_of(substr(line, c + 1))
-            if (val == "") next
-            if (sec == "global" && (key in keep)) {
-                g[++ng] = key " = " val
-                if (key == "mon_host") mons = 1
-            } else if (sec ~ /^mon\.[A-Za-z0-9_.-]+$/ && key == "mon_addr") {
-                if (!(sec in seen)) { seen[sec] = 1; order[++nm] = sec }
-                addr[sec] = val
-                mons = 1
-            }
-        }
-        END {
-            if (!mons) exit 3
-            print "# Written as root from /etc/pve/ceph.conf, which only root and www-data"
-            print "# can read: what a client needs (no keyring path, no other setting)."
-            print "# After a change of monitors, run the agent update again."
-            print "[global]"
-            for (i = 1; i <= ng; i++) print "\t" g[i]
-            for (i = 1; i <= nm; i++) printf "[%s]\n\tmon_addr = %s\n", order[i], addr[order[i]]
-        }' "$pcc_src"); then
+    elif [ "$pcc_state" = "nomon" ]; then
         print_warning "${pcc_src} names no monitor: no copy of the Proxmox VE Ceph configuration was written."
     elif ! rm -f "$pcc_dest" \
         || ! (set -C && umask 077 && printf '%s\n%s\n' "$pcc_marker" "$pcc_body" > "$pcc_dest") \
