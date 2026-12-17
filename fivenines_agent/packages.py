@@ -371,9 +371,10 @@ def _get_packages_dpkg():
         # terminator, so the only genuinely blank line is the empty string
         # (the one after the last newline included). strip() would also
         # swallow "\t\t" -- a row that carries its separators but rendered
-        # every field empty -- and that is a broken read, not a blank line: skipping it silently would ship the surviving
-        # lines as a short list, which is the one failure /packages turns into
-        # deleted findings. Let the parser judge anything with content in it.
+        # every field empty -- and that is a broken read, not a blank line:
+        # skipping it silently would ship the surviving lines as a short list,
+        # which is the one failure /packages turns into deleted findings. Let
+        # the parser judge anything with content in it.
         if not line:
             continue
         if folding and line[0] in " \t":
