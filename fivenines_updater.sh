@@ -1175,6 +1175,17 @@ compute_sha256_stdin() {
 
 # A release that needs a migration ships it as its updater's --migrate; the
 # installed updater runs it before switching, and a failure refuses it.
+# Remove the release directory just staged (a release refused after its
+# smoke tests), unless it is live or committed (a re-run of a build on disk).
+discard_staged() {
+    if [ -z "${STAGED_DIR:-}" ] || ! valid_release_dir "$STAGED_DIR" \
+        || [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ] \
+        || committed_dirs | grep -qxF -- "$STAGED_DIR"; then
+        return 0
+    fi
+    rm -rf "${RELEASES_DIR:?}/${STAGED_DIR:?}"
+}
+
 run_migration_hook() {
     rmh="${RELEASES_DIR}/${1}/${BINARY_NAME}/updater/fivenines_updater.sh"
     if [ ! -f "$rmh" ]; then
@@ -1610,8 +1621,9 @@ fetch_and_stage() {
     stage_tarball "$fs_tarball" "$TARGET" || return 1
     rm -f "$fs_tarball"
     if ! run_migration_hook "$STAGED_DIR" "$(live_version)"; then
+        discard_staged
         FAIL_RESULT=refused
-        FAIL_REASON=migration
+        FAIL_REASON=migration_hook
         return 1
     fi
     return 0
@@ -1683,7 +1695,7 @@ at=$(now)
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
             case "$FAIL_REASON" in
-                check_imports | migration) mark_failed "$TARGET" "$REQ_RETRY" ;;
+                check_imports | migration_hook) mark_failed "$TARGET" "$REQ_RETRY" ;;
             esac
         fi
         log "update to ${TARGET}: ${FAIL_RESULT} (${FAIL_REASON})"
@@ -1954,6 +1966,7 @@ install_tarball() {
         return 0
     fi
     if ! run_migration_hook "$STAGED_DIR" "$(live_version)"; then
+        discard_staged
         print_error "The release's migration hook failed."
         write_status
         return 1

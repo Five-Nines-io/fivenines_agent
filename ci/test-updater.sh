@@ -206,6 +206,11 @@ make_release() {
         : > "$mr_tree/$BIN/FAKE_CHECK_FAIL"
     fi
     cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    if [ "${3:-}" = "migratefail" ]; then
+        # A release whose migration hook fails.
+        # shellcheck disable=SC2016 # the hook's own $1
+        printf '#!/bin/sh\n[ "$1" = --migrate ] && exit 1\nexit 0\n' > "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    fi
     for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines-agent-updater.service \
         fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
         cp "$SRC/$mr_f" "$mr_tree/$BIN/updater/$mr_f"
@@ -304,6 +309,7 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     make_release $spec
 done
 make_release 1.30.4 healthy checkfail
+make_release 1.30.10 healthy migratefail
 make_release 1.30.5 healthy
 sign_release 1.30.5 other
 cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
@@ -374,7 +380,7 @@ run_updater
 check "1.30.3 rolled back: health_timeout" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = health_timeout ]"
 
 echo "=== refusals ==="
-for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
+for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
     "1.30.8 version_mismatch" "1.30.9 version_mismatch" "1.31.1 hash"; do
     # shellcheck disable=SC2086 # two words
     set -- $case
@@ -383,7 +389,8 @@ for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.7 vers
     check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
 done
 check "no staging directory is left behind" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
-check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.31.1-'"
+check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.30.10-\|^1.31.1-'"
+check "a release whose migration hook failed is in the failed set" "grep -q '^1.30.10 ' '$STATE/failed' && grep -q '^1.30.4 ' '$STATE/failed'"
 request 1.30.5
 run_updater
 check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
