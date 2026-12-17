@@ -100,6 +100,7 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", TOKEN_ACL, DELEGATE_WMI),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, SETUP),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, UPDATE),
+        ("Resolve-ServiceAccountSid", TOKEN_ACL, CREATE_ACCOUNT),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
@@ -115,6 +116,7 @@ def _constant(path, name):
         ("Remove-WorkDirectory", SETUP, UPDATE),
         ("Remove-WorkDirectory", SETUP, UNINSTALL),
         ("Get-WinNTUser", CREATE_ACCOUNT, UNINSTALL),
+        ("Initialize-AccountRightsType", CREATE_ACCOUNT, UNINSTALL),
         ("Get-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
         ("Set-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
     ],
@@ -1139,7 +1141,6 @@ def test_msi_registers_the_service_with_a_delayed_start():
     assert not re.search(
         r"<ServiceConfig(FailureActions)?\s", wxs
     ), "WiX's ServiceConfig elements go through MsiConfigureServices (WIX1149)"
-    assert re.search(r'<ServiceInstall Id="FivninesAgentService"[^>]*Start="auto"', wxs)
     assert (
         _set_property(wxs, "ConfigureServiceStart")
         == "&quot;sc.exe&quot; config fivenines-agent start= delayed-auto"
@@ -1148,6 +1149,56 @@ def test_msi_registers_the_service_with_a_delayed_start():
     assert "<delayedAutoStart>true</delayedAutoStart>" in _xml_without_comments(
         WINSW_XML
     )
+
+
+# Value: protects=no boot ever starting the agent as LocalSystem: the service is registered with the LocalSystem placeholder and only becomes automatic once the account step switched it to the service account and read it back; fails_when=ServiceInstall goes back to Start="auto" (an install or upgrade cut short between InstallServices and the account switch left an automatic LocalSystem service for the next boot), ConfigureServiceStart moves before CreateServiceAccount, or CreateServiceAccount stops reading the stored account back; why_new=only the Windows E2E reads the service after a build, and no run interrupts an install; seam=none; no_claim=that Windows Installer honours the order, which the E2E's start-type checks cover
+def test_service_is_automatic_only_after_the_account_switch():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    service = re.search(r'<ServiceInstall Id="FivninesAgentService"([^>]*)/>', wxs)
+    assert service and 'Start="demand"' in service.group(1)
+    assert "Account=" not in service.group(1)
+    after = dict(
+        re.findall(
+            r'<Custom Action="([^"]+)" After="([^"]+)" Condition="NOT Installed" />',
+            wxs,
+        )
+    )
+    step, chain = "ConfigureServiceStart", []
+    while step in after and step not in chain:
+        chain.append(step)
+        step = after[step]
+    assert (
+        "CreateServiceAccount" in chain
+    ), "ConfigureServiceStart runs before the account switch"
+    code = _code(CREATE_ACCOUNT)
+    switch = code.index('"config", "fivenines-agent", "obj="')
+    readback = code.index(r"Services\fivenines-agent", switch)
+    assert code.index("throw", readback) < code.index("Configured service", readback)
+
+
+# Value: protects=the account's SeServiceLogonRight granted and removed by SID through the LSA policy API, with no file in %TEMP% and no rewrite of the other user rights; fails_when=CreateServiceAccount.ps1 or fivenines_uninstall.ps1 goes back to a secedit export/configure round-trip (files in %TEMP%, an ASCII re-encoding that dropped localized principals, substring SID matching, an unchecked exit code: #261), or the uninstall compiles the LSA type outside its private work directory; why_new=only the Windows runs grant the right, and nothing there checks the other rights survive; seam=none; no_claim=that LsaAddAccountRights grants it, which the E2E proves by starting the service
+def test_user_rights_go_through_the_lsa_policy_api():
+    for path in (CREATE_ACCOUNT, UNINSTALL):
+        code = _code(path)
+        assert "secedit" not in code.lower(), path
+        assert "secpolicy" not in code.lower(), path
+    helper = _function(CREATE_ACCOUNT, "Initialize-AccountRightsType")
+    for call in (
+        "LsaAddAccountRights",
+        "LsaRemoveAccountRights",
+        "LsaEnumerateAccountRights",
+    ):
+        assert call in helper
+    assert "[MarshalAs(UnmanagedType.U1)] bool allRights" in helper
+    assert '[FiveninesAccountRights]::Grant($sid, "SeServiceLogonRight")' in _code(
+        CREATE_ACCOUNT
+    )
+    uninstall = _code(UNINSTALL)
+    revoke = uninstall.index(
+        '[FiveninesAccountRights]::Revoke($sid, "SeServiceLogonRight")'
+    )
+    redirect = uninstall.rindex("$env:TEMP = $WorkDir", 0, revoke)
+    assert uninstall.index("Initialize-AccountRightsType", redirect) < revoke
 
 
 # Value: protects=a crashed agent restarted on every MSI install, on the schedule the WinSW definition and the README describe; fails_when=the MSI loses its deferred sc.exe failure custom action, runs it unchecked, after StartAgentService or only on a repair, or its delays or reset period drift from fivenines-agent.xml's (WinSW applies <onfailure> only to a service it installs itself, so no MSI install up to 1.23.0 had failure actions and a crashed agent stayed stopped until the next boot); why_new=only the Windows E2E reads the service's failure actions, after a build; seam=none; no_claim=that sc.exe applies them or that the SCM restarts the agent, which the E2E checks (registry, and a killed agent restarted)
