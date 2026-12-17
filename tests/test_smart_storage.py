@@ -30,7 +30,8 @@ def _reset_disk_state(monkeypatch):
     monkeypatch.setattr(smart_storage, "_passes", {"identification": 0, "health": 0})
     monkeypatch.setattr(smart_storage, "_last_health_start", [None])
     monkeypatch.setattr(smart_storage, "_identified", [False])
-    monkeypatch.setattr(smart_storage, "_tick_start", [None])
+    monkeypatch.setattr(smart_storage, "_health_read", [True])
+    monkeypatch.setattr(smart_storage, "_last_identification", [[]])
 
 
 @pytest.fixture(autouse=True)
@@ -2789,9 +2790,30 @@ def test_a_call_gets_what_is_left_before_the_deadline(
     under a second left; fails_when=a call keeps its 30s past the deadline, or
     starts with a sliver of time and times out for nothing; why_new=the lead's
     round-4 bound; seam=time.monotonic; no_claim=none beyond protects."""
-    deadline = None if left is None else clock.t + left
+    deadline = None if left is None else [clock.t + left]
 
     assert smart_storage._timeout(deadline) == expected
+
+
+def test_the_first_call_opens_the_deadline_with_its_full_30s(monkeypatch, clock):
+    """Value: protects=the deadline opens at a pass's first call, which gets
+    exactly 30s however long the pass took to reach it, and the calls after it
+    get what is left of those 30s; fails_when=the deadline opens before the
+    first call and the disk read first, the one each pass gives its full
+    time, gets a little less (a disk needing 29.99s then never answers);
+    why_new=round-4 codex finding 4; seam=time.monotonic; no_claim=none
+    beyond protects."""
+    monkeypatch.setattr(smart_storage, "time", clock)
+    timeouts = []
+
+    def read(device, deadline):
+        clock.t += 1
+        timeouts.append(smart_storage._timeout(deadline))
+        return {"device": device.name}
+
+    smart_storage._read_pass("health", [_dev("/dev/sda"), _dev("/dev/sdb")], read)
+
+    assert timeouts == [30, 29]
 
 
 def test_no_read_starts_past_the_deadline(monkeypatch, clock):
@@ -2803,7 +2825,7 @@ def test_no_read_starts_past_the_deadline(monkeypatch, clock):
     monkeypatch.setattr(
         smart_storage, "run_privileged", mock.Mock(side_effect=AssertionError)
     )
-    spent = clock.t + 0.5
+    spent = [clock.t + 0.5]
 
     assert smart_storage.get_storage_info(_dev("/dev/sda"), deadline=spent) is None
     assert smart_storage.get_storage_identification(_dev("/dev/sda"), spent) is None
@@ -2816,7 +2838,58 @@ def test_no_read_starts_past_the_deadline(monkeypatch, clock):
         return _nvme_smartctl_proc()
 
     monkeypatch.setattr(smart_storage, "run_privileged", run)
-    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, clock.t + 30)
-    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, clock.t + 25.5)
+    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, [clock.t + 30])
+    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, [clock.t + 25.5])
 
     enhanced.assert_called_once_with("/dev/nvme0", 5)
+
+
+def test_a_tick_whose_identification_scan_failed_reads_no_health(monkeypatch, clock):
+    """Value: protects=a tick whose identification pass refreshed (its scan
+    timed out) sends [] from health, so the tick runs one scan, not a second
+    scan and a full read window; fails_when=only an identification pass that
+    reached the reads keeps health from reading: a 32s scan timeout, a 29s
+    health scan and 32s of reads make 93s, past WatchdogSec=90;
+    why_new=round-4 review blocker (Claude and codex); seam=run_privileged;
+    no_claim=none beyond protects."""
+    scans = iter([60, 29])
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (60, ""))
+    real_run = smart_storage.run_privileged
+
+    def run(cmd, timeout, **kwargs):
+        if cmd[-1] == "--scan":
+            seconds = next(scans)
+            if seconds > timeout:
+                clock.t += timeout + 2
+                raise subprocess.TimeoutExpired(cmd, timeout)
+        return real_run(cmd, timeout, **kwargs)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    start = clock.t
+
+    assert smart_storage.smart_storage_identification() == []
+    assert smart_storage.smart_storage_health() == []
+    assert clock.t - start <= 32 + smart_storage.READ_DEADLINE + 2
+    assert calls == []
+
+
+def test_health_reads_every_other_tick_under_a_long_interval(monkeypatch, clock):
+    """Value: protects=under a 900s interval, where the identification cache
+    (600s) expires every tick, identification refreshes only once a health
+    pass has read since its last refresh, sending its last entries meanwhile,
+    so health reads every other tick; fails_when=identification refreshes
+    every tick and health never reads (round-4 codex finding 5);
+    why_new=round-4 review blocker; seam=run_privileged; no_claim=none beyond
+    protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (1, PASSED_SSD))
+    read = []
+    for _tick in range(4):
+        calls.clear()
+        identification = smart_storage.smart_storage_identification()
+        health = smart_storage.smart_storage_health()
+        read.append((bool(calls) and health == [], bool(health)))
+        assert [e["device"] for e in identification] == TWO_CONTROLLERS_NAMES
+        clock.t += 900
+
+    # (identification refreshed, health read), tick after tick.
+    assert read == [(True, False), (False, True), (True, False), (False, True)]

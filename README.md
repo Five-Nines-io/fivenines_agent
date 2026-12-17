@@ -1140,8 +1140,8 @@ its own read found
 After listing the drives, the agent spends at most 30 seconds a collection
 reading them, whatever their number; a drive it had no time to read, or whose
 read failed, is reported without a verdict, so fivenines keeps the last one
-it received. Each collection starts with the next drive, so every drive is
-read first, with its full time, once every as many collections as there
+it received. Each read of the drives starts with the next one, so every
+drive is read first, with its full time, once every as many reads as there
 are drives.
 
 An earlier version of this README gave the bare `/sbin/mdadm` and

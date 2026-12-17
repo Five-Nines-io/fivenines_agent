@@ -41,29 +41,35 @@ _MIN_CALL_SECONDS = 1
 # whatever the others do (slow, timing out, behind a stalled controller).
 _passes = {"identification": 0, "health": 0}
 
-# The health pass reads at most once in HEALTH_MIN_INTERVAL seconds (main read
-# it at most once a minute; the server can push a 5s interval), measured
-# between the starts of the SMART read of two ticks: when
-# smart_storage_identification was called, which collectors.py does right
-# before it, so a slow identification pass does not make the next tick's
-# health pass look early. It does not read in a tick whose identification
-# pass read the disks (the two would not fit under WatchdogSec=90 together;
-# that is at most one tick in ten minutes). A tick that does not read sends
-# [], which the server reads as a failed report: it keeps every disk's
-# verdict.
+# The health pass reads at most once in HEALTH_MIN_INTERVAL seconds, measured
+# from one pass's start to the next (main read it at most once a minute; the
+# server can push a 5s interval). It does not read in a tick whose
+# identification pass refreshed, from its probe on, a scan that timed out
+# included: the two would not fit under WatchdogSec=90 together (at most one
+# tick in ten minutes). In turn, the identification pass does not refresh before a health
+# pass has read since its last refresh (_health_read): under an interval of
+# 600s or more its cache expires every tick, which would otherwise keep health
+# from ever reading; it sends its last entries meanwhile. A tick whose health
+# pass does not read sends [], which the server reads as a failed report: it
+# keeps every disk's verdict.
 HEALTH_MIN_INTERVAL = 45
 _last_health_start: list = [None]
-_tick_start: list = [None]
 _identified: list = [False]
+_health_read: list = [True]
+_last_identification: list = [[]]
 
 
 def _timeout(deadline):
-    """The timeout of a call made before deadline (a time.monotonic() value,
-    or None for no deadline): min(30s, what is left), or None when less than
-    _MIN_CALL_SECONDS is left and the call must not start."""
+    """The timeout of a call made under deadline (see _read_pass; None for no
+    deadline): min(30s, what is left), or None when less than
+    _MIN_CALL_SECONDS is left and the call must not start. The first call
+    opens the deadline, READ_DEADLINE from then, and gets all of it."""
     if deadline is None:
         return _DATA_SUBPROCESS_TIMEOUT
-    left = deadline - time.monotonic()
+    if deadline[0] is None:
+        deadline[0] = time.monotonic() + READ_DEADLINE
+        return min(_DATA_SUBPROCESS_TIMEOUT, READ_DEADLINE)
+    left = deadline[0] - time.monotonic()
     if left < _MIN_CALL_SECONDS:
         return None
     return min(_DATA_SUBPROCESS_TIMEOUT, left)
@@ -549,8 +555,9 @@ def parse_scan_line(line):
 
 def _read_pass(kind, devices, read):
     """Read each device (read(device, deadline): its entry, or None when the
-    read failed) under one deadline, READ_DEADLINE seconds from now: in name
-    order, starting at the disk at this kind's pass count mod N (_passes).
+    read failed) under one deadline, READ_DEADLINE seconds from the first
+    call (a one-item list, see _timeout): in name order, starting at the disk
+    at this kind's pass count mod N (_passes).
 
     Returns one entry per device, in scan order. A device not read (its read
     failed, or the deadline came before its turn) is listed with nothing but
@@ -561,11 +568,11 @@ def _read_pass(kind, devices, read):
     order = sorted(devices, key=lambda device: device.name)
     start = _passes[kind] % len(order)
     _passes[kind] += 1
-    deadline = time.monotonic() + READ_DEADLINE
+    deadline: list = [None]
     entries = {}
     for step in range(len(order)):
         device = order[(start + step) % len(order)]
-        if _timeout(deadline) is None:
+        if deadline[0] is not None and deadline[0] - time.monotonic() < _MIN_CALL_SECONDS:
             log(
                 f"smartctl: the {READ_DEADLINE}s to read the disks are spent:"
                 f" {len(order) - step} disk(s) not read this time, from {device.name}",
@@ -584,6 +591,7 @@ def list_storage_devices():
     [] when the scan failed.
     """
     devices = []
+    names = set()
     try:
         result = run_privileged(
             ['sudo', '-n', 'smartctl', '--scan'],
@@ -593,7 +601,8 @@ def list_storage_devices():
         lines = result.stdout.decode().splitlines()
         for line in lines:
             device = parse_scan_line(line)
-            if device is not None and device.name not in {d.name for d in devices}:
+            if device is not None and device.name not in names:
+                names.add(device.name)
                 devices.append(device)
     except Exception as e:
         log(f"Error fetching storage devices: {e}", 'error')
@@ -915,13 +924,19 @@ def smart_storage_identification():
     Uses smartctl for all devices. Cached for 10 minutes (identification only
     changes on hotswapped drives).
     """
-    _tick_start[0] = time.monotonic()
     return _cache.get_or_compute(
         "identification", 600, _compute_storage_identification
     )
 
 
 def _compute_storage_identification():
+    if not _health_read[0]:
+        log("smartctl: identification refresh deferred: no health read since the last one", 'debug')
+        return _last_identification[0]
+    # From here on this tick's health pass does not read (see
+    # HEALTH_MIN_INTERVAL), whatever the probe and the scan do.
+    _identified[0] = True
+    _health_read[0] = False
     # Preserve the prior failure contract: if smartctl's version is unreadable,
     # emit nothing rather than a partial payload (the backend reads this shape).
     # get_smartctl_version() self-checks via `sudo -n`, so it doubles as the
@@ -948,10 +963,10 @@ def _compute_storage_identification():
         "smartctl_version": smartctl_version,
         "nvme_cli_version": get_nvme_cli_version() if has_nvme else None,
     }
-    _identified[0] = True
     data = _read_pass("identification", devices, get_storage_identification)
     for device_info in data:
         device_info.update(tool_versions)
+    _last_identification[0] = data
     return data
 
 
@@ -982,11 +997,12 @@ def smart_storage_health():
     HEALTH_MIN_INTERVAL).
     """
     identified, _identified[0] = _identified[0], False
-    started, _tick_start[0] = _tick_start[0] or time.monotonic(), None
+    started = time.monotonic()
     last = _last_health_start[0]
     if identified or (last is not None and started - last < HEALTH_MIN_INTERVAL):
         return []
     _last_health_start[0] = started
+    _health_read[0] = True
     return _compute_storage_health()
 
 
