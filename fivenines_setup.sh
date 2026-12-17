@@ -1225,13 +1225,14 @@ write_pve_ceph_conf() {
     done
     # A pmxcfs that is up but deadlocked never answers a stat or a read, and
     # the update calls this with the agent stopped: asked first in a child
-    # that marks its answer in a directory of root's, abandoned when it has
+    # that marks its answer (an error is one, a command a signal ended is
+    # not) in a directory of root's, abandoned when it has
     # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
     # uninterruptibly, which no signal ends, so neither would a wait). It is
     # neither killed nor waited for then, and its directory stays: removed,
     # another account could put a link where the probe writes as root.
     if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
-        sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; : > "$3/done"' \
+        sh -c 'ls -a "$1" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; fi; : > "$3/done"' \
             sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
         pcc_probe=$!
         pcc_tenths=0

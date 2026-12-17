@@ -34,16 +34,18 @@ sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_common.sh" > "$WORK/fn.
 
 # The probe of /etc/pve runs ls in a child shell, which no function reaches:
 # an ls first on PATH records each call in $PROBE_LOG; with $PROBE_HANGS it
-# never answers in time (25 seconds), with $PROBE_DIES the probe is killed
-# under it.
+# never answers in time (25 seconds), with $PROBE_DIES a signal ends it, with
+# $LS_FAILS it fails (status 2, as on ENOTCONN); a cat first on PATH is killed by a signal with $CAT_KILLED.
 REAL_LS="$(command -v ls)"
 mkdir -p "$WORK/stubs"
 cat > "$WORK/stubs/ls" <<STUB
 #!/bin/sh
 echo "ls \$*" >> "\$PROBE_LOG"
 if [ -n "\${PROBE_DIES:-}" ]; then
-  kill -9 "\$PPID"
-  exit 1
+  kill -9 "\$\$"
+fi
+if [ -n "\${LS_FAILS:-}" ]; then
+  exit 2
 fi
 if [ -n "\${PROBE_HANGS:-}" ]; then
   sleep 25
@@ -51,6 +53,15 @@ fi
 exec "$REAL_LS" "\$@"
 STUB
 command chmod 755 "$WORK/stubs/ls"
+REAL_CAT="$(command -v cat)"
+cat > "$WORK/stubs/cat" <<STUB
+#!/bin/sh
+if [ -n "\${CAT_KILLED:-}" ]; then
+  kill -9 "\$\$"
+fi
+exec "$REAL_CAT" "\$@"
+STUB
+command chmod 755 "$WORK/stubs/cat"
 
 PASS=0
 FAIL=0
@@ -72,8 +83,9 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # $CHMOD_FAILS; with $AWK_PROBE set, awk records the directory's mode in
 # $CASE/mode_at_read when it runs, with $AWK_FAILS it fails (status 2), and
 # with $PROBE_HANGS the probe of the source's directory never answers in time,
-# with $PROBE_DIES it is killed before it answers. The probe's ls calls go to
-# $CASE/probe.log, its directory (mktemp -d) under $CASE/tmp.
+# with $PROBE_DIES its listing is ended by a signal, with $CAT_KILLED its read is.
+# The probe's ls calls go to $CASE/probe.log, its directory (mktemp -d) under
+# $CASE/tmp; kill only records its arguments in $CASE/kill.log.
 # Setup: $1 the case name, $2 the source
 # (may not exist). A function SETUP, when defined, runs in the directory
 # before the call. Leaves the output in $CASE/out, the status in $CASE/rc.
@@ -109,6 +121,8 @@ run_case() {
       fi
       command awk "$@"
     }
+    # shellcheck disable=SC2317,SC2329
+    kill() { echo "kill $*" >> "$CASE/kill.log"; }
     PATH="$WORK/stubs:$PATH"
     PROBE_LOG="$CASE/probe.log"
     TMPDIR="$CASE/tmp"
@@ -307,6 +321,7 @@ stalled_case() {
   TOOK=$(( $(date +%s) - STARTED ))
   check "$1: nothing touched, said, status 0, the probe's directory left" \
     "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")|$(find "$CASE/tmp" -mindepth 1 -maxdepth 1 | wc -l)" "last||1|0|1"
+  check "$1: the probe is never signalled" "$(cat "$CASE/kill.log" 2> /dev/null)" ""
   check "$1: the probe is abandoned after 10 seconds, never waited for" \
     "$([ "$TOOK" -ge 9 ] && [ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")" "bounded"
 }
@@ -314,14 +329,24 @@ PROBE_HANGS=1
 export PROBE_HANGS
 stalled_case stalled
 PROBE_HANGS=""
-# A probe killed before it answered is no answer either.
+# A listing or a read a signal ended is no answer either (an error is one).
 PROBE_DIES=1
 export PROBE_DIES
 stalled_case probe_dies
 PROBE_DIES=""
+CAT_KILLED=1
+export CAT_KILLED
+stalled_case cat_killed
+CAT_KILLED=""
 run_case probed "$FIXTURES/pve8_ceph.conf"
 check "a source that answers: probed once, written, the probe's directory removed" \
   "$(sed "s#$FIXTURES#F#" "$CASE/probe.log")|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(ls -A "$CASE/tmp")|$(cat "$CASE/rc")" "ls -a F|$MARKER||0"
+LS_FAILS=1
+export LS_FAILS
+run_case ls_fails "$FIXTURES/pve8_ceph.conf"
+LS_FAILS=""
+check "a listing that fails is an answer: the copy written" \
+  "$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")" "$MARKER|0|0"
 run_case probe_skipped "$WORK/no-pve/ceph.conf"
 check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/probe.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
 
