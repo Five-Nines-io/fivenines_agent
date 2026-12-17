@@ -50,7 +50,9 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # chown recorded in $CASE/chown.log and failing for the arguments in
 # $CHOWN_FAILS (a regex, empty: never), and chmod failing for the arguments in
 # $CHMOD_FAILS; with $AWK_PROBE set, awk records the directory's mode in
-# $CASE/mode_at_read when it runs. Setup: $1 the case name, $2 the source
+# $CASE/mode_at_read when it runs, with $AWK_FAILS it fails (status 2), and
+# with $TIMEOUT_HANGS timeout reports the probe it bounds as timed out (124).
+# Setup: $1 the case name, $2 the source
 # (may not exist). A function SETUP, when defined, runs in the directory
 # before the call. Leaves the output in $CASE/out, the status in $CASE/rc.
 run_case() {
@@ -80,7 +82,18 @@ run_case() {
       if [ -n "${AWK_PROBE:-}" ]; then
         stat -c '%a' "$CASE/dir" > "$CASE/mode_at_read"
       fi
+      if [ -n "${AWK_FAILS:-}" ]; then
+        return 2
+      fi
       command awk "$@"
+    }
+    # shellcheck disable=SC2317,SC2329
+    timeout() {
+      echo "timeout $1" >> "$CASE/timeout.log"
+      if [ -n "${TIMEOUT_HANGS:-}" ]; then
+        return 124
+      fi
+      command timeout "$@"
     }
     # shellcheck disable=SC2317,SC2329
     chmod() {
@@ -125,7 +138,8 @@ check "PVE 8: the copy is exactly the client settings" "$(cat "$CASE/dir/pve_cep
 	ms_bind_ipv6 = false"
 check "PVE 8: the copy is the account's, 0600" "$(mode_of "$CASE/dir/pve_ceph.conf")" "600"
 check "PVE 8: root's directory for the write, the account's again after" \
-  "$(chown_log)" "chown 0:0 D|chown fivenines:fivenines D/pve_ceph.conf|chown fivenines:fivenines D|"
+  "$(chown_log)" "chown 0:0 D|chown fivenines:fivenines D/.pve_ceph.conf.new|chown fivenines:fivenines D|"
+check "PVE 8: no temporary file left" "$(ls -A "$CASE/dir")" "pve_ceph.conf"
 check "PVE 8: the directory is 0750 again" "$(mode_of "$CASE/dir")" "750"
 
 # Value: protects=a PVE 5 file (spaced keys, keyring in [global], monitors only in [mon.<id>]) gives a usable copy;
@@ -243,6 +257,52 @@ setup_case() { printf '%s\nold\n' "$MARKER" > pve_ceph.conf; }
 run_case nomon_kept "$WORK/nomon.conf"
 check "no monitor: the last copy stays" "$(sed -n 2p "$CASE/dir/pve_ceph.conf")" "old"
 
+# Value: protects=a refresh that fails keeps the last copy (the new one replaces it only once finished);
+#   fails_when=the old copy is removed before the new one is complete, or the temporary file is left;
+#   why_new=the atomic replace is new; seam=chmod fails on the temporary file; no_claim=a full disk
+CHMOD_FAILS='^600 '
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_case refresh_fails "$FIXTURES/pve8_ceph.conf"
+CHMOD_FAILS=""
+check "a refresh that fails: the last copy stays, no temporary file, said, status 0" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(ls -A "$CASE/dir")|$(grep -c 'was not refreshed' "$CASE/out")|$(cat "$CASE/rc")" \
+  "last|pve_ceph.conf|1|0"
+
+# Value: protects=a read that fails half-way (awk status other than 3, EIO on pmxcfs) is said as a read failure, never as "no monitor", and keeps the copy;
+#   fails_when=every awk failure reads as no monitor, or the copy is touched;
+#   why_new=the exit-status split is new; seam=awk stubbed to fail; no_claim=a real EIO
+AWK_FAILS=1
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_case read_fails "$FIXTURES/pve8_ceph.conf"
+AWK_FAILS=""
+check "a source read that fails: said as such, the copy stays" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(grep -c 'cannot be read' "$CASE/out")|$(grep -c 'names no monitor' "$CASE/out")" "last|1|0"
+
+# Value: protects=a deadlocked pmxcfs (probe timed out) never hangs the install or the update, and nothing is touched;
+#   fails_when=the probe goes, its timeout status is ignored, or it runs after the first stat of the source;
+#   why_new=the bound is new; seam=timeout stubbed to report 124; no_claim=a real FUSE deadlock
+TIMEOUT_HANGS=1
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_case stalled "$FIXTURES/pve8_ceph.conf"
+TIMEOUT_HANGS=""
+check "a source that does not answer: nothing touched, said, status 0" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")" "last||1|0"
+check "the probe is bounded to 10 seconds" "$(cat "$CASE/timeout.log")" "timeout 10"
+run_case probe_skipped "$WORK/no-pve/ceph.conf"
+check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/timeout.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
+
+# Value: protects=an empty quoted mon_host is no monitor, and DNS discovery (mon_dns_srv_name alone) is one;
+#   fails_when=the "" value is copied as a monitor, or a DNS-only cluster writes no copy;
+#   why_new=found in review; seam=none; no_claim=ceph's DNS lookup itself
+printf '[global]\n\tfsid = 1\n\tmon_host = ""\n' > "$WORK/emptymon.conf"
+run_case emptymon "$WORK/emptymon.conf"
+check "an empty quoted mon_host: no monitor" "$(ls -A "$CASE/dir")|$(grep -c 'names no monitor' "$CASE/out")" "|1"
+printf '[global]\n\tfsid = 1\n\tmon_dns_srv_name = ceph-mon\n' > "$WORK/dnsmon.conf"
+run_case dnsmon "$WORK/dnsmon.conf"
+check "DNS discovery alone: written" "$(sed 1,4d "$CASE/dir/pve_ceph.conf")" "[global]
+	fsid = 1
+	mon_dns_srv_name = ceph-mon"
+
 # Value: protects=a copy that cannot be handed to the account is not left behind root's; the directory is given back;
 #   fails_when=the failure branch no longer removes the file;
 #   why_new=the copy is new; seam=chmod fails on the file; no_claim=none
@@ -279,6 +339,34 @@ mkdir -p "$WORK/srcdir"
 run_case src_not_file "$WORK/srcdir"
 check "a source that is no regular file: nothing written, said, status 0" \
   "$(ls -A "$CASE/dir")|$(grep -c 'cannot be read' "$CASE/out")|$(cat "$CASE/rc")" "|1|0"
+
+# Value: protects=an interrupt while the directory is root's (Ctrl-C, a job runner's TERM) never leaves it root-only: the window ignores it and the installer's trap runs after;
+#   fails_when=the subshell or its trap '' goes; why_new=the window's signal handling is new;
+#   seam=chown of the temporary file sends INT to its own process group (setsid); no_claim=SIGKILL
+if command -v setsid > /dev/null 2>&1; then
+  CASE="$WORK/interrupted"
+  mkdir -p "$CASE/dir"
+  chmod 750 "$CASE/dir"
+  # shellcheck disable=SC2016
+  setsid sh -c '
+    CASE=$1
+    print_success() { :; }
+    print_warning() { :; }
+    print_error() { :; }
+    chown() {
+      case "$*" in *.pve_ceph.conf.new) kill -INT 0 ;; esac
+      return 0
+    }
+    . "$2"
+    trap "echo trapped > \"\$CASE/trap\"; exit 130" INT
+    write_pve_ceph_conf "$3" "$CASE/dir" fivenines
+    echo returned > "$CASE/trap"
+  ' sh "$CASE" "$WORK/fn.sh" "$FIXTURES/pve8_ceph.conf" < /dev/null > /dev/null 2>&1
+  check "an interrupt in the window: the trap runs after, the directory 0750 again, the copy written" \
+    "$(cat "$CASE/trap" 2> /dev/null)|$(mode_of "$CASE/dir")|$(mode_of "$CASE/dir/pve_ceph.conf")" "trapped|750|600"
+else
+  echo "  skip an interrupt in the window: no setsid"
+fi
 
 # Value: protects=a link or a file at the config directory's path is not written through;
 #   fails_when=the directory check goes;

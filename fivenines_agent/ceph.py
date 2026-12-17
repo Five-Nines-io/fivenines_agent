@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import time
 
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir
@@ -92,6 +93,14 @@ PVE_CONF_HINT = (
 
 # The error message cap _run_ceph applies to ceph's stderr, kept with the hint.
 ERROR_MESSAGE_MAX = 500
+# On a PVE node DEFAULT_CONF links into pmxcfs, a FUSE file system: a pmxcfs
+# that is up but deadlocked never answers, and a stat of it on the collection
+# loop would hold it past the systemd watchdog. Asked on a worker abandoned
+# after this many seconds; while one is still blocked none other starts, and
+# the default config reads as unreadable (the copy is used, which ceph reads
+# without touching pmxcfs).
+DEFAULT_CONF_CHECK_TIMEOUT = 2
+_stalled_access = None
 
 _cache = TTLCache()
 
@@ -294,12 +303,40 @@ def _pve_conf(cluster):
     """
     if cluster.get("conf") or (cluster.get("name") or "ceph") != "ceph":
         return None
-    if os.environ.get("CEPH_CONF") or os.access(DEFAULT_CONF, os.R_OK):
+    if os.environ.get("CEPH_CONF"):
         return None
+    # The copy first: it is in the agent's own directory, and only a node
+    # that has one is asked about the default config, which may be on pmxcfs.
     path = os.path.join(config_dir(), PVE_CONF_NAME)
     if not os.path.isfile(path):
         return None
+    if _default_conf_readable():
+        return None
     return path
+
+
+def _default_conf_readable():
+    """os.access(DEFAULT_CONF, R_OK), bounded: False while pmxcfs does not answer."""
+    global _stalled_access
+    if _stalled_access is not None:
+        if _stalled_access.is_alive():
+            return False
+        _stalled_access = None
+    try:
+        return call_bounded(
+            lambda: os.access(DEFAULT_CONF, os.R_OK),
+            DEFAULT_CONF_CHECK_TIMEOUT,
+            name="ceph-default-conf",
+        )
+    except WorkerTimeout as stalled:
+        _stalled_access = stalled.worker
+        log(
+            "ceph: {} did not answer in {}s (pmxcfs); using {}".format(
+                DEFAULT_CONF, DEFAULT_CONF_CHECK_TIMEOUT, PVE_CONF_NAME
+            ),
+            "error",
+        )
+        return False
 
 
 def _base_args(cluster, pve_conf=None):

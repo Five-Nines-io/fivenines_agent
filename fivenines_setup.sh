@@ -1213,6 +1213,27 @@ write_pve_ceph_conf() {
     pcc_owner="$3"
     pcc_dest="${pcc_dir}/pve_ceph.conf"
     pcc_marker="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewritten by every install and update."
+    pcc_tmp="${pcc_dir}/.pve_ceph.conf.new"
+    pcc_srcdir=$(dirname "$pcc_src")
+    # Listed by its parent even where a stat of it fails (ENOTCONN): a
+    # directory read of /etc, never of pmxcfs.
+    pcc_listed=0
+    for pcc_entry in "$(dirname "$pcc_srcdir")"/* "$(dirname "$pcc_srcdir")"/.*; do
+        if [ "$pcc_entry" = "$pcc_srcdir" ]; then
+            pcc_listed=1
+        fi
+    done
+    # A pmxcfs that is up but deadlocked never answers a stat or a read, and
+    # the update calls this with the agent stopped: asked first in a child
+    # that timeout ends (where there is one), and left alone if it hangs.
+    if [ "$pcc_listed" = "1" ] && command -v timeout > /dev/null 2>&1; then
+        timeout 10 sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; exit 0' \
+            sh "$pcc_srcdir" "$pcc_src" > /dev/null 2>&1
+        if [ "$?" = "124" ]; then
+            print_warning "${pcc_srcdir} did not answer in 10 seconds (is pve-cluster hung?): the copy of the Proxmox VE Ceph configuration was left as it is."
+            return 0
+        fi
+    fi
     if [ ! -e "$pcc_src" ] && [ ! -e "$pcc_dest" ] && [ ! -L "$pcc_dest" ]; then
         return 0
     fi
@@ -1224,14 +1245,6 @@ write_pve_ceph_conf() {
     # hangs on pmxcfs, then an interrupt, would otherwise leave the agent's
     # directory root-only.
     pcc_body=""
-    pcc_srcdir=$(dirname "$pcc_src")
-    # Listed by its parent even where a stat of it fails (ENOTCONN).
-    pcc_listed=0
-    for pcc_entry in "$(dirname "$pcc_srcdir")"/* "$(dirname "$pcc_srcdir")"/.*; do
-        if [ "$pcc_entry" = "$pcc_srcdir" ]; then
-            pcc_listed=1
-        fi
-    done
     if [ -e "$pcc_src" ]; then
         pcc_state="write"
     elif [ -e "${pcc_srcdir}/.version" ] || [ "$pcc_listed" = "0" ]; then
@@ -1247,7 +1260,7 @@ write_pve_ceph_conf() {
     if [ "$pcc_state" = "write" ]; then
         if [ ! -f "$pcc_src" ] || [ ! -r "$pcc_src" ]; then
             pcc_state="unreadable"
-        elif ! pcc_body=$(awk '
+        elif pcc_body=$(awk '
             function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
             # A quoted value is kept with its quotes; an unquoted one ends at a
             # comment (# or ;), as ceph reads it.
@@ -1283,10 +1296,10 @@ write_pve_ceph_conf() {
                 key = trim(substr(line, 1, c - 1))
                 gsub(/[ \t-]+/, "_", key)
                 val = value_of(substr(line, c + 1))
-                if (val == "") next
+                if (val == "" || val == "\"\"" || val == "\047\047") next
                 if (sec == "global" && (key in keep)) {
                     g[++ng] = key " = " val
-                    if (key == "mon_host") mons = 1
+                    if (key == "mon_host" || key == "mon_dns_srv_name") mons = 1
                 } else if (sec ~ /^mon\.[A-Za-z0-9_.-]+$/ && key == "mon_addr") {
                     if (!(sec in seen)) { seen[sec] = 1; order[++nm] = sec }
                     addr[sec] = val
@@ -1302,48 +1315,61 @@ write_pve_ceph_conf() {
                 for (i = 1; i <= ng; i++) print "\t" g[i]
                 for (i = 1; i <= nm; i++) printf "[%s]\n\tmon_addr = %s\n", order[i], addr[order[i]]
             }' "$pcc_src"); then
+            :
+        elif [ "$?" = "3" ]; then
             pcc_state="nomon"
+        else
+            # A read that failed half-way (EIO on pmxcfs).
+            pcc_state="unreadable"
         fi
     fi
-    if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
-        print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
+    # From here the directory is root's until it is given back: in a subshell
+    # that ignores INT, TERM and HUP, so an interrupt (the installer's trap
+    # runs once the subshell has returned) never leaves it root-only.
+    (
+        trap '' INT TERM HUP
+        if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
+            print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
+            if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
+                print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
+                exit 1
+            fi
+            exit 0
+        fi
+        pcc_ours=1
+        if [ -L "$pcc_dest" ] || { [ -e "$pcc_dest" ] && [ ! -f "$pcc_dest" ]; }; then
+            pcc_ours=0
+        elif [ -f "$pcc_dest" ] && [ "$(head -c 200 "$pcc_dest" | head -n 1)" != "$pcc_marker" ]; then
+            pcc_ours=0
+        fi
+        if [ "$pcc_ours" = "0" ]; then
+            print_warning "${pcc_dest} was not written by this installer: left as it is."
+        elif [ "$pcc_state" = "gone" ]; then
+            if rm -f "$pcc_dest"; then
+                print_success "Removed ${pcc_dest}: this node has no Ceph configuration any more."
+            fi
+        elif [ "$pcc_state" = "unmounted" ]; then
+            print_warning "${pcc_srcdir} is not mounted (is pve-cluster running?): ${pcc_dest} was left as it is."
+        elif [ "$pcc_state" = "unreadable" ]; then
+            print_warning "${pcc_src} cannot be read: no copy of the Proxmox VE Ceph configuration was written."
+        elif [ "$pcc_state" = "nomon" ]; then
+            print_warning "${pcc_src} names no monitor: no copy of the Proxmox VE Ceph configuration was written."
+        elif ! rm -f "$pcc_tmp" \
+            || ! (set -C && umask 077 && printf '%s\n%s\n' "$pcc_marker" "$pcc_body" > "$pcc_tmp") \
+            || ! chown "${pcc_owner}:${pcc_owner}" "$pcc_tmp" || ! chmod 600 "$pcc_tmp" \
+            || ! mv -f "$pcc_tmp" "$pcc_dest"; then
+            # The last copy, if any, stays: it is replaced only by a finished one.
+            rm -f "$pcc_tmp"
+            print_warning "Could not write ${pcc_dest}: the Proxmox VE Ceph configuration was not refreshed."
+        else
+            print_success "Wrote ${pcc_dest}: the Ceph monitors of this Proxmox VE node, for the agent."
+        fi
         if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
             print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
-            return 1
+            exit 1
         fi
-        return 0
-    fi
-    pcc_ours=1
-    if [ -L "$pcc_dest" ] || { [ -e "$pcc_dest" ] && [ ! -f "$pcc_dest" ]; }; then
-        pcc_ours=0
-    elif [ -f "$pcc_dest" ] && [ "$(head -c 200 "$pcc_dest" | head -n 1)" != "$pcc_marker" ]; then
-        pcc_ours=0
-    fi
-    if [ "$pcc_ours" = "0" ]; then
-        print_warning "${pcc_dest} was not written by this installer: left as it is."
-    elif [ "$pcc_state" = "gone" ]; then
-        if rm -f "$pcc_dest"; then
-            print_success "Removed ${pcc_dest}: this node has no Ceph configuration any more."
-        fi
-    elif [ "$pcc_state" = "unmounted" ]; then
-        print_warning "${pcc_srcdir} is not mounted (is pve-cluster running?): ${pcc_dest} was left as it is."
-    elif [ "$pcc_state" = "unreadable" ]; then
-        print_warning "${pcc_src} cannot be read: no copy of the Proxmox VE Ceph configuration was written."
-    elif [ "$pcc_state" = "nomon" ]; then
-        print_warning "${pcc_src} names no monitor: no copy of the Proxmox VE Ceph configuration was written."
-    elif ! rm -f "$pcc_dest" \
-        || ! (set -C && umask 077 && printf '%s\n%s\n' "$pcc_marker" "$pcc_body" > "$pcc_dest") \
-        || ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dest" || ! chmod 600 "$pcc_dest"; then
-        rm -f "$pcc_dest"
-        print_warning "Could not write ${pcc_dest}: the agent cannot read the Proxmox VE Ceph configuration."
-    else
-        print_success "Wrote ${pcc_dest}: the Ceph monitors of this Proxmox VE node, for the agent."
-    fi
-    if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
-        print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
-        return 1
-    fi
-    return 0
+        exit 0
+    )
 }
 
 setup_selinux_contexts() {

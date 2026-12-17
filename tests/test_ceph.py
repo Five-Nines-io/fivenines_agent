@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -1281,6 +1282,7 @@ def pve_node(tmp_path, monkeypatch):
     directory per test, tests/conftest.py)."""
     monkeypatch.delenv("CEPH_CONF", raising=False)
     monkeypatch.setattr(ceph, "DEFAULT_CONF", str(tmp_path / "etc-ceph" / "ceph.conf"))
+    monkeypatch.setattr(ceph, "_stalled_access", None)
     copy = os.path.join(os.environ["CONFIG_DIR"], ceph.PVE_CONF_NAME)
     with open(copy, "w") as f:
         f.write("[global]\n\tmon_host = 10.10.10.11\n")
@@ -1329,6 +1331,47 @@ def test_pve_conf_not_without_a_copy(pve_node):
     # Something else at the name (a directory) is no copy either.
     os.mkdir(pve_node)
     assert ceph._pve_conf({"name": "ceph"}) is None
+
+
+def test_pve_conf_no_copy_never_asks_the_default_config(pve_node, monkeypatch):
+    # Value: protects=a host without the copy never stats /etc/ceph/ceph.conf from the agent (it may be on pmxcfs);
+    #   fails_when=the default config is checked before the copy; why_new=the order is new; seam=os.access recorded
+    os.remove(pve_node)
+    asked = []
+    monkeypatch.setattr(os, "access", lambda *a: asked.append(a) or False)
+    assert ceph._pve_conf({"name": "ceph"}) is None
+    assert asked == []
+
+
+def test_pve_conf_a_default_config_that_never_answers(pve_node, monkeypatch):
+    # Value: protects=a deadlocked pmxcfs costs the collection loop DEFAULT_CONF_CHECK_TIMEOUT once, never the watchdog;
+    #   fails_when=the access check runs unbounded, or a second worker starts behind a blocked one, or a finished one is never cleared;
+    #   why_new=the bound is new; seam=os.access blocks on an event; no_claim=a real FUSE hang
+    release = threading.Event()
+    asked = []
+
+    def blocked_access(path, mode):
+        asked.append(path)
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(os, "access", blocked_access)
+    monkeypatch.setattr(ceph, "DEFAULT_CONF_CHECK_TIMEOUT", 0.05)
+    try:
+        # It did not answer: read as unreadable, the copy is used.
+        assert ceph._pve_conf({"name": "ceph"}) == pve_node
+        worker = ceph._stalled_access
+        assert worker is not None and worker.is_alive()
+        # While it is blocked, no second check starts.
+        assert ceph._pve_conf({"name": "ceph"}) == pve_node
+        assert asked == [ceph.DEFAULT_CONF]
+    finally:
+        release.set()
+    worker.join(5)
+    # Once it returned, the next tick asks again (and is answered: readable).
+    assert ceph._pve_conf({"name": "ceph"}) is None
+    assert ceph._stalled_access is None
+    assert len(asked) == 2
 
 
 def test_base_args_pve_conf_is_passed_with_c():
