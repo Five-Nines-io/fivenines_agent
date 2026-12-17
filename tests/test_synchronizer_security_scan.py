@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 import fivenines_agent.synchronizer as synchronizer_module
-from fivenines_agent.synchronizer import Synchronizer, serialize_payload
+from fivenines_agent.synchronizer import Synchronizer, serialize_payload, valid_token
 
 
 def make_synchronizer():
@@ -155,6 +155,38 @@ def test_swap_token_generic_error(mock_config_dir, tmp_path):
         sync._swap_token("new-token-789")
     # Token should still be updated in memory
     assert sync.token == "new-token-789"
+
+
+# Value: protects=a token the server sends that is not one word of the token
+# alphabet (whitespace, a quote, an empty or overlong string, a non-string)
+# never reaches the TOKEN file nor the in-memory token, which the Windows
+# update bootstrap passes to msiexec; fails_when=_swap_token writes the value
+# unchecked; why_new=the other swap tests only send valid tokens;
+# seam=config_dir on tmp_path; no_claim=the server's own token format.
+@pytest.mark.parametrize(
+    "bad",
+    ["tok en", 'tok"en', "tok\nen", "", "a" * 257, None, 123, "t\u00e9"],
+    ids=["space", "quote", "newline", "empty", "long", "none", "int", "non_ascii"],
+)
+@patch("fivenines_agent.synchronizer.config_dir")
+def test_swap_token_refuses_a_token_outside_the_alphabet(
+    mock_config_dir, tmp_path, bad
+):
+    mock_config_dir.return_value = str(tmp_path)
+    (tmp_path / "TOKEN").write_text("old-token")
+    sync = make_synchronizer()
+    before = sync.token
+    sync._swap_token(bad)
+    assert sync.token == before
+    assert (tmp_path / "TOKEN").read_text() == "old-token"
+
+
+@pytest.mark.parametrize(
+    "good",
+    ["0f8fad5b-d9cb-469f-a165-70867728950e", "a" * 64, "A.b_c-9", "a" * 256],
+)
+def test_valid_token_accepts_server_token_shapes(good):
+    assert valid_token(good)
 
 
 # --- send_metrics ---
