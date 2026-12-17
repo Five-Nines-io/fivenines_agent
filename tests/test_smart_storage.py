@@ -1689,6 +1689,37 @@ def test_sas_drive_without_smart_is_still_scsi(monkeypatch):
     assert info == {"device": "sdc", "device_type": "scsi"}
 
 
+@pytest.mark.parametrize(
+    "fixture, marker",
+    [
+        ("hdd_ok.out", "SMART Health Status: OK"),
+        ("hdd_ok.out", "Current Drive Temperature:     34 C"),
+        ("ssd_ok.out", "Percentage used endurance indicator: 3%"),
+    ],
+)
+def test_one_scsi_data_line_alone_names_the_drive_scsi(monkeypatch, fixture, marker):
+    """Value: protects=a read whose only SCSI marker is one data line is still
+    scsi; fails_when=a data branch stops setting the flag; why_new=every other
+    SAS input carries Vendor; seam=none; no_claim=none beyond protects."""
+    kept = [
+        line
+        for line in _sas_output(fixture).splitlines(keepends=True)
+        if line.split(":")[0].strip()
+        not in smart_storage.SCSI_INFORMATION_KEYS
+        | {
+            smart_storage.SCSI_HEALTH_STATUS,
+            smart_storage.SCSI_TEMPERATURE,
+            *smart_storage.SCSI_ENDURANCE,
+        }
+        or line.startswith(marker)
+    ]
+    assert sum(line.startswith(marker) for line in kept) == 1
+
+    info, _ = _run_sas(monkeypatch, "".join(kept))
+
+    assert info["device_type"] == "scsi"
+
+
 def test_scsi_information_without_a_data_section_names_no_type(monkeypatch):
     """smartctl stopped after the information section: no data section, so
     no device_type at all (as for an ATA drive in the same case)."""
