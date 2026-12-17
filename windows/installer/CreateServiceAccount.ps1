@@ -898,7 +898,7 @@ if ($LASTEXITCODE -ne 0) {
 # demand-start until ConfigureServiceStart, which runs only once this action
 # succeeded, so it never becomes automatic while still the LocalSystem
 # placeholder. By SID, as the bootstraps resolve it (Resolve-ServiceAccountSid,
-# below): the SCM stores a local account as .\name.
+# above): the SCM stores a local account as .\name.
 $objectName = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName).ObjectName
 try {
     $storedSid = (Resolve-ServiceAccountSid $objectName).Value
