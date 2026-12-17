@@ -88,6 +88,8 @@ function Invoke-UpdateScript {
 
     return Invoke-Bootstrap -Arguments @($Name, $Password) -Script {
         param($Name, $Password)
+        # This build is in no signed SHA256SUMS: its digest is pinned.
+        $env:FIVENINES_AGENT_SHA256 = (Get-FileHash "C:\fn\new.msi" -Algorithm SHA256).Hash
         $arguments = @{ MsiUrl = "file:///C:/fn/new.msi"; MsiPath = "C:\fn\downloaded-update.msi"; LogFile = "C:\fn\logs\$Name.log" }
         if ($Password) { $arguments.ServiceAccountPassword = ConvertTo-SecureString $Password -AsPlainText -Force }
         $global:LASTEXITCODE = 0
@@ -329,6 +331,7 @@ try {
     $setupFailed = Invoke-Bootstrap -Arguments @($password, $setupToken) -Script {
         param($Password, $Token)
         $secure = ConvertTo-SecureString $Password -AsPlainText -Force
+        $env:FIVENINES_AGENT_SHA256 = (Get-FileHash "C:\fn\new.msi" -Algorithm SHA256).Hash
         $global:LASTEXITCODE = 0
         & "C:\fn\fivenines_setup.ps1" -Token $Token -MsiUrl "file:///C:/fn/new.msi" `
             -MsiPath "C:\fn\downloaded.msi" -LogFile "C:\fn\logs\s5-setup.log" -ServiceAccountPassword $secure

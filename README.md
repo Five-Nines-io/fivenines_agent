@@ -88,6 +88,18 @@ the install and update scripts stop with `Unsupported architecture` or
 [Alpine Linux (OpenRC)](#alpine-linux-openrc) and [UNRAID](#unraid) for the
 platform-specific notes.
 
+What the agent runs is root's: `/opt/fivenines`, the agent's home directory,
+is `root:root 0755` and so is everything the installer unpacks in it, so the
+`fivenines` account can read and run its binary but cannot change it, or
+leave anything there for the next install or update to act on. Earlier
+releases gave that directory to the account; the next install or update takes
+it back (files the account created in it stay, untouched). Only the config
+directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
+agent's to write. A file you place in the home directory for the agent, such
+as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode
+`0600`. On SELinux hosts the policy module is built and loaded from a fresh
+private directory.
+
 On systemd hosts the bundled unit is sandbox-hardened (agent version
 **1.17.4+**): `UMask=0077` (state files the agent writes -- the per-host
 token, capture, inventory and sudo-refusal state -- are owner-only, `0600`), `PrivateTmp=true`
@@ -239,6 +251,21 @@ From an **elevated** PowerShell session:
 iwr https://releases.fivenines.io/latest/fivenines_setup.ps1 -OutFile setup.ps1
 .\setup.ps1 -Token TOKEN
 ```
+
+Before `msiexec` reads the downloaded MSI, `setup.ps1` and `update.ps1` check
+it as the Linux installers check their tarball (see
+[Verifying a release artifact](#verifying-a-release-artifact)): they fetch the
+release's `SHA256SUMS` and `SHA256SUMS.sig` once, from the directory the MSI
+came from, verify the signature against the public key embedded in the script,
+and compare the MSI's SHA-256 with the one the manifest lists. An MSI that
+carries an Authenticode signature must also have a valid one, and `update.ps1`
+(or `setup.ps1` over an installed agent) refuses an MSI older than the
+installed version. Any failure stops the script before anything is changed.
+The token is checked too: letters, digits, `.`, `_` and `-` only, as the
+dashboard issues them. To install a build no stable release lists, pin its
+digest with `$env:FIVENINES_AGENT_SHA256 = "<sha256>"` before running the
+script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
+(the same two overrides as the Linux installers).
 
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
@@ -401,7 +428,11 @@ as `LocalSystem` and never as an administrator:
   Monitor Users** (for the PDH handle-count metric), plus, on a domain
   controller, `Domain Users`, the primary group of every domain account; and it
   is granted exactly one privilege: `SeServiceLogonRight`, which the SCM
-  requires to start a service under a non-built-in account. Re-installs rotate
+  requires to start a service under a non-built-in account (through the LSA
+  policy API, for that account's SID alone). The service is registered
+  demand-start and becomes Automatic (Delayed Start) only once it has been
+  switched to that account, so no boot can start it under the `LocalSystem`
+  placeholder Windows Installer registers it with. Re-installs rotate
   the password. If the account
   already exists and was **not** created by the MSI, the install stops and asks
   for `SERVICEACCOUNTPASSWORD` instead of clobbering credentials your
@@ -620,6 +651,10 @@ There is no quiet "carry on anyway" path: a `SHA256SUMS` that cannot be
 downloaded, or that does not list the tarball, aborts the install too, so the
 check cannot be silently downgraded by suppressing one request.
 
+The Windows `fivenines_setup.ps1` and `fivenines_update.ps1` check the MSI the
+same way, against the same signed manifest and key, before `msiexec` reads it
+(see [Windows Installation](#windows-installation)).
+
 From **v1.18.1** this covers the **startup definitions** as well as the agent
 tarball: the systemd unit, the Alpine/OpenRC init script and the UNRAID boot
 script. Those three used to be downloaded and written straight to their final
@@ -630,6 +665,18 @@ the verified agent binary but could still hand every installing host an
 release assets now, listed in the same signed `SHA256SUMS`, staged in a
 private temporary directory, and moved into place only after they verify. A
 failed check leaves the currently installed unit exactly as it was.
+
+Each release builds **one** manifest, signs it once, and publishes that same
+signed file, with the same files, on both mirrors. It also lists `VERSION`, the
+release's version. The install and update scripts read the manifest once per
+run and check every file of the run against it (the tarball, the startup
+definition, VERSION), so the files of one install always come from one
+release. They refuse a manifest that lists no `VERSION`, and a release older
+than the one installed (recorded in `release_version` in the install
+directory at each install or update; `FIVENINES_ALLOW_DOWNGRADE=1` goes back
+to an older release on purpose). A published version is never rewritten:
+`v<version>/` on R2 and the GitHub release's assets are written once, and
+`latest/` follows the highest released version.
 
 To check an artifact by hand:
 
@@ -645,7 +692,8 @@ grep ' fivenines-agent-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 `SHA256SUMS` covers everything published at that location -- the four Linux
 tarballs, both Synology `.spk` packages, the Windows MSI, the startup
 definitions (`fivenines-agent.service`, `fivenines-agent.openrc`,
-`fivenines_script.sh`) and the install scripts themselves -- so the `grep`
+`fivenines_script.sh`), the install, update and uninstall scripts (shell and
+PowerShell) and `VERSION` -- so the `grep`
 narrows the check to the one file you downloaded. `sha256sum -c SHA256SUMS` without it reports every file
 you did not download as missing.
 
@@ -842,6 +890,7 @@ against the signed `SHA256SUMS` before running it as root.
 |----------|--------|
 | `FIVENINES_AGENT_SHA256` | Expected SHA-256 of the tarball. Overrides the published `SHA256SUMS`, and is the only way to verify a `FIVENINES_AGENT_URL` download. Covers the tarball only -- the startup definitions a system install writes still go through the signed manifest. |
 | `FIVENINES_ALLOW_UNSIGNED=1` | Install on a host with no `openssl`, with checksum-only verification. Without it, a missing `openssl` aborts the install (v1.18.1+). |
+| `FIVENINES_ALLOW_DOWNGRADE=1` | Install a release older than the installed one (the `release_version` record in the install directory). Without it, the scripts refuse to go back. |
 | `FIVENINES_REQUIRE_SIGNATURE=1` | Abort even when the installer embeds no public key at all (the rotation escape hatch). A signature that cannot be checked is already fatal by default. |
 | `FIVENINES_SKIP_VERIFY=1` | Install without verifying anything -- the agent tarball and the startup definitions alike. Unsupported; intended only for a host that has no `sha256sum`, `shasum` or `openssl` at all. |
 

@@ -100,8 +100,17 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", TOKEN_ACL, DELEGATE_WMI),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, SETUP),
         ("Resolve-ServiceAccountSid", TOKEN_ACL, UPDATE),
+        ("Resolve-ServiceAccountSid", TOKEN_ACL, CREATE_ACCOUNT),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
+        ("Get-MsiProperty", SETUP, UPDATE),
+        ("Test-ServiceRunsAsAgentAccount", SETUP, UPDATE),
+        ("Test-AgentToken", SETUP, UPDATE),
+        ("Get-ReleaseSigningKey", SETUP, UPDATE),
+        ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
+        ("Test-ReleaseManifestSignature", SETUP, UPDATE),
+        ("Get-ManifestDigest", SETUP, UPDATE),
+        ("Confirm-ReleaseMsi", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
@@ -115,6 +124,7 @@ def _constant(path, name):
         ("Remove-WorkDirectory", SETUP, UPDATE),
         ("Remove-WorkDirectory", SETUP, UNINSTALL),
         ("Get-WinNTUser", CREATE_ACCOUNT, UNINSTALL),
+        ("Initialize-AccountRightsType", CREATE_ACCOUNT, UNINSTALL),
         ("Get-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
         ("Set-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
     ],
@@ -791,7 +801,7 @@ def test_bootstrap_checks_the_password_first_and_hands_it_to_msiexec(path):
     )
     assert convert, f"{path} does not convert -ServiceAccountPassword"
     assert convert.start() < code.index(
-        "Invoke-WebRequest"
+        "Invoke-WebRequest -Uri $MsiUrl"
     ), f"{path} downloads the MSI before checking -ServiceAccountPassword"
     msiexec = re.search(r"Invoke-Msiexec -Arguments \$(\w+)", code)
     assert msiexec, f"{path} does not run msiexec"
@@ -817,7 +827,7 @@ def test_bootstrap_resolves_a_relative_msi_path_first(path):
     )
     assert resolve, f"{path} does not resolve -MsiPath"
     assert resolve.start() < code.index(
-        "Invoke-WebRequest"
+        "Invoke-WebRequest -Uri $MsiUrl"
     ), f"{path} uses -MsiPath before resolving it"
 
 
@@ -1099,7 +1109,10 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
         # The agent an upgrade stopped is started again first (#293).
-        r"(\s*if \(\$agentWasRunning [^\n]+\{\n\s*& sc\.exe start [^\n]+\n\s*\}\n)?"
+        # Only when it runs as its own account, never as LocalSystem.
+        r"(\s*if \(\$agentWasRunning [^\n]+\{\n"
+        r"\s*if \(Test-ServiceRunsAsAgentAccount\) \{\n\s*& sc\.exe start [^\n]+\n"
+        r"\s*\} else \{\n\s*Write-Warning [^\n]+\n\s*\}\n\s*\}\n)?"
         r"\s*Write-Error [^\n]+ -ErrorAction Continue\n"
         r"\s*exit \$exitCode\n",
         outside,
@@ -1139,7 +1152,6 @@ def test_msi_registers_the_service_with_a_delayed_start():
     assert not re.search(
         r"<ServiceConfig(FailureActions)?\s", wxs
     ), "WiX's ServiceConfig elements go through MsiConfigureServices (WIX1149)"
-    assert re.search(r'<ServiceInstall Id="FivninesAgentService"[^>]*Start="auto"', wxs)
     assert (
         _set_property(wxs, "ConfigureServiceStart")
         == "&quot;sc.exe&quot; config fivenines-agent start= delayed-auto"
@@ -1148,6 +1160,56 @@ def test_msi_registers_the_service_with_a_delayed_start():
     assert "<delayedAutoStart>true</delayedAutoStart>" in _xml_without_comments(
         WINSW_XML
     )
+
+
+# Value: protects=no boot ever starting the agent as LocalSystem: the service is registered with the LocalSystem placeholder and only becomes automatic once the account step switched it to the service account and read it back; fails_when=ServiceInstall goes back to Start="auto" (an install or upgrade cut short between InstallServices and the account switch left an automatic LocalSystem service for the next boot), ConfigureServiceStart moves before CreateServiceAccount, or CreateServiceAccount stops reading the stored account back; why_new=only the Windows E2E reads the service after a build, and no run interrupts an install; seam=none; no_claim=that Windows Installer honours the order, which the E2E's start-type checks cover
+def test_service_is_automatic_only_after_the_account_switch():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    service = re.search(r'<ServiceInstall Id="FivninesAgentService"([^>]*)/>', wxs)
+    assert service and 'Start="demand"' in service.group(1)
+    assert "Account=" not in service.group(1)
+    after = dict(
+        re.findall(
+            r'<Custom Action="([^"]+)" After="([^"]+)" Condition="NOT Installed" />',
+            wxs,
+        )
+    )
+    step, chain = "ConfigureServiceStart", []
+    while step in after and step not in chain:
+        chain.append(step)
+        step = after[step]
+    assert (
+        "CreateServiceAccount" in chain
+    ), "ConfigureServiceStart runs before the account switch"
+    code = _code(CREATE_ACCOUNT)
+    switch = code.index('"config", "fivenines-agent", "obj="')
+    readback = code.index(r"Services\fivenines-agent", switch)
+    assert code.index("throw", readback) < code.index("Configured service", readback)
+
+
+# Value: protects=the account's SeServiceLogonRight granted and removed by SID through the LSA policy API, with no file in %TEMP% and no rewrite of the other user rights; fails_when=CreateServiceAccount.ps1 or fivenines_uninstall.ps1 goes back to a secedit export/configure round-trip (files in %TEMP%, an ASCII re-encoding that dropped localized principals, substring SID matching, an unchecked exit code: #261), or the uninstall compiles the LSA type outside its private work directory; why_new=only the Windows runs grant the right, and nothing there checks the other rights survive; seam=none; no_claim=that LsaAddAccountRights grants it, which the E2E proves by starting the service
+def test_user_rights_go_through_the_lsa_policy_api():
+    for path in (CREATE_ACCOUNT, UNINSTALL):
+        code = _code(path)
+        assert "secedit" not in code.lower(), path
+        assert "secpolicy" not in code.lower(), path
+    helper = _function(CREATE_ACCOUNT, "Initialize-AccountRightsType")
+    for call in (
+        "LsaAddAccountRights",
+        "LsaRemoveAccountRights",
+        "LsaEnumerateAccountRights",
+    ):
+        assert call in helper
+    assert "[MarshalAs(UnmanagedType.U1)] bool allRights" in helper
+    assert '[FiveninesAccountRights]::Grant($sid, "SeServiceLogonRight")' in _code(
+        CREATE_ACCOUNT
+    )
+    uninstall = _code(UNINSTALL)
+    revoke = uninstall.index(
+        '[FiveninesAccountRights]::Revoke($sid, "SeServiceLogonRight")'
+    )
+    redirect = uninstall.rindex("$env:TEMP = $WorkDir", 0, revoke)
+    assert uninstall.index("Initialize-AccountRightsType", redirect) < revoke
 
 
 # Value: protects=a crashed agent restarted on every MSI install, on the schedule the WinSW definition and the README describe; fails_when=the MSI loses its deferred sc.exe failure custom action, runs it unchecked, after StartAgentService or only on a repair, or its delays or reset period drift from fivenines-agent.xml's (WinSW applies <onfailure> only to a service it installs itself, so no MSI install up to 1.23.0 had failure actions and a crashed agent stayed stopped until the next boot); why_new=only the Windows E2E reads the service's failure actions, after a build; seam=none; no_claim=that sc.exe applies them or that the SCM restarts the agent, which the E2E checks (registry, and a killed agent restarted)
@@ -1252,12 +1314,20 @@ def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
     )
     assert failed, "no msiexec failure branch"
     lines = [line.strip() for line in failed.group(1).splitlines()]
-    assert lines[:3] == [
+    assert lines[:4] == [
         "if ($agentWasRunning -and (Select-String -LiteralPath $LogFile"
         ' -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {',
+        "if (Test-ServiceRunsAsAgentAccount) {",
         "& sc.exe start fivenines-agent | Out-Null",
-        "}",
+        "} else {",
     ], lines
+    # Never a LocalSystem service: the check resolves the registered account
+    # and refuses SYSTEM's SID, or anything it cannot read.
+    check = _function(path, "Test-ServiceRunsAsAgentAccount")
+    assert "Services\\fivenines-agent" in check and "-Name ObjectName" in check
+    assert '(Resolve-ServiceAccountSid $objectName).Value -ne "S-1-5-18"' in check
+    assert re.search(r"\} catch \{\s*return \$false\s*\}", check)
+    assert check.count("return $true") == 0
     assert "Start-Service" not in failed.group(1)
     # The line it looks for is the one the MSI's stop prints.
     assert "'fivenines-agent: ' + $s.Status" in _read(PRODUCT_WXS)
@@ -1299,3 +1369,77 @@ def _assert_checked_deferred_before_start(wxs, action):
         step = after[step]
     assert action in chain[1:], f"{action} does not run before StartAgentService"
     assert step == "InstallServices", "the chain does not start after InstallServices"
+
+
+def _pem_body(text):
+    match = re.search(
+        r"-----BEGIN PUBLIC KEY-----\n(.*?)-----END PUBLIC KEY-----", text, re.S
+    )
+    assert match, "no public key"
+    return "".join(match.group(1).split())
+
+
+# Value: protects=the release key the Windows bootstraps check SHA256SUMS.sig with; fails_when=the key is rotated in fivenines_common.sh (and the four shell installers) but not in the two bootstraps, which would then refuse every release, or the other way round; why_new=ci/build-scripts.sh compares the shell copies only; seam=none; no_claim=that the key verifies a release, which windows.yml checks against the published SHA256SUMS
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_embeds_the_release_key_of_the_shell_installers(path):
+    shell = _pem_body(_function_text("fivenines_common.sh", "release_signing_pubkey"))
+    assert _pem_body(_function(path, "Get-ReleaseSigningKey")) == shell
+
+
+def _function_text(path, name):
+    match = re.search(r"(?ms)^%s\(\) \{.*?^\}" % re.escape(name), _read(path))
+    assert match, f"{name} not found in {path}"
+    return match.group(0)
+
+
+def _main(path):
+    """The script's top level: its comments and every function removed."""
+    raw = _read(path)
+    for match in re.finditer(r"(?ms)^function [\w-]+ \{.*?^\}", _read(path)):
+        raw = raw.replace(match.group(0), "")
+    return _strip_comments(raw)
+
+
+# Value: protects=the MSI the bootstraps hand to an elevated msiexec; fails_when=the check against the signed SHA256SUMS moves after the preflight's msiexec /a or the install's msiexec /i, or its refusal stops exiting; why_new=windows.yml tests the helpers, and its E2E pins a digest, so the order of the main flow runs nowhere unpinned; seam=none; no_claim=that the check itself is right, which windows.yml proves under PowerShell 5.1
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_checks_the_msi_before_msiexec_reads_it(path):
+    code = _main(path)
+    download = code.index("Invoke-WebRequest -Uri $MsiUrl -OutFile $MsiPath")
+    check = re.search(
+        r"\$msiVersion = Confirm-ReleaseMsi -MsiPath \$MsiPath -MsiUrl \$MsiUrl -WorkDir \$WorkDir ",
+        code,
+    )
+    assert check, f"{path} does not check the MSI"
+    assert download < check.start()
+    after = code.split(check.group(0), 1)[1]
+    handled = after[: after.index("Invoke-AccountPreflight")]
+    assert re.match(
+        r"[^\n]*\n\} catch \{\n\s*Write-Error [^\n]*\n\s*exit 1\n\}", handled
+    ), f"{path} goes on after a refused MSI"
+    for msiexec in ("Invoke-AccountPreflight", "Invoke-Msiexec", "Unblock-File"):
+        assert check.start() < code.index(
+            msiexec
+        ), f"{path} runs {msiexec} before the MSI is checked"
+    # The manifest is fetched once, in the one helper, beside the MSI.
+    helper = _function(path, "Confirm-ReleaseMsi")
+    assert helper.count('($base + "SHA256SUMS")') == 1
+    assert helper.count('($base + "SHA256SUMS.sig")') == 1
+    assert "Join-Path $WorkDir" in helper
+
+
+# Value: protects=msiexec's command line, where TOKEN=<value> is one argument only while the value is one word without a quote; fails_when=a bootstrap passes -Token or the TOKEN file to msiexec unchecked, or with another alphabet than the agent's; why_new=the agent-side check covers only what the agent writes; seam=none; no_claim=that the server's tokens fit, which the server's generators (UUID, hex) do
+@pytest.mark.parametrize("path, variable", [(SETUP, "Token"), (UPDATE, "token")])
+def test_bootstrap_validates_the_token_before_msiexec(path, variable):
+    code = _main(path)
+    check = code.index("if (-not (Test-AgentToken $%s)) {" % variable)
+    assert check < code.index("Invoke-WebRequest -Uri $MsiUrl")
+    assert check < code.index('"TOKEN=$%s"' % variable)
+    download = code.index("Invoke-WebRequest -Uri $MsiUrl")
+    assert "exit 1" in code[:download].split("Test-AgentToken", 1)[1]
+    pattern = re.search(
+        r"-cmatch '\^(\[[^\]]+\]\{\d+,\d+\})\\z'", _function(path, "Test-AgentToken")
+    )
+    assert pattern, "Test-AgentToken's pattern changed shape"
+    from fivenines_agent.synchronizer import TOKEN_PATTERN
+
+    assert pattern.group(1) == TOKEN_PATTERN.pattern
