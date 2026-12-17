@@ -449,6 +449,43 @@ else
 fi
 
 # ---------------------------------------------------------------
+# Step 13: The updater under SELinux Enforcing, with the real systemd
+# ---------------------------------------------------------------
+# ci/test-updater-real.sh in the VM: the full setup (policy module
+# included), an update A->B, a forced rollback, a manual update through the
+# updater and the uninstall, the agent confined as fivenines_agent_t, then no
+# AVC denial for the agent.
+echo ""
+echo "=== Test 7: The updater under SELinux Enforcing ==="
+UPDATER_SRC="$WORK_DIR/updater-src"
+mkdir -p "$UPDATER_SRC/ci"
+cp "$SCRIPTS_DIR/ci/test-updater-real.sh" "$SCRIPTS_DIR/ci/mock_update_api.py" "$UPDATER_SRC/ci/"
+for f in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
+  fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
+  cp "$SCRIPTS_DIR/$f" "$UPDATER_SRC/$f"
+done
+tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/updater-src.tar.gz" testuser@127.0.0.1:/tmp/updater-src.tar.gz
+vm_sudo "sh -c 'rm -rf /tmp/updater-src && mkdir /tmp/updater-src && tar -xzf /tmp/updater-src.tar.gz -C /tmp/updater-src'"
+UPDATER_TS=$(vm_sudo "date +%H:%M:%S")
+if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz"; then
+  echo "[PASS] The updater under SELinux Enforcing"
+else
+  echo "[FAIL] The updater under SELinux Enforcing"
+  vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null" || true
+  exit 1
+fi
+AVC_UPDATER=$(vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null | grep fivenines" || true)
+if [ -z "$AVC_UPDATER" ]; then
+  echo "[PASS] No AVC denials for the agent during the updates"
+else
+  echo "[FAIL] AVC denials during the updates:"
+  echo "$AVC_UPDATER"
+  exit 1
+fi
+
+# ---------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------
 echo ""

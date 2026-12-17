@@ -1,11 +1,19 @@
 #!/bin/sh
 # This script is used to update the fivenines agent
 #
-# Usage: sudo bash fivenines_update.sh [--with-sudoers]
+# Usage: sudo bash fivenines_update.sh [--with-sudoers] [--no-auto-update]
 #
 #   --with-sudoers  Also write /etc/sudoers.d/fivenines: the README's sudoers rules
 #                   for the monitoring tools installed here (smartctl, mdadm,
 #                   fail2ban-client, wg), each checked with visudo first.
+#   --no-auto-update  Turn automatic agent updates off (the updater stays
+#                   installed: it still installs what this script hands it).
+#                   Without it, an existing setting is kept.
+#
+# From 1.25 on, the release is installed by the updater it carries
+# (fivenines_updater.sh): this script verifies the tarball, installs the
+# updater and hands it the tarball, and the updater switches to the new
+# version, checks its health and rolls back to the previous one on failure.
 #
 # Environment variables:
 #   FIVENINES_AGENT_URL    - Custom download URL for the agent tarball (e.g., pre-release
@@ -1231,6 +1239,136 @@ warn_unpinned_sudoers_rules() {
     return 0
 }
 
+# The updater (fivenines_updater.sh) installs and switches every release from
+# 1.25 on: the installers verify a tarball as before, install the updater the
+# tarball carries (<binary>/updater/, covered by the tarball's signature) and
+# hand it the tarball (fivenines_updater.sh --install-tarball), which unpacks
+# it into /opt/fivenines/releases/, checks it as the agent account and points
+# the launcher at it. Returns 2, having changed nothing, where the updater
+# cannot run: a tarball without one (a release before it, a custom build),
+# or a host without the tools it needs (findutils: rockylinux:8 images), so
+# the installer installs the tree itself, as before. $1 the tarball, $2 the
+# binary name, $3 1 to turn automatic updates on in a new configuration, 0 to
+# turn them off (--no-auto-update), keep to leave an existing one as it is.
+install_updater_files() {
+    iuf_tarball="$1"
+    iuf_bin="$2"
+    for iuf_tool in find timeout stat readlink awk gzip tar sed; do
+        if ! command -v "$iuf_tool" > /dev/null 2>&1; then
+            print_warning "No ${iuf_tool} on this host: installing without automatic updates."
+            return 2
+        fi
+    done
+    if [ ! -d /run/systemd/system ] && ! command -v rc-service > /dev/null 2>&1 \
+        && [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+        return 2
+    fi
+    if ! tar -tzf "$iuf_tarball" 2> /dev/null | grep -qx "${iuf_bin}/updater/fivenines_updater.sh"; then
+        return 2
+    fi
+    # The updater acts only under directories root alone can write (it
+    # refuses otherwise, at every run): where the install directory or
+    # /var/lib is not, the agent is installed without it, as before.
+    if ! root_only_chain "$INSTALL_DIR" || ! root_only_chain /var/lib; then
+        print_warning "${INSTALL_DIR} or /var/lib can be written by another account than root: installing without automatic updates."
+        return 2
+    fi
+    iuf_src="${WORK_DIR}/updater-files"
+    rm -rf "$iuf_src"
+    mkdir "$iuf_src" || return 1
+    if ! tar -xzf "$iuf_tarball" -C "$iuf_src" "${iuf_bin}/updater" 2> /dev/null; then
+        print_error "Could not unpack the updater from the agent tarball."
+        return 1
+    fi
+    iuf_src="${iuf_src}/${iuf_bin}/updater"
+    iuf_dir=/usr/local/libexec/fivenines
+    if [ -L "$iuf_dir" ] || { [ -e "$iuf_dir" ] && [ ! -d "$iuf_dir" ]; }; then
+        print_error "${iuf_dir} is not a directory."
+        return 1
+    fi
+    if ! mkdir -p "$iuf_dir" || ! chown 0:0 "$iuf_dir" || ! chmod 755 "$iuf_dir" \
+        || ! root_only_chain "$iuf_dir"; then
+        print_error "Could not make ${iuf_dir} root's alone."
+        return 1
+    fi
+    # Each file through a sibling temp file, mode and label set, then renamed.
+    set -- "fivenines_updater.sh ${iuf_dir}/fivenines_updater.sh 755"
+    if [ -d /run/systemd/system ]; then
+        set -- "$@" "fivenines-agent-updater.service /etc/systemd/system/fivenines-agent-updater.service 644" \
+            "fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.path 644" \
+            "fivenines-agent-updater.timer /etc/systemd/system/fivenines-agent-updater.timer 644"
+    elif command -v rc-service > /dev/null 2>&1 && [ -d /etc/init.d ]; then
+        set -- "$@" "fivenines-agent-updater.openrc /etc/init.d/fivenines-agent-updater 755"
+    fi
+    for iuf_entry in "$@"; do
+        # shellcheck disable=SC2086 # three words: name, destination, mode
+        set -- $iuf_entry
+        if [ ! -f "${iuf_src}/$1" ] || [ -L "${iuf_src}/$1" ]; then
+            print_error "The agent tarball carries no updater/$1."
+            return 1
+        fi
+        rm -f "$2.fivenines-new"
+        if ! cp "${iuf_src}/$1" "$2.fivenines-new" || ! chown 0:0 "$2.fivenines-new" \
+            || ! chmod "$3" "$2.fivenines-new"; then
+            rm -f "$2.fivenines-new"
+            print_error "Could not install $2."
+            return 1
+        fi
+        if command -v restorecon > /dev/null 2>&1; then
+            restorecon "$2.fivenines-new" > /dev/null 2>&1 || true
+        fi
+        if ! mv -f "$2.fivenines-new" "$2"; then
+            rm -f "$2.fivenines-new"
+            print_error "Could not install $2."
+            return 1
+        fi
+    done
+    # The local veto (I5): written by root, read by the updater only when no
+    # one else could change it.
+    iuf_conf=/etc/fivenines_updater.conf
+    if [ -L "$iuf_conf" ] || { [ -e "$iuf_conf" ] && [ ! -f "$iuf_conf" ]; }; then
+        print_error "${iuf_conf} is not a regular file."
+        return 1
+    fi
+    iuf_enabled=""
+    if [ "$3" = "0" ]; then
+        iuf_enabled=0
+    elif [ ! -e "$iuf_conf" ]; then
+        iuf_enabled=1
+    fi
+    if [ -n "$iuf_enabled" ]; then
+        rm -f "${iuf_conf}.fivenines-new"
+        if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuf_enabled" > "${iuf_conf}.fivenines-new" \
+            || ! chown 0:0 "${iuf_conf}.fivenines-new" || ! chmod 644 "${iuf_conf}.fivenines-new" \
+            || ! mv -f "${iuf_conf}.fivenines-new" "$iuf_conf"; then
+            rm -f "${iuf_conf}.fivenines-new"
+            print_error "Could not write ${iuf_conf}."
+            return 1
+        fi
+    fi
+    # The launcher is a link, or nothing: anything else there (the single
+    # binary of the oldest releases, a directory) goes, in a directory root's
+    # alone (claim_install_dir).
+    if [ -e /opt/fivenines/fivenines_agent ] && [ ! -L /opt/fivenines/fivenines_agent ]; then
+        rm -rf /opt/fivenines/fivenines_agent || return 1
+    fi
+    return 0
+}
+
+# Start the updater's units: the systemd path and timer, or the OpenRC loop.
+start_updater_units() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/fivenines-agent-updater.path ]; then
+        systemctl daemon-reload
+        systemctl enable fivenines-agent-updater.path fivenines-agent-updater.timer > /dev/null 2>&1 || return 1
+        systemctl restart fivenines-agent-updater.path fivenines-agent-updater.timer || return 1
+    elif [ -f /etc/init.d/fivenines-agent-updater ]; then
+        rc-update add fivenines-agent-updater default > /dev/null 2>&1 || return 1
+        rc-service fivenines-agent-updater restart > /dev/null 2>&1 \
+            || rc-service fivenines-agent-updater start > /dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+
 detect_libc() {
     # Check ldd first - if it explicitly reports glibc or musl, trust that
     LDD_OUTPUT=$(ldd --version 2>&1 || true)
@@ -1437,10 +1575,12 @@ SETUP_LOCK=""
 # existed (a token passed out of habit must not stop an update), and said
 # without its value: that token would otherwise land in a job's log.
 WITH_SUDOERS=0
+AUTO_UPDATE=keep
 for arg in "$@"; do
   case "$arg" in
     --with-sudoers) WITH_SUDOERS=1 ;;
-    *) print_warning "Ignoring an argument this script does not take (usage: sudo bash fivenines_update.sh [--with-sudoers])" ;;
+    --no-auto-update) AUTO_UPDATE=0 ;;
+    *) print_warning "Ignoring an argument this script does not take (usage: sudo bash fivenines_update.sh [--with-sudoers] [--no-auto-update])" ;;
   esac
 done
 
@@ -1566,6 +1706,86 @@ fi
 # service is a new link, in an install directory root's alone
 # (claim_install_dir, install_agent_tree).
 claim_install_dir "$INSTALL_DIR" || exit_with_error "Could not prepare $INSTALL_DIR: nothing was replaced. Start the agent again (systemctl start fivenines-agent, or rc-service fivenines-agent start) and re-run this update."
+
+# The updater the release carries installs it (install_updater_files): 2 is
+# a release or a host without one, installed below as before.
+UPDATER_RC=0
+install_updater_files "$TARBALL_PATH" "$BINARY_NAME" "$AUTO_UPDATE" || UPDATER_RC=$?
+if [ "$UPDATER_RC" = "1" ]; then
+  if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+    if [ "$SYSTEM_TYPE" = "openrc" ]; then
+      rc-service fivenines-agent start 2>/dev/null || true
+    else
+      systemctl start fivenines-agent.service 2>/dev/null || true
+    fi
+  fi
+  exit_with_error "Could not install the updater: the previous agent was not replaced and was started again."
+fi
+if [ "$UPDATER_RC" = "0" ]; then
+  # Before the switch, so the new agent's first capability probe sees them.
+  SUDOERS_SKIPPED=0
+  if [ "$WITH_SUDOERS" = "1" ]; then
+    write_sudoers_rules || SUDOERS_SKIPPED=1
+  fi
+  if [ -d /etc/fivenines_agent ]; then
+    chown fivenines:fivenines /etc/fivenines_agent
+    chmod 750 /etc/fivenines_agent
+  fi
+  if [ -f "/etc/cloudlinux-release" ] && getent group clsupergid >/dev/null 2>&1 \
+    && ! id -nG fivenines | grep -qw clsupergid; then
+    usermod -a -G clsupergid fivenines
+  fi
+  # The updater checks this lock is held by its caller (--lock-held): it is
+  # run directly by this shell, never in a subshell.
+  set -- --install-tarball "$TARBALL_PATH" --lock-held
+  if [ -n "${RELEASE_VERSION:-}" ]; then
+    set -- "$@" --version "$RELEASE_VERSION"
+  fi
+  if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
+    set -- "$@" --no-service
+  else
+    print_warning "Switching to the new version; the updater checks that it runs and reports (a few minutes) and rolls back otherwise..."
+  fi
+  if ! sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@"; then
+    rm -f "$TARBALL_PATH"
+    if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+      start_updater_units || true
+      if ! agent_is_running; then
+        if [ "$SYSTEM_TYPE" = "openrc" ]; then
+          rc-service fivenines-agent start 2>/dev/null || true
+        else
+          systemctl start fivenines-agent.service 2>/dev/null || true
+        fi
+      fi
+    fi
+    exit_with_error "The new version was not installed (see the updater's lines above); the previous one runs.
+  Status: /usr/local/libexec/fivenines/fivenines_updater.sh --status"
+  fi
+  rm -f "$TARBALL_PATH" "${INSTALL_DIR}/run_agent.sh"
+  if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+    start_updater_units || print_warning "Could not start the updater's units: automatic updates wait for the next boot."
+    if ! agent_is_running; then
+      exit_with_error "The agent was updated but did not come back up. Check:
+  systemctl status fivenines-agent    (or: rc-service fivenines-agent status)
+  journalctl -u fivenines-agent -n 50"
+    fi
+  fi
+  echo ""
+  printf '%b\n' "${BLUE}===============================================================${NC}"
+  printf '%b\n' "${BLUE}  Update Complete!${NC}"
+  printf '%b\n' "${BLUE}===============================================================${NC}"
+  echo ""
+  if [ "$AUTO_UPDATE" = "0" ]; then
+    print_success "Automatic agent updates are off (/etc/fivenines_updater.conf)."
+  fi
+  if [ "$SUDOERS_SKIPPED" = "1" ]; then
+    print_warning "No sudoers rule was written (see above). The README's Full Monitoring section lists them."
+    echo ""
+  fi
+  warn_unpinned_sudoers_rules
+  rm -f fivenines_update.sh 2>/dev/null || true
+  exit 0
+fi
 print_warning "Extracting agent to $INSTALL_DIR..."
 tree_rc=0
 install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?

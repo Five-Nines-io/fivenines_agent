@@ -305,8 +305,21 @@ else
   PERMS_OK=false
 fi
 
-# Check binary permissions (755)
-INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+# Check binary permissions (755). With the updater (a tarball carrying
+# updater/) the launcher names a release directory under releases/; without
+# it, the tree the installer unpacked in the install directory.
+launcher_target_ok() {
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+    "${INSTALL_DIR}/releases/"*"/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+  esac
+  return 1
+}
+if launcher_target_ok; then
+  INSTALLED_BINARY=$(readlink "$INSTALL_DIR/fivenines_agent")
+else
+  INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+fi
 if [ -f "$INSTALLED_BINARY" ]; then
   BIN_PERMS=$(stat -c '%a' "$INSTALLED_BINARY" 2>/dev/null || stat -f '%Lp' "$INSTALLED_BINARY" 2>/dev/null || echo "unknown")
   if [ "$BIN_PERMS" = "755" ]; then
@@ -420,8 +433,7 @@ else
     echo "  a link was written into the directory the launcher link named: $(ls -A "$LINK_DECOY_DIR")"
     LINKS_OK=false
   fi
-  if [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
-    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
+  if ! launcher_target_ok || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
     echo "  launcher link or install dir owner not as expected"
     LINKS_OK=false
   fi
@@ -436,7 +448,7 @@ else
     LINKS_OK=false
   fi
   if [ -n "$(ls -A "$LINK_DECOY_DIR")" ] \
-    || [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
+    || ! launcher_target_ok \
     || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
     echo "  the update followed the launcher link, or left the install dir to the account"
     LINKS_OK=false
@@ -466,7 +478,7 @@ elif FIVENINES_AGENT_SHA256="$BAD_SHA256" timeout 120 sh "${SCRIPTS_DIR}/fivenin
   echo "--- mismatch output ---"
   cat "${OUTPUT_DIR}/mismatch_output" 2>/dev/null || true
   echo "--- end output ---"
-elif [ ! -f "$INSTALLED_BINARY" ]; then
+elif ! launcher_target_ok || [ ! -f "$(readlink "$INSTALL_DIR/fivenines_agent")" ]; then
   record_result "checksum-mismatch" "FAIL" "aborted but destroyed the existing install"
 elif ! grep -q "Checksum mismatch" "${OUTPUT_DIR}/mismatch_output" 2>/dev/null; then
   record_result "checksum-mismatch" "FAIL" "aborted for some other reason than the digest"

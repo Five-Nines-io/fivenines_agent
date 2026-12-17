@@ -92,6 +92,33 @@ step_failed() {
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
 
+# The updater first: stopped while it switched or rolled back, it would
+# otherwise start the agent again after the stop below.
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      echo "Removing the fivenines-agent-updater service..."
+      rc-service fivenines-agent-updater stop > /dev/null 2>&1 || true
+      rc-update del fivenines-agent-updater default > /dev/null 2>&1 || true
+      rm -f /etc/init.d/fivenines-agent-updater || step_failed "could not remove /etc/init.d/fivenines-agent-updater."
+    fi
+  else
+    for unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$unit" ]; then
+        echo "Removing $unit..."
+        systemctl disable --now "$unit" > /dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/$unit" || step_failed "could not remove /etc/systemd/system/$unit."
+      fi
+    done
+  fi
+fi
+for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /var/log/fivenines-agent-updater.log; do
+  if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
+    echo "Removing $updater_path..."
+    rm -rf "$updater_path" || step_failed "could not remove $updater_path."
+  fi
+done
+
 # Service management (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
@@ -180,6 +207,14 @@ if id -u fivenines >/dev/null 2>&1; then
   fi
 else
   echo "System user fivenines does not exist."
+fi
+
+# The install directory is root's (claim_install_dir), so userdel -r leaves
+# it ("not owned by fivenines, not removing"): removed here, without
+# following any link in it.
+if [ -e /opt/fivenines ] || [ -L /opt/fivenines ]; then
+  echo "Removing /opt/fivenines..."
+  rm -rf /opt/fivenines || step_failed "could not remove /opt/fivenines."
 fi
 
 rm -f fivenines_uninstall.sh 2>/dev/null || true

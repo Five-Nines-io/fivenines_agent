@@ -1,0 +1,2086 @@
+#!/bin/sh
+# Fivenines agent updater: Linux system installations (systemd and OpenRC).
+#
+# Design: docs/designs/agent-auto-upgrade.md in the server repository, step 2.
+# Runs as root. The agent account relays a version string (update_request in
+# its config directory) and reports on itself (progress, acked); this script
+# decides, downloads, verifies, installs and rolls back. Everything it reads
+# from the agent account, and everything a mirror serves, is hostile input:
+#
+#   - the agent's files are read AS the agent account (as_agent), never by
+#     root through a path that account controls, and only once a stat that
+#     opens nothing says they are what the agent writes;
+#   - one signed SHA256SUMS per transaction, fetched from the release's
+#     versioned prefix (never latest/), checked against the key embedded
+#     here; VERSION must equal the target; every artifact is checked against
+#     that one manifest; no override of any of it exists here;
+#   - a version above the high-water mark (the highest ever committed here) is
+#     accepted once verified; one at or below it only when it was committed
+#     healthy here and is still on disk; a version that failed here is refused
+#     until the server sends a new retry nonce, honoured at most once an hour;
+#   - root never writes, renames or deletes by name in a directory the agent
+#     account can write: releases live in /opt/fivenines/releases (root's),
+#     the state in /var/lib/fivenines-updater (root:fivenines 0750).
+#
+# A transaction is journalled (fsync'd before each step): staged, switching,
+# restarted, committed / rolling_back, rolled_back. Every run reconciles the
+# journal first, whatever /etc/fivenines_updater.conf says (the local veto
+# stops new updates, never the recovery of one in progress).
+#
+# Usage (root):
+#   fivenines_updater.sh                  one run (the systemd units start this)
+#   fivenines_updater.sh --loop           OpenRC: a run every 60 seconds
+#   fivenines_updater.sh --update-now [X] update now to X, or to the latest release
+#   fivenines_updater.sh --enable | --disable
+#                                         turn automatic updates on or off (the local veto)
+#   fivenines_updater.sh --status         print the status the agent reports
+#   fivenines_updater.sh --install-tarball FILE [--version X] [--no-service] [--lock-held]
+#                                         install a tarball an installer verified
+
+# Constants. Nothing here is read from the environment: a test changes them
+# in a copy of this file, as it does the embedded key.
+INSTALL_DIR=/opt/fivenines
+RELEASES_DIR=/opt/fivenines/releases
+LAUNCHER=/opt/fivenines/fivenines_agent
+ACTIVE_DIR=/usr/local/libexec/fivenines
+ACTIVE_UPDATER=/usr/local/libexec/fivenines/fivenines_updater.sh
+UPDATER_CONF=/etc/fivenines_updater.conf
+STATE_DIR=/var/lib/fivenines-updater
+AGENT_CONFIG_DIR=/etc/fivenines_agent
+AGENT_USER=fivenines
+SYSTEMD_DIR=/etc/systemd/system
+OPENRC_DIR=/etc/init.d
+R2_URL="https://releases.fivenines.io"
+GITHUB_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/download"
+SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Health (open question 4): REQUIRED_TICKS completed ticks of the new
+# version, then an acked metrics payload, within max(HEALTH_MIN, 3 intervals).
+REQUIRED_TICKS=2
+HEALTH_MIN=300
+# The window's ceiling: a host collecting every 20 minutes or more is judged
+# within an hour.
+HEALTH_MAX=3600
+HEALTH_POLL=5
+# Answer-class failures with no success that roll back before the timeout.
+ANSWER_FAILURES_MAX=3
+# Distinct agent processes of the new version that make a crash loop.
+CRASH_PIDS_MAX=3
+# A whole transaction's download budget (TimeoutStartSec=30min).
+TXN_DEADLINE=1500
+TARBALL_CAP=524288000
+SMALL_CAP=65536
+# A new retry nonce is honoured at most once an hour; a signature, hash or
+# VERSION refusal is retried after an hour; a failed download after a
+# doubling backoff from 5 minutes, at most 6 hours.
+RETRY_INTERVAL=3600
+REFUSAL_BACKOFF=3600
+DOWNLOAD_BACKOFF_MIN=300
+DOWNLOAD_BACKOFF_MAX=21600
+LOOP_SLEEP=60
+LOOP_PERIOD=3600
+SMOKE_TIMEOUT=120
+
+PATH="$SAFE_PATH"
+export PATH
+umask 022
+
+# ---------------------------------------------------------------------------
+# Output. The shared helpers below print through print_*.
+
+log() {
+    printf '%s fivenines-updater: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1"
+}
+
+print_success() {
+    log "$1"
+}
+
+print_warning() {
+    log "warning: $1"
+}
+
+print_error() {
+    log "error: $1"
+}
+
+# ---------------------------------------------------------------------------
+# Shared with the installers (fivenines_common.sh), kept identical by
+# ci/build-scripts.sh.
+
+detect_libc() {
+    # Check ldd first - if it explicitly reports glibc or musl, trust that
+    LDD_OUTPUT=$(ldd --version 2>&1 || true)
+    if printf '%s' "$LDD_OUTPUT" | grep -qi glibc; then
+        echo "glibc"
+    elif printf '%s' "$LDD_OUTPUT" | grep -qi musl; then
+        echo "musl"
+    elif [ -f "/lib/ld-musl-x86_64.so.1" ] || [ -f "/lib/ld-musl-aarch64.so.1" ]; then
+        echo "musl"
+    else
+        echo "glibc"
+    fi
+}
+
+select_agent_binary() {
+    CURRENT_ARCH=$(uname -m)
+    LIBC_TYPE=$(detect_libc)
+    BINARY_NAME=""
+    case "$CURRENT_ARCH" in
+        x86_64)
+            agent_arch="amd64"
+            ;;
+        aarch64)
+            agent_arch="arm64"
+            ;;
+        *)
+            print_error "Unsupported architecture: $CURRENT_ARCH"
+            print_error "Agent binaries are published for x86_64 and aarch64 (64-bit ARM) only."
+            return 1
+            ;;
+    esac
+    # uname -m names the KERNEL, not the userland the agent has to run in.
+    # 32-bit Raspberry Pi OS on a Pi 4 or 5 boots a 64-bit kernel by default,
+    # so it reports aarch64 and would be handed a build it has no loader for.
+    # getconf LONG_BIT is the userland's word size. Only an explicit 32
+    # refuses: a host with no getconf is not guessed at.
+    if [ "$(getconf LONG_BIT 2>/dev/null)" = "32" ]; then
+        print_error "Unsupported system: 32-bit userland on a 64-bit $CURRENT_ARCH kernel"
+        print_error "Agent binaries are published for 64-bit x86_64 and aarch64 systems only."
+        return 1
+    fi
+    if [ "$LIBC_TYPE" = "musl" ]; then
+        BINARY_NAME="fivenines-agent-alpine-${agent_arch}"
+    else
+        BINARY_NAME="fivenines-agent-linux-${agent_arch}"
+    fi
+    print_success "Detected architecture: $CURRENT_ARCH, libc: $LIBC_TYPE ($BINARY_NAME)"
+    # Explicit: the status is the verdict on the host, never whether that line
+    # could be written (a closed or full stdout would otherwise refuse here).
+    return 0
+}
+
+make_work_dir() {
+    dir=$(mktemp -d 2>/dev/null) || return 1
+    [ -d "$dir" ] || return 1
+    chmod 700 "$dir" 2>/dev/null || true
+    printf '%s' "$dir"
+}
+
+compute_sha256() {
+    file="$1"
+
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$file" 2>/dev/null | cut -d' ' -f1
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 "$file" 2>/dev/null | cut -d' ' -f1
+    elif command -v openssl > /dev/null 2>&1; then
+        # "SHA256(file)= <hex>" on every OpenSSL back to 1.0.2 (CentOS 7).
+        openssl dgst -sha256 "$file" 2>/dev/null | sed 's/^.*= *//'
+    fi
+}
+
+sha256_from_sums() {
+    sums_file="$1"
+    wanted="$2"
+
+    awk -v want="$wanted" '
+        $2 == want || $2 == "*" want { print $1; found = 1; exit }
+        END { exit !found }
+    ' "$sums_file" 2>/dev/null
+}
+
+verify_sha256() {
+    file="$1"
+    expected=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+    label="$3"
+
+    actual=$(compute_sha256 "$file" | tr '[:upper:]' '[:lower:]')
+
+    if [ -z "$actual" ]; then
+        print_error "Cannot verify ${label}: this host has no sha256sum, shasum or openssl."
+        print_error "Install coreutils and re-run, or see the README to override deliberately."
+        return 1
+    fi
+
+    if [ "$actual" != "$expected" ]; then
+        print_error "Checksum mismatch for ${label}"
+        print_error "  expected: ${expected}"
+        print_error "  actual:   ${actual}"
+        return 1
+    fi
+
+    print_success "Verified ${label} (sha256 ${actual})"
+    return 0
+}
+
+release_signing_pubkey() {
+    cat <<'PUBKEY'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYEeNw0yIcXeLpQifrLGT7iU02K9R
+36O9k+TrWYiVYF2xyCrykF3qFkwOOAl+gbFmi6c/9oFsMFcuinr8p9UJtw==
+-----END PUBLIC KEY-----
+PUBKEY
+}
+
+verify_sums_signature() {
+    sums_file="$1"
+    sig_file="$2"
+
+    pubkey=$(release_signing_pubkey)
+    if [ -z "$pubkey" ]; then
+        return 2
+    fi
+
+    if ! command -v openssl > /dev/null 2>&1; then
+        print_warning "No openssl on this host: the release signature cannot be checked."
+        return 3
+    fi
+
+    if [ ! -s "$sig_file" ]; then
+        print_error "SHA256SUMS.sig is missing or empty: this release should carry a signature."
+        return 1
+    fi
+
+    pubkey_file="${sums_file}.pub"
+    printf '%s\n' "$pubkey" > "$pubkey_file"
+
+    if openssl dgst -sha256 -verify "$pubkey_file" -signature "$sig_file" "$sums_file" > /dev/null 2>&1; then
+        rm -f "$pubkey_file"
+        print_success "Release signature verified against the embedded public key."
+        return 0
+    fi
+
+    rm -f "$pubkey_file"
+    print_error "Release signature does NOT verify against the embedded public key."
+    print_error "Someone may be serving you artifacts that fivenines.io did not publish."
+    return 1
+}
+
+is_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    [ "$(printf '%s' "$1" | tr -cd '.' | wc -c | tr -d ' ')" -eq 2 ]
+}
+
+release_version_older() {
+    rvo_a="$1"
+    rvo_b="$2"
+    for rvo_i in 1 2 3; do
+        rvo_x=$(printf '%s' "$rvo_a" | cut -d. -f"$rvo_i")
+        rvo_y=$(printf '%s' "$rvo_b" | cut -d. -f"$rvo_i")
+        # Leading zeros are decimal here, never octal.
+        rvo_x=$(printf '%s' "$rvo_x" | sed 's/^0*//')
+        rvo_y=$(printf '%s' "$rvo_y" | sed 's/^0*//')
+        if [ "${rvo_x:-0}" -lt "${rvo_y:-0}" ]; then
+            return 0
+        fi
+        if [ "${rvo_x:-0}" -gt "${rvo_y:-0}" ]; then
+            return 1
+        fi
+    done
+    return 1
+}
+
+root_only_path() {
+    [ -n "$(find "$1" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]
+}
+
+root_only_chain() {
+    if [ "${2:-0}" -gt 40 ]; then
+        return 1
+    fi
+    chain_path="$1"
+    chain_steps=0
+    while :; do
+        chain_steps=$((chain_steps + 1))
+        if [ "$chain_steps" -gt 4096 ]; then
+            return 1
+        fi
+        if [ -L "$chain_path" ]; then
+            if [ -z "$(find "$chain_path" -prune -user 0 2>/dev/null)" ]; then
+                return 1
+            fi
+            chain_target=$(readlink "$chain_path") || return 1
+            case "$chain_target" in
+                /*) ;;
+                *)
+                    chain_dir=$(dirname "$chain_path")
+                    chain_target="${chain_dir%/}/${chain_target}"
+                    ;;
+            esac
+            ( root_only_chain "$chain_target" $((${2:-0} + 1)) ) || return 1
+        elif ! root_only_path "$chain_path"; then
+            return 1
+        fi
+        case "$chain_path" in
+            / | //) return 0 ;;
+        esac
+        chain_path=$(dirname "$chain_path")
+    done
+}
+
+setup_lock_script() {
+    cat << 'SETUP_LOCK_EOF'
+lock_path=/etc/fivenines_setup.lock
+if [ -d /run ]; then
+    lock_path=/run/fivenines_setup.lock
+fi
+# A directory there would take the link inside it (ln -s DIR), and every run
+# would believe it held the lock.
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$1" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_pid=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_pid" in
+        "")
+            # Released between the two: tried again, once.
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9]*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] && ! kill -0 "$lock_pid" 2> /dev/null \
+                && ln -s "$1" "$lock_path.takeover" 2> /dev/null; then
+                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_pid" ]; then
+                    rm -f "$lock_path"
+                fi
+                rm -f "$lock_path.takeover"
+                continue
+            fi
+            ;;
+    esac
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+# Made by this run, not inside a directory that appeared meanwhile.
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
+    if [ -L "$lock_path/$1" ]; then
+        rm -f "$lock_path/$1"
+    fi
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+SETUP_LOCK_EOF
+}
+
+# ---------------------------------------------------------------------------
+# Grammars. Every value read from a file the agent writes, from a mirror or
+# from the command line is checked against one of these before use.
+
+valid_version() {
+    case "$1" in
+        "" | *[!0-9.]*) return 1 ;;
+    esac
+    printf '%s\n' "$1" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}'
+}
+
+valid_nonce() {
+    case "$1" in
+        "" | *[!A-Za-z0-9:._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 64 ]
+}
+
+valid_uint() {
+    case "$1" in
+        "" | *[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 12 ]
+}
+
+# A release directory: <version>-<first 12 hex digits of the tarball's
+# SHA-256>, so a second build of one version (a pre-release, a re-run of the
+# installer) never lands on the live tree.
+valid_release_dir() {
+    case "$1" in
+        *-*) ;;
+        *) return 1 ;;
+    esac
+    vrd_hash=${1#*-}
+    case "$vrd_hash" in
+        "" | *[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#vrd_hash}" -eq 12 ] && valid_version "${1%%-*}"
+}
+
+version_of_dir() {
+    printf '%s' "${1%%-*}"
+}
+
+# Is $1 newer than $2? (both valid_version)
+version_newer() {
+    release_version_older "$2" "$1"
+}
+
+now() {
+    date +%s
+}
+
+# ---------------------------------------------------------------------------
+# State. Files in STATE_DIR, root's: each replaced through a temp file of its
+# own in the same directory, fsync'd (sync: the portable spelling) before and
+# after the rename, so a crash leaves the old content or the new, never half.
+
+state_write() {
+    sw_tmp=$(mktemp "${STATE_DIR}/.${1}.XXXXXX") || return 1
+    if ! printf '%s' "$3" > "$sw_tmp" || ! chmod "$2" "$sw_tmp"; then
+        rm -f "$sw_tmp"
+        return 1
+    fi
+    if [ "${4:-}" = "group" ]; then
+        chgrp "$AGENT_GID" "$sw_tmp" 2> /dev/null || true
+    fi
+    sync
+    if ! mv -f "$sw_tmp" "${STATE_DIR}/${1}"; then
+        rm -f "$sw_tmp"
+        return 1
+    fi
+    sync
+}
+
+# The value of KEY in a key=value file of root's (the first one).
+kv() {
+    sed -n "s/^${2}=//p" "$1" 2> /dev/null | head -n 1
+}
+
+# The value of KEY in key=value text (the first one).
+kv_text() {
+    printf '%s\n' "$1" | sed -n "s/^${2}=//p" | head -n 1
+}
+
+journal_load() {
+    jf="${STATE_DIR}/journal"
+    J_PHASE=$(kv "$jf" phase)
+    J_TARGET=$(kv "$jf" target)
+    J_DIR=$(kv "$jf" dir)
+    J_FROM=$(kv "$jf" from)
+    J_FROM_LINK=$(kv "$jf" from_link)
+    J_UNIT_SAVED=$(kv "$jf" unit_saved)
+    J_RETRY=$(kv "$jf" retry)
+    J_MODE=$(kv "$jf" mode)
+    J_BOOT=$(kv "$jf" boot_id)
+    J_DEADLINE=$(kv "$jf" deadline_uptime)
+    J_TIMEOUT=$(kv "$jf" timeout)
+    J_FINISHED=$(kv "$jf" finished)
+    J_RESULT=$(kv "$jf" result)
+    J_REASON=$(kv "$jf" reason)
+}
+
+journal_save() {
+    state_write journal 600 "phase=${J_PHASE}
+target=${J_TARGET}
+dir=${J_DIR}
+from=${J_FROM}
+from_link=${J_FROM_LINK}
+unit_saved=${J_UNIT_SAVED}
+retry=${J_RETRY}
+mode=${J_MODE}
+boot_id=${J_BOOT}
+deadline_uptime=${J_DEADLINE}
+timeout=${J_TIMEOUT}
+finished=${J_FINISHED}
+result=${J_RESULT}
+reason=${J_REASON}
+"
+}
+
+# The last attempt, as the status file reports it.
+last_record() {
+    state_write last 600 "version=${1}
+from=${2}
+result=${3}
+reason=${4}
+at=$(now)
+"
+}
+
+high_water() {
+    hw=$(kv "${STATE_DIR}/high_water" version)
+    if valid_version "$hw"; then
+        printf '%s' "$hw"
+    fi
+}
+
+raise_high_water() {
+    rhw_now=$(high_water)
+    if [ -z "$rhw_now" ] || version_newer "$1" "$rhw_now"; then
+        state_write high_water 600 "version=${1}
+"
+    fi
+}
+
+# Release directories committed healthy here, oldest first.
+committed_dirs() {
+    if [ -f "${STATE_DIR}/committed" ]; then
+        while IFS= read -r cd_line; do
+            if valid_release_dir "$cd_line"; then
+                printf '%s\n' "$cd_line"
+            fi
+        done < "${STATE_DIR}/committed"
+    fi
+}
+
+mark_committed() {
+    mc_list=$(committed_dirs | grep -vxF -- "$1")
+    state_write committed 600 "$(printf '%s\n%s\n' "$mc_list" "$1" | sed '/^$/d')
+"
+}
+
+# The newest committed directory of version $1 still on disk.
+committed_dir_of() {
+    committed_dirs | while IFS= read -r cdo; do
+        if [ "$(version_of_dir "$cdo")" = "$1" ] && [ -d "${RELEASES_DIR}/${cdo}" ]; then
+            printf '%s\n' "$cdo"
+        fi
+    done | tail -n 1
+}
+
+# Lines "<version> <fields...>" of a state file, matched on the first field
+# as a string (a version's dots are no regex here).
+field_of() {
+    awk -v v="$2" -v f="$3" '$1 == v { print $f; exit }' "${STATE_DIR}/${1}" 2> /dev/null
+}
+
+# The state file $1 without the line of version $2, then $3 appended.
+replace_line() {
+    rl_list=$(awk -v v="$2" '$1 != v && $0 != ""' "${STATE_DIR}/${1}" 2> /dev/null)
+    if [ -n "$3" ]; then
+        rl_list=$(printf '%s\n%s\n' "$rl_list" "$3" | sed '/^$/d')
+    fi
+    state_write "$1" 600 "${rl_list:+${rl_list}
+}"
+}
+
+is_failed() {
+    [ -n "$(field_of failed "$1" 1)" ]
+}
+
+failed_nonce() {
+    field_of failed "$1" 2
+}
+
+# A version that failed here, with the retry nonce current when it did
+# ("-" for none): refused until another nonce arrives.
+mark_failed() {
+    replace_line failed "$1" "$1 ${2:--}"
+}
+
+clear_failed() {
+    replace_line failed "$1" ""
+}
+
+# Retry backoff per version: "<version> <until> <count>".
+backoff_until() {
+    field_of backoff "$1" 2
+}
+
+backoff_count() {
+    field_of backoff "$1" 3
+}
+
+set_backoff() {
+    replace_line backoff "$1" "$1 $(($(now) + $2)) $3"
+}
+
+clear_backoff() {
+    replace_line backoff "$1" ""
+}
+
+# ---------------------------------------------------------------------------
+# What is live: the launcher link, which root wrote, never what the agent says.
+
+live_target() {
+    readlink "$LAUNCHER" 2> /dev/null
+}
+
+# The release directory a launcher target names, or nothing for a target
+# outside releases/ (the layout before the updater).
+release_dir_of() {
+    case "$1" in
+        "${RELEASES_DIR}"/*/*/*)
+            rdo=${1#"${RELEASES_DIR}"/}
+            rdo=${rdo%%/*}
+            if valid_release_dir "$rdo"; then
+                printf '%s' "$rdo"
+            fi
+            ;;
+    esac
+}
+
+# The running version: its release directory's, else the installers'
+# release_version record (root's only), else nothing.
+live_version() {
+    lv_dir=$(release_dir_of "$(live_target)")
+    if [ -n "$lv_dir" ]; then
+        version_of_dir "$lv_dir"
+        return 0
+    fi
+    lv_rec="${INSTALL_DIR}/release_version"
+    if [ -f "$lv_rec" ] && [ ! -L "$lv_rec" ] && root_only_path "$lv_rec"; then
+        lv_v=$(head -n 1 "$lv_rec" 2> /dev/null | tr -d '\r')
+        if valid_version "$lv_v"; then
+            printf '%s' "$lv_v"
+        fi
+    fi
+}
+
+boot_id() {
+    cat /proc/sys/kernel/random/boot_id 2> /dev/null | tr -cd '0-9a-f-'
+}
+
+uptime_s() {
+    cut -d. -f1 /proc/uptime 2> /dev/null | tr -cd '0-9'
+}
+
+# ---------------------------------------------------------------------------
+# The agent account. Its files are read as that account: a link, a FIFO or a
+# device it put there then reaches only what the agent may open itself, and a
+# read that blocks is cut by timeout. setpriv and chroot --userspec drop to
+# it without a PAM session (no auth-log line per read); su where neither is
+# there (BusyBox).
+
+as_agent() {
+    case "${AS_AGENT_WITH:-}" in
+        "") pick_as_agent ;;
+    esac
+    case "$AS_AGENT_WITH" in
+        setpriv)
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
+                setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups -- "$@"
+            ;;
+        chroot)
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
+                chroot --userspec="${AGENT_UID}:${AGENT_GID}" --groups="$AGENT_GID" / "$@"
+            ;;
+        *)
+            # "--" first: su's getopt permutes, so an option in the command
+            # (sh -c) would otherwise be read as su's own -c.
+            # shellcheck disable=SC2016 # expanded by the agent's shell
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
+                su -s /bin/sh -c 'exec "$0" "$@"' -- "$AGENT_USER" "$@"
+            ;;
+    esac
+}
+
+# util-linux's setpriv and coreutils' chroot, not BusyBox's applets of the
+# same names, which take none of these options.
+pick_as_agent() {
+    if setpriv --help 2>&1 | grep -q -- --reuid; then
+        AS_AGENT_WITH=setpriv
+    elif chroot --help 2>&1 | grep -q -- --userspec; then
+        AS_AGENT_WITH=chroot
+    else
+        AS_AGENT_WITH=su
+    fi
+}
+
+# Is $1 (in the agent's config directory) what the agent writes: a regular
+# file of the agent account, one link, under $2 bytes? Asked with stat, which
+# opens nothing.
+agent_file_ok() {
+    afo=$(LC_ALL=C stat -c '%u %h %s %F' "$1" 2> /dev/null) || return 1
+    case "$afo" in
+        "${AGENT_UID} 1 "*" regular file" | "${AGENT_UID} 1 "*" regular empty file") ;;
+        *) return 1 ;;
+    esac
+    afo_size=${afo#* * }
+    afo_size=${afo_size%% *}
+    valid_uint "$afo_size" && [ "$afo_size" -lt "$2" ]
+}
+
+# Print an agent file's content (at most $2 bytes), read as the agent.
+agent_read() {
+    agent_file_ok "$1" "$2" || return 1
+    # shellcheck disable=SC2016 # expanded by the agent's shell
+    as_agent timeout 10 sh -c \
+        'if [ -f "$1" ] && [ ! -L "$1" ]; then exec head -c "$2" -- "$1"; fi; exit 3' \
+        sh "$1" "$2" 2> /dev/null
+}
+
+# Does process $1 run the agent from release directory $2, as the agent?
+agent_process_of() {
+    valid_uint "$1" || return 1
+    [ "$(LC_ALL=C stat -c '%u' "/proc/$1" 2> /dev/null)" = "$AGENT_UID" ] || return 1
+    case "$(readlink "/proc/$1/exe" 2> /dev/null)" in
+        "${RELEASES_DIR}/${2}/"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Does process $1 run the agent from the launcher target $2 (a layout before
+# the updater)?
+agent_process_at() {
+    valid_uint "$1" || return 1
+    [ "$(LC_ALL=C stat -c '%u' "/proc/$1" 2> /dev/null)" = "$AGENT_UID" ] || return 1
+    apa_exe=$(readlink "/proc/$1/exe" 2> /dev/null)
+    [ -n "$apa_exe" ] && [ "$apa_exe" = "$(readlink -f "$2" 2> /dev/null)" ]
+}
+
+# The agent's progress record, into P_* (empty when none can be read).
+read_progress() {
+    P_PID=""
+    P_VERSION=""
+    P_BOOT=""
+    P_TICKS=0
+    P_IDLE=0
+    P_INTERVAL=60
+    rp=$(agent_read "${AGENT_CONFIG_DIR}/progress" 1024) || return 1
+    P_PID=$(kv_text "$rp" pid)
+    P_VERSION=$(kv_text "$rp" version)
+    P_BOOT=$(kv_text "$rp" boot_id | tr -cd '0-9a-f-')
+    rp_ticks=$(kv_text "$rp" ticks)
+    rp_idle=$(kv_text "$rp" idle_ticks)
+    rp_interval=$(kv_text "$rp" interval)
+    valid_uint "$P_PID" || P_PID=""
+    valid_version "$P_VERSION" || P_VERSION=""
+    if valid_uint "$rp_ticks"; then P_TICKS=$rp_ticks; fi
+    if valid_uint "$rp_idle"; then P_IDLE=$rp_idle; fi
+    if valid_uint "$rp_interval" && [ "$rp_interval" -ge 1 ] && [ "$rp_interval" -le 86400 ]; then
+        P_INTERVAL=$rp_interval
+    fi
+    [ -n "$P_PID" ]
+}
+
+# The agent's acked record, into A_*.
+read_acked() {
+    A_PID=""
+    A_OK=0
+    # shellcheck disable=SC2034 # kept beside ok and answer for the log
+    A_NETWORK=0
+    A_ANSWER=0
+    ra=$(agent_read "${AGENT_CONFIG_DIR}/acked" 1024) || return 1
+    A_PID=$(kv_text "$ra" pid)
+    valid_uint "$A_PID" || A_PID=""
+    for ra_key in ok network answer; do
+        ra_v=$(kv_text "$ra" "$ra_key")
+        if valid_uint "$ra_v"; then
+            case "$ra_key" in
+                ok) A_OK=$ra_v ;;
+                network) A_NETWORK=$ra_v ;;
+                answer) A_ANSWER=$ra_v ;;
+            esac
+        fi
+    done
+    [ -n "$A_PID" ]
+}
+
+# The request, into REQ_VERSION and REQ_RETRY. Refused unread unless the
+# stat says it is the agent's regular file under 256 bytes; then read as the
+# agent and held to the grammars.
+read_request() {
+    REQ_VERSION=""
+    REQ_RETRY=""
+    rr_path="${AGENT_CONFIG_DIR}/update_request"
+    if [ ! -e "$rr_path" ] && [ ! -L "$rr_path" ]; then
+        return 1
+    fi
+    if ! rr=$(agent_read "$rr_path" 256); then
+        log "refusing ${rr_path}: not a regular file of ${AGENT_USER} under 256 bytes"
+        return 1
+    fi
+    REQ_VERSION=$(kv_text "$rr" version)
+    REQ_RETRY=$(kv_text "$rr" retry)
+    if ! valid_version "$REQ_VERSION"; then
+        log "refusing ${rr_path}: no valid version"
+        REQ_VERSION=""
+        return 1
+    fi
+    if [ -n "$REQ_RETRY" ] && ! valid_nonce "$REQ_RETRY"; then
+        REQ_RETRY=""
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# The init system.
+
+detect_init() {
+    if [ -d /run/systemd/system ] && command -v systemctl > /dev/null 2>&1; then
+        INIT=systemd
+        AGENT_UNIT="${SYSTEMD_DIR}/fivenines-agent.service"
+        RELEASE_UNIT=fivenines-agent.service
+    elif command -v rc-service > /dev/null 2>&1 && [ -d "$OPENRC_DIR" ]; then
+        INIT=openrc
+        AGENT_UNIT="${OPENRC_DIR}/fivenines-agent"
+        RELEASE_UNIT=fivenines-agent.openrc
+    else
+        INIT=none
+        AGENT_UNIT=""
+        RELEASE_UNIT=""
+    fi
+}
+
+restart_agent() {
+    case "$INIT" in
+        systemd)
+            systemctl daemon-reload
+            systemctl restart fivenines-agent.service
+            ;;
+        openrc)
+            rc-service fivenines-agent restart > /dev/null 2>&1 \
+                || rc-service fivenines-agent start > /dev/null 2>&1
+            ;;
+        *) return 0 ;;
+    esac
+}
+
+# Do two files hold the same bytes? (No cmp: diffutils is not in every
+# minimal image.)
+same_content() {
+    sc_a=$(compute_sha256 "$1")
+    [ -n "$sc_a" ] && [ "$sc_a" = "$(compute_sha256 "$2")" ]
+}
+
+# Put SRC in place at DEST (root's directory) when it differs: a temp file
+# beside it, mode and label set, then an atomic rename.
+place_file() {
+    if [ -f "$2" ] && [ ! -L "$2" ] && same_content "$1" "$2"; then
+        return 0
+    fi
+    pf_tmp="${2}.fivenines-new"
+    rm -f "$pf_tmp"
+    if ! cp "$1" "$pf_tmp" || ! chown 0:0 "$pf_tmp" || ! chmod "$3" "$pf_tmp"; then
+        rm -f "$pf_tmp"
+        return 1
+    fi
+    if command -v restorecon > /dev/null 2>&1; then
+        restorecon "$pf_tmp" > /dev/null 2>&1 || true
+    fi
+    if ! mv -f "$pf_tmp" "$2"; then
+        rm -f "$pf_tmp"
+        return 1
+    fi
+}
+
+# Point the launcher at $1, atomically: a link at a temp name, renamed over.
+swap_launcher() {
+    sl_tmp="${LAUNCHER}.fivenines-new"
+    rm -f "$sl_tmp"
+    if ! ln -s "$1" "$sl_tmp"; then
+        return 1
+    fi
+    if command -v restorecon > /dev/null 2>&1; then
+        restorecon "$sl_tmp" > /dev/null 2>&1 || true
+    fi
+    if mv -T "$sl_tmp" "$LAUNCHER" 2> /dev/null; then
+        return 0
+    fi
+    # BusyBox mv has no -T. LAUNCHER is a link (or absent): mv -f replaces a
+    # link itself, it never moves into the directory one names... unless it
+    # names a directory, which the launcher must not.
+    if [ -d "$LAUNCHER" ] && [ ! -L "$LAUNCHER" ]; then
+        rm -f "$sl_tmp"
+        return 1
+    fi
+    if [ -L "$LAUNCHER" ] && [ -d "$LAUNCHER" ]; then
+        rm -f "$LAUNCHER"
+    fi
+    mv -f "$sl_tmp" "$LAUNCHER"
+}
+
+# ---------------------------------------------------------------------------
+# Downloads: each one capped in bytes and cut at the transaction's deadline
+# (wget -T bounds a single read only).
+
+remaining() {
+    rem=$((TXN_END - $(now)))
+    if [ "$rem" -lt 1 ]; then
+        rem=0
+    fi
+    printf '%s' "$rem"
+}
+
+fetch_url() {
+    fu_left=$(remaining)
+    [ "$fu_left" -gt 0 ] || return 1
+    rm -f "$2"
+    rm -f "${2}.rc"
+    # The fetcher's own status, past the pipe: a cut transfer is a failed
+    # download, not a file that fails its hash.
+    if command -v wget > /dev/null 2>&1; then
+        {
+            timeout "$fu_left" wget -q -T 15 -O - "$1" 2> /dev/null
+            echo "$?" > "${2}.rc"
+        } | head -c "$(($3 + 1))" > "$2"
+    elif command -v curl > /dev/null 2>&1; then
+        {
+            timeout "$fu_left" curl -fsSL --connect-timeout 15 "$1" 2> /dev/null
+            echo "$?" > "${2}.rc"
+        } | head -c "$(($3 + 1))" > "$2"
+    else
+        return 1
+    fi
+    fu_rc=$(cat "${2}.rc" 2> /dev/null)
+    rm -f "${2}.rc"
+    fu_size=$(wc -c < "$2" 2> /dev/null | tr -d ' ')
+    [ "$fu_rc" = "0" ] && valid_uint "$fu_size" && [ "$fu_size" -gt 0 ] && [ "$fu_size" -le "$3" ]
+}
+
+# A file of release $TARGET: the R2 versioned prefix, then GitHub's
+# (R2 is the only IPv6 mirror). Never latest/.
+fetch_release_file() {
+    if fetch_url "${R2_URL}/v${TARGET}/${1}" "$2" "$3"; then
+        return 0
+    fi
+    fetch_url "${GITHUB_URL}/v${TARGET}/${1}" "$2" "$3"
+}
+
+# The transaction's one manifest: SHA256SUMS, its signature checked with the
+# key embedded here (no key, no openssl, no signature: refused), and VERSION,
+# which must be the target. Sets MANIFEST.
+load_manifest() {
+    MANIFEST="${WORK}/SHA256SUMS"
+    if ! fetch_release_file SHA256SUMS "$MANIFEST" "$SMALL_CAP"; then
+        FAIL_RESULT=failed
+        FAIL_REASON=download
+        return 1
+    fi
+    fetch_release_file SHA256SUMS.sig "${WORK}/SHA256SUMS.sig" 4096 || true
+    lm_rc=0
+    verify_sums_signature "$MANIFEST" "${WORK}/SHA256SUMS.sig" || lm_rc=$?
+    if [ "$lm_rc" -ne 0 ]; then
+        FAIL_RESULT=refused
+        FAIL_REASON=signature
+        return 1
+    fi
+    if ! check_artifact VERSION "${WORK}/VERSION" "$SMALL_CAP"; then
+        return 1
+    fi
+    if [ "$(head -n 1 "${WORK}/VERSION" | tr -d '\r')" != "$TARGET" ]; then
+        log "the signed VERSION is not ${TARGET}"
+        FAIL_RESULT=refused
+        FAIL_REASON=version_mismatch
+        return 1
+    fi
+    return 0
+}
+
+# Fetch artifact $1 into $2 and check it against the transaction's manifest.
+check_artifact() {
+    ca_sha=$(sha256_from_sums "$MANIFEST" "$1" || true)
+    if [ -z "$ca_sha" ]; then
+        log "${1} is not in the signed manifest"
+        FAIL_RESULT=refused
+        FAIL_REASON="hash"
+        return 1
+    fi
+    if ! fetch_release_file "$1" "$2" "$3"; then
+        FAIL_RESULT=failed
+        FAIL_REASON=download
+        return 1
+    fi
+    if ! verify_sha256 "$2" "$ca_sha" "$1"; then
+        FAIL_RESULT=refused
+        FAIL_REASON="hash"
+        return 1
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Staging: a fresh root-owned tree, extracted with --no-same-owner, every
+# member under the agent's directory and no "..", modes normalised, labelled,
+# then renamed into place. Sets STAGED_DIR and STAGED_VERSION.
+
+stage_tarball() {
+    st_tarball="$1"
+    st_sha=$(compute_sha256 "$st_tarball" | cut -c1-12)
+    case "$st_sha" in
+        "" | *[!0-9a-f]*)
+            FAIL_RESULT=failed
+            FAIL_REASON="hash"
+            return 1
+            ;;
+    esac
+    if [ "${#st_sha}" -ne 12 ]; then
+        FAIL_RESULT=failed
+        FAIL_REASON="hash"
+        return 1
+    fi
+    # Room for the extracted tree, and a margin, where it lands.
+    st_need=$(gzip -dc "$st_tarball" 2> /dev/null | wc -c | tr -d ' ')
+    st_free=$(df -Pk "$RELEASES_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
+    if ! valid_uint "$st_need" || ! valid_uint "$st_free" \
+        || [ "$((st_need / 1024 + 51200))" -gt "$st_free" ]; then
+        log "not enough room in ${RELEASES_DIR} for the extracted release"
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
+    if ! tar -tzf "$st_tarball" > "${WORK}/members" 2> /dev/null; then
+        FAIL_RESULT=refused
+        FAIL_REASON="hash"
+        return 1
+    fi
+    if grep -v -e "^${BINARY_NAME}/" -e "^${BINARY_NAME}\$" "${WORK}/members" | grep -q . \
+        || grep -q -e '^/' -e '\.\./' -e '/\.\.$' -e '^\.\.$' "${WORK}/members"; then
+        log "the tarball holds a member outside ${BINARY_NAME}/"
+        FAIL_RESULT=refused
+        FAIL_REASON="hash"
+        return 1
+    fi
+    st_staging="${RELEASES_DIR}/.staging-${st_sha}"
+    rm -rf "${st_staging:?}"
+    if ! mkdir "$st_staging" || ! chmod 700 "$st_staging"; then
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
+    if ! tar -xzf "$st_tarball" -C "$st_staging" --no-same-owner 2> /dev/null \
+        && ! tar -xzf "$st_tarball" -C "$st_staging" -o 2> /dev/null; then
+        rm -rf "${st_staging:?}"
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
+    st_bin="${st_staging}/${BINARY_NAME}/${BINARY_NAME}"
+    if [ ! -f "$st_bin" ] || [ -L "$st_bin" ] || [ -L "${st_staging}/${BINARY_NAME}" ]; then
+        rm -rf "${st_staging:?}"
+        log "the tarball holds no ${BINARY_NAME}/${BINARY_NAME}"
+        FAIL_RESULT=refused
+        FAIL_REASON="hash"
+        return 1
+    fi
+    if ! chown -R 0:0 "$st_staging" || ! chmod -R u+rwX,go+rX,go-w "$st_staging" \
+        || ! chmod 755 "$st_staging" "$st_bin"; then
+        rm -rf "${st_staging:?}"
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
+    if command -v restorecon > /dev/null 2>&1; then
+        restorecon -R "$st_staging" > /dev/null 2>&1 || true
+    fi
+    # The version the binary itself prints, as the agent account: it binds
+    # the release to the binary (D5).
+    st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
+    st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
+    if ! valid_version "$st_version"; then
+        rm -rf "${st_staging:?}"
+        log "the new binary does not print its version"
+        FAIL_RESULT=refused
+        FAIL_REASON=version_mismatch
+        return 1
+    fi
+    if [ -n "${2:-}" ] && [ "$st_version" != "$2" ]; then
+        rm -rf "${st_staging:?}"
+        log "the new binary prints ${st_version}, not ${2}"
+        FAIL_RESULT=refused
+        FAIL_REASON=version_mismatch
+        return 1
+    fi
+    # The optional modules this build bundles, as its own smoke check names
+    # them; a release without the list is refused (every release that ships
+    # this updater carries one).
+    st_list="${st_staging}/${BINARY_NAME}/CHECK_IMPORTS"
+    if [ ! -f "$st_list" ] || [ -L "$st_list" ]; then
+        rm -rf "${st_staging:?}"
+        log "the release carries no CHECK_IMPORTS"
+        FAIL_RESULT=refused
+        FAIL_REASON=check_imports
+        return 1
+    fi
+    st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
+    # shellcheck disable=SC2086 # a list of module names, checked above
+    if ! as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1; then
+        rm -rf "${st_staging:?}"
+        log "the new binary fails --check-imports"
+        FAIL_RESULT=refused
+        FAIL_REASON=check_imports
+        return 1
+    fi
+    STAGED_DIR="${st_version}-${st_sha}"
+    STAGED_VERSION="$st_version"
+    if [ -d "${RELEASES_DIR}/${STAGED_DIR}" ]; then
+        # The same build is already here (a re-run): kept, not replaced.
+        rm -rf "${st_staging:?}"
+        return 0
+    fi
+    if ! mv "$st_staging" "${RELEASES_DIR}/${STAGED_DIR}" \
+        || ! chmod 755 "${RELEASES_DIR}/${STAGED_DIR}"; then
+        rm -rf "${st_staging:?}"
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
+    return 0
+}
+
+# Under SELinux Enforcing, where the installer loaded the agent's policy
+# module, the release's own module is built and loaded before the switch: a
+# release that needs a new permission would otherwise run under the old
+# policy. Built in a work directory of root's (the devel Makefile runs m4 on
+# every .te there); a module already loaded from the same sources is not
+# rebuilt. A build or a load that fails is logged and the switch goes on:
+# the health check judges the release as it runs.
+load_release_policy() {
+    lrp_src="${RELEASES_DIR}/${1}/${BINARY_NAME}/selinux"
+    if [ ! -f "${lrp_src}/fivenines_agent.te" ] || [ ! -f /usr/share/selinux/devel/Makefile ] \
+        || ! command -v semodule > /dev/null 2>&1 \
+        || [ "$(getenforce 2> /dev/null)" != "Enforcing" ] \
+        || ! semodule -l 2> /dev/null | grep -q '^fivenines_agent\([[:space:]]\|$\)'; then
+        return 0
+    fi
+    lrp_sum=$(cat "${lrp_src}"/*.te "${lrp_src}"/*.fc 2> /dev/null | compute_sha256_stdin)
+    if [ -n "$lrp_sum" ] && [ "$(kv "${STATE_DIR}/policy" sha256)" = "$lrp_sum" ]; then
+        return 0
+    fi
+    lrp_work=$(make_work_dir) || return 0
+    for lrp_f in fivenines_agent.te fivenines_agent.fc; do
+        cp "${lrp_src}/${lrp_f}" "${lrp_work}/${lrp_f}" || {
+            rm -rf "$lrp_work"
+            return 0
+        }
+    done
+    for lrp_opt in fivenines_agent_docker fivenines_agent_libvirt; do
+        if [ -f "${lrp_src}/${lrp_opt}.te" ] && semodule -l 2> /dev/null | grep -q "^${lrp_opt}\([[:space:]]\|\$\)"; then
+            cp "${lrp_src}/${lrp_opt}.te" "${lrp_work}/${lrp_opt}.te"
+        fi
+    done
+    if ! (cd "$lrp_work" && make -f /usr/share/selinux/devel/Makefile > /dev/null 2>&1) \
+        || [ ! -f "${lrp_work}/fivenines_agent.pp" ]; then
+        log "the release's SELinux policy module did not build: the loaded one stays"
+        rm -rf "$lrp_work"
+        return 0
+    fi
+    lrp_ok=1
+    for lrp_pp in "${lrp_work}"/*.pp; do
+        semodule -i "$lrp_pp" -X 100 > /dev/null 2>&1 || lrp_ok=0
+    done
+    rm -rf "$lrp_work"
+    if [ "$lrp_ok" = "1" ]; then
+        state_write policy 600 "sha256=${lrp_sum}
+"
+        log "loaded the release's SELinux policy module"
+    else
+        log "the release's SELinux policy module did not load: the loaded one stays"
+    fi
+    return 0
+}
+
+compute_sha256_stdin() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum | cut -d' ' -f1
+    elif command -v openssl > /dev/null 2>&1; then
+        openssl dgst -sha256 | sed 's/^.*= *//'
+    fi
+}
+
+# A release that needs a migration ships it as its updater's --migrate; the
+# installed updater runs it before switching, and a failure refuses it.
+run_migration_hook() {
+    rmh="${RELEASES_DIR}/${1}/${BINARY_NAME}/updater/fivenines_updater.sh"
+    if [ ! -f "$rmh" ]; then
+        return 0
+    fi
+    if ! timeout 600 sh "$rmh" --migrate "${2:-}" > /dev/null 2>&1; then
+        log "the release's migration hook failed"
+        return 1
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Health (see the design's Health section). Sets H_RESULT (installed,
+# kept_unconfirmed, rolled back reasons) for the release directory J_DIR.
+
+health_timeout() {
+    ht=$((P_INTERVAL * 3))
+    if [ "$ht" -lt "$HEALTH_MIN" ]; then
+        ht=$HEALTH_MIN
+    fi
+    if [ "$ht" -gt "$HEALTH_MAX" ]; then
+        ht=$HEALTH_MAX
+    fi
+    printf '%s' "$ht"
+}
+
+# Wait for release dir $1 (or, with $2 = at, the launcher target $1) to
+# report: H_VERDICT healthy / unconfirmed / answer / timeout / crash_loop.
+# $3 = local: progress alone (a rollback's wait, a first install).
+await_health() {
+    ah_seen=""
+    ah_count=0
+    while :; do
+        ah_up=$(uptime_s)
+        if ! valid_uint "$ah_up" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
+            break
+        fi
+        if read_progress && [ "$P_BOOT" = "$(boot_id)" ]; then
+            if { [ "${2:-}" = "at" ] && agent_process_at "$P_PID" "$1"; } \
+                || { [ "${2:-}" != "at" ] && agent_process_of "$P_PID" "$1"; }; then
+                case " $ah_seen " in
+                    *" $P_PID "*) ;;
+                    *)
+                        ah_seen="$ah_seen $P_PID"
+                        ah_count=$((ah_count + 1))
+                        ;;
+                esac
+                if [ "$ah_count" -ge "$CRASH_PIDS_MAX" ]; then
+                    H_VERDICT=crash_loop
+                    return 0
+                fi
+                if [ "$P_TICKS" -ge "$REQUIRED_TICKS" ]; then
+                    if [ "${3:-}" = "local" ]; then
+                        H_VERDICT=healthy
+                        return 0
+                    fi
+                    if read_acked && [ "$A_PID" = "$P_PID" ]; then
+                        if [ "$A_OK" -ge 1 ]; then
+                            H_VERDICT=healthy
+                            return 0
+                        fi
+                        if [ "$A_ANSWER" -ge "$ANSWER_FAILURES_MAX" ]; then
+                            H_VERDICT=answer
+                            return 0
+                        fi
+                    fi
+                elif [ "$P_IDLE" -ge "$REQUIRED_TICKS" ] && [ "${3:-}" = "local" ]; then
+                    H_VERDICT=healthy
+                    return 0
+                fi
+            fi
+        fi
+        sleep "$HEALTH_POLL"
+    done
+    # Timed out: what the last records say.
+    log "health window over: progress pid=${P_PID:-none} version=${P_VERSION:-none} ticks=${P_TICKS:-0} idle=${P_IDLE:-0}, agent processes seen ${ah_count}"
+    if [ "$ah_count" -ge 1 ] && agent_process_running "$1" "${2:-}"; then
+        if [ "$P_TICKS" -ge "$REQUIRED_TICKS" ]; then
+            if read_acked && [ "$A_PID" = "$P_PID" ] && [ "$A_ANSWER" -ge 1 ] && [ "$A_OK" -eq 0 ]; then
+                H_VERDICT=answer
+                return 0
+            fi
+            # Network-class failures only, or no send yet: the network is the
+            # suspect, not the release.
+            H_VERDICT=unconfirmed
+            return 0
+        fi
+        if [ "$P_IDLE" -ge "$REQUIRED_TICKS" ]; then
+            # The server switched this host off: nothing to judge.
+            H_VERDICT=unconfirmed
+            return 0
+        fi
+    fi
+    H_VERDICT="timeout"
+}
+
+agent_process_running() {
+    if [ "${2:-}" = "at" ]; then
+        agent_process_at "$P_PID" "$1"
+    else
+        agent_process_of "$P_PID" "$1"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# The transaction.
+
+# Begin the health window now: deadline on the uptime clock (an NTP step does
+# not move it; a reboot restarts it).
+start_health_window() {
+    J_BOOT=$(boot_id)
+    J_TIMEOUT=$(health_timeout)
+    J_DEADLINE=$(($(uptime_s) + J_TIMEOUT))
+}
+
+# Switch the live installation to release directory J_DIR: journal first.
+switch_to_target() {
+    # The interval the running agent reports sizes the health window.
+    read_progress || true
+    J_FROM_LINK=$(live_target)
+    J_UNIT_SAVED=""
+    if [ -n "$AGENT_UNIT" ] && [ -f "$AGENT_UNIT" ]; then
+        if cp "$AGENT_UNIT" "${STATE_DIR}/previous-unit" && sync; then
+            J_UNIT_SAVED=1
+        else
+            return 1
+        fi
+    fi
+    J_PHASE=switching
+    journal_save || return 1
+    if ! swap_launcher "${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/${BINARY_NAME}"; then
+        return 1
+    fi
+    sw_unit="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater/${RELEASE_UNIT}"
+    if [ -n "$AGENT_UNIT" ] && [ -f "$sw_unit" ]; then
+        case "$INIT" in
+            systemd) place_file "$sw_unit" "$AGENT_UNIT" 644 || return 1 ;;
+            openrc) place_file "$sw_unit" "$AGENT_UNIT" 755 || return 1 ;;
+        esac
+    fi
+    if [ "$J_MODE" != "no-service" ]; then
+        restart_agent || log "the agent service did not restart cleanly"
+    fi
+    start_health_window
+    J_PHASE=restarted
+    journal_save
+}
+
+# Put the previous installation back: launcher, unit, restart, wait for its
+# progress (bounded, local only: an API outage never stalls a rollback).
+roll_back() {
+    J_PHASE=rolling_back
+    journal_save
+    if [ -n "$J_FROM_LINK" ]; then
+        swap_launcher "$J_FROM_LINK" || log "could not restore the launcher"
+    fi
+    if [ "$J_UNIT_SAVED" = "1" ] && [ -f "${STATE_DIR}/previous-unit" ] && [ -n "$AGENT_UNIT" ]; then
+        case "$INIT" in
+            systemd) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 644 || log "could not restore the unit" ;;
+            openrc) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 755 || log "could not restore the init script" ;;
+        esac
+    fi
+    if [ "$J_MODE" != "no-service" ]; then
+        restart_agent || log "the agent service did not restart cleanly"
+        if [ -n "$J_FROM_LINK" ]; then
+            start_health_window
+            rb_dir=$(release_dir_of "$J_FROM_LINK")
+            if [ -n "$rb_dir" ]; then
+                await_health "$rb_dir" "" local
+            else
+                await_health "$J_FROM_LINK" at local
+            fi
+            if [ "$H_VERDICT" != "healthy" ]; then
+                log "the previous version did not report progress after the rollback"
+            fi
+        fi
+    fi
+    if [ -n "$J_TARGET" ]; then
+        mark_failed "$J_TARGET" "$J_RETRY"
+    fi
+    J_PHASE=rolled_back
+    J_FINISHED=0
+    J_RESULT=rolled_back
+    journal_save
+    finish_rolled_back
+}
+
+finish_rolled_back() {
+    last_record "$J_TARGET" "$J_FROM" rolled_back "$J_REASON"
+    J_FINISHED=1
+    journal_save
+    log "rolled back from ${J_TARGET} (${J_REASON}) to ${J_FROM:-the previous installation}"
+}
+
+# X healthy: the high-water mark moves, X's updater and its units become the
+# active ones, old releases go.
+commit_target() {
+    J_PHASE=committed
+    J_FINISHED=0
+    journal_save
+    finish_commit
+}
+
+finish_commit() {
+    mark_committed "$J_DIR"
+    raise_high_water "$J_TARGET"
+    clear_failed "$J_TARGET"
+    clear_backoff "$J_TARGET"
+    fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
+    if [ -f "${fc_rel}/fivenines_updater.sh" ]; then
+        if place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755; then
+            state_write updater_version 600 "version=${J_TARGET}
+"
+        fi
+        install_updater_units "$fc_rel"
+    fi
+    (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
+        && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
+        || true
+    # An installer's switch (--no-service) leaves the previous agent running
+    # until the installer restarts the service: its tree stays until the
+    # next commit.
+    if [ "$J_MODE" != "no-service" ]; then
+        prune_releases
+    fi
+    last_record "$J_TARGET" "$J_FROM" "$J_RESULT" "$J_REASON"
+    J_FINISHED=1
+    journal_save
+    log "committed ${J_TARGET} (${J_RESULT})"
+}
+
+install_updater_units() {
+    case "$INIT" in
+        systemd)
+            iuu_changed=0
+            for iuu in fivenines-agent-updater.service fivenines-agent-updater.path fivenines-agent-updater.timer; do
+                if [ -f "${1}/${iuu}" ] && ! same_content "${1}/${iuu}" "${SYSTEMD_DIR}/${iuu}"; then
+                    place_file "${1}/${iuu}" "${SYSTEMD_DIR}/${iuu}" 644 && iuu_changed=1
+                fi
+            done
+            if [ "$iuu_changed" = "1" ]; then
+                systemctl daemon-reload > /dev/null 2>&1 || true
+            fi
+            ;;
+        openrc)
+            if [ -f "${1}/fivenines-agent-updater.openrc" ]; then
+                place_file "${1}/fivenines-agent-updater.openrc" "${OPENRC_DIR}/fivenines-agent-updater" 755 || true
+            fi
+            ;;
+    esac
+}
+
+# Keep the live release and the two newest other committed ones; everything
+# else in releases/ goes, and a tree of the layout before the updater.
+prune_releases() {
+    pr_live=$(release_dir_of "$(live_target)")
+    pr_keep=$(committed_dirs | grep -vxF -- "$pr_live" | tail -n 2 | tr '\n' ' ')
+    for pr_path in "$RELEASES_DIR"/* "$RELEASES_DIR"/.staging-*; do
+        [ -e "$pr_path" ] || continue
+        pr_name=$(basename "$pr_path")
+        if [ "$pr_name" = "$pr_live" ]; then
+            continue
+        fi
+        case " $pr_keep " in
+            *" $pr_name "*) continue ;;
+        esac
+        if [ "$J_DIR" = "$pr_name" ] && [ "$J_PHASE" != "committed" ]; then
+            continue
+        fi
+        if [ -L "$pr_path" ] || [ -n "$(find "$pr_path" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
+            log "leaving ${pr_path}: not root's alone"
+            continue
+        fi
+        rm -rf "${pr_path:?}"
+    done
+    if [ -n "$pr_live" ]; then
+        remove_legacy_trees
+    fi
+}
+
+# The agent trees of the layout before the updater, /opt/fivenines/<binary>:
+# releases before 1.24 gave them to the agent account. A tree that is not
+# root's alone is removed AS the agent, which can then only remove its own
+# files; root removes what is left only once nothing in it is another's.
+remove_legacy_trees() {
+    for rlt in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR"/fivenines-agent; do
+        if [ ! -e "$rlt" ] || [ -L "$rlt" ] || [ ! -d "$rlt" ]; then
+            continue
+        fi
+        if [ -z "$(find "$rlt" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
+            rm -rf "${rlt:?}"
+            continue
+        fi
+        # Its name is in /opt/fivenines, root's: the agent removes what it
+        # owns below it, root then only the empty directory (rmdir follows
+        # no link).
+        as_agent rm -rf -- "$rlt" > /dev/null 2>&1 || true
+        rmdir "$rlt" 2> /dev/null || log "leaving ${rlt}: not empty"
+    done
+}
+
+# Health of the restarted target, then commit or roll back.
+judge_target() {
+    if [ "$J_MODE" = "no-service" ] || [ "$J_MODE" = "first" ]; then
+        J_RESULT=installed
+        J_REASON=""
+        commit_target
+        return 0
+    fi
+    await_health "$J_DIR"
+    case "$H_VERDICT" in
+        healthy)
+            J_RESULT=installed
+            J_REASON=""
+            commit_target
+            ;;
+        unconfirmed)
+            J_RESULT=kept_unconfirmed
+            J_REASON=""
+            commit_target
+            ;;
+        answer)
+            J_REASON=api_error
+            roll_back
+            return 1
+            ;;
+        crash_loop)
+            J_REASON=crash_loop
+            roll_back
+            return 1
+            ;;
+        *)
+            J_REASON=health_timeout
+            roll_back
+            return 1
+            ;;
+    esac
+}
+
+# Reconcile whatever a crash or a reboot left in the journal, before anything
+# else and whatever `enabled` says.
+reconcile() {
+    journal_load
+    case "$J_PHASE" in
+        "" | closed) return 0 ;;
+        staged)
+            # Nothing live changed: the staged tree goes unless committed.
+            if [ -n "$J_DIR" ] && valid_release_dir "$J_DIR" \
+                && ! committed_dirs | grep -qxF -- "$J_DIR" \
+                && [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
+                rm -rf "${RELEASES_DIR:?}/${J_DIR:?}"
+            fi
+            last_record "$J_TARGET" "$J_FROM" failed interrupted
+            J_PHASE=closed
+            journal_save
+            ;;
+        switching)
+            log "an update to ${J_TARGET} was interrupted while switching: rolling back"
+            J_REASON=interrupted
+            roll_back
+            ;;
+        restarted)
+            if [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
+                # Someone else changed the installation since: left alone.
+                last_record "$J_TARGET" "$J_FROM" failed interrupted
+                J_PHASE=closed
+                journal_save
+                return 0
+            fi
+            if [ "$J_BOOT" != "$(boot_id)" ]; then
+                # A reboot restarts the health window.
+                read_progress || true
+                start_health_window
+                journal_save
+            fi
+            judge_target || true
+            ;;
+        rolling_back)
+            roll_back
+            ;;
+        committed)
+            if [ "$J_FINISHED" != "1" ]; then
+                finish_commit
+            fi
+            ;;
+        rolled_back)
+            if [ "$J_FINISHED" != "1" ]; then
+                finish_rolled_back
+            fi
+            ;;
+    esac
+}
+
+# Move to version TARGET (release dir STAGED_DIR, staged or committed).
+run_switch() {
+    J_TARGET="$TARGET"
+    J_DIR="$STAGED_DIR"
+    J_FROM=$(live_version)
+    J_RETRY="$REQ_RETRY"
+    J_RESULT=""
+    J_REASON=""
+    J_FINISHED=0
+    if [ -z "$(live_target)" ] && [ "$J_MODE" != "no-service" ]; then
+        # Nothing ran before: nothing to roll back to.
+        J_MODE=first
+    fi
+    J_PHASE=staged
+    journal_save || return 1
+    last_record "$J_TARGET" "$J_FROM" in_progress ""
+    write_status
+    load_release_policy "$J_DIR"
+    if ! switch_to_target; then
+        log "switching to ${J_TARGET} failed"
+        J_REASON=interrupted
+        roll_back
+        return 1
+    fi
+    judge_target
+}
+
+# Download, verify and stage release TARGET into STAGED_DIR.
+fetch_and_stage() {
+    WORK=$(make_work_dir) || {
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    }
+    TXN_END=$(($(now) + TXN_DEADLINE))
+    load_manifest || return 1
+    fs_tarball="${WORK}/${BINARY_NAME}.tar.gz"
+    check_artifact "${BINARY_NAME}.tar.gz" "$fs_tarball" "$TARBALL_CAP" || return 1
+    stage_tarball "$fs_tarball" "$TARGET" || return 1
+    rm -f "$fs_tarball"
+    if ! run_migration_hook "$STAGED_DIR" "$(live_version)"; then
+        FAIL_RESULT=refused
+        FAIL_REASON=migration
+        return 1
+    fi
+    return 0
+}
+
+# The decision for a requested version: refused, nothing to do, or a switch
+# (downloading first when the version is new here).
+handle_request() {
+    hr_live=$(live_version)
+    if [ "$TARGET" = "$hr_live" ] && [ -n "$(release_dir_of "$(live_target)")" ]; then
+        return 0
+    fi
+    if is_failed "$TARGET" && [ "$MODE" = "update-now" ]; then
+        # The operator asks for it: the failed mark goes.
+        clear_failed "$TARGET"
+        clear_backoff "$TARGET"
+    fi
+    if is_failed "$TARGET"; then
+        hr_nonce=$(failed_nonce "$TARGET")
+        hr_seen=$(kv "${STATE_DIR}/retry_seen" at)
+        if [ -n "$REQ_RETRY" ] && [ "$REQ_RETRY" != "$hr_nonce" ] \
+            && { ! valid_uint "$hr_seen" || [ "$(($(now) - hr_seen))" -ge "$RETRY_INTERVAL" ]; }; then
+            state_write retry_seen 600 "nonce=${REQ_RETRY}
+at=$(now)
+"
+            clear_failed "$TARGET"
+            clear_backoff "$TARGET"
+            log "retrying ${TARGET} (new retry nonce)"
+        else
+            refuse "$TARGET" "$hr_live" failed_before
+            return 1
+        fi
+    fi
+    hr_until=$(backoff_until "$TARGET")
+    if valid_uint "$hr_until" && [ "$(now)" -lt "$hr_until" ] && [ "$MODE" != "update-now" ]; then
+        return 0
+    fi
+    hr_hw=$(high_water)
+    if [ -n "$hr_hw" ] && ! version_newer "$TARGET" "$hr_hw"; then
+        # At or below the high-water mark: committed healthy here and still
+        # on disk, or refused (A1).
+        STAGED_DIR=$(committed_dir_of "$TARGET")
+        if [ -z "$STAGED_DIR" ]; then
+            refuse "$TARGET" "$hr_live" below_high_water
+            return 1
+        fi
+        J_MODE=switch
+        run_switch
+        return $?
+    fi
+    FAIL_RESULT=""
+    FAIL_REASON=""
+    last_record "$TARGET" "$hr_live" in_progress ""
+    write_status
+    if ! fetch_and_stage; then
+        if [ "$FAIL_REASON" = "download" ] || [ "$FAIL_REASON" = "disk_space" ]; then
+            hr_count=$(backoff_count "$TARGET")
+            valid_uint "$hr_count" || hr_count=0
+            hr_delay=$DOWNLOAD_BACKOFF_MIN
+            hr_i=0
+            while [ "$hr_i" -lt "$hr_count" ] && [ "$hr_delay" -lt "$DOWNLOAD_BACKOFF_MAX" ]; do
+                hr_delay=$((hr_delay * 2))
+                hr_i=$((hr_i + 1))
+            done
+            if [ "$hr_delay" -gt "$DOWNLOAD_BACKOFF_MAX" ]; then
+                hr_delay=$DOWNLOAD_BACKOFF_MAX
+            fi
+            set_backoff "$TARGET" "$hr_delay" "$((hr_count + 1))"
+        else
+            set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
+            case "$FAIL_REASON" in
+                check_imports | migration) mark_failed "$TARGET" "$REQ_RETRY" ;;
+            esac
+        fi
+        log "update to ${TARGET}: ${FAIL_RESULT} (${FAIL_REASON})"
+        last_record "$TARGET" "$hr_live" "${FAIL_RESULT:-failed}" "${FAIL_REASON:-download}"
+        return 1
+    fi
+    J_MODE=update
+    run_switch
+}
+
+refuse() {
+    log "refusing ${1}: ${3}"
+    last_record "$1" "$2" refused "$3"
+}
+
+# ---------------------------------------------------------------------------
+# The status file the agent reads (root:fivenines 0640, key=value lines).
+
+write_status() {
+    ws_enabled=1
+    if ! updater_enabled; then
+        ws_enabled=0
+    fi
+    ws_on_disk=""
+    for ws_dir in $(committed_dirs); do
+        if [ -d "${RELEASES_DIR}/${ws_dir}" ]; then
+            ws_v=$(version_of_dir "$ws_dir")
+            case " $ws_on_disk " in
+                *" $ws_v "*) ;;
+                *) ws_on_disk="${ws_on_disk:+$ws_on_disk }$ws_v" ;;
+            esac
+        fi
+    done
+    ws_uv=$(kv "${STATE_DIR}/updater_version" version)
+    valid_version "$ws_uv" || ws_uv=""
+    lf="${STATE_DIR}/last"
+    state_write status 640 "updater=${INIT}
+updater_version=${ws_uv}
+enabled=${ws_enabled}
+last_run=$(now)
+high_water=$(high_water)
+on_disk=${ws_on_disk}
+last_version=$(kv "$lf" version)
+last_from=$(kv "$lf" from)
+last_result=$(kv "$lf" result)
+last_reason=$(kv "$lf" reason)
+last_at=$(kv "$lf" at)
+" group
+}
+
+# The local veto (I5): enabled=0 in a configuration only root can change.
+# A configuration others could change is not one the operator wrote: off.
+updater_enabled() {
+    if [ ! -e "$UPDATER_CONF" ]; then
+        return 0
+    fi
+    if [ -L "$UPDATER_CONF" ] || ! root_only_chain "$UPDATER_CONF"; then
+        return 1
+    fi
+    [ "$(kv "$UPDATER_CONF" enabled)" != "0" ]
+}
+
+set_enabled() {
+    if [ -L "$UPDATER_CONF" ] || { [ -e "$UPDATER_CONF" ] && [ ! -f "$UPDATER_CONF" ]; }; then
+        print_error "${UPDATER_CONF} is not a regular file."
+        return 1
+    fi
+    se_tmp="${UPDATER_CONF}.fivenines-new"
+    rm -f "$se_tmp"
+    if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" > "$se_tmp" \
+        || ! chown 0:0 "$se_tmp" || ! chmod 644 "$se_tmp" || ! mv -f "$se_tmp" "$UPDATER_CONF"; then
+        rm -f "$se_tmp"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Preconditions: the paths this script runs from and writes to are root's
+# alone, up to /.
+
+prepare() {
+    if [ "$(id -u)" -ne 0 ]; then
+        print_error "The updater runs as root."
+        return 1
+    fi
+    for pp_tool in timeout sed grep awk tar gzip find stat readlink; do
+        if ! command -v "$pp_tool" > /dev/null 2>&1; then
+            print_error "The updater needs ${pp_tool}."
+            return 1
+        fi
+    done
+    if ! AGENT_UID=$(id -u "$AGENT_USER" 2> /dev/null) || ! AGENT_GID=$(id -g "$AGENT_USER" 2> /dev/null); then
+        print_error "There is no ${AGENT_USER} account."
+        return 1
+    fi
+    if [ "$AGENT_UID" = "0" ]; then
+        print_error "The ${AGENT_USER} account must not be root."
+        return 1
+    fi
+    if [ ! -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; then
+        mkdir -p "$STATE_DIR" || return 1
+    fi
+    if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ]; then
+        print_error "${STATE_DIR} is not a directory."
+        return 1
+    fi
+    chown "0:${AGENT_GID}" "$STATE_DIR" && chmod 750 "$STATE_DIR" || return 1
+    # Work directories (a tarball of ~100 MB) on disk, not in a tmpfs /tmp;
+    # each one 0700 root inside this root-owned directory.
+    TMPDIR="$STATE_DIR"
+    export TMPDIR
+    find "$STATE_DIR" -maxdepth 1 -type d -name 'tmp.*' -mmin +120 -exec rm -rf {} \; 2> /dev/null || true
+    if command -v restorecon > /dev/null 2>&1; then
+        restorecon -R "$STATE_DIR" > /dev/null 2>&1 || true
+    fi
+    for pp_path in "$STATE_DIR" "$INSTALL_DIR"; do
+        if ! root_only_chain "$pp_path"; then
+            print_error "${pp_path} is not root's alone: refusing to act there."
+            return 1
+        fi
+    done
+    if [ -L "$RELEASES_DIR" ] || { [ -e "$RELEASES_DIR" ] && [ ! -d "$RELEASES_DIR" ]; }; then
+        print_error "${RELEASES_DIR} is not a directory."
+        return 1
+    fi
+    if [ ! -d "$RELEASES_DIR" ]; then
+        mkdir "$RELEASES_DIR" || return 1
+    fi
+    chown 0:0 "$RELEASES_DIR" && chmod 755 "$RELEASES_DIR" || return 1
+    if [ -L "$ACTIVE_DIR" ] || { [ -e "$ACTIVE_DIR" ] && [ ! -d "$ACTIVE_DIR" ]; }; then
+        print_error "${ACTIVE_DIR} is not a directory."
+        return 1
+    fi
+    mkdir -p "$ACTIVE_DIR" && chown 0:0 "$ACTIVE_DIR" && chmod 755 "$ACTIVE_DIR" || return 1
+    if ! root_only_chain "$ACTIVE_DIR"; then
+        print_error "${ACTIVE_DIR} is not root's alone: refusing to act there."
+        return 1
+    fi
+    if [ -L "$LAUNCHER" ] || [ ! -e "$LAUNCHER" ]; then
+        :
+    else
+        print_error "${LAUNCHER} is not a link."
+        return 1
+    fi
+    detect_init
+    BINARY_NAME=""
+    pp_live=$(live_target)
+    case "$pp_live" in
+        */fivenines-agent-linux-amd64 | */fivenines-agent-linux-arm64 | \
+            */fivenines-agent-alpine-amd64 | */fivenines-agent-alpine-arm64)
+            BINARY_NAME=$(basename "$pp_live")
+            ;;
+    esac
+    if [ -z "$BINARY_NAME" ]; then
+        select_agent_binary > /dev/null || return 1
+    fi
+    return 0
+}
+
+# The lock the installers share (setup_lock_script): a manual update and an
+# automatic one never overlap. --lock-held: an installer that holds it runs
+# this script itself, which is checked, not believed.
+take_lock() {
+    if [ "${LOCK_HELD:-0}" = "1" ]; then
+        for tl_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
+            if [ "$(readlink "$tl_path" 2> /dev/null)" = "$PPID" ]; then
+                SETUP_LOCK=""
+                return 0
+            fi
+        done
+        print_error "--lock-held, but the setup lock is not held by the caller."
+        return 1
+    fi
+    tl_rc=0
+    tl_out=$(sh -c "$(setup_lock_script)" sh "$$") || tl_rc=$?
+    if [ "$tl_rc" -ne 0 ]; then
+        return 1
+    fi
+    SETUP_LOCK="$tl_out"
+    return 0
+}
+
+release_lock() {
+    if [ -n "${SETUP_LOCK:-}" ] && [ "$(readlink "$SETUP_LOCK" 2> /dev/null)" = "$$" ]; then
+        rm -f "$SETUP_LOCK"
+    fi
+    if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+}
+
+# The latest release's version, as a hint for --update-now: an untrusted
+# word, which then goes through the whole transaction like a request.
+latest_version_hint() {
+    TXN_END=$(($(now) + 60))
+    lvh=$(mktemp) || return 1
+    if fetch_url "${R2_URL}/latest/VERSION" "$lvh" 64 \
+        || fetch_url "https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download/VERSION" "$lvh" 64; then
+        lvh_v=$(head -n 1 "$lvh" | tr -d '\r')
+        rm -f "$lvh"
+        if valid_version "$lvh_v"; then
+            printf '%s' "$lvh_v"
+            return 0
+        fi
+        return 1
+    fi
+    rm -f "$lvh"
+    return 1
+}
+
+run_once() {
+    reconcile
+    if ! updater_enabled && [ "$MODE" = "auto" ]; then
+        write_status
+        return 0
+    fi
+    case "$MODE" in
+        auto)
+            if ! read_request; then
+                write_status
+                return 0
+            fi
+            TARGET="$REQ_VERSION"
+            ;;
+        update-now)
+            TARGET="$UPDATE_TO"
+            REQ_RETRY=""
+            if [ -z "$TARGET" ]; then
+                if ! TARGET=$(latest_version_hint); then
+                    print_error "Could not learn the latest release's version."
+                    write_status
+                    return 1
+                fi
+            fi
+            print_success "Updating to release ${TARGET}."
+            ;;
+    esac
+    hr_rc=0
+    handle_request || hr_rc=$?
+    write_status
+    return "$hr_rc"
+}
+
+install_tarball() {
+    reconcile
+    WORK=$(make_work_dir) || return 1
+    TXN_END=$(($(now) + TXN_DEADLINE))
+    FAIL_REASON=""
+    REQ_RETRY=""
+    if ! stage_tarball "$INSTALL_TARBALL" "$INSTALL_VERSION"; then
+        print_error "The agent tarball could not be staged (${FAIL_REASON})."
+        write_status
+        return 1
+    fi
+    TARGET="$STAGED_VERSION"
+    J_MODE=install
+    if [ "$NO_SERVICE" = "1" ]; then
+        J_MODE=no-service
+    fi
+    if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
+        # This very build is live: a re-run restarts it.
+        if [ "$J_MODE" != "no-service" ]; then
+            restart_agent || true
+        fi
+        mark_committed "$STAGED_DIR"
+        raise_high_water "$TARGET"
+        write_status
+        return 0
+    fi
+    if ! run_migration_hook "$STAGED_DIR" "$(live_version)"; then
+        print_error "The release's migration hook failed."
+        write_status
+        return 1
+    fi
+    it_rc=0
+    run_switch || it_rc=$?
+    write_status
+    return "$it_rc"
+}
+
+updater_main() {
+    MODE=auto
+    UPDATE_TO=""
+    LOCK_HELD=0
+    INSTALL_TARBALL=""
+    INSTALL_VERSION=""
+    J_MODE=""
+    NO_SERVICE=0
+    P_INTERVAL=60
+    WORK=""
+    SETUP_LOCK=""
+    case "${1:-}" in
+        "" | --once) ;;
+        --loop)
+            # OpenRC's supervised loop (D7), the systemd path and timer in
+            # one: a run when the request's stat changes, and every hour.
+            # Each run is the ACTIVE updater started afresh, so a committed
+            # release's updater takes over at the next one.
+            lp_seen="start"
+            lp_last=0
+            while :; do
+                lp_sig=$(LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none)
+                if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
+                    sh "$ACTIVE_UPDATER" --once || true
+                    lp_seen="$lp_sig"
+                    lp_last=$(now)
+                fi
+                sleep "$LOOP_SLEEP"
+            done
+            ;;
+        --migrate)
+            # The hook the previous updater runs before switching to this
+            # release. Nothing to migrate yet.
+            return 0
+            ;;
+        --status)
+            cat "${STATE_DIR}/status" 2> /dev/null
+            return 0
+            ;;
+        --enable | --disable)
+            if [ "$(id -u)" -ne 0 ]; then
+                print_error "Run as root."
+                return 1
+            fi
+            if [ "$1" = "--enable" ]; then
+                set_enabled 1 || return 1
+                print_success "Automatic agent updates are on."
+            else
+                set_enabled 0 || return 1
+                print_success "Automatic agent updates are off: the server can no longer start one."
+            fi
+            return 0
+            ;;
+        --update-now)
+            MODE=update-now
+            if [ -n "${2:-}" ]; then
+                if ! valid_version "$2"; then
+                    print_error "Not a release version: use X.Y.Z."
+                    return 1
+                fi
+                UPDATE_TO="$2"
+            fi
+            ;;
+        --install-tarball)
+            MODE=install
+            INSTALL_TARBALL="${2:-}"
+            if [ $# -ge 2 ]; then shift 2; else shift $#; fi
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --version)
+                        INSTALL_VERSION="${2:-}"
+                        valid_version "$INSTALL_VERSION" || return 1
+                        shift 2
+                        ;;
+                    --no-service)
+                        NO_SERVICE=1
+                        shift
+                        ;;
+                    --lock-held)
+                        LOCK_HELD=1
+                        shift
+                        ;;
+                    *) return 1 ;;
+                esac
+            done
+            if [ ! -f "$INSTALL_TARBALL" ]; then
+                print_error "No tarball to install."
+                return 1
+            fi
+            ;;
+        *)
+            print_error "Unknown option."
+            return 1
+            ;;
+    esac
+    prepare || return 1
+    if [ "$INIT" = "none" ] && [ "$NO_SERVICE" != "1" ]; then
+        print_error "Neither systemd nor OpenRC runs this host: nothing to update."
+        return 1
+    fi
+    if ! take_lock; then
+        if [ "$MODE" = "auto" ]; then
+            # An installer runs: the next run picks the request up.
+            return 0
+        fi
+        print_error "Another fivenines installer runs: try again once it ended."
+        return 1
+    fi
+    trap release_lock EXIT
+    trap 'exit 1' INT TERM HUP
+    mr=0
+    if [ "$MODE" = "install" ]; then
+        install_tarball || mr=$?
+    else
+        run_once || mr=$?
+    fi
+    return "$mr"
+}
+
+updater_main "$@"

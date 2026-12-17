@@ -455,8 +455,8 @@ check "the UNRAID boot script sets BINARY_NAME nowhere but in its architecture c
 # The identity check itself: the harness only ever runs the canonical copy in
 # fivenines_common.sh, so the four inlined copies are held to it by
 # ci/build-scripts.sh -- which checks only the functions it lists.
-check "ci/build-scripts.sh holds all four copies of select_agent_binary to the canonical one" \
-  "$(sh "$ROOT/ci/build-scripts.sh" 2>/dev/null | grep -c '^OK: select_agent_binary() in ')" "4"
+check "ci/build-scripts.sh holds all five copies of select_agent_binary (four installers, the updater) to the canonical one" \
+  "$(sh "$ROOT/ci/build-scripts.sh" 2>/dev/null | grep -c '^OK: select_agent_binary() in ')" "5"
 
 # End to end: every installer, run on a faked armv7l, has to stop at the
 # refusal having touched nothing. Each run is a scratch copy, started from a
@@ -638,7 +638,7 @@ upd_run() {
 }
 check "fivenines_update.sh --bogus --with-sudoers: one warning, then the rules are written" \
   "$(upd_run 0 --bogus --with-sudoers)" \
-  "warning: Ignoring an argument this script does not take (usage: sudo bash fivenines_update.sh [--with-sudoers])|write_sudoers_rules called|with=1 skipped=0|"
+  "warning: Ignoring an argument this script does not take (usage: sudo bash fivenines_update.sh [--with-sudoers] [--no-auto-update])|write_sudoers_rules called|with=1 skipped=0|"
 check "fivenines_update.sh --with-sudoers: a failed write is noted, not fatal" \
   "$(upd_run 1 --with-sudoers)" "write_sudoers_rules called|with=1 skipped=1|"
 check "fivenines_update.sh without --with-sudoers writes no rule" "$(upd_run 0)" "with=0 skipped=0|"
@@ -2310,10 +2310,12 @@ system_uninstall() {
   rm -f "$MOVE/fivenines-gone" "$MOVE/uninst-sudo"
   sed "s|/etc/fivenines_agent|$MOVE/u-etc|g;s|/etc/sudoers.d/fivenines|$MOVE/u-sudoers|g;s|/opt/fivenines|$MOVE/u-opt|g
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
-       s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g" \
+       s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
+       s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
+       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # A path the list above misses would be removed for real: refused instead.
-  if grep -nE '/etc/fivenines|/opt/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines' \
+  if grep -nE '/etc/fivenines|/opt/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/usr/local/libexec|/var/lib/fivenines' \
     "$MOVE/run/fivenines_uninstall.sh" > "$MOVE/u-system-paths"; then
     printf 'system path left: %s|' "$(head -n 1 "$MOVE/u-system-paths")"
     return

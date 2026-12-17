@@ -1,0 +1,275 @@
+#!/bin/sh
+# The updater with a real init system (systemd or OpenRC, not test mode), the
+# real agent and the real installers, against a local mirror and a mock API:
+#
+#   sudo sh ci/test-updater-real.sh AGENT_TARBALL
+#
+# Runs as root on a throwaway host (a CI runner, a container booted with
+# OpenRC, a VM). From the tarball the CI built, three releases are made,
+# 9.0.0, 9.0.1 and 9.0.2 (the bundled metadata's version edited), each
+# carrying a copy of the updater whose mirrors, and signing key, are this
+# test's: a key made here, never the release key. Then:
+#
+#   1. fivenines_setup.sh installs 9.0.0 through the updater;
+#   2. the mock API asks for 9.0.1: the agent relays it, the updater
+#      installs it, the new agent reports, the update is committed;
+#   3. the mock API asks for 9.0.2 and refuses every payload of 9.0.2: the
+#      updater rolls back to 9.0.1;
+#   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
+#      through the updater;
+#   5. fivenines_uninstall.sh removes everything, updater included.
+set -u
+
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL}"
+PASS=0
+FAIL=0
+T=$(mktemp -d /var/tmp/fivenines-real.XXXXXX)
+chmod 755 "$T"
+MIRROR="$T/mirror"
+API="$T/api"
+PORT_MIRROR=18601
+# http_port_t: the confined agent may connect there under SELinux.
+PORT_API=8008
+PY=$(command -v python3 || command -v python)
+
+# The updater acts only under directories root alone can write; a CI image
+# may ship /opt (or /) writable by others, which no real host should.
+ls -ld / /opt
+for d in / /opt; do
+    if [ -n "$(find "$d" -prune \( -perm -020 -o -perm -002 -o ! -user 0 \) 2> /dev/null)" ]; then
+        echo "note: $d is not root's alone on this image; fixing it for the test"
+        chown 0 "$d" && chmod go-w "$d"
+    fi
+done
+
+pass() {
+    PASS=$((PASS + 1))
+    echo "PASS: $1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    echo "FAIL: $1"
+}
+
+check() {
+    if eval "$2"; then pass "$1"; else fail "$1"; show_state; fi
+}
+
+show_state() {
+    echo "    --- status"
+    sed 's/^/    | /' /var/lib/fivenines-updater/status 2> /dev/null
+    echo "    --- journal"
+    sed 's/^/    | /' /var/lib/fivenines-updater/journal 2> /dev/null
+    echo "    --- launcher: $(readlink /opt/fivenines/fivenines_agent 2> /dev/null)"
+    echo "    --- $(ls -ld /opt/fivenines 2> /dev/null)"
+    echo "    --- updater log"
+    if [ "$INIT" = systemd ]; then
+        journalctl -u fivenines-agent-updater -n 40 --no-pager 2> /dev/null | sed 's/^/    | /'
+        echo "    --- agent log"
+        journalctl -u fivenines-agent -n 20 --no-pager 2> /dev/null | sed 's/^/    | /'
+    else
+        tail -n 40 /var/log/fivenines-agent-updater.log 2> /dev/null | sed 's/^/    | /'
+        echo "    --- agent log"
+        tail -n 20 /var/log/fivenines-agent.log 2> /dev/null | sed 's/^/    | /'
+    fi
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "run as root, on a throwaway host"
+    exit 2
+fi
+if [ -d /run/systemd/system ]; then
+    INIT=systemd
+else
+    INIT=openrc
+fi
+echo "init: $INIT"
+
+BIN=$(tar -tzf "$TARBALL_IN" | head -n 1 | cut -d/ -f1)
+case "$BIN" in
+    fivenines-agent-linux-* | fivenines-agent-alpine-*) ;;
+    *) echo "not an agent tarball: $BIN"; exit 2 ;;
+esac
+
+# ---------------------------------------------------------------------------
+# A signing key, the patched scripts, the releases.
+
+openssl ecparam -name prime256v1 -genkey -noout -out "$T/test.key" 2> /dev/null
+openssl ec -in "$T/test.key" -pubout -out "$T/test.pub" 2> /dev/null
+
+# patch FILE OUT: the embedded key and the mirrors replaced.
+patch_script() {
+    awk -v pub="$T/test.pub" '
+        /^release_signing_pubkey\(\) \{/ {
+            print
+            print "    cat <<'"'"'PUBKEY'"'"'"
+            while ((getline line < pub) > 0) print line
+            print "PUBKEY"
+            print "}"
+            skip = 1
+            next
+        }
+        skip && /^}/ { skip = 0; next }
+        skip { next }
+        { print }
+    ' "$1" | sed \
+        -e "s|https://releases.fivenines.io/latest|http://127.0.0.1:$PORT_MIRROR/latest|g" \
+        -e "s|https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download|http://127.0.0.1:$PORT_MIRROR/latest|g" \
+        -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT_MIRROR\"|" \
+        -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT_MIRROR/gh\"|" \
+        > "$2"
+}
+
+mkdir -p "$T/scripts"
+for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh; do
+    patch_script "$SRC/$s" "$T/scripts/$s"
+done
+check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
+
+# make_release VERSION DIR: the CI tarball with its version and its updater
+# replaced, signed, under the mirror's DIR (v<VERSION>, or latest).
+make_release() {
+    mr_tree="$T/tree-$1"
+    rm -rf "$mr_tree"
+    mkdir -p "$mr_tree"
+    tar -xzf "$TARBALL_IN" -C "$mr_tree"
+    for mr_meta in "$mr_tree/$BIN"/_internal/fivenines_agent-*.dist-info/METADATA; do
+        sed -i "s/^Version: .*/Version: $1/" "$mr_meta"
+    done
+    cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    mr_dir="$MIRROR/$2"
+    mkdir -p "$mr_dir"
+    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    rm -rf "$mr_tree"
+    printf '%s\n' "$1" > "$mr_dir/VERSION"
+    for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
+        cp "$SRC/$mr_f" "$mr_dir/$mr_f"
+    done
+    cp "$T/scripts/fivenines_uninstall.sh" "$mr_dir/fivenines_uninstall.sh"
+    (cd "$mr_dir" && sha256sum "$BIN.tar.gz" VERSION fivenines-agent.service fivenines-agent.openrc \
+        fivenines_script.sh fivenines_uninstall.sh > SHA256SUMS)
+    openssl dgst -sha256 -sign "$T/test.key" -out "$mr_dir/SHA256SUMS.sig" "$mr_dir/SHA256SUMS"
+    mkdir -p "$MIRROR/gh"
+    rm -rf "$MIRROR/gh/$2"
+    cp -R "$mr_dir" "$MIRROR/gh/$2"
+}
+
+for v in 9.0.0 9.0.1 9.0.2; do
+    make_release "$v" "v$v"
+done
+make_release 9.0.0 latest
+
+mkdir -p "$API"
+: > "$API/target"
+: > "$API/refuse"
+(cd "$MIRROR" && exec "$PY" -m http.server "$PORT_MIRROR" --bind 127.0.0.1 > /dev/null 2>&1) &
+MIRROR_PID=$!
+"$PY" "$SRC/ci/mock_update_api.py" "$PORT_API" "$API" > /dev/null 2>&1 &
+API_PID=$!
+trap 'kill "$MIRROR_PID" "$API_PID" 2> /dev/null' EXIT
+sleep 1
+
+# The setup's connectivity check pings the API hosts: answered here.
+mkdir -p "$T/bin"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/ping"
+chmod 755 "$T/bin/ping"
+
+status_of() {
+    sed -n "s/^${1}=//p" /var/lib/fivenines-updater/status 2> /dev/null | head -n 1
+}
+
+live_version() {
+    readlink /opt/fivenines/fivenines_agent | sed 's|^/opt/fivenines/releases/||; s|-.*||'
+}
+
+# The version the running agent reports in its progress record.
+reported_version() {
+    sed -n 's/^version=//p' /etc/fivenines_agent/progress 2> /dev/null
+}
+
+# wait_for SECONDS CONDITION
+wait_for() {
+    wf_end=$(($(date +%s) + $1))
+    while [ "$(date +%s)" -lt "$wf_end" ]; do
+        if eval "$2"; then
+            return 0
+        fi
+        sleep 5
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+echo "=== 1. install 9.0.0 ==="
+mkdir -p /etc/fivenines_agent
+printf 'API_URL=localhost:%s\n' "$PORT_API" > /etc/fivenines_agent/.env
+cp "$T/scripts/fivenines_setup.sh" "$T/run-setup.sh"
+(cd "$T" && PATH="$T/bin:$PATH" sh ./run-setup.sh test-token-real > "$T/setup.log" 2>&1)
+rc=$?
+check "fivenines_setup.sh succeeds" "[ $rc -eq 0 ]"
+[ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/setup.log"
+check "the launcher points into releases/9.0.0-*" "[ \"\$(live_version)\" = 9.0.0 ]"
+check "the updater is installed root's" "[ \"\$(stat -c '%U %a' /usr/local/libexec/fivenines/fivenines_updater.sh)\" = 'root 755' ]"
+check "automatic updates are on" "grep -qx 'enabled=1' /etc/fivenines_updater.conf"
+if [ "$INIT" = systemd ]; then
+    check "the path and timer units are active" "systemctl is-active --quiet fivenines-agent-updater.path && systemctl is-active --quiet fivenines-agent-updater.timer"
+else
+    check "the updater loop runs" "rc-service fivenines-agent-updater status > /dev/null 2>&1"
+fi
+check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0 ]'"
+check "the agent reports the updater's status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
+
+# Steps 2-4 need the installed agent (each waits minutes for it otherwise).
+if [ "$(live_version)" = 9.0.0 ]; then
+echo "=== 2. the server asks for 9.0.1 ==="
+printf '9.0.1\n' > "$API/target"
+check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request'"
+check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
+check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
+check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
+check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
+check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"
+
+echo "=== 3. the server asks for 9.0.2, then refuses it: rollback ==="
+printf '9.0.2\n' > "$API/refuse"
+printf '9.0.2\n' > "$API/target"
+check "9.0.2 is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.2 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
+check "the reason is the API's answer" "[ \"\$(status_of last_reason)\" = api_error ]"
+check "the launcher points at 9.0.1 again" "[ \"\$(live_version)\" = 9.0.1 ]"
+check "9.0.1 runs and reports again" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
+check "the mock API saw 9.0.2's payloads" "grep -qx 9.0.2 '$API/seen'"
+check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_water)\" = 9.0.1 ] && grep -q '^9.0.2 ' /var/lib/fivenines-updater/failed"
+: > "$API/target"
+: > "$API/refuse"
+
+echo "=== 4. a manual update to 9.0.3, through the updater ==="
+make_release 9.0.3 latest
+cp "$T/scripts/fivenines_update.sh" "$T/run-update.sh"
+(cd "$T" && sh ./run-update.sh > "$T/update.log" 2>&1)
+rc=$?
+check "fivenines_update.sh succeeds" "[ $rc -eq 0 ]"
+[ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update.log"
+check "9.0.3 is live and committed" "[ \"\$(live_version)\" = 9.0.3 ] && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 9.0.3 ]"
+check "the agent reports 9.0.3" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.3 ]'"
+check "at most three releases are kept" "[ \"\$(ls /opt/fivenines/releases | wc -l)\" -le 3 ]"
+check "the release tree is root's alone" "[ -z \"\$(find /opt/fivenines/releases ! -user 0 -print | head -n 1)\" ]"
+
+else
+    echo "FAIL: steps 2-4 skipped, the install failed"
+    FAIL=$((FAIL + 1))
+fi
+
+echo "=== 5. uninstall ==="
+cp "$T/scripts/fivenines_uninstall.sh" "$T/run-uninstall.sh"
+(cd "$T" && sh ./run-uninstall.sh > "$T/uninstall.log" 2>&1)
+rc=$?
+check "fivenines_uninstall.sh succeeds" "[ $rc -eq 0 ]"
+[ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/uninstall.log"
+check "the updater is gone" "[ ! -e /usr/local/libexec/fivenines ] && [ ! -e /var/lib/fivenines-updater ] && [ ! -e /etc/fivenines_updater.conf ] && [ ! -e /etc/systemd/system/fivenines-agent-updater.path ] && [ ! -e /etc/init.d/fivenines-agent-updater ]"
+check "the agent is gone" "[ ! -e /opt/fivenines ] && ! id fivenines > /dev/null 2>&1"
+
+echo ""
+echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,544 @@
+#!/bin/sh
+# fivenines_updater.sh against a fake mirror, a fake agent and a stub
+# systemctl, as root, in a throwaway container:
+#
+#   gcc -static -O2 -o fake-agent ci/fake-agent.c
+#   docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
+#     debian:12 sh /src/ci/test-updater.sh /fake-agent
+#
+# SYS_PTRACE: the updater knows the agent by /proc/PID/exe, which root reads
+# for another account's process only with it (a host's root has it, Docker's
+# does not). Everything lives under /sbx: a copy of the updater with its paths, its
+# mirrors (a local HTTP server), its health timings and its signing key (a
+# throwaway one made here; never the release key) replaced. Covered: a first
+# install, an update A->B, a forced rollback, the failed set and the retry
+# nonce, the high-water mark, a committed version still on disk, forged and
+# mixed manifests, a tampered tarball, a VERSION and a binary that do not
+# match, --check-imports, hostile requests (FIFO, symlink, hard link, another
+# owner, bad grammar), the local veto, a crash at each journal phase, the
+# setup lock, a failed download and its backoff, and the move from the
+# layout before the updater.
+set -u
+
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+FAKE_BIN="${1:?usage: test-updater.sh FAKE_AGENT_BINARY}"
+SBX=/sbx
+PASS=0
+FAIL=0
+
+pass() {
+    PASS=$((PASS + 1))
+    echo "PASS: $1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    echo "FAIL: $1"
+    if [ -f "$SBX/last.log" ]; then
+        sed 's/^/    | /' "$SBX/last.log"
+    fi
+}
+
+check() {
+    if eval "$2"; then pass "$1"; else fail "$1"; fi
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "run as root, in a throwaway container"
+    exit 2
+fi
+
+# ---------------------------------------------------------------------------
+# Tools.
+
+if command -v apk > /dev/null 2>&1; then
+    apk add --no-cache openssl python3 procps > /dev/null
+    LIBC=alpine
+elif command -v apt-get > /dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    LIBC=linux
+elif command -v dnf > /dev/null 2>&1; then
+    dnf install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
+    LIBC=linux
+else
+    echo "no package manager known here"
+    exit 2
+fi
+case "$(uname -m)" in
+    x86_64) ARCH=amd64 ;;
+    aarch64) ARCH=arm64 ;;
+    *) echo "unsupported architecture"; exit 2 ;;
+esac
+BIN="fivenines-agent-${LIBC}-${ARCH}"
+
+if ! id fivenines > /dev/null 2>&1; then
+    if command -v useradd > /dev/null 2>&1; then
+        useradd --system --user-group --shell /bin/false fivenines
+    else
+        addgroup -S fivenines && adduser -S -G fivenines -s /sbin/nologin fivenines
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# The sandbox, a signing key, a mirror.
+
+KEYS=$(mktemp -d)
+openssl ecparam -name prime256v1 -genkey -noout -out "$KEYS/test.key" 2> /dev/null
+openssl ec -in "$KEYS/test.key" -pubout -out "$KEYS/test.pub" 2> /dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out "$KEYS/other.key" 2> /dev/null
+
+MIRROR="$SBX-mirror"
+rm -rf "$MIRROR"
+mkdir -p "$MIRROR/r2" "$MIRROR/gh"
+PORT=18555
+(cd "$MIRROR" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 > /dev/null 2>&1) &
+HTTP_PID=$!
+trap 'kill "$HTTP_PID" 2> /dev/null; pkill -KILL -u fivenines 2> /dev/null; rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock' EXIT
+sleep 1
+
+CFG="$SBX/etc/fivenines_agent"
+INSTALL="$SBX/opt/fivenines"
+STATE="$SBX/var/lib/fivenines-updater"
+UPDATER="$SBX/updater.sh"
+
+# The updater with its constants pointed at the sandbox, and a crash hook:
+# journal_save kills the run once the file crash_at_<phase> exists.
+make_updater() {
+    awk -v pub="$KEYS/test.pub" '
+        /^release_signing_pubkey\(\) \{/ {
+            print
+            print "    cat <<'"'"'PUBKEY'"'"'"
+            while ((getline line < pub) > 0) print line
+            print "PUBKEY"
+            print "}"
+            skip = 1
+            next
+        }
+        skip && /^}/ { skip = 0; next }
+        skip { next }
+        { print }
+    ' "$SRC/fivenines_updater.sh" | sed \
+        -e "s|^INSTALL_DIR=.*|INSTALL_DIR=$INSTALL|" \
+        -e "s|^RELEASES_DIR=.*|RELEASES_DIR=$INSTALL/releases|" \
+        -e "s|^LAUNCHER=.*|LAUNCHER=$INSTALL/fivenines_agent|" \
+        -e "s|^ACTIVE_DIR=.*|ACTIVE_DIR=$SBX/libexec|" \
+        -e "s|^ACTIVE_UPDATER=.*|ACTIVE_UPDATER=$SBX/libexec/fivenines_updater.sh|" \
+        -e "s|^UPDATER_CONF=.*|UPDATER_CONF=$SBX/etc/fivenines_updater.conf|" \
+        -e "s|^STATE_DIR=.*|STATE_DIR=$STATE|" \
+        -e "s|^AGENT_CONFIG_DIR=.*|AGENT_CONFIG_DIR=$CFG|" \
+        -e "s|^SYSTEMD_DIR=.*|SYSTEMD_DIR=$SBX/etc/systemd/system|" \
+        -e "s|^OPENRC_DIR=.*|OPENRC_DIR=$SBX/etc/init.d|" \
+        -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
+        -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
+        -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
+        -e "s|^HEALTH_MIN=.*|HEALTH_MIN=8|" \
+        -e "s|^HEALTH_MAX=.*|HEALTH_MAX=8|" \
+        -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
+        -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
+        -e "s|/run/systemd/system|$SBX/run/systemd/system|" \
+        -e "s|^journal_save() {|journal_save_real() {|" \
+        | sed '$d' > "$UPDATER"
+    cat >> "$UPDATER" << EOF
+journal_save() {
+    journal_save_real || return 1
+    if [ -f "$SBX/crash_at_\${J_PHASE}" ]; then
+        rm -f "$SBX/crash_at_\${J_PHASE}"
+        kill -9 \$\$
+    fi
+}
+
+updater_main "\$@"
+EOF
+}
+
+# A systemctl that starts the fake agent as the agent account.
+make_stubs() {
+    mkdir -p "$SBX/bin" "$SBX/run/systemd/system"
+    cat > "$SBX/bin/systemctl" << EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$SBX/systemctl.log"
+case "\$*" in
+    "restart fivenines-agent.service"|"start fivenines-agent.service")
+        pkill -KILL -u fivenines 2> /dev/null
+        sleep 0.3
+        su -s /bin/sh -c 'CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" < /dev/null > /dev/null 2>&1 &
+        ;;
+esac
+exit 0
+EOF
+    chmod 755 "$SBX/bin/systemctl"
+}
+
+reset_sandbox() {
+    pkill -KILL -u fivenines 2> /dev/null
+    sleep 0.3
+    rm -rf "$SBX"
+    rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock
+    mkdir -p "$SBX/etc/systemd/system" "$SBX/libexec" "$INSTALL" "$CFG"
+    chmod 755 "$SBX" "$SBX/etc" "$SBX/opt" "$INSTALL"
+    chown fivenines:fivenines "$CFG"
+    chmod 750 "$CFG"
+    make_updater
+    make_stubs
+    cp "$UPDATER" "$SBX/libexec/fivenines_updater.sh"
+}
+
+sha() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# make_release VERSION BEHAVIOR [checkfail] [printed-version]: a signed
+# release on both mirrors.
+make_release() {
+    mr_dir="$MIRROR/r2/v$1"
+    rm -rf "$mr_dir" "$MIRROR/gh/v$1"
+    mkdir -p "$mr_dir"
+    mr_tree=$(mktemp -d)
+    mkdir -p "$mr_tree/$BIN/updater" "$mr_tree/$BIN/_internal"
+    cp "$FAKE_BIN" "$mr_tree/$BIN/$BIN"
+    cp "$SRC/ci/fake_agent.sh" "$mr_tree/$BIN/fake_agent.sh"
+    printf '%s\n' "${4:-$1}" > "$mr_tree/$BIN/FAKE_VERSION"
+    printf '%s\n' "$2" > "$mr_tree/$BIN/FAKE_BEHAVIOR"
+    printf 'pymongo pymysql\n' > "$mr_tree/$BIN/CHECK_IMPORTS"
+    printf 'library\n' > "$mr_tree/$BIN/_internal/base_library.zip"
+    if [ "${3:-}" = "checkfail" ]; then
+        : > "$mr_tree/$BIN/FAKE_CHECK_FAIL"
+    fi
+    cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines-agent-updater.service \
+        fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
+        cp "$SRC/$mr_f" "$mr_tree/$BIN/updater/$mr_f"
+    done
+    printf '# release %s\n' "$1" >> "$mr_tree/$BIN/updater/fivenines-agent.service"
+    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    rm -rf "$mr_tree"
+    printf '%s\n' "$1" > "$mr_dir/VERSION"
+    sign_release "$1" test
+    cp -R "$mr_dir" "$MIRROR/gh/v$1"
+}
+
+# sign_release VERSION KEY: SHA256SUMS over what v<VERSION> holds.
+sign_release() {
+    sr_dir="$MIRROR/r2/v$1"
+    : > "$sr_dir/SHA256SUMS"
+    for sr_f in "$BIN.tar.gz" VERSION; do
+        if [ -f "$sr_dir/$sr_f" ]; then
+            printf '%s  %s\n' "$(sha "$sr_dir/$sr_f")" "$sr_f" >> "$sr_dir/SHA256SUMS"
+        fi
+    done
+    openssl dgst -sha256 -sign "$KEYS/$2.key" -out "$sr_dir/SHA256SUMS.sig" "$sr_dir/SHA256SUMS"
+}
+
+# The request, written by the agent account as the agent writes it.
+request() {
+    rm -f "$CFG/update_request"
+    if [ -n "${2:-}" ]; then
+        # shellcheck disable=SC2016 # expanded by the agent's shell
+        su -s /bin/sh -c 'umask 077; printf "version=%s\nretry=%s\n" "$1" "$2" > "$3.tmp" && mv "$3.tmp" "$3"' \
+            fivenines sh "$1" "$2" "$CFG/update_request"
+    else
+        # shellcheck disable=SC2016 # expanded by the agent's shell
+        su -s /bin/sh -c 'umask 077; printf "version=%s\n" "$1" > "$2.tmp" && mv "$2.tmp" "$2"' \
+            fivenines sh "$1" "$CFG/update_request"
+    fi
+}
+
+run_updater() {
+    timeout 120 sh "$UPDATER" "$@" > "$SBX/last.log" 2>&1
+}
+
+status_of() {
+    sed -n "s/^${1}=//p" "$STATE/status" 2> /dev/null | head -n 1
+}
+
+live_dir() {
+    readlink "$INSTALL/fivenines_agent" | sed "s|^$INSTALL/releases/||; s|/.*||"
+}
+
+live_version() {
+    live_dir | sed 's/-.*//'
+}
+
+# The fake agent's reported version, once it reported.
+running_version() {
+    rv_i=0
+    while [ "$rv_i" -lt 10 ]; do
+        rv=$(sed -n 's/^version=//p' "$CFG/progress" 2> /dev/null)
+        rv_pid=$(sed -n 's/^pid=//p' "$CFG/progress" 2> /dev/null)
+        if [ -n "$rv_pid" ] && kill -0 "$rv_pid" 2> /dev/null; then
+            printf '%s' "$rv"
+            return 0
+        fi
+        sleep 0.5
+        rv_i=$((rv_i + 1))
+    done
+    printf 'none'
+}
+
+# Each case: what was live, and must still be, unless it says otherwise.
+LIVE=""
+live_is() {
+    [ "$(live_version)" = "$1" ] && [ "$(running_version)" = "$1" ]
+}
+
+# ---------------------------------------------------------------------------
+echo "=== releases ==="
+reset_sandbox
+echo "=== diagnostics (not counted) ==="
+sed '$d' "$UPDATER" > "$SBX/diag.sh"
+cat >> "$SBX/diag.sh" << 'DIAG'
+AGENT_UID=$(id -u fivenines)
+AGENT_GID=$(id -g fivenines)
+printf 'setpriv: %s\n' "$(command -v setpriv)"
+as_agent id
+echo "as_agent id: $?"
+as_agent timeout 5 sh -c 'echo "args: $1 $2"' sh one two
+echo "as_agent args: $?"
+DIAG
+sh "$SBX/diag.sh" 2>&1 | sed 's/^/    /'
+for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 hang" \
+    "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
+    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy"; do
+    # shellcheck disable=SC2086 # two words
+    make_release $spec
+done
+make_release 1.30.4 healthy checkfail
+make_release 1.30.5 healthy
+sign_release 1.30.5 other
+cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
+make_release 1.30.6 healthy
+printf 'tampered' >> "$MIRROR/r2/v1.30.6/$BIN.tar.gz"
+cp "$MIRROR/r2/v1.30.6/$BIN.tar.gz" "$MIRROR/gh/v1.30.6/$BIN.tar.gz"
+make_release 1.30.7 healthy
+printf '1.30.1\n' > "$MIRROR/r2/v1.30.7/VERSION"
+sign_release 1.30.7 test
+cp "$MIRROR/r2/v1.30.7/"* "$MIRROR/gh/v1.30.7/"
+# A genuinely signed release whose binary prints another version.
+make_release 1.30.8 healthy "" 1.30.1
+# Mixed: v1.30.9 serves 1.30.1's genuine manifest, signature and files.
+mkdir -p "$MIRROR/r2/v1.30.9" "$MIRROR/gh/v1.30.9"
+cp "$MIRROR/r2/v1.30.1/"* "$MIRROR/r2/v1.30.9/"
+cp "$MIRROR/r2/v1.30.1/"* "$MIRROR/gh/v1.30.9/"
+# Mixed the other way: 1.31.1's genuine manifest and VERSION, 1.30.1's tarball.
+make_release 1.31.1 healthy
+cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/r2/v1.31.1/$BIN.tar.gz"
+cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/gh/v1.31.1/$BIN.tar.gz"
+
+# ---------------------------------------------------------------------------
+echo "=== first install ==="
+cp "$MIRROR/r2/v1.30.0/$BIN.tar.gz" "$SBX/a.tar.gz"
+run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.1
+check "a tarball whose binary prints another version is refused" \
+    "grep -q 'prints 1.30.0, not 1.30.1' '$SBX/last.log' && [ ! -e '$INSTALL/fivenines_agent' ]"
+run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.0
+check "first install: committed" "live_is 1.30.0 && [ \"\$(status_of last_result)\" = installed ]"
+check "first install: high-water 1.30.0" "[ \"\$(status_of high_water)\" = 1.30.0 ]"
+check "the release tree is root's alone" "[ -z \"\$(find '$INSTALL/releases' ! -user 0 -print | head -n 1)\" ] && [ \"\$(stat -c '%a' '$INSTALL/releases')\" = 755 ]"
+check "status: root:fivenines 0640 in a 0750 directory" "[ \"\$(stat -c '%U:%G %a' '$STATE/status')\" = 'root:fivenines 640' ] && [ \"\$(stat -c '%U:%G %a' '$STATE')\" = 'root:fivenines 750' ]"
+check "status names the init system" "[ \"\$(status_of updater)\" = systemd ] && [ \"\$(status_of enabled)\" = 1 ]"
+check "the agent account can read the status" "su -s /bin/sh -c 'cat $STATE/status' fivenines > /dev/null"
+check "the agent account cannot read the journal" "! su -s /bin/sh -c 'cat $STATE/journal' fivenines > /dev/null 2>&1"
+check "the release's unit was installed" "grep -q '# release 1.30.0' '$SBX/etc/systemd/system/fivenines-agent.service'"
+run_updater
+check "no request: a run changes nothing" "live_is 1.30.0"
+
+echo "=== update A -> B ==="
+request 1.30.1
+run_updater
+check "1.30.0 -> 1.30.1 installed" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of last_from)\" = 1.30.0 ]"
+check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
+check "the release's updater became the active one" "cmp -s '$UPDATER' '$SBX/libexec/fivenines_updater.sh' && grep -q '^version=1.30.1' '$STATE/updater_version'"
+check "the release's updater units were installed" "[ -f '$SBX/etc/systemd/system/fivenines-agent-updater.path' ] && [ -f '$SBX/etc/systemd/system/fivenines-agent-updater.timer' ]"
+run_updater
+check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'refusing\|committed' '$SBX/last.log'"
+
+echo "=== forced rollback: the API refuses every send ==="
+request 1.30.2
+run_updater
+check "1.30.2 rolled back: api_error" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
+check "the previous unit is back" "! grep -q '# release 1.30.2' '$SBX/etc/systemd/system/fivenines-agent.service'"
+check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$STATE/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
+run_updater
+check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = failed_before ]"
+request 1.30.2 nonce-1
+run_updater
+check "a new retry nonce retries it" "grep -q 'retrying 1.30.2' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && live_is 1.30.1"
+request 1.30.2 nonce-2
+run_updater
+check "another nonce within the hour is refused" "[ \"\$(status_of last_reason)\" = failed_before ]"
+
+echo "=== health timeout: the new agent never reports ==="
+request 1.30.3
+run_updater
+check "1.30.3 rolled back: health_timeout" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = health_timeout ]"
+
+echo "=== refusals ==="
+for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
+    "1.30.8 version_mismatch" "1.30.9 version_mismatch" "1.31.1 hash"; do
+    # shellcheck disable=SC2086 # two words
+    set -- $case
+    request "$1"
+    run_updater
+    check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+done
+check "no staging directory is left behind" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
+check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.31.1-'"
+request 1.30.5
+run_updater
+check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
+
+echo "=== kept unconfirmed ==="
+request 1.31.2
+run_updater
+check "no send reaches the API: 1.31.2 kept unconfirmed" "live_is 1.31.2 && [ \"\$(status_of last_result)\" = kept_unconfirmed ] && [ \"\$(status_of high_water)\" = 1.31.2 ]"
+request 1.31.3
+run_updater
+check "the server switched the host off: 1.31.3 kept unconfirmed" "[ \"\$(live_version)\" = 1.31.3 ] && [ \"\$(status_of last_result)\" = kept_unconfirmed ]"
+
+echo "=== a committed version still on disk ==="
+mv "$MIRROR/r2/v1.31.2" "$MIRROR/hidden-r2"
+mv "$MIRROR/gh/v1.31.2" "$MIRROR/hidden-gh"
+request 1.31.2
+run_updater
+check "back to 1.31.2, from disk" "live_is 1.31.2 && [ \"\$(status_of last_version)\" = 1.31.2 ]"
+mv "$MIRROR/hidden-r2" "$MIRROR/r2/v1.31.2"
+mv "$MIRROR/hidden-gh" "$MIRROR/gh/v1.31.2"
+
+echo "=== below the high-water mark ==="
+request 1.29.0
+run_updater
+check "1.29.0, never here: below_high_water" "live_is 1.31.2 && [ \"\$(status_of last_reason)\" = below_high_water ]"
+request 1.31.0
+run_updater
+check "1.31.0, above every version here but below the mark: refused" "live_is 1.31.2 && [ \"\$(status_of last_reason)\" = below_high_water ]"
+
+echo "=== a failed download ==="
+request 1.40.0
+run_updater
+check "a missing release: failed download, backed off" "live_is 1.31.2 && [ \"\$(status_of last_result)\" = failed ] && [ \"\$(status_of last_reason)\" = download ] && grep -q '^1.40.0 ' '$STATE/backoff'"
+make_release 1.40.0 healthy
+run_updater
+check "within its backoff it is not fetched again" "live_is 1.31.2"
+sed -i 's/^1.40.0 [0-9]*/1.40.0 0/' "$STATE/backoff"
+rm -rf "$MIRROR/r2/v1.40.0"
+run_updater
+check "past its backoff, from the second mirror" "live_is 1.40.0 && [ \"\$(status_of last_result)\" = installed ]"
+check "at most three releases are kept" "[ \"\$(ls '$INSTALL/releases' | wc -l)\" -le 3 ]"
+
+echo "=== hostile requests ==="
+for kind in fifo symlink hardlink rootowned big grammar; do
+    rm -f "$CFG/update_request"
+    case "$kind" in
+        fifo) su -s /bin/sh -c "mkfifo $CFG/update_request" fivenines ;;
+        symlink)
+            printf 'version=1.42.0\n' > /root/req
+            su -s /bin/sh -c "ln -s /root/req $CFG/update_request" fivenines
+            ;;
+        hardlink) su -s /bin/sh -c "printf 'version=1.42.0\n' > $CFG/req2 && ln $CFG/req2 $CFG/update_request" fivenines ;;
+        rootowned) printf 'version=1.42.0\n' > "$CFG/update_request" ;;
+        big) su -s /bin/sh -c "{ printf 'version=1.42.0\n'; yes a | head -c 300; } > $CFG/update_request" fivenines ;;
+        grammar) su -s /bin/sh -c "printf 'version=1.42.0;x\n' > $CFG/update_request" fivenines ;;
+    esac
+    run_updater
+    rc=$?
+    check "a $kind request is refused, unread" "[ $rc -eq 0 ] && live_is 1.40.0 && grep -q 'refusing' '$SBX/last.log'"
+    rm -f "$CFG/update_request" "$CFG/req2" /root/req
+done
+
+echo "=== the local veto ==="
+printf 'enabled=0\n' > "$SBX/etc/fivenines_updater.conf"
+request 1.42.0
+run_updater
+check "enabled=0: the request waits" "live_is 1.40.0 && [ \"\$(status_of enabled)\" = 0 ]"
+printf 'enabled=1\n' > "$SBX/etc/fivenines_updater.conf"
+chmod 666 "$SBX/etc/fivenines_updater.conf"
+run_updater
+check "a configuration others can write reads as off" "live_is 1.40.0 && [ \"\$(status_of enabled)\" = 0 ]"
+rm -f "$SBX/etc/fivenines_updater.conf" "$CFG/update_request"
+sh "$UPDATER" --disable > /dev/null 2>&1
+check "--disable writes enabled=0, root's" "grep -qx 'enabled=0' '$SBX/etc/fivenines_updater.conf' && [ \"\$(stat -c '%U %a' '$SBX/etc/fivenines_updater.conf')\" = 'root 644' ]"
+run_updater --update-now 1.42.0
+check "--update-now X installs X, even with automatic updates off" "live_is 1.42.0"
+sh "$UPDATER" --enable > /dev/null 2>&1
+check "--enable writes enabled=1" "grep -qx 'enabled=1' '$SBX/etc/fivenines_updater.conf'"
+
+echo "=== the setup lock ==="
+sleep 600 &
+HOLDER=$!
+ln -s "$HOLDER" /run/fivenines_setup.lock
+request 1.43.0
+run_updater
+rc=$?
+check "an automatic run leaves the request to the next one while an installer runs" "[ $rc -eq 0 ] && live_is 1.42.0"
+check "--update-now refuses while an installer runs" "! run_updater --update-now 1.43.0"
+check "--lock-held without the lock is refused" "! run_updater --install-tarball '$SBX/a.tar.gz' --lock-held"
+kill "$HOLDER"
+rm -f /run/fivenines_setup.lock
+run_updater
+check "once the installer is gone, the request is acted on" "live_is 1.43.0"
+
+echo "=== a crash at each journal phase ==="
+: > "$SBX/crash_at_staged"
+request 1.44.0
+run_updater
+check "crash at staged: the run died there" "live_is 1.43.0 && grep -q '^phase=staged' '$STATE/journal'"
+check "a dead run's setup lock is left behind" "[ -L /run/fivenines_setup.lock ]"
+run_updater
+check "crash at staged: the rerun installs it, taking the dead run's lock" "live_is 1.44.0 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L /run/fivenines_setup.lock ]"
+: > "$SBX/crash_at_switching"
+request 1.44.1
+run_updater
+check "crash at switching: the run died there" "grep -q '^phase=switching' '$STATE/journal'"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at switching: rolled back, marked failed" "live_is 1.44.0 && [ \"\$(status_of last_reason)\" = interrupted ] && grep -q '^1.44.1 ' '$STATE/failed'"
+: > "$SBX/crash_at_restarted"
+request 1.44.2
+run_updater
+check "crash at restarted: the run died there" "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.44.2 ]"
+run_updater
+check "crash at restarted: the health check resumed and committed" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.2 ]"
+: > "$SBX/crash_at_rolling_back"
+request 1.44.3
+run_updater
+check "crash at rolling_back: the run died there" "grep -q '^phase=rolling_back' '$STATE/journal'"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at rolling_back: the rollback finished" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = rolled_back ] && grep -q '^1.44.3 ' '$STATE/failed'"
+: > "$SBX/crash_at_rolled_back"
+request 1.44.4
+run_updater
+check "crash at rolled_back: the run died there" "grep -q '^phase=rolled_back' '$STATE/journal' && grep -q '^finished=0' '$STATE/journal'"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at rolled_back: its record is written" "live_is 1.44.2 && [ \"\$(status_of last_version)\" = 1.44.4 ] && [ \"\$(status_of last_result)\" = rolled_back ] && grep -q '^finished=1' '$STATE/journal'"
+: > "$SBX/crash_at_committed"
+request 1.44.5
+run_updater
+check "crash at committed: the run died there" "grep -q '^phase=committed' '$STATE/journal' && [ \"\$(status_of high_water)\" = 1.44.2 ]"
+run_updater
+check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
+
+echo "=== the layout before the updater ==="
+for owner in fivenines root; do
+    reset_sandbox
+    tar -xzf "$MIRROR/r2/v1.30.0/$BIN.tar.gz" -C "$INSTALL"
+    printf '1.29.9\n' > "$INSTALL/$BIN/FAKE_VERSION"
+    chown -R "$owner:$owner" "$INSTALL/$BIN"
+    ln -s "$INSTALL/$BIN/$BIN" "$INSTALL/fivenines_agent"
+    printf '1.29.9\n' > "$INSTALL/release_version"
+    "$SBX/bin/systemctl" restart fivenines-agent.service
+    check "a legacy agent ($owner's tree) runs" "[ \"\$(running_version)\" = 1.29.9 ]"
+    request 1.30.2
+    run_updater
+    check "legacy -> a failing release rolls back to the legacy tree" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/$BIN/$BIN' ] && [ \"\$(running_version)\" = 1.29.9 ] && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_from)\" = 1.29.9 ]"
+    request 1.30.1
+    run_updater
+    check "legacy -> 1.30.1 installed" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ]"
+    check "the legacy tree ($owner's) is removed once committed" "[ ! -e '$INSTALL/$BIN' ]"
+done
+
+echo ""
+echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]
