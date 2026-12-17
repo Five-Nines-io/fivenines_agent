@@ -1559,7 +1559,10 @@ def test_sudo_probe_none_when_the_listed_tool_fails(monkeypatch):
 # verdict, so the server's smart_disk_health alert could never fire for one,
 # no temperature and no wear.
 
-SAS_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "smartctl_sas")
+SAS_FIXTURES_DIR = "tests/fixtures/smartctl_sas"
+SAS_FIXTURES = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), SAS_FIXTURES_DIR
+)
 
 
 def _sas_output(name):
@@ -1736,3 +1739,15 @@ def test_percentage_used_scsi_ssd_and_hdd():
     assert calc(ssd) is None
     hdd = {"device_type": "scsi", "rotation_rate": "10000 rpm"}
     assert calc(hdd, endurance_used=3) is None
+
+
+def test_every_sas_fixture_names_its_source():
+    """Each fixture is built, not captured: its README row says from which
+    smartctl version, so a reader never mistakes one for a real drive."""
+    outputs = sorted(n for n in os.listdir(SAS_FIXTURES) if n.endswith(".out"))
+    readme = _sas_output("README.md")
+
+    assert len(outputs) == 5
+    assert "NOT captured from real drives" in readme
+    for name in outputs:
+        assert f"| `{name}` |" in readme
