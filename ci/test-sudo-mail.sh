@@ -491,7 +491,7 @@ printf '%s\n' 'fivenines ALL=(ALL) NOPASSWD: /usr/sbin/mdadm' \
 chmod 440 /etc/sudoers.d/fivenines-bare
 out=$(unpinned)
 case "$out" in
-  *"run /usr/bin/fail2ban-client /usr/sbin/mdadm /usr/sbin/nvme with any arguments"*)
+  *"- /usr/bin/fail2ban-client, with any arguments (/etc/sudoers.d/fivenines-bare)"*"- /usr/sbin/mdadm, with any arguments (/etc/sudoers.d/fivenines-bare)"*"- /usr/sbin/nvme, with any arguments (/etc/sudoers.d/fivenines-bare)"*)
     echo "    ok   the bare mdadm and fail2ban-client rules, and nvme *, are named" ;;
   *)
     if [ "$flavor" = sudo-rs ] && [ -z "$out" ]; then

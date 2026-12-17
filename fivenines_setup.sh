@@ -936,7 +936,27 @@ write_sudoers_rules() {
 # and "nvme *": the first two let it run code as root (mdadm --monitor
 # --program, fail2ban-client set JAIL action ...), nvme format, erase or
 # reflash a drive. Said at every install and update while sudo still lists
-# one; the operator's sudoers files are never edited.
+# one; the operator's sudoers files are never edited. Said as what it is, a
+# rule to narrow on a host where the agent works: the single line it used to
+# be named mdadm and fail2ban-client's root access on a host whose only such
+# rule was nvme's, gave no file, and read as a failed update. So each rule
+# gets its own line, with what the agent runs of that tool, what the rule
+# allows besides, and the local sudoers files that hold it: a rule line
+# (continuation lines joined, a comment dropped) for fivenines, ALL or a group
+# of the account, where the path starts a command (after "=", ":", ",", a
+# runas list or an option such as CWD= after a runas list or a tag) with
+# nothing, a lone "*", a "," or a ":" after it; a file whose rule is not for
+# fivenines alone is named with its user list, since removing that rule takes
+# it from the others too. Another account's rule or an alias naming the same
+# tool is not counted: told to remove it, the operator would take another
+# program's access and leave the agent's. sudo reads no name in /etc/sudoers.d
+# with a dot or a trailing "~". Then the fix: on UNRAID, the flash file the
+# README keeps the rules in (the update script refuses UNRAID, and the next
+# boot copies that file back over /etc/sudoers.d/fivenines); beside an
+# /etc/sudoers.d/fivenines of the operator's (no marker), the README's rules,
+# by hand: write_sudoers_rules never writes over it, and deleting it could
+# take rules this function does not read; else --with-sudoers, where it can
+# write a file sudo reads, and the README's rules.
 warn_unpinned_sudoers_rules() {
     command -v sudo > /dev/null 2>&1 || return 0
     id fivenines > /dev/null 2>&1 || return 0
@@ -953,9 +973,113 @@ warn_unpinned_sudoers_rules() {
         | awk '{ n = split($0, item, ", "); for (i = 1; i <= n; i++) print item[i] }' \
         | grep -oE '(^|: )/[^ ,]*/(mdadm|fail2ban-client|nvme)( \*)?[[:space:]]*$' \
         | sed 's/^: //; s/[[:space:]]*$//; s/ \*$//' | sort -u | tr '\n' ' ')
-    if [ -n "$unpinned_rules" ]; then
-        print_warning "sudo lets the fivenines account run ${unpinned_rules}with any arguments (a rule from an earlier version of the README or of the fivenines settings page): with mdadm or fail2ban-client that is running code as root, with nvme formatting, erasing or reflashing a drive. Replace it with the rules of the README's Full Monitoring section, which name the commands the agent runs, or remove it and re-run with --with-sudoers."
+    [ -n "$unpinned_rules" ] || return 0
+    sudoers_marker="# Managed by the fivenines agent installer (--with-sudoers)"
+    readme_rules="the README's Full Monitoring section (https://github.com/Five-Nines-io/fivenines_agent#full-monitoring-recommended)"
+    # One path per positional parameter, not globbed: sudo takes a wildcard
+    # in a command path, which the shell would expand against this host.
+    set -f
+    # shellcheck disable=SC2086
+    set -- $unpinned_rules
+    set +f
+    if [ "$#" -gt 1 ]; then
+        unpinned_it="them"
+        print_warning "Recommended: narrow the sudo rules that give the fivenines account more than the agent needs (the agent works as it is)."
+    else
+        unpinned_it="it"
+        print_warning "Recommended: narrow a sudo rule that gives the fivenines account more than the agent needs (the agent works as it is)."
     fi
+    unpinned_groups=" $(id -Gn fivenines 2>/dev/null) "
+    for unpinned_path do
+        case "$unpinned_path" in
+            */mdadm)
+                unpinned_runs='"mdadm --version" and "mdadm --detail"'
+                unpinned_also="run any program as root (mdadm --monitor --program)"
+                ;;
+            */fail2ban-client)
+                unpinned_runs='"fail2ban-client version" and "fail2ban-client status"'
+                unpinned_also="run any command as root (a jail action)"
+                ;;
+            *)
+                unpinned_runs='"nvme version" and "nvme smart-log"'
+                unpinned_also="format, erase or reflash a drive"
+                ;;
+        esac
+        unpinned_where=""
+        for unpinned_file in /etc/sudoers /etc/sudoers.d/*; do
+            [ -f "$unpinned_file" ] || continue
+            case "${unpinned_file##*/}" in
+                *.* | *"~") continue ;;
+            esac
+            # Prints the rule's user list when it is not fivenines alone.
+            unpinned_for=$(awk -v p="$unpinned_path" -v groups="$unpinned_groups" '
+                /^[ \t]*#/ && line == "" { next }
+                {
+                    line = line " " $0
+                    if (sub(/\\$/, "", line)) next
+                    s = line
+                    line = ""
+                    sub(/[ \t]#([^0-9].*)?$/, "", s)
+                    u = s
+                    gsub(/[ \t]*,[ \t]*/, ",", u)
+                    split(u, word, " ")
+                    n = split(word[1], user, ",")
+                    for (k = 1; k <= n; k++) {
+                        if (user[k] == "fivenines" || user[k] == "ALL" \
+                            || (user[k] ~ /^%/ && index(groups, " " substr(user[k], 2) " ")))
+                            break
+                    }
+                    if (k > n) next
+                    off = 0
+                    while ((i = index(substr(s, off + 1), p)) > 0) {
+                        pre = substr(s, 1, off + i - 1)
+                        off += i + length(p) - 1
+                        rest = substr(s, off + 1)
+                        sub(/[ \t]+$/, "", pre)
+                        while (match(pre, /[:)][ \t]+[A-Z_]+=[^ \t]+$/))
+                            pre = substr(pre, 1, RSTART)
+                        sub(/^[ \t]+\*/, "", rest)
+                        if (pre ~ /[:,=)]$/ && rest ~ /^[ \t]*([,:]|$)/) {
+                            if (word[1] != "fivenines")
+                                print word[1]
+                            found = 1
+                            exit
+                        }
+                    }
+                }
+                END { exit !found }' "$unpinned_file" 2>/dev/null) || continue
+            unpinned_where="${unpinned_where:+${unpinned_where}; }${unpinned_file}${unpinned_for:+, a rule for ${unpinned_for}}"
+        done
+        printf '    %s\n' "- ${unpinned_path}, with any arguments (${unpinned_where:-not found in /etc/sudoers or /etc/sudoers.d: an alias, an included file, LDAP or sssd}). The agent runs only ${unpinned_runs}; any arguments also let the account ${unpinned_also}."
+    done
+    if [ "${SYSTEM_TYPE:-}" = "unraid" ]; then
+        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} in /boot/config/fivenines-sudoers (or /boot/config/go, wherever you keep ${unpinned_it}) with the rules of ${readme_rules}, then run the line you added to /boot/config/go once more (the README's UNRAID section)."
+        return 0
+    fi
+    # Anything at /etc/sudoers.d/fivenines but a regular file starting with
+    # the marker is the operator's (only a regular file is read: head would
+    # wait on a FIFO): write_sudoers_rules never writes over it, and what else
+    # it grants is not read here, so it is never offered for deletion.
+    if { [ -e /etc/sudoers.d/fivenines ] || [ -L /etc/sudoers.d/fivenines ]; } \
+        && { [ ! -f /etc/sudoers.d/fivenines ] \
+            || ! head -n 1 /etc/sudoers.d/fivenines 2>/dev/null | grep -qxF "$sudoers_marker"; }; then
+        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules}."
+        return 0
+    fi
+    # What write_sudoers_rules needs to write a file sudo reads. visudo is
+    # also looked for where sudo installs it: a root shell reached through su
+    # without - may not have sbin on its PATH, and the update command below
+    # runs under sudo, whose secure_path has it.
+    if ! command -v find > /dev/null 2>&1 \
+        || { ! command -v visudo > /dev/null 2>&1 && [ ! -x /usr/sbin/visudo ] && [ ! -x /sbin/visudo ]; } \
+        || [ ! -d /etc/sudoers.d ] \
+        || ! grep -Eq '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d/?[[:space:]]*$' /etc/sudoers 2>/dev/null; then
+        printf '    %s\n' "To narrow ${unpinned_it}, replace ${unpinned_it} with the rules of ${readme_rules} (--with-sudoers cannot write them here: it needs find, visudo and an /etc/sudoers.d that /etc/sudoers includes)."
+        return 0
+    fi
+    printf '    %s\n' "To narrow ${unpinned_it}, remove ${unpinned_it} and let the installer write the rules the agent needs:"
+    printf '      %s\n' "wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers"
+    printf '    %s\n' "or replace ${unpinned_it} by hand with the rules of ${readme_rules}."
     return 0
 }
 

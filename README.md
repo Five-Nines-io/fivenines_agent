@@ -1054,8 +1054,11 @@ cannot reach it behind the bridge, so the agent never runs it there.
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
 `mdadm *`, `fail2ban-client *` and `nvme *`: if your sudoers files still have
-one, replace it with the rules above. The setup and update scripts warn while
-sudo still lists one for the `fivenines` account. On UNRAID, remove it from
+one, replace it with the rules above. The agent works with such a rule, but
+while sudo still lists one for the `fivenines` account the setup and update
+scripts recommend narrowing it, after their completion banner: one line per
+rule, naming the local sudoers file that holds it when there is one, then the
+fix for that host. On UNRAID, remove it from
 `/boot/config/fivenines-sudoers` or `/boot/config/go`, wherever you keep it,
 then run the line you added to `/boot/config/go` once more (see
 [UNRAID](#unraid)), so the copy in `/etc/sudoers.d/fivenines` loses it too.
