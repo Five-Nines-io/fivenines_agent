@@ -658,13 +658,34 @@ def test_get_packages_dpkg_empty_lines(mock_run, mock_env):
     assert result == []
 
 
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        # Between two records: both are well-formed, and the read still fails.
+        "R\tinstalled\ta\t1\t\n\nR\tinstalled\tb\t2\t\n",
+        # Before the first record.
+        "\nR\tinstalled\tbash\t5.2.21-2\n",
+        # After the last one: only the empty string the final newline leaves
+        # is not a line.
+        "R\tinstalled\tbash\t5.2.21-2\n\n",
+        # After a record carrying the Source column, where a fold may follow.
+        "R\tinstalled\tbash\t5.2.37-2+b10\tbash (5.2.37-2)\n\n",
+    ],
+)
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
 @patch("fivenines_agent.packages.subprocess.run")
-def test_get_packages_dpkg_blank_lines_are_tolerated(mock_run, mock_env):
-    mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="\nR\tinstalled\tbash\t5.2.21-2\n\n"
-    )
-    assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
+def test_get_packages_dpkg_an_empty_line_fails_the_read(mock_run, mock_env, stdout):
+    """dpkg cannot print an empty line (one ends a deb822 stanza), so the
+    framing judges every line, an empty one included, rather than skip it."""
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
+    start_log_capture()
+    try:
+        assert _get_packages_dpkg() == []
+        errors = stop_log_capture()
+    finally:
+        stop_log_capture()
+    assert len(errors) == 1
+    assert "malformed line" in errors[0]
 
 
 @patch("fivenines_agent.packages.get_clean_env", return_value={})

@@ -384,17 +384,16 @@ def _get_packages_dpkg():
     # can, and a line that is neither fails the read.
     folding = False
     folded_key = None
-    for line in stdout.split("\n"):
-        # `not line`, NOT `not line.strip()`. A line never contains its own
-        # terminator, so the only genuinely blank line is the empty string
-        # (the one after the last newline included). strip() would also
-        # swallow "\t\t" -- a row that carries its separators but rendered
-        # every field empty -- and that is a broken read, not a blank line:
-        # skipping it silently would ship the surviving lines as a short list,
-        # which is the one failure /packages turns into deleted findings. Let
-        # the parser judge anything with content in it.
+    # The output is empty or ends with a newline (checked above), so the last
+    # element of the split is always the empty string after it, and it alone
+    # is dropped: empty output still reads as no package at all. Any other
+    # empty line fails the read. dpkg cannot print one (an empty line ends a
+    # deb822 stanza, so no field and no fold holds one), and skipping it would
+    # leave a line the record framing never judged.
+    for line in stdout.split("\n")[:-1]:
         if not line:
-            continue
+            _log_rejected_dpkg_line("malformed line", line)
+            return []
         if folding and line[0] in " \t":
             if folded_key is not None:
                 entry = packages[folded_key]
