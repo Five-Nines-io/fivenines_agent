@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from typing import NamedTuple, Optional
 
 from fivenines_agent import sudo_refusals
@@ -20,6 +21,22 @@ _cache = TTLCache()
 # fully escapes.) 30s matches the heaviest data collector (packages.py) and is
 # generous for slow-but-healthy drives.
 _DATA_SUBPROCESS_TIMEOUT = 30
+
+# Every disk behind a MegaRAID controller (#376) is read through that
+# controller, one disk after another. When a read through /dev/bus/<host>
+# times out, the controller itself has stopped answering (a firmware fault,
+# an online controller reset), and each other disk behind it would wait its
+# own full timeout too: 24 disks at 30s + 2s is far past WatchdogSec=90. So
+# the disks behind that controller are not read for CONTROLLER_STALL_BACKOFF
+# seconds (left out, like a disk whose own read timed out), and one read per
+# backoff tells whether it answers again. Keyed by the controller's node.
+CONTROLLER_STALL_BACKOFF = 120
+_stalled_controllers: dict[str, float] = {}
+
+# The serial number each disk's last read printed, by StorageDevice (see
+# _one_entry_per_disk). Filled by get_storage_info and
+# get_storage_identification, cleared at the start of each pass.
+_serials: dict["StorageDevice", str] = {}
 
 # SMART attributes where normalized VALUE (0-100%) is more meaningful than RAW_VALUE
 # These typically represent wear/life percentages
@@ -418,8 +435,8 @@ def is_partition(device):
 # is named bus<host>-megaraid<device id>, which names the command an
 # administrator runs to read it (smartctl -d megaraid,8 /dev/bus/0) and stays
 # unique across controllers. smartctl prints both numbers with %d: a leading
-# zero, or a number a u16 device id or a SCSI host number never reaches, is
-# not one of its lines.
+# zero, or more digits than a u16 device id or a SCSI host number has, is not
+# one of its lines.
 _MEGARAID_TYPE = re.compile(r"megaraid,(0|[1-9][0-9]{0,4})")
 _MEGARAID_BUS = re.compile(r"/dev/bus/(0|[1-9][0-9]{0,9})")
 
@@ -477,7 +494,7 @@ def parse_scan_line(line):
     path = words[0]
     smartctl_type = words[2] if words[1:2] == ['-d'] and len(words) > 2 else None
     megaraid = _MEGARAID_TYPE.fullmatch(smartctl_type or '')
-    if megaraid or path.startswith('/dev/bus/'):
+    if 'megaraid' in (smartctl_type or '') or (path + '/').startswith('/dev/bus/'):
         bus = _MEGARAID_BUS.fullmatch(path)
         if not (megaraid and bus):
             log(f"smartctl --scan: skipped a controller line the agent cannot read: {log_safe(line)}", 'error')
@@ -496,6 +513,70 @@ def parse_scan_line(line):
         log(f"smartctl --scan: skipped a disk whose name the server would not keep: {log_safe(line)}", 'error')
         return None
     return device
+
+
+def _controller_stalled(device):
+    """Whether device is behind a controller that recently stopped answering
+    (see CONTROLLER_STALL_BACKOFF); such a disk is not read."""
+    if device.smartctl_type is None:
+        return False
+    if time.monotonic() < _stalled_controllers.get(device.path, 0):
+        log(f"smartctl: {device.name} not read: {device.path} did not answer a recent read", 'debug')
+        return True
+    _stalled_controllers.pop(device.path, None)
+    return False
+
+
+def _read_failed(device, error):
+    """Note a timed-out read through a controller: the disks behind it are not
+    read for CONTROLLER_STALL_BACKOFF seconds."""
+    if device.smartctl_type is not None and isinstance(error, subprocess.TimeoutExpired):
+        _stalled_controllers[device.path] = time.monotonic() + CONTROLLER_STALL_BACKOFF
+        log(
+            f"smartctl: {device.path} did not answer in time: the disks behind it"
+            f" are not read for {CONTROLLER_STALL_BACKOFF}s",
+            'error',
+        )
+
+
+# The line naming a drive's serial number: `Serial Number:` (ATA, NVMe),
+# `Serial number:` (SCSI).
+_SERIAL_KEYS = frozenset({"Serial Number", "Serial number"})
+
+
+def _note_serial(device, key, value):
+    """Remember the serial number a read of device printed (see _serials)."""
+    if key in _SERIAL_KEYS and value.strip():
+        _serials[device] = value.strip()
+
+
+def _one_entry_per_disk(devices, entries):
+    """The entries read for devices (in order, None where a read failed), one
+    per physical disk.
+
+    A disk the controller passes through to the system (JBOD, non-RAID, a
+    controller in HBA mode) is listed twice by `smartctl --scan`: as
+    /dev/sdX, and behind the controller as /dev/bus/<host> -d megaraid,<id>
+    (smartd leaves the second out as "same identity"). The MegaRAID entry is
+    left out when a disk read by its path printed the same serial number, so
+    such a disk keeps the name it was reported under before #376 and is not
+    reported (and alerted on) twice.
+    """
+    plain = {
+        _serials.get(device)
+        for device, entry in zip(devices, entries)
+        if entry is not None and device.smartctl_type is None
+    }
+    plain.discard(None)
+    kept = []
+    for device, entry in zip(devices, entries):
+        if entry is None:
+            continue
+        if device.smartctl_type is not None and _serials.get(device) in plain:
+            log(f"smartctl: {device.name} left out: the same disk as one read by its path", 'debug')
+            continue
+        kept.append(entry)
+    return kept
 
 
 def list_storage_devices():
@@ -574,6 +655,8 @@ def get_storage_info(device, nvme_available=lambda: False):
     SAT layer (smartmontools linux_megaraid_device::autodetect_open), so the
     rules above apply to it unchanged.
     """
+    if _controller_stalled(device):
+        return None
     try:
         results = {
             "device": device.name
@@ -610,6 +693,7 @@ def get_storage_info(device, nvme_available=lambda: False):
             if current_section == "info":
                 key, sep, value = stats.partition(":")
                 key = key.strip()
+                _note_serial(device, key, value)
                 if sep and key in STORAGE_IDENTIFICATION_ATTRIBUTES:
                     identity[STORAGE_IDENTIFICATION_ATTRIBUTES[key]] = value.strip()
                 elif sep and key in SCSI_INFORMATION_KEYS:
@@ -711,6 +795,7 @@ def get_storage_info(device, nvme_available=lambda: False):
 
     except Exception as e:
         log(f"Error fetching storage info for device: {device.name}: {e}", 'error')
+        _read_failed(device, e)
         return None
 
 def scsi_exception_verdict(asc, ascq):
@@ -787,6 +872,8 @@ def get_nvme_cli_version():
 
 def get_storage_identification(device):
     """Get a disk's identification (device: a StorageDevice) using smartctl."""
+    if _controller_stalled(device):
+        return None
     try:
         result = run_privileged(
             ["sudo", "-n", "smartctl", "-i", *device.smartctl_target()],
@@ -804,6 +891,7 @@ def get_storage_identification(device):
 
             key = parts[0].strip()
             value = parts[1].strip()
+            _note_serial(device, key, value)
 
             # Use direct mapping to get standardized key
             if key in STORAGE_IDENTIFICATION_ATTRIBUTES:
@@ -812,6 +900,7 @@ def get_storage_identification(device):
         return results
     except Exception as e:
         log(f"Error fetching storage identification for device: {device.name}: {e}", 'error')
+        _read_failed(device, e)
         return None
 
 @debug('smart_storage_identification')
@@ -852,8 +941,10 @@ def _compute_storage_identification():
         "smartctl_version": smartctl_version,
         "nvme_cli_version": get_nvme_cli_version() if has_nvme else None,
     }
-    data = [get_storage_identification(dev) for dev in devices]
-    data = [d for d in data if d is not None]
+    _serials.clear()
+    data = _one_entry_per_disk(
+        devices, [get_storage_identification(dev) for dev in devices]
+    )
     for device_info in data:
         device_info.update(tool_versions)
     return data
@@ -900,6 +991,7 @@ def _compute_storage_health():
     # devices whose parsed SMART output is NVMe, matching the per-device
     # gate in get_storage_info. Hosts with no NVMe device never probe.
     nvme_probe = _memoized_nvme_probe()
-    data = [get_storage_info(dev, nvme_probe) for dev in devices]
-    # Remove None values
-    return [d for d in data if d is not None]
+    _serials.clear()
+    return _one_entry_per_disk(
+        devices, [get_storage_info(dev, nvme_probe) for dev in devices]
+    )

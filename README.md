@@ -1132,7 +1132,11 @@ and reports it as `bus0-megaraid8` (the command that reads it by hand is
 verdict above, a SATA drive the SATA one. The smartctl rule above covers
 it, and so does a `smartctl *` rule.
 The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
-of their own and are still listed with none.
+of their own and are still listed with none. A drive the controller passes
+through to the system (JBOD, non-RAID, HBA mode) is reported once, under its
+`/dev/sdX` name. When a read through the controller times out, the drives
+behind it are not read for the next two minutes, so a controller that stops
+answering does not hold up the agent.
 
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
