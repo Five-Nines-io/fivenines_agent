@@ -1225,28 +1225,18 @@ write_pve_ceph_conf() {
     done
     # A pmxcfs that is up but deadlocked never answers a stat or a read, and
     # the update calls this with the agent stopped: asked first in a child
-    # that is abandoned, never waited for, when it has not answered in 10
-    # seconds (a lookup queued behind it sleeps uninterruptibly, which no
-    # signal ends, so neither does a wait). Whether it ended is read from
-    # /proc: a zombie, or another process under its pid (another start time:
-    # bash reaps it on its own). A /proc that cannot be read proves nothing
-    # (nor does a start time it could not be read for): then only kill -0
-    # failing says it is gone.
-    if [ "$pcc_listed" = "1" ]; then
-        sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; exit 0' \
-            sh "$pcc_srcdir" "$pcc_src" > /dev/null 2>&1 &
+    # that marks its answer in a directory of root's, abandoned when it has
+    # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
+    # uninterruptibly, which no signal ends, so neither would a wait). It is
+    # neither killed nor waited for then, and its directory stays: removed,
+    # another account could put a link where the probe writes as root.
+    if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
+        sh -c 'ls -a "$1" > /dev/null 2>&1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; fi; : > "$3/done"' \
+            sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
         pcc_probe=$!
-        pcc_started=$(sed 's/.*) //' "/proc/${pcc_probe}/stat" 2> /dev/null | cut -d ' ' -f 20)
         pcc_tenths=0
-        while :; do
-            pcc_stat=$(sed 's/.*) //' "/proc/${pcc_probe}/stat" 2> /dev/null | cut -d ' ' -f 1,20)
-            if [ -z "$pcc_stat" ]; then
-                kill -0 "$pcc_probe" 2> /dev/null || break
-            elif [ "${pcc_stat%% *}" = "Z" ] || { [ -n "$pcc_started" ] && [ "${pcc_stat#* }" != "$pcc_started" ]; }; then
-                break
-            fi
+        while [ ! -e "${pcc_flag}/done" ]; do
             if [ "$pcc_tenths" -ge 100 ]; then
-                kill -9 "$pcc_probe" 2> /dev/null
                 print_warning "${pcc_srcdir} did not answer in 10 seconds (is pve-cluster hung?): the copy of the Proxmox VE Ceph configuration was left as it is."
                 return 0
             fi
@@ -1257,10 +1247,8 @@ write_pve_ceph_conf() {
                 pcc_tenths=$((pcc_tenths + 10))
             fi
         done
-        if ! wait "$pcc_probe" 2> /dev/null; then
-            print_warning "${pcc_srcdir} could not be checked: the copy of the Proxmox VE Ceph configuration was left as it is."
-            return 0
-        fi
+        wait "$pcc_probe" 2> /dev/null
+        rm -rf "$pcc_flag"
     fi
     if [ ! -e "$pcc_src" ] && [ ! -e "$pcc_dest" ] && [ ! -L "$pcc_dest" ]; then
         return 0

@@ -33,25 +33,20 @@ trap 'rm -rf "$WORK"' EXIT
 sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_common.sh" > "$WORK/fn.sh"
 
 # The probe of /etc/pve runs ls in a child shell, which no function reaches:
-# an ls first on PATH records each call in $PROBE_LOG and the probe's pid in
-# $PROBE_LOG.pid; with $PROBE_HANGS it never answers in time (25 seconds), with
-# $PROBE_DIES the probe is killed under it, with $PROBE_SLOW it answers in a
-# second (still running when its start time is first read).
+# an ls first on PATH records each call in $PROBE_LOG; with $PROBE_HANGS it
+# never answers in time (25 seconds), with $PROBE_DIES the probe is killed
+# under it.
 REAL_LS="$(command -v ls)"
 mkdir -p "$WORK/stubs"
 cat > "$WORK/stubs/ls" <<STUB
 #!/bin/sh
 echo "ls \$*" >> "\$PROBE_LOG"
-echo "\$PPID" > "\$PROBE_LOG.pid"
 if [ -n "\${PROBE_DIES:-}" ]; then
   kill -9 "\$PPID"
   exit 1
 fi
 if [ -n "\${PROBE_HANGS:-}" ]; then
   sleep 25
-fi
-if [ -n "\${PROBE_SLOW:-}" ]; then
-  sleep 1
 fi
 exec "$REAL_LS" "\$@"
 STUB
@@ -76,14 +71,9 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # $CHOWN_FAILS (a regex, empty: never), and chmod failing for the arguments in
 # $CHMOD_FAILS; with $AWK_PROBE set, awk records the directory's mode in
 # $CASE/mode_at_read when it runs, with $AWK_FAILS it fails (status 2), and
-# with $PROBE_HANGS the probe of the source's directory never answers in time
-# and kill only records its arguments in $CASE/kill.log (a probe stuck in the
-# kernel does not die either). The probe's ls calls go to $CASE/probe.log.
-# With $PROC_UNREADABLE, sed reads nothing from /proc (not mounted, or no fork);
-# with $PROC_LATER, every read of /proc after the first shows another process
-# under the probe's pid (start time 999), and the first one reads nothing
-# when it is first_unreadable; with zombie, every later read shows the probe
-# itself as a zombie (dash and busybox ash reap it only when they wait).
+# with $PROBE_HANGS the probe of the source's directory never answers in time,
+# with $PROBE_DIES it is killed before it answers. The probe's ls calls go to
+# $CASE/probe.log, its directory (mktemp -d) under $CASE/tmp.
 # Setup: $1 the case name, $2 the source
 # (may not exist). A function SETUP, when defined, runs in the directory
 # before the call. Leaves the output in $CASE/out, the status in $CASE/rc.
@@ -119,42 +109,11 @@ run_case() {
       fi
       command awk "$@"
     }
-    # shellcheck disable=SC2317,SC2329
-    kill() {
-      echo "kill $*" >> "$CASE/kill.log"
-      if [ -z "${PROBE_HANGS:-}" ] || [ "$1" = "-0" ]; then
-        command kill "$@"
-      fi
-    }
-    # shellcheck disable=SC2317,SC2329
-    sed() {
-      if printf '%s\n' "$*" | grep -q '/proc/'; then
-        if [ -n "${PROC_UNREADABLE:-}" ]; then
-          return 2
-        fi
-        if [ "${PROC_LATER:-}" = "zombie" ] && [ -e "$CASE/proc_read" ]; then
-          command sed 's/^[^ ]*/Z/' "$CASE/proc_read"
-          return 0
-        fi
-        if [ -n "${PROC_LATER:-}" ] && [ -e "$CASE/proc_read" ]; then
-          echo "S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 999"
-          return 0
-        fi
-        if [ -n "${PROC_LATER:-}" ]; then
-          if [ "$PROC_LATER" = "first_unreadable" ]; then
-            : > "$CASE/proc_read"
-            return 2
-          fi
-          command sed "$@" > "$CASE/proc_read"
-          cat "$CASE/proc_read"
-          return 0
-        fi
-      fi
-      command sed "$@"
-    }
     PATH="$WORK/stubs:$PATH"
     PROBE_LOG="$CASE/probe.log"
-    export PATH PROBE_LOG
+    TMPDIR="$CASE/tmp"
+    mkdir -p "$TMPDIR"
+    export PATH PROBE_LOG TMPDIR
     # shellcheck disable=SC2317,SC2329
     chmod() {
       if [ -n "${CHMOD_FAILS:-}" ] && printf '%s\n' "$*" | grep -qE "$CHMOD_FAILS"; then
@@ -338,66 +297,33 @@ AWK_FAILS=""
 check "a source read that fails: said as such, the copy stays" \
   "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(grep -c 'cannot be read' "$CASE/out")|$(grep -c 'names no monitor' "$CASE/out")" "last|1|0"
 
-# Value: protects=a deadlocked pmxcfs never hangs the install or the update, even when the probe cannot be killed or /proc cannot be read, and nothing is touched;
-#   fails_when=the probe goes, it is waited for past its bound (or after the kill, or once /proc reads nothing), the bound changes, another pid is killed, or it runs after the first stat of the source;
-#   why_new=the bound is new; seam=ls on PATH hangs, kill only recorded, sed of /proc failing; no_claim=a real FUSE deadlock
+# Value: protects=a deadlocked pmxcfs never hangs the install or the update, even when the probe never ends, and nothing is touched;
+#   fails_when=the probe goes, it is waited for (or past its bound), the bound changes, its answer is not required, or it runs after the first stat of the source;
+#   why_new=the bound is new; seam=ls on PATH hangs or kills the probe; no_claim=a real FUSE deadlock
 stalled_case() {
-  PROBE_HANGS=1
-  export PROBE_HANGS
   setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
   STARTED=$(date +%s)
   run_case "$1" "$FIXTURES/pve8_ceph.conf"
   TOOK=$(( $(date +%s) - STARTED ))
-  PROBE_HANGS=""
-  check "$1: a source that does not answer: nothing touched, said, status 0" \
-    "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")" "last||1|0"
+  check "$1: nothing touched, said, status 0, the probe's directory left" \
+    "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")|$(find "$CASE/tmp" -mindepth 1 -maxdepth 1 | wc -l)" "last||1|0|1"
   check "$1: the probe is abandoned after 10 seconds, never waited for" \
-    "$([ "$TOOK" -ge 9 ] && [ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")|$(grep -v '^kill -0 ' "$CASE/kill.log")" \
-    "bounded|kill -9 $(cat "$CASE/probe.log.pid")"
+    "$([ "$TOOK" -ge 9 ] && [ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")" "bounded"
 }
+PROBE_HANGS=1
+export PROBE_HANGS
 stalled_case stalled
-PROC_UNREADABLE=1
-export PROC_UNREADABLE
-stalled_case stalled_noproc
-run_case noproc "$FIXTURES/pve8_ceph.conf"
-PROC_UNREADABLE=""
-# A start time that could not be read at first proves nothing: a probe that
-# hangs is still abandoned, not waited for, when a later read shows one.
-PROC_LATER=first_unreadable
-export PROC_LATER
-stalled_case stalled_nostart
-# Another process under the probe's pid: the probe was reaped, so it is
-# waited for (its status is kept), not killed after 10 seconds.
-PROC_LATER=reused
-PROBE_SLOW=1
-export PROBE_SLOW
-run_case reused "$FIXTURES/pve8_ceph.conf"
-PROC_LATER=""
-check "a pid taken by another process: the probe ended, nothing killed, the copy written" \
-  "$(cat "$CASE/kill.log" 2> /dev/null | grep -c '^kill -9')|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" "0|$MARKER|0"
-PROC_LATER=zombie
-run_case zombie "$FIXTURES/pve8_ceph.conf"
-PROC_LATER=""
-PROBE_SLOW=""
-check "a probe seen as a zombie has ended: nothing killed, the copy written" \
-  "$(cat "$CASE/kill.log" 2> /dev/null | grep -c '^kill -9')|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" "0|$MARKER|0"
-check "no /proc: a probe that answers is waited for, the copy written" \
-  "$(cat "$CASE/kill.log" 2> /dev/null | grep -c '^kill -9')|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" "0|$MARKER|0"
-run_case probed "$FIXTURES/pve8_ceph.conf"
-check "a source that answers: probed once, nothing killed" \
-  "$(sed "s#$FIXTURES#F#" "$CASE/probe.log")|$(cat "$CASE/kill.log" 2> /dev/null | grep -c '^kill -9')|$(cat "$CASE/rc")" "ls -a F|0|0"
-run_case probe_skipped "$WORK/no-pve/ceph.conf"
-check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/probe.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
-# Value: protects=a probe that ends without answering (killed under it) is no answer: nothing touched;
-#   fails_when=the probe's status is ignored and the source is read in the foreground anyway;
-#   why_new=found in review; seam=the ls stub kills the probe; no_claim=what killed it
+PROBE_HANGS=""
+# A probe killed before it answered is no answer either.
 PROBE_DIES=1
 export PROBE_DIES
-setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
-run_case probe_dies "$FIXTURES/pve8_ceph.conf"
+stalled_case probe_dies
 PROBE_DIES=""
-check "a probe that dies: nothing touched, said, status 0" \
-  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'could not be checked' "$CASE/out")|$(cat "$CASE/rc")" "last||1|0"
+run_case probed "$FIXTURES/pve8_ceph.conf"
+check "a source that answers: probed once, written, the probe's directory removed" \
+  "$(sed "s#$FIXTURES#F#" "$CASE/probe.log")|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(ls -A "$CASE/tmp")|$(cat "$CASE/rc")" "ls -a F|$MARKER||0"
+run_case probe_skipped "$WORK/no-pve/ceph.conf"
+check "no /etc/pve listed: no probe at all" "$([ -e "$CASE/probe.log" ] && echo probed)|$(cat "$CASE/rc")" "|0"
 
 # Value: protects=an empty quoted mon_host is no monitor, and DNS discovery (mon_dns_srv_name alone) is one;
 #   fails_when=the "" value is copied as a monitor, or a DNS-only cluster writes no copy;
