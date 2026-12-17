@@ -643,6 +643,18 @@ release assets now, listed in the same signed `SHA256SUMS`, staged in a
 private temporary directory, and moved into place only after they verify. A
 failed check leaves the currently installed unit exactly as it was.
 
+Each release builds **one** manifest, signs it once, and publishes that same
+signed file, with the same files, on both mirrors. It also lists `VERSION`, the
+release's version. The install and update scripts read the manifest once per
+run and check every file of the run against it (the tarball, the startup
+definition, VERSION), so the files of one install always come from one
+release. They refuse a manifest that lists no `VERSION`, and a release older
+than the one installed (recorded in `release_version` in the install
+directory at each install or update; `FIVENINES_ALLOW_DOWNGRADE=1` goes back
+to an older release on purpose). A published version is never rewritten:
+`v<version>/` on R2 and the GitHub release's assets are written once, and
+`latest/` follows the highest released version.
+
 To check an artifact by hand:
 
 ```bash
@@ -657,7 +669,8 @@ grep ' fivenines-agent-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 `SHA256SUMS` covers everything published at that location -- the four Linux
 tarballs, both Synology `.spk` packages, the Windows MSI, the startup
 definitions (`fivenines-agent.service`, `fivenines-agent.openrc`,
-`fivenines_script.sh`) and the install scripts themselves -- so the `grep`
+`fivenines_script.sh`), the install, update and uninstall scripts (shell and
+PowerShell) and `VERSION` -- so the `grep`
 narrows the check to the one file you downloaded. `sha256sum -c SHA256SUMS` without it reports every file
 you did not download as missing.
 
@@ -854,6 +867,7 @@ against the signed `SHA256SUMS` before running it as root.
 |----------|--------|
 | `FIVENINES_AGENT_SHA256` | Expected SHA-256 of the tarball. Overrides the published `SHA256SUMS`, and is the only way to verify a `FIVENINES_AGENT_URL` download. Covers the tarball only -- the startup definitions a system install writes still go through the signed manifest. |
 | `FIVENINES_ALLOW_UNSIGNED=1` | Install on a host with no `openssl`, with checksum-only verification. Without it, a missing `openssl` aborts the install (v1.18.1+). |
+| `FIVENINES_ALLOW_DOWNGRADE=1` | Install a release older than the installed one (the `release_version` record in the install directory). Without it, the scripts refuse to go back. |
 | `FIVENINES_REQUIRE_SIGNATURE=1` | Abort even when the installer embeds no public key at all (the rotation escape hatch). A signature that cannot be checked is already fatal by default. |
 | `FIVENINES_SKIP_VERIFY=1` | Install without verifying anything -- the agent tarball and the startup definitions alike. Unsupported; intended only for a host that has no `sha256sum`, `shasum` or `openssl` at all. |
 
