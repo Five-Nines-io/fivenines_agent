@@ -3710,6 +3710,8 @@ publish_mirror
 # (emptied here): what they set is not restored.
 unset FIVENINES_TEST_MODE FIVENINES_SKIP_VERIFY
 # Prints fetch_system_uninstaller's status and what it left to run.
+# The subshells above that set WORK_DIR do not reach this function.
+# shellcheck disable=SC2031
 fetch_uninstaller() {
   rm -rf "$WORK_DIR"
   mkdir -p "$WORK_DIR"
@@ -3749,7 +3751,7 @@ printf 'not a tarball' > "$ROOTDIRS/bad.tar.gz"
 # and the chown calls made.
 tree_run() {
   (
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
     rm -rf "${ROOTDIRS:?}/opt" "$ROOTDIRS/decoy" "$ROOTDIRS/chown.log"
     mkdir -p "$ROOTDIRS/opt/fivenines-agent-linux-amd64" "$ROOTDIRS/decoy"
@@ -3784,7 +3786,7 @@ check "a tarball without the executable is status 2, with no launcher link" \
 # claim_install_dir: prints its status and the chown calls made.
 claim_run() {
   (
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
     rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log"
     mkdir -p "$ROOTDIRS/claimed"
@@ -3808,7 +3810,7 @@ check "a file at the install directory's path is refused" "$(claim_run file)" "1
 # what the file a link there named holds, and the chown calls made.
 token_run() {
   (
-    # shellcheck disable=SC2329
+    # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/chown.log"; }
     rm -rf "${ROOTDIRS:?}/etc" "$ROOTDIRS/victim" "$ROOTDIRS/chown.log"
     mkdir -p "$ROOTDIRS/etc"
