@@ -522,6 +522,54 @@ install_verified_release_file() {
     return 0
 }
 
+# Root acts by name inside the agent's install directory: it removes the
+# previous tree, unpacks the new one, makes the launcher link and sets modes.
+# A name root acts on in a directory another account can write is that
+# account's choice: a link there is followed (ln -sf writes inside the
+# directory a link names), and a hard link to a file of root's would be handed
+# over by a recursive chown. So the install directory is root's alone,
+# 0755, before any of it, and stays so: the agent only reads and runs what is
+# in it. Earlier releases gave it to the fivenines account, whose home
+# directory it is: an existing one is taken back here, and what that account
+# left in it stays, untouched. Refuses a link or anything but a directory at
+# the path itself.
+claim_install_dir() {
+    cid_dir="$1"
+    if [ -L "$cid_dir" ] || { [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; }; then
+        print_error "${cid_dir} is not a directory."
+        return 1
+    fi
+    if ! mkdir -p "$cid_dir" || ! chown 0:0 "$cid_dir" || ! chmod 755 "$cid_dir"; then
+        print_error "Could not make ${cid_dir} root's alone."
+        return 1
+    fi
+    return 0
+}
+
+# Unpack a verified agent tarball into the install directory claim_install_dir
+# made root's: the previous tree, and whatever stands at the launcher's name
+# (a file, a link, a directory), are removed first, so nothing found there is
+# followed; the new tree is root's (tar run as root keeps the archive's
+# owners otherwise), every file 0755, and the launcher a new link to its
+# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
+# executable at the expected path, 3 when the tree's owner, modes or link
+# cannot be set.
+install_agent_tree() {
+    iat_tarball="$1"
+    iat_dir="$2"
+    iat_name="$3"
+    rm -rf "${iat_dir:?}/${iat_name:?}" "${iat_dir:?}/fivenines_agent" || return 3
+    tar -xzf "$iat_tarball" -C "$iat_dir" || return 1
+    if [ ! -f "${iat_dir}/${iat_name}/${iat_name}" ] || [ -L "${iat_dir}/${iat_name}" ]; then
+        return 2
+    fi
+    if ! chown -R 0:0 "${iat_dir}/${iat_name}" || ! chmod -R 755 "${iat_dir}/${iat_name}" \
+        || ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        return 3
+    fi
+    return 0
+}
+
 # --with-sudoers (fivenines_setup.sh, fivenines_update.sh): the README's "Full
 # Monitoring" sudoers rules, written for the monitoring tools this host has.
 #
@@ -1360,39 +1408,24 @@ if ! verify_agent_tarball "$TARBALL_PATH" "$TARBALL_NAME"; then
     exit_with_error "Refusing to install an unverified agent tarball."
 fi
 
-# Remove old installation if it exists
-if [ -d "$AGENT_DIR" ]; then
-        print_warning "Removing previous installation..."
-        rm -rf "$AGENT_DIR"
-fi
-
-# Also remove old single-binary format if present
-if [ -f "${INSTALL_DIR}/fivenines_agent" ]; then
-        print_warning "Removing old single-binary installation..."
-        rm -f "${INSTALL_DIR}/fivenines_agent"
-fi
-
-# Extract the tarball
+# The previous tree (and an old single-binary install at the launcher's
+# name) goes, the new one is root's, and the launcher at a fixed path for the
+# service is a new link, in an install directory root's alone
+# (claim_install_dir, install_agent_tree).
+claim_install_dir "$INSTALL_DIR" || exit_with_error "Could not prepare $INSTALL_DIR: nothing was replaced. Start the agent again (systemctl start fivenines-agent, or rc-service fivenines-agent start) and re-run this update."
 print_warning "Extracting agent to $INSTALL_DIR..."
-tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || exit_with_error "Failed to extract agent"
-
-# Clean up the tarball
+tree_rc=0
+install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
 rm -f "$TARBALL_PATH"
-
-# Verify extraction was successful
-if [ ! -f "$AGENT_EXECUTABLE" ]; then
-        exit_with_error "Agent executable not found after extraction at $AGENT_EXECUTABLE"
-fi
-
-# Create/update symlink at a fixed path for the systemd service
-ln -sf "$AGENT_EXECUTABLE" "${INSTALL_DIR}/fivenines_agent"
+case "$tree_rc" in
+        0) ;;
+        1) exit_with_error "Failed to extract agent" ;;
+        2) exit_with_error "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
+        *) exit_with_error "Could not set the owner, modes or launcher link of $AGENT_DIR" ;;
+esac
 
 # Remove old wrapper script if it exists
 rm -f "${INSTALL_DIR}/run_agent.sh"
-
-# Set permissions
-chown -R fivenines:fivenines "$INSTALL_DIR"
-chmod -R 755 "$AGENT_DIR"
 
 # Heal installs set up before the config dir was owned by the agent user:
 # without ownership of /etc/fivenines_agent the agent can never persist
