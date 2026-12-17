@@ -1063,7 +1063,8 @@ attribute). A SAS (SCSI) drive gives them in its own words:
   met`, `Warning - specified temperature exceeded`...), which smartctl counts
   as a failing drive, and is reported as `FAILED`, so the Disk Health (SMART)
   alert fires for it (a warning about the enclosure, `Warning - enclosure
-  degraded`, raises it on every drive in that enclosure);
+  degraded`, raises it on each drive that reports it, possibly several
+  drives of one enclosure at once);
 - the temperature from `Current Drive Temperature:`;
 - an SSD's wear from `Percentage used endurance indicator:` (`SS Media used
   endurance indicator:` on smartctl 6.2), the percentage of its rated
