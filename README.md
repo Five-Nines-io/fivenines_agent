@@ -1134,11 +1134,12 @@ it, and so does a `smartctl *` rule.
 The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
 of their own and are still listed with none. A drive the controller passes
 through to the system (JBOD, non-RAID, HBA mode) is reported once, under its
-`/dev/sdX` name. When a read through the controller times out, no other
-drive behind it is read in that collection, and for the next two minutes
-either that drive alone (when the controller answered for the others) or
-every drive behind it (when it answered none), so neither a controller that
-stops answering nor a dying drive holds up the agent.
+`/dev/sdX` name, with the verdict of whichever read found a failure. When a
+read through a controller times out, no other drive behind any controller
+is read in that collection, and for the next two minutes either that drive
+alone (when the controller answered for the others) or every drive behind
+it (when it answered none), so neither a controller that stops answering
+nor a dying drive holds up the agent.
 
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
