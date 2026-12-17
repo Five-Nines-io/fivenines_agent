@@ -17,6 +17,7 @@ except ImportError:
     systemd_watchdog = None
 
 from fivenines_agent import journal_policy
+from fivenines_agent.agent_update import HealthRecords, UpdateRequest, updater_status
 from fivenines_agent.apt_state import AptStateWorker, apt_requested, dry_run_payload
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
@@ -242,6 +243,8 @@ class Agent:
     # Set in __init__; the class default keeps partially-constructed instances
     # (tests) working through _cleanup and _handle_apt_state.
     apt_state_worker = None
+    update_request = None
+    health_records = None
 
     def __init__(self):
         setup_signals()
@@ -270,6 +273,12 @@ class Agent:
             "machine_id": get_machine_id(),
         }
 
+        # Auto-update (step 1 of the design): the request relayed to the
+        # updater and the health records it judges a new version by. Neither
+        # writes anything under --dry-run (no synchronizer, no config).
+        self.update_request = UpdateRequest(VERSION, CONFIG_DIR)
+        self.health_records = None if dry_run() else HealthRecords(VERSION, CONFIG_DIR)
+
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
             # Skip the synchronizer entirely. The synchronizer is a non-daemon
@@ -280,7 +289,9 @@ class Agent:
             # _DRY_RUN_CONFIG so every collector that has the capability runs.
             self.synchronizer = None
         else:
-            self.synchronizer = Synchronizer(self.token, self.queue, self.static_data)
+            self.synchronizer = Synchronizer(
+                self.token, self.queue, self.static_data, health=self.health_records
+            )
             self.synchronizer.start()
 
         # Dedicated channel for incident log-capture bundles (Brique A), kept off
@@ -388,6 +399,10 @@ class Agent:
                     # fast gap detection work for not-yet-enabled onboarding
                     # hosts too.
                     self._apply_config_driven_refresh(self.config)
+                    # Whether monitoring is enabled or not: the request
+                    # follows the server's config (absent key, no request).
+                    if self.update_request is not None:
+                        self.update_request.apply(self.config)
                     if not self.config.get("enabled", False):
                         # The apt state worker schedules itself: tell it the
                         # host is off, or it keeps reading and posting.
@@ -467,6 +482,11 @@ class Agent:
                         # not fresher (QUEUED_MS_HEADER names what it
                         # cannot measure).
                         self.queue.put(QueuedPayload(blob, start))
+                        # Only a tick whose payload was queued counts: a
+                        # release whose payload never serializes is not
+                        # healthy, however many collections it runs.
+                        if self.health_records is not None:
+                            self.health_records.tick_completed()
                     self._wait_interval(running_time)
             exit_code = 0
 
@@ -504,6 +524,9 @@ class Agent:
             # dict lookup on all but one tick in fifteen minutes.
             data["ubuntu_pro"] = self._collect("ubuntu_pro", ubuntu_pro_status)
         self._collect_file_handles(data)
+        # The updater's status (null when none is installed): read every
+        # tick, it is one small root-written file.
+        data["agent_update"] = self._collect("agent_update", updater_status)
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())

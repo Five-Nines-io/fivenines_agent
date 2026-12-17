@@ -34,6 +34,13 @@ def _argv(monkeypatch, *args):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _private_config_dir(monkeypatch, tmp_path):
+    """start() takes agent.lock in the config directory: keep it here."""
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(main_module, "_agent_lock", None)
+
+
 # --- cli.parse_args / cli.get_args ----------------------------------------
 
 
@@ -519,3 +526,96 @@ def test_python_dash_m_runs_start(monkeypatch):
 def test_importing_the_entry_module_does_not_start_the_agent(monkeypatch):
     calls = _run_main_module(monkeypatch, "fivenines_agent.__main__")
     assert calls.mock_calls == []
+
+
+# --- agent.lock -------------------------------------------------------------
+
+
+def _start_with(monkeypatch, args, lock_state):
+    agent_cls = MagicMock()
+    monkeypatch.setattr(main_module, "parse_args", lambda: args)
+    monkeypatch.setattr(main_module, "escape_unencodable_output", lambda: None)
+    monkeypatch.setattr("fivenines_agent.agent.Agent", agent_cls)
+    acquire = MagicMock(return_value=lock_state)
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    return agent_cls, acquire
+
+
+def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
+    agent_cls, acquire = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", 7)
+    )
+    acquire.side_effect = lambda: (agent_cls.assert_not_called(), ("held", 7))[1]
+    main_module.start()
+    acquire.assert_called_once_with()
+    agent_cls.return_value.run.assert_called_once_with()
+    assert main_module._agent_lock == 7
+
+
+def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
+    agent_cls, _ = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("busy", None)
+    )
+    with pytest.raises(SystemExit) as exc:
+        main_module.start()
+    assert exc.value.code == 1
+    agent_cls.assert_not_called()
+    assert "Another agent of this installation is running" in capsys.readouterr().out
+
+
+def test_start_runs_without_the_lock_when_it_cannot_be_taken(monkeypatch):
+    agent_cls, _ = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("error", None)
+    )
+    main_module.start()
+    agent_cls.return_value.run.assert_called_once_with()
+
+
+def test_dry_run_never_takes_the_lock(monkeypatch):
+    _argv(monkeypatch, "--dry-run")
+    agent_cls = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent.Agent", agent_cls)
+    acquire = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    main_module.start()
+    acquire.assert_not_called()
+    agent_cls.return_value.run.assert_called_once_with()
+
+
+def test_check_imports_never_takes_the_lock(monkeypatch, capsys):
+    _argv(monkeypatch, "--check-imports")
+    monkeypatch.setattr("fivenines_agent.agent.Agent", MagicMock())
+    acquire = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    main_module.start()
+    acquire.assert_not_called()
+
+
+def test_a_second_agent_of_the_installation_exits_at_once(tmp_path):
+    """Two real processes: the second finds agent.lock held and exits 1
+    before building an Agent (which would read TOKEN and probe)."""
+    hold = (
+        "import sys, time\n"
+        "from fivenines_agent.agent_update import acquire_agent_lock\n"
+        "print(acquire_agent_lock(sys.argv[1])[0], flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    import subprocess
+
+    holder = subprocess.Popen(
+        [sys.executable, "-c", hold, str(tmp_path)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        second = subprocess.run(
+            [sys.executable, "-m", "fivenines_agent"],
+            env={**os.environ, "CONFIG_DIR": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        holder.kill()
+        holder.wait()
+    assert second.returncode == 1
+    assert "Another agent of this installation is running" in second.stdout

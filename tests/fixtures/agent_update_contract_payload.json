@@ -1,0 +1,292 @@
+{
+  "description": "Shared agent auto-update contract fixture between fivenines-agent and fivenines-server (design docs/designs/agent-auto-upgrade.md in the server repo, step 1). The agent is the SOURCE OF TRUTH: tests/test_agent_update_contract.py feeds each scenario's status_file (what the updater writes, key=value lines) through the real agent_update.updater_status() at now_epoch and must produce scenario['payload'], shipped as data['agent_update'] in every /collect payload. request_scenarios feed config['agent_update'] through UpdateRequest.content_for() and must produce update_request (the file the agent writes for the updater; null = no file). Keep the two copies byte-identical and change the shape only in lockstep.",
+  "agent_min_version": "1.25.0",
+  "_agent_min_version_note": "Not released yet: the first release carrying this block. An older agent never sends data['agent_update'] and ignores config['agent_update']; read absent like null (no updater, never targeted).",
+  "now_epoch": 1765965600,
+  "payload_contract": {
+    "null": "No updater is installed. The server never targets the host.",
+    "updater": "systemd | openrc | user | windows; null only in an error block.",
+    "updater_version": "X.Y.Z of the active (committed) updater, or null.",
+    "enabled": "false when the operator turned auto-update off locally (I5), or in an error block: send no target.",
+    "last_run_age_s": "Whole seconds since the updater's last run, whatever it did; null when unknown or in the future (a clock step). A large value means the trigger is not firing.",
+    "high_water": "Highest version ever committed on the host (A1), or null.",
+    "on_disk": "Versions on disk that were committed healthy here, ascending, at most 8: with high_water, what the updater accepts at or below the high-water mark.",
+    "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary (signature, hash, version_mismatch, check_imports, below_high_water, failed_before, health_timeout, crash_loop, disk_space, download, needs_password, reboot_pending, disabled, locked, ...) or null, never free text. age_s whole seconds since the attempt's last change.",
+    "error": "null, or why the status file could not be read: unreadable, not_regular, too_large, malformed (then every other field is empty and enabled false)."
+  },
+  "config_contract": {
+    "agent_update": "TOP-LEVEL, never nested: {version, retry?}. version fullmatches (0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}; retry [A-Za-z0-9:._-]{1,64}. Level-triggered: send it on every /collect answer while it differs from client_version. A config the agent never received (before its first fetch) changes nothing; an absent or invalid key removes a pending request.",
+    "health": "The updater judges a new version by two records the agent writes in its config directory: progress (after each completed tick whose payload was queued: pid, version, boot_id, uptime, time, ticks) and acked (after each METRICS payload: ok, network and answer counts and the last outcome; the start-up get_config never counts). An answer that is not a config object counts as answer, as does an HTTP error status or an unreadable body."
+  },
+  "scenarios": {
+    "no_updater": {
+      "description": "No status file: no updater is installed (a pre-updater install, a user install before step 4, a container, Synology, UNRAID). The block is null and the server never targets the host. An agent older than this contract sends no agent_update key at all: read absent and null alike.",
+      "status_file": null,
+      "payload": null
+    },
+    "idle": {
+      "description": "An updater that has run (last_run_age_s) and never installed anything: no last attempt.",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965563\nhigh_water=1.25.0\non_disk=1.25.0\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 37,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.25.0"
+        ],
+        "last": null,
+        "error": null
+      }
+    },
+    "in_progress": {
+      "description": "A transaction from 1.24.6 to 1.25.0 is running (staged, switched or awaiting health). The agent reporting may be the old or the new one.",
+      "status_file": "updater=openrc\nupdater_version=1.24.6\nenabled=1\nlast_run=1765965595\nhigh_water=1.24.6\non_disk=1.24.5 1.24.6\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=in_progress\nlast_reason=\nlast_at=1765965560\n",
+      "payload": {
+        "updater": "openrc",
+        "updater_version": "1.24.6",
+        "enabled": true,
+        "last_run_age_s": 5,
+        "high_water": "1.24.6",
+        "on_disk": [
+          "1.24.5",
+          "1.24.6"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.6",
+          "result": "in_progress",
+          "reason": null,
+          "age_s": 40
+        },
+        "error": null
+      }
+    },
+    "installed": {
+      "description": "The design's example: 1.25.0 committed healthy (progress and acked), the active updater is now 1.25.0's.",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965388\nhigh_water=1.25.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=installed\nlast_reason=\nlast_at=1765962000\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 212,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.24.6",
+          "1.25.0"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.6",
+          "result": "installed",
+          "reason": null,
+          "age_s": 3600
+        },
+        "error": null
+      }
+    },
+    "kept_unconfirmed": {
+      "description": "1.25.0 completed its ticks but every metrics send failed with network-class errors: kept, the server judges it with the rest of the ring. high_water moves (committed) and the version is in on_disk.",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965388\nhigh_water=1.25.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=kept_unconfirmed\nlast_reason=\nlast_at=1765965000\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 212,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.24.6",
+          "1.25.0"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.6",
+          "result": "kept_unconfirmed",
+          "reason": null,
+          "age_s": 600
+        },
+        "error": null
+      }
+    },
+    "rolled_back": {
+      "description": "1.25.0 did not complete its ticks within the health timeout: rolled back to 1.24.6, 1.25.0 is in the failed set until a new retry nonce.",
+      "status_file": "updater=systemd\nupdater_version=1.24.6\nenabled=1\nlast_run=1765965540\nhigh_water=1.24.6\non_disk=1.24.5 1.24.6\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=rolled_back\nlast_reason=health_timeout\nlast_at=1765964700\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.24.6",
+        "enabled": true,
+        "last_run_age_s": 60,
+        "high_water": "1.24.6",
+        "on_disk": [
+          "1.24.5",
+          "1.24.6"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.6",
+          "result": "rolled_back",
+          "reason": "health_timeout",
+          "age_s": 900
+        },
+        "error": null
+      }
+    },
+    "refused": {
+      "description": "A request for 1.24.0 with 1.24.6 as high-water mark and 1.24.0 not committed on disk: refused, nothing downloaded.",
+      "status_file": "updater=systemd\nupdater_version=1.24.6\nenabled=1\nlast_run=1765965570\nhigh_water=1.24.6\non_disk=1.24.5 1.24.6\nlast_version=1.24.0\nlast_from=1.24.6\nlast_result=refused\nlast_reason=below_high_water\nlast_at=1765965570\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.24.6",
+        "enabled": true,
+        "last_run_age_s": 30,
+        "high_water": "1.24.6",
+        "on_disk": [
+          "1.24.5",
+          "1.24.6"
+        ],
+        "last": {
+          "version": "1.24.0",
+          "from": "1.24.6",
+          "result": "refused",
+          "reason": "below_high_water",
+          "age_s": 30
+        },
+        "error": null
+      }
+    },
+    "failed_download": {
+      "description": "Both mirrors failed within the transaction's deadline: failed / download, retried at a later run with a backoff.",
+      "status_file": "updater=systemd\nupdater_version=1.24.6\nenabled=1\nlast_run=1765965480\nhigh_water=1.24.6\non_disk=1.24.6\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=failed\nlast_reason=download\nlast_at=1765965480\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.24.6",
+        "enabled": true,
+        "last_run_age_s": 120,
+        "high_water": "1.24.6",
+        "on_disk": [
+          "1.24.6"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.6",
+          "result": "failed",
+          "reason": "download",
+          "age_s": 120
+        },
+        "error": null
+      }
+    },
+    "disabled_locally": {
+      "description": "The operator set enabled=0 in /etc/fivenines_updater.conf (or installed with --no-auto-update): enabled false, the server shows 'disabled locally' and sends no target. The last attempt, from before, is kept. A request that arrives meanwhile is answered refused / disabled.",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=0\nlast_run=1765965585\nhigh_water=1.25.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.1\nlast_from=1.25.0\nlast_result=refused\nlast_reason=disabled\nlast_at=1765965585\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.25.0",
+        "enabled": false,
+        "last_run_age_s": 15,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.24.6",
+          "1.25.0"
+        ],
+        "last": {
+          "version": "1.25.1",
+          "from": "1.25.0",
+          "result": "refused",
+          "reason": "disabled",
+          "age_s": 15
+        },
+        "error": null
+      }
+    },
+    "updater_not_running": {
+      "description": "The updater's last run is 3 days old: its trigger is not firing (the OpenRC loop service stopped, a disabled timer). The server shows 'updater not running'.",
+      "status_file": "updater=openrc\nupdater_version=1.25.0\nenabled=1\nlast_run=1765706400\nhigh_water=1.25.0\non_disk=1.25.0\n",
+      "payload": {
+        "updater": "openrc",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 259200,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.25.0"
+        ],
+        "last": null,
+        "error": null
+      }
+    },
+    "status_unreadable": {
+      "description": "A status file that exists but cannot be read as the updater writes it (here a line the parser cannot place an updater kind in; also a non-regular file, one over 4096 bytes, or a permission error): a block with error set (malformed, not_regular, too_large, unreadable), enabled false, every other field empty. The server sends no target and can show why.",
+      "status_file": "updater=cron\nenabled=1\n",
+      "payload": {
+        "updater": null,
+        "updater_version": null,
+        "enabled": false,
+        "last_run_age_s": null,
+        "high_water": null,
+        "on_disk": [],
+        "last": null,
+        "error": "malformed"
+      }
+    }
+  },
+  "request_scenarios": [
+    {
+      "description": "A newer version: requested, no retry nonce.",
+      "own_version": "1.24.6",
+      "config_agent_update": {
+        "version": "1.25.0"
+      },
+      "update_request": "version=1.25.0\nretry=\n"
+    },
+    {
+      "description": "With the Retry button's nonce.",
+      "own_version": "1.24.6",
+      "config_agent_update": {
+        "version": "1.25.0",
+        "retry": "r-2026-12-17T10:00:00Z-3f9a"
+      },
+      "update_request": "version=1.25.0\nretry=r-2026-12-17T10:00:00Z-3f9a\n"
+    },
+    {
+      "description": "A committed older version (a revert): requested like any other; the updater decides.",
+      "own_version": "1.25.0",
+      "config_agent_update": {
+        "version": "1.24.6"
+      },
+      "update_request": "version=1.24.6\nretry=\n"
+    },
+    {
+      "description": "The version the agent already runs: no request (an existing one is removed).",
+      "own_version": "1.25.0",
+      "config_agent_update": {
+        "version": "1.25.0"
+      },
+      "update_request": null
+    },
+    {
+      "description": "Key absent: no request (an existing one is removed).",
+      "own_version": "1.24.6",
+      "config_agent_update": null,
+      "update_request": null
+    },
+    {
+      "description": "A pre-release or any other version string: ignored and logged once, no request.",
+      "own_version": "1.24.6",
+      "config_agent_update": {
+        "version": "1.25.0-rc1"
+      },
+      "update_request": null
+    },
+    {
+      "description": "A malformed retry nonce: the nonce alone is dropped (logged once).",
+      "own_version": "1.24.6",
+      "config_agent_update": {
+        "version": "1.25.0",
+        "retry": "bad nonce"
+      },
+      "update_request": "version=1.25.0\nretry=\n"
+    }
+  ]
+}

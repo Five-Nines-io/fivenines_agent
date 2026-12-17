@@ -791,9 +791,34 @@ write_control_scripts
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Stopping agent..."
+  stopped_pid=$(cat "$INSTALL_DIR/agent.pid" 2> /dev/null) || stopped_pid=""
   "$INSTALL_DIR/stop.sh" 2>/dev/null || true
-  sleep 1
-  print_success "Agent stopped"
+  # Wait (bounded) until the stopped agent has exited: an agent holds
+  # agent.lock in its config directory for its whole life, so the one started
+  # below would exit at once while the old one is still shutting down (its
+  # uploaders get up to 15s). By its path, and by the PID start.sh recorded
+  # when it still runs one of this installation's binaries.
+  install_home=$(cd "$INSTALL_DIR" 2> /dev/null && pwd -P) || install_home=""
+  stop_waited=0
+  while [ "$stop_waited" -lt 60 ]; do
+    still_running=$(pgrep -u "$(id -u)" -f "$(agent_pattern "$INSTALL_DIR")" 2> /dev/null) || still_running=""
+    case "$stopped_pid" in
+      "" | *[!0-9]*) ;;
+      *)
+        case "$(readlink -f "/proc/$stopped_pid/exe" 2> /dev/null)" in
+          "$install_home"/fivenines-agent-*/fivenines-agent-*) still_running="$still_running $stopped_pid" ;;
+        esac
+        ;;
+    esac
+    [ -z "$still_running" ] && break
+    sleep 1
+    stop_waited=$((stop_waited + 1))
+  done
+  if [ -n "$still_running" ]; then
+    print_warning "The agent has not exited after 60 seconds; the new one may not start"
+  else
+    print_success "Agent stopped"
+  fi
 else
   print_warning "Skipping agent stop (test mode)"
 fi

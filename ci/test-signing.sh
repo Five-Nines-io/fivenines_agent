@@ -2065,7 +2065,8 @@ done
 printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Xy12Zw dpkg_log_cursor \
-  dpkg_log_cursor.tmp .env .env.system; do
+  dpkg_log_cursor.tmp update_request update_request.Qw12Er progress progress.Ty34Ui \
+  acked acked.Op56As agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_UC/$_f"
 done
 # The user-level agent, started again since the move stopped it.
@@ -2258,7 +2259,8 @@ chmod 755 "$MOVE_DAVE/bin/start.sh" "$MOVE_DAVE/bin/stop.sh"
 printf 'mine\n' > "$MOVE_DAVE/bin/my-tool"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Ab12Cd dpkg_log_cursor \
-  dpkg_log_cursor.tmp .env .env.system; do
+  dpkg_log_cursor.tmp update_request update_request.Qw12Er progress progress.Ty34Ui \
+  acked acked.Op56As agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_DAVE/.config/$_f"
 done
 mkdir -p "$MOVE_DAVE/.config/some-app"

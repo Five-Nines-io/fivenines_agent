@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import certifi
 
+from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver
 from fivenines_agent.env import api_url, config_dir, restrict_to_owner
@@ -92,6 +93,17 @@ def valid_token(token):
     return isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) is not None
 
 
+def _failure_class(error):
+    """SEND_ANSWER when the API answered something unusable (an HTTP error
+    status, a body that is not UTF-8 JSON), SEND_NETWORK otherwise (DNS,
+    connect, timeout, TLS, a connection dropped before an answer). The updater
+    holds an answer against a new version and suspects the network for the
+    rest."""
+    if isinstance(error, (_HTTPStatusError, ValueError)):
+        return SEND_ANSWER
+    return SEND_NETWORK
+
+
 class QueuedPayload(NamedTuple):
     """A serialize_payload blob and the time.monotonic() at which its tick
     started, from which QUEUED_MS_HEADER counts."""
@@ -108,8 +120,15 @@ class _HTTPStatusError(Exception):
 
 
 class Synchronizer(Thread):
-    def __init__(self, token, queue, static_data=None):
+    # Set in __init__; the class default keeps instances tests build without
+    # it working.
+    health = None
+
+    def __init__(self, token, queue, static_data=None, health=None):
         Thread.__init__(self)
+        # agent_update.HealthRecords: told how each METRICS payload fared
+        # (the `acked` record the updater judges a new version by), or None.
+        self.health = health
         self._stop_event = Event()
         self.config_lock = Lock()
         # Single-flight guard: at most one get_config fetch in flight at a
@@ -218,6 +237,8 @@ class Synchronizer(Thread):
             "Authorization": f"Bearer {self.token}",
         }
 
+        # The class of this request's last failure, read by send_metrics.
+        self._conn_local.failure = SEND_NETWORK
         try_count = 0
         while try_count < self.config["request_options"]["retry"]:
             reused = self._has_cached_conn()
@@ -248,6 +269,7 @@ class Synchronizer(Thread):
                 else:
                     raise _HTTPStatusError(f"HTTP {res.status}: {body}")
             except Exception as e:
+                self._conn_local.failure = _failure_class(e)
                 if isinstance(e, _HTTPStatusError):
                     # The error body was fully drained (res.read() above), so
                     # the connection itself is healthy and reusable. Closing
@@ -293,10 +315,14 @@ class Synchronizer(Thread):
             data, waiting_since = data.body, data.waiting_since
         response = self._post("/collect", data, waiting_since=waiting_since)
         if response is None:
+            if waiting_since is not None:
+                self._record_send(getattr(self._conn_local, "failure", SEND_NETWORK))
             return
         if not isinstance(response, dict) or not isinstance(
             response.get("config"), dict
         ):
+            if waiting_since is not None:
+                self._record_send(SEND_ANSWER)
             # A 200 whose body is not a config (a proxy or maintenance page
             # answering {"status": "ok"}, a JSON list): keep the current
             # config, and its token, rather than raise (#247). The startup
@@ -312,6 +338,15 @@ class Synchronizer(Thread):
             self._swap_token(response["token"])
         with self.config_lock:
             self.config = response["config"]
+        # Only a queued tick (a QueuedPayload) is a METRICS payload: the
+        # start-up get_config also comes through here, and the server answers
+        # it before ingesting anything, so it proves nothing about a version.
+        if waiting_since is not None:
+            self._record_send(SEND_OK)
+
+    def _record_send(self, outcome):
+        if self.health is not None:
+            self.health.metrics_sent(outcome)
 
     def _swap_token(self, new_token):
         """Persist the per-host token received after enrollment."""

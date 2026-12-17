@@ -73,8 +73,30 @@ def start():
         )
         return
 
+    from fivenines_agent.env import dry_run
+
+    if not dry_run():
+        # One agent per installation (I6 of the auto-update design): taken
+        # here, after --version and --check-imports returned (the updater
+        # runs --check-imports as the agent account while the old agent still
+        # runs) and never for --dry-run (an operator's dry run beside the
+        # service must not fail). Kept in a module global for the process's
+        # life: closing the descriptor would release it.
+        global _agent_lock
+        from fivenines_agent.agent_update import acquire_agent_lock
+        from fivenines_agent.debug import log
+
+        state, _agent_lock = acquire_agent_lock()
+        if state == "busy":
+            log("Another agent of this installation is running; exiting", "error")
+            sys.exit(1)
+
     agent = Agent()
     agent.run()
+
+
+# The agent.lock descriptor (see start()); None when not taken.
+_agent_lock = None
 
 
 if __name__ == "__main__":
