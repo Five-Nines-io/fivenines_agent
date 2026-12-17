@@ -99,9 +99,9 @@ wall-clock bound in `collectors.collect_metrics` built on `bounded.call_bounded`
 `qemu`, `pbs`, `mongodb` and `windows_services` collectors), which changes every collector's failure mode -- hence its own
 change. Two things it must handle, both found reviewing #155: `run_privileged`
 has no single-flight, so a wedged sudoers backend leaks one thread and one
-blocked root `sudo` per call site per tick, and its per-call bounds (30s + 2s for
-`smartctl --scan`, then mdadm, fail2ban, wg) can add up past `WatchdogSec=90` in
-one tick; and a collector that keeps per-THREAD state -- docker's thread-local
+blocked root `sudo` per call site per tick, and its per-call bounds (30s + 2s each for
+mdadm, fail2ban and wg, beside the SMART read's own 64s) can add up past
+`WatchdogSec=90` in one tick; and a collector that keeps per-THREAD state -- docker's thread-local
 client cache -- would rebuild it every tick if moved onto a fresh worker, so it
 needs its own posture. `qemu` (#171) already bounds its whole collection, with a
 contract a generic bound must not replace: its budget stops the worker between
@@ -109,19 +109,22 @@ libvirt calls and reports `None`, never a partial VM list. The same exposure
 exists outside sysfs: `processes` and `openvpn` read every QEMU process's
 `/proc/<pid>/cmdline` on the collection thread, through psutil's `name()` (it
 falls back to `cmdline()` for a 15-character comm such as `qemu-system-x86`),
-and that read waits on the process's mmap lock. `smart_storage_health` reads its
-devices one after another with no collection deadline, and since #230 (v1.21.5)
-each device is ONE `sudo smartctl -i -A -H -l ssd` call (30s + 2s): a drive or
-bridge that advertises ATA Device Statistics but hangs reading page 7 costs that
-device's whole health read (the old `-A -H` alone would have answered), and three
-such devices outlast `WatchdogSec=90`. Accepted when #230 shipped rather than
-splitting the call, since only the bound here ends the restart loop.
-Since #376 the disks behind a MegaRAID controller are real reads too (before, each
-failed at once), so a PERC with 24 disks makes 48 reads in the start-up tick
-(identification, then health), as a 24-disk HBA host already did. A TIMEOUT is
-bounded (at most one per controller per tick, `CONTROLLER_STALL_BACKOFF`), but
-answers that are merely slow (2s each: 96s) add up with no deadline, which only
-this bound ends.
+and that read waits on the process's mmap lock. The SMART read
+(`smart_storage`) bounds itself since #376: its scan keeps its own 30s + 2s,
+then each pass reads its disks under one `READ_DEADLINE` (30s), every
+smartctl and nvme-cli call clipped to what is left, so a drive that hangs
+reading ATA Device Statistics (#230) or 24 slow disks behind a MegaRAID
+controller cost at most 64s; a pass starts one disk further each time, so each
+disk is read first once every N passes. NOT bounded by that deadline, as on
+main: the sudo probes (`smartctl --version`, and `nvme version` on a host with
+an NVMe controller) go through `sudo_refusals.run_checked`, whose sudo calls
+are bounded (5s + 2s each, up to four) but whose own work is not -- the group
+lookup (`grp.getgrgid`, which can wait on sssd/LDAP), the policy fingerprint
+and the refusal-state file (the #383 review simulated a 15s group lookup in
+front of four slow sudo calls: ~34s for one probe). The probes run before the read
+deadline opens, so they never cut the reads short, but their time adds to the
+tick; a bound on `run_checked` as a whole (or the per-collector bound here)
+is what ends it.
 
 ## Proxmox backups phase 2 -- server half tracked in fivenines_server#1164
 

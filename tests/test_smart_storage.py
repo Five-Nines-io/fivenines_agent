@@ -24,27 +24,13 @@ def _reset_cache():
     smart_storage._cache._entries.clear()
 
 
-REAL_SCSI_HOST = smart_storage._scsi_host
-
-
 @pytest.fixture(autouse=True)
 def _reset_disk_state(monkeypatch):
-    """No disk or controller noted as slow or stalled by another test, and no
-    /dev/sdX on a SCSI host (the test machine's own /sys is never read)."""
-    for name in (
-        "_stalled_controllers",
-        "_slow_disks",
-        "_timed_out",
-        "_pass_controllers",
-        "_identities",
-    ):
-        monkeypatch.setattr(smart_storage, name, {})
-    for name in ("_pass_answered", "_pass_read"):
-        monkeypatch.setattr(smart_storage, name, set())
-    monkeypatch.setattr(smart_storage, "_pass_timed_out", [False])
-    for name in ("_pass_earlier", "_tick_carry"):
-        monkeypatch.setattr(smart_storage, name, {"timed_out": False, "read": set()})
-    monkeypatch.setattr(smart_storage, "_scsi_host", lambda path: None)
+    """No pass count, health pass or identification left by another test."""
+    monkeypatch.setattr(smart_storage, "_passes", {"identification": 0, "health": 0})
+    monkeypatch.setattr(smart_storage, "_last_health_start", [None])
+    monkeypatch.setattr(smart_storage, "_identified", [False])
+    monkeypatch.setattr(smart_storage, "_tick_start", [None])
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +52,7 @@ def clock(monkeypatch):
     """Deterministic clock for TTL expiry tests (patches the cache's time)."""
     c = _FakeClock()
     monkeypatch.setattr(cache_mod, "time", c)
+    monkeypatch.setattr(smart_storage, "time", c)
     yield c
 
 
@@ -226,16 +213,18 @@ def test_identification_no_nvme_device_does_not_fetch_nvme_version(monkeypatch):
     get_nvme_cli_version IS the `sudo -n nvme version` call now, so asserting it
     is never invoked pins 'no nvme shell-out on ATA-only hosts'.
     """
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
+    monkeypatch.setattr(
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.2"
+    )
     monkeypatch.setattr(
         smart_storage,
         "list_storage_devices",
-        lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
+        lambda *_: [_dev("/dev/sda"), _dev("/dev/sdb")],
     )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.name},
+        lambda dev, *_: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value="nvme 2.1")
@@ -253,16 +242,18 @@ def test_identification_no_nvme_device_does_not_fetch_nvme_version(monkeypatch):
 
 def test_identification_with_nvme_device_fetches_nvme_version_once(monkeypatch):
     """An NVMe device present -> nvme version fetched once and reported."""
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
+    monkeypatch.setattr(
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.2"
+    )
     monkeypatch.setattr(
         smart_storage,
         "list_storage_devices",
-        lambda: [_dev("/dev/sda"), _dev("/dev/nvme0")],
+        lambda *_: [_dev("/dev/sda"), _dev("/dev/nvme0")],
     )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.name},
+        lambda dev, *_: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value="nvme 2.1")
@@ -278,14 +269,16 @@ def test_identification_with_nvme_device_fetches_nvme_version_once(monkeypatch):
 
 def test_identification_nvme_present_but_cli_unavailable(monkeypatch):
     """NVMe device present but nvme-cli unusable -> version fetch returns None."""
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
     monkeypatch.setattr(
-        smart_storage, "list_storage_devices", lambda: [_dev("/dev/nvme0")]
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.2"
+    )
+    monkeypatch.setattr(
+        smart_storage, "list_storage_devices", lambda *_: [_dev("/dev/nvme0")]
     )
     monkeypatch.setattr(
         smart_storage,
         "get_storage_identification",
-        lambda dev: {"device": dev.name},
+        lambda dev, *_: {"device": dev.name},
     )
 
     nvme_version = mock.Mock(return_value=None)
@@ -304,7 +297,7 @@ def test_identification_smartctl_unavailable_returns_empty(monkeypatch):
     both now manifest as get_smartctl_version() returning None. Device
     discovery and the nvme fetch must not run.
     """
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: None)
+    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda *_: None)
     list_devices = mock.Mock()
     monkeypatch.setattr(smart_storage, "list_storage_devices", list_devices)
     nvme_version = mock.Mock()
@@ -317,8 +310,10 @@ def test_identification_smartctl_unavailable_returns_empty(monkeypatch):
 
 def test_identification_no_devices_returns_empty(monkeypatch):
     """smartctl present but zero devices -> empty data, no nvme fetch."""
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.2")
-    monkeypatch.setattr(smart_storage, "list_storage_devices", lambda: [])
+    monkeypatch.setattr(
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.2"
+    )
+    monkeypatch.setattr(smart_storage, "list_storage_devices", lambda *_: [])
     nvme_version = mock.Mock()
     monkeypatch.setattr(smart_storage, "get_nvme_cli_version", nvme_version)
 
@@ -344,15 +339,15 @@ def test_identification_cache_hit_skips_all_work(monkeypatch):
 def test_identification_cache_hit_within_ttl(clock):
     calls = []
 
-    def fake_id(dev):
+    def fake_id(dev, deadline=None):
         calls.append(dev.path)
         return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
-        get_smartctl_version=lambda: "7.0",
-        get_nvme_cli_version=lambda: None,
-        list_storage_devices=lambda: [_dev("/dev/sda")],
+        get_smartctl_version=lambda *_: "7.0",
+        get_nvme_cli_version=lambda *_: None,
+        list_storage_devices=lambda *_: [_dev("/dev/sda")],
         get_storage_identification=fake_id,
     ):
         smart_storage.smart_storage_identification()
@@ -374,7 +369,7 @@ def test_health_probes_nvme_availability_once_for_multi_nvme(monkeypatch):
     monkeypatch.setattr(
         smart_storage,
         "list_storage_devices",
-        lambda: [_dev("/dev/nvme0"), _dev("/dev/nvme1"), _dev("/dev/nvme2")],
+        lambda *_: [_dev("/dev/nvme0"), _dev("/dev/nvme1"), _dev("/dev/nvme2")],
     )
     monkeypatch.setattr(
         smart_storage.subprocess, "run", lambda *_a, **_k: _nvme_smartctl_proc()
@@ -408,7 +403,7 @@ def test_health_no_nvme_section_never_probes(monkeypatch):
     monkeypatch.setattr(
         smart_storage,
         "list_storage_devices",
-        lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
+        lambda *_: [_dev("/dev/sda"), _dev("/dev/sdb")],
     )
     monkeypatch.setattr(
         smart_storage.subprocess, "run", lambda *_a, **_k: _ata_smartctl_proc()
@@ -451,7 +446,7 @@ def test_health_smartctl_unavailable_returns_empty(monkeypatch):
 
 def test_health_no_devices_returns_empty(monkeypatch):
     """smartctl present but zero devices -> empty health data, nvme never probed."""
-    monkeypatch.setattr(smart_storage, "list_storage_devices", lambda: [])
+    monkeypatch.setattr(smart_storage, "list_storage_devices", lambda *_: [])
     nvme_available = mock.Mock()
     monkeypatch.setattr(smart_storage, "nvme_cli_available", nvme_available)
 
@@ -459,69 +454,80 @@ def test_health_no_devices_returns_empty(monkeypatch):
     nvme_available.assert_not_called()
 
 
-def test_health_happy_filters_none(monkeypatch):
-    """A device whose info collection failed (None) is dropped from the payload."""
+def test_a_disk_whose_read_failed_is_listed_without_a_verdict(monkeypatch):
+    """Value: protects=a disk the scan lists whose read failed keeps its
+    entry, with nothing but its name, so the server keeps the verdict it last
+    stored for it; fails_when=the entry is dropped, and the server, which
+    reads a non-empty list as every disk the host has, drops the disk and its
+    FAILED verdict (resolving its incident); why_new=the lead's round-3 rule
+    (before, a failed read was left out); seam=none; no_claim=the server side
+    (read in lib/ingesters/agent.rb)."""
 
-    def fake_info(dev, nvme_available=None):
-        return None if dev.path == "/dev/sdb" else {"device": "sda"}
+    def fake_info(dev, nvme_available=None, deadline=None):
+        return (
+            None
+            if dev.path == "/dev/sdb"
+            else {"device": "sda", "smart_overall_health": "PASSED"}
+        )
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: [_dev("/dev/sda"), _dev("/dev/sdb")],
+        list_storage_devices=lambda *_: [_dev("/dev/sda"), _dev("/dev/sdb")],
         get_storage_info=fake_info,
     ):
-        assert smart_storage.smart_storage_health() == [{"device": "sda"}]
+        assert smart_storage.smart_storage_health() == [
+            {"device": "sda", "smart_overall_health": "PASSED"},
+            {"device": "sdb"},
+        ]
 
 
 def test_health_cache_hit_skips_all_work(monkeypatch):
-    """Fresh health cache (<60s) returns cached data without re-collecting."""
-    smart_storage._cache._entries["health"] = (
-        time.monotonic(),
-        [{"device": "cached"}],
-        60,
-    )
+    """A health pass started less than HEALTH_MIN_INTERVAL ago: [] (the
+    server keeps what it has), with no scan and no read."""
+    smart_storage._last_health_start[0] = time.monotonic()
 
     list_devices = mock.Mock()
     monkeypatch.setattr(smart_storage, "list_storage_devices", list_devices)
 
-    assert smart_storage.smart_storage_health() == [{"device": "cached"}]
+    assert smart_storage.smart_storage_health() == []
     list_devices.assert_not_called()
 
 
 def test_health_cache_hit_within_ttl(clock):
     calls = []
 
-    def fake_info(dev, nvme_available=None):
+    def fake_info(dev, nvme_available=None, deadline=None):
         calls.append(dev.path)
         return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: [_dev("/dev/sda")],
+        list_storage_devices=lambda *_: [_dev("/dev/sda")],
         get_storage_info=fake_info,
     ):
         first = smart_storage.smart_storage_health()
-        clock.t += 30  # inside 60s TTL
+        clock.t += smart_storage.HEALTH_MIN_INTERVAL - 1
         second = smart_storage.smart_storage_health()
 
-    assert first == second == [{"device": "sda"}]
+    assert first == [{"device": "sda"}]
+    assert second == []
     assert calls == ["/dev/sda"]  # computed exactly once
 
 
 def test_health_recomputes_after_ttl(clock):
     calls = []
 
-    def fake_info(dev, nvme_available=None):
+    def fake_info(dev, nvme_available=None, deadline=None):
         calls.append(dev.path)
         return {"device": dev.name}
 
     with patch.multiple(
         smart_storage,
-        list_storage_devices=lambda: [_dev("/dev/sda")],
+        list_storage_devices=lambda *_: [_dev("/dev/sda")],
         get_storage_info=fake_info,
     ):
         smart_storage.smart_storage_health()
-        clock.t += 60  # TTL elapsed
+        clock.t += smart_storage.HEALTH_MIN_INTERVAL
         smart_storage.smart_storage_health()
 
     assert calls == ["/dev/sda", "/dev/sda"]  # recomputed
@@ -550,9 +556,11 @@ def test_get_storage_info_honors_nvme_available_flag(monkeypatch):
 
     # Probe says nvme-cli is usable -> enhanced info is fetched AND merged.
     res = smart_storage.get_storage_info(
-        _dev("/dev/nvme0"), nvme_available=lambda: True
+        _dev("/dev/nvme0"), nvme_available=lambda *_: True
     )
-    enhanced.assert_called_once_with("/dev/nvme0")
+    enhanced.assert_called_once_with(
+        "/dev/nvme0", smart_storage._DATA_SUBPROCESS_TIMEOUT
+    )
     assert res["device"] == "nvme0"
     assert res["device_type"] == "nvme"
     assert res["critical_warning"] == 12  # 0x0c, not silently zeroed
@@ -563,7 +571,7 @@ def test_get_storage_info_honors_nvme_available_flag(monkeypatch):
     # smartctl-parsed fields are still present.
     enhanced.reset_mock()
     res2 = smart_storage.get_storage_info(
-        _dev("/dev/nvme0"), nvme_available=lambda: False
+        _dev("/dev/nvme0"), nvme_available=lambda *_: False
     )
     enhanced.assert_not_called()
     assert "percent_used" not in res2
@@ -628,7 +636,9 @@ def test_get_storage_info_never_runs_nvme_cli_on_a_usb_enclosure(monkeypatch):
     res = smart_storage.get_storage_info(
         _dev("/dev/nvme12"), nvme_available=nvme_available
     )
-    enhanced.assert_called_once_with("/dev/nvme12")
+    enhanced.assert_called_once_with(
+        "/dev/nvme12", smart_storage._DATA_SUBPROCESS_TIMEOUT
+    )
     assert res["percent_used"] == 5
 
 
@@ -1048,7 +1058,7 @@ def test_get_storage_info_nvme_end_to_end_with_nvme_cli(monkeypatch):
     monkeypatch.setattr(smart_storage, "run_privileged", fake_run)
 
     info = smart_storage.get_storage_info(
-        _dev("/dev/nvme0"), nvme_available=lambda: True
+        _dev("/dev/nvme0"), nvme_available=lambda *_: True
     )
 
     assert info == {
@@ -1441,7 +1451,7 @@ def test_nvme_identity_from_info_section_ships_unchanged_entry(monkeypatch):
     monkeypatch.setattr(smart_storage, "run_privileged", fake_run)
 
     info = smart_storage.get_storage_info(
-        _dev("/dev/nvme0"), nvme_available=lambda: True
+        _dev("/dev/nvme0"), nvme_available=lambda *_: True
     )
 
     assert info == {
@@ -1566,11 +1576,11 @@ def test_nvme_probe_refused_once_is_not_asked_every_tick(monkeypatch, tmp_path):
     [
         (smart_storage.list_storage_devices, ["sudo", "-n", "smartctl", "--scan"]),
         (
-            lambda: smart_storage.get_nvme_enhanced_info("/dev/nvme0"),
+            lambda *_: smart_storage.get_nvme_enhanced_info("/dev/nvme0"),
             ["sudo", "-n", "nvme", "smart-log", "/dev/nvme0", "-o", "json"],
         ),
         (
-            lambda: smart_storage.get_storage_identification(_dev("/dev/sda")),
+            lambda *_: smart_storage.get_storage_identification(_dev("/dev/sda")),
             ["sudo", "-n", "smartctl", "-i", "/dev/sda"],
         ),
     ],
@@ -2315,7 +2325,7 @@ def test_a_perc_host_reports_each_disk_behind_it(monkeypatch):
     verdict; the virtual disk and the NVMe drives keep their names. Before
     #376 the two disks were two entries named `0`, with nothing in them."""
     monkeypatch.setattr(smart_storage, "run_privileged", _perc_host)
-    monkeypatch.setattr(smart_storage, "nvme_cli_available", lambda: False)
+    monkeypatch.setattr(smart_storage, "nvme_cli_available", lambda *_: False)
 
     health = smart_storage.smart_storage_health()
 
@@ -2332,18 +2342,26 @@ def test_a_perc_host_reports_each_disk_behind_it(monkeypatch):
         assert entry["temperature_celsius"] == 27
         assert entry["percentage_used"] == 0
 
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.1")
-    monkeypatch.setattr(smart_storage, "get_nvme_cli_version", lambda: None)
+    monkeypatch.setattr(
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.1"
+    )
+    monkeypatch.setattr(smart_storage, "get_nvme_cli_version", lambda *_: None)
     identification = smart_storage.smart_storage_identification()
     # smartctl exits 2 for the virtual disk, which the identification read
-    # (check=True) leaves out, as before #376.
+    # (check=True) fails: listed with nothing but its name.
     assert [entry["device"] for entry in identification] == [
+        "sda",
         "bus0-megaraid0",
         "bus0-megaraid1",
         "nvme0",
         "nvme1",
     ]
-    assert identification[0]["device_model"] == "MTFDDAK480TDS"
+    assert identification[0] == {
+        "device": "sda",
+        "smartctl_version": "smartctl 7.1",
+        "nvme_cli_version": None,
+    }
+    assert identification[1]["device_model"] == "MTFDDAK480TDS"
 
 
 def _read_target(cmd):
@@ -2353,13 +2371,11 @@ def _read_target(cmd):
     return cmd[-1]
 
 
-def _host(monkeypatch, scan, answer, hosts=None):
+def _host(monkeypatch, scan, answer):
     """A host whose smartctl --scan prints scan and whose read of each disk
     is answer(target): a CompletedProcess-like mock, or an exception to raise.
-    hosts maps a /dev/sdX to the SCSI host sysfs puts it on (none otherwise).
     Returns the list of the targets read, in order, and the lines logged."""
     reads = []
-    monkeypatch.setattr(smart_storage, "_scsi_host", (hosts or {}).get)
 
     def run(cmd, **_kwargs):
         if cmd[-1] == "--scan":
@@ -2375,848 +2391,69 @@ def _host(monkeypatch, scan, answer, hosts=None):
     monkeypatch.setattr(
         smart_storage, "log", lambda msg, level="info": logged.append((level, msg))
     )
-    monkeypatch.setattr(smart_storage, "get_smartctl_version", lambda: "smartctl 7.1")
+    monkeypatch.setattr(
+        smart_storage, "get_smartctl_version", lambda *_: "smartctl 7.1"
+    )
     return reads, logged
 
-
-STALL_SCAN = (
-    "/dev/sda -d scsi # /dev/sda, SCSI device\n"
-    "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    "/dev/bus/0 -d megaraid,1 # /dev/bus/0 [megaraid_disk_01], SCSI device\n"
-    "/dev/bus/0 -d megaraid,2 # /dev/bus/0 [megaraid_disk_02], SCSI device\n"
-    "/dev/bus/1 -d megaraid,0 # /dev/bus/1 [megaraid_disk_00], SCSI device\n"
-)
-
-
-def _stalled_bus0(target):
-    if target.endswith("/dev/bus/0"):
-        return subprocess.TimeoutExpired(["smartctl"], 30)
-    if target.endswith("/dev/bus/1"):
-        return _proc(0, _megaraid_output("sas_hdd_megaraid.out"))
-    return _proc(2, PERC_VIRTUAL_DISK)
-
-
-def test_a_controller_that_stops_answering_costs_one_read(monkeypatch, clock):
-    """Value: protects=one timed-out read through /dev/bus/H stops the reads
-    through every controller for the pass, and those of the other disks
-    behind H for CONTROLLER_STALL_BACKOFF, health and identification alike;
-    fails_when=each disk behind a stalled controller waits its own 30s + 2s
-    timeout (24 disks: past WatchdogSec=90);
-    why_new=new behaviour; seam=none; no_claim=a real controller stall (the
-    timeout is raised by a mock)."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    reads, logged = _host(monkeypatch, STALL_SCAN, _stalled_bus0)
-
-    health = smart_storage._compute_storage_health()
-
-    assert reads == ["/dev/sda", "megaraid,0 /dev/bus/0"]
-    assert [entry["device"] for entry in health] == ["sda"]
-    stalls = [m for level, m in logged if "did not answer in time" in m]
-    assert stalls == [
-        "smartctl: /dev/bus/0 did not answer in time: the disks behind it"
-        " are not read for 120s"
-    ]
-    assert ("error", stalls[0]) in logged
-
-    # The identification pass of the same minute does not read them either.
-    clock.t += 60
-    reads.clear()
-    smart_storage._compute_storage_identification()
-    assert reads == ["/dev/sda", "megaraid,0 /dev/bus/1"]
-
-    # Once the backoff has passed, one read tells whether it answers again:
-    # the read of another disk than the one that timed out.
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF - 60 + 1
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == ["/dev/sda", "megaraid,1 /dev/bus/0"]
-
-
-def test_an_identification_read_that_times_out_stops_the_health_reads(
-    monkeypatch, clock
-):
-    """Value: protects=the identification pass, which can reach a stalled
-    controller first (at start, or every 600s when its cache expires), marks
-    it as the health pass does; fails_when=only the health read trips the
-    breaker, so the identification pass waits 30s + 2s for each disk behind
-    the controller; why_new=every other stall test times out in the health
-    pass first; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    reads, _logged = _host(monkeypatch, STALL_SCAN, _stalled_bus0)
-
-    smart_storage._compute_storage_identification()
-    assert reads == ["/dev/sda", "megaraid,0 /dev/bus/0"]
-
-    # The health pass of the same tick reads through no controller...
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == ["/dev/sda"]
-
-    # ...and the next one through every controller but the stalled one.
-    clock.t += 60
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == ["/dev/sda", "megaraid,0 /dev/bus/1"]
-
-
-def test_a_controller_that_answers_again_is_read_whole(monkeypatch, clock):
-    """Value: protects=after the backoff, a controller that answers has every
-    disk behind it read again; fails_when=the stall mark is never cleared, or
-    is checked against the wrong clock; why_new=new behaviour; seam=none;
-    no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    stalled = {"bus0": True}
-
-    def answer(target):
-        if target.endswith("/dev/bus/0") and stalled["bus0"]:
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return _stalled_bus0(target.replace("/dev/bus/0", "/dev/bus/1"))
-
-    reads, _logged = _host(monkeypatch, STALL_SCAN, answer)
-    smart_storage._compute_storage_health()
-    stalled["bus0"] = False
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-    reads.clear()
-
-    health = smart_storage._compute_storage_health()
-
-    assert [entry["device"] for entry in health] == [
-        "sda",
-        "bus0-megaraid0",
-        "bus0-megaraid1",
-        "bus0-megaraid2",
-        "bus1-megaraid0",
-    ]
-    assert smart_storage._stalled_controllers == {}
-
-
-def test_a_disk_off_any_controller_that_times_out_stops_no_other_read(
-    monkeypatch, clock
-):
-    """Value: protects=a timed-out read of a disk read by its path leaves the
-    other disks, and its own next read, as before #376; fails_when=the
-    breaker keys on any timeout, so one slow /dev/sdX would hide other disks;
-    why_new=new behaviour; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    scan = "/dev/sda -d scsi # /dev/sda, SCSI device\n/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-
-    def answer(target):
-        if target == "/dev/sda":
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return _proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))
-
-    reads, logged = _host(monkeypatch, scan, answer)
-    assert [e["device"] for e in smart_storage._compute_storage_health()] == ["sdb"]
-    smart_storage._compute_storage_health()
-
-    assert reads == ["/dev/sda", "/dev/sdb", "/dev/sda", "/dev/sdb"]
-    assert smart_storage._stalled_controllers == {}
-    assert not [m for _level, m in logged if "did not answer in time" in m]
-
-
-def test_a_controller_read_that_fails_otherwise_stops_no_other_read(monkeypatch, clock):
-    """Value: protects=only a timeout trips the breaker: a read behind the
-    controller that fails otherwise (sudo refusal, a crash) leaves the other
-    disks behind it read; fails_when=any failure marks the controller
-    stalled; why_new=new behaviour; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-
-    def answer(target):
-        if target == "megaraid,0 /dev/bus/0":
-            return OSError("sudo: a password is required")
-        return _stalled_bus0(target.replace("/dev/bus/0", "/dev/bus/1"))
-
-    reads, _logged = _host(monkeypatch, STALL_SCAN, answer)
-
-    health = smart_storage._compute_storage_health()
-
-    assert [entry["device"] for entry in health] == [
-        "sda",
-        "bus0-megaraid1",
-        "bus0-megaraid2",
-        "bus1-megaraid0",
-    ]
-    assert smart_storage._stalled_controllers == {}
-
-
-JBOD_HOSTS = {"/dev/sdb": "0", "/dev/sdc": "0"}
-
-JBOD_SCAN = (
-    "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-    "/dev/sdc -d scsi # /dev/sdc, SCSI device\n"
-    "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    "/dev/bus/0 -d megaraid,1 # /dev/bus/0 [megaraid_disk_01], SCSI device\n"
-    "/dev/bus/0 -d megaraid,2 # /dev/bus/0 [megaraid_disk_02], SCSI device\n"
-)
-
-
-def _jbod(target):
-    """sdb is the SATA SSD behind megaraid,0, sdc the SAS disk behind
-    megaraid,1 (the same serial numbers); megaraid,2 is in a RAID volume."""
-    if target in ("/dev/sdb", "megaraid,0 /dev/bus/0"):
-        return _proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))
-    if target in ("/dev/sdc", "megaraid,1 /dev/bus/0"):
-        return _proc(0, _megaraid_output("sas_hdd_megaraid.out"))
-    return _proc(0, _megaraid_output("sas_ssd_megaraid.out"))
-
-
-@pytest.mark.parametrize(
-    "compute",
-    [
-        smart_storage._compute_storage_health,
-        smart_storage._compute_storage_identification,
-    ],
-)
-def test_a_disk_passed_through_to_the_system_is_reported_once(monkeypatch, compute):
-    """Value: protects=a JBOD/HBA disk listed both as /dev/sdX and behind the
-    controller ships one entry, under its /dev/sdX name (ATA and SCSI serial
-    spellings); fails_when=both entries ship (two disks, two alerts when it
-    fails), or the plain one is dropped; why_new=new behaviour; seam=none;
-    no_claim=a real JBOD scan (built from the PERC captures: smartd's
-    "same identity" check is what shows smartctl lists such a disk twice)."""
-    _host(monkeypatch, JBOD_SCAN, _jbod, JBOD_HOSTS)
-
-    entries = compute()
-
-    assert [entry["device"] for entry in entries] == ["sdb", "sdc", "bus0-megaraid2"]
-
-
-@pytest.mark.parametrize(
-    "sdb, expected",
-    [
-        # sdb's read printed no serial number: nothing tells it is the same disk.
-        (_proc(2, PERC_VIRTUAL_DISK), ["sdb", "bus0-megaraid0"]),
-        # sdb's read failed: the disk behind the controller is its only entry.
-        (RuntimeError("smartctl crashed"), ["bus0-megaraid0"]),
-        # Another disk: another serial number.
-        (_proc(0, _megaraid_output("sas_hdd_megaraid.out")), ["sdb", "bus0-megaraid0"]),
-    ],
-)
-def test_a_disk_behind_the_controller_is_kept_unless_proven_the_same(
-    monkeypatch, sdb, expected
-):
-    """Value: protects=the MegaRAID entry is left out only when a disk read by
-    its path printed the same serial number; fails_when=a missing or failed
-    plain read hides the disk behind the controller; why_new=new behaviour;
-    seam=none; no_claim=none beyond protects."""
-    scan = (
-        "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    )
-
-    def answer(target):
-        if target == "/dev/sdb":
-            return sdb
-        return _proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))
-
-    _host(monkeypatch, scan, answer, JBOD_HOSTS)
-
-    health = smart_storage._compute_storage_health()
-
-    assert [entry["device"] for entry in health] == expected
-
-
-def test_a_serial_number_counts_for_the_pass_that_read_it(monkeypatch):
-    """Value: protects=each pass compares the identities its own reads
-    printed; fails_when=a serial number from an earlier pass leaves out a
-    disk behind the controller (a replaced disk whose read prints none);
-    why_new=new behaviour; seam=none; no_claim=none beyond protects."""
-    scan = (
-        "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    )
-    serial = {"printed": True}
-
-    def answer(target):
-        out = _megaraid_output("sata_ssd_perc_h730p.out")
-        if target != "/dev/sdb" and not serial["printed"]:
-            out = out.replace("Serial Number:    TESTSERIAL000001\n", "")
-            out = out.replace("LU WWN Device Id: 5 00a075 000000001\n", "")
-        return _proc(0, out)
-
-    _host(monkeypatch, scan, answer, JBOD_HOSTS)
-    assert [e["device"] for e in smart_storage._compute_storage_health()] == ["sdb"]
-    serial["printed"] = False
-
-    health = smart_storage._compute_storage_health()
-
-    assert [entry["device"] for entry in health] == ["sdb", "bus0-megaraid0"]
-
-
-BUS0_SCAN = (
-    "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    "/dev/bus/0 -d megaraid,1 # /dev/bus/0 [megaraid_disk_01], SCSI device\n"
-    "/dev/bus/0 -d megaraid,2 # /dev/bus/0 [megaraid_disk_02], SCSI device\n"
-)
 
 FAILED_SATA_SSD = _megaraid_output("sata_ssd_perc_h730p.out").replace(
     "test result: PASSED", "test result: FAILED!"
 )
 
 
-def _one_disk_never_answers(slow, verdicts=None):
-    """Every disk on bus 0 answers but slow, which times out; verdicts maps a
-    target to the output it answers (the PASSED SATA SSD otherwise)."""
-
-    def answer(target):
-        if target == slow:
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return _proc(
-            0, (verdicts or {}).get(target, _megaraid_output("sata_ssd_perc_h730p.out"))
-        )
-
-    return answer
-
-
-def test_a_slow_disk_on_an_answering_controller_hides_no_other_disk(monkeypatch, clock):
-    """Value: protects=a disk that times out while its controller answered
-    other reads is the only one left out, for CONTROLLER_STALL_BACKOFF, and is
-    read after the others once it is retried; fails_when=one dying drive in
-    error recovery makes the whole controller read as stalled, so the healthy
-    disks behind it go unreported for as long as it stays slow; why_new=pass-2
-    review finding (red team, Codex); seam=none; no_claim=none beyond
-    protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    reads, logged = _host(
-        monkeypatch, BUS0_SCAN, _one_disk_never_answers("megaraid,1 /dev/bus/0")
-    )
-
-    first = smart_storage._compute_storage_health()
-    # The pass stops reading through the controller at its first timeout.
-    assert reads == ["megaraid,0 /dev/bus/0", "megaraid,1 /dev/bus/0"]
-    assert [entry["device"] for entry in first] == ["bus0-megaraid0"]
-    assert (
-        "error",
-        "smartctl: bus0-megaraid1 did not answer in time while /dev/bus/0"
-        " answered other reads: it is not read for 120s",
-    ) in logged
-    assert smart_storage._stalled_controllers == {}
-
-    clock.t += 60
-    reads.clear()
-    second = smart_storage._compute_storage_health()
-    assert reads == ["megaraid,0 /dev/bus/0", "megaraid,2 /dev/bus/0"]
-    assert [entry["device"] for entry in second] == ["bus0-megaraid0", "bus0-megaraid2"]
-
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == [
-        "megaraid,0 /dev/bus/0",
-        "megaraid,2 /dev/bus/0",
-        "megaraid,1 /dev/bus/0",
-    ]
-
-
-def test_a_slow_disk_that_answers_again_is_read_in_its_place(monkeypatch, clock):
-    """Value: protects=a disk that timed out and then answers is read in scan
-    order again; fails_when=it stays at the end for good, behind every disk
-    its controller reads; why_new=pass-2 review fix; seam=none; no_claim=none
-    beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    slow = {"on": True}
-    healthy = _one_disk_never_answers(None)
-
-    def answer(target):
-        if slow["on"] and target == "megaraid,0 /dev/bus/0":
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return healthy(target)
-
-    reads, _logged = _host(monkeypatch, BUS0_SCAN, answer)
-    smart_storage._compute_storage_health()
-    slow["on"] = False
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-    smart_storage._compute_storage_health()
-    clock.t += 60
-    reads.clear()
-
-    smart_storage._compute_storage_health()
-
-    assert reads == [
-        "megaraid,0 /dev/bus/0",
-        "megaraid,1 /dev/bus/0",
-        "megaraid,2 /dev/bus/0",
-    ]
-
-
-def test_a_read_smartctl_answered_with_an_error_counts_as_an_answer(monkeypatch, clock):
-    """Value: protects=a controller that answered a read with an error (the
-    identification read raises on a non-zero exit) is not taken for stalled
-    when another disk behind it then times out; fails_when=only a clean
-    answer counts, so one dying disk next to a disk smartctl cannot read
-    stops every read through the controller; why_new=pass-2 review fix;
-    seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    slow = _one_disk_never_answers("megaraid,1 /dev/bus/0")
-
-    def answer(target):
-        if target == "megaraid,0 /dev/bus/0":
-            return subprocess.CalledProcessError(2, ["smartctl"], PERC_VIRTUAL_DISK)
-        return slow(target)
-
-    _host(monkeypatch, BUS0_SCAN, answer)
-
-    smart_storage._compute_storage_identification()
-
-    assert smart_storage._stalled_controllers == {}
-    assert list(smart_storage._slow_disks) == [
-        smart_storage.parse_scan_line("/dev/bus/0 -d megaraid,1")
-    ]
-
-
-def test_a_slow_first_disk_does_not_hide_a_failing_one_for_good(monkeypatch, clock):
-    """Value: protects=when the first disk behind a controller never answers,
-    the retry after the backoff reads the others first, so a FAILED verdict
-    behind it reaches the server; fails_when=the retry reads the slow disk
-    first again and takes the controller for stalled every time (Codex
-    reproduced 7 retries over 912s that never read the failing disk);
-    why_new=pass-2 review finding; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    answer = _one_disk_never_answers(
-        "megaraid,0 /dev/bus/0", {"megaraid,1 /dev/bus/0": FAILED_SATA_SSD}
-    )
-    reads, _logged = _host(monkeypatch, BUS0_SCAN, answer)
-
-    assert smart_storage._compute_storage_health() == []
-    assert reads == ["megaraid,0 /dev/bus/0"]
-    assert "/dev/bus/0" in smart_storage._stalled_controllers
-
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-    reads.clear()
-    health = smart_storage._compute_storage_health()
-
-    assert reads == [
-        "megaraid,1 /dev/bus/0",
-        "megaraid,2 /dev/bus/0",
-        "megaraid,0 /dev/bus/0",
-    ]
-    assert [(e["device"], e["smart_overall_health"]) for e in health] == [
-        ("bus0-megaraid1", "FAILED!"),
-        ("bus0-megaraid2", "PASSED"),
-    ]
-    # The controller answered: only the slow disk is left out now.
-    assert "/dev/bus/0" not in smart_storage._stalled_controllers
-    clock.t += 60
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == ["megaraid,1 /dev/bus/0", "megaraid,2 /dev/bus/0"]
-
-
-def test_a_dying_disk_passed_through_costs_one_timeout_a_pass(monkeypatch, clock):
-    """Value: protects=a passed-through disk read both as /dev/sdX and behind
-    its controller, which times out on both paths, costs at most one timed-out
-    read per pass, and the tick that reads identification and health together
-    one; fails_when=the /dev/sdX on the controller's SCSI host is not counted
-    as behind it, so the start-up tick waits 32s three times (sdb, its
-    MegaRAID path, sdb again: 96s, past WatchdogSec=90, Codex's finding);
-    why_new=pass-2 review finding; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-
-    def answer(target):
-        if target in ("/dev/sdb", "megaraid,0 /dev/bus/0"):
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return _jbod(target)
-
-    reads, _logged = _host(monkeypatch, JBOD_SCAN, answer, JBOD_HOSTS)
-    timeouts = []
-    for _tick in range(8):
-        smart_storage.smart_storage_identification()
-        smart_storage.smart_storage_health()
-        timeouts.append(sum(r in ("/dev/sdb", "megaraid,0 /dev/bus/0") for r in reads))
-        reads.clear()
-        clock.t += 60
-
-    assert max(timeouts) == 1
-    # The other disks keep being read, and identified once the
-    # identification cached at the start-up stall expires.
-    health = smart_storage._compute_storage_health()
-    assert [entry["device"] for entry in health] == ["sdc", "bus0-megaraid2"]
-    clock.t += 600 - 8 * 60
-    identification = smart_storage.smart_storage_identification()
-    assert [entry["device"] for entry in identification] == ["sdc", "bus0-megaraid2"]
-
-
-@pytest.mark.parametrize(
-    "plain",
-    [
-        # The same SAS SSD read both ways: no serial number, its world wide name.
-        _megaraid_output("sas_ssd_megaraid.out"),
-        # A SATA SSD read through a SCSI translation layer by its path: its
-        # world wide name in the SCSI words.
-        _megaraid_output("sas_ssd_megaraid.out").replace(
-            "0x5002538000000003", "0x500a075000000001"
-        ),
-    ],
-)
-def test_a_disk_with_no_serial_number_is_known_by_its_world_wide_name(
-    monkeypatch, plain
-):
-    """Value: protects=a passed-through disk whose reads print no serial
-    number is still reported once, matched on its LU WWN (ATA) / Logical Unit
-    id (SCSI); fails_when=the real Samsung SAS SSD capture, which prints no
-    serial, ships twice (Codex replayed it); why_new=pass-2 review finding;
-    seam=none; no_claim=none beyond protects."""
+def test_a_disk_passed_through_is_reported_under_both_names(monkeypatch):
+    """Value: protects=a disk the controller passes through (JBOD), listed by
+    --scan as /dev/sdb and behind the controller, ships one entry under each
+    name, each with the verdict its own read found, so a FAILED either read
+    finds reaches the server; fails_when=one of the two entries is dropped,
+    or one read's verdict is copied over the other's; why_new=round 4 moved
+    the JBOD dedup to its own issue; seam=run_privileged; no_claim=a disk
+    counted once (the dedup issue)."""
     scan = (
         "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
         "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
     )
-    behind = (
-        _megaraid_output("sas_ssd_megaraid.out")
-        if "0x5002538000000003" in plain
-        else _megaraid_output("sata_ssd_perc_h730p.out").replace(
-            "Serial Number:    TESTSERIAL000001\n", ""
-        )
-    )
-
     _host(
         monkeypatch,
         scan,
-        lambda t: _proc(0, plain if t == "/dev/sdb" else behind),
-        JBOD_HOSTS,
-    )
-
-    health = smart_storage._compute_storage_health()
-
-    assert [entry["device"] for entry in health] == ["sdb"]
-
-
-@pytest.mark.parametrize(
-    "hosts, scan_extra",
-    [
-        # sdb is on no SCSI host sysfs shows (an NVMe namespace, a USB disk).
-        ({}, ""),
-        # sdb is on another MegaRAID controller.
-        (
-            {"/dev/sdb": "1"},
-            "/dev/bus/1 -d megaraid,0 # /dev/bus/1 [megaraid_disk_00], SCSI device\n",
+        lambda t: _proc(
+            0,
+            (
+                FAILED_SATA_SSD
+                if t == "megaraid,0 /dev/bus/0"
+                else _megaraid_output("sata_ssd_perc_h730p.out")
+            ),
         ),
-    ],
-)
-def test_a_serial_number_on_another_controller_proves_nothing(
-    monkeypatch, hosts, scan_extra
-):
-    """Value: protects=only a disk on the same controller can stand for a
-    MegaRAID entry; fails_when=an unrelated disk printing the same (or a
-    placeholder) serial number hides a FAILED disk behind the controller
-    (Codex reproduced it with /dev/nvme0); why_new=pass-2 review finding;
-    seam=none; no_claim=none beyond protects."""
-    scan = (
-        "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-        + scan_extra
-    )
-
-    def answer(target):
-        if target == "megaraid,0 /dev/bus/0":
-            return _proc(0, FAILED_SATA_SSD)
-        return _proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))
-
-    _host(monkeypatch, scan, answer, hosts)
-
-    health = smart_storage._compute_storage_health()
-
-    assert ("bus0-megaraid0", "FAILED!") in [
-        (e["device"], e["smart_overall_health"]) for e in health
-    ]
-
-
-def test_a_verdict_only_the_controller_read_found_is_kept(monkeypatch):
-    """Value: protects=when the path read of a passed-through disk printed its
-    identity but no SMART data, the entry under its /dev/sdX name carries
-    what the read through the controller found, a FAILED verdict included;
-    fails_when=the MegaRAID entry is dropped whole and the only failure
-    verdict with it (Codex's finding); why_new=pass-2 review finding;
-    seam=none; no_claim=a real path read that stops after its information
-    section (built by cutting the capture there)."""
-    scan = (
-        "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    )
-    info_only = _megaraid_output("sata_ssd_perc_h730p.out").split(
-        "=== START OF READ SMART DATA SECTION ==="
-    )[0]
-
-    _host(
-        monkeypatch,
-        scan,
-        lambda t: _proc(0, info_only if t == "/dev/sdb" else FAILED_SATA_SSD),
-        JBOD_HOSTS,
     )
 
     health = smart_storage._compute_storage_health()
 
     assert [(e["device"], e["smart_overall_health"]) for e in health] == [
-        ("sdb", "FAILED!")
-    ]
-    assert health[0]["temperature_celsius"] == 27
-
-
-def test_a_timeout_in_identification_holds_for_the_health_pass_of_its_tick(
-    monkeypatch, clock
-):
-    """Value: protects=the health pass right after an identification pass
-    that timed out reads, through any controller, only the disks that
-    identification just read (a FAILED one included), and a later health
-    pass, or one after a cached identification, reads them all;
-    fails_when=a tick waits on a second timeout (the other path of a dying
-    passed-through disk, another stalled controller), a FAILED disk read
-    seconds earlier is left out of health (the fresh reviewer's B1), or the
-    hold outlives its tick; why_new=off-panel review finding; seam=none;
-    no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    scan = BUS0_SCAN + (
-        "/dev/bus/1 -d megaraid,0 # /dev/bus/1 [megaraid_disk_00], SCSI device\n"
-    )
-    answer = _one_disk_never_answers(
-        "megaraid,1 /dev/bus/0", {"megaraid,0 /dev/bus/0": FAILED_SATA_SSD}
-    )
-    reads, _logged = _host(monkeypatch, scan, answer)
-
-    smart_storage._compute_storage_identification()
-    assert reads == ["megaraid,0 /dev/bus/0", "megaraid,1 /dev/bus/0"]
-    reads.clear()
-    health = smart_storage._compute_storage_health()
-
-    assert reads == ["megaraid,0 /dev/bus/0"]
-    assert [(e["device"], e["smart_overall_health"]) for e in health] == [
-        ("bus0-megaraid0", "FAILED!")
-    ]
-
-    # The next tick (identification cached): every disk but the slow one.
-    clock.t += 60
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == [
-        "megaraid,0 /dev/bus/0",
-        "megaraid,2 /dev/bus/0",
-        "megaraid,0 /dev/bus/1",
+        ("sdb", "PASSED"),
+        ("bus0-megaraid0", "FAILED!"),
     ]
 
 
-def test_a_timeout_ends_the_reads_through_every_controller(monkeypatch, clock):
-    """Value: protects=once a read through one controller timed out, no read
-    through another starts in that pass, so stalled controllers cost one
-    timeout per pass, not one each; fails_when=three stalled controllers cost
-    96s in one identification pass (both reviewers' finding); why_new=off-panel
-    review finding; seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    scan = "".join(
-        f"/dev/bus/{h} -d megaraid,0 # /dev/bus/{h} [megaraid_disk_00], SCSI device\n"
-        for h in range(3)
+def test_a_disk_listed_twice_by_the_scan_is_read_once(monkeypatch):
+    """Value: protects=two scan lines naming one disk (two 3SNIC sssraid disks
+    on one /dev/bsg node, read without their option) give one entry, read
+    once; fails_when=the name is listed and read twice, and the rotation
+    counts one disk as two; why_new=round-3 codex blocker 3; seam=run_privileged;
+    no_claim=sssraid disks read with their option (still not, as before #376)."""
+    scan = (
+        "/dev/bsg/sssraid0 -d sssraid,0,1 # /dev/bsg/sssraid0 [sssraid_disk_00_01], SCSI device\n"
+        "/dev/bsg/sssraid0 -d sssraid,0,2 # /dev/bsg/sssraid0 [sssraid_disk_00_02], SCSI device\n"
+        "/dev/sda -d scsi # /dev/sda, SCSI device\n"
     )
     reads, _logged = _host(
-        monkeypatch, scan, lambda t: subprocess.TimeoutExpired(["smartctl"], 30)
-    )
-
-    smart_storage._compute_storage_identification()
-    smart_storage._compute_storage_health()
-
-    assert reads == ["megaraid,0 /dev/bus/0"]
-    # The next passes reach the other controllers, one timeout at a time.
-    clock.t += 60
-    reads.clear()
-    smart_storage._compute_storage_health()
-    assert reads == ["megaraid,0 /dev/bus/1"]
-
-
-def test_two_slow_disks_do_not_keep_a_third_unread(monkeypatch, clock):
-    """Value: protects=disks whose reads timed out are retried the one that
-    timed out longest ago first, so a disk that timed out once and recovered
-    is read again even while another keeps timing out first; fails_when=two
-    suspects keep their scan order, the first stalls the controller at every
-    retry and the recovered FAILED disk behind it is never read again (Codex
-    reproduced 6 retries over 1260s); why_new=off-panel review finding;
-    seam=none; no_claim=none beyond protects."""
-    monkeypatch.setattr(smart_storage, "time", clock)
-    scan = (
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-        "/dev/bus/0 -d megaraid,1 # /dev/bus/0 [megaraid_disk_01], SCSI device\n"
-    )
-    hung = {"megaraid,0 /dev/bus/0", "megaraid,1 /dev/bus/0"}
-
-    def answer(target):
-        if target in hung:
-            return subprocess.TimeoutExpired(["smartctl"], 30)
-        return _proc(0, FAILED_SATA_SSD)
-
-    reads, _logged = _host(monkeypatch, scan, answer)
-    smart_storage._compute_storage_health()  # disk 0 times out first
-    clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-    smart_storage._compute_storage_health()  # disk 1, read first, times out
-    hung.discard("megaraid,1 /dev/bus/0")
-    seen = []
-    for _tick in range(6):
-        clock.t += smart_storage.CONTROLLER_STALL_BACKOFF
-        seen += [e["device"] for e in smart_storage._compute_storage_health()]
-
-    assert "bus0-megaraid1" in seen
-
-
-def _sata(serial="TESTSERIAL000001", wwn="5 00a075 000000001", verdict="PASSED"):
-    """The PERC SATA SSD capture with its identity and verdict replaced."""
-    return (
-        _megaraid_output("sata_ssd_perc_h730p.out")
-        .replace("TESTSERIAL000001", serial)
-        .replace("5 00a075 000000001", wwn)
-        .replace("test result: PASSED", f"test result: {verdict}")
-    )
-
-
-@pytest.mark.parametrize("failed", ["/dev/sdb", "megaraid,0 /dev/bus/0"])
-def test_a_failure_either_path_reads_is_the_disk_s_verdict(monkeypatch, failed):
-    """Value: protects=when the read by path says PASSED and the read through
-    the controller says FAILED for the same disk, its entry says FAILED;
-    fails_when=the merge keeps the path read's verdict and the failure never
-    reaches the server (both off-panel reviewers); why_new=off-panel review
-    finding; seam=none; no_claim=none beyond protects."""
-    scan = (
-        "/dev/sdb -d scsi # /dev/sdb, SCSI device\n"
-        "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
-    )
-    _host(
-        monkeypatch,
-        scan,
-        lambda t: _proc(0, _sata(verdict="FAILED!") if t == failed else _sata()),
-        JBOD_HOSTS,
+        monkeypatch, scan, lambda t: _proc(0, _megaraid_output("sas_hdd_megaraid.out"))
     )
 
     health = smart_storage._compute_storage_health()
 
-    assert [(e["device"], e["smart_overall_health"]) for e in health] == [
-        ("sdb", "FAILED!")
-    ]
-
-
-@pytest.mark.parametrize(
-    "outputs, expected",
-    [
-        # A placeholder serial number shared by two drives behind the
-        # controller: only the world wide name tells sdb's twin.
-        (
-            {
-                "/dev/sdb": _sata("PLACEHOLDER", "5 00a075 000000001"),
-                "megaraid,0 /dev/bus/0": _sata("PLACEHOLDER", "5 00a075 000000001"),
-                "megaraid,1 /dev/bus/0": _sata(
-                    "PLACEHOLDER", "5 00a075 000000002", "FAILED!"
-                ),
-            },
-            [("sdb", "PASSED"), ("bus0-megaraid1", "FAILED!")],
-        ),
-        # The same serial number, another world wide name: another drive.
-        (
-            {
-                "/dev/sdb": _sata("SAME", "5 00a075 000000001"),
-                "megaraid,0 /dev/bus/0": _sata("SAME", "5 00a075 000000002", "FAILED!"),
-                "megaraid,1 /dev/bus/0": _sata("OTHER", "5 00a075 000000003"),
-            },
-            [
-                ("sdb", "PASSED"),
-                ("bus0-megaraid0", "FAILED!"),
-                ("bus0-megaraid1", "PASSED"),
-            ],
-        ),
-        # Two drives read by path print the serial number megaraid,0 does.
-        (
-            {
-                "/dev/sdb": _sata("SAME", "5 00a075 000000001"),
-                "/dev/sdc": _sata("SAME", "5 00a075 000000002"),
-                "megaraid,0 /dev/bus/0": _sata("SAME", "", "FAILED!"),
-                "megaraid,1 /dev/bus/0": _sata("OTHER", "5 00a075 000000003"),
-            },
-            [
-                ("sdb", "PASSED"),
-                ("sdc", "PASSED"),
-                ("bus0-megaraid0", "FAILED!"),
-                ("bus0-megaraid1", "PASSED"),
-            ],
-        ),
-        # Two drives behind the controller print the serial number sdb does
-        # and no world wide name.
-        (
-            {
-                "/dev/sdb": _sata("SAME", ""),
-                "megaraid,0 /dev/bus/0": _sata("SAME", ""),
-                "megaraid,1 /dev/bus/0": _sata("SAME", "", "FAILED!"),
-            },
-            [
-                ("sdb", "PASSED"),
-                ("bus0-megaraid0", "PASSED"),
-                ("bus0-megaraid1", "FAILED!"),
-            ],
-        ),
-        # megaraid,0's serial number names sdb and its world wide name sdc.
-        (
-            {
-                "/dev/sdb": _sata("SAME", ""),
-                "/dev/sdc": _sata("OTHER", "5 00a075 000000009"),
-                "megaraid,0 /dev/bus/0": _sata("SAME", "5 00a075 000000009", "FAILED!"),
-            },
-            [("sdb", "PASSED"), ("sdc", "PASSED"), ("bus0-megaraid0", "FAILED!")],
-        ),
-    ],
-)
-def test_an_identity_two_drives_share_proves_nothing(monkeypatch, outputs, expected):
-    """Value: protects=a MegaRAID entry is merged into a /dev/sdX only on an
-    identity each side alone printed on the controller, and never against a
-    differing world wide name; fails_when=a placeholder serial number folds a
-    distinct FAILED drive into a healthy one (Codex reproduced it);
-    why_new=off-panel review finding; seam=none; no_claim=none beyond
-    protects."""
-    scan = "".join(
-        (
-            f"{t.split()[-1]} -d {t.split()[0]} # x, SCSI device\n"
-            if " " in t
-            else f"{t} -d scsi # {t}, SCSI device\n"
-        )
-        for t in outputs
-    )
-    _host(
-        monkeypatch,
-        scan,
-        lambda t: _proc(0, outputs[t]),
-        {"/dev/sdb": "0", "/dev/sdc": "0"},
-    )
-
-    health = smart_storage._compute_storage_health()
-
-    assert [(e["device"], e["smart_overall_health"]) for e in health] == expected
-
-
-def test_a_disk_is_on_the_controller_its_scsi_host_is(monkeypatch):
-    """Value: protects=a /dev/sdX is read as behind /dev/bus/<H> exactly when
-    sysfs puts it on SCSI host H and the scan lists that controller;
-    fails_when=a disk on another host, or one sysfs does not place, is taken
-    for one behind the controller; why_new=new behaviour; seam=none;
-    no_claim=a real sysfs (realpath is mocked)."""
-    links = {
-        "/sys/block/sdb/device": (
-            "/sys/devices/pci0000:00/0000:00:02.0/0000:03:00.0/host0/target0:0:8/0:0:8:0"
-        ),
-        "/sys/block/sdc/device": (
-            "/sys/devices/pci0000:00/0000:00:1f.2/ata1/host3/target3:0:0/3:0:0:0"
-        ),
-    }
-    monkeypatch.setattr(smart_storage, "_scsi_host", REAL_SCSI_HOST)
-    monkeypatch.setattr(
-        smart_storage.os.path, "realpath", lambda path: links.get(path, path)
-    )
-    devices = [
-        smart_storage.plain_device("/dev/sdb"),
-        smart_storage.plain_device("/dev/sdc"),
-        smart_storage.plain_device("/dev/nvme0"),
-        smart_storage.parse_scan_line("/dev/bus/0 -d megaraid,0"),
-    ]
-
-    smart_storage._begin_pass(devices)
-
-    assert smart_storage._pass_controllers == {
-        devices[0]: "/dev/bus/0",
-        devices[3]: "/dev/bus/0",
-    }
-    # With no controller listed, sysfs is not read at all.
-    monkeypatch.setattr(smart_storage.os.path, "realpath", None)
-    smart_storage._begin_pass(devices[:3])
-    assert smart_storage._pass_controllers == {}
+    assert [entry["device"] for entry in health] == ["sssraid0", "sda"]
+    assert reads == ["/dev/sda", "/dev/bsg/sssraid0"]
 
 
 def test_every_megaraid_fixture_names_its_source():
@@ -3228,3 +2465,358 @@ def test_every_megaraid_fixture_names_its_source():
     assert len(outputs) == 5
     for name in outputs:
         assert f"| `{name}` |" in readme
+
+
+def _timed_host(monkeypatch, clock, scan, answer, scan_seconds=0.1):
+    """A host on clock where each call takes time: answer(target) is (seconds,
+    output) for a disk read, and the scan takes scan_seconds. A call slower
+    than its timeout raises TimeoutExpired at its timeout + 2s, as
+    run_privileged does. The sudo probes answer at once (they run before the
+    read deadline, see TODOS.md). Returns the calls, as (target, start,
+    timeout)."""
+    monkeypatch.setattr(smart_storage, "time", clock)
+    monkeypatch.setattr(cache_mod, "time", clock)
+    monkeypatch.setattr(smart_storage, "_sudo_probe", lambda args: "smartctl 7.1")
+    calls = []
+
+    def run(cmd, timeout, text=False, **_kwargs):
+        target = "--scan" if cmd[-1] == "--scan" else _read_target(cmd)
+        calls.append((target, clock.t, timeout))
+        if target == "--scan":
+            seconds, output = scan_seconds, scan
+        else:
+            seconds, output = answer(target)
+        if seconds > timeout:
+            clock.t += timeout + 2
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        clock.t += seconds
+        # A read asks for text (text=True), the scan for bytes, as each does.
+        return _proc(0, output if text else output.encode())
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    return calls
+
+
+TWO_CONTROLLERS = (
+    "/dev/sdz -d scsi # /dev/sdz, SCSI device\n"
+    "/dev/bus/0 -d megaraid,0 # /dev/bus/0 [megaraid_disk_00], SCSI device\n"
+    "/dev/bus/0 -d megaraid,1 # /dev/bus/0 [megaraid_disk_01], SCSI device\n"
+    "/dev/bus/0 -d megaraid,2 # /dev/bus/0 [megaraid_disk_02], SCSI device\n"
+    "/dev/bus/1 -d megaraid,0 # /dev/bus/1 [megaraid_disk_00], SCSI device\n"
+)
+TWO_CONTROLLERS_NAMES = [
+    "sdz",
+    "bus0-megaraid0",
+    "bus0-megaraid1",
+    "bus0-megaraid2",
+    "bus1-megaraid0",
+]
+# The order the passes read them in: by name.
+TWO_CONTROLLERS_ORDER = sorted(TWO_CONTROLLERS_NAMES)
+PASSED_SSD = _megaraid_output("sata_ssd_perc_h730p.out")
+
+
+@pytest.mark.parametrize("scan_seconds", [29, 60], ids=["slow scan", "scan times out"])
+def test_when_every_read_times_out_a_pass_ends_within_64s(
+    monkeypatch, clock, scan_seconds
+):
+    """Value: protects=with every disk read timing out (four disks behind two
+    MegaRAID controllers and a /dev/sdX), and the scan slow or timing out,
+    each identification and health pass ends within its scan's 32s plus
+    READ_DEADLINE + 2s (64s, under WatchdogSec=90), every read started with a
+    timeout that ends by then, and every disk the scan saw is listed;
+    fails_when=a read keeps its own 30s timeout (five disks: 160s), or a
+    pass reads past the deadline; why_new=the lead's round-4 bound;
+    seam=run_privileged; no_claim=the sudo probes, which run before the
+    deadline as on main (TODOS.md)."""
+    calls = _timed_host(
+        monkeypatch, clock, TWO_CONTROLLERS, lambda t: (60, ""), scan_seconds
+    )
+    bound = 32 + smart_storage.READ_DEADLINE + 2
+
+    # Each tick runs identification then health, as collectors.py does: the
+    # first tick's identification pass reads (health sends []), the next
+    # ticks' health passes read (identification comes from its cache).
+    for tick in range(3):
+        start = clock.t
+        calls.clear()
+        smart_storage.smart_storage_identification()
+        health = smart_storage.smart_storage_health()
+
+        assert calls
+        assert clock.t - start <= bound
+        for _target, started, timeout in calls:
+            assert started + timeout + 2 <= start + bound
+        if tick and scan_seconds < 30:
+            assert [entry["device"] for entry in health] == TWO_CONTROLLERS_NAMES
+            assert all(len(entry) == 1 for entry in health)
+        clock.t = start + 60
+
+
+def test_a_disk_not_read_before_the_deadline_is_listed_without_a_verdict(
+    monkeypatch, clock
+):
+    """Value: protects=a disk the deadline leaves unread is listed with its
+    name alone (the server keeps its last verdict), and the others keep their
+    verdicts; fails_when=an unread disk is left out of the list, which the
+    server reads as the whole set and drops its stored FAILED; why_new=the
+    lead's round-4 rule; seam=run_privileged; no_claim=none beyond protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (14, PASSED_SSD))
+    logged = []
+    monkeypatch.setattr(
+        smart_storage, "log", lambda msg, level="info": logged.append((level, msg))
+    )
+
+    health = smart_storage.smart_storage_health()
+
+    # Read in name order from the first: two 14s reads fit in 30s, a third
+    # gets the 1.9s left and times out, the last two are not started.
+    assert [(e["device"], e.get("smart_overall_health")) for e in health] == [
+        ("sdz", None),
+        ("bus0-megaraid0", "PASSED"),
+        ("bus0-megaraid1", "PASSED"),
+        ("bus0-megaraid2", None),
+        ("bus1-megaraid0", None),
+    ]
+    # The two disks past the deadline are not started, and the log says so.
+    assert len(calls) == 1 + 3
+    assert (
+        "error",
+        "smartctl: the 30s to read the disks are spent:"
+        " 2 disk(s) not read this time, from bus1-megaraid0",
+    ) in logged
+
+
+def test_each_pass_starts_one_disk_further_in_name_order(monkeypatch, clock):
+    """Value: protects=pass k starts at the disk at k mod N of the disks
+    sorted by name, whatever the scan's order, and each disk then gets the
+    full 30s; fails_when=passes start at the scan's first disk, follow the
+    scan's order, or move by what the last pass read; why_new=the lead's
+    round-4 fairness rule; seam=run_privileged; no_claim=none beyond
+    protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (60, ""))
+    firsts = []
+    for _tick in range(2 * len(TWO_CONTROLLERS_NAMES)):
+        calls.clear()
+        smart_storage.smart_storage_health()
+        target, _started, timeout = calls[1]
+        firsts.append(target)
+        assert timeout == pytest.approx(30)
+        clock.t += 60
+
+    targets = {
+        "sdz": "/dev/sdz",
+        "bus0-megaraid0": "megaraid,0 /dev/bus/0",
+        "bus0-megaraid1": "megaraid,1 /dev/bus/0",
+        "bus0-megaraid2": "megaraid,2 /dev/bus/0",
+        "bus1-megaraid0": "megaraid,0 /dev/bus/1",
+    }
+    assert firsts == [targets[name] for name in TWO_CONTROLLERS_ORDER] * 2
+
+
+@pytest.mark.parametrize(
+    "others, shuffle",
+    [
+        (lambda t: (60, ""), False),
+        (lambda t: (60, ""), True),
+        (lambda t: (29, PASSED_SSD), False),
+    ],
+    ids=["others time out", "others time out, scan order changes", "others slow"],
+)
+def test_a_failing_disk_is_read_within_as_many_passes_as_there_are_disks(
+    monkeypatch, clock, others, shuffle
+):
+    """Value: protects=the FAILED disk behind the second controller, which
+    needs 5s, is read within 5 passes (5 disks) whatever the four others do,
+    even when the scan lists them in another order every pass; fails_when=
+    the start follows what the last pass reached, the scan's order, or a read
+    clipped by the deadline counts as read, so the FAILED disk is never
+    first (round-3 blockers 1 and 4); why_new=the lead's round-4 fairness
+    rule; seam=run_privileged; no_claim=none beyond protects."""
+    lines = TWO_CONTROLLERS.splitlines(keepends=True)
+
+    def answer(target):
+        if target == "megaraid,0 /dev/bus/1":
+            return 5, FAILED_SATA_SSD
+        return others(target)
+
+    _timed_host(monkeypatch, clock, "", answer)
+    verdicts = []
+    for tick in range(len(lines)):
+        scan = "".join(lines[tick:] + lines[:tick]) if shuffle else "".join(lines)
+        monkeypatch.setattr(
+            smart_storage, "list_storage_devices", lambda s=scan: _parse_scan(s)
+        )
+        health = smart_storage.smart_storage_health()
+        assert sorted(e["device"] for e in health) == TWO_CONTROLLERS_ORDER
+        verdicts += [
+            e.get("smart_overall_health")
+            for e in health
+            if e["device"] == "bus1-megaraid0"
+        ]
+        clock.t += 60
+
+    assert "FAILED!" in verdicts
+    # Slow reads that answer give their verdicts (text, as smartctl prints).
+    others_read = {
+        e.get("smart_overall_health") for e in health if e["device"] != "bus1-megaraid0"
+    }
+    assert ("PASSED" in others_read) == (others("x")[0] < 30)
+
+
+def _parse_scan(scan):
+    return [d for d in map(smart_storage.parse_scan_line, scan.splitlines()) if d]
+
+
+def test_a_disk_after_a_slow_one_is_read_with_its_full_timeout(monkeypatch, clock):
+    """Value: protects=a FAILED disk needing 15s, read after a 20s disk on
+    most passes (so with 10s left, a timeout), is first once every 3 passes
+    and then read; fails_when=the start skips a disk whose read the deadline
+    clipped (round-3 Claude reviewer blocker); why_new=the lead's round-4
+    fairness rule; seam=run_privileged; no_claim=none beyond protects."""
+    scan = "".join(
+        f"/dev/{n} -d scsi # /dev/{n}, SCSI device\n" for n in ("sda", "sdb", "sdc")
+    )
+    seconds = {"/dev/sda": 20, "/dev/sdb": 15, "/dev/sdc": 1}
+
+    def answer(target):
+        return seconds[target], FAILED_SATA_SSD if target == "/dev/sdb" else PASSED_SSD
+
+    _timed_host(monkeypatch, clock, scan, answer)
+    verdicts = []
+    for _tick in range(3):
+        health = smart_storage.smart_storage_health()
+        verdicts.append(health[1].get("smart_overall_health"))
+        clock.t += 60
+
+    assert verdicts.count("FAILED!") >= 1
+
+
+def test_the_health_pass_does_not_read_in_a_tick_identification_read(
+    monkeypatch, clock
+):
+    """Value: protects=in a tick whose identification pass read the disks
+    (its 600s cache expired), the health pass sends [] without a scan or a
+    read, so the tick stays within one pass's 64s; the next tick reads, and
+    so does every tick where identification came from its cache;
+    fails_when=identification and health both read in one tick (128s with
+    every read timing out); why_new=the lead's round-4 bound; seam=
+    run_privileged; no_claim=none beyond protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (1, PASSED_SSD))
+
+    smart_storage.smart_storage_identification()
+    calls.clear()
+    assert smart_storage.smart_storage_health() == []
+    assert calls == []
+
+    clock.t += 60
+    smart_storage.smart_storage_identification()  # from its cache
+    health = smart_storage.smart_storage_health()
+    assert {e["smart_overall_health"] for e in health} == {"PASSED"}
+
+
+def test_the_health_pass_is_paced_from_its_start(monkeypatch, clock):
+    """Value: protects=the health pass reads at most once in 45s, measured
+    from one pass's START, and sends [] in between; a pass that took its
+    whole 64s is read again on the next 60s tick; fails_when=the pace counts
+    from the end of the pass, so a slow pass skips every other tick, or the
+    pass reads on every 5s tick; why_new=the lead's round-4 rules;
+    seam=run_privileged; no_claim=none beyond protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_CONTROLLERS, lambda t: (60, ""), 29)
+
+    smart_storage.smart_storage_health()
+    clock.t = 1000.0 + 44
+    calls.clear()
+    assert smart_storage.smart_storage_health() == []
+    assert calls == []
+
+    clock.t = 1000.0 + 60
+    smart_storage.smart_storage_health()
+    assert calls[0][0] == "--scan"
+
+
+def test_the_nvme_probe_runs_before_the_read_deadline(monkeypatch, clock):
+    """Value: protects=on a host whose scan lists an NVMe controller, the
+    `nvme version` probe runs before the read deadline opens, so the time it
+    takes is not taken from the reads; a host without one never probes;
+    fails_when=the probe runs inside the reads (its sudo questions are not
+    bounded by the deadline); why_new=the lead's round-4 rule on the sudo
+    probes; seam=nvme_cli_available; no_claim=the probe's own time (TODOS.md)."""
+    _timed_host(
+        monkeypatch,
+        clock,
+        "/dev/nvme0 -d nvme # /dev/nvme0, NVMe device\n",
+        lambda t: (1, _nvme_smartctl_proc().stdout),
+    )
+    opened = []
+    real_read_pass = smart_storage._read_pass
+    monkeypatch.setattr(
+        smart_storage,
+        "_read_pass",
+        lambda *a: opened.append(clock.t) or real_read_pass(*a),
+    )
+
+    def probe():
+        clock.t += 20
+        return False
+
+    monkeypatch.setattr(smart_storage, "nvme_cli_available", probe)
+    start = clock.t
+    smart_storage.smart_storage_health()
+    assert opened == [start + 0.1 + 20]
+
+    probe_calls = []
+    monkeypatch.setattr(
+        smart_storage, "nvme_cli_available", lambda: probe_calls.append(1)
+    )
+    _timed_host(
+        monkeypatch,
+        clock,
+        "/dev/sda -d scsi # /dev/sda, SCSI device\n",
+        lambda t: (1, PASSED_SSD),
+    )
+    smart_storage._compute_storage_health()
+    assert probe_calls == []
+
+
+@pytest.mark.parametrize(
+    "left, expected", [(None, 30), (45, 30), (12, 12), (1, 1), (0.9, None)]
+)
+def test_a_call_gets_what_is_left_before_the_deadline(
+    monkeypatch, clock, left, expected
+):
+    """Value: protects=a call gets min(30s, what is left) and none starts with
+    under a second left; fails_when=a call keeps its 30s past the deadline, or
+    starts with a sliver of time and times out for nothing; why_new=the lead's
+    round-4 bound; seam=time.monotonic; no_claim=none beyond protects."""
+    deadline = None if left is None else clock.t + left
+
+    assert smart_storage._timeout(deadline) == expected
+
+
+def test_no_read_starts_past_the_deadline(monkeypatch, clock):
+    """Value: protects=the smartctl reads and nvme smart-log are not run with
+    under a second left before the deadline; fails_when=they run with their
+    own 30s; why_new=the lead's round-4 bound; seam=run_privileged;
+    no_claim=none beyond protects."""
+    monkeypatch.setattr(smart_storage, "time", clock)
+    monkeypatch.setattr(
+        smart_storage, "run_privileged", mock.Mock(side_effect=AssertionError)
+    )
+    spent = clock.t + 0.5
+
+    assert smart_storage.get_storage_info(_dev("/dev/sda"), deadline=spent) is None
+    assert smart_storage.get_storage_identification(_dev("/dev/sda"), spent) is None
+
+    enhanced = mock.Mock(return_value={})
+    monkeypatch.setattr(smart_storage, "get_nvme_enhanced_info", enhanced)
+
+    def run(cmd, timeout, **_kwargs):
+        clock.t += 25
+        return _nvme_smartctl_proc()
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, clock.t + 30)
+    smart_storage.get_storage_info(_dev("/dev/nvme0"), lambda: True, clock.t + 25.5)
+
+    enhanced.assert_called_once_with("/dev/nvme0", 5)
