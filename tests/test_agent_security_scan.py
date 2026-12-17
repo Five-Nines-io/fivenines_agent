@@ -239,19 +239,19 @@ def test_rhel_host_sends_nothing_when_rpm_output_is_untrustworthy(
 
 
 # The Debian-family half of the RHEL pair above. Shape-accurate
-# `dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n'` output (the
-# format before #3251 added the Source column, which the reader still reads) from
+# `dpkg-query -W -f 'R\t${db:Status-Status}\t${Package}\t${Version}\n'` output
+# (records without the Source column #3251 added, which the reader still reads) from
 # an Ubuntu 24.04 host: two live kernel ABIs, a removed-but-not-purged third
 # one, a config-files row from an `apt remove nginx-common`, and a package
 # caught mid-apt-run in triggers-pending.
 UBUNTU_DPKG_QUERY_OUTPUT = (
-    "installed\tbash\t5.2.21-2ubuntu4\n"
-    "config-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
-    "installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
-    "config-files\tnginx-common\t1.24.0-2ubuntu7\n"
-    "triggers-pending\tman-db\t2.12.0-4build2\n"
-    "installed\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
-    "installed\topenssl\t3.0.13-0ubuntu3.4\n"
+    "R\tinstalled\tbash\t5.2.21-2ubuntu4\n"
+    "R\tconfig-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
+    "R\tinstalled\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
+    "R\tconfig-files\tnginx-common\t1.24.0-2ubuntu7\n"
+    "R\ttriggers-pending\tman-db\t2.12.0-4build2\n"
+    "R\tinstalled\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
+    "R\tinstalled\topenssl\t3.0.13-0ubuntu3.4\n"
 )
 
 
@@ -367,7 +367,7 @@ def test_debian_host_sends_nothing_when_dpkg_output_is_untrustworthy(
     )
     mock_run.return_value = MagicMock(
         returncode=0,
-        stdout=b"installed\tbash\t5.2.21-2\nreinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
+        stdout=b"R\tinstalled\tbash\t5.2.21-2\nR\treinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
     )
     send_fn = MagicMock()
 

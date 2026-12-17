@@ -1,16 +1,16 @@
-installed	bash	5.2.37-2+b10	bash (5.2.37-2)
-installed	bsdutils	1:2.41.5-0+deb13u1	util-linux (2.41.5-0+deb13u1)
-installed	libldb2	2:2.11.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
-installed	libssl3t64	3.5.9-1~deb13u1	openssl
-installed	libtalloc2	2:2.6.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
-installed	libtalloc2	2:2.6.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
-installed	openssl	3.5.9-1~deb13u1	
-config-files	telnet	0.17+2.6-3+deb13u3	inetutils (2:2.6-3+deb13u3)
-installed	vendor-agent	2.0-1	vendor-agent (2.0_rc1)
-installed	vendor-empty	1.0-1	vendor ()
-installed	vendor-epoch	1.0-1	vendor (1:)
-installed	vendor-folded	3.1-1	
+R	installed	bash	5.2.37-2+b10	bash (5.2.37-2)
+R	installed	bsdutils	1:2.41.5-0+deb13u1	util-linux (2.41.5-0+deb13u1)
+R	installed	libldb2	2:2.11.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
+R	installed	libssl3t64	3.5.9-1~deb13u1	openssl
+R	installed	libtalloc2	2:2.6.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
+R	installed	libtalloc2	2:2.6.0+samba4.22.11+dfsg-0+deb13u3	samba (2:4.22.11+dfsg-0+deb13u3)
+R	installed	openssl	3.5.9-1~deb13u1	
+R	config-files	telnet	0.17+2.6-3+deb13u3	inetutils (2:2.6-3+deb13u3)
+R	installed	vendor-agent	2.0-1	vendor-agent (2.0_rc1)
+R	installed	vendor-empty	1.0-1	vendor ()
+R	installed	vendor-epoch	1.0-1	vendor (1:)
+R	installed	vendor-folded	3.1-1	
  vendor (3.0-1)
-installed	vendor-tab	4.1-1	vendor	(4.0-1)
-installed	vendor-tools	3.1-1	vendor
+R	installed	vendor-tab	4.1-1	vendor	(4.0-1)
+R	installed	vendor-tools	3.1-1	vendor
  (3.0-1)

@@ -163,7 +163,18 @@ _DPKG_STATUS_ABSENT = frozenset({"not-installed", "config-files"})
 # dpkg-query print "version ... has bad syntax" and exit 2 for the WHOLE
 # listing, where this format lists every package and leaves that one without a
 # source.
-_DPKG_QUERYFORMAT = "${db:Status-Status}\t${Package}\t${Version}\t${Source}\n"
+#
+# Each record opens with the literal _DPKG_RECORD field, so the reader tells a
+# record from the rest of a folded Source by structure alone: a record line
+# starts with "R\t", a fold line with a space or a tab, and anything else is a
+# broken read. Without it, a record whose status rendered empty would start
+# with a tab and read as a fold, and the package would vanish from a list that
+# still looked complete.
+_DPKG_RECORD = "R"
+_DPKG_RECORD_PREFIX = _DPKG_RECORD + "\t"
+_DPKG_QUERYFORMAT = (
+    _DPKG_RECORD_PREFIX + "${db:Status-Status}\t${Package}\t${Version}\t${Source}\n"
+)
 
 # A binary versioned unlike its source (#3251): Debian 13's libldb2 is
 # 2:2.11.0+samba4.22.11+dfsg-0+deb13u3, built from samba 2:4.22.11+dfsg-0+deb13u3,
@@ -240,7 +251,8 @@ _DPKG_STATUS_MISSING = "<empty>"
 def _parse_dpkg_line(line):
     """STATUS<TAB>NAME<TAB>VERSION<TAB>SOURCE -> (status, name, version, source).
 
-    SOURCE is the raw Source field (_DPKG_QUERYFORMAT), returned as printed and
+    *line* is a record without its _DPKG_RECORD_PREFIX, which the caller
+    checks and removes. SOURCE is the raw Source field (_DPKG_QUERYFORMAT), returned as printed and
     judged by source_identity alone: everything after the third tab, tabs
     included, so a Source carrying a tab costs its own pair, never the read.
     The pre-#3251 line without it (STATUS<TAB>NAME<TAB>VERSION) is still read,
@@ -344,7 +356,8 @@ def _get_packages_dpkg():
     # and U+2029. Each would have cost the whole read for one package's
     # Source, so lines end at \n alone and an undecodable byte becomes U+FFFD,
     # which no source name or version admits (that package keeps no pair).
-    # ${db:Status-Status}, ${Package} and ${Version} are dpkg-validated ASCII.
+    # The binary's own name and version get no such leniency: a U+FFFD there
+    # fails the read, as the strict decode did before #3251 (see the loop).
     stdout = result.stdout.decode("utf-8", errors="replace")
     if result.returncode != 0:
         # !r for the same reason as the rejected-line message: dpkg-query quotes
@@ -355,15 +368,20 @@ def _get_packages_dpkg():
         stderr = result.stderr.decode("utf-8", errors="replace")
         log(f"dpkg-query failed: {stderr[:_LOG_LINE_CHARS]!r}", "error")
         return []
+    # Every record ends with a newline, so output that does not is cut short,
+    # and its last record (or its Source) with it.
+    if stdout and not stdout.endswith("\n"):
+        _log_rejected_dpkg_line("output not newline-terminated", stdout[-200:])
+        return []
     packages = {}
     # deb822 folds a field over lines that start with a space or a tab, and
     # dpkg-query prints a folded Source as it is stored, newlines included
     # (measured on 1.22.22: `Source:` with its value on the next line prints an
-    # empty first line). So after a line that carried the Source column, a line
-    # starting with whitespace is the rest of that Source: it is skipped, and the
-    # package it belongs to keeps no pair. Never read as a package of its own:
-    # dpkg prints every record from its status word, and a Source is whatever a
-    # .deb's control file says.
+    # empty first line). So after a record that carried the Source column, a
+    # line starting with whitespace is the rest of that Source: it is skipped,
+    # and the package it belongs to keeps no pair. Never read as a package of
+    # its own: every record starts with _DPKG_RECORD_PREFIX, which no fold line
+    # can, and a line that is neither fails the read.
     folding = False
     folded_key = None
     for line in stdout.split("\n"):
@@ -384,13 +402,25 @@ def _get_packages_dpkg():
                 entry.pop("source_version", None)
                 folded_key = None
             continue
-        parsed = _parse_dpkg_line(line)
+        if not line.startswith(_DPKG_RECORD_PREFIX):
+            _log_rejected_dpkg_line("malformed line", line)
+            return []
+        parsed = _parse_dpkg_line(line.removeprefix(_DPKG_RECORD_PREFIX))
         if parsed is None:
             _log_rejected_dpkg_line("malformed line", line)
             return []
         status, name, version, source = parsed
         folding = source is not None
         folded_key = None
+        # Only the Source column is decoded leniently. dpkg-query prints a
+        # Version holding a byte outside its grammar with a warning and exit 0
+        # (measured on 1.22.22), and its U+FFFD would ship as a version the
+        # package does not have. The read fails instead, as it did before
+        # #3251 when the whole output was decoded strictly: never this one
+        # package skipped, which would read as removed and resolve its findings.
+        if "\ufffd" in name or "\ufffd" in version:
+            _log_rejected_dpkg_line("undecodable byte in name or version", line)
+            return []
         # A status outside dpkg's closed vocabulary means dpkg is not answering
         # the question we asked. Keeping the line would put a package of unknown
         # provenance on the CVE surface and dropping it would delete findings,

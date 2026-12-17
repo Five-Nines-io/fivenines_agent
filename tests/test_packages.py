@@ -141,7 +141,7 @@ def _dpkg_result(returncode=0, stdout="", stderr=""):
 def test_get_packages_dpkg_success(mock_run, mock_env):
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="installed\topenssl\t3.0.11-1\ninstalled\tzlib\t1.2.13\n",
+        stdout="R\tinstalled\topenssl\t3.0.11-1\nR\tinstalled\tzlib\t1.2.13\n",
     )
     result = _get_packages_dpkg()
     assert result == [
@@ -154,7 +154,7 @@ def test_get_packages_dpkg_success(mock_run, mock_env):
         "dpkg-query",
         "-W",
         "-f",
-        "${db:Status-Status}\t${Package}\t${Version}\t${Source}\n",
+        "R\t${db:Status-Status}\t${Package}\t${Version}\t${Source}\n",
     ]
     assert args[1]["timeout"] == 30
 
@@ -169,9 +169,9 @@ def test_get_packages_dpkg_drops_removed_but_not_purged(mock_run, mock_env):
     mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
-            "installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
-            "config-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
-            "config-files\tnginx-common\t1.24.0-2ubuntu7\n"
+            "R\tinstalled\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
+            "R\tconfig-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
+            "R\tconfig-files\tnginx-common\t1.24.0-2ubuntu7\n"
         ),
     )
     assert _get_packages_dpkg() == [
@@ -193,9 +193,9 @@ def test_get_packages_dpkg_keeps_both_versions_of_a_multiarch_pair(
     mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
-            "installed\tlibc6\t2.36-9+deb12u7\n"
-            "config-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
-            "installed\tlibc6\t2.36-9+deb12u3\n"
+            "R\tinstalled\tlibc6\t2.36-9+deb12u7\n"
+            "R\tconfig-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
+            "R\tinstalled\tlibc6\t2.36-9+deb12u3\n"
         ),
     )
     assert _get_packages_dpkg() == [
@@ -215,7 +215,7 @@ def test_get_packages_dpkg_drops_a_versionless_line_on_status_first(
     so checking it earlier would fail every read on a host carrying one."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="not-installed\ttelnet\t\ninstalled\tbash\t5.2.21-2\n",
+        stdout="R\tnot-installed\ttelnet\t\nR\tinstalled\tbash\t5.2.21-2\n",
     )
     assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
 
@@ -249,7 +249,7 @@ def test_get_packages_dpkg_keeps_every_state_whose_files_are_on_disk(
     the disk, for as long as the host stays broken -- a false all-clear, which
     is the one direction this must never fail in."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout=f"{status}\topenssl\t3.0.11-1\n"
+        returncode=0, stdout=f"R\t{status}\topenssl\t3.0.11-1\n"
     )
     assert _get_packages_dpkg() == [{"name": "openssl", "version": "3.0.11-1"}]
 
@@ -266,7 +266,7 @@ def test_get_packages_dpkg_drops_the_two_states_with_no_files(
     not."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout=f"{status}\topenssl\t3.0.11-1\ninstalled\tbash\t5.2.21-2\n",
+        stdout=f"R\t{status}\topenssl\t3.0.11-1\nR\tinstalled\tbash\t5.2.21-2\n",
     )
     assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
 
@@ -296,10 +296,10 @@ def test_get_packages_dpkg_drops_known_non_installed_states_silently(
         returncode=0,
         stdout=(
             "".join(
-                f"config-files\tlinux-image-6.8.0-{abi}-generic\t6.8.0-{abi}.{abi}\n"
+                f"R\tconfig-files\tlinux-image-6.8.0-{abi}-generic\t6.8.0-{abi}.{abi}\n"
                 for abi in range(31, 42)
             )
-            + "installed\tbash\t5.2.21-2\n"
+            + "R\tinstalled\tbash\t5.2.21-2\n"
         ),
     )
     start_log_capture()
@@ -323,7 +323,7 @@ def test_get_packages_dpkg_asks_for_the_status_word_not_the_triplet(
     indistinguishable from any other, so asserting on a mocked line proves
     nothing. Assert the request instead."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="installed\tcontainerd.io\t1.7.24-1\n"
+        returncode=0, stdout="R\tinstalled\tcontainerd.io\t1.7.24-1\n"
     )
     assert _get_packages_dpkg() == [{"name": "containerd.io", "version": "1.7.24-1"}]
     queryformat = mock_run.call_args[0][0][3]
@@ -338,7 +338,7 @@ def test_get_packages_dpkg_aborts_on_a_full_status_triplet(mock_run, mock_env):
     the triplet -- outside dpkg's vocabulary, so the read fails loudly and the
     host goes quiet, rather than shipping a manufactured empty set."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="hold ok installed\tcontainerd.io\t1.7.24-1\n"
+        returncode=0, stdout="R\thold ok installed\tcontainerd.io\t1.7.24-1\n"
     )
     assert _get_packages_dpkg() == []
 
@@ -355,7 +355,7 @@ def test_get_packages_dpkg_normalizes_whitespace_around_every_field(
     since the server matches advisories on that string and the delta hash is
     computed from it."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="  installed \t openssl \t 3.0.11-1 \n"
+        returncode=0, stdout="R\t  installed \t openssl \t 3.0.11-1 \n"
     )
     assert _get_packages_dpkg() == [{"name": "openssl", "version": "3.0.11-1"}]
 
@@ -376,17 +376,17 @@ def test_get_packages_dpkg_pins_the_locale(mock_run, mock_env):
     [
         # A dropped field: what a dpkg that did not know ${db:Status-Status}
         # would print if it dropped the field instead of failing.
-        "openssl\t3.0.11-1\n",
+        "R\topenssl\t3.0.11-1\n",
         # The status field rendered empty.
-        "\topenssl\t3.0.11-1\n",
+        "R\t\topenssl\t3.0.11-1\n",
         # An empty package name.
-        "installed\t\t3.0.11-1\n",
+        "R\tinstalled\t\t3.0.11-1\n",
         # A status outside dpkg's closed vocabulary: keeping the line would put
         # a package of unknown provenance on the CVE surface, dropping it would
         # delete findings, so neither guess is made.
-        "reinstreq\topenssl\t3.0.11-1\n",
+        "R\treinstreq\topenssl\t3.0.11-1\n",
         # A present status with no version.
-        "installed\topenssl\t\n",
+        "R\tinstalled\topenssl\t\n",
     ],
 )
 @patch("fivenines_agent.packages.get_clean_env", return_value={})
@@ -412,7 +412,7 @@ def test_get_packages_dpkg_row_with_all_fields_empty_is_not_silently_skipped(
     because strip() takes tabs, and the surviving lines would then ship as a
     short list -- the one failure /packages turns into deleted findings."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="installed\tbash\t5.2.21-2\n\t\t\n"
+        returncode=0, stdout="R\tinstalled\tbash\t5.2.21-2\nR\t\t\t\n"
     )
     assert _get_packages_dpkg() == []
 
@@ -432,7 +432,7 @@ def test_get_packages_dpkg_unrecognized_status_aborts_it_does_not_skip_the_line(
     would delete the findings for whatever we failed to account for."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="reinstreq\topenssl\t3.0.11-1\ninstalled\tbash\t5.2.21-2\n",
+        stdout="R\treinstreq\topenssl\t3.0.11-1\nR\tinstalled\tbash\t5.2.21-2\n",
     )
     start_log_capture()
     try:
@@ -455,7 +455,7 @@ def test_get_packages_dpkg_on_disk_row_without_a_version_aborts_the_read(
     The companion row AFTER it proves the read stopped rather than skipping."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="installed\topenssl\t\ninstalled\tbash\t5.2.21-2\n",
+        stdout="R\tinstalled\topenssl\t\nR\tinstalled\tbash\t5.2.21-2\n",
     )
     start_log_capture()
     try:
@@ -475,7 +475,7 @@ def test_get_packages_dpkg_whitespace_only_version_aborts_the_read(mock_run, moc
     package name."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="installed\topenssl\t   \ninstalled\tbash\t5.2.21-2\n",
+        stdout="R\tinstalled\topenssl\t   \nR\tinstalled\tbash\t5.2.21-2\n",
     )
     assert _get_packages_dpkg() == []
 
@@ -485,7 +485,7 @@ def test_get_packages_dpkg_whitespace_only_version_aborts_the_read(mock_run, moc
     [
         # Too few fields: the shape check in _parse_dpkg_line.
         (
-            "openssl\t3.0.11-1\n",
+            "R\topenssl\t3.0.11-1\n",
             "malformed line",
             ["unrecognized status", "on-disk package with no version"],
         ),
@@ -496,7 +496,7 @@ def test_get_packages_dpkg_whitespace_only_version_aborts_the_read(mock_run, moc
         # not support our format string", "dpkg grew a state", "this package
         # database is damaged" -- and it is the one cause with a known fix.
         (
-            "\topenssl\t3.0.11-1\n",
+            "R\t\topenssl\t3.0.11-1\n",
             "dpkg too old",
             [
                 "unrecognized status",
@@ -505,12 +505,12 @@ def test_get_packages_dpkg_whitespace_only_version_aborts_the_read(mock_run, moc
             ],
         ),
         (
-            "reinstreq\topenssl\t3.0.11-1\n",
+            "R\treinstreq\topenssl\t3.0.11-1\n",
             "unrecognized status",
             ["malformed line", "on-disk package with no version"],
         ),
         (
-            "installed\topenssl\t\n",
+            "R\tinstalled\topenssl\t\n",
             "on-disk package with no version",
             ["malformed line", "unrecognized status"],
         ),
@@ -550,7 +550,7 @@ def test_get_packages_dpkg_discards_read_rather_than_shipping_a_prefix(
     """The lines BEFORE the bad one are discarded too, not sent as a short
     list."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="installed\tbash\t5.2.21-2\nopenssl\t3.0.11-1\n"
+        returncode=0, stdout="R\tinstalled\tbash\t5.2.21-2\nR\topenssl\t3.0.11-1\n"
     )
     assert _get_packages_dpkg() == []
 
@@ -662,7 +662,7 @@ def test_get_packages_dpkg_empty_lines(mock_run, mock_env):
 @patch("fivenines_agent.packages.subprocess.run")
 def test_get_packages_dpkg_blank_lines_are_tolerated(mock_run, mock_env):
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout="\ninstalled\tbash\t5.2.21-2\n\n"
+        returncode=0, stdout="\nR\tinstalled\tbash\t5.2.21-2\n\n"
     )
     assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
 
@@ -678,7 +678,7 @@ def test_get_packages_dpkg_trusts_a_read_that_warned_on_stderr(mock_run, mock_en
     database by hand. The exit code and the parse are the gates, not stderr."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="installed\tbash\t5.2.21-2\n",
+        stdout="R\tinstalled\tbash\t5.2.21-2\n",
         stderr="dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 4\n",
     )
     assert _get_packages_dpkg() == [{"name": "bash", "version": "5.2.21-2"}]
@@ -1084,12 +1084,12 @@ def test_get_installed_packages_dpkg_end_to_end_excludes_removed_packages(
     mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
-            "installed\topenssl\t3.0.13-0ubuntu3.4\n"
-            "config-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
-            "installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
-            "installed\tbash\t5.2.21-2ubuntu4\n"
-            "config-files\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
-            "installed\tlinux-image-6.8.0-49-generic\t6.8.0-49.49\n"
+            "R\tinstalled\topenssl\t3.0.13-0ubuntu3.4\n"
+            "R\tconfig-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
+            "R\tinstalled\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
+            "R\tinstalled\tbash\t5.2.21-2ubuntu4\n"
+            "R\tconfig-files\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
+            "R\tinstalled\tlinux-image-6.8.0-49-generic\t6.8.0-49.49\n"
         ),
     )
 
@@ -1346,6 +1346,146 @@ def test_live_dpkg_query_aborts_on_its_own_source_fields(tmp_path):
     assert "bad syntax" in result.stderr
 
 
+# A status stanza whose Version carries a byte outside dpkg's grammar (0xff),
+# and dpkg-query's output for it with the agent's format, recorded with Debian
+# 13's dpkg-query 1.22.22 on 2026-12-17 (Ubuntu 22.04's 1.21.23 prints the same
+# bytes): dpkg only WARNS ("invalid character in version number"), prints the
+# raw byte and exits 0.
+_BAD_VERSION_STATUS = (
+    b"Package: badver\nStatus: install ok installed\nMaintainer: m\n"
+    b"Description: d\nArchitecture: amd64\nVersion: 1.0\xff-1\n\n"
+    b"Package: good\nStatus: install ok installed\nMaintainer: m\n"
+    b"Description: d\nArchitecture: amd64\nVersion: 1.0-1\n\n"
+)
+_BAD_VERSION_OUTPUT = (
+    b"R\tinstalled\tbadver\t1.0\xff-1\t\nR\tinstalled\tgood\t1.0-1\t\n"
+)
+
+
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_bad_byte_in_a_binary_version_fails_the_read(
+    mock_run, mock_env
+):
+    """Only the Source column is decoded leniently. A binary version dpkg
+    printed with a byte that is not UTF-8 would otherwise ship as `1.0\ufffd-1`,
+    a version the package does not have. The read fails, as it did before
+    #3251 when the whole output was decoded strictly, and the package is never
+    skipped alone: missing from /packages, it would read as removed and its
+    findings would resolve."""
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=_BAD_VERSION_OUTPUT)
+    start_log_capture()
+    try:
+        assert _get_packages_dpkg() == []
+        errors = stop_log_capture()
+    finally:
+        stop_log_capture()
+    assert len(errors) == 1
+    assert "undecodable byte in name or version" in errors[0]
+
+
+@pytest.mark.skipif(_LIVE_DPKG_QUERY is None, reason="no dpkg-query on PATH")
+def test_live_dpkg_query_prints_a_bad_version_byte_and_exits_0(tmp_path):
+    """The recording above is what dpkg itself prints for that stanza: re-asked
+    of this machine's dpkg-query, with the agent's format and environment."""
+    admindir = tmp_path / "dpkg"
+    (admindir / "updates").mkdir(parents=True)
+    (admindir / "info").mkdir()
+    (admindir / "available").write_text("")
+    (admindir / "status").write_bytes(_BAD_VERSION_STATUS)
+    result = subprocess.run(
+        [_LIVE_DPKG_QUERY, "--admindir", str(admindir), "-W", "-f", _DPKG_QUERYFORMAT],
+        capture_output=True,
+        timeout=30,
+        env=get_clean_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == _BAD_VERSION_OUTPUT
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [b"R\tinstalled\tbad\xffname\t1.0-1\t\n", b"R\tinstalled\tok\t1.0\xff\n"],
+)
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_a_bad_byte_fails_the_read_in_either_field(
+    mock_run, mock_env, stdout
+):
+    """The name too (dpkg itself refuses that one, exiting non-zero), and on a
+    line without the Source column."""
+    mock_run.return_value = _dpkg_result(
+        returncode=0, stdout=stdout + b"R\tinstalled\tbash\t5.2.21-2\t\n"
+    )
+    assert _get_packages_dpkg() == []
+
+
+@pytest.mark.parametrize(
+    "stdout, reason",
+    [
+        # A record whose status rendered empty, after a record that carried the
+        # Source column: without the record prefix, its leading tab made it
+        # read as the rest of that Source, and the package vanished from a
+        # list that still looked complete.
+        (
+            "R\tinstalled\tfoo\t1.0\t\nR\t\tbaz\t3\t\nR\tinstalled\tok\t2.0\t\n",
+            "dpkg too old",
+        ),
+        # The same record without the prefix is no record of the agent's format.
+        (
+            "R\tinstalled\tfoo\t1.0\t\ninstalled\tbaz\t3\t\n",
+            "malformed line",
+        ),
+        # A whitespace-led line after a record without the Source column is no
+        # fold either: there is no Source for it to continue.
+        ("R\tinstalled\tfoo\t1.0\n \tbaz\t3\n", "malformed line"),
+    ],
+)
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_tells_a_record_from_a_fold_by_its_prefix(
+    mock_run, mock_env, stdout, reason
+):
+    """Every record opens with "R\t" and a fold line with a space or a tab, so
+    the read stays fail-closed by the parser's own structure, whatever dpkg
+    prints."""
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
+    start_log_capture()
+    try:
+        assert _get_packages_dpkg() == []
+        errors = stop_log_capture()
+    finally:
+        stop_log_capture()
+    assert len(errors) == 1
+    assert reason in errors[0]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        # Cut inside a record's Source: every field it kept is well-formed.
+        "R\tinstalled\tbash\t5.2.37-2+b10\tbash (5.2.37-2)\n"
+        "R\tinstalled\tlibldb2\t2:2.11.0+samba4.22.11+dfsg-0+deb13u3\tsamba (2:4.2",
+        # Cut right after a whole record's last field.
+        "R\tinstalled\tbash\t5.2.21-2\t",
+    ],
+)
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_get_packages_dpkg_output_cut_short_fails_the_read(mock_run, mock_env, stdout):
+    """Every record ends with a newline, so output that does not end with one
+    lost its end, and the records before the cut never ship as a short list."""
+    mock_run.return_value = _dpkg_result(returncode=0, stdout=stdout)
+    start_log_capture()
+    try:
+        assert _get_packages_dpkg() == []
+        errors = stop_log_capture()
+    finally:
+        stop_log_capture()
+    assert len(errors) == 1
+    assert "output not newline-terminated" in errors[0]
+
+
 @pytest.mark.parametrize(
     "source, version, expected",
     [
@@ -1425,25 +1565,25 @@ def test_source_identity_bounds_each_part_at_the_servers_200_characters():
     "stdout, expected",
     [
         # The pre-#3251 line, without the Source column, is still read.
-        ("installed\tbash\t5.2.21-2\n", [{"name": "bash", "version": "5.2.21-2"}]),
+        ("R\tinstalled\tbash\t5.2.21-2\n", [{"name": "bash", "version": "5.2.21-2"}]),
         # An empty Source column: no pair.
-        ("installed\tbash\t5.2.21-2\t\n", [{"name": "bash", "version": "5.2.21-2"}]),
+        ("R\tinstalled\tbash\t5.2.21-2\t\n", [{"name": "bash", "version": "5.2.21-2"}]),
         # Everything after the third tab is the Source, tabs included.
         (
-            "installed\tbash\t5.2.21-2\tbash\t(5.2.21-1)\textra\n",
+            "R\tinstalled\tbash\t5.2.21-2\tbash\t(5.2.21-1)\textra\n",
             [{"name": "bash", "version": "5.2.21-2"}],
         ),
         # A config-files package's folded Source is skipped with it.
         (
-            "config-files\ttelnet\t0.17\tinetutils\n (2:2.6-3)\n"
-            "installed\tbash\t5.2.21-2\n",
+            "R\tconfig-files\ttelnet\t0.17\tinetutils\n (2:2.6-3)\n"
+            "R\tinstalled\tbash\t5.2.21-2\n",
             [{"name": "bash", "version": "5.2.21-2"}],
         ),
         # The first row of a (name, version) is kept, pair included; a fold on
         # a later twin does not reach it.
         (
-            "installed\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\n"
-            "installed\tlibfoo1\t2.0-1+b1\tfoo\n (2.0-1)\n",
+            "R\tinstalled\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\n"
+            "R\tinstalled\tlibfoo1\t2.0-1+b1\tfoo\n (2.0-1)\n",
             [
                 {
                     "name": "libfoo1",
@@ -1455,13 +1595,13 @@ def test_source_identity_bounds_each_part_at_the_servers_200_characters():
         ),
         # A fold dpkg-query prints with a tab (measured): the same rule.
         (
-            "installed\ta\t1.0-1\tvendor\n\t(0.9)\ninstalled\tok\t2.0\t\n",
+            "R\tinstalled\ta\t1.0-1\tvendor\n\t(0.9)\nR\tinstalled\tok\t2.0\t\n",
             [{"name": "a", "version": "1.0-1"}, {"name": "ok", "version": "2.0"}],
         ),
         # After a line WITHOUT the Source column, a padded line is a package,
         # as it always was.
         (
-            "installed\tbash\t5.2.21-2\n  installed \t openssl \t 3.0.11-1 \n",
+            "R\tinstalled\tbash\t5.2.21-2\nR\t  installed \t openssl \t 3.0.11-1 \n",
             [
                 {"name": "bash", "version": "5.2.21-2"},
                 {"name": "openssl", "version": "3.0.11-1"},
@@ -1501,7 +1641,7 @@ def test_get_packages_dpkg_a_sources_bytes_never_cost_the_read(
     """A Source is a .deb's free text: whatever bytes it holds cost that
     package its pair, never the read of every package on the host."""
     mock_run.return_value = _dpkg_result(
-        stdout=b"installed\tb\t1.0-1\t" + source + b"\ninstalled\tok\t2.0\t\n"
+        stdout=b"R\tinstalled\tb\t1.0-1\t" + source + b"\nR\tinstalled\tok\t2.0\t\n"
     )
     assert _get_packages_dpkg() == [
         {"name": "b", "version": "1.0-1"},
@@ -1515,7 +1655,7 @@ def test_get_packages_dpkg_a_trailing_carriage_return_is_padding(mock_run, mock_
     """Read as bytes, a \r is part of the line, and around the Source it is
     whitespace like any other: stripped, as the server strips the image's."""
     mock_run.return_value = _dpkg_result(
-        stdout=b"installed\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\r\n"
+        stdout=b"R\tinstalled\tlibfoo1\t2.0-1+b1\tfoo (2.0-1)\r\n"
     )
     assert _get_packages_dpkg() == [
         {
@@ -1535,7 +1675,7 @@ def test_get_packages_dpkg_a_folded_source_never_forges_a_package(mock_run, mock
     here exactly like a package row -- they are the rest of that Source."""
     mock_run.return_value = _dpkg_result(
         returncode=0,
-        stdout="installed\tevil\t1.0\tevil (0.9)\n installed\tfake\t9.9\t\n",
+        stdout="R\tinstalled\tevil\t1.0\tevil (0.9)\n installed\tfake\t9.9\t\n",
     )
     assert _get_packages_dpkg() == [{"name": "evil", "version": "1.0"}]
 
@@ -1548,7 +1688,7 @@ def test_get_packages_dpkg_a_leading_continuation_is_still_a_malformed_line(
     """Nothing to continue before the first row: the line is judged as a row,
     and a row it is not."""
     mock_run.return_value = _dpkg_result(
-        returncode=0, stdout=" (1.0)\ninstalled\tbash\t5.2.21-2\t\n"
+        returncode=0, stdout=" (1.0)\nR\tinstalled\tbash\t5.2.21-2\t\n"
     )
     assert _get_packages_dpkg() == []
 
@@ -1837,10 +1977,10 @@ def test_get_packages_dpkg_collapses_multiarch_duplicates(mock_run, mock_env):
     mock_run.return_value = _dpkg_result(
         returncode=0,
         stdout=(
-            "installed\tlibc6\t2.36-9\n"
-            "installed\tzlib1g\t1:1.2.13\n"
-            "installed\tlibc6\t2.36-9\n"
-            "installed\tzlib1g\t1:1.2.13\n"
+            "R\tinstalled\tlibc6\t2.36-9\n"
+            "R\tinstalled\tzlib1g\t1:1.2.13\n"
+            "R\tinstalled\tlibc6\t2.36-9\n"
+            "R\tinstalled\tzlib1g\t1:1.2.13\n"
         ),
     )
     assert _get_packages_dpkg() == [
