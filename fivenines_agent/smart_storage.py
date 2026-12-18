@@ -2,10 +2,13 @@ import json
 import re
 import shutil
 import subprocess
+import time
+from typing import NamedTuple, Optional
 
 from fivenines_agent import sudo_refusals
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
+from fivenines_agent.scrub import log_safe
 from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
 
 
@@ -18,6 +21,59 @@ _cache = TTLCache()
 # fully escapes.) 30s matches the heaviest data collector (packages.py) and is
 # generous for slow-but-healthy drives.
 _DATA_SUBPROCESS_TIMEOUT = 30
+
+# A host behind a MegaRAID controller (#376) can list dozens of disks, each a
+# real read through the controller, and a stalled controller answers none of
+# them: 24 reads at 30s + 2s each would run far past WatchdogSec=90. So each
+# pass (identification, health) reads its disks one after another under ONE
+# deadline, READ_DEADLINE seconds after the scan: every smartctl and nvme-cli
+# call gets min(30s, what is left) and none starts with under
+# _MIN_CALL_SECONDS left (run_privileged gives a call up at its timeout + 2s).
+# A pass's scan (30s + 2s) and its reads (30s + 2s) end within 64s, whatever
+# the disks and controllers do. The sudo probes (smartctl --version, nvme
+# version) run before the deadline, as on main (see TODOS.md).
+READ_DEADLINE = 30
+_MIN_CALL_SECONDS = 1
+
+# How many passes of each kind ran. A pass reads its disks in name order (a
+# stable order, whatever the scan's) starting at the disk at count mod N, so
+# each of N disks is read FIRST, with the full 30s, once every N passes,
+# whatever the others do (slow, timing out, behind a stalled controller).
+_passes = {"identification": 0, "health": 0}
+
+# The health pass reads at most once in HEALTH_MIN_INTERVAL seconds, measured
+# from one pass's start to the next (main read it at most once a minute; the
+# server can push a 5s interval). It does not read in a tick whose
+# identification pass refreshed, from its probe on, a scan that timed out
+# included: the two would not fit under WatchdogSec=90 together (at most one
+# tick in ten minutes). In turn, the identification pass does not refresh
+# before a health pass has reached its reads since its last refresh
+# (_health_read): under an interval of 600s or more its cache expires every
+# tick, which would otherwise keep health from ever reading; it sends its last entries meanwhile. A tick whose health
+# pass does not read sends [], which the server reads as a failed report: it
+# keeps every disk's verdict.
+HEALTH_MIN_INTERVAL = 45
+_last_health_start: list = [None]
+_identified: list = [False]
+_health_read: list = [True]
+_last_identification: list = [[]]
+
+
+def _timeout(deadline):
+    """The timeout of a call made under deadline (see _read_pass; None for no
+    deadline): min(30s, what is left), or None when less than
+    _MIN_CALL_SECONDS is left and the call must not start. The first call
+    opens the deadline, READ_DEADLINE from then, and gets all of it."""
+    if deadline is None:
+        return _DATA_SUBPROCESS_TIMEOUT
+    if deadline[0] is None:
+        deadline[0] = time.monotonic() + READ_DEADLINE
+        return min(_DATA_SUBPROCESS_TIMEOUT, READ_DEADLINE)
+    left = deadline[0] - time.monotonic()
+    if left < _MIN_CALL_SECONDS:
+        return None
+    return min(_DATA_SUBPROCESS_TIMEOUT, left)
+
 
 # SMART attributes where normalized VALUE (0-100%) is more meaningful than RAW_VALUE
 # These typically represent wear/life percentages
@@ -390,6 +446,7 @@ def _sudo_probe(args, timeout=5):
         log(f"sudo -n {args[0]} probe failed: {e}", 'debug')
         return None
 
+
 def nvme_cli_available():
     """Whether nvme-cli is installed and runnable via passwordless sudo."""
     return _sudo_probe(["nvme", "version"]) is not None
@@ -404,9 +461,137 @@ def is_partition(device):
         return True
     return False
 
+
+# A disk behind a MegaRAID controller (#376: LSI / Broadcom MegaRAID, Dell
+# PERC, many Supermicro and Lenovo servers). `smartctl --scan` lists each one
+# on its controller's node, named only by the -d option smartctl needs to
+# reach it (smartmontools os_linux.cpp get_dev_megasas, the same from 6.x to
+# 7.5: "/dev/bus/<host> -d megaraid,<device id>"), and smartctl cannot find it
+# without that option. Read through /dev/bus/<host>, smartctl opens only the
+# controller's ioctl node, never a block device (which an open O_RDWR makes
+# the kernel rescan for partitions, smartmontools ticket #1304). Such a disk
+# is named bus<host>-megaraid<device id>, which names the command an
+# administrator runs to read it (smartctl -d megaraid,8 /dev/bus/0) and stays
+# unique across controllers. smartctl prints both numbers with %d: a leading
+# zero, or more digits than a u16 device id or a SCSI host number has, is not
+# one of its lines.
+_MEGARAID_TYPE = re.compile(r"megaraid,(0|[1-9][0-9]{0,4})")
+_MEGARAID_BUS = re.compile(r"/dev/bus/(0|[1-9][0-9]{0,9})")
+
+# The names the server keeps for a disk (its IoDeviceFilter::NAME_FORMAT,
+# `\A[\w.:+-]{1,64}\z`, ASCII): the key of the Disk health table, the
+# `device` label of the disk_temperature and disk_health_percentage series,
+# and the threshold device picker, which refuses any other name.
+_DISK_NAME = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
+
+
+class StorageDevice(NamedTuple):
+    """A disk `smartctl --scan` lists.
+
+    path is the node smartctl is given, name the entry's `device` (the
+    server's key for the disk), and smartctl_type the -d option smartctl needs
+    to reach it: None for every disk but one behind a MegaRAID controller.
+    """
+
+    path: str
+    name: str
+    smartctl_type: Optional[str] = None
+
+    def smartctl_target(self):
+        """The words naming this disk on a smartctl command line."""
+        if self.smartctl_type is None:
+            return [self.path]
+        return ["-d", self.smartctl_type, self.path]
+
+
+def plain_device(path):
+    """A disk smartctl finds by its path alone, named after it (sda, nvme0)."""
+    return StorageDevice(path, path.split('/')[-1])
+
+
+def parse_scan_line(line):
+    """The disk one `smartctl --scan` line names, or None.
+
+    smartctl prints `<path> -d <type> # <info>, <protocol> device`. The -d
+    option is kept for a MegaRAID disk only: for every other line plain
+    --scan prints a type it has not checked (`-d scsi` for a SATA disk, whose
+    SAT layer smartctl detects only when it opens the device), and passing it
+    would read that disk as SCSI, without its attributes. Such a disk is read
+    by its path alone, as before #376.
+
+    A line naming no disk (blank, or a comment) is None. So is, with an error
+    logged, a line that does not name a disk the agent can read and report: a
+    first word that is not a /dev path, a MegaRAID line in another shape, a
+    /dev/bus node without its MegaRAID option, or a name the server would not
+    keep. Such a disk is left out, never reported as an entry with nothing in
+    it, which is what every MegaRAID disk was before #376 (`0`).
+    """
+    words = line.split('#', 1)[0].split()
+    if not words:
+        return None
+    path = words[0]
+    smartctl_type = words[2] if words[1:2] == ['-d'] and len(words) > 2 else None
+    megaraid = _MEGARAID_TYPE.fullmatch(smartctl_type or '')
+    if 'megaraid' in (smartctl_type or '') or (path + '/').startswith('/dev/bus/'):
+        bus = _MEGARAID_BUS.fullmatch(path)
+        if not (megaraid and bus):
+            log(f"smartctl --scan: skipped a controller line the agent cannot read: {log_safe(line)}", 'error')
+            return None
+        device = StorageDevice(
+            path, f"bus{bus.group(1)}-megaraid{megaraid.group(1)}", smartctl_type
+        )
+    elif not path.startswith('/dev/'):
+        log(f"smartctl --scan: skipped a line naming no device: {log_safe(line)}", 'error')
+        return None
+    elif is_partition(path):
+        return None
+    else:
+        device = plain_device(path)
+    if not _DISK_NAME.fullmatch(device.name):
+        log(f"smartctl --scan: skipped a disk whose name the server would not keep: {log_safe(line)}", 'error')
+        return None
+    return device
+
+
+def _read_pass(kind, devices, read):
+    """Read each device (read(device, deadline): its entry, or None when the
+    read failed) under one deadline, READ_DEADLINE seconds from the first
+    call (a one-item list, see _timeout): in name order, starting at the disk
+    at this kind's pass count mod N (_passes).
+
+    Returns one entry per device, in scan order. A device not read (its read
+    failed, or the deadline came before its turn) is listed with nothing but
+    its name, never left out: the server keeps the last verdict of a listed
+    disk whose verdict is blank, while a non-empty list it reads as the whole
+    set, so a disk left out would lose its stored FAILED verdict.
+    """
+    order = sorted(devices, key=lambda device: device.name)
+    start = _passes[kind] % len(order)
+    _passes[kind] += 1
+    deadline: list = [None]
+    entries = {}
+    for step in range(len(order)):
+        device = order[(start + step) % len(order)]
+        if deadline[0] is not None and deadline[0] - time.monotonic() < _MIN_CALL_SECONDS:
+            log(
+                f"smartctl: the {READ_DEADLINE}s to read the disks are spent:"
+                f" {len(order) - step} disk(s) not read this time, from {device.name}",
+                'error',
+            )
+            break
+        entries[device] = read(device, deadline)
+    return [entries.get(device) or {"device": device.name} for device in devices]
+
+
 def list_storage_devices():
-    """List all storage devices using smartctl."""
+    """List the disks smartctl finds (StorageDevice, see parse_scan_line),
+    each name once: a second line naming a disk already listed is dropped
+    (two 3SNIC sssraid disks share one path, read without their option).
+
+    [] when the scan failed.
+    """
     devices = []
+    names = set()
     try:
         result = run_privileged(
             ['sudo', '-n', 'smartctl', '--scan'],
@@ -415,8 +600,9 @@ def list_storage_devices():
         )
         lines = result.stdout.decode().splitlines()
         for line in lines:
-            device = line.split(' ')[0]
-            if not is_partition(device):
+            device = parse_scan_line(line)
+            if device is not None and device.name not in names:
+                names.add(device.name)
                 devices.append(device)
     except Exception as e:
         log(f"Error fetching storage devices: {e}", 'error')
@@ -427,13 +613,13 @@ def is_nvme_device(device):
     """Check if a device is an NVMe device."""
     return device.startswith('/dev/nvme')
 
-def get_nvme_enhanced_info(device):
+def get_nvme_enhanced_info(device, timeout=_DATA_SUBPROCESS_TIMEOUT):
     """Get additional NVMe-specific information using nvme-cli."""
     try:
         result = run_privileged(
             ["sudo", "-n", "nvme", "smart-log", device, "-o", "json"],
             capture_output=True, text=True, check=True,
-            timeout=_DATA_SUBPROCESS_TIMEOUT,
+            timeout=timeout,
             env=get_clean_env()
         )
         raw = json.loads(result.stdout)
@@ -454,8 +640,9 @@ def get_nvme_enhanced_info(device):
         log(f"Error fetching NVMe enhanced info for device: {device}: {e}", 'error')
         return {}
 
-def get_storage_info(device, nvme_available=lambda: False):
-    """Get storage device information using smartctl and optionally nvme-cli.
+def get_storage_info(device, nvme_available=lambda: False, deadline=None):
+    """Get a disk's health (device: a StorageDevice) using smartctl and
+    optionally nvme-cli.
 
     nvme_available is a zero-arg callable, memoized once per collection tick by
     the caller. It is consulted only for devices whose parsed SMART output is
@@ -472,15 +659,27 @@ def get_storage_info(device, nvme_available=lambda: False):
     an ATA drive's: smart_overall_health (PASSED, FAILED or WARNING),
     temperature_celsius and percentage_used, with device_type "scsi"
     (smartctl's own name for it) where it read "ata" before.
+
+    A disk behind a MegaRAID controller (#376) is read with its -d option and
+    reported under its own name (see parse_scan_line). smartctl reads it as
+    the drive it is: a SAS drive in its SCSI words, a SATA drive through its
+    SAT layer (smartmontools linux_megaraid_device::autodetect_open), so the
+    rules above apply to it unchanged.
+
+    Every call of the read ends by deadline (see _timeout); None when too
+    little is left before it to start the smartctl read.
     """
+    timeout = _timeout(deadline)
+    if timeout is None:
+        return None
     try:
         results = {
-            "device": device.split('/')[-1]
+            "device": device.name
         }
         proc_result = run_privileged(
-            ['sudo', '-n', 'smartctl', *HEALTH_SMARTCTL_ARGS, device],
+            ['sudo', '-n', 'smartctl', *HEALTH_SMARTCTL_ARGS, *device.smartctl_target()],
             capture_output=True, text=True,
-            timeout=_DATA_SUBPROCESS_TIMEOUT,
+            timeout=timeout,
             env=get_clean_env()
         )
         storage_stats = proc_result.stdout.splitlines()
@@ -588,11 +787,12 @@ def get_storage_info(device, nvme_available=lambda: False):
         # most once per tick no matter how many NVMe devices are present.
         if (
             current_section == "nvme"
-            and _NVME_CONTROLLER.fullmatch(device)
+            and _NVME_CONTROLLER.fullmatch(device.path)
             and nvme_available()
         ):
-            nvme_info = get_nvme_enhanced_info(device)
-            results.update(nvme_info)
+            timeout = _timeout(deadline)
+            if timeout is not None:
+                results.update(get_nvme_enhanced_info(device.path, timeout))
 
         # Calculate unified percentage_used
         facts = {**identity, **results}
@@ -609,7 +809,7 @@ def get_storage_info(device, nvme_available=lambda: False):
         return results
 
     except Exception as e:
-        log(f"Error fetching storage info for device: {device}: {e}", 'error')
+        log(f"Error fetching storage info for device: {device.name}: {e}", 'error')
         return None
 
 def scsi_exception_verdict(asc, ascq):
@@ -684,17 +884,22 @@ def get_nvme_cli_version():
     # First line, or None if the tool printed nothing parseable.
     return out.split('\n')[0].strip() or None
 
-def get_storage_identification(device):
-    """Get storage device identification using smartctl."""
+def get_storage_identification(device, deadline=None):
+    """Get a disk's identification (device: a StorageDevice) using smartctl.
+
+    None when the read failed, or when too little is left before deadline."""
+    timeout = _timeout(deadline)
+    if timeout is None:
+        return None
     try:
         result = run_privileged(
-            ["sudo", "-n", "smartctl", "-i", device],
+            ["sudo", "-n", "smartctl", "-i", *device.smartctl_target()],
             capture_output=True, text=True, check=True,
-            timeout=_DATA_SUBPROCESS_TIMEOUT,
+            timeout=timeout,
             env=get_clean_env()
         )
 
-        results = { "device": device.split('/')[-1] }
+        results = {"device": device.name}
         for line in result.stdout.splitlines():
             # Split on first occurrence of colon to handle values that might contain colons
             parts = line.split(':', 1)
@@ -710,7 +915,7 @@ def get_storage_identification(device):
 
         return results
     except Exception as e:
-        log(f"Error fetching storage identification for device: {device}: {e}", 'error')
+        log(f"Error fetching storage identification for device: {device.name}: {e}", 'error')
         return None
 
 @debug('smart_storage_identification')
@@ -725,6 +930,13 @@ def smart_storage_identification():
 
 
 def _compute_storage_identification():
+    if not _health_read[0]:
+        log("smartctl: identification refresh deferred: no health read since the last one", 'debug')
+        return _last_identification[0]
+    # From here on this tick's health pass does not read (see
+    # HEALTH_MIN_INTERVAL), whatever the probe and the scan do.
+    _identified[0] = True
+    _health_read[0] = False
     # Preserve the prior failure contract: if smartctl's version is unreadable,
     # emit nothing rather than a partial payload (the backend reads this shape).
     # get_smartctl_version() self-checks via `sudo -n`, so it doubles as the
@@ -746,15 +958,15 @@ def _compute_storage_identification():
     # self-checks via `sudo -n` and returns None when nvme-cli is unusable,
     # so it doubles as the availability gate. The key stays in the payload
     # (null when absent) to keep the per-device shape stable.
-    has_nvme = any(is_nvme_device(dev) for dev in devices)
+    has_nvme = any(is_nvme_device(dev.path) for dev in devices)
     tool_versions = {
         "smartctl_version": smartctl_version,
         "nvme_cli_version": get_nvme_cli_version() if has_nvme else None,
     }
-    data = [get_storage_identification(dev) for dev in devices]
-    data = [d for d in data if d is not None]
+    data = _read_pass("identification", devices, get_storage_identification)
     for device_info in data:
         device_info.update(tool_versions)
+    _last_identification[0] = data
     return data
 
 
@@ -762,8 +974,8 @@ def _memoized_nvme_probe():
     """Build a zero-arg callable that runs nvme_cli_available() at most once.
 
     Passed to get_storage_info per tick so several NVMe drives share a single
-    `nvme version` probe, while a host with no NVMe device (no parsed nvme
-    section) never probes at all.
+    `nvme version` probe, while a host with no NVMe device never probes at
+    all.
     """
     state = {}
 
@@ -780,9 +992,17 @@ def smart_storage_health():
     """
     Collect health info for all storage devices.
     Uses smartctl for all devices and enhances NVMe devices with nvme-cli when available.
-    Cached for 60 seconds.
+    Read at most once every HEALTH_MIN_INTERVAL seconds, and not in a tick
+    whose identification pass read the disks: [] then (see
+    HEALTH_MIN_INTERVAL).
     """
-    return _cache.get_or_compute("health", 60, _compute_storage_health)
+    identified, _identified[0] = _identified[0], False
+    started = time.monotonic()
+    last = _last_health_start[0]
+    if identified or (last is not None and started - last < HEALTH_MIN_INTERVAL):
+        return []
+    _last_health_start[0] = started
+    return _compute_storage_health()
 
 
 def _compute_storage_health():
@@ -794,11 +1014,17 @@ def _compute_storage_health():
     if not devices:
         log("No storage devices found", 'error')
         return []
+    # Only a health pass that reaches its reads lets identification refresh
+    # again (see HEALTH_MIN_INTERVAL): one whose scan failed read nothing.
+    _health_read[0] = True
 
-    # Probe nvme-cli at most once per tick (memoized) and only for
-    # devices whose parsed SMART output is NVMe, matching the per-device
-    # gate in get_storage_info. Hosts with no NVMe device never probe.
+    # Probe nvme-cli at most once per tick (memoized), only when the scan
+    # lists an NVMe controller (get_storage_info consults it only for one),
+    # and before the read deadline opens: a sudo probe is not bounded by it.
+    # Hosts with no NVMe device never probe.
     nvme_probe = _memoized_nvme_probe()
-    data = [get_storage_info(dev, nvme_probe) for dev in devices]
-    # Remove None values
-    return [d for d in data if d is not None]
+    if any(_NVME_CONTROLLER.fullmatch(dev.path) for dev in devices):
+        nvme_probe()
+    return _read_pass(
+        "health", devices, lambda dev, deadline: get_storage_info(dev, nvme_probe, deadline)
+    )
