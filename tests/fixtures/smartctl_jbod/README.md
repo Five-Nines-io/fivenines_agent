@@ -11,8 +11,8 @@ and a SAS drive answers the same INQUIRY VPD pages (serial number page 0x80,
 device identification page 0x83) through both, so the INFORMATION section
 the dedup reads (`Serial Number` / `LU WWN Device Id`, `Serial number` /
 `Logical Unit id`) is the same. The files below are those captures with the
-identity lines changed, generated from them (each change is one line, listed
-here), plus a scan and a failed read in smartctl's own words.
+identity lines changed, generated from them (every line changed or left out is
+listed here), plus a scan and a failed read in smartctl's own words.
 
 | File | Source | What changed | What it covers |
 |---|---|---|---|
