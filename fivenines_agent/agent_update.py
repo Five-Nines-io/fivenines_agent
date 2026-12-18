@@ -454,7 +454,7 @@ def _lock_fd(fd):
     if is_windows():
         import msvcrt
 
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]  # diff-guard-ok: mypy runs on Linux, whose msvcrt stub lacks LK_NBLCK
     else:
         import fcntl
 

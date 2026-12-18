@@ -9,8 +9,9 @@ import pytest
 
 sys.modules.setdefault("libvirt", MagicMock())
 
-import fivenines_agent.agent as agent_module  # noqa: E402
-from fivenines_agent.agent import Agent  # noqa: E402
+import fivenines_agent.agent as agent_module  # noqa: E402  # diff-guard-ok: libvirt is stubbed before the agent import
+
+Agent = agent_module.Agent
 
 
 def make_agent(config):
