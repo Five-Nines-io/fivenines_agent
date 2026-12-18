@@ -36,6 +36,7 @@ The contract is tests/fixtures/windows_update_contract_payload.json.
 """
 
 import hashlib
+import importlib
 import json
 import re
 import sys
@@ -162,12 +163,12 @@ def available():
     """True where the pywin32 modules the reader uses import (the MSI's
     binary bundles them); False elsewhere."""
     try:
-        import winreg  # type: ignore[import-not-found]  # noqa: F401
+        import winreg  # noqa: F401
 
-        import pythoncom  # type: ignore[import-not-found]  # noqa: F401
-        import win32com.client  # type: ignore[import-not-found]  # noqa: F401
-        import win32evtlog  # type: ignore[import-not-found]  # noqa: F401
-        import win32service  # type: ignore[import-not-found]  # noqa: F401
+        import pythoncom  # noqa: F401
+        import win32com.client  # noqa: F401
+        import win32evtlog  # noqa: F401
+        import win32service  # noqa: F401
     except ImportError:
         return False
     return True
@@ -262,8 +263,8 @@ def wu_server(raw):
     elif not _HOST.match(host):
         return None
     label = f"{host}:{port or _DEFAULT_PORTS[scheme]}"
-    key = hashlib.sha256(f"{scheme}://{label}".encode("ascii")).hexdigest()
-    return {"label": label, "key": key}
+    digest = hashlib.sha256(f"{scheme}://{label}".encode("ascii")).hexdigest()
+    return {"label": label, "key": digest}
 
 
 def qfe_date(raw):
@@ -607,7 +608,8 @@ class WindowsBackend:
         return time.time()
 
     def product_type(self):
-        return sys.getwindowsversion().product_type  # type: ignore[attr-defined]
+        # getattr: the function exists on Windows only.
+        return getattr(sys, "getwindowsversion")().product_type
 
     def _open(self, winreg, path):
         return winreg.OpenKey(
@@ -618,7 +620,7 @@ class WindowsBackend:
         """{exists, last_write (FILETIME), values {name: str or int}} for an
         HKLM key; {exists: False} when there is none. A value of another type
         reads None; an unset one is left out."""
-        import winreg  # type: ignore[import-not-found]
+        winreg = importlib.import_module("winreg")
 
         try:
             handle = self._open(winreg, path)
@@ -652,7 +654,7 @@ class WindowsBackend:
         import ctypes
         from ctypes import wintypes
 
-        advapi = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+        advapi = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
         handle = wintypes.HKEY()
         rc = advapi.RegOpenKeyExW(
             wintypes.HKEY(0x80000002),
@@ -684,14 +686,14 @@ class WindowsBackend:
     def computer_rename_pending(self):
         names = []
         for path in (ACTIVE_COMPUTER_NAME, COMPUTER_NAME):
-            key = self.key(path, ("ComputerName",))
-            names.append(key["values"].get("ComputerName") if key["exists"] else None)
+            read = self.key(path, ("ComputerName",))
+            names.append(read["values"].get("ComputerName") if read["exists"] else None)
         if None in names:
             raise OSError("a computer name is unreadable")
         return names[0].casefold() != names[1].casefold()
 
     def au_results(self):
-        import win32com.client  # type: ignore[import-not-found]
+        import win32com.client
 
         results = win32com.client.Dispatch("Microsoft.Update.AutoUpdate").Results
         return {
@@ -700,14 +702,14 @@ class WindowsBackend:
         }
 
     def system_info_reboot(self):
-        import win32com.client  # type: ignore[import-not-found]
+        import win32com.client
 
         return bool(
             win32com.client.Dispatch("Microsoft.Update.SystemInfo").RebootRequired
         )
 
     def wuauserv_start(self):
-        import win32service  # type: ignore[import-not-found]
+        import win32service
 
         scm = win32service.OpenSCManager(None, None, 0x0001)  # SC_MANAGER_CONNECT
         try:
@@ -722,7 +724,7 @@ class WindowsBackend:
     def operational(self, limit):
         """{records: [{record_id, event_id, time, data}], truncated}, newest
         first; `data` holds the EventData of the search events only."""
-        import win32evtlog  # type: ignore[import-not-found]
+        import win32evtlog
 
         query = win32evtlog.EvtQuery(
             OPERATIONAL_LOG,
@@ -743,8 +745,8 @@ class WindowsBackend:
         return {"records": records[:limit], "truncated": len(records) > limit}
 
     def qfe(self):
-        import pythoncom  # type: ignore[import-not-found]
-        import win32com.client  # type: ignore[import-not-found]
+        import pythoncom
+        import win32com.client
 
         pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
         try:
@@ -822,7 +824,7 @@ def event_record(xml):
 
 
 def _pass(backend):
-    import pythoncom  # type: ignore[import-not-found]
+    import pythoncom
 
     pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
     try:
@@ -867,7 +869,7 @@ def probe_access():
     _stalled_probe = None
 
     def probe():
-        import pythoncom  # type: ignore[import-not-found]
+        import pythoncom
 
         pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
         try:
