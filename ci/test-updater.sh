@@ -564,6 +564,16 @@ cp "$MIRROR/r2/v1.44.6/$BIN.tar.gz" "$SBX/b.tar.gz"
 run_updater --install-tarball "$SBX/b.tar.gz" --version 1.44.6
 check "the installer puts the previous release back first, then judges the switch" "grep -q 'never judged: rolling back before the install' '$SBX/last.log' && live_is 1.44.6 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.6 ]"
 
+echo "=== an installer that dies before its switch ==="
+# The installer stopped the agent, then its updater run died at its own
+# journal entry: the next run starts the agent again.
+stop_supervisor
+: > "$SBX/crash_at_staged"
+run_updater --install-tarball "$SBX/b.tar.gz" --version 1.44.6
+check "the run died at the installer's journal entry" "grep -q '^phase=staged' '$STATE/journal' && grep -q '^mode=install' '$STATE/journal' && [ \"\$(running_version)\" = none ]"
+run_updater
+check "the next run starts the agent the installer stopped" "live_is 1.44.6 && grep -q '^phase=closed' '$STATE/journal'"
+
 echo "=== a release tree another account put there ==="
 # Releases before the updater gave /opt/fivenines to the agent account, which
 # could leave a tree at a release's future name.

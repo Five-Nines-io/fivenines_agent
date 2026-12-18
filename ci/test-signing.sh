@@ -3886,7 +3886,7 @@ for _f in fivenines_updater.sh fivenines-agent-updater.service fivenines-agent-u
   printf 'new %s\n' "$_f" > "$UPD/src/fivenines-agent-linux-amd64/updater/$_f"
 done
 ( cd "$UPD/src" && tar -czf "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 )
-sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
+sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^active_updater_version()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
   | sed "s|/usr/local/libexec/fivenines|$UPD/libexec|g;s|/etc/fivenines_updater.conf|$UPD/conf|g
          s|/var/lib/fivenines-updater|$UPD/state|g
          s|/etc/systemd/system|$UPD/units|g;s|/run/systemd/system|$UPD/run-systemd|g" > "$UPD/fns.sh"
@@ -3941,7 +3941,12 @@ upd_run() {
     if [ "${4:-}" = rolledback ]; then
       ln -s "$UPD/opt/fivenines_agent.legacy" "$UPD/opt/fivenines_agent"
     fi
-    if [ "${4:-}" = restore ] || [ "${4:-}" = rolledback ]; then
+    if [ "${4:-}" = committed ]; then
+      # The updater finished an earlier commit meanwhile, its own updater
+      # recorded.
+      printf 'version=9.9.9\n' > "$UPD/state/updater_version"
+    fi
+    if [ "${4:-}" = restore ] || [ "${4:-}" = rolledback ] || [ "${4:-}" = committed ]; then
       restore_updater_files
       restore_legacy_launcher
     fi
@@ -3971,12 +3976,16 @@ check "a release the updater did not install leaves the active updater, its unit
   "0|enabled=1|old updater||file:single binary|old timer"
 check "the single binary comes back over the link the updater's rollback left" \
   "$(upd_run keep old file rolledback | cut -d'|' -f5)" "file:single binary"
+check "a restore keeps an updater the updater itself installed meanwhile" \
+  "$(upd_run keep old link committed 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "an older release keeps the active updater and its units" \
   "$(upd_run keep old link "" 1.31.0 1.30.0)" "0|enabled=1|old updater||link"
 check "a newer release replaces the active updater" \
   "$(upd_run keep old link "" 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
-check "a directory at the launcher's name: installed without the updater, nothing written" \
-  "$(upd_run keep none dir)" "2||||dir"
+check "a directory at the launcher's name: installed without the updater, the directory left" \
+  "$(upd_run keep none dir | cut -d'|' -f1,3,4,5)" "2|||dir"
+check "--no-auto-update still turns the installed updater off when the release installs without it" \
+  "$(upd_run 0 old dir)" "2|enabled=0|old updater||dir"
 
 echo ""
 echo "=== fivenines_uninstall.sh: the setup lock --from-system already holds ==="
