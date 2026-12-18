@@ -20,6 +20,7 @@ from fivenines_agent.qemu import DEFAULT_LIBVIRT_URI
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.subprocess_utils import get_clean_env
 from fivenines_agent.windows_services import probe_access as probe_services_access
+from fivenines_agent.windows_update import probe_access as probe_windows_update_access
 from fivenines_agent.wireguard import (
     WG_DUMP_ARGV,
     WG_DUMP_TIMEOUT,
@@ -113,6 +114,7 @@ CAPABILITY_HINTS = {
     "disk_health": "requires WMI Storage namespace access",
     "software_inventory": "requires Uninstall registry key access",
     "windows_services": "requires Service Control Manager access",
+    "windows_update": "requires the Windows Update registry keys and its COM API",
 }
 
 # Banner group layout per OS. Each entry is (section title, [capability keys]).
@@ -161,7 +163,7 @@ WINDOWS_BANNER_GROUPS = [
     ("Hardware Sensors", ["temperatures", "fans", "nvidia_gpu"]),
     ("Storage", ["disk_health"]),
     ("Services", ["windows_services"]),
-    ("Inventory", ["software_inventory"]),
+    ("Inventory", ["software_inventory", "windows_update"]),
 ]
 
 
@@ -380,6 +382,9 @@ class PermissionProbe:
             "software_inventory": (self._can_read_uninstall_registry, ()),
             # Windows-native: Service Control Manager (the collector's own open)
             "windows_services": (self._can_list_services, ()),
+            # Windows-native: the Windows Update reader's own registry and COM
+            # reads (WIN.1)
+            "windows_update": (self._can_read_windows_update, ()),
         }
 
     def _build_windows_capabilities(self):
@@ -390,7 +395,8 @@ class PermissionProbe:
         smart_storage via smartctl, packages via dpkg/rpm) are omitted: D13
         sends a Windows-shaped payload rather than Linux keys marked N/A.
         Windows-native entries: disk_health (WMI Storage), software_inventory
-        (registry Uninstall key), windows_services (Service Control Manager).
+        (registry Uninstall key), windows_services (Service Control Manager),
+        windows_update (the Windows Update reader's registry and COM reads).
         """
         # Core metrics - psutil handles these cross-platform.
         # load_average is intentionally absent: Windows has no equivalent
@@ -1235,6 +1241,18 @@ class PermissionProbe:
         disagree on what "available" means.
         """
         available, reason = probe_services_access()
+        if not available:
+            self._set_reason(reason)
+        return available
+
+    def _can_read_windows_update(self):
+        """Probe whether the Windows Update reader's reads answer.
+
+        Delegates to windows_update.probe_access, which makes the reader's own
+        registry open and COM read, so the probe and the reader cannot
+        disagree on what "available" means.
+        """
+        available, reason = probe_windows_update_access()
         if not available:
             self._set_reason(reason)
         return available

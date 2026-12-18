@@ -383,6 +383,17 @@ def test_distro_test_checks_the_optional_modules_each_build_checks():
     assert re.search(
         r"^& \$exePath --check-imports .*\bwin32service\b", windows, re.MULTILINE
     )
+    # Value: protects=the Windows build proves the windows_update reader's
+    # pywin32 modules, which it imports only inside functions; fails_when=one
+    # is dropped from the --check-imports line; why_new=WIN.1 added the
+    # reader; seam=none; no_claim=that the frozen import succeeds (the Windows
+    # build job runs the check itself)
+    for module in ("pythoncom", "win32com.client", "win32evtlog"):
+        assert re.search(
+            rf"^& \$exePath --check-imports .*(?<![\w.]){re.escape(module)}(?![\w.])",
+            windows,
+            re.MULTILINE,
+        )
     # Each script passes its list to the binary.
     assert (
         '--check-imports "${CHECK_IMPORTS[@]}"' in (REPO_ROOT / "py2exe.sh").read_text()

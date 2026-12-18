@@ -30,6 +30,31 @@ def _bare_agent(config, journald=True):
 def test_dry_run_config_requests_the_apt_state():
     assert _DRY_RUN_CONFIG.get("apt") is True
     assert _DRY_RUN_CONFIG.get("dnf") is True
+    assert _DRY_RUN_CONFIG.get("windows_update") is True
+
+
+def test_dry_run_on_windows_reads_windows_update(monkeypatch):
+    """On Windows the dry run prints the Windows Update read under the same
+    key, never an apt or dnf read."""
+    monkeypatch.setattr(agent_module, "is_windows", lambda: True)
+    monkeypatch.setattr(
+        agent_module, "dry_run_payload", MagicMock(side_effect=AssertionError)
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "windows_update_dry_run",
+        lambda: {"status": "ok", "manager": "windows_update"},
+    )
+    agent = _bare_agent({"windows_update": True, "apt": True})
+    data = {}
+    agent._handle_apt_state(data)
+    assert data == {"apt_state": {"status": "ok", "manager": "windows_update"}}
+    assert "apt_state" in agent._telemetry
+    # Without the key, nothing (apt's key alone does not read apt on Windows).
+    agent = _bare_agent({"apt": True})
+    data = {}
+    agent._handle_apt_state(data)
+    assert data == {}
 
 
 def test_tick_hands_the_config_to_the_worker():
@@ -44,6 +69,7 @@ def test_tick_hands_the_config_to_the_worker():
 
 
 def test_dry_run_reads_once_into_the_tick_data(monkeypatch):
+    monkeypatch.setattr(agent_module, "is_windows", lambda: False)
     seen = []
 
     def payload(journal_readable, config):
@@ -64,6 +90,7 @@ def test_dry_run_reads_once_into_the_tick_data(monkeypatch):
 
 
 def test_nothing_without_the_apt_key(monkeypatch):
+    monkeypatch.setattr(agent_module, "is_windows", lambda: False)
     monkeypatch.setattr(
         agent_module, "dry_run_payload", MagicMock(side_effect=AssertionError)
     )
@@ -73,7 +100,7 @@ def test_nothing_without_the_apt_key(monkeypatch):
     assert data == {}
 
 
-def _construct_agent(tmp_path, synchronizer):
+def _construct_agent(tmp_path, synchronizer, windows=False):
     (tmp_path / "TOKEN").write_text("token\n")
     perms = MagicMock()
     perms.get_all.return_value = {}
@@ -91,9 +118,18 @@ def _construct_agent(tmp_path, synchronizer):
     ), patch(
         "fivenines_agent.agent.get_machine_id", return_value="machine"
     ), patch(
+        "fivenines_agent.agent.is_windows", return_value=windows
+    ), patch(
+        "fivenines_agent.agent.WindowsUpdateWorker"
+    ) as windows_class, patch(
         "fivenines_agent.agent.PackageStateWorker"
     ) as worker_class:
-        return Agent(), worker_class
+        agent = Agent()
+        if windows:
+            worker_class.assert_not_called()
+            return agent, windows_class
+        windows_class.assert_not_called()
+        return agent, worker_class
 
 
 def _stop_uploaders(agent):
@@ -110,6 +146,19 @@ def _stop_uploaders(agent):
 def test_init_starts_the_worker_with_the_synchronizer(tmp_path):
     sync = MagicMock()
     agent, worker_class = _construct_agent(tmp_path, sync)
+    try:
+        worker_class.assert_called_once_with(sync.send_apt_state)
+        assert agent.apt_state_worker is worker_class.return_value
+        agent.apt_state_worker.start.assert_called_once_with()
+    finally:
+        _stop_uploaders(agent)
+
+
+def test_init_starts_the_windows_update_worker_on_windows(tmp_path):
+    """One package-state worker per host: on Windows the slot holds the
+    Windows Update reader (WIN.1), never the apt/dnf one."""
+    sync = MagicMock()
+    agent, worker_class = _construct_agent(tmp_path, sync, windows=True)
     try:
         worker_class.assert_called_once_with(sync.send_apt_state)
         assert agent.apt_state_worker is worker_class.return_value

@@ -65,6 +65,9 @@ from fivenines_agent.systemd import (
     systemd_inventory_sync,
 )
 from fivenines_agent.ubuntu_pro import ubuntu_pro_status
+from fivenines_agent.windows_update import WindowsUpdateWorker
+from fivenines_agent.windows_update import dry_run_payload as windows_update_dry_run
+from fivenines_agent.windows_update import windows_update_requested
 
 # The longest collection interval the agent waits for (a day).
 MAX_INTERVAL = 86400
@@ -222,6 +225,9 @@ _DRY_RUN_CONFIG = {
     # The dnf state (DNF.3): on a Red Hat-like host without apt-get, the same
     # read through the dnf reader, printed under the same key.
     "dnf": True,
+    # The Windows Update state (WIN.1): on Windows, the windows_update reader
+    # in place of apt and dnf, printed under the same key.
+    "windows_update": True,
 }
 
 
@@ -345,11 +351,14 @@ class Agent:
 
         # The apt state (agent #347): its own worker thread and endpoint, idle
         # until the server's config carries the top-level `apt` key. Hourly,
-        # off the collection loop (WatchdogSec=90).
+        # off the collection loop (WatchdogSec=90). On Windows the same slot
+        # holds the Windows Update reader (WIN.1), idle until the top-level
+        # `windows_update` key: one package-state worker per host.
         if self.synchronizer is None:
             self.apt_state_worker = None
         else:
-            self.apt_state_worker = PackageStateWorker(self.synchronizer.send_apt_state)
+            worker_class = WindowsUpdateWorker if is_windows() else PackageStateWorker
+            self.apt_state_worker = worker_class(self.synchronizer.send_apt_state)
             self.apt_state_worker.start()
 
         # Set to True after SIGHUP so the next systemd_inventory_sync resends
@@ -693,6 +702,9 @@ class Agent:
         journal_readable = self.permissions.get("journald")
         if self.apt_state_worker is not None:
             self.apt_state_worker.update(self.config, journal_readable)
+        elif is_windows():
+            if windows_update_requested(self.config):
+                data["apt_state"] = self._collect("apt_state", windows_update_dry_run)
         elif package_state_requested(self.config):
             data["apt_state"] = self._collect(
                 "apt_state", dry_run_payload, journal_readable, self.config

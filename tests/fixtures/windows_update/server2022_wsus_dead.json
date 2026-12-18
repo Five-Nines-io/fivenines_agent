@@ -1,0 +1,463 @@
+{
+  "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. The same WSUS with WsusService and W3SVC stopped, then a search run as an administrator: event 25 under the WSUS service id, the failure streak since the WSUS's last success.",
+  "recorded": {
+    "run": 50363749975,
+    "runner": "windows-2022",
+    "account_probe": [
+      true,
+      null
+    ],
+    "read_seconds": 0.312,
+    "calls": [
+      "au_results",
+      "computer_rename_pending",
+      "keys:SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+      "keys:SOFTWARE\\Microsoft\\WindowsUpdate\\UpdatePolicy\\Settings",
+      "keys:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending",
+      "keys:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired",
+      "keys:SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate",
+      "keys:SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+      "keys:SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
+      "keys:SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName",
+      "multi_sz:SYSTEM\\CurrentControlSet\\Control\\Session Manager|PendingFileRenameOperations",
+      "multi_sz:SYSTEM\\CurrentControlSet\\Control\\Session Manager|PendingFileRenameOperations2",
+      "operational",
+      "product_type",
+      "qfe",
+      "system_info_reboot",
+      "wuauserv_start"
+    ]
+  },
+  "inputs": {
+    "au_results": {
+      "last_install": "2026-12-14T03:00:20",
+      "last_search": "2026-12-13T21:14:25"
+    },
+    "computer_rename_pending": false,
+    "keys": {
+      "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {
+        "exists": true,
+        "last_write": 134420930297876607,
+        "values": {
+          "CurrentBuild": "20348",
+          "DisplayVersion": "21H2",
+          "EditionID": "ServerDatacenter",
+          "InstallationType": "Server",
+          "UBR": 6019
+        }
+      },
+      "SOFTWARE\\Microsoft\\WindowsUpdate\\UpdatePolicy\\Settings": {
+        "exists": true,
+        "last_write": 134373982275337954,
+        "values": {
+          "PausedFeatureStatus": 0,
+          "PausedQualityStatus": 0
+        }
+      },
+      "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending": {
+        "exists": false
+      },
+      "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired": {
+        "exists": false
+      },
+      "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate": {
+        "exists": true,
+        "last_write": 134420934123900509,
+        "values": {
+          "DeferQualityUpdates": 1,
+          "DeferQualityUpdatesPeriodInDays": 7,
+          "WUServer": "http://LocalHost:8530"
+        }
+      },
+      "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU": {
+        "exists": true,
+        "last_write": 134420934123900509,
+        "values": {
+          "UseWUServer": 1
+        }
+      }
+    },
+    "multi_sz": {
+      "SYSTEM\\CurrentControlSet\\Control\\Session Manager|PendingFileRenameOperations": null,
+      "SYSTEM\\CurrentControlSet\\Control\\Session Manager|PendingFileRenameOperations2": null
+    },
+    "now": 1797619894.971297,
+    "operational": {
+      "records": [
+        {
+          "data": {
+            "errorCode": "0x80240438",
+            "serviceGuid": "{3da21691-e39d-4da6-8a4b-b43877bcb1b7}"
+          },
+          "event_id": 25,
+          "record_id": 41,
+          "time": "2026-12-18T18:51:32.6938120Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 40,
+          "time": "2026-12-18T18:51:16.4050659Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 39,
+          "time": "2026-12-18T18:51:09.0377377Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{3da21691-e39d-4da6-8a4b-b43877bcb1b7}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 38,
+          "time": "2026-12-18T18:50:46.9329429Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 37,
+          "time": "2026-12-18T18:50:46.9329403Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 36,
+          "time": "2026-12-18T18:50:46.9329356Z"
+        },
+        {
+          "data": {
+            "errorCode": "0x8024402c",
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}"
+          },
+          "event_id": 25,
+          "record_id": 35,
+          "time": "2026-12-18T18:47:04.6105525Z"
+        },
+        {
+          "data": {
+            "errorCode": "0x8024402c",
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}"
+          },
+          "event_id": 25,
+          "record_id": 34,
+          "time": "2026-12-18T18:47:00.1337736Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 33,
+          "time": "2026-12-18T18:46:26.5375379Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 32,
+          "time": "2026-12-18T18:46:19.5039128Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 31,
+          "time": "2026-12-14T01:34:52.5273572Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{7971f918-a847-4430-9279-4a52d1efe18d}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 30,
+          "time": "2026-12-14T01:34:48.3389739Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 29,
+          "time": "2026-12-14T00:58:46.4087785Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 28,
+          "time": "2026-12-14T00:58:37.4697970Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{7971f918-a847-4430-9279-4a52d1efe18d}",
+            "updateCount": "2"
+          },
+          "event_id": 26,
+          "record_id": 27,
+          "time": "2026-12-14T00:58:37.4697936Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 26,
+          "time": "2026-12-14T00:58:30.9735932Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{7971f918-a847-4430-9279-4a52d1efe18d}",
+            "updateCount": "2"
+          },
+          "event_id": 26,
+          "record_id": 25,
+          "time": "2026-12-14T00:58:30.9735889Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 24,
+          "time": "2026-12-13T23:23:58.2297234Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{7971f918-a847-4430-9279-4a52d1efe18d}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 23,
+          "time": "2026-12-13T23:23:58.2297193Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 22,
+          "time": "2026-12-13T22:12:50.5278683Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 21,
+          "time": "2026-12-13T22:12:29.0063850Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{7971f918-a847-4430-9279-4a52d1efe18d}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 20,
+          "time": "2026-12-13T22:12:29.0063796Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 19,
+          "time": "2026-12-13T21:39:58.6012751Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 18,
+          "time": "2026-12-13T21:39:45.6452106Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 17,
+          "time": "2026-12-13T21:39:45.6452073Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 16,
+          "time": "2026-12-13T21:21:21.0792528Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 15,
+          "time": "2026-12-13T21:21:06.6311201Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 14,
+          "time": "2026-12-13T21:21:06.6311160Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 13,
+          "time": "2026-12-13T21:21:00.1280247Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 12,
+          "time": "2026-12-13T21:20:52.3794655Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 11,
+          "time": "2026-12-13T21:15:36.7731221Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 10,
+          "time": "2026-12-13T21:14:55.4940820Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 9,
+          "time": "2026-12-13T21:14:45.5929589Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 8,
+          "time": "2026-12-13T21:14:28.7695993Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 7,
+          "time": "2026-12-13T21:14:28.7694264Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "3"
+          },
+          "event_id": 26,
+          "record_id": 6,
+          "time": "2026-12-13T21:14:28.7694233Z"
+        },
+        {
+          "data": {},
+          "event_id": 41,
+          "record_id": 5,
+          "time": "2026-12-13T21:11:07.0979163Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 4,
+          "time": "2026-12-13T21:11:00.0752209Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "1"
+          },
+          "event_id": 26,
+          "record_id": 3,
+          "time": "2026-12-13T21:11:00.0752181Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{8b24b027-1dee-babb-9a95-3517dfb9c552}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 2,
+          "time": "2026-12-13T21:11:00.0752143Z"
+        },
+        {
+          "data": {
+            "serviceGuid": "{9482f4b4-e343-43b6-b170-9a65bc822c77}",
+            "updateCount": "0"
+          },
+          "event_id": 26,
+          "record_id": 1,
+          "time": "2026-12-13T21:10:54.3455930Z"
+        }
+      ],
+      "truncated": false
+    },
+    "product_type": 3,
+    "qfe": [
+      {
+        "description": "Update",
+        "id": "KB5137284",
+        "installed_on": "12/14/2026"
+      },
+      {
+        "description": "Update",
+        "id": "KB5127687",
+        "installed_on": "10/25/2026"
+      },
+      {
+        "description": "Update",
+        "id": "KB5011048",
+        "installed_on": "12/13/2026"
+      },
+      {
+        "description": "Security Update",
+        "id": "KB5143584",
+        "installed_on": "12/14/2026"
+      },
+      {
+        "description": "Security Update",
+        "id": "KB5134643",
+        "installed_on": "12/14/2026"
+      }
+    ],
+    "system_info_reboot": false,
+    "wuauserv_start": 3
+  }
+}
