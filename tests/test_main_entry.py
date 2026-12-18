@@ -545,9 +545,15 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     agent_cls, acquire = _start_with(
         monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", 7)
     )
-    acquire.side_effect = lambda: (agent_cls.assert_not_called(), ("held", 7))[1]
+    acquire.side_effect = lambda *a, **k: (agent_cls.assert_not_called(), ("held", 7))[
+        1
+    ]
     main_module.start()
-    acquire.assert_called_once_with()
+    from fivenines_agent.agent import CONFIG_DIR
+    from fivenines_agent.agent_update import LOCK_WAIT
+
+    # The directory the agent's other state files use, with a bounded wait.
+    acquire.assert_called_once_with(CONFIG_DIR, wait=LOCK_WAIT)
     agent_cls.return_value.run.assert_called_once_with()
     assert main_module._agent_lock == 7
 
@@ -591,31 +597,42 @@ def test_check_imports_never_takes_the_lock(monkeypatch, capsys):
     acquire.assert_not_called()
 
 
-def test_a_second_agent_of_the_installation_exits_at_once(tmp_path):
-    """Two real processes: the second finds agent.lock held and exits 1
-    before building an Agent (which would read TOKEN and probe)."""
+def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
+    """Two real processes: the second finds agent.lock held, waits, and takes
+    it once the first exits, before building an Agent (which then stops on
+    the missing TOKEN). The exit on a lock still held after the wait is
+    test_start_exits_when_another_agent_holds_the_lock's."""
     hold = (
         "import sys, time\n"
         "from fivenines_agent.agent_update import acquire_agent_lock\n"
         "print(acquire_agent_lock(sys.argv[1])[0], flush=True)\n"
-        "time.sleep(30)\n"
+        "time.sleep(60)\n"
     )
     import subprocess
 
     holder = subprocess.Popen(
         [sys.executable, "-c", hold, str(tmp_path)], stdout=subprocess.PIPE, text=True
     )
+    second = None
     try:
         assert holder.stdout.readline().strip() == "held"
-        second = subprocess.run(
+        second = subprocess.Popen(
             [sys.executable, "-m", "fivenines_agent"],
-            env={**os.environ, "CONFIG_DIR": str(tmp_path)},
-            capture_output=True,
+            env={**os.environ, "CONFIG_DIR": str(tmp_path), "PYTHONUNBUFFERED": "1"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=60,
         )
+        assert "is held; waiting up to 30s" in second.stdout.readline()
+        assert second.poll() is None
+        holder.kill()
+        holder.wait()
+        out, _ = second.communicate(timeout=60)
     finally:
         holder.kill()
         holder.wait()
-    assert second.returncode == 1
-    assert "Another agent of this installation is running" in second.stdout
+        if second is not None and second.poll() is None:
+            second.kill()
+            second.wait()
+    assert "Another agent of this installation is running" not in out
+    assert "TOKEN file is missing" in out

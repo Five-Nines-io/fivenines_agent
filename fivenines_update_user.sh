@@ -815,10 +815,12 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     stop_waited=$((stop_waited + 1))
   done
   if [ -n "$still_running" ]; then
-    print_warning "The agent has not exited after 60 seconds; the new one may not start"
-  else
-    print_success "Agent stopped"
+    # Nothing replaced yet: the old agent keeps running (and reporting).
+    # Replacing it now would start an agent that exits at once on its lock,
+    # with nothing to start it again.
+    exit_with_error "The agent (PID:$still_running) has not exited after 60 seconds; it was not replaced. Stop it, then run the update again."
   fi
+  print_success "Agent stopped"
 else
   print_warning "Skipping agent stop (test mode)"
 fi

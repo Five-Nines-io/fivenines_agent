@@ -242,6 +242,8 @@ class Synchronizer(Thread):
         try_count = 0
         while try_count < self.config["request_options"]["retry"]:
             reused = self._has_cached_conn()
+            # The status of this attempt's answer, once one arrived.
+            status = None
             try:
                 start_time = time.monotonic()
                 conn = self._acquire_conn()
@@ -258,6 +260,7 @@ class Synchronizer(Thread):
                     )
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
+                status = res.status
                 body = res.read().decode("utf-8")
 
                 if res.status == 200:
@@ -272,7 +275,12 @@ class Synchronizer(Thread):
                 else:
                     raise _HTTPStatusError(f"HTTP {res.status}: {body}")
             except Exception as e:
-                self._conn_local.failure = _failure_class(e)
+                if status is not None and status != 200:
+                    # The API answered an error status, whatever then broke
+                    # while its body was read (a truncated error page).
+                    self._conn_local.failure = SEND_ANSWER
+                else:
+                    self._conn_local.failure = _failure_class(e)
                 if isinstance(e, _HTTPStatusError):
                     # The error body was fully drained (res.read() above), so
                     # the connection itself is healthy and reusable. Closing

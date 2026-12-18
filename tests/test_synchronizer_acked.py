@@ -152,3 +152,30 @@ def test_a_null_200_body_is_answer_class(monkeypatch):
     monkeypatch.setattr(sync, "get_conn", lambda: _conn(200, b"null"))
     sync.send_metrics(METRICS)
     sync.health.metrics_sent.assert_called_once_with("answer")
+
+
+# Value: protects=an error status whose body breaks off while it is read
+# (IncompleteRead) is still the API's answer; fails_when=the class comes from
+# the read's exception alone, network, so the updater blames the network for
+# an API refusing the new version; why_new=Codex found it; seam=the mocked
+# response; no_claim=a real truncated body.
+def test_an_error_status_with_a_broken_body_is_answer_class(monkeypatch):
+    import http.client
+
+    sync = _sync()
+    conn = _conn(502, b"")
+    conn.getresponse.return_value.read.side_effect = http.client.IncompleteRead(b"x")
+    monkeypatch.setattr(sync, "get_conn", lambda: conn)
+    sync.send_metrics(METRICS)
+    sync.health.metrics_sent.assert_called_once_with("answer")
+
+
+def test_a_200_with_a_broken_body_is_network_class(monkeypatch):
+    import http.client
+
+    sync = _sync()
+    conn = _conn(200, b"")
+    conn.getresponse.return_value.read.side_effect = http.client.IncompleteRead(b"x")
+    monkeypatch.setattr(sync, "get_conn", lambda: conn)
+    sync.send_metrics(METRICS)
+    sync.health.metrics_sent.assert_called_once_with("network")

@@ -3,6 +3,7 @@ agent.lock and the agent_update payload block (agent_update.py)."""
 
 import errno
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -210,6 +211,59 @@ def test_a_failed_write_removes_its_temp_file(tmp_path, monkeypatch):
     )
     assert agent_update.write_state_file(str(tmp_path / "f"), "x") is False
     assert os.listdir(tmp_path) == []
+
+
+# Value: protects=the temp file is `<name>.tmp.` plus mkstemp's 8 characters,
+# the only shape the uninstallers' cleanup globs remove; fails_when=the prefix
+# goes back to `<name>.`, whose `progress.*` glob deleted any progress.json
+# of another program in a shared config directory; why_new=no test named the
+# temp file; seam=os.replace; no_claim=the shell globs (ci/test-signing.sh).
+def test_the_temp_file_name_is_the_shape_the_uninstallers_remove(tmp_path, monkeypatch):
+    seen = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        agent_update.os, "replace", lambda a, b: (seen.append(a), real_replace(a, b))
+    )
+    assert agent_update.write_state_file(str(tmp_path / "progress"), "x=1\n")
+    assert re.fullmatch(r"progress\.tmp\.[a-z0-9_]{8}", os.path.basename(seen[0]))
+
+
+# Value: protects=state files are LF whatever the platform (the contract, and
+# the read-back that keeps a restart from rewriting update_request);
+# fails_when=the file is written in text mode, CRLF on Windows; why_new=the
+# Linux tests could not tell; seam=none; no_claim=the Windows updater.
+def test_state_files_are_written_as_bytes(tmp_path):
+    path = tmp_path / "update_request"
+    assert agent_update.write_state_file(str(path), "version=1.25.0\nretry=\n")
+    assert path.read_bytes() == b"version=1.25.0\nretry=\n"
+
+
+# Value: protects=a refused fchmod (an SELinux module older than 1.4, which
+# grants no setattr) neither fails the write nor leaks the descriptor;
+# fails_when=restrict_to_owner's error escapes (the record is never written)
+# or the fd is left open (EMFILE after hours of ticks); why_new=the review
+# found the leak; seam=restrict_to_owner; no_claim=a real SELinux denial.
+@posix_only
+def test_a_refused_fchmod_neither_fails_nor_leaks(tmp_path, monkeypatch):
+    def refuse(fd):
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(agent_update, "restrict_to_owner", refuse)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(20):
+        assert agent_update.write_state_file(str(tmp_path / "acked"), "ok=1\n")
+    assert len(os.listdir("/proc/self/fd")) == before
+    assert stat.S_IMODE((tmp_path / "acked").stat().st_mode) == 0o600
+
+
+# Value: protects=content that is not ASCII is refused without a temp file
+# left behind; fails_when=a ValueError escapes write_state_file; why_new=the
+# write is now bytes; seam=none; no_claim=what callers pass (ASCII by
+# construction).
+def test_content_that_is_not_ascii_is_refused(tmp_path, capsys):
+    assert agent_update.write_state_file(str(tmp_path / "f"), "\u00e9") is False
+    assert os.listdir(tmp_path) == []
+    assert "cannot write" in capsys.readouterr().out
 
 
 def test_a_failed_remove_is_logged_and_retried(tmp_path, monkeypatch, capsys):
@@ -450,7 +504,7 @@ def test_status_uses_the_wall_clock_by_default(tmp_path, monkeypatch):
 
 
 def test_status_path_follows_the_platform(monkeypatch):
-    monkeypatch.setattr(agent_update, "status_path", lambda: None)
+    monkeypatch.setattr(agent_update, "status_path", lambda directory: None)
     assert updater_status() is None
 
 
@@ -482,6 +536,25 @@ def test_status_path(monkeypatch, windows, cfg, program_data, want):
     else:
         monkeypatch.setenv("ProgramData", program_data)
     assert agent_update.status_path() == want
+
+
+# Value: protects=the config directory the agent's state files use decides
+# the status file, spelled with a trailing slash or not; fails_when=the
+# comparison is on the raw string, or status_path ignores `directory` (the
+# agent's CONFIG_DIR, read before .env); why_new=the review found both;
+# seam=is_windows; no_claim=Windows spellings (test_status_path).
+def test_status_path_takes_the_agents_directory(monkeypatch):
+    monkeypatch.setattr(agent_update, "is_windows", lambda: False)
+    monkeypatch.setattr(agent_update, "config_dir", lambda: "/elsewhere")
+    assert agent_update.status_path("/etc/fivenines_agent/") == LINUX_STATUS
+    assert agent_update.status_path() is None
+    seen = []
+    monkeypatch.setattr(agent_update, "status_path", lambda d: seen.append(d))
+    assert updater_status(directory="/etc/fivenines_agent") is None
+    assert seen == ["/etc/fivenines_agent"]
+
+
+LINUX_STATUS = "/var/lib/fivenines-updater/status"
 
 
 # --- agent.lock -------------------------------------------------------------------
@@ -616,3 +689,62 @@ def test_lock_heals_a_pre_existing_files_mode(tmp_path):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     finally:
         os.close(fd)
+
+
+# Value: protects=a refused fchmod on agent.lock (an SELinux module older than
+# 1.4) still lets the agent take the lock; fails_when=the fchmod error makes
+# it run without the lock, so a second agent of the installation can start;
+# why_new=the review; seam=restrict_to_owner; no_claim=a real SELinux denial.
+def test_lock_is_taken_when_fchmod_is_refused(tmp_path, monkeypatch):
+    def refuse(fd):
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(agent_update, "restrict_to_owner", refuse)
+    state, fd = acquire_agent_lock(str(tmp_path))
+    os.close(fd)
+    assert state == "held"
+
+
+def _clock(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(agent_update.time, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(agent_update.time, "sleep", sleep)
+    return now
+
+
+# Value: protects=start() waits (bounded) for a predecessor still exiting
+# (Synology's stop and UNRAID's boot script start the new agent at once);
+# fails_when=the wait is dropped (the new agent exits on a lock the old one
+# releases a second later, no supervisor restarts it) or unbounded;
+# why_new=the red team found the Synology case; seam=_lock_fd, the clock;
+# no_claim=a real second process (test_lock_held_then_busy_for_another_process).
+def test_lock_waits_for_a_predecessor_then_takes_it(tmp_path, monkeypatch, capsys):
+    now = _clock(monkeypatch)
+    attempts = []
+
+    def lock(fd):
+        attempts.append(now[0])
+        if len(attempts) < 4:
+            raise BlockingIOError(errno.EWOULDBLOCK, "busy")
+
+    monkeypatch.setattr(agent_update, "_lock_fd", lock)
+    state, fd = acquire_agent_lock(str(tmp_path), wait=30)
+    os.close(fd)
+    assert state == "held"
+    assert attempts == [100.0, 100.5, 101.0, 101.5]
+    assert capsys.readouterr().out.count("waiting up to 30s") == 1
+
+
+def test_lock_wait_is_bounded(tmp_path, monkeypatch):
+    now = _clock(monkeypatch)
+
+    def lock(fd):
+        raise BlockingIOError(errno.EWOULDBLOCK, "busy")
+
+    monkeypatch.setattr(agent_update, "_lock_fd", lock)
+    assert acquire_agent_lock(str(tmp_path), wait=30) == ("busy", None)
+    assert now[0] == 130.0
