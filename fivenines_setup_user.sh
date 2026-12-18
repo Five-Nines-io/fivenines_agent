@@ -54,6 +54,14 @@ WORK_DIR=""
 # check_agent_runs removes again, once empty.
 ROOT_STAGE=""
 SETUP_LOCK=""
+# Never inherited from the environment either: the run's signed manifest,
+# its version and mirror (load_release_manifest; an inherited RELEASE_MANIFEST
+# would skip the signature check), and the agent tarball's release
+# (verify_agent_tarball).
+RELEASE_MANIFEST=""
+RELEASE_VERSION=""
+MANIFEST_SOURCE=""
+AGENT_RELEASE_VERSION=""
 CREATED_USER_INSTALL_TOP=""
 CREATED_USER_CONFIG_TOP=""
 
@@ -139,9 +147,22 @@ download_with_fallback() {
     r2_url="${R2_BASE_URL}/${filename}"
     github_url="${GITHUB_RELEASES_URL}/${filename}"
 
-    # Record which mirror served the file: the checksum has to be read from
-    # that same mirror (see download_sums).
+    # Record which mirror served the file: the signed manifest has to be read
+    # from that same mirror (see load_release_manifest).
     DOWNLOAD_SOURCE=""
+
+    # Once the run's manifest is loaded, every later file comes from the
+    # mirror that served it (load_release_manifest): the other one may serve
+    # another release for a while.
+    if [ -n "${MANIFEST_SOURCE:-}" ]; then
+        DOWNLOAD_SOURCE="$MANIFEST_SOURCE"
+        if download_release_file "$filename" "$output"; then
+            print_success "Downloaded from the mirror that served the release's manifest"
+            return 0
+        fi
+        DOWNLOAD_SOURCE=""
+        return 1
+    fi
 
     # Try R2 first (IPv6 compatible)
     if download_file "$r2_url" "$output" 2>/dev/null; then
@@ -311,10 +332,11 @@ verify_sums_signature() {
     return 1
 }
 
-# SHA256SUMS and its signature have to come from the SAME mirror that served
-# the tarball. The two mirrors are written by different steps of the release
-# job, so during a release they can briefly hold different versions, and a
-# manifest read from the other mirror would reject a perfectly good download.
+# SHA256SUMS, its signature and VERSION come from the SAME mirror that served
+# the first file the run checks (load_release_manifest), and every later file
+# of the run from that mirror too (download_with_fallback, MANIFEST_SOURCE).
+# During a release the two mirrors can briefly hold different releases, and a
+# file from one checked against the other's manifest would be refused.
 download_release_file() {
     remote="$1"
     output="$2"
@@ -367,9 +389,10 @@ verify_from_manifest() {
 # file, as earlier releases did, two files of one install could be checked
 # against two different, each genuinely signed, manifests: one release's
 # agent with another release's unit. The manifest comes from the mirror that
-# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
-# same signed manifest on both mirrors, so a later file from the other mirror
-# is checked against it too.
+# served the first file checked (DOWNLOAD_SOURCE), and every later file of the
+# run from that same mirror (MANIFEST_SOURCE, download_with_fallback): during
+# a release the two mirrors can briefly serve different releases, and a file
+# from the other one would be refused against this manifest.
 #
 # The manifest must also list VERSION, the release's version, which is
 # fetched and checked like any other file, then read into RELEASE_VERSION
@@ -379,14 +402,19 @@ verify_from_manifest() {
 # The copy lives in WORK_DIR (the private directory of the run; next to the
 # first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
 # that file's name on the mirror, for the messages. Sets
-# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
-# when the manifest cannot be trusted.
+# RELEASE_MANIFEST, RELEASE_VERSION and MANIFEST_SOURCE (the mirror it came
+# from: download_with_fallback fetches every later file of the run there);
+# returns non-zero, with all three empty, when the manifest cannot be
+# trusted. The three are set empty at the top of each script, never taken
+# from the environment: an inherited RELEASE_MANIFEST would skip the
+# signature.
 load_release_manifest() {
     if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
         return 0
     fi
     RELEASE_MANIFEST=""
     RELEASE_VERSION=""
+    MANIFEST_SOURCE=""
 
     lrm_dir="${WORK_DIR:-}"
     if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
@@ -465,6 +493,7 @@ load_release_manifest() {
 
     RELEASE_MANIFEST="$lrm_sums"
     RELEASE_VERSION="$lrm_version"
+    MANIFEST_SOURCE="$DOWNLOAD_SOURCE"
     print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
     return 0
 }
@@ -502,19 +531,30 @@ release_version_older() {
 # version is the one record_release_version wrote at the last install or
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
-# earlier releases the install directory was the agent account's). Nothing to compare
-# when no manifest was read this run (a pinned digest, a custom URL,
-# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
-# the operator's way back to an older release.
+# earlier releases the install directory was the agent account's). The
+# version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
+# verify_agent_tarball only when the tarball was checked against the signed
+# manifest), never merely the version of a manifest this run read for another
+# file: nothing to compare when the tarball was not checked against one (a
+# pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -524,28 +564,29 @@ refuse_older_release() {
     if ! is_release_version "$ror_installed"; then
         return 0
     fi
-    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+    if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
     fi
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
-        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over ${ror_installed}."
         return 0
     fi
-    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the installed ${ror_installed}."
     print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
     print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
     return 1
 }
 
 # Record the version just installed ($1: the record's path in the install
-# directory), for the next run's refuse_older_release; removed when this run
-# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+# directory), for the next run's refuse_older_release; removed when the
+# tarball was not checked against the signed manifest (a pinned digest, a
+# custom URL), whose version is unknown.
 record_release_version() {
     rm -f "$1" || return 1
-    if [ -z "${RELEASE_VERSION:-}" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
+    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -611,6 +652,10 @@ verification_preflight() {
 verify_agent_tarball() {
     tarball="$1"
     asset_name="$2"
+    # The tarball's release, for refuse_older_release and
+    # record_release_version: known only once the tarball itself verified
+    # against the signed manifest.
+    AGENT_RELEASE_VERSION=""
 
     if [ "${FIVENINES_SKIP_VERIFY:-}" = "1" ]; then
         print_warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED agent tarball."
@@ -636,7 +681,8 @@ verify_agent_tarball() {
         return 0
     fi
 
-    verify_from_manifest "$tarball" "$asset_name"
+    verify_from_manifest "$tarball" "$asset_name" || return 1
+    AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
 detect_libc() {
@@ -816,6 +862,12 @@ download_agent() {
     if ! refuse_older_release "$INSTALL_DIR/release_version"; then
         rm -f "$tarball_path"
         exit_with_error "Refusing to replace the installed agent with an older release. Any existing installation is untouched."
+    fi
+    # --from-system replaces the system installation: never with an older
+    # release than the one it runs (its record is root's, readable by all).
+    if [ "$FROM_SYSTEM" = "1" ] && ! refuse_older_release /opt/fivenines/release_version root; then
+        rm -f "$tarball_path"
+        exit_with_error "Refusing to replace the system installation with an older release. Nothing was changed."
     fi
 
     # Remove the old installation only once the replacement has been verified,
@@ -1783,15 +1835,18 @@ else
     hint_system_installation
 fi
 create_directories
-if [ "$FROM_SYSTEM" != "1" ]; then
-    save_token "$TOKEN"
-fi
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   test_connectivity
 else
   print_warning "Skipping connectivity test (test mode)"
 fi
 download_agent
+# The token only once the release verified and is not older than the
+# installed one (download_agent): a refusal leaves an existing installation's
+# TOKEN as it was.
+if [ "$FROM_SYSTEM" != "1" ]; then
+    save_token "$TOKEN"
+fi
 create_run_script
 if [ "$FROM_SYSTEM" = "1" ]; then
     check_agent_runs

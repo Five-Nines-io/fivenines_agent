@@ -71,6 +71,66 @@ cleanup_selinux_contexts() {
   fi
 }
 
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
+}
+
 # Test mode: skip service management for CI testing
 if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
   echo "WARNING: Test mode enabled - skipping service management"
@@ -145,13 +205,37 @@ else
   echo "Skipping service management (test mode)"
 fi
 
-# Remove the /etc/fivenines_agent directory
-if [ -d /etc/fivenines_agent ]; then
+# Remove the /etc/fivenines_agent directory, which the fivenines account owns,
+# and the install directory /opt/fivenines (the account's home): each before
+# the account is removed, since what it owns there is deleted as that account
+# (remove_as_owner: root never walks a directory another account can change).
+if [ -d /etc/fivenines_agent ] || [ -L /etc/fivenines_agent ]; then
   echo "Removing /etc/fivenines_agent directory..."
-  rm -rf /etc/fivenines_agent || step_failed "could not remove /etc/fivenines_agent, which holds the agent's TOKEN."
+  remove_as_owner /etc/fivenines_agent || step_failed "could not remove /etc/fivenines_agent, which holds the agent's TOKEN."
 else
   echo "/etc/fivenines_agent directory does not exist."
 fi
+# /opt/fivenines is the account's home. It is removed here, as its owner
+# where earlier releases left it to the account, and the account below
+# without -r / --remove-home: userdel -r and deluser --remove-home walk the
+# home as root by name, whoever owns it, so a home this could not remove
+# (or one of an earlier layout, still the account's) would be walked as root.
+if [ -d /opt/fivenines ] || [ -L /opt/fivenines ]; then
+  echo "Removing /opt/fivenines directory..."
+  remove_as_owner /opt/fivenines || step_failed "could not remove all of /opt/fivenines."
+fi
+# The account's entry (/etc/passwd where there is no getent), read while
+# the account exists.
+FIVENINES_PASSWD=$( (getent passwd fivenines || grep '^fivenines:' /etc/passwd) 2>/dev/null | head -n 1)
+# The home of releases before /opt/fivenines, if an update never moved it.
+if [ "$(printf '%s\n' "$FIVENINES_PASSWD" | cut -d: -f6)" = "/home/fivenines" ] \
+  && { [ -d /home/fivenines ] || [ -L /home/fivenines ]; }; then
+  echo "Removing /home/fivenines directory..."
+  remove_as_owner /home/fivenines || step_failed "could not remove all of /home/fivenines."
+fi
+# A mail spool of the account, if one exists, is left: userdel removes it
+# only with -r, and root would remove it by name in a directory other
+# accounts may write (the mail spool directory).
 
 # Remove the sudoers rules the installer wrote (--with-sudoers), recognised by
 # their first line. A file without it was written by the operator: it is left,
@@ -169,11 +253,12 @@ fi
 # Remove the system user for the agent
 if id -u fivenines >/dev/null 2>&1; then
   echo "Removing system user fivenines..."
+  # Without -r / --remove-home: the home was removed above, as its owner.
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
-    deluser --remove-home fivenines 2>/dev/null || userdel -r fivenines 2>/dev/null || true
+    deluser fivenines 2>/dev/null || userdel fivenines 2>/dev/null || true
     delgroup fivenines 2>/dev/null || true
   else
-    userdel -r fivenines
+    userdel fivenines
   fi
   if id -u fivenines >/dev/null 2>&1; then
     step_failed "could not remove the system user fivenines."
