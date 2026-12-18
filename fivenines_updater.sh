@@ -2244,7 +2244,9 @@ prepare() {
     if [ ! -d "$RELEASES_DIR" ]; then
         mkdir "$RELEASES_DIR" || return 1
     fi
-    chown 0:0 "$RELEASES_DIR" && chmod 755 "$RELEASES_DIR" || return 1
+    # g-s: an older release's agent account could set it, and a setgid
+    # releases/ would make root's mktemp directories 2700.
+    chown 0:0 "$RELEASES_DIR" && chmod 755 "$RELEASES_DIR" && chmod g-s "$RELEASES_DIR" || return 1
     if [ -L "$ACTIVE_DIR" ] || { [ -e "$ACTIVE_DIR" ] && [ ! -d "$ACTIVE_DIR" ]; }; then
         print_error "${ACTIVE_DIR} is not a directory."
         return 1
@@ -2376,7 +2378,10 @@ install_tarball() {
         write_status
         return 1
     fi
-    WORK=$(make_work_dir) || return 1
+    if ! WORK=$(make_work_dir); then
+        start_left_stopped
+        return 1
+    fi
     TXN_END=$(($(now) + TXN_DEADLINE))
     FAIL_REASON=""
     REQ_RETRY=""
@@ -2398,6 +2403,7 @@ install_tarball() {
     J_REASON=""
     J_FINISHED=0
     if ! journal_save; then
+        start_left_stopped
         print_error "Could not write the journal: nothing was installed."
         write_status
         return 1
@@ -2436,10 +2442,8 @@ install_tarball() {
     fi
     it_rc=0
     run_switch || it_rc=$?
-    # A setup (--no-service) whose switch failed: an agent an interrupted
-    # install left stopped is started (close_install_journal's rule).
-    if [ "$it_rc" -ne 0 ] && [ "$NO_SERVICE" = "1" ] && [ "${RECONCILE_LEFT_STOPPED:-0}" = "1" ]; then
-        restart_agent || log "the agent service did not start"
+    if [ "$it_rc" -ne 0 ]; then
+        start_left_stopped
     fi
     write_status
     return "$it_rc"
@@ -2452,7 +2456,15 @@ install_tarball() {
 close_install_journal() {
     J_PHASE=closed
     journal_save || log "could not write the journal"
-    if [ "${1:-}" = failed ] && [ "$NO_SERVICE" = "1" ] && [ "${RECONCILE_LEFT_STOPPED:-0}" = "1" ]; then
+    if [ "${1:-}" = failed ]; then
+        start_left_stopped
+    fi
+}
+
+# A setup (--no-service) that fails after its reconcile left an interrupted
+# install's agent stopped starts it.
+start_left_stopped() {
+    if [ "$NO_SERVICE" = "1" ] && [ "${RECONCILE_LEFT_STOPPED:-0}" = "1" ]; then
         restart_agent || log "the agent service did not start"
     fi
 }
