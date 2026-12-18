@@ -533,8 +533,13 @@ def _run_main_module(monkeypatch, run_name):
     monkeypatch.delitem(sys.modules, "fivenines_agent.__main__", raising=False)
     calls = MagicMock()
     calls.parse_args.return_value = Namespace(dry_run=False, check_imports=None)
+    # runpy runs start() in globals of its own, where the fixture would never
+    # find (and close) a real lock descriptor: the lock is not taken here.
     with patch("fivenines_agent.cli.parse_args", calls.parse_args), patch(
         "fivenines_agent.agent.Agent", calls.Agent
+    ), patch(
+        "fivenines_agent.agent_update.acquire_agent_lock",
+        return_value=("held", None),
     ):
         runpy.run_module("fivenines_agent", run_name=run_name)
     return calls

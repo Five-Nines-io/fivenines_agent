@@ -799,15 +799,29 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   # uploaders get up to 15s). By its path, and by the PID start.sh recorded
   # when it still runs one of this installation's binaries.
   install_home=$(cd "$INSTALL_DIR" 2> /dev/null && pwd -P) || install_home=""
+  # True when $1 (a resolved /proc/PID/exe) is an agent binary of this
+  # installation: <install_home>/fivenines-agent-*/fivenines-agent-*, one
+  # directory deep (a case pattern's * also matches a slash, which took an
+  # installation nested inside this one for this one's).
+  is_own_agent_exe() {
+    [ -n "$install_home" ] || return 1
+    own_rel=${1#"$install_home"/}
+    [ "$own_rel" != "$1" ] || return 1
+    case "$own_rel" in
+      */*/*) return 1 ;;
+      fivenines-agent-*/fivenines-agent-*) return 0 ;;
+    esac
+    return 1
+  }
   stop_waited=0
   while :; do
     still_running=$(pgrep -u "$(id -u)" -f "$(agent_pattern "$INSTALL_DIR")" 2> /dev/null) || still_running=""
     case "$stopped_pid" in
       "" | *[!0-9]*) ;;
       *)
-        case "$(readlink -f "/proc/$stopped_pid/exe" 2> /dev/null)" in
-          "$install_home"/fivenines-agent-*/fivenines-agent-*) still_running="$still_running $stopped_pid" ;;
-        esac
+        if is_own_agent_exe "$(readlink -f "/proc/$stopped_pid/exe" 2> /dev/null)"; then
+          still_running="$still_running $stopped_pid"
+        fi
         ;;
     esac
     if [ -z "$still_running" ] || [ "$stop_waited" -ge 60 ]; then
@@ -824,9 +838,9 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     # installation's binaries is killed (/proc/PID/exe, readable for the
     # user's own processes alone), never one matched by its command line.
     for pid in $still_running; do
-      case "$(readlink -f "/proc/$pid/exe" 2> /dev/null)" in
-        "$install_home"/fivenines-agent-*/fivenines-agent-*) kill -KILL "$pid" 2> /dev/null || true ;;
-      esac
+      if is_own_agent_exe "$(readlink -f "/proc/$pid/exe" 2> /dev/null)"; then
+        kill -KILL "$pid" 2> /dev/null || true
+      fi
     done
     kill_waited=0
     while [ "$kill_waited" -lt 10 ]; do
