@@ -1090,6 +1090,7 @@ stage_tarball() {
         FAIL_REASON="hash"
         return 1
     fi
+    remove_leftover_trees
     # A name root makes now (mktemp): one another account left in releases/
     # is never root's rm -rf.
     if ! st_staging=$(mktemp -d "${RELEASES_DIR}/.staging-XXXXXXXX") || ! chmod 700 "$st_staging"; then
@@ -1726,6 +1727,25 @@ recover_replaced() {
     done
 }
 
+# What a run killed mid-stage left (one tree per attempt under mktemp
+# names), removed before the next stage (the setup lock is held). A renamed
+# live tree goes only once its name is back in place (recover_replaced).
+remove_leftover_trees() {
+    for rlt_path in "$RELEASES_DIR"/.staging-* "$RELEASES_DIR"/.replaced-*; do
+        [ -e "$rlt_path" ] || [ -L "$rlt_path" ] || continue
+        case "$rlt_path" in
+            */.replaced-*)
+                rlt_name=$(head -n 1 "${rlt_path}/name" 2> /dev/null)
+                if [ -d "${rlt_path}/tree" ] && { ! valid_release_dir "$rlt_name" \
+                    || [ ! -d "${RELEASES_DIR}/${rlt_name}" ]; }; then
+                    continue
+                fi
+                ;;
+        esac
+        remove_tree "$rlt_path"
+    done
+}
+
 # Remove $1, a name in a directory of root's alone. A link goes itself. A
 # tree that is root's alone goes; one that is not is removed AS the agent,
 # which can then only remove its own files, and root removes only the empty
@@ -1774,6 +1794,20 @@ judge_target() {
     return 1
 }
 
+# A rollback reconcile resumes. Under an installer (which stopped the agent,
+# and starts or judges what it installs) it restarts nothing: a previous
+# version that cannot start must never keep the documented repair, a re-run
+# of the installer, from closing the transaction.
+reconcile_roll_back() {
+    if [ "$MODE" = "install" ]; then
+        RB_NO_RESTART=1
+    fi
+    rrb_rc=0
+    roll_back || rrb_rc=$?
+    RB_NO_RESTART=0
+    return "$rrb_rc"
+}
+
 # Reconcile whatever a crash or a reboot left in the journal, before anything
 # else and whatever `enabled` says. 1: the transaction is still open (a
 # rollback that could not put the previous installation back, a record that
@@ -1816,7 +1850,7 @@ reconcile() {
         switching)
             log "an update to ${J_TARGET} was interrupted while switching: rolling back"
             J_REASON=interrupted
-            roll_back || return 1
+            reconcile_roll_back || return 1
             ;;
         restarted)
             if [ "$MODE" = "install" ] && [ -n "$J_FROM_LINK" ] \
@@ -1827,11 +1861,8 @@ reconcile() {
                 # the installer to start.
                 log "an update to ${J_TARGET} was never judged: rolling back before the install"
                 J_REASON=interrupted
-                RB_NO_RESTART=1
-                rc_rb=0
-                roll_back || rc_rb=$?
-                RB_NO_RESTART=0
-                return "$rc_rb"
+                reconcile_roll_back
+                return $?
             fi
             if [ -n "$J_FROM_LINK" ] && [ "$(live_target)" = "$J_FROM_LINK" ] && [ "$MODE" != "install" ]; then
                 # A rollback that could not write its journal put the
@@ -1860,7 +1891,7 @@ reconcile() {
             judge_target || true
             ;;
         rolling_back)
-            roll_back || return 1
+            reconcile_roll_back || return 1
             ;;
         committed)
             if [ "$J_FINISHED" != "1" ]; then
@@ -2024,6 +2055,10 @@ at=$(now)
     if ! fetch_and_stage; then
         if [ "$FAIL_REASON" = "download" ] || [ "$FAIL_REASON" = "disk_space" ]; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN"
+        elif [ "$FAIL_REASON" = "version_mismatch" ] && [ "${FAIL_BINARY:-0}" != "1" ]; then
+            # No version printed: the host (a timeout) or the release (a
+            # binary this host cannot run). Retried, but less and less often.
+            back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
             # The release itself is broken (its binary's version, imports or
