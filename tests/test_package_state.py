@@ -106,6 +106,14 @@ def test_update_wakes_on_apt_or_dnf(host):
     assert not w._enabled
 
 
+def test_first_enablement_wakes_once(host):
+    """Both keys arriving at once on a host dnf reads: one wake, so the
+    first cycle sets the hourly schedule (two wakes read and posted twice)."""
+    w = worker()
+    w.update({"apt": True, "dnf": True}, False)
+    assert w._wakes == 1 and w._wake.is_set()
+
+
 def test_dnf_appearing_on_an_apt_host_moves_no_apt_read(host, monkeypatch):
     # The DNF.4 rollout: a host apt reads gets `dnf` added to its config. No
     # extra read, no extra POST: apt's schedule stays.
@@ -123,6 +131,11 @@ def test_dnf_appearing_on_an_apt_host_moves_no_apt_read(host, monkeypatch):
     w._wake.clear()
     w._next_run = 1e12
     w.update({"apt": True, "dnf": True}, False)
+    assert not w._wake.is_set()
+    assert w._next_run == 1e12
+    # `apt` swapped for `dnf` in one update: nothing to post here, no wake.
+    w.update({"apt": True}, False)
+    w.update({"dnf": True}, False)
     assert not w._wake.is_set()
     assert w._next_run == 1e12
     assert reads == [] and sent == []
@@ -188,6 +201,27 @@ def test_dnf_withdrawn_while_detecting_names_no_manager(host, monkeypatch):
         "status": "unavailable",
         "manager": "yum",
     }
+
+
+def test_an_unavailable_rechecks_the_latest_config_and_the_stop(host, monkeypatch):
+    """Every unavailable is decided after detection: the keys withdrawn
+    (switched off) or the worker stopped meanwhile posts nothing, since an
+    unavailable clears what the server stored."""
+    w = worker()
+    w.update({"dnf": True}, False)
+
+    def detect():
+        w.update({}, False)
+        return None
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    monkeypatch.setattr(dnf_state, "detect", lambda: None)
+    w.update({"dnf": True}, False)
+    w._stop_event.set()
+    assert w.message({"dnf": True}, True) is None
+    w._stop_event.clear()
+    assert w.message({"dnf": True}, True) == {"status": "unavailable"}
 
 
 def test_apt_appearing_after_dnf_on_an_apt_host_reads_at_once(host):

@@ -44,6 +44,7 @@ from fivenines_agent import apt_state
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.debug import log
+from fivenines_agent.logs import redact
 from fivenines_agent.scrub import scrub_str
 from fivenines_agent.subprocess_utils import get_clean_env
 
@@ -96,6 +97,17 @@ DNF4_CONF = "/etc/dnf/dnf.conf"
 # dnf 4's default reposdir; dnf5 adds its own.
 DNF4_REPOSDIRS = ("/etc/yum.repos.d", "/etc/yum/repos.d", "/etc/distro.repos.d")
 DNF5_REPOSDIR = "/usr/share/dnf5/repos.d"
+# The variables dnf 4 reads; dnf5 names its own (varsdir).
+DNF4_VARSDIRS = ("/etc/dnf/vars", "/etc/yum/vars")
+# dnf5's main configuration drop-ins.
+DNF5_CONF_DIRS = ("/etc/dnf/libdnf5.conf.d", "/usr/share/dnf5/libdnf.conf.d")
+# What dnf5 5.4 dumps by default (measured on Fedora 45): the directories the
+# first snapshot watches before dnf5 names its own.
+DNF5_DEFAULT_MAIN = {
+    "system_cachedir": "/var/cache/libdnf5",
+    "reposdir": "/etc/yum.repos.d,/etc/distro.repos.d,/usr/share/dnf5/repos.d",
+    "varsdir": "/usr/share/dnf5/vars.d,/etc/dnf/vars",
+}
 DNF4_LOG = "/var/log/dnf.log"
 DNF5_LOG = "/var/log/dnf5.log"
 DNF4_CACHE = "/var/cache/dnf"
@@ -170,6 +182,10 @@ class DnfStateError(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+class DnfUnavailable(Exception):
+    """A dnf the reader cannot read: {status: unavailable, manager}."""
 
 
 def _now():
@@ -262,7 +278,21 @@ def yum_release(osr):
 
 
 def _which(name):
-    return shutil.which(name, path=get_clean_env().get("PATH")) is not None
+    """The command's path on the clean PATH, None when it is not there."""
+    return shutil.which(name, path=get_clean_env().get("PATH"))
+
+
+def _dnf_version(path):
+    """The dnf the `dnf` command is: 5 when it resolves to dnf5 (Fedora 41+
+    links /usr/bin/dnf to dnf5), else 4. An optional dnf5 installed beside
+    dnf 4 (Fedora 40, an EL host) is not the system's dnf: its cache and log
+    are not the ones dnf keeps."""
+    return 5 if os.path.basename(os.path.realpath(path)).startswith("dnf5") else 4
+
+
+def _euid():
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid() if geteuid is not None else None
 
 
 def detect():
@@ -276,10 +306,15 @@ def detect():
     if yum_release(osr):
         # A yum system, never read as dnf.
         return ("yum", None)
+    if _euid() == 0:
+        # dnf run as root takes dnf's own lock and writes its cache and log
+        # (it could stall the administrator's transactions): never read.
+        return ("dnf", None)
+    dnf = _which("dnf")
+    if dnf:
+        return ("dnf", _dnf_version(dnf))
     if _which("dnf5"):
         return ("dnf", 5)
-    if _which("dnf"):
-        return ("dnf", 4)
     if _which("yum"):
         return ("yum", None)
     return ("dnf", None)
@@ -375,12 +410,27 @@ def _systemctl(*args):
     return ["systemctl", "show", *args]
 
 
-TIMER_UNIT = "dnf-makecache.timer"
-SERVICE_UNIT = "dnf-makecache.service"
-TIMER_ARGV = _systemctl(TIMER_UNIT, "-p", "UnitFileState", "-p", "LastTriggerUSec")
-SERVICE_ARGV = _systemctl(
-    SERVICE_UNIT, "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"
-)
+def _timer_argv(unit):
+    return _systemctl(f"{unit}.timer", "-p", "UnitFileState", "-p", "LastTriggerUSec")
+
+
+def _service_argv(unit):
+    return _systemctl(
+        f"{unit}.service",
+        "-p",
+        "Result",
+        "-p",
+        "ExecMainStatus",
+        "-p",
+        "ExecMainExitTimestamp",
+    )
+
+
+# The metadata timer's units, in the order asked: dnf5 ships its own
+# (dnf5-makecache), and may keep the dnf 4 name.
+MAKECACHE_UNITS = {4: ("dnf-makecache",), 5: ("dnf5-makecache", "dnf-makecache")}
+TIMER_ARGV = _timer_argv("dnf-makecache")
+SERVICE_ARGV = _service_argv("dnf-makecache")
 BOOT_ARGV = _systemctl("-p", "UnitsLoadStartTimestamp")
 
 
@@ -504,9 +554,15 @@ _NAME_UNSAFE = re.compile(r"://|@|\?|\w\s*=")
 
 
 def repository_name(name, repo_id):
-    """The configured name when it holds no URL, `@`, query or `key=value`
-    and is under REPO_NAME_MAX characters; else the id (E13)."""
-    if name and len(name) < REPO_NAME_MAX and not _NAME_UNSAFE.search(name):
+    """The configured name when it holds no URL, `@`, query or `key=value`,
+    nothing the log redaction would change (a bearer token, a long blob) and
+    is under REPO_NAME_MAX characters; else the id (E13)."""
+    if (
+        name
+        and len(name) < REPO_NAME_MAX
+        and not _NAME_UNSAFE.search(name)
+        and redact(name) == name
+    ):
         return _scrub(name)
     return _scrub(repo_id)
 
@@ -630,7 +686,7 @@ def _config_dnf4(repo_files):
             repos[repo_id] = sections[repo_id]
     variables = {}
     for name in ("releasever", "basearch"):
-        for directory in ("/etc/dnf/vars", "/etc/yum/vars"):
+        for directory in DNF4_VARSDIRS:
             data = _read_file(_path(f"{directory}/{name}"), SMALL_FILE_MAX_BYTES)
             if data is not None:
                 value = data.decode("utf-8", "replace").strip()
@@ -640,15 +696,24 @@ def _config_dnf4(repo_files):
     return _Config(main, repos, variables, conf is not None)
 
 
-def _config_dnf5(reader):
-    """dnf5's resolved configuration. Its main configuration is required: a
-    dump that fails is dnf itself failing (dnf_failed)."""
+def _main_dnf5(reader):
+    """dnf5's resolved main configuration. Required: a dump that fails is dnf
+    itself failing (dnf_failed); one naming no absolute system cache is a
+    dnf5 never probed, read as one dnf cannot read (never a guessed path)."""
     rc, main_text, _stderr = reader.run(_dnf(5, "--dump-main-config"))
     if rc != 0:
         raise DnfStateError("dnf_failed")
+    main = parse_dump(main_text).get("", {})
+    if not main.get("system_cachedir", "").startswith("/"):
+        raise DnfUnavailable()
+    return main
+
+
+def _config_dnf5(reader, main):
+    """dnf5's resolved configuration: its main one, each repository's, the
+    variables."""
     repos_text = reader.optional(_dnf(5, "--dump-repo-config=*"))
     vars_text = reader.optional(_dnf(5, "--dump-variables"))
-    main = parse_dump(main_text).get("", {})
     repos = parse_dump(repos_text or "")
     repos.pop("", None)
     variables = parse_dump(vars_text or "").get("", {})
@@ -663,7 +728,12 @@ _DNF4_MORE = re.compile(r"^(\S+) \(\d+ more\)$")
 # stderr lines dnf 4 writes on a cache-only listing (4.7, 4.14, 4.20 alike).
 _DNF4_NO_CACHE = re.compile(r"^Error: Cache-only enabled but no cache for '(.+)'$")
 _DNF4_IGNORING = re.compile(r"^Ignoring repositories: (.+)$")
+# What dnf 4's repolist logs (a warning, on stderr) when it has no
+# repository at all: the only empty listing it prints (dnf/cli/commands/
+# repolist.py).
+_DNF4_EMPTY = re.compile(r"^No repositories available$")
 _DNF4_KNOWN = (
+    _DNF4_EMPTY,
     re.compile(r"^Repository .+ is listed more than once in the configuration$"),
     # A .repo section without name= (measured on dnf 4.7 and 4.14): dnf
     # names it after its id, and lists it.
@@ -678,7 +748,8 @@ _DNF4_KNOWN = (
 def parse_dnf4_listing(text):
     """`repolist --all -v`'s repository blocks, in order: [{field: value}]
     (the first value of a field kept). The header lines before the first
-    block (DNF version, cachedir, plugins' notes) are not fields."""
+    block (DNF version, cachedir, plugins' notes) are not fields; a `Repo-`
+    field there is parse_failed."""
     blocks = []
     current = None
     last = None
@@ -689,6 +760,9 @@ def parse_dnf4_listing(text):
             if name == "Repo-id":
                 current = {}
                 blocks.append(current)
+            elif current is None:
+                # A field before any Repo-id: a listing shape never seen.
+                raise DnfStateError("parse_failed")
             if current is not None and name not in current:
                 current[name] = value
                 last = name
@@ -792,11 +866,19 @@ def read_dnf4_listing(reader):
         raise DnfStateError("dnf_failed")
     blocks = parse_dnf4_listing(stdout)
     skipped, unknown = parse_dnf4_stderr(stderr)
+    if not blocks and not any(
+        _DNF4_EMPTY.match(line.strip()) for line in stderr.splitlines()
+    ):
+        # No repository block, and dnf did not say it has none: a listing
+        # the agent cannot read, never an empty inventory.
+        raise DnfStateError("parse_failed")
     repos = []
     seen = set()
     for block in blocks:
         repo_id = block.get("Repo-id")
-        if not repo_id or repo_id in seen:
+        if not repo_id:
+            raise DnfStateError("parse_failed")
+        if repo_id in seen:
             continue
         status = block.get("Repo-status")
         if status not in ("enabled", "disabled"):
@@ -1005,19 +1087,46 @@ def _reposdirs(main, version):
     return list(DNF4_REPOSDIRS)
 
 
-def _snapshot(cache_dir, reposdirs=()):
+def _varsdirs(main):
+    raw = main.get("varsdir")
+    if raw:
+        return [d for d in re.split(r"[\s,]+", raw) if d]
+    return list(DNF4_VARSDIRS)
+
+
+def _watched(version, main):
+    """(the cache directory, the configuration directories) a read's two
+    snapshots compare, from the main configuration that names them."""
+    dirs = _reposdirs(main, version)
+    if version == 5:
+        return main.get("system_cachedir") or DNF5_CACHE, tuple(
+            dirs + _varsdirs(main) + list(DNF5_CONF_DIRS)
+        )
+    return DNF4_CACHE, tuple(dirs + list(DNF4_VARSDIRS))
+
+
+def _file_identity(path):
+    st = apt_state._stat(_path(path))
+    return (
+        None if st is None else (st.st_mode, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    )
+
+
+def _snapshot(cache_dir, config_dirs=()):
     """What moves when dnf or rpm writes: the rpm database's files, and every
     file of the cache's repository directories (repomd.xml, the primary file
     whose mtime is dnf 4's confirmation, metalink.xml); and what moves when
-    the repository configuration changes: every file of the reposdir, with
-    its mode and ctime (a chmod changes neither mtime nor size)."""
+    the configuration changes: dnf.conf and every file of the reposdir, the
+    variables and the drop-ins, with its mode and ctime (a chmod changes
+    neither mtime nor size)."""
     state = []
     for path in RPMDB_PATHS:
         for name in (path, path + "-wal"):
             st = apt_state._stat(_path(name))
             state.append((name, None if st is None else (st.st_mtime_ns, st.st_size)))
+    state.append((DNF4_CONF, _file_identity(DNF4_CONF)))
     count = 0
-    for directory in reposdirs:
+    for directory in config_dirs:
         try:
             names = sorted(os.listdir(_path(directory)))
         except OSError as e:
@@ -1027,17 +1136,8 @@ def _snapshot(cache_dir, reposdirs=()):
             count += 1
             if count > SNAPSHOT_MAX_ENTRIES:
                 return state
-            st = apt_state._stat(_path(os.path.join(directory, name)))
-            state.append(
-                (
-                    f"{directory}/{name}",
-                    (
-                        None
-                        if st is None
-                        else (st.st_mode, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-                    ),
-                )
-            )
+            path = os.path.join(directory, name)
+            state.append((path, _file_identity(path)))
     root = _path(cache_dir)
     try:
         dirs = sorted(os.listdir(root))
@@ -1098,10 +1198,11 @@ def _repo_option(config, repo, name):
 
 
 def _client_certificate(config, repo):
-    value = _repo_option(config, repo, "sslclientcert")
-    if value is None and repo.id not in config.repos:
+    """The repository's client certificate, its own or [main]'s; None when
+    its options are unknown."""
+    if not config.known(repo.id):
         return None
-    return bool(value)
+    return bool(_option(config, repo, "sslclientcert"))
 
 
 def _repository_row(repo, config, owners, releasever, now, identities):
@@ -1134,6 +1235,9 @@ def _repository_row(repo, config, owners, releasever, now, identities):
 # --- Excludes and the version lock --------------------------------------------
 
 _TOML_TABLE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+# The table headers read: a bare key, or the conditions dnf5 writes under a
+# package. Any other (quoted, dotted) makes the lock list unknown.
+_TOML_HEADER = re.compile(r"[A-Za-z0-9_-]+|packages\.conditions")
 # A key line: its key (bare, quoted or dotted) up to the `=`.
 _TOML_KEY = re.compile(
     r"""^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*="""
@@ -1144,10 +1248,11 @@ _TOML_NAME = re.compile(r"""^\s*name\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$
 
 def _versionlock_dnf4():
     """The names in dnf 4's versionlock list, [] without the plugin, None when
-    its list cannot be read. A line is `[!]name-[epoch:]version-release.*`."""
+    its configuration or its list exists but cannot be read (or parsed). A
+    line is `[!]name-[epoch:]version-release.*`."""
     conf = _ini(VERSIONLOCK_CONF)
     if conf is None:
-        return []
+        return None if os.path.lexists(_path(VERSIONLOCK_CONF)) else []
     main = conf.get("main", {})
     if not _flag(main.get("enabled"), True):
         return []
@@ -1172,12 +1277,19 @@ def _versionlock_dnf5():
     data = _read_file(path, CONFIG_MAX_BYTES)
     if data is None:
         return [] if not os.path.lexists(path) else None
+    text = data.decode("utf-8", "replace")
+    if '"""' in text or "'''" in text:
+        # A multi-line string: its lines are not keys, which a line reader
+        # cannot tell.
+        return None
     names = []
     table = None
-    for line in data.decode("utf-8", "replace").splitlines():
+    for line in text.splitlines():
         header = _TOML_TABLE.match(line)
         if header:
             table = header.group(1)
+            if not _TOML_HEADER.fullmatch(table):
+                return None
             continue
         key = _TOML_KEY.match(line)
         if key is None:
@@ -1495,18 +1607,24 @@ def _boot_time(reader):
 
 def _core_names():
     """needs-restarting's core packages plus every name in
-    /etc/dnf/plugins/needs-restarting.d/*.conf."""
+    /etc/dnf/plugins/needs-restarting.d/*.conf; None when that directory or
+    one of its files exists but cannot be read (the list is then unknown,
+    never shorter)."""
     names = set(CORE_PACKAGES)
     directory = _path(NEEDS_RESTARTING_DIR)
     try:
         entries = sorted(os.listdir(directory))
-    except OSError:
+    except FileNotFoundError:
         entries = []
+    except OSError:
+        return None
     for entry in entries:
         if not entry.endswith(".conf"):
             continue
         data = _read_file(os.path.join(directory, entry), CONFIG_MAX_BYTES)
-        for line in (data or b"").decode("utf-8", "replace").splitlines():
+        if data is None:
+            return None
+        for line in data.decode("utf-8", "replace").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):
                 names.add(line)
@@ -1539,17 +1657,16 @@ def _kernel(release, owner, packages):
     }
 
 
-def _reboot(reader, state, now, identities):
+def _reboot(state, boot, now, identities):
     """needs-restarting -r's rule from rpm alone (probe 11, probe 14): a core
-    package installed after the boot. None when rpm or the boot time
-    cannot be read."""
+    package installed after the boot (`boot`, _boot_time's). None when rpm,
+    the boot time or the core package list cannot be read."""
     packages = state.packages
     container = state.container
-    boot = _boot_time(reader)
     identities["boot_time"] = boot
-    if packages is None or boot is None:
-        return None, False
     core = _core_names()
+    if packages is None or boot is None or core is None:
+        return None, False
     after = sorted(
         {
             (name, installed)
@@ -1580,15 +1697,29 @@ def _reboot(reader, state, now, identities):
 # --- periodic (E39) -----------------------------------------------------------
 
 
-def _periodic(reader, config, boot, now, identities):
+def _periodic_units(reader, version):
+    """The metadata timer and its service as systemd shows them: the first of
+    MAKECACHE_UNITS whose timer exists (a unit systemd does not know shows an
+    empty UnitFileState). None when systemd cannot be asked (a container
+    without it) or no such timer exists: unknown, never "disabled"."""
+    for unit in MAKECACHE_UNITS[version]:
+        timer = reader.optional(_timer_argv(unit))
+        service = reader.optional(_service_argv(unit))
+        if timer is None or service is None:
+            return None
+        timer = _show(timer)
+        if timer.get("UnitFileState"):
+            return timer, _show(service)
+    return None
+
+
+def _periodic(units, config, boot, now, identities):
     """dnf-makecache's timer and its last attempt (never a success: that is
-    the newest repository confirmation, E39). None when systemd cannot be
-    asked (a container without it)."""
-    timer = reader.optional(TIMER_ARGV)
-    service = reader.optional(SERVICE_ARGV)
-    if timer is None or service is None:
+    the newest repository confirmation, E39), from _periodic_units'. None
+    when they are unknown."""
+    if units is None:
         return None
-    timer, service = _show(timer), _show(service)
+    timer, service = units
     triggered = parse_systemd_time(timer.get("LastTriggerUSec"))
     exited = parse_systemd_time(service.get("ExecMainExitTimestamp"))
     identities["timer_last_trigger"] = triggered
@@ -1675,6 +1806,23 @@ def parse_metalink(body):
         entry = _MM_ALTERNATES.sub("", entry, count=1)
     current = _MM_TIMESTAMP.search(entry)
     return (int(current.group(1)) if current else None), alternates[:MAX_ALTERNATES]
+
+
+# Where a read of the document may stop: a repomd.xml's closing tag, or past
+# the metalink entry's dates (MirrorManager writes them, then <resources>).
+_REPOMD_END = re.compile(r"</(?:\w+:)?repomd\s*>|<(?:\w+:)?repomd\b[^<>]*/>")
+_MM_ENTRY_END = re.compile(r"<(?:\w+:)?resources\b|</(?:\w+:)?file\s*>")
+
+
+def read_whole(kind, body):
+    """False when the body was cut (the fetch reads at most CHECK_READ_BYTES,
+    within its deadline) before what the check reads: a cut repomd.xml may
+    lack its newest timestamp, a cut metalink entry reads an alternate as
+    the current one."""
+    if kind == "metalink":
+        match = _MM_FILE.search(body)
+        return match is None or bool(_MM_ENTRY_END.search(body, match.end()))
+    return bool(_REPOMD_END.search(body))
 
 
 def parse_repomd(body):
@@ -1802,7 +1950,7 @@ def _not_checkable(config, repo):
 
 
 def _verify(config, repo):
-    configured = _repo_option(config, repo, "sslcacert")
+    configured = _option(config, repo, "sslcacert")
     for path in (configured,) + SYSTEM_CA_BUNDLES:
         if path and os.path.isfile(_path(path)):
             return _path(path)
@@ -1898,6 +2046,8 @@ def check_repository(target, now, run_deadline=None):
         if status != 200:
             return _check("http_error", status=status, compared=compared)
         text = body.decode("utf-8", "replace")
+        if not read_whole(target["kind"], text):
+            return _check("rejected", status=200, compared=compared, reason="truncated")
         if target["kind"] == "metalink":
             remote, alternates = parse_metalink(text)
         else:
@@ -2098,20 +2248,37 @@ def _shown(repos):
     return sorted(repos, key=lambda r: r.id)[:MAX_REPOSITORIES]
 
 
-def _consistent_read(reader, version, osr, cache_dir, config):
-    """The read between two snapshots of the rpm database and dnf's cache;
-    one retry, then busy."""
-    if config is None:
-        main = (_ini(DNF4_CONF) or {}).get("main", {})
+def _consistent_read(reader, version, osr):
+    """The read, dnf's configuration included, between two snapshots of the
+    rpm database, dnf's cache and its configuration files; one retry, then
+    busy. The directories watched are the ones the configuration read
+    between the snapshots names: dnf5's are known once its main dump
+    answered (the defaults are watched first, a dump naming others costs one
+    dump and no retry)."""
+    if version == 5:
+        main = DNF5_DEFAULT_MAIN
     else:
-        main = config.main
-    reposdirs = _reposdirs(main, version)
-    for _attempt in range(2):
-        before = _snapshot(cache_dir, reposdirs)
+        main = (_ini(DNF4_CONF) or {}).get("main", {})
+    guessed = version == 5
+    moves = 0
+    while True:
+        watched = _watched(version, main)
+        before = _snapshot(*watched)
+        config = None
+        if version == 5:
+            main = _main_dnf5(reader)
+            if _watched(5, main) != watched and guessed:
+                guessed = False
+                continue
+            config = _config_dnf5(reader, main)
+        guessed = False
         state = _read_once(reader, version, osr, config)
-        if _snapshot(cache_dir, reposdirs) == before:
+        main = state.config.main
+        if _snapshot(*watched) == before and _watched(version, main) == watched:
             return state
-    raise DnfStateError("busy")
+        moves += 1
+        if moves == 2:
+            raise DnfStateError("busy")
 
 
 def _releasever(config, state):
@@ -2147,46 +2314,53 @@ def _collect(reader, checks, version, run_checks, check_budget):
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
     osr = read_os_release()
-    cache_dir = DNF5_CACHE if version == 5 else DNF4_CACHE
     try:
-        config = None
-        if version == 5:
-            if not dnf5_lists_json(reader):
-                # A dnf5 whose listing has no JSON: read once a day as an
-                # rpm system dnf cannot read.
-                return {"status": "unavailable", "manager": MANAGER}
-            # dnf5's resolved configuration, and its cache directory, which
-            # the snapshot and the listing read.
-            config = _config_dnf5(reader)
-            if not config.main.get("system_cachedir", "").startswith("/"):
-                # A dnf5 whose dump names no system cache: a shape never
-                # probed, read as one dnf cannot read (never a guessed path).
-                return {"status": "unavailable", "manager": MANAGER}
-            cache_dir = config.cache_dir(5)
-        state = _consistent_read(reader, version, osr, cache_dir, config)
-        now = _now()
+        if version == 5 and not dnf5_lists_json(reader):
+            # A dnf5 whose listing has no JSON: read once a day as an rpm
+            # system dnf cannot read.
+            raise DnfUnavailable()
+        state = _consistent_read(reader, version, osr)
         identities = {}
         config = state.config
+        cache_dir = config.cache_dir(version)
         releasever = _releasever(config, state)
         repos = _shown(state.repos)
-        rows = [
-            _repository_row(r, config, state.owners, releasever, now, identities)
-            for r in repos
-        ]
-        keys = {r.id: row["key"] for r, row in zip(repos, rows)}
-        repo_errors, errors_truncated = _repo_errors(
-            version, repos, keys, cache_dir, now, identities
-        )
-        excluded, excluded_truncated = _excluded(config, repos, keys, version)
-        reboot, reboot_truncated = _reboot(reader, state, now, identities)
-        periodic = _periodic(reader, config, identities["boot_time"], now, identities)
+        # Every command before the checks (they may take CHECK_RUN_BUDGET,
+        # past the read's own deadline), every age after them: the server
+        # anchors an age at the payload's arrival.
+        boot = _boot_time(reader)
+        units = _periodic_units(reader, version)
+    except DnfUnavailable:
+        return {"status": "unavailable", "manager": MANAGER}
     except DnfStateError as e:
         return {"status": "error", "reason": e.reason, **named}
 
     if run_checks:
-        targets = check_targets(repos, rows, config, cache_dir)
+        heads = [
+            {
+                "key": repository_key(r.id, r.source or ""),
+                "client_certificate": _client_certificate(config, r),
+            }
+            for r in repos
+        ]
+        targets = check_targets(repos, heads, config, cache_dir)
         if checks.due(targets):
             checks.run(targets, check_budget)
+
+    now = _now()
+    rows = [
+        _repository_row(r, config, state.owners, releasever, now, identities)
+        for r in repos
+    ]
+    keys = {r.id: row["key"] for r, row in zip(repos, rows)}
+    repo_errors, errors_truncated = _repo_errors(
+        version, repos, keys, cache_dir, now, identities
+    )
+    excluded, excluded_truncated = _excluded(config, repos, keys, version)
+    reboot, reboot_truncated = _reboot(state, boot, now, identities)
+    periodic = _periodic(units, config, boot, now, identities)
+
+    if run_checks:
         for row in rows:
             row["check"] = checks.results.get(row["key"])
         checks_block = {

@@ -2136,13 +2136,8 @@ class AptStateWorker(Thread):
             os.path.join(config_dir(), dpkg_events.CURSOR_FILE)
         )
 
-    def _requested(self, config):
-        """Whether config asks this worker for a read (package_state's
-        worker also reads dnf)."""
-        return apt_requested(config)
-
     def update(self, config, journal_readable):
-        enabled = self._requested(config)
+        enabled = apt_requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)

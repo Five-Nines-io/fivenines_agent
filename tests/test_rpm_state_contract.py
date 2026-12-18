@@ -38,7 +38,13 @@ def test_scenario_runs_exactly_the_recorded_commands(name, tmp_path):
     seen = []
     collect(name, tmp_path, seen)
     recorded = load_inputs(name)["commands"]
-    assert sorted(set(seen)) == sorted(recorded)
+    # A program the recording shows missing (systemctl in a container)
+    # prints nothing: the reader stops asking it after its first failure.
+    absent = {k.split(" ", 1)[0] for k, v in recorded.items() if v.get("missing")}
+    assert {k for k in seen if k.split(" ", 1)[0] not in absent} == {
+        k for k in recorded if k.split(" ", 1)[0] not in absent
+    }
+    assert {k.split(" ", 1)[0] for k in seen} >= absent
     assert load_inputs(name)["about"] == SCENARIOS[name]["about"]
 
 

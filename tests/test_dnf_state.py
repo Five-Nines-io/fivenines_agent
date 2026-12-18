@@ -142,21 +142,59 @@ def test_family_and_yum_releases(osr, family, yum):
     assert dnf_state.yum_release(osr) is yum
 
 
-def test_detect(monkeypatch):
-    found = set()
-    monkeypatch.setattr(dnf_state, "_which", lambda name: name in found)
+def _found(paths):
+    """_which over a dict of name -> path."""
+    return lambda name: paths.get(name)
+
+
+def test_detect(monkeypatch, tmp_path):
+    found = {}
+    monkeypatch.setattr(dnf_state, "_which", _found(found))
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 1000)
     osr = {"ID": "rocky", "ID_LIKE": "rhel", "VERSION_ID": "9"}
     monkeypatch.setattr(dnf_state, "read_os_release", lambda: osr)
     assert dnf_state.detect() == ("dnf", None)
-    found.add("yum")
+    found["yum"] = "/usr/bin/yum"
     assert dnf_state.detect() == ("yum", None)
-    found.add("dnf")
+    dnf4 = tmp_path / "dnf-3"
+    dnf4.write_text("")
+    (tmp_path / "dnf").symlink_to(dnf4)
+    found["dnf"] = str(tmp_path / "dnf")
     assert dnf_state.detect() == ("dnf", 4)
-    found.add("dnf5")
+    # Fedora 40 with the optional dnf5 beside dnf 4: the system's dnf is 4.
+    found["dnf5"] = str(tmp_path / "dnf5")
+    assert dnf_state.detect() == ("dnf", 4)
+    # Fedora 41+: dnf is dnf5.
+    (tmp_path / "dnf5").write_text("")
+    (tmp_path / "dnf").unlink()
+    (tmp_path / "dnf").symlink_to(tmp_path / "dnf5")
+    assert dnf_state.detect() == ("dnf", 5)
+    # dnf5 alone.
+    del found["dnf"]
     assert dnf_state.detect() == ("dnf", 5)
     osr.clear()
     osr.update(ID="debian")
     assert dnf_state.detect() is None
+
+
+def test_detect_never_reads_dnf_as_root(monkeypatch):
+    """Run as root, dnf takes its own lock and writes its cache and log: the
+    reader posts unavailable naming dnf, whatever is on PATH."""
+    monkeypatch.setattr(dnf_state, "_which", _found({"dnf": "/usr/bin/dnf"}))
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 0)
+    monkeypatch.setattr(
+        dnf_state,
+        "read_os_release",
+        lambda: {"ID": "rocky", "ID_LIKE": "rhel", "VERSION_ID": "9"},
+    )
+    assert dnf_state.detect() == ("dnf", None)
+
+
+def test_euid(monkeypatch):
+    monkeypatch.setattr(dnf_state.os, "geteuid", lambda: 42, raising=False)
+    assert dnf_state._euid() == 42
+    monkeypatch.delattr(dnf_state.os, "geteuid")
+    assert dnf_state._euid() is None
 
 
 @pytest.mark.parametrize(
@@ -172,7 +210,10 @@ def test_detect(monkeypatch):
 @pytest.mark.parametrize("found", [set(), {"dnf"}, {"dnf", "dnf5", "yum"}])
 def test_a_yum_system_is_never_read_as_dnf(monkeypatch, osr, found):
     # EPEL's dnf 0.6 on PATH (or nothing at all) changes nothing.
-    monkeypatch.setattr(dnf_state, "_which", lambda name: name in found)
+    monkeypatch.setattr(
+        dnf_state, "_which", _found({n: "/usr/bin/" + n for n in found})
+    )
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 0)
     monkeypatch.setattr(dnf_state, "read_os_release", lambda: osr)
     assert dnf_state.detect() == ("yum", None)
 
@@ -180,9 +221,9 @@ def test_a_yum_system_is_never_read_as_dnf(monkeypatch, osr, found):
 def test_which_uses_the_clean_path(monkeypatch):
     monkeypatch.setattr(dnf_state.shutil, "which", lambda name, path: path)
     monkeypatch.setattr(dnf_state, "get_clean_env", lambda: {"PATH": "/p"})
-    assert dnf_state._which("dnf") is True
+    assert dnf_state._which("dnf") == "/p"
     monkeypatch.setattr(dnf_state.shutil, "which", lambda name, path: None)
-    assert dnf_state._which("dnf") is False
+    assert dnf_state._which("dnf") is None
 
 
 def test_dnf_requested():
@@ -393,8 +434,10 @@ def test_a_url_urlsplit_refuses_never_ends_the_read(url):
         ("what?", "id"),
         ("repo token=abc", "id"),
         ("repo key = value", "id"),
-        ("x" * 127, "x" * 127),
-        ("x" * 128, "id"),
+        ("Private (Bearer test-placeholder)", "id"),
+        ("Mirror " + "Ab1" * 14, "id"),
+        (("ab " * 43)[:127], ("ab " * 43)[:127]),
+        (("ab " * 43)[:128], "id"),
         ("", "id"),
         (None, "id"),
     ],
@@ -520,7 +563,7 @@ def test_config_dnf5():
             ),
         }
     )
-    config = dnf_state._config_dnf5(reader)
+    config = dnf_state._config_dnf5(reader, dnf_state._main_dnf5(reader))
     assert config.readable is True
     assert config.cache_dir(5) == "/c"
     assert config.repos == {"f": {"proxy": ""}}
@@ -528,13 +571,21 @@ def test_config_dnf5():
     # The main configuration's dump failing is dnf itself failing.
     main = " ".join(dnf_state._dnf(5, "--dump-main-config"))
     with pytest.raises(dnf_state.DnfStateError) as e:
-        dnf_state._config_dnf5(FakeReader({main: (1, "", "error")}))
+        dnf_state._main_dnf5(FakeReader({main: (1, "", "error")}))
     assert e.value.reason == "dnf_failed"
     with pytest.raises(dnf_state.DnfStateError) as e:
-        dnf_state._config_dnf5(FakeReader({}))
+        dnf_state._main_dnf5(FakeReader({}))
     assert e.value.reason == "command_failed"
+    # One naming no absolute system cache: a dnf5 never probed.
+    for text in ("", "system_cachedir = c\n"):
+        with pytest.raises(dnf_state.DnfUnavailable):
+            dnf_state._main_dnf5(
+                FakeReader(
+                    {main: (0, "======== Main configuration: ========\n" + text, "")}
+                )
+            )
     # The other two dumps are optional.
-    partial = dnf_state._config_dnf5(FakeReader({main: reader.answers[main]}))
+    partial = dnf_state._config_dnf5(FakeReader({}), {"system_cachedir": "/c"})
     assert partial.readable is True and partial.repos == {}
 
 
@@ -685,10 +736,17 @@ def test_read_dnf4_listing_failures():
     with pytest.raises(dnf_state.DnfStateError) as e:
         dnf_state.read_dnf4_listing(FakeReader({LISTING4: (0, "Repo-id : a\n", "")}))
     assert e.value.reason == "parse_failed"
-    repos, _ = dnf_state.read_dnf4_listing(
-        FakeReader({LISTING4: (0, "Repo-name : x\nRepo-id : \n", "")})
-    )
-    assert repos == []
+    # A field before any Repo-id, a block with no id, garbage, or nothing
+    # where dnf did not say it has no repository: never an empty inventory.
+    for stdout in (
+        "Repo-name : x\nRepo-id : a\nRepo-status : enabled\n",
+        "Repo-id : \nRepo-status : enabled\n",
+        "DNF version: 4.14.0\nsomething else entirely\n",
+        "",
+    ):
+        with pytest.raises(dnf_state.DnfStateError) as e:
+            dnf_state.read_dnf4_listing(FakeReader({LISTING4: (0, stdout, "")}))
+        assert e.value.reason == "parse_failed"
 
 
 def test_a_repository_stderr_names_must_be_listed():
@@ -696,13 +754,16 @@ def test_a_repository_stderr_names_must_be_listed():
     listing the agent cannot read, never a shorter inventory."""
     stderr = "Error: Cache-only enabled but no cache for 'ghost'\n"
     with pytest.raises(dnf_state.DnfStateError) as e:
-        dnf_state.read_dnf4_listing(FakeReader({LISTING4: (0, "", stderr)}))
+        dnf_state.read_dnf4_listing(
+            FakeReader({LISTING4: (0, "Repo-id : a\nRepo-status : enabled\n", stderr)})
+        )
     assert e.value.reason == "parse_failed"
-    # Empty, with nothing named: a host with no repository at all.
-    assert dnf_state.read_dnf4_listing(FakeReader({LISTING4: (0, "", "")})) == (
-        [],
-        False,
-    )
+    # dnf saying it has no repository (its header lines still printed): a
+    # host with no repository at all.
+    header = "DNF version: 4.14.0\ncachedir: /var/cache/dnf\n"
+    assert dnf_state.read_dnf4_listing(
+        FakeReader({LISTING4: (0, header, "No repositories available\n")})
+    ) == ([], False)
 
 
 def test_repo_without_a_source():
@@ -879,9 +940,14 @@ def test_snapshot_sees_rpm_and_the_cache(root, monkeypatch):
     assert (
         dnf_state._snapshot("/nowhere")[:2] == dnf_state._snapshot("/var/cache/dnf")[:2]
     )
+    # dnf.conf, its mode included.
+    conf = put(root, dnf_state.DNF4_CONF, b"[main]\n", mtime=10)
+    third = dnf_state._snapshot("/var/cache/dnf")
+    os.chmod(conf, 0o600)
+    assert dnf_state._snapshot("/var/cache/dnf") != third
     monkeypatch.setattr(dnf_state, "SNAPSHOT_MAX_ENTRIES", 1)
     assert (
-        len(dnf_state._snapshot("/var/cache/dnf")) == 2 * len(dnf_state.RPMDB_PATHS) + 1
+        len(dnf_state._snapshot("/var/cache/dnf")) == 2 * len(dnf_state.RPMDB_PATHS) + 2
     )
 
 
@@ -910,7 +976,7 @@ def test_snapshot_sees_the_repository_configuration(root, monkeypatch):
     )
     monkeypatch.setattr(dnf_state, "SNAPSHOT_MAX_ENTRIES", 1)
     assert len(dnf_state._snapshot("/var/cache/dnf", dirs)) == (
-        2 * len(dnf_state.RPMDB_PATHS) + 1
+        2 * len(dnf_state.RPMDB_PATHS) + 2
     )
 
 
@@ -1005,6 +1071,24 @@ def test_repository_row():
         )
         is False
     )
+    # [main]'s certificate is inherited; a repository's empty one overrides it.
+    main = {"sslclientcert": "/etc/pki/client.pem"}
+    assert dnf_state._client_certificate(
+        dnf_state._Config(main, {"u": {}}, {}, True), repo("u")
+    )
+    assert (
+        dnf_state._client_certificate(
+            dnf_state._Config(main, {"u": {"sslclientcert": ""}}, {}, True), repo("u")
+        )
+        is False
+    )
+    # [main] unread: unknown.
+    assert (
+        dnf_state._client_certificate(
+            dnf_state._Config({}, {"u": {}}, {}, False), repo("u")
+        )
+        is None
+    )
 
 
 # --- excludes and the version lock --------------------------------------------
@@ -1024,6 +1108,10 @@ def test_versionlock_dnf4(root):
     assert dnf_state._versionlock_dnf4() == ["curl", "vim-minimal", "odd"]
     put(root, dnf_state.VERSIONLOCK_CONF, "[main]\nlocklist=/srv/lock.list\n")
     os.makedirs(os.path.join(str(root), "srv/lock.list"))
+    assert dnf_state._versionlock_dnf4() is None
+    # Its configuration there but unreadable or malformed: unknown, never
+    # "no lock".
+    put(root, dnf_state.VERSIONLOCK_CONF, "not an ini file\n")
     assert dnf_state._versionlock_dnf4() is None
 
 
@@ -1053,7 +1141,7 @@ def test_versionlock_dnf5_names_in_every_spelling(root):
     put(root, dnf_state.VERSIONLOCK_TOML, '[[packages]]\nname = """curl"""\n')
     assert dnf_state._versionlock_dnf5() is None
     # A `name` outside [[packages]] is not a lock.
-    put(root, dnf_state.VERSIONLOCK_TOML, '[other]\nname = """x"""\n')
+    put(root, dnf_state.VERSIONLOCK_TOML, "[other]\nname = 'x'\n")
     assert dnf_state._versionlock_dnf5() == []
 
 
@@ -1067,6 +1155,12 @@ def test_versionlock_dnf5_names_in_every_spelling(root):
         '[[packages]]\nname = "curl" "x"\n',
         'packages = [{name = "curl"}]\n',
         'packages.name = "curl"\n',
+        # A quoted or dotted table header (dnf5 writes packages.conditions).
+        '[["packages"]]\nname = "curl"\n',
+        '[[a.b]]\nname = "curl"\n',
+        # A multi-line string, whose lines read as keys.
+        'version = """\n[[packages]]\nname = "ghost"\n"""\n',
+        "c = '''x'''\n",
     ],
 )
 def test_versionlock_dnf5_unusual_spellings_are_unknown(root, text):
@@ -1361,10 +1455,23 @@ def test_core_names(root):
     assert dnf_state._core_names() == set(dnf_state.CORE_PACKAGES)
     put(root, dnf_state.NEEDS_RESTARTING_DIR + "/a.conf", "# c\nopenssl-libs\n\n")
     put(root, dnf_state.NEEDS_RESTARTING_DIR + "/b.txt", "ignored\n")
+    assert dnf_state._core_names() == set(dnf_state.CORE_PACKAGES) | {"openssl-libs"}
+    # A file there that cannot be read: the list is unknown.
     os.makedirs(
         os.path.join(str(root), dnf_state.NEEDS_RESTARTING_DIR.lstrip("/"), "c.conf")
     )
-    assert dnf_state._core_names() == set(dnf_state.CORE_PACKAGES) | {"openssl-libs"}
+    assert dnf_state._core_names() is None
+
+
+def test_core_names_unlistable_directory(root, monkeypatch):
+    def listdir(path):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(dnf_state.os, "listdir", listdir)
+    assert dnf_state._core_names() is None
+    state = dnf_state._State()
+    state.packages = PACKAGES
+    assert dnf_state._reboot(state, 1797528000, 1797529000, {}) == (None, False)
 
 
 PACKAGES = [
@@ -1436,11 +1543,11 @@ def state_of(packages, container=None):
 
 
 def test_reboot(monkeypatch):
-    monkeypatch.setattr(dnf_state, "_boot_time", lambda reader: 1797528813)
     monkeypatch.setattr(dnf_state, "_kernel", lambda release, owner, packages: {"k": 1})
     identities = {}
+    boot = 1797528813
     reboot, truncated = dnf_state._reboot(
-        FakeReader({}), state_of(PACKAGES), 1797529813, identities
+        state_of(PACKAGES), boot, 1797529813, identities
     )
     assert reboot == {
         "required": True,
@@ -1452,41 +1559,34 @@ def test_reboot(monkeypatch):
     assert truncated is False
     assert identities == {"boot_time": 1797528813, "reboot_since": 1797528839}
     monkeypatch.setattr(dnf_state, "MAX_REBOOT_PKGS", 1)
-    assert dnf_state._reboot(FakeReader({}), state_of(PACKAGES), 0, {})[1] is True
-    reboot, _ = dnf_state._reboot(
-        FakeReader({}), state_of(PACKAGES[:1], "docker"), 0, {}
-    )
+    assert dnf_state._reboot(state_of(PACKAGES), boot, 0, {})[1] is True
+    reboot, _ = dnf_state._reboot(state_of(PACKAGES[:1], "docker"), boot, 0, {})
     assert reboot["required"] is False and reboot["since_age_s"] is None
     assert reboot["kernel"] is None and reboot["container"] == "docker"
-    assert dnf_state._reboot(FakeReader({}), state_of(None), 0, {}) == (None, False)
-    monkeypatch.setattr(dnf_state, "_boot_time", lambda reader: None)
-    assert dnf_state._reboot(FakeReader({}), state_of(PACKAGES), 0, {}) == (
-        None,
-        False,
-    )
+    assert dnf_state._reboot(state_of(None), boot, 0, {}) == (None, False)
+    assert dnf_state._reboot(state_of(PACKAGES), None, 0, {}) == (None, False)
 
 
 # --- periodic (E39) -----------------------------------------------------------
 
+TIMER_SHOWN = "UnitFileState=enabled\nLastTriggerUSec=Fri 2026-12-18 05:42:45 UTC\n"
+SERVICE_SHOWN = (
+    "Result=exit-code\nExecMainStatus=1\n"
+    "ExecMainExitTimestamp=Fri 2026-12-18 05:42:50 UTC\n"
+)
+NO_UNIT = "UnitFileState=\nLastTriggerUSec=n/a\n"
+
+
+def _argv(argv):
+    return " ".join(argv)
+
 
 def test_periodic():
-    reader = FakeReader(
-        {
-            TIMER: (
-                0,
-                "UnitFileState=enabled\nLastTriggerUSec=Fri 2026-12-18 05:42:45 UTC\n",
-                "",
-            ),
-            SERVICE: (
-                0,
-                "Result=exit-code\nExecMainStatus=1\nExecMainExitTimestamp=Fri 2026-12-18 05:42:50 UTC\n",
-                "",
-            ),
-        }
-    )
+    reader = FakeReader({TIMER: (0, TIMER_SHOWN, ""), SERVICE: (0, SERVICE_SHOWN, "")})
+    units = dnf_state._periodic_units(reader, 4)
     identities = {}
     config = dnf_state._Config({"metadata_timer_sync": "3600"}, {}, {}, True)
-    assert dnf_state._periodic(reader, config, 1797572000, 1797572665, identities) == {
+    assert dnf_state._periodic(units, config, 1797572000, 1797572665, identities) == {
         "timer_unit_file_state": "enabled",
         "timer_last_trigger_age_s": 100,
         "service_result": "exit-code",
@@ -1496,17 +1596,11 @@ def test_periodic():
         "boot_age_s": 665,
     }
     assert identities == {"timer_last_trigger": 1797572565, "service_exit": 1797572570}
-    reader.answers[TIMER] = (0, "UnitFileState=\nLastTriggerUSec=\n", "")
-    reader.answers[SERVICE] = (
-        0,
-        "Result=\nExecMainStatus=\nExecMainExitTimestamp=\n",
-        "",
-    )
-    empty = dnf_state._periodic(
-        reader, dnf_state._Config({}, {}, {}, True), None, 0, {}
-    )
-    assert empty == {
-        "timer_unit_file_state": None,
+    empty_service = ({"UnitFileState": "static"}, {})
+    assert dnf_state._periodic(
+        empty_service, dnf_state._Config({}, {}, {}, True), None, 0, {}
+    ) == {
+        "timer_unit_file_state": "static",
         "timer_last_trigger_age_s": None,
         "service_result": None,
         "service_exit_status": None,
@@ -1516,10 +1610,55 @@ def test_periodic():
     }
     bad = dnf_state._Config({"metadata_timer_sync": "x"}, {}, {}, True)
     assert (
-        dnf_state._periodic(reader, bad, None, 0, {})["metadata_timer_sync_s"] is None
+        dnf_state._periodic(empty_service, bad, None, 0, {})["metadata_timer_sync_s"]
+        is None
     )
-    del reader.answers[SERVICE]
-    assert dnf_state._periodic(reader, bad, None, 0, {}) is None
+    assert dnf_state._periodic(None, bad, None, 0, {}) is None
+
+
+def test_periodic_units_unknown_never_disabled():
+    """No systemd (a container), no service answer, or no such timer at all:
+    unknown (None), never a block reading the timer disabled."""
+    assert dnf_state._periodic_units(FakeReader({}), 4) is None
+    assert (
+        dnf_state._periodic_units(FakeReader({TIMER: (0, TIMER_SHOWN, "")}), 4) is None
+    )
+    reader = FakeReader({TIMER: (0, NO_UNIT, ""), SERVICE: (0, SERVICE_SHOWN, "")})
+    assert dnf_state._periodic_units(reader, 4) is None
+
+
+def test_periodic_units_dnf5_asks_its_own_timer_first():
+    dnf5_timer = _argv(dnf_state._timer_argv("dnf5-makecache"))
+    dnf5_service = _argv(dnf_state._service_argv("dnf5-makecache"))
+    reader = FakeReader(
+        {
+            dnf5_timer: (0, TIMER_SHOWN, ""),
+            dnf5_service: (0, SERVICE_SHOWN, ""),
+            TIMER: (0, NO_UNIT, ""),
+        }
+    )
+    timer, service = dnf_state._periodic_units(reader, 5)
+    assert timer["UnitFileState"] == "enabled" and service["Result"] == "exit-code"
+    # dnf5 without its own timer: the dnf 4 name.
+    reader = FakeReader(
+        {
+            dnf5_timer: (0, NO_UNIT, ""),
+            dnf5_service: (0, SERVICE_SHOWN, ""),
+            TIMER: (0, TIMER_SHOWN, ""),
+            SERVICE: (0, SERVICE_SHOWN, ""),
+        }
+    )
+    assert dnf_state._periodic_units(reader, 5)[0]["UnitFileState"] == "enabled"
+    # Neither: unknown.
+    reader = FakeReader(
+        {
+            dnf5_timer: (0, NO_UNIT, ""),
+            dnf5_service: (0, SERVICE_SHOWN, ""),
+            TIMER: (0, NO_UNIT, ""),
+            SERVICE: (0, SERVICE_SHOWN, ""),
+        }
+    )
+    assert dnf_state._periodic_units(reader, 5) is None
 
 
 # --- subscription, release, the system ----------------------------------------
@@ -1626,6 +1765,23 @@ def test_parse_repomd():
     assert dnf_state.parse_repomd("<repomd/>") is None
 
 
+def test_read_whole():
+    """A body cut before what the check reads (the fetch stops at 64 KB or
+    its deadline) is never read as an answer."""
+    assert dnf_state.read_whole("repomd", REPOMD)
+    assert dnf_state.read_whole("repomd", '<repomd xmlns="x"/>')
+    assert not dnf_state.read_whole("repomd", REPOMD[:-12])
+    assert dnf_state.read_whole("metalink", METALINK)
+    assert dnf_state.read_whole("metalink", "<metalink/>")
+    # Cut inside the alternates: the first alternate would read as current.
+    cut = METALINK.partition("<mm0:timestamp>1797400000")[0]
+    assert not dnf_state.read_whole("metalink", cut.replace("1797572565", "", 1))
+    assert not dnf_state.read_whole("metalink", cut)
+    assert dnf_state.read_whole(
+        "metalink", METALINK.partition("  </file>")[0] + "<resources>"
+    )
+
+
 @pytest.mark.parametrize(
     "url,rebuilt",
     [
@@ -1714,6 +1870,10 @@ def test_verify(root, monkeypatch):
     assert dnf_state._verify(config, repo("r")) == system
     own = put(root, "/etc/pki/r.pem", "x")
     assert dnf_state._verify(config, repo("r")) == own
+    # [main]'s CA bundle, inherited.
+    inherited = put(root, "/etc/pki/main.pem", "x")
+    config = dnf_state._Config({"sslcacert": "/etc/pki/main.pem"}, {"r": {}}, {}, True)
+    assert dnf_state._verify(config, repo("r")) == inherited
 
 
 def test_check_targets(root, monkeypatch):
@@ -1770,11 +1930,10 @@ def test_a_repository_whose_options_are_unknown_is_never_checked(root):
     # dnf5: the repo dump failed, the main dump read.
     reader = FakeReader(
         {
-            " ".join(dnf_state._dnf(5, "--dump-main-config")): (0, "[main]\n", ""),
             " ".join(dnf_state._dnf(5, "--dump-variables")): (0, "", ""),
         }
     )
-    config5 = dnf_state._config_dnf5(reader)
+    config5 = dnf_state._config_dnf5(reader, {})
     assert config5.readable and not config5.known("t")
     target = dnf_state.check_targets([r], [row], config5, "/c")[0]
     assert target["detail"] == "config_unreadable"
@@ -1867,11 +2026,13 @@ def test_check_answers(fetches):
     [
         ((200, {}, b"<repomd/>"), "rejected", 200, "no_date"),
         (
-            (200, {}, b"<timestamp>1897600000</timestamp>"),
+            (200, {}, b"<repomd><timestamp>1897600000</timestamp></repomd>"),
             "rejected",
             200,
             "future_date",
         ),
+        # Cut before its end: its newest timestamp may be past the cut.
+        ((200, {}, REPOMD.encode()[:-20]), "rejected", 200, "truncated"),
         ((404, {}, b""), "http_error", 404, None),
         ((302, {}, b""), "http_error", 302, None),
         (apt_state.CheckFailure("dns"), "error", None, "dns"),
@@ -2117,27 +2278,104 @@ def test_fit_budget_unknown_shapes():
 # --- the read -----------------------------------------------------------------
 
 
+class _Read:
+    def __init__(self, main):
+        self.config = dnf_state._Config(main, {}, {}, True)
+
+
 def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     snapshots = iter([1, 2, 3, 3])
-    dirs = []
+    watched = []
     monkeypatch.setattr(
         dnf_state,
         "_snapshot",
-        lambda cache, reposdirs: dirs.append(reposdirs) or next(snapshots),
+        lambda cache, dirs: watched.append((cache, dirs)) or next(snapshots),
     )
-    monkeypatch.setattr(dnf_state, "_read_once", lambda *a: "state")
+    monkeypatch.setattr(dnf_state, "_read_once", lambda *a: _Read({}))
     monkeypatch.setattr(dnf_state, "_ini", lambda path: None)
-    assert dnf_state._consistent_read(None, 4, {}, "/c", None) == "state"
-    # dnf 4: dnf.conf's reposdir (unreadable here: the default).
-    assert dirs[0] == list(dnf_state.DNF4_REPOSDIRS)
-    # dnf5: its dumped configuration's.
-    config = dnf_state._Config({"reposdir": "/a,/b"}, {}, {}, True)
-    snapshots = iter([1, 1])
-    assert dnf_state._consistent_read(None, 5, {}, "/c", config) == "state"
-    assert dirs[-1] == ["/a", "/b"]
+    assert dnf_state._consistent_read(None, 4, {}).config.main == {}
+    # dnf 4: dnf.conf's reposdir (unreadable here: the default), the vars.
+    assert watched[0] == (
+        dnf_state.DNF4_CACHE,
+        dnf_state.DNF4_REPOSDIRS + dnf_state.DNF4_VARSDIRS,
+    )
     snapshots = iter([1, 2, 3, 4])
     with pytest.raises(dnf_state.DnfStateError) as e:
-        dnf_state._consistent_read(None, 4, {}, "/c", None)
+        dnf_state._consistent_read(None, 4, {})
+    assert e.value.reason == "busy"
+    # dnf.conf naming another reposdir during the read: a move.
+    reads = iter([_Read({"reposdir": "/a"}), _Read({"reposdir": "/a"})])
+    monkeypatch.setattr(dnf_state, "_read_once", lambda *a: next(reads))
+    snapshots = iter([1, 1, 1, 1])
+    watched.clear()
+    assert dnf_state._consistent_read(None, 4, {}).config.main == {"reposdir": "/a"}
+    assert watched[-1][1][0] == "/a"
+
+
+DUMP_MAIN = " ".join(dnf_state._dnf(5, "--dump-main-config"))
+
+
+def _main_dump(**main):
+    text = "".join(f"{k} = {v}\n" for k, v in main.items())
+    return (0, "======== Main configuration: ========\n" + text, "")
+
+
+def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
+    monkeypatch,
+):
+    """dnf5's configuration is dumped inside each attempt, between its two
+    snapshots: a retry never reads the listing with the first attempt's
+    proxy or options. The defaults are watched first; a dump naming other
+    directories costs one dump, not the retry."""
+    events = []
+    snapshots = iter([1, 1])
+    monkeypatch.setattr(
+        dnf_state,
+        "_snapshot",
+        lambda cache, dirs: events.append(("snapshot", cache)) or next(snapshots),
+    )
+
+    def read_once(reader, version, osr, config):
+        events.append(("read", config.repos))
+        return _Read(config.main)
+
+    monkeypatch.setattr(dnf_state, "_read_once", read_once)
+    default = dict(dnf_state.DNF5_DEFAULT_MAIN)
+    reader = FakeReader({DUMP_MAIN: _main_dump(**default)})
+    assert dnf_state._consistent_read(reader, 5, {}).config.main == default
+    assert events == [
+        ("snapshot", "/var/cache/libdnf5"),
+        ("read", {}),
+        ("snapshot", "/var/cache/libdnf5"),
+    ]
+    assert reader.calls.count(DUMP_MAIN) == 1
+    # Another cache directory: the snapshots watch dnf5's own.
+    events.clear()
+    snapshots = iter([1, 1, 1])
+    reader = FakeReader({DUMP_MAIN: _main_dump(system_cachedir="/srv/c")})
+    assert dnf_state._consistent_read(reader, 5, {}).config.main == {
+        "system_cachedir": "/srv/c"
+    }
+    assert events == [
+        ("snapshot", "/var/cache/libdnf5"),
+        ("snapshot", "/srv/c"),
+        ("read", {}),
+        ("snapshot", "/srv/c"),
+    ]
+    # A configuration that moves between two dumps: busy.
+    dumps = iter(
+        [_main_dump(system_cachedir="/a"), _main_dump(system_cachedir="/b")] * 2
+    )
+
+    class Moving(FakeReader):
+        def run(self, argv):
+            if " ".join(argv) == DUMP_MAIN:
+                return next(dumps)
+            return super().run(argv)
+
+    snapshots = iter([1] * 10)
+    with pytest.raises(dnf_state.DnfStateError) as e:
+        dnf_state._consistent_read(Moving({}), 5, {})
     assert e.value.reason == "busy"
 
 

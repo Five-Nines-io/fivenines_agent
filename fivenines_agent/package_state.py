@@ -87,33 +87,47 @@ class PackageStateWorker(AptStateWorker):
         self._dnf = False
         self._unavailable_last = None
 
-    def _requested(self, config):
-        return requested(config)
-
     def update(self, config, journal_readable):
-        super().update(config, journal_readable)
+        """AptStateWorker.update, and a read at once when the key of the
+        reader this host gets appears: one wake per update."""
+        enabled = requested(config)
         apt = apt_requested(config)
         dnf = dnf_state.dnf_requested(config)
         with self._lock:
+            self._config = config
+            self._journal_readable = bool(journal_readable)
+            newly = enabled and not self._enabled
+            self._enabled = enabled
             newly_apt = apt and not self._apt
             newly_dnf = dnf and not self._dnf
             self._apt, self._dnf = apt, dnf
-        if not (newly_apt or newly_dnf):
+            if newly:
+                self._next_run = 0.0
+                self._wakes += 1
+        if not newly and (newly_apt or newly_dnf):
+            choice = choose(config)
+            if choice is None:
+                return
+            if choice[0] == "apt" and not newly_apt:
+                # A host apt reads keeps apt's schedule when only `dnf`
+                # appears (A2).
+                return
+            if choice[0] != "apt" and not newly_dnf:
+                return
+            with self._lock:
+                # A server that starts reading rpm payloads gets one at once.
+                self._next_run = 0.0
+                self._wakes += 1
+        elif not newly:
             return
-        choice = choose(config)
-        if choice is None:
-            return
-        if choice[0] == "apt" and not newly_apt:
-            # A host apt reads keeps apt's schedule when only `dnf` appears
-            # (A2).
-            return
-        if choice[0] != "apt" and not newly_dnf:
-            return
-        with self._lock:
-            # A server that starts reading rpm payloads gets one at once.
-            self._next_run = 0.0
-            self._wakes += 1
         self._wake.set()
+
+    def _still_asked(self, asked):
+        """False when the worker stopped, or the latest config no longer asks
+        what this read answers (asked(config)): post nothing."""
+        with self._lock:
+            latest = self._config
+        return not self._stop_event.is_set() and asked(latest)
 
     def message(self, config, journal_readable):
         choice = choose(config)
@@ -122,20 +136,17 @@ class PackageStateWorker(AptStateWorker):
         kind, detail = choice
         if kind == "apt":
             message = super().message(config, journal_readable)
-            with self._lock:
-                latest = self._config
-            if message is not None and not apt_requested(latest):
+            if message is not None and not self._still_asked(apt_requested):
                 # `apt` withdrawn during the read: post nothing.
                 return None
             return message
         if kind == "unavailable":
-            if detail is not None:
-                with self._lock:
-                    latest = self._config
-                if not dnf_state.dnf_requested(latest):
-                    # `dnf` withdrawn while the host was being detected: a
-                    # manager is named only under it (A1). Post nothing.
-                    return None
+            # Detection takes time: the key withdrawn, or the worker stopped,
+            # meanwhile posts nothing (an unavailable clears what the server
+            # stored). A manager is named only under `dnf` (A1).
+            asked = requested if detail is None else dnf_state.dnf_requested
+            if not self._still_asked(asked):
+                return None
             return self._unavailable(_unavailable_message(detail))
         return self._read(kind, detail, config)
 

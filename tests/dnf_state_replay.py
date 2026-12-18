@@ -70,8 +70,14 @@ def materialize(root, scenario_dir, inputs):
 
 
 def fake_run(scenario_dir, commands, seen=None):
+    # A program the recording shows missing (systemctl in a container) is
+    # missing whatever its arguments.
+    absent = {k.split(" ", 1)[0] for k, v in commands.items() if v.get("missing")}
+
     def run(argv, **_kwargs):
         key = " ".join(argv)
+        if key not in commands and argv[0] in absent:
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
         assert key in commands, f"unexpected command: {key!r}"
         if seen is not None:
             seen.append(key)
