@@ -2126,6 +2126,8 @@ updater_interrupted() {
       if [ "$SYSTEM_TYPE" = "openrc" ]; then
         (trap - PIPE; exec rc-service fivenines-agent start) > /dev/null 2>&1 || true
       else
+        # The definition the updater may have placed before it ended.
+        systemctl daemon-reload > /dev/null 2>&1 || true
         systemctl start fivenines-agent.service > /dev/null 2>&1 || true
       fi
     fi
