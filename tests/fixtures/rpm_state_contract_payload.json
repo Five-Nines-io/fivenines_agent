@@ -183,7 +183,7 @@
   },
   "string_contract": "Every string is UTF-8 with invalid bytes replaced and NUL removed, capped at 256 characters (os ids, host, scheme, releasever, release_package and package names at 64). The server scrubs again at ingest.",
   "body_budget": "E30: the agent serialises the body without package_events and, over 6,000,000 bytes, first keeps one advisory per `upgrade` row (the most severe: Critical, Important, Moderate, Low, then none; then the lowest id, whatever the list's order) and sets upgrade.truncated.advisories true (some row lost advisories: a row's list is a floor, never 'fixes only these'), then cuts `policy` rows from the end of their (name, arch) order with policy.truncated true until it fits; before the section hashes, deterministically. A step-1 payload carries neither section and is never cut. DNF.6's server reads upgrade.truncated.advisories so.",
-  "recording": "Each scenario was recorded on a GitHub-hosted runner in the distribution's official container image (probe branches probe/DNF.3-*, deleted once their output was committed here): the image set up as root, then every command of the read run as an unprivileged user under LC_ALL=C TZ=UTC with its exact argv, its output, and every file it reads copied with its mtime (cache files the read only stats are kept as empty files with their mtimes). The dnf logs are kept to their last 48 h, the check run id zeroed. dnf's skipped-repository messages, measured per version: dnf 4.7, 4.14 and 4.20 list a skipped repository 'disabled' and name it on stderr (\"Error: Cache-only enabled but no cache for '<id>'\", \"Ignoring repositories: <ids>\"); dnf5 writes nothing on stderr and reads timestamp -1.",
+  "recording": "Each scenario was recorded on a GitHub-hosted runner (probe branches probe/DNF.3-*, deleted once their output was committed here), in the distribution's official container image, or for the *_vm scenarios in its official cloud image booted under QEMU/KVM on the runner: the system set up as root, then every command of the read run as an unprivileged user under LC_ALL=C TZ=UTC with its exact argv, its output, and every file it reads copied with its mtime (cache files the read only stats are kept as empty files with their mtimes). The dnf logs are kept to their last 48 h, the check run id zeroed. dnf's skipped-repository messages, measured per version: dnf 4.7, 4.14 and 4.20 list a skipped repository 'disabled' and name it on stderr (\"Error: Cache-only enabled but no cache for '<id>'\", \"Ignoring repositories: <ids>\"); dnf5 writes nothing on stderr and reads timestamp -1.",
   "scenarios": {
     "al2023": {
       "about": "Amazon Linux 2023 (dnf 4.14.0, releasever 2023.12.20261217 from system-release's provide, no /etc/dnf/vars): `release` is sent (AL2023 only), the mirrorlist repository on cdn.amazonlinux.com owned by amazon-linux-repo-cdn. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
@@ -315,6 +315,102 @@
           "pkgs": [],
           "container": "docker",
           "kernel": null
+        },
+        "tz": null,
+        "release": {
+          "installed": "2023.12.20261217",
+          "releasever": "2023.12.20261217"
+        },
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "al2023_vm": {
+      "about": "Amazon Linux 2023 (dnf 4.14.0) booted from the official KVM image under QEMU/KVM, read 28 s after boot: a real kernel, owned by `kernel` at epoch 1 (the owner's evr carries `1:`, E25), the stock repositories amazonlinux and kernel-livepatch, dnf-makecache.timer disabled (periodic: timer 'disabled'), /etc/localtime a file, not a link (tz null). No probe repository.",
+      "inputs": "tests/fixtures/dnf_state/al2023_vm/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "8156d9bfb50fc6958a2d94a60dcd25eec20eb7d96e2af5eb541111a566dcadf2",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "amzn",
+          "version_id": "2023"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "2369c2ec6fe24275e048722fe715922b5e35acb9676692406b585f040217251a",
+            "id": "amazonlinux",
+            "name": "Amazon Linux 2023 repository",
+            "host": "cdn.amazonlinux.com",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "amazon-linux-repo-cdn",
+            "releasever": "2023.12.20261217",
+            "has_metadata": true,
+            "date": "2026-12-16T20:26:08Z",
+            "confirmed_age_s": 20,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "808e89f29051e8e4d5b18ecd361d7c0fcdf9338a8b26ffed2ba7aaffe2c736c5",
+            "id": "kernel-livepatch",
+            "name": "Amazon Linux 2023 Kernel Livepatch repository",
+            "host": "cdn.amazonlinux.com",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "kernel-livepatch-repo-cdn",
+            "releasever": "2023.12.20261217",
+            "has_metadata": true,
+            "date": "2026-11-11T20:32:25Z",
+            "confirmed_age_s": 2,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [],
+        "periodic": {
+          "timer_unit_file_state": "disabled",
+          "timer_last_trigger_age_s": null,
+          "service_result": "success",
+          "service_exit_status": 0,
+          "service_exit_age_s": null,
+          "metadata_timer_sync_s": 10800,
+          "boot_age_s": 28
+        },
+        "excluded": [],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": null,
+          "kernel": {
+            "release": "6.1.193-244.421.amzn2023.x86_64",
+            "owner": {
+              "name": "kernel",
+              "arch": "x86_64",
+              "evr": "1:6.1.193-244.421.amzn2023"
+            },
+            "installed": [
+              "1:6.1.193-244.421.amzn2023"
+            ],
+            "installed_truncated": false
+          }
         },
         "tz": null,
         "release": {
@@ -1187,6 +1283,228 @@
           "kernel": null
         },
         "tz": "Etc/UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "rocky9_vm_pending": {
+      "about": "Rocky Linux 9.9 (dnf 4.14.0) booted from the official GenericCloud image under QEMU/KVM, then only the kernel upgraded (5.14.0-741.22.1 to 5.14.0-741.37.1) and NOT rebooted: reboot.required true, pkgs ['kernel'], since_age_s from the transaction, both releases installed, the running one owned by kernel-core at its old evr. dnf-makecache.timer enabled, not triggered yet since boot (timer_last_trigger_age_s null). No probe repository.",
+      "inputs": "tests/fixtures/dnf_state/rocky9_vm_pending/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "667c996e371088f7a32f6e000079fae3fdbb2c7bed683b1f2da2bf5d0fb00cb6",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "rocky",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+            "id": "appstream",
+            "name": "Rocky Linux 9 - AppStream",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:42:45Z",
+            "confirmed_age_s": 90,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+            "id": "baseos",
+            "name": "Rocky Linux 9 - BaseOS",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:43:00Z",
+            "confirmed_age_s": 93,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+            "id": "extras",
+            "name": "Rocky Linux 9 - Extras",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-11T20:08:53Z",
+            "confirmed_age_s": 87,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [],
+        "periodic": {
+          "timer_unit_file_state": "enabled",
+          "timer_last_trigger_age_s": null,
+          "service_result": "success",
+          "service_exit_status": 0,
+          "service_exit_age_s": null,
+          "metadata_timer_sync_s": 10800,
+          "boot_age_s": 101
+        },
+        "excluded": [],
+        "reboot": {
+          "required": true,
+          "since_age_s": 70,
+          "pkgs": [
+            "kernel"
+          ],
+          "container": null,
+          "kernel": {
+            "release": "5.14.0-741.22.1.el9_9.x86_64",
+            "owner": {
+              "name": "kernel-core",
+              "arch": "x86_64",
+              "evr": "5.14.0-741.22.1.el9_9"
+            },
+            "installed": [
+              "5.14.0-741.22.1.el9_9",
+              "5.14.0-741.37.1.el9_9"
+            ],
+            "installed_truncated": false
+          }
+        },
+        "tz": "UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "rocky9_vm_rebooted": {
+      "about": "The rocky9_vm_pending machine after its reboot: the running kernel is the new one (owner evr 5.14.0-741.37.1.el9_9), both releases still installed, reboot.required false.",
+      "inputs": "tests/fixtures/dnf_state/rocky9_vm_rebooted/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "902937189db8c3dda143e5646b518cfcf91d392a66010967b9192fb8c202ea86",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "rocky",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+            "id": "appstream",
+            "name": "Rocky Linux 9 - AppStream",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:42:45Z",
+            "confirmed_age_s": 125,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+            "id": "baseos",
+            "name": "Rocky Linux 9 - BaseOS",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:43:00Z",
+            "confirmed_age_s": 128,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+            "id": "extras",
+            "name": "Rocky Linux 9 - Extras",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-11T20:08:53Z",
+            "confirmed_age_s": 122,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [],
+        "periodic": {
+          "timer_unit_file_state": "enabled",
+          "timer_last_trigger_age_s": null,
+          "service_result": "success",
+          "service_exit_status": 0,
+          "service_exit_age_s": null,
+          "metadata_timer_sync_s": 10800,
+          "boot_age_s": 24
+        },
+        "excluded": [],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": null,
+          "kernel": {
+            "release": "5.14.0-741.37.1.el9_9.x86_64",
+            "owner": {
+              "name": "kernel-core",
+              "arch": "x86_64",
+              "evr": "5.14.0-741.37.1.el9_9"
+            },
+            "installed": [
+              "5.14.0-741.22.1.el9_9",
+              "5.14.0-741.37.1.el9_9"
+            ],
+            "installed_truncated": false
+          }
+        },
+        "tz": "UTC",
         "truncated": {
           "repositories": false,
           "repo_errors": false,

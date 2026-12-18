@@ -46,24 +46,32 @@ def by_id(payload):
     return {r["id"]: r for r in payload["repositories"]}
 
 
+CONTAINERS = (
+    "al2023",
+    "alma9",
+    "fedora",
+    "oracle9",
+    "rocky8",
+    "rocky9",
+    "stream10",
+    "stream9",
+    "ubi9",
+)
+MACHINES = ("al2023_vm", "rocky9_vm_pending", "rocky9_vm_rebooted")
+
+
 def test_scenarios_cover_the_probed_systems():
-    assert sorted(SCENARIOS) == [
-        "al2023",
-        "alma9",
-        "fedora",
-        "oracle9",
-        "rocky8",
-        "rocky9",
-        "stream10",
-        "stream9",
-        "ubi9",
-    ]
+    assert sorted(SCENARIOS) == sorted(CONTAINERS + MACHINES)
     versions = {n: s["payload"]["dnf_version"] for n, s in SCENARIOS.items()}
     assert versions.pop("fedora") == 5
     assert set(versions.values()) == {4}
     for name, scenario in SCENARIOS.items():
         payload = scenario["payload"]
         assert payload["manager"] == "dnf"
+        assert ("subscription" in payload) is (name == "ubi9")
+        assert ("release" in payload) is name.startswith("al2023")
+    for name in CONTAINERS:
+        payload = SCENARIOS[name]["payload"]
         repos = by_id(payload)
         # E20: a repository dnf skipped this read is listed, never loaded.
         for probe in ("deadprobe", "dnsprobe", "nocacheprobe"):
@@ -85,19 +93,51 @@ def test_scenarios_cover_the_probed_systems():
         assert payload["periodic"] is None
         assert payload["reboot"]["container"] == "docker"
         assert payload["reboot"]["kernel"] is None
-        assert ("subscription" in payload) is (name == "ubi9")
-        assert ("release" in payload) is (name == "al2023")
+    for name in MACHINES:
+        payload = SCENARIOS[name]["payload"]
+        assert all(r["loaded"] for r in payload["repositories"]), name
+        assert payload["repo_errors"] == []
+        assert payload["reboot"]["container"] is None
+        assert payload["periodic"]["boot_age_s"] is not None
     assert SCENARIOS["ubi9"]["payload"]["subscription"] == {
         "manager_installed": True,
         "consumer_certificate": "absent",
         "plugin_enabled": True,
     }
-    assert SCENARIOS["al2023"]["payload"]["release"] == {
-        "installed": "2023.12.20261217",
-        "releasever": "2023.12.20261217",
-    }
+    for name in ("al2023", "al2023_vm"):
+        assert SCENARIOS[name]["payload"]["release"] == {
+            "installed": "2023.12.20261217",
+            "releasever": "2023.12.20261217",
+        }
     fedora = SCENARIOS["fedora"]["payload"]
     assert {"pattern": "curl", "kind": "versionlock", "key": None} in fedora["excluded"]
+
+
+def test_machine_scenarios_read_the_running_kernel():
+    al2023 = SCENARIOS["al2023_vm"]["payload"]
+    # E25: the owner's evr carries the epoch the release string lacks.
+    assert al2023["reboot"]["kernel"]["owner"] == {
+        "name": "kernel",
+        "arch": "x86_64",
+        "evr": "1:6.1.193-244.421.amzn2023",
+    }
+    assert al2023["periodic"]["timer_unit_file_state"] == "disabled"
+    assert al2023["tz"] is None
+    both = ["5.14.0-741.22.1.el9_9", "5.14.0-741.37.1.el9_9"]
+    pending = SCENARIOS["rocky9_vm_pending"]["payload"]["reboot"]
+    assert pending["required"] is True
+    assert pending["pkgs"] == ["kernel"]
+    assert pending["since_age_s"] is not None
+    assert pending["kernel"]["owner"]["evr"] == both[0]
+    # E2: unordered, the server orders them.
+    assert sorted(pending["kernel"]["installed"]) == both
+    rebooted = SCENARIOS["rocky9_vm_rebooted"]["payload"]
+    assert rebooted["reboot"]["required"] is False
+    assert rebooted["reboot"]["pkgs"] == []
+    assert rebooted["reboot"]["kernel"]["owner"]["evr"] == both[1]
+    assert sorted(rebooted["reboot"]["kernel"]["installed"]) == both
+    assert rebooted["periodic"]["timer_unit_file_state"] == "enabled"
+    assert rebooted["tz"] == "UTC"
 
 
 def test_check_scenario():
