@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -417,6 +418,11 @@ def test_a_rename_list_sends_its_count_never_a_path():
     assert _collect(inputs)["reboot"]["pending_file_renames"] == 0
     inputs["multi_sz"][wu.SESSION_MANAGER + "|PendingFileRenameOperations2"] = 4
     assert _collect(inputs)["reboot"]["pending_file_renames"] == 2
+    # Each value is its own list of pairs, each ending in a delete whose empty
+    # target Windows left out: 2 + 2 operations, never (3 + 3 + 1) // 2.
+    for name in wu.RENAME_VALUES:
+        inputs["multi_sz"][wu.SESSION_MANAGER + "|" + name] = 3
+    assert _collect(inputs)["reboot"]["pending_file_renames"] == 4
 
 
 def test_wu_server_path_query_and_userinfo_never_leave_the_host():
@@ -580,6 +586,11 @@ def test_events_without_a_service_or_a_time():
     assert service["last_failure"]["hresult"] is None
     # The failure is older than the success: no streak.
     assert service["failure_streak_age_s"] is None
+    # The search event without a time may be a search the section misses: a
+    # floor, never complete.
+    assert _collect(inputs)["truncated"]["scan_records"] is True
+    inputs["operational"]["records"][2]["event_id"] = 41
+    assert _collect(inputs)["truncated"]["scan_records"] is False
 
 
 def _ago(seconds):
@@ -651,7 +662,8 @@ def test_a_qfe_row_without_an_id_makes_the_list_a_floor():
     # A row with no usable id cannot be shipped: the list no longer holds every
     # installed update, so it reads truncated and the server prunes nothing.
     inputs = _inputs()
-    for unreadable in (None, "", 12):
+    # An id over the cap is unreadable too: cut, two ids could merge into one.
+    for unreadable in (None, "", 12, "KB" + "1" * wu.SHORT_MAX):
         inputs["qfe"] = [
             {"id": "KB5034439", "description": "Update", "installed_on": None},
             {"id": unreadable, "description": "Update", "installed_on": None},
@@ -659,6 +671,10 @@ def test_a_qfe_row_without_an_id_makes_the_list_a_floor():
         payload = _collect(inputs)
         assert [row["id"] for row in payload["installed_kbs"]] == ["KB5034439"]
         assert payload["truncated"]["installed_kbs"] is True
+    inputs["qfe"] = [{"id": " KB" + "1" * (wu.SHORT_MAX - 2) + " "}]
+    payload = _collect(inputs)
+    assert payload["installed_kbs"][0]["id"] == "KB" + "1" * (wu.SHORT_MAX - 2)
+    assert payload["truncated"]["installed_kbs"] is False
 
 
 def test_the_operational_read_is_capped(monkeypatch):
@@ -1068,6 +1084,12 @@ def test_backend_operational_reads_newest_first_and_caps():
     assert queried == [(wu.OPERATIONAL_LOG, 513, "*")]
     assert [r["record_id"] for r in answer["records"]] == [5, 4, 3]
     assert answer["records"][0]["data"] == {"updateCount": "1"}
+    # A record that does not parse may be a search: the read is a floor.
+    assert answer["truncated"] is True
+    batches[:] = [[_xml(5, 26), _xml(4, 41)], []]
+    with patch.dict(sys.modules, modules):
+        answer = wu.WindowsBackend().operational(10)
+    assert [r["record_id"] for r in answer["records"]] == [5, 4]
     assert answer["truncated"] is False
     batches[:] = [[_xml(n, 26) for n in range(9, 0, -1)], [_xml(0, 26)]]
     with patch.dict(sys.modules, modules):
@@ -1083,7 +1105,7 @@ def test_backend_operational_reads_newest_first_and_caps():
     with patch.dict(sys.modules, modules):
         answer = wu.WindowsBackend().operational(2)
     assert [r["record_id"] for r in answer["records"]] == [3]
-    assert answer["truncated"] is False
+    assert answer["truncated"] is True
 
 
 def test_backend_qfe_initialises_com_in_its_thread():
@@ -1115,6 +1137,53 @@ def test_backend_qfe_initialises_com_in_its_thread():
     assert modules["pythoncom"].inits == [0, "un"]
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_backend_qfe_releases_every_com_reference_before_uninitialize(fail):
+    # A Release after CoUninitialize is undefined behaviour: the service, the
+    # query's result and its last row are gone before it, on an error too.
+    modules = _fake_modules()
+    pythoncom = modules["pythoncom"]
+    alive = weakref.WeakSet()
+
+    class Row:
+        HotFixID, Description, InstalledOn = "KB1", "Update", None
+
+        def __getattribute__(self, name):
+            if fail and name == "InstalledOn":
+                raise RuntimeError("com_error")
+            return object.__getattribute__(self, name)
+
+    class Rows:
+        def __iter__(self):
+            row = Row()
+            alive.add(row)
+            yield row
+
+    class Service:
+        def ExecQuery(self, query):
+            rows = Rows()
+            alive.add(rows)
+            return rows
+
+    def get_object(moniker):
+        service = Service()
+        alive.add(service)
+        return service
+
+    seen = []
+    pythoncom.CoUninitialize = lambda: seen.append(len(alive))
+    modules["win32com.client"].GetObject = get_object
+    with patch.dict(sys.modules, modules):
+        if fail:
+            with pytest.raises(RuntimeError):
+                wu.WindowsBackend().qfe()
+        else:
+            assert wu.WindowsBackend().qfe() == [
+                {"id": "KB1", "description": "Update", "installed_on": None}
+            ]
+    assert seen == [0]
+
+
 def test_backend_product_type_and_now(monkeypatch):
     monkeypatch.setattr(
         sys,
@@ -1130,10 +1199,11 @@ def test_backend_product_type_and_now(monkeypatch):
 class FakeAdvapi:
     """RegOpenKeyExW / RegQueryValueExW / RegCloseKey over a {name: bytes} map."""
 
-    def __init__(self, values, open_rc=0, query_rc=None):
+    def __init__(self, values, open_rc=0, query_rc=None, kinds=None):
         self.values = values
         self.open_rc = open_rc
         self.query_rc = query_rc
+        self.kinds = kinds or {}
         self.closed = 0
 
     def RegOpenKeyExW(self, root, path, options, access, handle):
@@ -1147,6 +1217,8 @@ class FakeAdvapi:
         if self.query_rc is not None and data is not None:
             return self.query_rc
         size._obj.value = len(raw)
+        if kind is not None:
+            kind._obj.value = self.kinds.get(name, wu.WindowsBackend.REG_MULTI_SZ)
         if data is not None:
             ctypes.memmove(data, raw, len(raw))
         return 0
@@ -1179,6 +1251,16 @@ def test_backend_multi_sz_count_reads_the_raw_value():
         with pytest.raises(OSError):
             backend.multi_sz_count(wu.SESSION_MANAGER, "PendingFileRenameOperations")
     assert failing.closed == 1
+    # Any type but REG_MULTI_SZ is unread (the signal null), never a count
+    # made of its bytes: a REG_DWORD 1 is not one pending rename.
+    dword = FakeAdvapi(
+        {"PendingFileRenameOperations": (1).to_bytes(4, "little")},
+        kinds={"PendingFileRenameOperations": 4},
+    )
+    with patch.object(ctypes, "WinDLL", create=True, return_value=dword):
+        with pytest.raises(OSError, match="not REG_MULTI_SZ"):
+            backend.multi_sz_count(wu.SESSION_MANAGER, "PendingFileRenameOperations")
+    assert dword.closed == 1
 
 
 # --- The capability probe ----------------------------------------------------------------
@@ -1323,6 +1405,19 @@ def test_worker_unavailable_only_while_requested(monkeypatch):
     worker.update({"windows_update": True}, False)
     worker._stop_event.set()
     assert worker.message(worker._config, False) is None
+    assert worker._unavailable_sent_at is None
+
+
+def test_worker_switched_off_during_the_availability_check(monkeypatch):
+    worker = _worker()
+    worker.update({"windows_update": True}, False)
+
+    def off_then_unavailable():
+        worker.update({}, False)
+        return False
+
+    monkeypatch.setattr(wu, "available", off_then_unavailable)
+    assert worker.message({"windows_update": True}, False) is None
     assert worker._unavailable_sent_at is None
 
 

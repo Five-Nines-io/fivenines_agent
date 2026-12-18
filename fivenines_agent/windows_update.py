@@ -409,7 +409,12 @@ def _events(backend, now, identities, truncated):
         moment = _iso_epoch(record.get("time"))
         if moment is not None:
             oldest = moment if oldest is None else min(oldest, moment)
-        if record["event_id"] not in (EVENT_FOUND, EVENT_FAILED) or moment is None:
+        if record["event_id"] not in (EVENT_FOUND, EVENT_FAILED):
+            continue
+        if moment is None:
+            # A search event without a time cannot be placed: the section
+            # no longer holds every search, a floor, never complete.
+            truncated["scan_records"] = True
             continue
         data = record.get("data") or {}
         service_id = _guid(data.get(DATA_SERVICE))
@@ -503,10 +508,13 @@ def _reboot(backend, now, identities):
 def _rename_count(backend):
     """The operations queued for the restart (W10): each is a source then a
     target, empty for a delete. A count, never a path."""
-    strings = 0
+    pairs = 0
     for name in RENAME_VALUES:
-        strings += backend.multi_sz_count(SESSION_MANAGER, name) or 0
-    return (strings + 1) // 2
+        # Each value is its own list of pairs: a delete at its end may lack
+        # its empty target, so each one rounds up on its own.
+        strings = backend.multi_sz_count(SESSION_MANAGER, name) or 0
+        pairs += (strings + 1) // 2
+    return pairs
 
 
 def _installed_kbs(backend, truncated):
@@ -515,7 +523,11 @@ def _installed_kbs(backend, truncated):
         return None
     kbs = {}
     for row in rows:
-        kb = _scrub(row.get("id"), SHORT_MAX)
+        raw = row.get("id")
+        # An id longer than the cap would be cut, and two cut ids could merge
+        # into one: it is unreadable, never shortened.
+        whole = isinstance(raw, str) and len(raw.strip()) <= SHORT_MAX
+        kb = _scrub(raw, SHORT_MAX) if whole else None
         if kb is None:
             # A row with no usable id cannot be shipped, so the list no
             # longer holds every installed update: a floor, never complete.
@@ -621,6 +633,7 @@ class WindowsBackend:
 
     KEY_READ = 0x20019
     KEY_WOW64_64KEY = 0x0100
+    REG_MULTI_SZ = 7
 
     def now(self):
         return time.time()
@@ -685,11 +698,16 @@ class WindowsBackend:
             raise OSError(rc, "RegOpenKeyExW failed")
         try:
             size = wintypes.DWORD(0)
+            kind = wintypes.DWORD(0)
             rc = advapi.RegQueryValueExW(
-                handle, name, None, None, None, ctypes.byref(size)
+                handle, name, None, ctypes.byref(kind), None, ctypes.byref(size)
             )
             if rc == 2:  # ERROR_FILE_NOT_FOUND
                 return None
+            if not rc and kind.value != self.REG_MULTI_SZ:
+                # Any other type is not a list of operations: unread, never
+                # a count made of its bytes.
+                raise OSError(f"{name} is not REG_MULTI_SZ (type {kind.value})")
             buffer = ctypes.create_string_buffer(size.value)
             if not rc:
                 rc = advapi.RegQueryValueExW(
@@ -754,6 +772,7 @@ class WindowsBackend:
         # parse included: the bound is on the work, and a log of unparsable
         # records is still a log the reach does not cover.
         scanned = 0
+        unparsed = False
         while scanned <= limit:
             batch = win32evtlog.EvtNext(query, 100)
             if not batch:
@@ -765,29 +784,46 @@ class WindowsBackend:
                 record = event_record(
                     win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
                 )
-                if record is not None:
+                if record is None:
+                    # A record that does not parse is a search that may be
+                    # missing: the read is a floor, like a capped one.
+                    unparsed = True
+                else:
                     records.append(record)
-        return {"records": records, "truncated": scanned > limit}
+        return {"records": records, "truncated": scanned > limit or unparsed}
 
     def qfe(self):
         import pythoncom
         import win32com.client
 
         pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+        # Every COM reference (the service, the query's result, its last row)
+        # goes before CoUninitialize, on an error too: a Release after it is
+        # undefined behaviour, and a native fault there ends the agent.
+        service = rows = row = None
         try:
             service = win32com.client.GetObject(r"winmgmts:\\.\root\cimv2")
-            return [
-                {
-                    "id": row.HotFixID,
-                    "description": row.Description,
-                    "installed_on": row.InstalledOn,
-                }
-                for row in service.ExecQuery(
-                    "SELECT HotFixID, Description, InstalledOn FROM "
-                    "Win32_QuickFixEngineering"
+            rows = service.ExecQuery(
+                "SELECT HotFixID, Description, InstalledOn FROM "
+                "Win32_QuickFixEngineering"
+            )
+            kbs = []
+            for row in rows:
+                kbs.append(
+                    {
+                        "id": row.HotFixID,
+                        "description": row.Description,
+                        "installed_on": row.InstalledOn,
+                    }
                 )
-            ]
+            return kbs
+        except Exception as e:
+            # Its traceback, and any error chained to it, holds the frames
+            # that held the COM objects: dropped too, before uninitialize.
+            e.__traceback__ = e.__context__ = e.__cause__ = None
+            raise
         finally:
+            service = rows = row = None
             pythoncom.CoUninitialize()
 
 
@@ -949,6 +985,8 @@ class WindowsUpdateWorker(AptStateWorker):
         if self._switched_off():
             return None
         if not available():
+            if self._switched_off():
+                return None
             sent = self._unavailable_sent_at
             if sent is not None and time.monotonic() - sent < UNAVAILABLE_INTERVAL:
                 return None
