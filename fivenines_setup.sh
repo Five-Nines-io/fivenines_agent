@@ -1370,6 +1370,10 @@ install_updater_files() {
             restore_updater_files
             return 1
         fi
+        # A unit the operator masked (a link to /dev/null) stays masked.
+        if [ "$(readlink "$2" 2> /dev/null)" = /dev/null ]; then
+            continue
+        fi
         if [ -f "$2" ] && [ ! -L "$2" ]; then
             if ! cp "$2" "${iuf_saved}/$1"; then
                 print_error "Could not keep a copy of $2."
@@ -1475,8 +1479,7 @@ restore_updater_files() {
     fi
 }
 
-# Put the single-binary launcher install_updater_files moved aside back, when
-# the updater installed nothing in its place.
+# The version of the active updater, as the updater recorded it (root's).
 active_updater_version() {
     auv_record=/var/lib/fivenines-updater/updater_version
     if [ -f "$auv_record" ] && [ ! -L "$auv_record" ] \
@@ -1484,6 +1487,8 @@ active_updater_version() {
         sed -n 's/^version=//p' "$auv_record" 2> /dev/null | head -n 1
     fi
 }
+# Put the single-binary launcher install_updater_files moved aside back, when
+# the updater installed nothing in its place.
 restore_legacy_launcher() {
     # Back where it was when the launcher is absent, or the updater's
     # rollback left it a link to the moved binary.
@@ -2541,11 +2546,6 @@ undo_system_install() {
       groupdel fivenines > /dev/null 2>&1 || delgroup fivenines > /dev/null 2>&1 || true
     fi
   fi
-  # What install_updater_files replaced goes back (an operator's unit), what
-  # it created goes; then what this run created of the updater's paths.
-  if [ -n "${IUF_SAVED:-}" ]; then
-    restore_updater_files
-  fi
   if [ -n "$CREATED_UPDATER" ]; then
     # shellcheck disable=SC2086 # a list of paths without spaces
     for updater_path in $CREATED_UPDATER; do
@@ -2563,6 +2563,14 @@ undo_system_install() {
           ;;
       esac
     done
+    # What install_updater_files replaced goes back (an operator's unit), once
+    # the units this run created are disabled. This move's own install wrote
+    # the updater's record, not one the updater installed meanwhile: the
+    # saved files go back whatever it says.
+    if [ -n "${IUF_SAVED:-}" ]; then
+      IUF_ACTIVE=$(active_updater_version)
+      restore_updater_files
+    fi
     # shellcheck disable=SC2086 # a list of paths without spaces
     for updater_path in $CREATED_UPDATER; do
       rm -rf "$updater_path"
@@ -2570,6 +2578,9 @@ undo_system_install() {
     if [ "$SYSTEM_TYPE" = "systemd" ]; then
       systemctl daemon-reload > /dev/null 2>&1 || true
     fi
+  elif [ -n "${IUF_SAVED:-}" ]; then
+    IUF_ACTIVE=$(active_updater_version)
+    restore_updater_files
   fi
   CREATED_UNIT=""
   CREATED_SUDOERS=0

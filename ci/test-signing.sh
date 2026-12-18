@@ -3918,6 +3918,9 @@ upd_run() {
       printf 'version=%s\n' "$5" > "$UPD/state/updater_version"
     fi
     RELEASE_VERSION="${6:-}"
+    if [ "$2" = masked ]; then
+      ln -s /dev/null "$UPD/units/fivenines-agent-updater.timer"
+    fi
     if [ "$2" = old ]; then
       mkdir -p "$UPD/libexec"
       printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
@@ -3976,6 +3979,8 @@ check "a release the updater did not install leaves the active updater, its unit
   "0|enabled=1|old updater||file:single binary|old timer"
 check "the single binary comes back over the link the updater's rollback left" \
   "$(upd_run keep old file rolledback | cut -d'|' -f5)" "file:single binary"
+check "a unit the operator masked stays masked" \
+  "$(upd_run keep masked link >/dev/null; readlink "$UPD/units/fivenines-agent-updater.timer")" "/dev/null"
 check "a restore keeps an updater the updater itself installed meanwhile" \
   "$(upd_run keep old link committed 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "an older release keeps the active updater and its units" \
