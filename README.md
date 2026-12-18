@@ -91,9 +91,13 @@ platform-specific notes.
 What the agent runs is root's: `/opt/fivenines`, the agent's home directory,
 is `root:root 0755` and so is everything the installer unpacks in it, so the
 `fivenines` account can read and run its binary but cannot change it, or
-leave anything there for the next install or update to act on. Earlier
-releases gave that directory to the account; the next install or update takes
-it back (files the account created in it stay, untouched). Only the config
+leave anything there for the next install or update to act on. The new agent
+is unpacked into a fresh directory only root can reach, made root's there,
+and only then moved into place. Earlier releases gave that directory to the
+account; the next install or update takes it back (files the account created
+in it stay, untouched), and the previous agent, which the account owned, is
+deleted as that account, never by root. The system uninstaller removes
+`/opt/fivenines` the same way. Only the config
 directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
 agent's to write. A file you place in the home directory for the agent, such
 as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode
@@ -590,7 +594,10 @@ What it does differently:
   `TOKEN` and `MACHINE_ID` are copied from flash into `/etc/fivenines_agent` at
   boot and copied back whenever the agent changes them. Without this, every
   reboot would look like a brand-new machine to the backend and enroll a
-  duplicate host. Requires agent version **1.14.5+**.
+  duplicate host. Requires agent version **1.14.5+**. Root writes the two
+  files while `/etc/fivenines_agent` is root's alone, and the copy back to
+  flash reads them as the `fivenines` account (a regular file of at most
+  4096 bytes), never as root.
 
 ### Synology Installation (DSM 7+)
 
@@ -653,7 +660,18 @@ check cannot be silently downgraded by suppressing one request.
 
 The Windows `fivenines_setup.ps1` and `fivenines_update.ps1` check the MSI the
 same way, against the same signed manifest and key, before `msiexec` reads it
-(see [Windows Installation](#windows-installation)).
+(see [Windows Installation](#windows-installation)). They also require the
+release's signed `VERSION` (listed in `SHA256SUMS`, its digest checked,
+`MAJOR.MINOR.PATCH`) to equal the MSI's ProductVersion, so an earlier,
+genuinely signed release cannot be served as the current one; an installed
+agent whose version cannot be read is refused unless
+`FIVENINES_ALLOW_DOWNGRADE=1`. With `FIVENINES_AGENT_SHA256` or
+`FIVENINES_SKIP_VERIFY=1` no VERSION is read. The MSI cannot be repaired
+(`msiexec /f`, or Repair in Apps & Features, is refused); to reinstall, run
+`fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1 -Token
+<token>`. The bootstraps never start a service that is not registered to run
+as its own account: they set it to manual start and exit 1 (with msiexec's
+own exit code when msiexec failed).
 
 From **v1.18.1** this covers the **startup definitions** as well as the agent
 tarball: the systemd unit, the Alpine/OpenRC init script and the UNRAID boot
@@ -673,10 +691,20 @@ run and check every file of the run against it (the tarball, the startup
 definition, VERSION), so the files of one install always come from one
 release. They refuse a manifest that lists no `VERSION`, and a release older
 than the one installed (recorded in `release_version` in the install
-directory at each install or update; `FIVENINES_ALLOW_DOWNGRADE=1` goes back
-to an older release on purpose). A published version is never rewritten:
-`v<version>/` on R2 and the GitHub release's assets are written once, and
-`latest/` follows the highest released version.
+directory at each install or update, only for a tarball checked against the
+signed manifest; `FIVENINES_ALLOW_DOWNGRADE=1` goes back to an older release
+on purpose). Every later file of a run comes from the mirror that served its
+manifest. The update scripts download and check everything they will install
+-- the tarball, its release, and for the system update the service definition
+-- while the agent still runs: a refusal changes nothing and leaves it
+running, and a failure after the stop that left the previous agent in place
+starts it again. A published version is never rewritten: `v<version>/` on R2
+and the GitHub release's assets are written once. A publication cut short can
+be run again: it only completes the same signed set, byte for byte, and
+refuses anything else. The GitHub release stays a draft until all its assets
+are there. `latest/`, and GitHub's latest release, follow the highest
+`vMAJOR.MINOR.PATCH` tag. The agent tarballs store their files as owned by
+root (0:0).
 
 To check an artifact by hand:
 
@@ -1298,7 +1326,12 @@ The agent works without sudo, but these features will be unavailable (this is al
   to be scanned as if it were still installed -- on one Ubuntu 24.04 host,
   eleven removed kernel ABIs accounted for about 94% of the vulnerabilities
   reported, and no amount of `apt autoremove --purge` could clear them (agent
-  version **1.17.2+**)
+  version **1.17.2+**). A Debian/Ubuntu binary versioned unlike the source it
+  was built from (Debian 13's `libldb2` `2:2.11.0+samba4.22.11...`, built from
+  `samba` `2:4.22.11...`; an epoch-1 `bsdutils` from `util-linux`; a binNMU's
+  `+bN`) is reported with that source and its version, read from dpkg's
+  `Source:` field, because security advisories name the source and its
+  versions
 - APT state on Debian, Ubuntu and Proxmox VE (collected once the dashboard
   enables it): the repositories apt is configured with and whether each one's
   index is there and fresh, held packages, a pending reboot (including a newer
@@ -1536,7 +1569,7 @@ there is nothing to find.
 | Bandit | Python security lint of the shipped code. Fails on any finding that is not suppressed under the [policy](CONTRIBUTING.md#findings-and-suppressions). Each run's summary lists every suppression with its reason. | [Bandit runs](https://github.com/Five-Nines-io/fivenines_agent/actions/workflows/bandit.yml?query=branch%3Amain) |
 | OpenSSF Scorecard | Repository and supply-chain practices (pinned dependencies, workflow token permissions, branch protection, code review, signed releases and more), each scored 0-10 with the reason. Runs weekly and on every push to `main`. | [scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/Five-Nines-io/fivenines_agent) |
 | Dependabot | Security updates for the Python lockfile (`poetry.lock`, which every release build installs from) and for the pinned GitHub Actions. The alerts themselves are visible only to maintainers. | [configuration](.github/dependabot.yml) |
-| Signed checksums | ECDSA-signed `SHA256SUMS` over every release asset. The Linux install and update scripts check it before anything is unpacked; the Windows installer and the Synology packages are not verified automatically yet (Windows code signing: [#63](https://github.com/Five-Nines-io/fivenines_agent/issues/63)). | [Verifying a release artifact](#verifying-a-release-artifact) |
+| Signed checksums | ECDSA-signed `SHA256SUMS` over every release asset. The Linux install and update scripts check it before anything is unpacked, and the Windows `fivenines_setup.ps1` and `fivenines_update.ps1` before `msiexec` reads the MSI; an MSI installed with `msiexec` directly and the Synology packages are not verified automatically yet (Windows code signing: [#63](https://github.com/Five-Nines-io/fivenines_agent/issues/63)). | [Verifying a release artifact](#verifying-a-release-artifact) |
 | Build provenance | A signed attestation for every release asset (from v1.19.1) that ties it to the tag, commit and workflow that built it. | [attestations](https://github.com/Five-Nines-io/fivenines_agent/attestations), [how to verify](#build-provenance) |
 
 Each results page lists every run with its date and outcome. Use it rather
@@ -1617,7 +1650,9 @@ idiom -- records a package as `hold ok installed`, and agents before version
 froze at an old version, the ones most likely to carry a CVE, went unscanned
 while the image still rendered as clean. Packages awaiting trigger processing
 are scanned for the same reason. Entries that are removed but not purged stay
-excluded -- their files are gone.
+excluded -- their files are gone. A package whose `Source:` line names another
+version than its own (`Source: samba (2:4.22.11...)` on `libldb2`) is reported
+with that source and its version, as on a host.
 
 Because an image digest is immutable, each image is extracted **once, ever** --
 not once per tick. Completed digests are recorded on disk and survive a restart.

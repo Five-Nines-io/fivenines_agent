@@ -82,9 +82,22 @@ download_with_fallback() {
 
   print_warning "Downloading ${filename}..."
 
-  # Record which mirror served the file: the checksum has to be read from
-  # that same mirror (see download_sums).
+  # Record which mirror served the file: the signed manifest has to be read
+  # from that same mirror (see load_release_manifest).
   DOWNLOAD_SOURCE=""
+
+  # Once the run's manifest is loaded, every later file comes from the
+  # mirror that served it (load_release_manifest): the other one may serve
+  # another release for a while.
+  if [ -n "${MANIFEST_SOURCE:-}" ]; then
+    DOWNLOAD_SOURCE="$MANIFEST_SOURCE"
+    if download_release_file "$filename" "$output"; then
+      print_success "Downloaded from the mirror that served the release's manifest"
+      return 0
+    fi
+    DOWNLOAD_SOURCE=""
+    return 1
+  fi
 
   # Try R2 first (IPv6 compatible)
   # Use -T (BusyBox-compatible) instead of --connect-timeout (GNU wget only)
@@ -279,10 +292,11 @@ verify_sums_signature() {
     return 1
 }
 
-# SHA256SUMS and its signature have to come from the SAME mirror that served
-# the tarball. The two mirrors are written by different steps of the release
-# job, so during a release they can briefly hold different versions, and a
-# manifest read from the other mirror would reject a perfectly good download.
+# SHA256SUMS, its signature and VERSION come from the SAME mirror that served
+# the first file the run checks (load_release_manifest), and every later file
+# of the run from that mirror too (download_with_fallback, MANIFEST_SOURCE).
+# During a release the two mirrors can briefly hold different releases, and a
+# file from one checked against the other's manifest would be refused.
 download_release_file() {
   remote="$1"
   output="$2"
@@ -335,9 +349,10 @@ verify_from_manifest() {
 # file, as earlier releases did, two files of one install could be checked
 # against two different, each genuinely signed, manifests: one release's
 # agent with another release's unit. The manifest comes from the mirror that
-# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
-# same signed manifest on both mirrors, so a later file from the other mirror
-# is checked against it too.
+# served the first file checked (DOWNLOAD_SOURCE), and every later file of the
+# run from that same mirror (MANIFEST_SOURCE, download_with_fallback): during
+# a release the two mirrors can briefly serve different releases, and a file
+# from the other one would be refused against this manifest.
 #
 # The manifest must also list VERSION, the release's version, which is
 # fetched and checked like any other file, then read into RELEASE_VERSION
@@ -347,14 +362,19 @@ verify_from_manifest() {
 # The copy lives in WORK_DIR (the private directory of the run; next to the
 # first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
 # that file's name on the mirror, for the messages. Sets
-# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
-# when the manifest cannot be trusted.
+# RELEASE_MANIFEST, RELEASE_VERSION and MANIFEST_SOURCE (the mirror it came
+# from: download_with_fallback fetches every later file of the run there);
+# returns non-zero, with all three empty, when the manifest cannot be
+# trusted. The three are set empty at the top of each script, never taken
+# from the environment: an inherited RELEASE_MANIFEST would skip the
+# signature.
 load_release_manifest() {
     if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
         return 0
     fi
     RELEASE_MANIFEST=""
     RELEASE_VERSION=""
+    MANIFEST_SOURCE=""
 
     lrm_dir="${WORK_DIR:-}"
     if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
@@ -433,6 +453,7 @@ load_release_manifest() {
 
     RELEASE_MANIFEST="$lrm_sums"
     RELEASE_VERSION="$lrm_version"
+    MANIFEST_SOURCE="$DOWNLOAD_SOURCE"
     print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
     return 0
 }
@@ -470,19 +491,30 @@ release_version_older() {
 # version is the one record_release_version wrote at the last install or
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
-# earlier releases the install directory was the agent account's). Nothing to compare
-# when no manifest was read this run (a pinned digest, a custom URL,
-# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
-# the operator's way back to an older release.
+# earlier releases the install directory was the agent account's). The
+# version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
+# verify_agent_tarball only when the tarball was checked against the signed
+# manifest), never merely the version of a manifest this run read for another
+# file: nothing to compare when the tarball was not checked against one (a
+# pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -492,28 +524,29 @@ refuse_older_release() {
     if ! is_release_version "$ror_installed"; then
         return 0
     fi
-    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+    if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
     fi
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
-        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over ${ror_installed}."
         return 0
     fi
-    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the installed ${ror_installed}."
     print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
     print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
     return 1
 }
 
 # Record the version just installed ($1: the record's path in the install
-# directory), for the next run's refuse_older_release; removed when this run
-# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+# directory), for the next run's refuse_older_release; removed when the
+# tarball was not checked against the signed manifest (a pinned digest, a
+# custom URL), whose version is unknown.
 record_release_version() {
     rm -f "$1" || return 1
-    if [ -z "${RELEASE_VERSION:-}" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
+    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -579,6 +612,10 @@ verification_preflight() {
 verify_agent_tarball() {
     tarball="$1"
     asset_name="$2"
+    # The tarball's release, for refuse_older_release and
+    # record_release_version: known only once the tarball itself verified
+    # against the signed manifest.
+    AGENT_RELEASE_VERSION=""
 
     if [ "${FIVENINES_SKIP_VERIFY:-}" = "1" ]; then
         print_warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED agent tarball."
@@ -604,7 +641,8 @@ verify_agent_tarball() {
         return 0
     fi
 
-    verify_from_manifest "$tarball" "$asset_name"
+    verify_from_manifest "$tarball" "$asset_name" || return 1
+    AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
 # Download one of the release's startup definitions - the systemd unit, the
@@ -729,27 +767,184 @@ claim_install_dir() {
 }
 
 # Unpack a verified agent tarball into the install directory claim_install_dir
-# made root's: the previous tree, and whatever stands at the launcher's name
-# (a file, a link, a directory), are removed first, so nothing found there is
-# followed; the new tree is root's (tar run as root keeps the archive's
-# owners otherwise), every file 0755, and the launcher a new link to its
-# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the tree's owner, modes or link
-# cannot be set.
+# made root's, then swap it for the previous tree. The tarball is unpacked
+# into a new directory of root's alone (mktemp -d, 0700) inside the install
+# directory, with -o (no-same-owner, in GNU and BusyBox tar alike): run as
+# root, tar otherwise gives each file the archive's owner, a uid that may be
+# an account of this host, and that account could open a file of the new
+# tree before the chown below took it back. The tree is made root's and
+# 0755 there, unreachable by anyone else, and only then renamed into place.
+# The previous tree and whatever stands at the launcher's name (a file, a
+# link, a directory: earlier releases installed a single binary there) are
+# moved aside first, into a holder of root's (AGENT_TREE_OLD, what it holds
+# in AGENT_TREE_MOVED), which the caller empties with
+# remove_previous_agent_tree once the agent runs again: remove_as_owner can
+# wait on a stalled file system, and the caller runs this one with signals
+# ignored. The launcher is then a new link to the new executable. Returns 1
+# when the tarball does not unpack, 2 when it holds no executable at the
+# expected path, 3 when the new tree cannot be made root's,
+# moved into place or given its launcher link -- each of these with the
+# previous tree and launcher back where they were -- and 4 when one of these
+# fails and the previous ones cannot be put back either (the agent cannot
+# start until a re-run). What remove_as_owner could not remove
+# is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
     iat_dir="$2"
     iat_name="$3"
-    rm -rf "${iat_dir:?}/${iat_name:?}" "${iat_dir:?}/fivenines_agent" || return 3
-    tar -xzf "$iat_tarball" -C "$iat_dir" || return 1
-    if [ ! -f "${iat_dir}/${iat_name}/${iat_name}" ] || [ -L "${iat_dir}/${iat_name}" ]; then
+    iat_stage=$(mktemp -d "${iat_dir:?}/.fivenines-new.XXXXXX") || return 3
+    if ! tar -xzof "$iat_tarball" -C "$iat_stage"; then
+        rm -rf -- "$iat_stage"
+        return 1
+    fi
+    if [ -L "${iat_stage}/${iat_name}" ] || [ -L "${iat_stage}/${iat_name}/${iat_name}" ] \
+        || [ ! -f "${iat_stage}/${iat_name}/${iat_name}" ]; then
+        rm -rf -- "$iat_stage"
         return 2
     fi
-    if ! chown -R 0:0 "${iat_dir}/${iat_name}" || ! chmod -R 755 "${iat_dir}/${iat_name}" \
-        || ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+    if ! chown -R 0:0 "${iat_stage}/${iat_name}" || ! chmod -R 755 "${iat_stage}/${iat_name}"; then
+        rm -rf -- "$iat_stage"
         return 3
     fi
+    iat_old=$(mktemp -d "${iat_dir}/.fivenines-old.XXXXXX") || { rm -rf -- "$iat_stage"; return 3; }
+    # 0711: the account owning a previous tree may reach it there, by its
+    # name, to delete it (remove_as_owner), but cannot list or change the
+    # holder.
+    chmod 711 "$iat_old" || { rm -rf -- "$iat_stage"; rmdir -- "$iat_old"; return 3; }
+    iat_moved=""
+    for iat_entry in tree launcher; do
+        if [ "$iat_entry" = "tree" ]; then
+            iat_path="${iat_dir}/${iat_name}"
+        else
+            iat_path="${iat_dir}/fivenines_agent"
+        fi
+        if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
+            if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                iat_rc=3
+                for iat_back in $iat_moved; do
+                    if [ "$iat_back" = "tree" ]; then
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+                    fi
+                done
+                rm -rf -- "$iat_stage"
+                rmdir -- "$iat_old" 2>/dev/null
+                return "$iat_rc"
+            fi
+            iat_moved="$iat_moved $iat_entry"
+        fi
+    done
+    if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
+    if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        # The new tree goes back to the stage, the previous entries back in
+        # place: the caller then starts the previous agent again.
+        if ! mv -- "${iat_dir}/${iat_name}" "${iat_stage}/${iat_name}"; then
+            return 4
+        fi
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
+    rmdir -- "$iat_stage"
+    AGENT_TREE_OLD="$iat_old"
+    AGENT_TREE_MOVED="$iat_moved"
     return 0
+}
+
+# Remove what install_agent_tree moved aside (AGENT_TREE_OLD), by
+# remove_as_owner, once the agent runs again. Nothing to do when it moved
+# nothing aside or this already ran.
+remove_previous_agent_tree() {
+    if [ -z "${AGENT_TREE_OLD:-}" ]; then
+        return 0
+    fi
+    for rpt_back in ${AGENT_TREE_MOVED:-}; do
+        remove_as_owner "${AGENT_TREE_OLD}/${rpt_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${AGENT_TREE_OLD}."
+    done
+    rmdir -- "$AGENT_TREE_OLD" 2>/dev/null
+    AGENT_TREE_OLD=""
+    AGENT_TREE_MOVED=""
+    return 0
+}
+
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
 
 # --with-sudoers (fivenines_setup.sh, fivenines_update.sh): the README's "Full
@@ -1397,7 +1592,8 @@ setup_selinux_contexts() {
   if [ "$selinux_mode" = "permissive" ]; then
     print_warning "SELinux is in Permissive mode. Applying default contexts for consistency."
     if command -v restorecon >/dev/null 2>&1; then
-      restorecon -Rv "$INSTALL_DIR" /etc/fivenines_agent 2>/dev/null || true
+      restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
+      restorecon -Rv "${INSTALL_DIR}/${BINARY_NAME}" /etc/fivenines_agent 2>/dev/null || true
     fi
     return 0
   fi
@@ -1410,7 +1606,7 @@ setup_selinux_contexts() {
   print_warning "SELinux is Enforcing. Configuring contexts for fivenines agent..."
 
   if ! command -v semanage >/dev/null 2>&1 || ! command -v restorecon >/dev/null 2>&1; then
-    print_warning "semanage or restorecon not found. Install policycoreutils-python-utils and run: restorecon -Rv $INSTALL_DIR /etc/fivenines_agent"
+    print_warning "semanage or restorecon not found. Install policycoreutils-python-utils and run: restorecon -Rv $INSTALL_DIR/$BINARY_NAME /etc/fivenines_agent"
     return 0
   fi
 
@@ -1493,14 +1689,16 @@ setup_selinux_contexts() {
 
   # Apply file contexts: if module was loaded, .fc is in the policy and restorecon applies it
   if semanage fcontext -l 2>/dev/null | grep -q fivenines_agent_exec_t; then
-    restorecon -Rv "$INSTALL_DIR" /etc/fivenines_agent 2>/dev/null || true
+    restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
+    restorecon -Rv "${INSTALL_DIR}/${BINARY_NAME}" /etc/fivenines_agent 2>/dev/null || true
     if [ -f /var/log/fivenines-agent.log ]; then
       restorecon -v /var/log/fivenines-agent.log 2>/dev/null || true
     fi
     print_success "SELinux file contexts applied."
   else
     # Module not loaded: apply default contexts so the agent may still run
-    restorecon -Rv "$INSTALL_DIR" /etc/fivenines_agent 2>/dev/null || true
+    restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
+    restorecon -Rv "${INSTALL_DIR}/${BINARY_NAME}" /etc/fivenines_agent 2>/dev/null || true
     print_warning "SELinux policy module not loaded. Agent may hit denials under Enforcing. Install selinux-policy-devel and re-run setup, or setenforce 0."
   fi
 
@@ -1516,22 +1714,28 @@ setup_selinux_contexts() {
 # its chown. Whatever stands at the name is removed first (a directory there
 # fails the run), and the file is created anew (noclobber: O_EXCL).
 write_system_token() {
-  wst_rc=0
-  if ! chown 0:0 /etc/fivenines_agent || ! chmod 700 /etc/fivenines_agent; then
-    print_error "Could not make /etc/fivenines_agent root-only while the token is written."
-    return 1
-  fi
-  if ! rm -f /etc/fivenines_agent/TOKEN \
-    || ! (set -C && umask 077 && printf '%s' "$1" > /etc/fivenines_agent/TOKEN) \
-    || ! chown fivenines:fivenines /etc/fivenines_agent/TOKEN \
-    || ! chmod 600 /etc/fivenines_agent/TOKEN; then
-    wst_rc=1
-  fi
-  if ! chown fivenines:fivenines /etc/fivenines_agent || ! chmod 750 /etc/fivenines_agent; then
-    print_error "Could not give /etc/fivenines_agent back to the fivenines account."
-    wst_rc=1
-  fi
-  return "$wst_rc"
+  # In a subshell that ignores INT, TERM and HUP: an interrupt between the
+  # two chowns would leave the directory root's, and the agent unable to
+  # write its state there.
+  (
+    trap '' INT TERM HUP
+    wst_rc=0
+    if ! chown 0:0 /etc/fivenines_agent || ! chmod 700 /etc/fivenines_agent; then
+      print_error "Could not make /etc/fivenines_agent root-only while the token is written."
+      exit 1
+    fi
+    if ! rm -f /etc/fivenines_agent/TOKEN \
+      || ! (set -C && umask 077 && printf '%s' "$1" > /etc/fivenines_agent/TOKEN) \
+      || ! chown fivenines:fivenines /etc/fivenines_agent/TOKEN \
+      || ! chmod 600 /etc/fivenines_agent/TOKEN; then
+      wst_rc=1
+    fi
+    if ! chown fivenines:fivenines /etc/fivenines_agent || ! chmod 750 /etc/fivenines_agent; then
+      print_error "Could not give /etc/fivenines_agent back to the fivenines account."
+      wst_rc=1
+    fi
+    exit "$wst_rc"
+  )
 }
 
 setup_systemd() {
@@ -1601,8 +1805,9 @@ setup_openrc() {
   # Enable on boot
   rc-update add fivenines-agent default
 
-  # Start the agent
-  if ! rc-service fivenines-agent start; then
+  # Start the agent, with SIGPIPE at its default for what the service
+  # starts (the --from-user move ignores it).
+  if ! (trap - PIPE; exec rc-service fivenines-agent start); then
     exit_with_contact "Failed to start the fivenines-agent service. Check /var/log/fivenines-agent.log for details."
   fi
 
@@ -1704,7 +1909,7 @@ as_user() {
   shift
   as_user_tmp=$(mktemp -d "${WORK_DIR:-${TMPDIR:-/tmp}}/as_user.XXXXXX") || return 1
   (
-    trap - INT TERM HUP
+    trap - INT TERM HUP PIPE
     exec env -i PATH="$PATH" setsid su -s /bin/sh -c "cd / && ${as_user_script}" "$FROM_USER_NAME" sh "$@"
   ) < /dev/null > "$as_user_tmp/out" 2> "$as_user_tmp/err" &
   as_user_pid=$!
@@ -2141,6 +2346,25 @@ stop_user_agent() {
 # lines, and only what lies between them is kept. base64's alphabet has no
 # dash, so no encoded line can read as a marker. (--from-system no longer
 # reads through stdout: fivenines_setup_user.sh has root copy each file.)
+# The first line between the fivenines-release-begin and -end marker lines
+# of $1 (as_user's output: what a PAM session module printed comes first),
+# carriage returns dropped; fails unless each marker is on exactly one line
+# of its own, the begin marker first (a block printed before the run's own
+# could otherwise stand for it).
+marked_release() {
+    mr_begin=$(printf '%s\n' "$1" | grep -nx 'fivenines-release-begin' | cut -d: -f1)
+    mr_end=$(printf '%s\n' "$1" | grep -nx 'fivenines-release-end' | cut -d: -f1)
+    case "${mr_begin}:${mr_end}" in
+        *[!0-9:]* | :* | *:) return 1 ;;
+    esac
+    if [ "$mr_begin" -ge "$mr_end" ]; then
+        return 1
+    fi
+    if [ "$((mr_begin + 1))" -lt "$mr_end" ]; then
+        printf '%s\n' "$1" | sed -n "$((mr_begin + 1))p" | tr -d '\r'
+    fi
+}
+
 decode_state() {
     # Both markers on lines of their own: output printed before the data with
     # no newline would hide the first, and an empty file would read as one.
@@ -2287,11 +2511,16 @@ undo_system_install() {
   if [ "$CREATED_SUDOERS" = "1" ]; then
     rm -f /etc/sudoers.d/fivenines
   fi
+  # remove_as_owner, never rm -rf: /etc/fivenines_agent is the account's by
+  # now, and the service ran as it. Before the account goes, so that what
+  # the account owns can still be removed as the account.
   if [ "$CREATED_CONFIG_DIR" = "1" ]; then
-    rm -rf /etc/fivenines_agent
+    remove_as_owner /etc/fivenines_agent \
+      || print_warning "Could not remove /etc/fivenines_agent: remove it by hand."
   fi
   if [ "$CREATED_INSTALL_DIR" = "1" ]; then
-    rm -rf /opt/fivenines
+    remove_as_owner /opt/fivenines \
+      || print_warning "Could not remove /opt/fivenines: remove it by hand."
   fi
   # Without -r: the account's home is /opt/fivenines, which may not be this
   # run's (it is removed above only when it is).
@@ -2490,6 +2719,17 @@ CREATED_UNIT=""
 CREATED_SUDOERS=0
 WORK_DIR=""
 SETUP_LOCK=""
+# Never inherited from the environment either: the run's signed manifest,
+# its version and mirror (load_release_manifest; an inherited RELEASE_MANIFEST
+# would skip the signature check), and the agent tarball's release
+# (verify_agent_tarball).
+RELEASE_MANIFEST=""
+RELEASE_VERSION=""
+MANIFEST_SOURCE=""
+AGENT_RELEASE_VERSION=""
+# What install_agent_tree moved aside, never inherited.
+AGENT_TREE_OLD=""
+AGENT_TREE_MOVED=""
 POSITIONAL_COUNT=0
 for arg in "$@"; do
   case "$arg" in
@@ -2543,6 +2783,11 @@ if [ "$FROM_USER" = "1" ]; then
   # created; an interrupt too, until the user-level agent's stop.
   UNDO_SYSTEM_INSTALL=1
   trap 'exit_with_contact "Interrupted."' INT TERM HUP
+  # A closed output (a tee ended by the Ctrl-C, a dropped ssh session) must
+  # not end the run in a message before the rollback has put things back:
+  # its writes then fail, the run goes on. as_user restores it for the
+  # user's own processes.
+  trap '' PIPE
 else
   hint_user_installation
 fi
@@ -2599,20 +2844,6 @@ mkdir -p /etc/fivenines_agent
 # MACHINE_ID, and nothing outside root/fivenines needs to read it.
 chown fivenines:fivenines /etc/fivenines_agent
 chmod 750 /etc/fivenines_agent
-# Save the client token in appropriate location. With --from-user the token
-# is the user-level agent's, carried over once that agent has stopped
-# (import_user_state).
-if [ "$FROM_USER" = "1" ]; then
-  :
-elif [ "$SYSTEM_TYPE" = "unraid" ]; then
-  mkdir -p /boot/config/custom/fivenines_agent
-  printf '%s' "$TOKEN" | tee /boot/config/custom/fivenines_agent/TOKEN > /dev/null
-  chown fivenines:fivenines /boot/config/custom/fivenines_agent/TOKEN
-  chmod 600 /boot/config/custom/fivenines_agent/TOKEN
-else
-  # Use standard location for other systems
-  write_system_token "$TOKEN" || exit_with_contact "Could not write /etc/fivenines_agent/TOKEN."
-fi
 
 # Set install directory based on system type (BINARY_NAME was chosen by
 # select_agent_binary, above)
@@ -2670,6 +2901,54 @@ if ! refuse_older_release "${INSTALL_DIR}/release_version" root; then
   rm -f "$TARBALL_PATH"
   exit_with_contact "Refusing to replace the installed agent with an older release. Any existing installation is untouched."
 fi
+# --from-user replaces the user-level installation: never with an older
+# release than the one it runs. Its record is the user's, so it is read as
+# the user (never by root by name in their directory); a record the user
+# changed can only refuse their own move.
+if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
+  # No record is nothing to compare (an installation older than the
+  # record); a record that cannot be read refuses, never reads as none.
+  # Between two marker lines, as the state copy (decode_state): a PAM
+  # session module can print to stdout first (RHEL's pam_lastlog
+  # showfailed), and the leading newline keeps such output without one
+  # from hiding the first marker.
+  # shellcheck disable=SC2016
+  if ! USER_RELEASE_OUT=$(as_user 'printf "\nfivenines-release-begin\n"
+    if [ -e "$1/release_version" ] || [ -L "$1/release_version" ]; then
+      ur=$(head -c 64 -- "$1/release_version") || exit 1
+      printf "%s\n" "$ur" | head -n 1 | tr -d "\r"
+    fi
+    printf "fivenines-release-end\n"' "$USER_INSTALL_DIR") \
+    || ! USER_RELEASE=$(marked_release "$USER_RELEASE_OUT"); then
+    rm -f "$TARBALL_PATH"
+    exit_with_contact "Could not read the release of the user-level installation of $FROM_USER_NAME. Nothing was changed."
+  fi
+  if is_release_version "$USER_RELEASE" && release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"; then
+    if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+      print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over the user-level ${USER_RELEASE}."
+    else
+      rm -f "$TARBALL_PATH"
+      exit_with_contact "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the user-level installation's ${USER_RELEASE}. Nothing was changed. To go back to an older release deliberately, re-run with FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
+    fi
+  fi
+fi
+
+# Save the client token in appropriate location, only now that the release
+# verified and is not older than the installed one: a refusal above leaves
+# the existing installation's token as it was. With --from-user the token is
+# the user-level agent's, carried over once that agent has stopped
+# (import_user_state).
+if [ "$FROM_USER" = "1" ]; then
+  :
+elif [ "$SYSTEM_TYPE" = "unraid" ]; then
+  mkdir -p /boot/config/custom/fivenines_agent
+  printf '%s' "$TOKEN" | tee /boot/config/custom/fivenines_agent/TOKEN > /dev/null
+  chown fivenines:fivenines /boot/config/custom/fivenines_agent/TOKEN
+  chmod 600 /boot/config/custom/fivenines_agent/TOKEN
+else
+  # Use standard location for other systems
+  write_system_token "$TOKEN" || exit_with_contact "Could not write /etc/fivenines_agent/TOKEN."
+fi
 
 if [ "$SYSTEM_TYPE" = "unraid" ]; then
   # Remove old installation if it exists
@@ -2691,29 +2970,47 @@ if [ "$SYSTEM_TYPE" = "unraid" ]; then
   # For UNRAID, create a symlink in /usr/local/bin for easy access
   chmod -R 755 "$AGENT_DIR"
   ln -sf "$AGENT_EXECUTABLE" /usr/local/bin/fivenines_agent
+  record_release_version "${INSTALL_DIR}/release_version" \
+    || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 else
   # The previous tree goes, the new one is root's, and the launcher at a
   # fixed path for the service is a new link (claim_install_dir made the
   # directory root's alone first).
   print_warning "Extracting agent to $INSTALL_DIR..."
   tree_rc=0
+  # No signal cuts the swap short: between moving the previous tree aside
+  # and putting the new one (or the previous one) in place, the host has
+  # neither. A move's own interrupt trap is armed again after it.
+  trap '' INT TERM HUP
   install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
+  # Its release recorded before any signal can end the run: a new tree under
+  # the previous release's record would let a later run downgrade it.
+  if [ "$tree_rc" = "0" ]; then
+    record_release_version "${INSTALL_DIR}/release_version" \
+      || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
+  fi
+  if [ "$FROM_USER" = "1" ]; then
+    trap 'exit_with_contact "Interrupted."' INT TERM HUP
+  else
+    trap - INT TERM HUP
+  fi
   rm -f "$TARBALL_PATH"
   case "$tree_rc" in
     0) ;;
     1) exit_with_contact "Failed to extract agent" ;;
     2) exit_with_contact "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
-    *) exit_with_contact "Could not set the owner, modes or launcher link of $AGENT_DIR" ;;
+    3) exit_with_contact "Could not set the owner or modes of the new agent, move it into place or link its launcher: any previous one was left in place." ;;
+    *) exit_with_contact "The new agent could not be put in place in ${INSTALL_DIR}, and any previous agent could not be put back." ;;
   esac
 
   # Restore SELinux label on the symlink (belt-and-suspenders with bulk restorecon)
   if command -v restorecon >/dev/null 2>&1; then
     restorecon -v "${INSTALL_DIR}/fivenines_agent" 2>/dev/null || true
   fi
+  # The previous tree, outside the window that ignores signals: removed as
+  # its owner, which can wait on a stalled file system.
+  remove_previous_agent_tree
 fi
-
-record_release_version "${INSTALL_DIR}/release_version" \
-  || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 
 print_success "Agent installed successfully at $AGENT_DIR"
 
