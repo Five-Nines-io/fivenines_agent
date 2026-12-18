@@ -98,7 +98,7 @@ def test_request_rewritten_only_when_its_content_changes(tmp_path, monkeypatch):
 
 
 def test_request_left_alone_when_already_on_disk_at_start(tmp_path, monkeypatch):
-    (tmp_path / "update_request").write_text("version=1.25.0\nretry=\n")
+    (tmp_path / "update_request").write_bytes(b"version=1.25.0\nretry=\n")
     monkeypatch.setattr(
         agent_update,
         "write_state_file",
@@ -115,7 +115,7 @@ def test_request_removed_when_the_key_disappears(tmp_path):
 
 
 def test_request_removed_when_the_version_is_the_agents_own(tmp_path):
-    (tmp_path / "update_request").write_text("version=1.25.0\nretry=\n")
+    (tmp_path / "update_request").write_bytes(b"version=1.25.0\nretry=\n")
     _request(tmp_path, own="1.25.0").apply(_config({"version": "1.25.0"}))
     assert not (tmp_path / "update_request").exists()
 
@@ -129,7 +129,7 @@ def test_no_request_and_no_file_is_a_no_op(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("config", [None, {}, {"enabled": None}, ["x"]])
 def test_a_config_the_server_never_sent_changes_nothing(tmp_path, config):
-    (tmp_path / "update_request").write_text("version=1.25.0\nretry=\n")
+    (tmp_path / "update_request").write_bytes(b"version=1.25.0\nretry=\n")
     _request(tmp_path).apply(config)
     assert (tmp_path / "update_request").exists()
 
@@ -151,7 +151,7 @@ def test_a_disabled_host_still_follows_the_config(tmp_path):
 def test_an_invalid_value_is_no_request_and_logged_once(
     tmp_path, capsys, value, message
 ):
-    (tmp_path / "update_request").write_text("version=1.25.0\nretry=\n")
+    (tmp_path / "update_request").write_bytes(b"version=1.25.0\nretry=\n")
     req = _request(tmp_path)
     req.apply(_config(value))
     req.apply(_config(value))
@@ -213,11 +213,12 @@ def test_a_failed_write_removes_its_temp_file(tmp_path, monkeypatch):
     assert os.listdir(tmp_path) == []
 
 
-# Value: protects=the temp file is `<name>.tmp.` plus mkstemp's 8 characters,
-# the only shape the uninstallers' cleanup globs remove; fails_when=the prefix
-# goes back to `<name>.`, whose `progress.*` glob deleted any progress.json
-# of another program in a shared config directory; why_new=no test named the
-# temp file; seam=os.replace; no_claim=the shell globs (ci/test-signing.sh).
+# Value: protects=the temp file is `.<name>.fivenines-tmp.` plus mkstemp's 8
+# characters, the agent's own namespace and the only shape the uninstallers'
+# cleanup globs remove; fails_when=the prefix goes back to `<name>.`, whose
+# `progress.*` glob deleted any progress.json of another program in a shared
+# config directory; why_new=no test named the temp file; seam=os.replace;
+# no_claim=the shell globs (ci/test-signing.sh).
 def test_the_temp_file_name_is_the_shape_the_uninstallers_remove(tmp_path, monkeypatch):
     seen = []
     real_replace = os.replace
@@ -225,7 +226,9 @@ def test_the_temp_file_name_is_the_shape_the_uninstallers_remove(tmp_path, monke
         agent_update.os, "replace", lambda a, b: (seen.append(a), real_replace(a, b))
     )
     assert agent_update.write_state_file(str(tmp_path / "progress"), "x=1\n")
-    assert re.fullmatch(r"progress\.tmp\.[a-z0-9_]{8}", os.path.basename(seen[0]))
+    assert re.fullmatch(
+        r"\.progress\.fivenines-tmp\.[a-z0-9_]{8}", os.path.basename(seen[0])
+    )
 
 
 # Value: protects=state files are LF whatever the platform (the contract, and
@@ -267,7 +270,7 @@ def test_content_that_is_not_ascii_is_refused(tmp_path, capsys):
 
 
 def test_a_failed_remove_is_logged_and_retried(tmp_path, monkeypatch, capsys):
-    (tmp_path / "update_request").write_text("version=1.25.0\nretry=\n")
+    (tmp_path / "update_request").write_bytes(b"version=1.25.0\nretry=\n")
     req = _request(tmp_path)
     real_unlink = os.unlink
     monkeypatch.setattr(
@@ -547,11 +550,36 @@ def test_status_path_takes_the_agents_directory(monkeypatch):
     monkeypatch.setattr(agent_update, "is_windows", lambda: False)
     monkeypatch.setattr(agent_update, "config_dir", lambda: "/elsewhere")
     assert agent_update.status_path("/etc/fivenines_agent/") == LINUX_STATUS
+    assert agent_update.status_path("/etc/x/../fivenines_agent") == LINUX_STATUS
     assert agent_update.status_path() is None
     seen = []
     monkeypatch.setattr(agent_update, "status_path", lambda d: seen.append(d))
     assert updater_status(directory="/etc/fivenines_agent") is None
     assert seen == ["/etc/fivenines_agent"]
+
+
+# Value: protects=the comparison is on the resolved path: a `..` through a
+# symbolic link that lands elsewhere is another installation, and a link to
+# the default directory is the default; fails_when=status_path compares
+# lexically (normpath); why_new=Codex's fix-pass finding; seam=the default
+# directory; no_claim=Windows junctions.
+@posix_only
+def test_status_path_resolves_links(tmp_path, monkeypatch):
+    real = tmp_path / "etc" / "fivenines_agent"
+    real.mkdir(parents=True)
+    (tmp_path / "other" / "sub" / "deep").mkdir(parents=True)
+    (tmp_path / "a").mkdir()
+    os.symlink(tmp_path / "other" / "sub" / "deep", tmp_path / "a" / "link")
+    os.symlink(real, tmp_path / "alias")
+    monkeypatch.setattr(agent_update, "is_windows", lambda: False)
+    monkeypatch.setattr(agent_update, "LINUX_DEFAULT_CONFIG_DIR", str(real))
+    # Lexically the default directory; on disk other/etc/fivenines_agent.
+    lexical = os.path.join(
+        str(tmp_path / "a" / "link"), "..", "..", "etc", "fivenines_agent"
+    )
+    assert os.path.normpath(lexical) == str(real)
+    assert agent_update.status_path(lexical) is None
+    assert agent_update.status_path(str(tmp_path / "alias")) == LINUX_STATUS
 
 
 LINUX_STATUS = "/var/lib/fivenines-updater/status"
@@ -747,6 +775,8 @@ def test_lock_waits_for_a_predecessor_then_takes_it(tmp_path, monkeypatch, capsy
     assert state == "held"
     assert attempts == [100.0, 100.5, 101.0, 101.5]
     assert capsys.readouterr().out.count("waiting up to 30s") == 1
+    # Long enough for a stopping agent's synchronous POST (~45s) and cleanup.
+    assert agent_update.LOCK_WAIT >= 90
 
 
 def test_lock_wait_is_bounded(tmp_path, monkeypatch):

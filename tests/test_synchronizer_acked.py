@@ -179,3 +179,26 @@ def test_a_200_with_a_broken_body_is_network_class(monkeypatch):
     monkeypatch.setattr(sync, "get_conn", lambda: conn)
     sync.send_metrics(METRICS)
     sync.health.metrics_sent.assert_called_once_with("network")
+
+
+# Value: protects=an error status on a REUSED connection is a real attempt
+# even when its body breaks off: no free stale-connection rebuild, no second
+# POST, the class stays answer; fails_when=the free rebuild keys on the
+# exception type alone (IncompleteRead is not an HTTP status error), so a
+# 403 re-sends the payload and the rebuilt attempt's timeout records
+# network; why_new=Codex's fix-pass finding; seam=the cached connection;
+# no_claim=a real truncated body.
+def test_a_broken_error_body_on_a_reused_connection_is_not_retried(monkeypatch):
+    import http.client
+
+    sync = _sync(retry=1)
+    cached = _conn(403, b"")
+    cached.getresponse.return_value.read.side_effect = http.client.IncompleteRead(b"x")
+    sync._conn_local.conn = cached
+    fresh = MagicMock()
+    fresh.request.side_effect = socket.timeout("timed out")
+    monkeypatch.setattr(sync, "get_conn", lambda: fresh)
+    sync.send_metrics(METRICS)
+    assert cached.request.call_count == 1
+    fresh.request.assert_not_called()
+    sync.health.metrics_sent.assert_called_once_with("answer")

@@ -47,9 +47,12 @@ REQUEST_FILE = "update_request"
 PROGRESS_FILE = "progress"
 ACKED_FILE = "acked"
 LOCK_FILE = "agent.lock"
+# What names the state files' temp files (see write_state_file).
+TEMP_TAG = "fivenines-tmp"
 # How long start() waits for a predecessor to release agent.lock, and how
-# often it looks.
-LOCK_WAIT = 30
+# often it looks: a stopping agent may finish a synchronous POST (up to ~45s
+# during an API outage) and its cleanup first.
+LOCK_WAIT = 120
 LOCK_POLL_INTERVAL = 0.5
 
 # The request is two key=value lines, well under this; the updater refuses
@@ -131,16 +134,18 @@ def write_state_file(path, content):
     systemd path unit watching it) only ever sees a whole one. Returns True
     when written.
 
-    The temp file is `<name>.tmp.XXXXXXXX` (mkstemp: 0600 from creation), the
-    shape the uninstallers' cleanup globs match and nothing else in a shared
-    config directory does. Bytes, never text mode: Windows' text mode would
+    The temp file is `.<name>.fivenines-tmp.XXXXXXXX` (mkstemp: 0600 from
+    creation), a name in the agent's own namespace: the uninstallers' cleanup
+    globs match that and nothing another program in a shared config
+    directory would write. Bytes, never text mode: Windows' text mode would
     write CRLF, and the contract (and the read-back that keeps a restart from
     rewriting the request) is LF.
     """
     tmp_path = None
     try:
         fd, tmp_path = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".tmp.", dir=os.path.dirname(path)
+            prefix=f".{os.path.basename(path)}.{TEMP_TAG}.",
+            dir=os.path.dirname(path),
         )
         with os.fdopen(fd, "wb") as f:
             # mkstemp made it 0600 already; a refused fchmod (an SELinux
@@ -320,15 +325,17 @@ class HealthRecords:
 def status_path(directory=None):
     """The updater status file the agent of config directory `directory`
     (default: config_dir()) reads, or None (no updater can serve this
-    installation)."""
-    directory = os.path.normpath(directory or config_dir())
+    installation). Both sides resolved (realpath), so a trailing slash, a
+    `..` or a symbolic link never decides which installation the root
+    updater's status is reported for."""
+    directory = os.path.realpath(directory or config_dir())
     if is_windows():
         program_data = os.environ.get("ProgramData", r"C:\ProgramData")
-        default = os.path.join(program_data, "fivenines_agent")
-        if os.path.normcase(directory) != os.path.normcase(os.path.normpath(default)):
+        default = os.path.realpath(os.path.join(program_data, "fivenines_agent"))
+        if os.path.normcase(directory) != os.path.normcase(default):
             return None
         return os.path.join(program_data, "fivenines_updater", "status")
-    if directory != LINUX_DEFAULT_CONFIG_DIR:
+    if directory != os.path.realpath(LINUX_DEFAULT_CONFIG_DIR):
         return None
     return LINUX_STATUS_PATH
 

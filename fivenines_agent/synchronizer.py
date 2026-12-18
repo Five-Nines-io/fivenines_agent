@@ -293,9 +293,10 @@ class Synchronizer(Thread):
                     pass
                 else:
                     self._discard_conn()
-                if reused and not isinstance(e, _HTTPStatusError):
+                if reused and status is None:
                     # A kept-alive socket the server closed between requests
-                    # fails on first reuse. Rebuild once without consuming a
+                    # fails on first reuse, before any status arrives (once
+                    # one did, the server answered: a real attempt). Rebuild once without consuming a
                     # retry or logging an error -- this is the expected cost
                     # of connection reuse, not a real failure. The rebuilt
                     # attempt starts with no cached conn, so a second failure

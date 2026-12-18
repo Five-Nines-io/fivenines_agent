@@ -14,6 +14,7 @@ import io
 import os
 import re
 import runpy
+import signal
 import subprocess
 import sys
 from argparse import Namespace
@@ -25,6 +26,18 @@ import pytest
 
 import fivenines_agent.__main__ as main_module
 from fivenines_agent import cli
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_sighup_handler():
+    """start() ignores SIGHUP while it waits for agent.lock: put the test
+    process's own handler back after each test that runs it."""
+    if not hasattr(signal, "SIGHUP"):
+        yield
+        return
+    handler = signal.getsignal(signal.SIGHUP)
+    yield
+    signal.signal(signal.SIGHUP, handler)
 
 
 def _argv(monkeypatch, *args):
@@ -545,10 +558,25 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     agent_cls, acquire = _start_with(
         monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", 7)
     )
-    acquire.side_effect = lambda *a, **k: (agent_cls.assert_not_called(), ("held", 7))[
-        1
-    ]
+
+    def acquire_before_the_agent(*_args, **_kwargs):
+        agent_cls.assert_not_called()
+        return "held", 7
+
+    acquire.side_effect = acquire_before_the_agent
+    handlers = []
+    monkeypatch.setattr(
+        main_module.signal,
+        "signal",
+        lambda sig, handler: handlers.append((sig, handler)),
+    )
     main_module.start()
+    # A SIGHUP during the wait must not end the waiting agent (Windows has
+    # none).
+    if hasattr(signal, "SIGHUP"):
+        assert handlers == [(signal.SIGHUP, signal.SIG_IGN)]
+    else:
+        assert handlers == []
     from fivenines_agent.agent import CONFIG_DIR
     from fivenines_agent.agent_update import LOCK_WAIT
 
@@ -599,8 +627,7 @@ def test_check_imports_never_takes_the_lock(monkeypatch, capsys):
 
 def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
     """Two real processes: the second finds agent.lock held, waits, and takes
-    it once the first exits, before building an Agent (which then stops on
-    the missing TOKEN). The exit on a lock still held after the wait is
+    it once the first exits, then builds and runs its Agent. The exit on a lock still held after the wait is
     test_start_exits_when_another_agent_holds_the_lock's."""
     hold = (
         "import sys, time\n"
@@ -610,6 +637,19 @@ def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
     )
     import subprocess
 
+    # The real start(), with an Agent that only says it was built: a real one
+    # would probe the host's sudo, smartctl and journal on every test run.
+    start_with_a_stub_agent = (
+        "import sys\n"
+        "import fivenines_agent.agent as agent\n"
+        "class Built:\n"
+        "    def run(self):\n"
+        "        print('built', flush=True)\n"
+        "agent.Agent = Built\n"
+        "from fivenines_agent.__main__ import start\n"
+        "sys.argv = ['fivenines_agent']\n"
+        "start()\n"
+    )
     holder = subprocess.Popen(
         [sys.executable, "-c", hold, str(tmp_path)], stdout=subprocess.PIPE, text=True
     )
@@ -617,13 +657,13 @@ def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
     try:
         assert holder.stdout.readline().strip() == "held"
         second = subprocess.Popen(
-            [sys.executable, "-m", "fivenines_agent"],
+            [sys.executable, "-c", start_with_a_stub_agent],
             env={**os.environ, "CONFIG_DIR": str(tmp_path), "PYTHONUNBUFFERED": "1"},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
-        assert "is held; waiting up to 30s" in second.stdout.readline()
+        assert "is held; waiting up to 120s" in second.stdout.readline()
         assert second.poll() is None
         holder.kill()
         holder.wait()
@@ -634,5 +674,6 @@ def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
         if second is not None and second.poll() is None:
             second.kill()
             second.wait()
+    assert second.returncode == 0
     assert "Another agent of this installation is running" not in out
-    assert "TOKEN file is missing" in out
+    assert out.strip().endswith("built")

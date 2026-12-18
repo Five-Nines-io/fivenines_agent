@@ -1,4 +1,5 @@
 import importlib
+import signal
 import sys
 
 from fivenines_agent.cli import VERSION, parse_args
@@ -89,7 +90,11 @@ def start():
 
         # The directory the agent's other state files use (agent.py read it
         # before loading .env), and a bounded wait for a predecessor still
-        # exiting.
+        # exiting. A SIGHUP meanwhile (refresh.sh, a capability refresh) must
+        # not end the waiting agent: ignored until Agent() installs its
+        # handler.
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
         state, _agent_lock = acquire_agent_lock(CONFIG_DIR, wait=LOCK_WAIT)
         if state == "busy":
             log("Another agent of this installation is running; exiting", "error")

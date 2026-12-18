@@ -70,6 +70,9 @@ def test_an_enabled_tick_relays_the_request_and_records_progress(*_mocks):
     run_one_tick(agent)
     agent.update_request.apply.assert_called_once_with(config)
     assert order[:2] == ["queued", ("progress", 60)]
+    # The status file is the one for the directory the agent's state files
+    # use (read before .env), not whatever config_dir() says later.
+    agent_module.updater_status.assert_called_with(directory=agent_module.CONFIG_DIR)
     agent.health_records.tick_idle.assert_not_called()
 
 

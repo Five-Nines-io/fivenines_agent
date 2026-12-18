@@ -2065,8 +2065,8 @@ done
 printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Xy12Zw dpkg_log_cursor \
-  dpkg_log_cursor.tmp update_request update_request.tmp.Qw12Er34 progress progress.tmp.Ty34Ui56 \
-  acked acked.tmp.Op56As78 agent.lock .env .env.system; do
+  dpkg_log_cursor.tmp update_request .update_request.fivenines-tmp.qw12er34 progress \
+  .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_UC/$_f"
 done
 # The user-level agent, started again since the move stopped it.
@@ -2259,13 +2259,14 @@ chmod 755 "$MOVE_DAVE/bin/start.sh" "$MOVE_DAVE/bin/stop.sh"
 printf 'mine\n' > "$MOVE_DAVE/bin/my-tool"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Ab12Cd dpkg_log_cursor \
-  dpkg_log_cursor.tmp update_request update_request.tmp.Qw12Er34 progress progress.tmp.Ty34Ui56 \
-  acked acked.tmp.Op56As78 agent.lock .env .env.system; do
+  dpkg_log_cursor.tmp update_request .update_request.fivenines-tmp.qw12er34 progress \
+  .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_DAVE/.config/$_f"
 done
 mkdir -p "$MOVE_DAVE/.config/some-app"
 # Another program's files that merely start like the agent's state files.
 printf 'mine\n' > "$MOVE_DAVE/.config/progress.json"
+printf 'mine\n' > "$MOVE_DAVE/.config/progress.tmp.20261218"
 printf 'mine\n' > "$MOVE_DAVE/.config/acked.tmp.notmine"
 rm -f "$MOVE/crontab"
 cp "$ROOT/fivenines_uninstall_user.sh" "$MOVE/run/fivenines_uninstall_user.sh"
@@ -2277,7 +2278,7 @@ cp "$ROOT/fivenines_uninstall_user.sh" "$MOVE/run/fivenines_uninstall_user.sh"
 )
 check "fivenines_uninstall_user.sh removes only its own files from shared directories, and keeps them" \
   "$?|$(move_names "$MOVE_DAVE/bin")|$(move_names "$MOVE_DAVE/.config")|$(grep -c 'Kept ' "$MOVE/out")" \
-  "0|my-tool |acked.tmp.notmine progress.json some-app |2"
+  "0|my-tool |acked.tmp.notmine progress.json progress.tmp.20261218 some-app |2"
 
 # fivenines_uninstall.sh, run whole from a scratch copy in test mode (no
 # service management), with id answering root and an existing fivenines

@@ -800,7 +800,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   # when it still runs one of this installation's binaries.
   install_home=$(cd "$INSTALL_DIR" 2> /dev/null && pwd -P) || install_home=""
   stop_waited=0
-  while [ "$stop_waited" -lt 60 ]; do
+  while :; do
     still_running=$(pgrep -u "$(id -u)" -f "$(agent_pattern "$INSTALL_DIR")" 2> /dev/null) || still_running=""
     case "$stopped_pid" in
       "" | *[!0-9]*) ;;
@@ -810,17 +810,20 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
         esac
         ;;
     esac
-    [ -z "$still_running" ] && break
+    if [ -z "$still_running" ] || [ "$stop_waited" -ge 60 ]; then
+      break
+    fi
     sleep 1
     stop_waited=$((stop_waited + 1))
   done
   if [ -n "$still_running" ]; then
-    # Nothing replaced yet: the old agent keeps running (and reporting).
-    # Replacing it now would start an agent that exits at once on its lock,
-    # with nothing to start it again.
-    exit_with_error "The agent (PID:$still_running) has not exited after 60 seconds; it was not replaced. Stop it, then run the update again."
+    # It was told to stop and is still exiting: aborting here would leave no
+    # agent once it has. The new agent waits for its agent.lock (LOCK_WAIT in
+    # agent_update.py) before it starts.
+    print_warning "The agent has not exited after 60 seconds; the new one waits for it"
+  else
+    print_success "Agent stopped"
   fi
-  print_success "Agent stopped"
 else
   print_warning "Skipping agent stop (test mode)"
 fi
