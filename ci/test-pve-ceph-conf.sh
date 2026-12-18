@@ -509,10 +509,19 @@ check "the setup writes the copy once the directory is the account's, before the
   "$(in_order "$ROOT/fivenines_setup.sh" 'chown fivenines:fivenines /etc/fivenines_agent' \
     'write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines' \
     '  || exit_with_contact "Could not give /etc/fivenines_agent back' '      setup_systemd')" "yes"
-check "the update writes the copy after the directory heal, before the restart" \
-  "$(in_order "$ROOT/fivenines_update.sh" '        chown fivenines:fivenines /etc/fivenines_agent' \
+# The update writes it once the agent is stopped and before either of its
+# paths (the hand-over to the updater, which exits 0 on its own, and the
+# install without one), never after the hand-over (#410). Before the heal of
+# the directory's owner is fine: the function claims the directory itself and
+# gives it back fivenines:fivenines 750, what the heal sets, which then still
+# runs on both paths for a host with no copy to write.
+check "the update writes the copy with the agent stopped, before the hand-over to the updater and before the restart" \
+  "$(in_order "$ROOT/fivenines_update.sh" '    systemctl stop fivenines-agent.service' \
     'write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines' \
-    '  || exit_with_error "Could not give /etc/fivenines_agent back' 'systemctl restart fivenines-agent.service')" "yes"
+    '  || exit_with_error "Could not give /etc/fivenines_agent back' \
+    'install_updater_files "' '    chown fivenines:fivenines /etc/fivenines_agent' \
+    'exec sh /usr/local/libexec/fivenines/fivenines_updater.sh' \
+    '        chown fivenines:fivenines /etc/fivenines_agent' 'systemctl restart fivenines-agent.service')" "yes"
 check "the user scripts do not carry it" \
   "$(grep -l 'write_pve_ceph_conf' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | wc -l | tr -d ' ')" "0"
 
@@ -599,6 +608,25 @@ done
 # run_restart NAME INIT SOURCE: the agent running, a fresh 0750 directory
 # (SETUP_CASE runs in it first, when defined); the harness's status in
 # $CASE/exit, its output in $CASE/out.
+# How SIGPIPE stands when the updater's shell starts: a non-interactive shell
+# cannot trap a signal ignored at its entry (POSIX), and a runner, like
+# systemd (IgnoreSIGPIPE=yes), may start it ignored. Each case sets it
+# ($PIPE_AT_ENTRY ignored, else default), so the result is the same on every
+# host and both states are tested.
+with_pipe_at_entry() {
+  if [ "${PIPE_AT_ENTRY:-default}" = "ignored" ]; then
+    (trap '' PIPE; exec "$@")
+  elif env --default-signal=PIPE true 2> /dev/null; then
+    env --default-signal=PIPE "$@"
+  else
+    python3 -c 'import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+  fi
+}
+pipe_ignored_here() {
+  # SIGPIPE is signal 13: bit 12 of SigIgn.
+  awk '/^SigIgn:/ { v = substr($2, length($2) - 3); exit } END { print v }' /proc/$$/status 2> /dev/null
+}
+echo "  (SIGPIPE ignored mask of this shell, last 4 hex digits: $(pipe_ignored_here); bit 0x1000 is PIPE)"
 run_restart() {
   CASE="$WORK/u_$1"
   mkdir -p "$CASE/dir" "$CASE/tmp"
@@ -615,7 +643,7 @@ run_restart() {
     # account's directory and root's read the same.
     AGENT_UID=4242
     export PATH PROBE_LOG TMPDIR AGENT_UID CASE
-    sh "$WORK/updater_harness.sh" "$CASE" "$2" "$3" "$WORK/updater_fn.sh" > "$CASE/out" 2>&1
+    with_pipe_at_entry sh "$WORK/updater_harness.sh" "$CASE" "$2" "$3" "$WORK/updater_fn.sh" > "$CASE/out" 2>&1
     echo "$?" > "$CASE/exit"
   )
   unset -f setup_case 2> /dev/null || true
@@ -773,13 +801,22 @@ run_restart signalled systemd "$FIXTURES/pve8_ceph.conf"
 SEND_TERM=""
 check "updater, TERM while the agent is stopped: started, then the run ends (status 1)" \
   "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$([ -e "$CASE/rc" ] && echo returned)|$(mode_of "$CASE/dir")" "running|1||750"
-# A closed output (an installer's pipe) is held the same way.
+# A closed output (an installer's pipe: fivenines_update.sh runs the
+# updater with SIGPIPE at its default) is held the same way.
 SEND_PIPE=1
 export SEND_PIPE
 run_restart piped systemd "$FIXTURES/pve8_ceph.conf"
-SEND_PIPE=""
 check "updater, PIPE while the agent is stopped: started, then the run ends (status 1)" \
   "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$([ -e "$CASE/rc" ] && echo returned)|$(mode_of "$CASE/dir")" "running|1||750"
+# SIGPIPE ignored when the updater started (systemd's IgnoreSIGPIPE=yes):
+# the trap cannot catch it, and nothing needs to: the PIPE ends nothing, the
+# run goes on to the end, the copy written and the agent started.
+PIPE_AT_ENTRY=ignored
+run_restart piped_ignored systemd "$FIXTURES/pve8_ceph.conf"
+PIPE_AT_ENTRY=""
+SEND_PIPE=""
+check "updater, PIPE ignored at entry: nothing ends, the copy written, started, status 0" \
+  "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$(cat "$CASE/rc" 2> /dev/null)|$(grep -c '^[[:space:]]*mon_host = ' "$CASE/dir/pve_ceph.conf" 2> /dev/null)|$(mode_of "$CASE/dir")" "running|0|0|1|750"
 
 # Value: protects=the updater restarts the agent through restart_agent at a switch and at a rollback, and a directory no agent can use fails the switch rather than being judged against the release;
 #   fails_when=a switch or a rollback restarts the service directly again, or the status 2 is dropped;
