@@ -858,6 +858,10 @@ def test_resume_an_unpublished_draft(tmp_path, case, accepted):
 def test_publish_only_a_complete_draft(tmp_path, case, accepted):
     names = [name for name, _ in _steps(_job("release"))]
     assert names[-1] == "Publish the release"
+    # The latest decision is taken right before the publication, never when
+    # the job started: two overlapping tag runs must not publish an older
+    # tag as the latest after a newer one.
+    assert names[-2] == "Find the highest release tag"
     assert names.index("Attest build provenance") < names.index(
         "Upload the release as a draft"
     )

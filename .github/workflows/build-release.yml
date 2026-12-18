@@ -1238,44 +1238,6 @@ jobs:
           fi
           echo "Release ${GITHUB_REF_NAME} is an unpublished draft: this run resumes it."
 
-      # The highest release tag, vMAJOR.MINOR.PATCH only: sort -V puts a
-      # malformed tag such as v.1.0.6 (origin has two) after every release,
-      # so an unfiltered list never named a new release the highest. It
-      # decides GitHub's latest release here and R2's latest/ in sync-to-r2
-      # (the same step in both jobs). Any failure fails the job: a lookup
-      # read as "not the highest" would leave latest on the previous release.
-      - name: Find the highest release tag
-        id: highest
-        run: |
-          set -o pipefail
-          if ! REFS=$(git ls-remote --tags --refs origin 'refs/tags/v*'); then
-            echo "::error::Could not list the v* tags of origin."
-            exit 1
-          fi
-          RELEASES=$(printf '%s\n' "$REFS" \
-            | sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/||p' \
-            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
-            | sort -V)
-          HIGHEST=$(printf '%s\n' "$RELEASES" | tail -n 1)
-          if [ -z "$HIGHEST" ]; then
-            echo "::error::origin lists no vMAJOR.MINOR.PATCH tag."
-            exit 1
-          fi
-          if ! grep -qxF -- "$GITHUB_REF_NAME" <<< "$RELEASES"; then
-            echo "::error::origin lists no release tag ${GITHUB_REF_NAME}."
-            exit 1
-          fi
-          if [ "$GITHUB_REF_NAME" = "$HIGHEST" ]; then
-            LATEST=true
-          else
-            LATEST=false
-          fi
-          echo "Highest release tag: ${HIGHEST}. ${GITHUB_REF_NAME} becomes the latest release: ${LATEST}."
-          {
-            echo "tag=${HIGHEST}"
-            echo "latest=${LATEST}"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1546,6 +1508,48 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # The highest release tag, vMAJOR.MINOR.PATCH only: sort -V puts a
+      # malformed tag such as v.1.0.6 (origin has two) after every release,
+      # so an unfiltered list never named a new release the highest. It
+      # decides GitHub's latest release here and R2's latest/ in sync-to-r2
+      # (the same step in both jobs). Any failure fails the job: a lookup
+      # read as "not the highest" would leave latest on the previous release.
+      # Here, right before the publication: two tag runs can overlap, and a
+      # decision taken when this job started could make an older tag the
+      # latest after a newer one was published meanwhile (a newer release
+      # is published only once its tag exists, so this lookup sees it).
+      - name: Find the highest release tag
+        id: highest
+        run: |
+          set -o pipefail
+          if ! REFS=$(git ls-remote --tags --refs origin 'refs/tags/v*'); then
+            echo "::error::Could not list the v* tags of origin."
+            exit 1
+          fi
+          RELEASES=$(printf '%s\n' "$REFS" \
+            | sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/||p' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V)
+          HIGHEST=$(printf '%s\n' "$RELEASES" | tail -n 1)
+          if [ -z "$HIGHEST" ]; then
+            echo "::error::origin lists no vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          if ! grep -qxF -- "$GITHUB_REF_NAME" <<< "$RELEASES"; then
+            echo "::error::origin lists no release tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" = "$HIGHEST" ]; then
+            LATEST=true
+          else
+            LATEST=false
+          fi
+          echo "Highest release tag: ${HIGHEST}. ${GITHUB_REF_NAME} becomes the latest release: ${LATEST}."
+          {
+            echo "tag=${HIGHEST}"
+            echo "latest=${LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
       # The last step: publish the draft only when it holds exactly this set
       # (every file, finished uploading, same size, same SHA-256 where GitHub
       # reports one, nothing else). latest is explicit, from the strict tag
@@ -1590,7 +1594,13 @@ jobs:
             exit 1
           fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"
-          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != false ]; then
+          # Once the edit succeeded the release is published, and a re-run
+          # refuses a published release: a lookup that fails here is a
+          # warning, never a failure that would skip sync-to-r2 for good.
+          # Only a release GitHub reports as still a draft fails the job.
+          if ! DRAFT=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            echo "::warning::Published ${GITHUB_REF_NAME}, but could not read it back."
+          elif [ "$DRAFT" != false ]; then
             echo "::error::Release ${GITHUB_REF_NAME} is still a draft."
             exit 1
           fi
