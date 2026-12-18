@@ -157,7 +157,7 @@ def _construct(tmp_path, dry):
     ), patch(
         "fivenines_agent.agent.get_machine_id", return_value="machine"
     ), patch(
-        "fivenines_agent.agent.AptStateWorker"
+        "fivenines_agent.agent.PackageStateWorker"
     ), patch(
         "fivenines_agent.agent.LogUploader"
     ), patch(

@@ -1,0 +1,11 @@
+[deadprobe]
+name=Probe dead repository (first definition)
+baseurl=https://dl.rockylinux.org/pub/dnf3-probe-first-definition/
+enabled=1
+gpgcheck=0
+
+[nocacheprobe]
+name=Probe never cached
+baseurl=https://dl.rockylinux.org/pub/dnf3-probe-never-fetched/
+enabled=1
+gpgcheck=0

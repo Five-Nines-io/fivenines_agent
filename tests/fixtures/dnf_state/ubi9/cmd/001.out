@@ -1,0 +1,113 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, product-id, repoclosure, repodiff, repograph, repomanage, reposync, subscription-manager, system-upgrade, uploadprofile
+Not root, Subscription Management repositories not updated
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Red Hat Enterprise Linux 9.9; generic; Linux.x86_64)'
+repo: using cache for: ubi-9-baseos-rpms
+ubi-9-baseos-rpms: using metadata from Thu Dec 17 02:05:13 2026.
+repo: using cache for: ubi-9-appstream-rpms
+ubi-9-appstream-rpms: using metadata from Fri Dec 18 02:06:40 2026.
+repo: using cache for: ubi-9-codeready-builder-rpms
+ubi-9-codeready-builder-rpms: using metadata from Wed Dec 16 02:07:07 2026.
+Last metadata expiration check: 0:00:01 ago on Fri Dec 18 13:28:49 2026.
+Excludes in dnf.conf: curl-minimal, expat*
+Repo-id            : deadprobe
+Repo-name          : Probe dead repository (first definition)
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-first-definition/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/aa-dup.repo
+
+Repo-id            : dnsprobe
+Repo-name          : Probe mirror https://example.invalid/repo
+Repo-status        : disabled
+Repo-baseurl       : https://dnf3-probe.invalid/repo/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-exclude       : probe-only*
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : nocacheprobe
+Repo-name          : Probe never cached
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-never-fetched/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/aa-dup.repo
+
+Repo-id            : ubi-9-appstream-debug-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Debug RPMs) - AppStream
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-appstream-rpms
+Repo-name          : Red Hat Universal Base Image 9 (RPMs) - AppStream
+Repo-status        : enabled
+Repo-revision      : 1797559600
+Repo-updated       : Fri Dec 18 02:06:40 2026
+Repo-pkgs          : 2120
+Repo-available-pkgs: 1770
+Repo-size          : 5.3 G
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/os
+Repo-expire        : 172800 second(s) (last: Fri Dec 18 13:28:49 2026)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-appstream-source-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Source RPMs) - AppStream
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/appstream/source/SRPMS
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-baseos-debug-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Debug RPMs) - BaseOS
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-baseos-rpms
+Repo-name          : Red Hat Universal Base Image 9 (RPMs) - BaseOS
+Repo-status        : enabled
+Repo-revision      : 1797473113
+Repo-updated       : Thu Dec 17 02:05:13 2026
+Repo-pkgs          : 571
+Repo-available-pkgs: 568
+Repo-size          : 283 M
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os
+Repo-expire        : 172800 second(s) (last: Fri Dec 18 13:28:49 2026)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-baseos-source-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Source RPMs) - BaseOS
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/source/SRPMS
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-codeready-builder-debug-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Debug RPMs) - CodeReady Builder
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/codeready-builder/debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-codeready-builder-rpms
+Repo-name          : Red Hat Universal Base Image 9 (RPMs) - CodeReady Builder
+Repo-status        : enabled
+Repo-revision      : 1797386827
+Repo-updated       : Wed Dec 16 02:07:07 2026
+Repo-pkgs          : 188
+Repo-available-pkgs: 185
+Repo-size          : 324 M
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/codeready-builder/os
+Repo-expire        : 172800 second(s) (last: Fri Dec 18 13:28:49 2026)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+
+Repo-id            : ubi-9-codeready-builder-source-rpms
+Repo-name          : Red Hat Universal Base Image 9 (Source RPMs) - CodeReady Builder
+Repo-status        : disabled
+Repo-baseurl       : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/codeready-builder/source/SRPMS
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/ubi.repo
+Total packages: 2879

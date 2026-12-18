@@ -1,0 +1,14 @@
+base-module(platform:el9)
+centos-release = 9.9-1.0.el9
+centos-release(upstream) = 9.9
+centos-release-eula = 9.9-1.0.el9
+config(rocky-release) = 9.9-1.0.el9
+redhat-release = 9.9-1.0.el9
+redhat-release-eula = 9.9-1.0.el9
+rocky-release = 9.9-1.0.el9
+rocky-release(upstream) = 9.9
+rocky-release-eula = 9.9-1.0.el9
+system-release = 9.9-1.0.el9
+system-release(releasever) = 9
+system-release(releasever_major) = 9
+system-release(releasever_minor) = 9

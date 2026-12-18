@@ -1,0 +1,6 @@
+base-module(platform:el9)
+config(oraclelinux-release) = 9:9.9-1.0.4.el9
+oraclelinux-release = 9:9.9-1.0.4.el9
+oraclelinux-release(x86-64) = 9:9.9-1.0.4.el9
+system-release = 9.9-1.0.4.el9
+system-release(releasever) = 9

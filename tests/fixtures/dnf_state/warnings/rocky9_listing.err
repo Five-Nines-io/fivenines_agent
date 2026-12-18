@@ -1,0 +1,3 @@
+Repository 'noname' is missing name in configuration, using id.
+Error: Cache-only enabled but no cache for 'noname'
+Ignoring repositories: noname

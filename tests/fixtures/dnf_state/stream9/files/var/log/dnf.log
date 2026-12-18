@@ -1,0 +1,192 @@
+2026-12-18T13:28:43+0000 INFO --- logging initialized ---
+2026-12-18T13:28:43+0000 DDEBUG timer: config: 3 ms
+2026-12-18T13:28:43+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:28:43+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:43+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-18T13:28:43+0000 DDEBUG Installroot: /
+2026-12-18T13:28:43+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:43+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:43+0000 DDEBUG Base command: install
+2026-12-18T13:28:43+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-18T13:28:43+0000 DEBUG User-Agent: constructed: 'libdnf (CentOS Stream 9; generic; Linux.x86_64)'
+2026-12-18T13:28:43+0000 DEBUG repo: downloading from remote: baseos
+2026-12-18T13:28:43+0000 DEBUG countme: no event for baseos: budget to spend: 3
+2026-12-18T13:28:44+0000 DEBUG baseos: using metadata from Tue Dec 15 15:13:42 2026.
+2026-12-18T13:28:44+0000 DEBUG repo: downloading from remote: appstream
+2026-12-18T13:28:44+0000 DEBUG countme: no event for appstream: budget to spend: 2
+2026-12-18T13:28:49+0000 DEBUG appstream: using metadata from Tue Dec 15 15:16:39 2026.
+2026-12-18T13:28:49+0000 DEBUG repo: downloading from remote: extras-common
+2026-12-18T13:28:49+0000 DEBUG countme: event triggered for extras-common: bucket 1
+2026-12-18T13:28:49+0000 DEBUG extras-common: using metadata from Tue Nov 10 11:45:53 2026.
+2026-12-18T13:28:50+0000 DDEBUG timer: sack setup: 7071 ms
+2026-12-18T13:28:50+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:28:50+0000 INFO Package util-linux-2.37.4-27.el9.x86_64 is already installed.
+2026-12-18T13:28:50+0000 INFO Package shadow-utils-2:4.9-17.el9.x86_64 is already installed.
+2026-12-18T13:28:50+0000 INFO Package findutils-1:4.8.0-7.el9.x86_64 is already installed.
+2026-12-18T13:28:50+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:28:50+0000 DEBUG ---> Package procps-ng.x86_64 3.3.17-15.el9 will be installed
+2026-12-18T13:28:50+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:28:50+0000 DDEBUG timer: depsolve: 13 ms
+2026-12-18T13:28:50+0000 INFO Dependencies resolved.
+2026-12-18T13:28:50+0000 INFO ================================================================================
+ Package           Architecture   Version                  Repository      Size
+================================================================================
+Installing:
+ procps-ng         x86_64         3.3.17-15.el9            baseos         345 k
+
+Transaction Summary
+================================================================================
+Install  1 Package
+
+2026-12-18T13:28:50+0000 INFO Total download size: 345 k
+2026-12-18T13:28:50+0000 INFO Installed size: 976 k
+2026-12-18T13:28:50+0000 INFO Downloading Packages:
+2026-12-18T13:28:50+0000 INFO --------------------------------------------------------------------------------
+2026-12-18T13:28:50+0000 INFO Total                                           962 kB/s | 345 kB     00:00     
+2026-12-18T13:28:50+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-18T13:28:50+0000 CRITICAL Importing GPG key 0x8483C65D:
+ Userid     : "CentOS (CentOS Official Signing Key) <security@centos.org>"
+ Fingerprint: 99DB 70FA E1D7 CE22 7FB6 4882 05B5 55B3 8483 C65D
+ From       : /etc/pki/rpm-gpg/RPM-GPG-KEY-centosofficial
+2026-12-18T13:28:50+0000 INFO Key imported successfully
+2026-12-18T13:28:50+0000 INFO Running transaction check
+2026-12-18T13:28:50+0000 INFO Transaction check succeeded.
+2026-12-18T13:28:50+0000 INFO Running transaction test
+2026-12-18T13:28:50+0000 INFO Transaction test succeeded.
+2026-12-18T13:28:50+0000 DDEBUG timer: transaction test: 30 ms
+2026-12-18T13:28:50+0000 INFO Running transaction
+2026-12-18T13:28:50+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-18T13:28:50+0000 DDEBUG RPM transaction start.
+2026-12-18T13:28:51+0000 DDEBUG RPM transaction over.
+2026-12-18T13:28:51+0000 DDEBUG timer: verify transaction: 17 ms
+2026-12-18T13:28:51+0000 DDEBUG timer: transaction: 292 ms
+2026-12-18T13:28:51+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:28:51+0000 DEBUG Installed: procps-ng-3.3.17-15.el9.x86_64
+2026-12-18T13:28:51+0000 INFO Complete!
+2026-12-18T13:28:51+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:51+0000 DDEBUG /var/cache/dnf/baseos-044cae74d71fe9ea/packages/procps-ng-3.3.17-15.el9.x86_64.rpm removed
+2026-12-18T13:28:51+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:51+0000 INFO --- logging initialized ---
+2026-12-18T13:28:51+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:51+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:28:51+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:51+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:28:51+0000 DDEBUG Installroot: /
+2026-12-18T13:28:51+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:51+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:51+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:51+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:28:51+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:51+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:28:51+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:28:51+0000 DEBUG extras-common: has expired and will be refreshed.
+2026-12-18T13:28:51+0000 DEBUG countme: no event for baseos: budget to spend: 2
+2026-12-18T13:28:51+0000 DEBUG reviving: 'baseos' can be revived - metalink checksums match.
+2026-12-18T13:28:51+0000 DEBUG baseos: using metadata from Tue Dec 15 15:13:42 2026.
+2026-12-18T13:28:51+0000 DEBUG countme: no event for appstream: budget to spend: 1
+2026-12-18T13:28:51+0000 DEBUG reviving: 'appstream' can be revived - metalink checksums match.
+2026-12-18T13:28:51+0000 DEBUG appstream: using metadata from Tue Dec 15 15:16:39 2026.
+2026-12-18T13:28:51+0000 DEBUG countme: no event for extras-common: window already counted
+2026-12-18T13:28:52+0000 DEBUG reviving: 'extras-common' can be revived - metalink checksums match.
+2026-12-18T13:28:52+0000 DEBUG extras-common: using metadata from Tue Nov 10 11:45:53 2026.
+2026-12-18T13:28:52+0000 DEBUG User-Agent: constructed: 'libdnf (CentOS Stream 9; generic; Linux.x86_64)'
+2026-12-18T13:28:52+0000 DDEBUG timer: sack setup: 908 ms
+2026-12-18T13:28:52+0000 INFO Metadata cache created.
+2026-12-18T13:28:52+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:52+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:52+0000 INFO --- logging initialized ---
+2026-12-18T13:28:52+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:52+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:28:52+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:52+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:28:52+0000 DDEBUG Installroot: /
+2026-12-18T13:28:52+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:52+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:52+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:52+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:28:52+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:28:52+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:52+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:28:52+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:28:52+0000 DEBUG extras-common: has expired and will be refreshed.
+2026-12-18T13:28:52+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:28:52+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:28:52+0000 DEBUG countme: no event for baseos: budget to spend: 1
+2026-12-18T13:28:52+0000 DEBUG reviving: 'baseos' can be revived - metalink checksums match.
+2026-12-18T13:28:52+0000 DEBUG baseos: using metadata from Tue Dec 15 15:13:42 2026.
+2026-12-18T13:28:52+0000 DEBUG countme: event triggered for appstream: bucket 1
+2026-12-18T13:28:53+0000 DEBUG reviving: 'appstream' can be revived - metalink checksums match.
+2026-12-18T13:28:53+0000 DEBUG appstream: using metadata from Tue Dec 15 15:16:39 2026.
+2026-12-18T13:28:53+0000 DEBUG countme: no event for extras-common: window already counted
+2026-12-18T13:28:53+0000 DEBUG reviving: 'extras-common' can be revived - metalink checksums match.
+2026-12-18T13:28:53+0000 DEBUG extras-common: using metadata from Tue Nov 10 11:45:53 2026.
+2026-12-18T13:28:53+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:28:53+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132)
+2026-12-18T13:28:53+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:53+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:28:53+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:53+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:28:53+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:53+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:28:53+0000 DEBUG User-Agent: constructed: 'libdnf (CentOS Stream 9; generic; Linux.x86_64)'
+2026-12-18T13:28:54+0000 DDEBUG timer: sack setup: 1501 ms
+2026-12-18T13:28:54+0000 INFO Metadata cache created.
+2026-12-18T13:28:54+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:54+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:56+0000 INFO --- logging initialized ---
+2026-12-18T13:28:56+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:56+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:28:56+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:56+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:28:56+0000 DDEBUG Installroot: /
+2026-12-18T13:28:56+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:56+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:56+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:56+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:28:56+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:28:56+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:56+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:28:56+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:28:56+0000 DEBUG extras-common: has expired and will be refreshed.
+2026-12-18T13:28:56+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:28:56+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:28:56+0000 DEBUG countme: event triggered for baseos: bucket 1
+2026-12-18T13:28:56+0000 DEBUG reviving: 'baseos' can be revived - metalink checksums match.
+2026-12-18T13:28:56+0000 DEBUG baseos: using metadata from Tue Dec 15 15:13:42 2026.
+2026-12-18T13:28:56+0000 DEBUG countme: no event for appstream: window already counted
+2026-12-18T13:28:56+0000 DEBUG reviving: 'appstream' can be revived - metalink checksums match.
+2026-12-18T13:28:56+0000 DEBUG appstream: using metadata from Tue Dec 15 15:16:39 2026.
+2026-12-18T13:28:56+0000 DEBUG countme: no event for extras-common: window already counted
+2026-12-18T13:28:57+0000 DEBUG reviving: 'extras-common' can be revived - metalink checksums match.
+2026-12-18T13:28:57+0000 DEBUG extras-common: using metadata from Tue Nov 10 11:45:53 2026.
+2026-12-18T13:28:57+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:28:57+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.162.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.162.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.162.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.162.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.162.132)
+2026-12-18T13:28:57+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:57+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:28:57+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:57+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:28:57+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:57+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:28:57+0000 DEBUG User-Agent: constructed: 'libdnf (CentOS Stream 9; generic; Linux.x86_64)'
+2026-12-18T13:28:57+0000 DDEBUG timer: sack setup: 1311 ms
+2026-12-18T13:28:57+0000 INFO Metadata cache created.
+2026-12-18T13:28:57+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:57+0000 DDEBUG Plugins were unloaded.

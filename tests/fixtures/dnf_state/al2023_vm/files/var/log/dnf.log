@@ -1,0 +1,24 @@
+2026-12-18T13:55:27+0000 INFO --- logging initialized ---
+2026-12-18T13:55:27+0000 DDEBUG timer: config: 5 ms
+2026-12-18T13:55:27+0000 DEBUG Registered handler LocalFileHandler for scheme 'file'
+2026-12-18T13:55:27+0000 DEBUG Registered handler HttpsFileHandler for scheme 'https'
+2026-12-18T13:55:27+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, release-notification, repoclosure, repodiff, repograph, repomanage, reposync, supportinfo
+2026-12-18T13:55:27+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:55:27+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:55:27+0000 DDEBUG Installroot: /
+2026-12-18T13:55:27+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-18T13:55:27+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:55:27+0000 DDEBUG Base command: makecache
+2026-12-18T13:55:27+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:55:27+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:55:27+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-18T13:55:27+0000 DEBUG kernel-livepatch: has expired and will be refreshed.
+2026-12-18T13:55:27+0000 DEBUG repo: downloading from remote: amazonlinux
+2026-12-18T13:55:45+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-18T13:55:45+0000 DEBUG repo: downloading from remote: kernel-livepatch
+2026-12-18T13:55:46+0000 DEBUG kernel-livepatch: using metadata from Wed Nov 11 20:32:25 2026.
+2026-12-18T13:55:46+0000 DDEBUG timer: sack setup: 18579 ms
+2026-12-18T13:55:46+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-18T13:55:46+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:55:47+0000 INFO Metadata cache created.
+2026-12-18T13:55:47+0000 DDEBUG Cleaning up.

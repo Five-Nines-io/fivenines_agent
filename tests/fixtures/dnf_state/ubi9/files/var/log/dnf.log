@@ -1,0 +1,195 @@
+2026-12-18T13:28:43+0000 INFO --- logging initialized ---
+2026-12-18T13:28:43+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:28:43+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, product-id, repoclosure, repodiff, repograph, repomanage, reposync, subscription-manager, system-upgrade, uploadprofile
+2026-12-18T13:28:43+0000 INFO Updating Subscription Management repositories.
+2026-12-18T13:28:43+0000 INFO Unable to read consumer identity
+2026-12-18T13:28:43+0000 INFO 
+This system is not registered with an entitlement server. You can use subscription-manager to register.
+
+2026-12-18T13:28:43+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:43+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-18T13:28:43+0000 DDEBUG Installroot: /
+2026-12-18T13:28:43+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:43+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:43+0000 DDEBUG Base command: install
+2026-12-18T13:28:43+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-18T13:28:43+0000 DEBUG User-Agent: constructed: 'libdnf (Red Hat Enterprise Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:28:43+0000 DEBUG repo: downloading from remote: ubi-9-baseos-rpms
+2026-12-18T13:28:43+0000 DEBUG ubi-9-baseos-rpms: using metadata from Thu Dec 17 02:05:13 2026.
+2026-12-18T13:28:43+0000 DEBUG repo: downloading from remote: ubi-9-appstream-rpms
+2026-12-18T13:28:44+0000 DEBUG ubi-9-appstream-rpms: using metadata from Fri Dec 18 02:06:40 2026.
+2026-12-18T13:28:44+0000 DEBUG repo: downloading from remote: ubi-9-codeready-builder-rpms
+2026-12-18T13:28:44+0000 DEBUG ubi-9-codeready-builder-rpms: using metadata from Wed Dec 16 02:07:07 2026.
+2026-12-18T13:28:44+0000 DDEBUG timer: sack setup: 1720 ms
+2026-12-18T13:28:44+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:28:44+0000 INFO Package util-linux-2.37.4-28.el9_9.1.x86_64 is already installed.
+2026-12-18T13:28:44+0000 INFO Package shadow-utils-2:4.9-17.el9.x86_64 is already installed.
+2026-12-18T13:28:44+0000 INFO Package findutils-1:4.8.0-7.el9.x86_64 is already installed.
+2026-12-18T13:28:44+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:28:44+0000 DEBUG ---> Package procps-ng.x86_64 3.3.17-15.el9 will be installed
+2026-12-18T13:28:44+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:28:44+0000 DDEBUG timer: depsolve: 24 ms
+2026-12-18T13:28:44+0000 INFO Dependencies resolved.
+2026-12-18T13:28:44+0000 INFO ================================================================================
+ Package         Architecture Version             Repository               Size
+================================================================================
+Installing:
+ procps-ng       x86_64       3.3.17-15.el9       ubi-9-baseos-rpms       352 k
+
+Transaction Summary
+================================================================================
+Install  1 Package
+
+2026-12-18T13:28:44+0000 INFO Total download size: 352 k
+2026-12-18T13:28:44+0000 INFO Installed size: 976 k
+2026-12-18T13:28:44+0000 INFO Downloading Packages:
+2026-12-18T13:28:45+0000 INFO --------------------------------------------------------------------------------
+2026-12-18T13:28:45+0000 INFO Total                                           2.2 MB/s | 352 kB     00:00     
+2026-12-18T13:28:45+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-18T13:28:45+0000 INFO Running transaction check
+2026-12-18T13:28:45+0000 INFO Transaction check succeeded.
+2026-12-18T13:28:45+0000 INFO Running transaction test
+2026-12-18T13:28:45+0000 INFO Transaction test succeeded.
+2026-12-18T13:28:45+0000 DDEBUG timer: transaction test: 31 ms
+2026-12-18T13:28:45+0000 INFO Running transaction
+2026-12-18T13:28:45+0000 DDEBUG RPM transaction start.
+2026-12-18T13:28:45+0000 DDEBUG RPM transaction over.
+2026-12-18T13:28:45+0000 DDEBUG timer: verify transaction: 17 ms
+2026-12-18T13:28:45+0000 DDEBUG timer: transaction: 210 ms
+2026-12-18T13:28:45+0000 INFO Installed products updated.
+2026-12-18T13:28:45+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:28:45+0000 DEBUG Installed: procps-ng-3.3.17-15.el9.x86_64
+2026-12-18T13:28:45+0000 INFO Complete!
+2026-12-18T13:28:45+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:45+0000 DDEBUG /var/cache/dnf/ubi-9-baseos-rpms-716755c064625c80/packages/procps-ng-3.3.17-15.el9.x86_64.rpm removed
+2026-12-18T13:28:45+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:45+0000 INFO --- logging initialized ---
+2026-12-18T13:28:45+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:45+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, product-id, repoclosure, repodiff, repograph, repomanage, reposync, subscription-manager, system-upgrade, uploadprofile
+2026-12-18T13:28:45+0000 INFO Updating Subscription Management repositories.
+2026-12-18T13:28:45+0000 INFO Unable to read consumer identity
+2026-12-18T13:28:45+0000 INFO 
+This system is not registered with an entitlement server. You can use subscription-manager to register.
+
+2026-12-18T13:28:45+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:45+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:28:45+0000 DDEBUG Installroot: /
+2026-12-18T13:28:45+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:45+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:45+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:45+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:28:45+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-baseos-rpms: has expired and will be refreshed.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-appstream-rpms: has expired and will be refreshed.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-codeready-builder-rpms: has expired and will be refreshed.
+2026-12-18T13:28:45+0000 DEBUG reviving: 'ubi-9-baseos-rpms' can be revived - repomd matches.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-baseos-rpms: using metadata from Thu Dec 17 02:05:13 2026.
+2026-12-18T13:28:45+0000 DEBUG reviving: 'ubi-9-appstream-rpms' can be revived - repomd matches.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-appstream-rpms: using metadata from Fri Dec 18 02:06:40 2026.
+2026-12-18T13:28:45+0000 DEBUG reviving: 'ubi-9-codeready-builder-rpms' can be revived - repomd matches.
+2026-12-18T13:28:45+0000 DEBUG ubi-9-codeready-builder-rpms: using metadata from Wed Dec 16 02:07:07 2026.
+2026-12-18T13:28:45+0000 DEBUG User-Agent: constructed: 'libdnf (Red Hat Enterprise Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:28:45+0000 DDEBUG timer: sack setup: 245 ms
+2026-12-18T13:28:45+0000 INFO Metadata cache created.
+2026-12-18T13:28:45+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:45+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:45+0000 INFO --- logging initialized ---
+2026-12-18T13:28:45+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:46+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, product-id, repoclosure, repodiff, repograph, repomanage, reposync, subscription-manager, system-upgrade, uploadprofile
+2026-12-18T13:28:46+0000 INFO Updating Subscription Management repositories.
+2026-12-18T13:28:46+0000 INFO Unable to read consumer identity
+2026-12-18T13:28:46+0000 INFO 
+This system is not registered with an entitlement server. You can use subscription-manager to register.
+
+2026-12-18T13:28:46+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:46+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:28:46+0000 DDEBUG Installroot: /
+2026-12-18T13:28:46+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:46+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:46+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:46+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:28:46+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:28:46+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-baseos-rpms: has expired and will be refreshed.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-appstream-rpms: has expired and will be refreshed.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-codeready-builder-rpms: has expired and will be refreshed.
+2026-12-18T13:28:46+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:28:46+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:28:46+0000 DEBUG reviving: 'ubi-9-baseos-rpms' can be revived - repomd matches.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-baseos-rpms: using metadata from Thu Dec 17 02:05:13 2026.
+2026-12-18T13:28:46+0000 DEBUG reviving: 'ubi-9-appstream-rpms' can be revived - repomd matches.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-appstream-rpms: using metadata from Fri Dec 18 02:06:40 2026.
+2026-12-18T13:28:46+0000 DEBUG reviving: 'ubi-9-codeready-builder-rpms' can be revived - repomd matches.
+2026-12-18T13:28:46+0000 DEBUG ubi-9-codeready-builder-rpms: using metadata from Wed Dec 16 02:07:07 2026.
+2026-12-18T13:28:46+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:28:46+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132)
+2026-12-18T13:28:46+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:46+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:28:46+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:46+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:28:46+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:46+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:28:46+0000 DEBUG User-Agent: constructed: 'libdnf (Red Hat Enterprise Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:28:46+0000 DDEBUG timer: sack setup: 812 ms
+2026-12-18T13:28:46+0000 INFO Metadata cache created.
+2026-12-18T13:28:46+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:46+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:28:49+0000 INFO --- logging initialized ---
+2026-12-18T13:28:49+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:49+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, product-id, repoclosure, repodiff, repograph, repomanage, reposync, subscription-manager, system-upgrade, uploadprofile
+2026-12-18T13:28:49+0000 INFO Updating Subscription Management repositories.
+2026-12-18T13:28:49+0000 INFO Unable to read consumer identity
+2026-12-18T13:28:49+0000 INFO 
+This system is not registered with an entitlement server. You can use subscription-manager to register.
+
+2026-12-18T13:28:49+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:49+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:28:49+0000 DDEBUG Installroot: /
+2026-12-18T13:28:49+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:49+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:49+0000 DDEBUG Base command: makecache
+2026-12-18T13:28:49+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:28:49+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:28:49+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-baseos-rpms: has expired and will be refreshed.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-appstream-rpms: has expired and will be refreshed.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-codeready-builder-rpms: has expired and will be refreshed.
+2026-12-18T13:28:49+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:28:49+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:28:49+0000 DEBUG reviving: 'ubi-9-baseos-rpms' can be revived - repomd matches.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-baseos-rpms: using metadata from Thu Dec 17 02:05:13 2026.
+2026-12-18T13:28:49+0000 DEBUG reviving: 'ubi-9-appstream-rpms' can be revived - repomd matches.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-appstream-rpms: using metadata from Fri Dec 18 02:06:40 2026.
+2026-12-18T13:28:49+0000 DEBUG reviving: 'ubi-9-codeready-builder-rpms' can be revived - repomd matches.
+2026-12-18T13:28:49+0000 DEBUG ubi-9-codeready-builder-rpms: using metadata from Wed Dec 16 02:07:07 2026.
+2026-12-18T13:28:49+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:28:49+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132)
+2026-12-18T13:28:49+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:49+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:28:49+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:28:49+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:28:49+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:28:49+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:28:49+0000 DEBUG User-Agent: constructed: 'libdnf (Red Hat Enterprise Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:28:49+0000 DDEBUG timer: sack setup: 720 ms
+2026-12-18T13:28:49+0000 INFO Metadata cache created.
+2026-12-18T13:28:49+0000 DDEBUG Cleaning up.
+2026-12-18T13:28:49+0000 DDEBUG Plugins were unloaded.

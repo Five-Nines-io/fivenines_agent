@@ -1,0 +1,211 @@
+"""The package-state worker: which reader posts to /apt_state (DNF.3,
+fivenines_server#3246).
+
+apt_state.AptStateWorker reads apt; PackageStateWorker is the same worker
+(endpoint, hash keys, schedule, the four messages) with a reader chosen per
+read by `choose`:
+
+- apt-get on PATH and the top-level `apt` key: the apt reader, its payload
+  byte for byte as before (A2: the apt pick is unchanged);
+- else, under the top-level `dnf` key (E1), on a Red Hat-like system: the dnf
+  reader (dnf_state), every message naming its manager (E26);
+- else an `unavailable` once a day, naming `dnf` or `yum` only under the
+  `dnf` key (A1: without it, exactly 1.24.3's message).
+
+A reader beside apt's is a module in READERS, keyed by its manager word,
+offering `collect(checks, version)`, `naming(version)` and its
+`RepositoryChecks`: a third manager plugs in there.
+"""
+
+import time
+
+from fivenines_agent import apt_state, dnf_state
+from fivenines_agent.apt_state import AptStateWorker, apt_requested
+from fivenines_agent.debug import log
+
+READERS = {dnf_state.MANAGER: dnf_state}
+
+
+def requested(config):
+    """Whether config asks for a package-state read at all (A3)."""
+    return apt_requested(config) or dnf_state.dnf_requested(config)
+
+
+def choose(config):
+    """What this read is: ("apt", None) the apt reader; (manager, version) a
+    reader of READERS; ("unavailable", manager or None); ("error", version)
+    when the os-release file cannot be read; None when there is nothing to
+    post (only `dnf` asked of a host apt reads)."""
+    apt = apt_requested(config)
+    dnf = dnf_state.dnf_requested(config)
+    if not (apt or dnf):
+        return None
+    if apt_state.apt_available():
+        return ("apt", None) if apt else None
+    if dnf:
+        found = dnf_state.detect()
+        if found is not None:
+            manager, version = found
+            if manager == "error" or version is not None:
+                return (manager, version)
+            return ("unavailable", manager)
+    return ("unavailable", None)
+
+
+def _os_release_error(version):
+    """The read cannot tell which system this is: an error (it keeps what
+    the server stored), never an `unavailable` (it clears it)."""
+    return {"status": "error", "reason": "command_failed", **dnf_state.naming(version)}
+
+
+def _unavailable_message(manager):
+    message = {"status": "unavailable"}
+    if manager is not None:
+        message["manager"] = manager
+    return message
+
+
+def dry_run_payload(journal_readable, config=None):
+    """--dry-run: one read of the chosen reader, printed with the tick's
+    data (apt's dry run, or the dnf reader with the dry run's check budget)."""
+    choice = choose(config if config is not None else {"apt": True})
+    if choice is None:
+        return None
+    kind, detail = choice
+    if kind == "apt":
+        return apt_state.dry_run_payload(journal_readable)
+    if kind == "unavailable":
+        return _unavailable_message(detail)
+    if kind == "error":
+        return _os_release_error(detail)
+    reader = READERS[kind]
+    return reader.collect(
+        reader.RepositoryChecks(),
+        detail,
+        check_budget=apt_state.DRY_RUN_CHECK_BUDGET,
+    )
+
+
+class PackageStateWorker(AptStateWorker):
+    """AptStateWorker reading the package manager `choose` names."""
+
+    def __init__(self, send_fn):
+        super().__init__(send_fn)
+        self._reader_checks = {}
+        self._apt = False
+        self._dnf = False
+        self._unavailable_last = None
+
+    def update(self, config, journal_readable):
+        """AptStateWorker.update, and a read at once when the key of the
+        reader this host gets appears: one wake per update."""
+        enabled = requested(config)
+        apt = apt_requested(config)
+        dnf = dnf_state.dnf_requested(config)
+        with self._lock:
+            self._config = config
+            self._journal_readable = bool(journal_readable)
+            newly = enabled and not self._enabled
+            self._enabled = enabled
+            newly_apt = apt and not self._apt
+            newly_dnf = dnf and not self._dnf
+            self._apt, self._dnf = apt, dnf
+            if newly:
+                self._next_run = 0.0
+                self._wakes += 1
+        if not newly and (newly_apt or newly_dnf):
+            choice = choose(config)
+            if choice is None:
+                return
+            if choice[0] == "apt" and not newly_apt:
+                # A host apt reads keeps apt's schedule when only `dnf`
+                # appears (A2).
+                return
+            if choice[0] != "apt" and not newly_dnf:
+                return
+            with self._lock:
+                # A server that starts reading rpm payloads gets one at once.
+                self._next_run = 0.0
+                self._wakes += 1
+        elif not newly:
+            return
+        self._wake.set()
+
+    def _still_asked(self, asked):
+        """False when the worker stopped, or the latest config no longer asks
+        what this read answers (asked(config)): post nothing."""
+        with self._lock:
+            latest = self._config
+        return not self._stop_event.is_set() and asked(latest)
+
+    def message(self, config, journal_readable):
+        choice = choose(config)
+        if choice is None:
+            return None
+        kind, detail = choice
+        if kind == "apt":
+            message = super().message(config, journal_readable)
+            if message is not None and not self._still_asked(apt_requested):
+                # `apt` withdrawn during the read: post nothing.
+                return None
+            return message
+        if kind == "unavailable":
+            # Detection takes time: the key withdrawn, or the worker stopped,
+            # meanwhile posts nothing (an unavailable clears what the server
+            # stored). A manager is named only under `dnf` (A1).
+            asked = requested if detail is None else dnf_state.dnf_requested
+            if not self._still_asked(asked):
+                return None
+            return self._unavailable(_unavailable_message(detail))
+        if kind == "error":
+            if not self._still_asked(dnf_state.dnf_requested):
+                return None
+            log("package_state: the os-release file cannot be read", "error")
+            return _os_release_error(detail)
+        return self._read(kind, detail, config)
+
+    def _unavailable(self, message):
+        """message once a day, at once when it changed (a manager named
+        since the last one sent)."""
+        if message != self._unavailable_last:
+            self._unavailable_last = message
+            self._unavailable_sent_at = None
+        sent = self._unavailable_sent_at
+        if (
+            sent is not None
+            and time.monotonic() - sent < apt_state.UNAVAILABLE_INTERVAL
+        ):
+            return None
+        return message
+
+    def _read(self, manager, version, config):
+        reader = READERS[manager]
+        checks = self._reader_checks.get(manager)
+        if checks is None:
+            checks = self._reader_checks[manager] = reader.RepositoryChecks()
+        payload = reader.collect(checks, version)
+        with self._lock:
+            enabled = self._enabled
+            latest = self._config
+        if self._stop_event.is_set() or not enabled:
+            return None
+        if not dnf_state.dnf_requested(latest):
+            # `dnf` withdrawn during the read: post nothing.
+            return None
+        if payload["status"] == "unavailable":
+            # The reader cannot read this host's manager (a dnf5 without
+            # JSON): once a day, like a host with none.
+            return self._unavailable(payload)
+        self._unavailable_sent_at = None
+        if payload["status"] != "ok":
+            log(f"package_state: {manager} read failed: {payload['reason']}", "error")
+            return payload
+        if payload["hash"] == config.get(
+            "apt_state_hash"
+        ) and apt_state.sections_stored(payload, config):
+            return {
+                "hash": payload["hash"],
+                "unchanged": True,
+                **reader.naming(version),
+            }
+        return apt_state.unchanged_sections(payload, config)

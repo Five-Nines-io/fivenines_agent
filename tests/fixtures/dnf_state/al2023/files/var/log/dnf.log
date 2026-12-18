@@ -1,0 +1,214 @@
+2026-12-18T13:28:43+0000 INFO --- logging initialized ---
+2026-12-18T13:28:43+0000 DDEBUG timer: config: 3 ms
+2026-12-18T13:28:43+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:43+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-18T13:28:43+0000 DDEBUG Installroot: /
+2026-12-18T13:28:43+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-18T13:28:43+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:43+0000 DDEBUG Base command: install
+2026-12-18T13:28:43+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-18T13:28:43+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-18T13:28:43+0000 DEBUG repo: downloading from remote: amazonlinux
+2026-12-18T13:28:43+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:28:43+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:28:58+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-18T13:28:58+0000 INFO Last metadata expiration check: 0:00:14 ago on Fri Dec 18 13:28:44 2026.
+2026-12-18T13:28:58+0000 DDEBUG timer: sack setup: 14241 ms
+2026-12-18T13:28:59+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:28:59+0000 DEBUG ---> Package cracklib.x86_64 2.9.6-27.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package findutils.x86_64 1:4.8.0-2.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package gzip.x86_64 1.12-1.amzn2023.0.1 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libdb.x86_64 5.3.28-49.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libeconf.x86_64 0.7.9-1.amzn2023.0.1 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libfdisk.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libpwquality.x86_64 1.4.4-6.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libsemanage.x86_64 3.4-5.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package libutempter.x86_64 1.2.1-4.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package pam.x86_64 1.5.1-8.amzn2023.0.8 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package procps-ng.x86_64 3.3.17-1.amzn2023.0.2 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package shadow-utils.x86_64 2:4.9-12.amzn2023.0.5 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package systemd-libs.x86_64 252.23-16.amzn2023 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package util-linux.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-18T13:28:59+0000 DEBUG ---> Package util-linux-core.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-18T13:28:59+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:28:59+0000 DDEBUG timer: depsolve: 62 ms
+2026-12-18T13:28:59+0000 INFO Dependencies resolved.
+2026-12-18T13:28:59+0000 INFO ================================================================================
+ Package            Arch      Version                      Repository      Size
+================================================================================
+Installing:
+ findutils          x86_64    1:4.8.0-2.amzn2023.0.2       amazonlinux    539 k
+ procps-ng          x86_64    3.3.17-1.amzn2023.0.2        amazonlinux    331 k
+ shadow-utils       x86_64    2:4.9-12.amzn2023.0.5        amazonlinux    1.1 M
+ util-linux         x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    2.2 M
+Installing dependencies:
+ cracklib           x86_64    2.9.6-27.amzn2023.0.2        amazonlinux     82 k
+ gzip               x86_64    1.12-1.amzn2023.0.1          amazonlinux    160 k
+ libdb              x86_64    5.3.28-49.amzn2023.0.2       amazonlinux    756 k
+ libeconf           x86_64    0.7.9-1.amzn2023.0.1         amazonlinux     36 k
+ libfdisk           x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    152 k
+ libpwquality       x86_64    1.4.4-6.amzn2023.0.2         amazonlinux    106 k
+ libsemanage        x86_64    3.4-5.amzn2023.0.2           amazonlinux    121 k
+ libutempter        x86_64    1.2.1-4.amzn2023.0.2         amazonlinux     26 k
+ pam                x86_64    1.5.1-8.amzn2023.0.8         amazonlinux    550 k
+ systemd-libs       x86_64    252.23-16.amzn2023           amazonlinux    615 k
+ util-linux-core    x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    436 k
+
+Transaction Summary
+================================================================================
+Install  15 Packages
+
+2026-12-18T13:28:59+0000 INFO Total download size: 7.1 M
+2026-12-18T13:28:59+0000 INFO Installed size: 25 M
+2026-12-18T13:28:59+0000 INFO Downloading Packages:
+2026-12-18T13:28:59+0000 INFO --------------------------------------------------------------------------------
+2026-12-18T13:28:59+0000 INFO Total                                            21 MB/s | 7.1 MB     00:00     
+2026-12-18T13:28:59+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-18T13:28:59+0000 INFO Running transaction check
+2026-12-18T13:28:59+0000 INFO Transaction check succeeded.
+2026-12-18T13:28:59+0000 INFO Running transaction test
+2026-12-18T13:28:59+0000 INFO Transaction test succeeded.
+2026-12-18T13:28:59+0000 DDEBUG timer: transaction test: 52 ms
+2026-12-18T13:28:59+0000 INFO Running transaction
+2026-12-18T13:28:59+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-18T13:28:59+0000 DDEBUG RPM transaction start.
+2026-12-18T13:29:01+0000 DDEBUG RPM transaction over.
+2026-12-18T13:29:01+0000 DDEBUG timer: verify transaction: 12 ms
+2026-12-18T13:29:01+0000 DDEBUG timer: transaction: 1378 ms
+2026-12-18T13:29:01+0000 DEBUG Installed: cracklib-2.9.6-27.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: findutils-1:4.8.0-2.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: gzip-1.12-1.amzn2023.0.1.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libdb-5.3.28-49.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libeconf-0.7.9-1.amzn2023.0.1.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libfdisk-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libpwquality-1.4.4-6.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libsemanage-3.4-5.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: libutempter-1.2.1-4.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: pam-1.5.1-8.amzn2023.0.8.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: procps-ng-3.3.17-1.amzn2023.0.2.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: shadow-utils-2:4.9-12.amzn2023.0.5.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: systemd-libs-252.23-16.amzn2023.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: util-linux-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-18T13:29:01+0000 DEBUG Installed: util-linux-core-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-18T13:29:01+0000 INFO Complete!
+2026-12-18T13:29:01+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/systemd-libs-252.23-16.amzn2023.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/util-linux-core-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/util-linux-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libdb-5.3.28-49.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/pam-1.5.1-8.amzn2023.0.8.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/shadow-utils-4.9-12.amzn2023.0.5.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libpwquality-1.4.4-6.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/procps-ng-3.3.17-1.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libutempter-1.2.1-4.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/cracklib-2.9.6-27.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libeconf-0.7.9-1.amzn2023.0.1.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libfdisk-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/findutils-4.8.0-2.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/gzip-1.12-1.amzn2023.0.1.x86_64.rpm removed
+2026-12-18T13:29:01+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libsemanage-3.4-5.amzn2023.0.2.x86_64.rpm removed
+2026-12-18T13:29:01+0000 INFO --- logging initialized ---
+2026-12-18T13:29:01+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:29:01+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:01+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:29:01+0000 DDEBUG Installroot: /
+2026-12-18T13:29:01+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-18T13:29:01+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:01+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:01+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:29:01+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:01+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-18T13:29:01+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:01+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:01+0000 DEBUG reviving: 'amazonlinux' can be revived - repomd matches.
+2026-12-18T13:29:01+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-18T13:29:01+0000 DDEBUG timer: sack setup: 466 ms
+2026-12-18T13:29:01+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-18T13:29:01+0000 INFO Metadata cache created.
+2026-12-18T13:29:01+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:02+0000 INFO --- logging initialized ---
+2026-12-18T13:29:02+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:29:02+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:02+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:02+0000 DDEBUG Installroot: /
+2026-12-18T13:29:02+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-18T13:29:02+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:02+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:02+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:02+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:02+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:02+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-18T13:29:02+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:02+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:02+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:02+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:02+0000 DEBUG reviving: 'amazonlinux' can be revived - repomd matches.
+2026-12-18T13:29:02+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-18T13:29:02+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:02+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:02+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:02+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.74.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.74.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.74.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.74.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 151.101.74.132)
+2026-12-18T13:29:02+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:02+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:02+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:02+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:02+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:02+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:02+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:02+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:02+0000 DDEBUG timer: sack setup: 867 ms
+2026-12-18T13:29:02+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-18T13:29:02+0000 INFO Metadata cache created.
+2026-12-18T13:29:02+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:05+0000 INFO --- logging initialized ---
+2026-12-18T13:29:05+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:29:05+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:05+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:05+0000 DDEBUG Installroot: /
+2026-12-18T13:29:05+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-18T13:29:05+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:05+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:05+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:05+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:05+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:05+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-18T13:29:05+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:05+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:05+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:05+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:05+0000 DEBUG reviving: 'amazonlinux' can be revived - repomd matches.
+2026-12-18T13:29:05+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-18T13:29:05+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:05+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:05+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:05+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 199.232.154.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 199.232.154.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 199.232.154.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 199.232.154.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 199.232.154.132)
+2026-12-18T13:29:05+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:05+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:05+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:05+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:05+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 DEBUG error: Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:05+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Could not resolve hostname for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:05+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:05+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:05+0000 DDEBUG timer: sack setup: 668 ms
+2026-12-18T13:29:05+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-18T13:29:05+0000 INFO Metadata cache created.
+2026-12-18T13:29:05+0000 DDEBUG Cleaning up.
