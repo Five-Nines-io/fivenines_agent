@@ -461,7 +461,7 @@ def acquire_agent_lock(directory=None, wait=0):
             _lock_fd(fd)
             return "held", fd
         except OSError as e:
-            if not (isinstance(e, BlockingIOError) or e.errno in _BUSY_ERRNOS):
+            if not _held_elsewhere(e):
                 os.close(fd)
                 log(f"agent_update: cannot lock {path}: {e}", "error")
                 return "error", None
@@ -474,9 +474,19 @@ def acquire_agent_lock(directory=None, wait=0):
         time.sleep(LOCK_POLL_INTERVAL)
 
 
-# What a lock held by another process raises: flock's EWOULDBLOCK (a
-# BlockingIOError), msvcrt.locking's EACCES or EDEADLOCK.
-_BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
+# What msvcrt.locking raises for a lock held by another process.
+_WINDOWS_BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
+
+
+def _held_elsewhere(error):
+    """True when `error` from _lock_fd means another process holds the lock:
+    flock's EWOULDBLOCK (a BlockingIOError), or msvcrt.locking's EACCES or
+    EDEADLOCK. flock never reports a held lock as EACCES: on Linux that is a
+    refusal (a security module), which must read as "cannot lock" and run
+    without it, never as "busy", which would exit 1 at every restart."""
+    if isinstance(error, BlockingIOError):
+        return True
+    return is_windows() and error.errno in _WINDOWS_BUSY_ERRNOS
 
 
 def _lock_fd(fd):

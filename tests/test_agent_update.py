@@ -611,19 +611,29 @@ def test_lock_fifo_is_refused(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "error, state",
+    "windows, error, state",
     [
-        (BlockingIOError(errno.EWOULDBLOCK, "busy"), "busy"),
-        (PermissionError(errno.EACCES, "busy"), "busy"),
-        (OSError(errno.EDEADLK, "busy"), "busy"),
-        (OSError(errno.ENOLCK, "no locks"), "error"),
+        (False, BlockingIOError(errno.EWOULDBLOCK, "busy"), "busy"),
+        # Value: protects=on Linux an EACCES from flock (a refusal by a
+        # security module: flock reports a held lock as EWOULDBLOCK only)
+        # runs the agent without the lock; fails_when=it reads as busy, so
+        # every restart exits 1 (a systemd restart loop); why_new=found in
+        # the fix pass; seam=_lock_fd, is_windows; no_claim=a real denial.
+        (False, PermissionError(errno.EACCES, "denied"), "error"),
+        (False, OSError(errno.EDEADLK, "deadlock"), "error"),
+        (False, OSError(errno.ENOLCK, "no locks"), "error"),
+        (True, BlockingIOError(errno.EWOULDBLOCK, "busy"), "busy"),
+        (True, PermissionError(errno.EACCES, "busy"), "busy"),
+        (True, OSError(getattr(errno, "EDEADLOCK", errno.EDEADLK), "busy"), "busy"),
+        (True, OSError(errno.ENOLCK, "no locks"), "error"),
     ],
 )
-def test_lock_errors(tmp_path, monkeypatch, error, state):
+def test_lock_errors(tmp_path, monkeypatch, windows, error, state):
     def fail(fd):
         raise error
 
     monkeypatch.setattr(agent_update, "_lock_fd", fail)
+    monkeypatch.setattr(agent_update, "is_windows", lambda: windows)
     assert acquire_agent_lock(str(tmp_path)) == (state, None)
 
 
