@@ -1392,7 +1392,8 @@ The agent works without sudo, but these features will be unavailable (this is al
   to the same host over HTTPS) to tell whether its local copy is current.
   The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
   too.
-  Amazon Linux 2 and the EL family before 8 (yum) are not read.
+  Amazon Linux 2 and the EL family before 8 (yum) are not read, and
+  neither is dnf when the agent runs as root.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)
