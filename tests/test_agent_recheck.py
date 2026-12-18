@@ -258,6 +258,22 @@ def test_pending_wireguard_not_added_when_available():
     assert agent._pending_capabilities({"wireguard": True}) == []
 
 
+def test_pending_includes_windows_update_when_requested_and_unreadable():
+    # A top-level key read by its own worker, outside COLLECTORS.
+    agent = _agent({"windows_update": False})
+    assert agent._pending_capabilities({"windows_update": True}) == ["windows_update"]
+
+
+def test_pending_windows_update_only_when_requested_present_and_false():
+    assert _agent({"windows_update": False})._pending_capabilities({}) == []
+    assert (
+        _agent({"windows_update": True})._pending_capabilities({"windows_update": True})
+        == []
+    )
+    # Off Windows the capability is not probed at all.
+    assert _agent({})._pending_capabilities({"windows_update": True}) == []
+
+
 def test_pending_cgroup_not_added_when_systemd_disabled():
     agent = _agent({"systemd": True, "cgroup": None})
     assert agent._pending_capabilities({}) == []

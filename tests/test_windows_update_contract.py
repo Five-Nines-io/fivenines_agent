@@ -47,8 +47,9 @@ def replay(name):
 
 def test_the_fixture_is_canonical_ascii_json():
     """WIN.2 vendors the file byte for byte and compares its sha256: it is
-    written in exactly one way."""
-    raw = CONTRACT_PATH.read_bytes()
+    written in exactly one way. Line endings are compared as committed: a
+    Windows checkout (core.autocrlf) turns them into CRLF on disk."""
+    raw = _committed_bytes(CONTRACT_PATH)
     assert raw == (json.dumps(CONTRACT, indent=2, ensure_ascii=True) + "\n").encode(
         "ascii"
     )
@@ -56,9 +57,19 @@ def test_the_fixture_is_canonical_ascii_json():
         path = pathlib.Path(__file__).parent.parent / SCENARIOS[name]["inputs"]
         data = json.loads(path.read_text(encoding="ascii"))
         assert (
-            path.read_bytes()
+            _committed_bytes(path)
             == (json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode()
         )
+
+
+def _committed_bytes(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def test_committed_bytes_undo_a_crlf_checkout(tmp_path):
+    path = tmp_path / "fixture.json"
+    path.write_bytes(b'{\r\n  "a": 1\r\n}\r\n')
+    assert _committed_bytes(path) == b'{\n  "a": 1\n}\n'
 
 
 def test_scenarios_cover_both_server_releases():

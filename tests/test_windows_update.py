@@ -647,6 +647,20 @@ def test_caps_name_what_they_cut():
     }
 
 
+def test_a_qfe_row_without_an_id_makes_the_list_a_floor():
+    # A row with no usable id cannot be shipped: the list no longer holds every
+    # installed update, so it reads truncated and the server prunes nothing.
+    inputs = _inputs()
+    for unreadable in (None, "", 12):
+        inputs["qfe"] = [
+            {"id": "KB5034439", "description": "Update", "installed_on": None},
+            {"id": unreadable, "description": "Update", "installed_on": None},
+        ]
+        payload = _collect(inputs)
+        assert [row["id"] for row in payload["installed_kbs"]] == ["KB5034439"]
+        assert payload["truncated"]["installed_kbs"] is True
+
+
 def test_the_operational_read_is_capped(monkeypatch):
     monkeypatch.setattr(wu, "MAX_RECORDS", 3)
     payload = _collect()
@@ -746,12 +760,15 @@ def test_the_hash_ignores_an_age_that_only_grew():
                 serviceGuid="{%s}" % WU,
             ),
         ),
+        # A cleared log restarts its RecordIds: the same id, another event.
+        lambda i: i["operational"]["records"][0].update(time="2026-12-18T18:35:22.9Z"),
     ],
     ids=[
         "last_search_success_date",
         "key_last_write_time",
         "newest_record_id",
         "oldest_record_id",
+        "record_ids_reused_after_a_clear",
     ],
 )
 def test_the_hash_moves_on_a_new_clock_identity(change):
@@ -867,13 +884,22 @@ def _fake_modules():
     }
 
 
-def test_available_needs_every_pywin32_module():
+def test_available_needs_every_pywin32_module(monkeypatch):
     with patch.dict(sys.modules, _fake_modules()):
         assert wu.available() is True
     modules = _fake_modules()
     modules["win32evtlog"] = None
     with patch.dict(sys.modules, modules):
         assert wu.available() is False
+
+    # A pywin32 DLL that does not initialise raises OSError, not ImportError:
+    # still False, never an exception out of the capability probe.
+    def broken(name):
+        raise OSError("DLL load failed")
+
+    monkeypatch.setattr(wu.importlib, "import_module", broken)
+    assert wu.available() is False
+    assert wu.probe_access()[0] is False
 
 
 class FakeWinreg(types.ModuleType):
@@ -1048,6 +1074,16 @@ def test_backend_operational_reads_newest_first_and_caps():
         answer = wu.WindowsBackend().operational(2)
     assert [r["record_id"] for r in answer["records"]] == [9, 8]
     assert answer["truncated"] is True
+    # An event that does not parse counts against the limit too.
+    batches[:] = [["<Event>broken</Event>"] * 2 + [_xml(3, 26)], [_xml(2, 26)], []]
+    with patch.dict(sys.modules, modules):
+        answer = wu.WindowsBackend().operational(2)
+    assert answer == {"records": [], "truncated": True}
+    batches[:] = [["<Event>broken</Event>", _xml(3, 26)], []]
+    with patch.dict(sys.modules, modules):
+        answer = wu.WindowsBackend().operational(2)
+    assert [r["record_id"] for r in answer["records"]] == [3]
+    assert answer["truncated"] is False
 
 
 def test_backend_qfe_initialises_com_in_its_thread():
@@ -1277,6 +1313,17 @@ def test_worker_unavailable_once_a_day(monkeypatch):
     assert worker.message(worker._config, False) is None
     worker._unavailable_sent_at = time.monotonic() - wu.UNAVAILABLE_INTERVAL - 1
     assert worker.message(worker._config, False)["status"] == "unavailable"
+
+
+def test_worker_unavailable_only_while_requested(monkeypatch):
+    monkeypatch.setattr(wu, "available", lambda: False)
+    worker = _worker()
+    # Switched off (or never on): nothing, not even the unavailable message.
+    assert worker.message({}, False) is None
+    worker.update({"windows_update": True}, False)
+    worker._stop_event.set()
+    assert worker.message(worker._config, False) is None
+    assert worker._unavailable_sent_at is None
 
 
 def test_worker_messages(monkeypatch):

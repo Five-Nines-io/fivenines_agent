@@ -170,11 +170,13 @@ def windows_update_requested(config):
 
 def available():
     """True where the pywin32 modules the reader uses import (the MSI's
-    binary bundles them); False elsewhere."""
+    binary bundles them); False elsewhere, and where one fails to load
+    (a pywin32 DLL that does not initialise raises OSError, not
+    ImportError): the capability probe calls this at the agent's start."""
     try:
         for module in PYWIN32_MODULES:
             importlib.import_module(module)
-    except ImportError:
+    except Exception:
         return False
     return True
 
@@ -384,14 +386,21 @@ def _new_service(service_id):
     }
 
 
+def _record_identity(record):
+    return [record["record_id"], record.get("time")]
+
+
 def _events(backend, now, identities, truncated):
     """The Operational log's searches and failures, per service id (W7)."""
     log_read = backend.operational(MAX_RECORDS)
     records = log_read["records"]
     truncated["scan_records"] = bool(log_read["truncated"])
+    # A RecordId restarts at 1 when the log is cleared, so each identity
+    # carries its record's time too: a new event can never reuse an old id's
+    # hash.
     identities["operational"] = [
-        records[0]["record_id"] if records else None,
-        records[-1]["record_id"] if records else None,
+        _record_identity(records[0]) if records else None,
+        _record_identity(records[-1]) if records else None,
     ]
     services = {}
     seen_success = set()
@@ -413,7 +422,7 @@ def _events(backend, now, identities, truncated):
                     "age_s": _age(moment, now),
                     "found": _int(data.get(DATA_COUNT)),
                 }
-                identities[f"success:{service_id}"] = record["record_id"]
+                identities[f"success:{service_id}"] = _record_identity(record)
                 seen_success.add(service_id)
             continue
         entry["failures_24h"] += recent
@@ -422,7 +431,7 @@ def _events(backend, now, identities, truncated):
                 "age_s": _age(moment, now),
                 "hresult": _hresult(data.get(DATA_ERROR)),
             }
-            identities[f"failure:{service_id}"] = record["record_id"]
+            identities[f"failure:{service_id}"] = _record_identity(record)
         if service_id not in seen_success:
             # Newest first: the last failure seen before the newest success is
             # the oldest one since it, the streak's start (S-A5).
@@ -508,6 +517,9 @@ def _installed_kbs(backend, truncated):
     for row in rows:
         kb = _scrub(row.get("id"), SHORT_MAX)
         if kb is None:
+            # A row with no usable id cannot be shipped, so the list no
+            # longer holds every installed update: a floor, never complete.
+            truncated["installed_kbs"] = True
             continue
         entry = {
             "id": kb,
@@ -516,7 +528,8 @@ def _installed_kbs(backend, truncated):
         }
         kbs.setdefault(kb, entry)
     ordered = [kbs[kb] for kb in sorted(kbs)]
-    truncated["installed_kbs"] = len(ordered) > MAX_INSTALLED_KBS
+    if len(ordered) > MAX_INSTALLED_KBS:
+        truncated["installed_kbs"] = True
     return ordered[:MAX_INSTALLED_KBS]
 
 
@@ -737,17 +750,24 @@ class WindowsBackend:
             "*",
         )
         records = []
-        while len(records) <= limit:
+        # Every event retrieved counts against the limit, one that does not
+        # parse included: the bound is on the work, and a log of unparsable
+        # records is still a log the reach does not cover.
+        scanned = 0
+        while scanned <= limit:
             batch = win32evtlog.EvtNext(query, 100)
             if not batch:
                 break
             for event in batch:
+                scanned += 1
+                if scanned > limit:
+                    break
                 record = event_record(
                     win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
                 )
                 if record is not None:
                     records.append(record)
-        return {"records": records[:limit], "truncated": len(records) > limit}
+        return {"records": records, "truncated": scanned > limit}
 
     def qfe(self):
         import pythoncom
@@ -919,8 +939,15 @@ class WindowsUpdateWorker(AptStateWorker):
         if newly:
             self._wake.set()
 
+    def _switched_off(self):
+        with self._lock:
+            enabled = self._enabled
+        return self._stop_event.is_set() or not enabled
+
     def message(self, config, journal_readable):
         """What this cycle posts, or None when there is nothing to post."""
+        if self._switched_off():
+            return None
         if not available():
             sent = self._unavailable_sent_at
             if sent is not None and time.monotonic() - sent < UNAVAILABLE_INTERVAL:
@@ -928,9 +955,7 @@ class WindowsUpdateWorker(AptStateWorker):
             return _unavailable()
         self._unavailable_sent_at = None
         payload = read()
-        with self._lock:
-            enabled = self._enabled
-        if self._stop_event.is_set() or not enabled:
+        if self._switched_off():
             # Stopped, or switched off during the read: post nothing.
             return None
         if payload["status"] != "ok":

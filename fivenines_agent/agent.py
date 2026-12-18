@@ -933,6 +933,14 @@ class Agent:
         # so a cgroup mount appearing after boot recovers in ~one interval.
         if config.get("systemd") and "cgroup" in caps and not caps["cgroup"]:
             pending.append("cgroup")
+        # windows_update is a top-level key read by its own worker, not a
+        # COLLECTORS entry.
+        if (
+            windows_update_requested(config)
+            and "windows_update" in caps
+            and not caps["windows_update"]
+        ):
+            pending.append("windows_update")
         return list(dict.fromkeys(pending))
 
     def _wait_interval(self, running_time):
