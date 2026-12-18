@@ -1,0 +1,1774 @@
+{
+  "description": "Shared rpm_state contract fixture between fivenines-agent and fivenines-server (DNF.3, epic fivenines_server#3246, design docs/designs/package-updates-rpm.md in the server repo). Source of truth: fivenines-agent tests/fixtures/rpm_state_contract_payload.json, asserted by tests/test_rpm_state_contract.py: each scenario's recorded inputs (tests/fixtures/dnf_state/<scenario>/: the commands' outputs by exact argv, the host files, the repository checks' HTTP answers) are replayed through the real dnf reader, which must produce scenario['payload'] exactly; each message under 'messages' is what the worker posts; each key example is recomputed. The server copies this file byte for byte (DNF.4); the two copies change only in lockstep. Step 1 only: `upgrade` and `policy` (DNF.5) and `package_events` (DNF.7) add their own sections and notes.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "null until a release ships the dnf reader (DNF.R, the owner's call): that release's version goes here. An agent before it never reads the `dnf` key: on a Red Hat-like host it posts 1.24.3's {status: 'unavailable'} once a day under `apt`, and nothing without it.",
+  "endpoint": "POST /apt_state, apt's endpoint and transport (apt_state_contract_payload.json, endpoint): gzip JSON, the same answers and retries. Sent by the same worker thread, never inside /collect.",
+  "config_contract": "The agent reads the TOP-LEVEL `dnf` key of /collect's config, never nested (E1): any truthy value (true) turns the dnf reader on for a Red Hat-like host (/etc/os-release ID or ID_LIKE naming rhel, fedora, centos or amzn) without apt-get; absent or false, such a host posts exactly 1.24.3's messages (an `unavailable` once a day under `apt`, nothing otherwise). The server sends `dnf` only once it reads rpm payloads (DNF.4). A host with apt-get on its PATH is unchanged by `dnf`: under `apt` it posts the apt contract's messages, and with `dnf` alone it posts nothing. The hash keys are apt's, whichever manager: `apt_state_hash` (the last FULL payload stored for the host), `apt_policy_hash` and `apt_upgrade_hash` (DNF.5's sections). The schedule is apt's: a read when the key first appears (the `dnf` key appearing wakes the worker at once, beside `apt` too), then every hour, 10 minutes after a failed post.",
+  "messages": {
+    "full": "A payload as in the scenarios below: {hash, status: 'ok', manager: 'dnf', dnf_version, os, basearch, repositories, checks, repo_errors, periodic, excluded, reboot, tz, [subscription], [release], truncated}. The server replaces what it stored for the host, child rows included (pruning what is gone), except a list named true in `truncated`: write its rows, prune nothing.",
+    "unchanged": {
+      "example": {
+        "hash": "<the stored hash>",
+        "unchanged": true,
+        "manager": "dnf",
+        "dnf_version": 4
+      },
+      "rule": "apt's unchanged message (the content is the one stored under that hash; a hash that is not the stored one is ignored, answered 200, and config['apt_state_hash'] set to the stored hash or dropped) naming its manager (E26), as every message of the dnf reader does."
+    },
+    "unavailable": {
+      "examples": [
+        {
+          "status": "unavailable"
+        },
+        {
+          "status": "unavailable",
+          "manager": "yum"
+        },
+        {
+          "status": "unavailable",
+          "manager": "dnf"
+        }
+      ],
+      "rule": "Sent once a day, and at once when it changes (the `dnf` key appearing names the manager). {status} alone: no `dnf` key (1.24.3's message, whatever the system), or under `dnf` a host outside the Red Hat family without apt-get (Windows, Alpine). manager 'yum' (under `dnf` only): a release whose package manager is yum 3, which the agent does not read (Amazon Linux 2, the EL family before 8), or a Red Hat-like host with yum alone on its PATH. manager 'dnf' (under `dnf` only): a Red Hat-like host with neither dnf5, dnf nor yum on its PATH. No card; keep nothing for the host, apart from what the neutral layer's transitions keep (DNF.2)."
+    },
+    "error": {
+      "examples": [
+        {
+          "status": "error",
+          "reason": "busy",
+          "manager": "dnf",
+          "dnf_version": 4
+        },
+        {
+          "status": "error",
+          "reason": "dnf_failed",
+          "manager": "dnf",
+          "dnf_version": 4
+        },
+        {
+          "status": "error",
+          "reason": "parse_failed",
+          "manager": "dnf",
+          "dnf_version": 5
+        },
+        {
+          "status": "error",
+          "reason": "timeout",
+          "manager": "dnf",
+          "dnf_version": 4
+        },
+        {
+          "status": "error",
+          "reason": "command_failed",
+          "manager": "dnf",
+          "dnf_version": 5
+        }
+      ],
+      "rule": "A read the agent could not trust; it writes nothing to child rows (record the reason and failing_since only), posted every hour while it lasts, naming its manager. Customer-side: busy (the rpm database or dnf's cache moved during the read, twice in a row), dnf_failed (the repository listing, `dnf repolist --all -v` or `dnf5 repo info --json`, exited non-zero: a malformed .repo file, a broken rpm database). Agent-side: parse_failed (the listing did not read), timeout (a command outlived 60 s or what was left of the read's 240 s, or one abandoned earlier still runs), command_failed (dnf could not be started). Other reasons may be added: treat an unknown one as agent-side."
+    }
+  },
+  "key_contract": "A repository is identified by `key` = sha256 (lowercase hex) of the UTF-8 of three strings joined by a NUL: 'dnf', the repository id, and its canonical source (E16). The source is the metalink, else the mirror list, else the first base URL, as dnf lists them ($releasever and $basearch expanded). Canonical: the scheme, userinfo and fragment dropped, the host lowercased (an IPv6 host in brackets), the port kept only when it is not the scheme's default (80 for http, 443 for https), the path's trailing slashes stripped, the query dropped except on a MirrorManager host (mirrors.fedoraproject.org, mirrors.centos.org, mirrors.rockylinux.org), where `repo` and `arch` alone are kept, sorted by name and form-encoded (they name the repository there). http and https of one source are one key; the mirror a run picks never enters it. One id is one repository per read: a second definition of an id is not read (dnf keeps the first file in name order). `host` is the source's lowercased host (null for file:), a display label: the key alone is unique. The server hashes its reference catalog's sources the same way (key_examples). No URL, credential, query or file path is ever sent.",
+  "key_examples": [
+    {
+      "id": "baseos",
+      "source": "https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-9",
+      "canonical": "mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-9",
+      "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823"
+    },
+    {
+      "id": "baseos",
+      "source": "https://mirrors.centos.org/metalink?repo=centos-baseos-9-stream&arch=x86_64&protocol=https,http",
+      "canonical": "mirrors.centos.org/metalink?arch=x86_64&repo=centos-baseos-9-stream",
+      "key": "cb2400b95384e9d24512e57c911c7d264dd403e1ee634e767e046230ba2d80c3"
+    },
+    {
+      "id": "updates",
+      "source": "https://mirrors.fedoraproject.org/metalink?repo=updates-released-f45&arch=x86_64",
+      "canonical": "mirrors.fedoraproject.org/metalink?arch=x86_64&repo=updates-released-f45",
+      "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062"
+    },
+    {
+      "id": "appstream",
+      "source": "https://mirrors.almalinux.org/mirrorlist/9/appstream",
+      "canonical": "mirrors.almalinux.org/mirrorlist/9/appstream",
+      "key": "9e56cc2d1f494eb9a7f3b9fab49bb74f1afa75dfebfcd75f1993afbce8a16ca0"
+    },
+    {
+      "id": "ol9_baseos_latest",
+      "source": "https://yum.oracle.com/repo/OracleLinux/OL9/baseos/latest/x86_64/",
+      "canonical": "yum.oracle.com/repo/OracleLinux/OL9/baseos/latest/x86_64",
+      "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d"
+    },
+    {
+      "id": "ol9_baseos_latest",
+      "source": "http://yum.oracle.com/repo/OracleLinux/OL9/baseos/latest/x86_64",
+      "canonical": "yum.oracle.com/repo/OracleLinux/OL9/baseos/latest/x86_64",
+      "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d"
+    },
+    {
+      "id": "ubi-9-baseos-rpms",
+      "source": "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os",
+      "canonical": "cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os",
+      "key": "5507bee32158a83a55bf857fffae607e0d7b52501eb8959862e0750370889943"
+    },
+    {
+      "id": "amazonlinux",
+      "source": "https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/x86_64/mirror.list",
+      "canonical": "cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/x86_64/mirror.list",
+      "key": "2369c2ec6fe24275e048722fe715922b5e35acb9676692406b585f040217251a"
+    },
+    {
+      "id": "epel",
+      "source": "https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64&infra=stock&content=centos",
+      "canonical": "mirrors.fedoraproject.org/metalink?arch=x86_64&repo=epel-9",
+      "key": "c03fe146016177be492f264e4f821a3f8ee80975b018ad10d2384cc7774ec28d"
+    },
+    {
+      "id": "private",
+      "source": "https://user:pw@repo.example.com:8443/el9/x86_64/?token=abc#frag",
+      "canonical": "repo.example.com:8443/el9/x86_64",
+      "key": "37943a4d0a916ae32957b973e101352b3ee8eae57055dca44bde1b6587dd750f"
+    },
+    {
+      "id": "private",
+      "source": "https://repo.example.com:8443/el9/x86_64",
+      "canonical": "repo.example.com:8443/el9/x86_64",
+      "key": "37943a4d0a916ae32957b973e101352b3ee8eae57055dca44bde1b6587dd750f"
+    },
+    {
+      "id": "mirror",
+      "source": "https://repo.example.com:443/el9/x86_64",
+      "canonical": "repo.example.com/el9/x86_64",
+      "key": "986708ba2757ccf570386978a4acb968db0ef99d2764406109f80c234e6ee89e"
+    },
+    {
+      "id": "mirror",
+      "source": "http://repo.example.com/el9/x86_64/",
+      "canonical": "repo.example.com/el9/x86_64",
+      "key": "986708ba2757ccf570386978a4acb968db0ef99d2764406109f80c234e6ee89e"
+    },
+    {
+      "id": "local",
+      "source": "file:///srv/repo/el9/",
+      "canonical": "/srv/repo/el9",
+      "key": "b62e425979fb2c65096a9818002ebf564e79e4d191c97ef76e4dd5a9a24f211c"
+    },
+    {
+      "id": "v6",
+      "source": "https://[2001:DB8::1]/repo/",
+      "canonical": "[2001:db8::1]/repo",
+      "key": "51824e26e1c200d57efe35238946f897a6604ece44b126dd8cc574c993923508"
+    }
+  ],
+  "field_contract": {
+    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed, plus the absolute times the ages are measured from (E31): each repository's newest metadata timestamp and last confirmation, each failure run's first and last failure, the boot time, the earliest install after it, the timer's last trigger and the service's exit. An age that only grew keeps the hash; a re-confirmation by dnf (makecache) changes it. Store it and return it as config['apt_state_hash'].",
+    "status": "'ok' on a full payload.",
+    "manager": "'dnf' on every message of the dnf reader (full, unchanged, error), and on an `unavailable` that names it (E26). Absent: apt.",
+    "dnf_version": "4 or 5: dnf5 on the PATH is read as 5, else dnf as 4. On full, unchanged and error messages.",
+    "os": "{id, version_id}: /etc/os-release's ID and VERSION_ID as written (E12), null when absent.",
+    "basearch": "dnf's $basearch (dnf5's variables, else /etc/dnf/vars or /etc/yum/vars), else the machine when it is x86_64 or aarch64, else null.",
+    "repositories": "List, sorted by id, capped at 64 (truncated.repositories). One per repository dnf has ENABLED, including one it skipped this read (dnf 4 lists a skipped repository 'disabled' and names it on stderr): {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, loaded, check}. id: dnf's. name: the configured name, or the id when the name holds '://', '@', '?' or a key=value pair, or has 128 characters or more (E13). host and scheme: of the source the key hashes (null for none). url_kind: 'metalink', 'mirrorlist' or 'baseurl' (null: none configured). release_package: the package owning the .repo file (`rpm -qf`: rocky-repos, epel-release...), null when no package owns it (UBI's ubi.repo, a hand-written file). releasever: dnf's $releasever (one per host). has_metadata: dnf has cached metadata for it. date: the newest <timestamp> of its cached repomd.xml as ISO 8601 UTC (the repository's own time, not the host's), null without metadata. confirmed_age_s: seconds since dnf last confirmed its metadata (dnf 4: Repo-expire's 'last'; dnf5: `timestamp`), null when never. metadata_expire_s: dnf's metadata_expire in seconds, -1 never, 0 always. client_certificate: sslclientcert set (RHEL's CDN, RHUI), null when its configuration could not be read. loaded: true only when it has cached metadata, this read's listing did not name it skipped and wrote no stderr line the agent does not know (E8, E20); false is 'this read did not use it'. [] means dnf has no enabled repository. Absent: an agent that predates it. Full: prune repositories that are gone.",
+    "repositories[].check": "The last repository check (every 6 h, at most 64 repositories, 10 s each, through dnf's own proxy), or null: checks off, or no check yet for a repository added since the last run. {outcome, status, remote_date, alternate_dates, compared_date, reason, detail}, every key always present. An unconditional GET over HTTPS (E11): the metalink (on a MirrorManager host its query rebuilt from repo and arch alone), else repodata/repomd.xml at the first HTTPS base URL, else at the first HTTPS mirror of the mirror list dnf cached. outcome 'answered': 200, remote_date = the metalink's current repomd timestamp (alternate_dates: the older timestamps it still accepts, at most 8) or the remote repomd.xml's newest <timestamp>, as ISO 8601 UTC. compared_date: the local newest timestamp the check is bound to (the repository's `date` when the check ran): use a check only while the repository's date still equals it. 'rejected': a 200 that proves nothing, reason 'no_date' or 'future_date' (more than 1 h ahead of the agent's clock). 'http_error': any other status in `status`. 'error': no HTTP answer, reason dns, connect, tls, timeout, proxy, protocol or redirect (more than 3, or to another host or port, to http, with userinfo, or with a query other than the one sent). 'skipped': no request, reason 'not_checkable' with detail file, userinfo, plain_http (no HTTPS source: its answer would prove nothing), scheme, query (a query on a host other than the three MirrorManager hosts: it may be a token), no_url, no_mirror (a mirror list never cached), client_certificate, proxy_credentials, proxy_scheme or config_unreadable; reason 'budget' (the run's 10 minutes were spent) or 'stalled' (this repository's check from an earlier run, abandoned, still runs).",
+    "checks": "{enabled, run_id, age_s}, apt's (the same opt-out APT_REPOSITORY_CHECKS=off, the run kept in the agent's memory): run_id a new random id per check run, part of the hash; age_s seconds since the run.",
+    "repo_errors": "List, sorted by key, capped at 64 (truncated.repo_errors), one per repository that failed to refresh since dnf last confirmed it, read from /var/log/dnf.log (dnf 4) or /var/log/dnf5.log (dnf5): its last 4 MB, the last 48 h (E14). {key, class, last_failure_age_s, run_since_age_s, run_complete, refreshes}. class: of its last failure: http_<status>, dns, connect, tls, timeout, or 'other' when dnf named none of them. run_since_age_s: the age of the first failure of its current run (the failures since its last confirmation). run_complete: false when that run may reach back before what was read (the log rotated, or more than 48 h ago): its start is earlier than said. refreshes: the dnf processes in which it failed (retries inside one counted once). Never a log line. [] none; null: the log could not be read. Full.",
+    "periodic": "{timer_unit_file_state (dnf-makecache.timer's UnitFileState: enabled, disabled, masked...), timer_last_trigger_age_s, service_result (dnf-makecache.service's Result: success, exit-code...), service_exit_status (ExecMainStatus), service_exit_age_s (ExecMainExitTimestamp): the last ATTEMPT, never a success (E39: the last success is the newest confirmation), metadata_timer_sync_s (dnf's option, default 10800), boot_age_s (an empty trigger soon after a boot is 'not yet')}; each null when systemd reports none. null: systemctl could not be asked (a container).",
+    "excluded": "List of {pattern, kind, key}, sorted by kind then key then pattern, capped at 500 (truncated.excluded): kind 'exclude' for [main]'s exclude/excludepkgs (key null) and each repository's own (its key), kind 'versionlock' for each name the versionlock plugin locks (key null). Patterns as configured, never a version. [] none; null: dnf's configuration or the lock list could not be read. Full.",
+    "reboot": "{required (a core package, needs-restarting -r's list plus /etc/dnf/plugins/needs-restarting.d, installed after the boot), since_age_s (the earliest such install, null when none), pkgs (their names, sorted, capped at 64: truncated.reboot_pkgs), container (apt's marks: the name in /run/systemd/container, else 'docker' for /.dockerenv or 'podman' for /run/.containerenv, else null), kernel}. kernel: null in a container, else {release (uname -r, shown only), owner ({name, arch, evr} of the package owning /lib/modules/<release>/vmlinuz, evr `[epoch:]version-release`; null for a kernel no package owns, E25), installed (every installed `[epoch:]version-release` of that name and arch, at most 8, UNORDERED: the server alone orders them, E2), installed_truncated}. null: rpm or the boot time could not be read.",
+    "tz": "The IANA zone name (apt's rule), null when unknown.",
+    "subscription": "RHEL only (os id rhel): {manager_installed (subscription-manager), consumer_certificate ('present', 'absent' or 'unknown': a stat of /etc/pki/consumer/cert.pem, never a read; any error but ENOENT is unknown, E15), plugin_enabled (dnf's subscription-manager plugin: its configuration's `enabled`, true when unset as dnf reads it, null when the configuration is absent)}. Absent: not RHEL.",
+    "release": "Amazon Linux 2023 only: {installed (system-release's version), releasever (dnf's $releasever)}. Absent: not AL2023.",
+    "truncated": "{repositories, repo_errors, excluded, reboot_pkgs}: true when that list was cut at its cap: write its rows, prune nothing.",
+    "upgrade.truncated.advisories": "DNF.5's section, absent in step 1: true when the body budget (body_budget, E30) cut some upgrade row's advisories to its most severe one, so a row's advisory list is a floor, never 'fixes only these'. DNF.6's server reads it so.",
+    "policy.truncated": "DNF.5's section, absent in step 1: true when rows were cut, by its 10,000 cap or by the body budget (body_budget, E30): write its rows, prune nothing."
+  },
+  "string_contract": "Every string is UTF-8 with invalid bytes replaced and NUL removed, capped at 256 characters (os ids, host, scheme, releasever, release_package and package names at 64). The server scrubs again at ingest.",
+  "body_budget": "E30: the agent serialises the body without package_events and, over 6,000,000 bytes, first keeps one advisory per `upgrade` row (the most severe: Critical, Important, Moderate, Low, then none; then the lowest id, whatever the list's order) and sets upgrade.truncated.advisories true (some row lost advisories: a row's list is a floor, never 'fixes only these'), then cuts `policy` rows from the end of their (name, arch) order with policy.truncated true until it fits; before the section hashes, deterministically. A step-1 payload carries neither section and is never cut. DNF.6's server reads upgrade.truncated.advisories so.",
+  "recording": "Each scenario was recorded on a GitHub-hosted runner in the distribution's official container image (probe branches probe/DNF.3-*, deleted once their output was committed here): the image set up as root, then every command of the read run as an unprivileged user under LC_ALL=C TZ=UTC with its exact argv, its output, and every file it reads copied with its mtime (cache files the read only stats are kept as empty files with their mtimes). The dnf logs are kept to their last 48 h, the check run id zeroed. dnf's skipped-repository messages, measured per version: dnf 4.7, 4.14 and 4.20 list a skipped repository 'disabled' and name it on stderr (\"Error: Cache-only enabled but no cache for '<id>'\", \"Ignoring repositories: <ids>\"); dnf5 writes nothing on stderr and reads timestamp -1.",
+  "scenarios": {
+    "al2023": {
+      "about": "Amazon Linux 2023 (dnf 4.14.0, releasever 2023.12.20261217 from system-release's provide, no /etc/dnf/vars): `release` is sent (AL2023 only), the mirrorlist repository on cdn.amazonlinux.com owned by amazon-linux-repo-cdn. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+      "inputs": "tests/fixtures/dnf_state/al2023/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "ca99a2e9a6a2be011426beef90c9e2f24638bab3ecafa00d5eafd8bd1617fcb6",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "amzn",
+          "version_id": "2023"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "2369c2ec6fe24275e048722fe715922b5e35acb9676692406b585f040217251a",
+            "id": "amazonlinux",
+            "name": "Amazon Linux 2023 repository",
+            "host": "cdn.amazonlinux.com",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "amazon-linux-repo-cdn",
+            "releasever": "2023.12.20261217",
+            "has_metadata": true,
+            "date": "2026-12-16T20:26:08Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "2023.12.20261217",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "2023.12.20261217",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "2023.12.20261217",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": null,
+        "release": {
+          "installed": "2023.12.20261217",
+          "releasever": "2023.12.20261217"
+        },
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "alma9": {
+      "about": "AlmaLinux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories on mirrors.almalinux.org (not a MirrorManager host: the key drops its query), owned by almalinux-repos.",
+      "inputs": "tests/fixtures/dnf_state/alma9/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "2cde9d1baf0baf7273fff2de6647ee638179763cd31ce72a6751ae45eef9cb88",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "almalinux",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "9e56cc2d1f494eb9a7f3b9fab49bb74f1afa75dfebfcd75f1993afbce8a16ca0",
+            "id": "appstream",
+            "name": "AlmaLinux 9 - AppStream",
+            "host": "mirrors.almalinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "almalinux-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T09:47:25Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 86400,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+            "id": "baseos",
+            "name": "AlmaLinux 9 - BaseOS",
+            "host": "mirrors.almalinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "almalinux-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-17T16:41:12Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 86400,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "1b141a95149df32195ed0c007787db2603a5518cfd5a1974b242f2a797a2d84c",
+            "id": "extras",
+            "name": "AlmaLinux 9 - Extras",
+            "host": "mirrors.almalinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "almalinux-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-11-25T14:58:35Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 86400,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "fedora": {
+      "about": "Fedora 45 (dnf5 5.4.6.0: repo info --json, the three --dump commands, dnf5.log, whose transfer errors name URLs only and are attributed by URL; nocacheprobe failed too, during a `versionlock add` that tried to fetch it). The versionlock plugin locks curl (versionlock.toml). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+      "inputs": "tests/fixtures/dnf_state/fedora/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "338923e45285b174b445ccc5f8db1ac53b114bcfdfb1d89f34986e7151337d48",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 5,
+        "os": {
+          "id": "fedora",
+          "version_id": "45"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "45",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "45",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+            "id": "fedora",
+            "name": "Fedora 45 - x86_64",
+            "host": "mirrors.fedoraproject.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "fedora-repos",
+            "releasever": "45",
+            "has_metadata": true,
+            "date": "2026-10-28T20:17:49Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 604800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+            "id": "fedora-cisco-openh264",
+            "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+            "host": "mirrors.fedoraproject.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "fedora-repos",
+            "releasever": "45",
+            "has_metadata": true,
+            "date": "2026-03-24T10:56:00Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 1209600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "45",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+            "id": "updates",
+            "name": "Fedora 45 - x86_64 - Updates",
+            "host": "mirrors.fedoraproject.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "fedora-repos",
+            "releasever": "45",
+            "has_metadata": true,
+            "date": "2026-12-18T01:26:45Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 3
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 0,
+            "run_complete": false,
+            "refreshes": 1
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 3
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          },
+          {
+            "pattern": "curl",
+            "kind": "versionlock",
+            "key": null
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "Etc/UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "oracle9": {
+      "about": "Oracle Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock baseurl repositories on yum.oracle.com, owned by oraclelinux-release-el9.",
+      "inputs": "tests/fixtures/dnf_state/oracle9/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "933cfbe74518e4462f2647150b9ca521f2726dad98a1a34aa624bef5e4b8361c",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "ol",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "d3d169fc81511d9d6a230b2b75cb4efc292557755cb5f2499c5769d3c1d31572",
+            "id": "ol9_appstream",
+            "name": "Oracle Linux 9 Application Stream Packages (x86_64)",
+            "host": "yum.oracle.com",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": "oraclelinux-release-el9",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T11:29:12Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d",
+            "id": "ol9_baseos_latest",
+            "name": "Oracle Linux 9 BaseOS Latest (x86_64)",
+            "host": "yum.oracle.com",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": "oraclelinux-release-el9",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T04:11:32Z",
+            "confirmed_age_s": 2,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 1,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 1,
+            "run_since_age_s": 5,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": null,
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "rocky8": {
+      "about": "Rocky Linux 8.10 (dnf 4.7.0, bdb rpm database: /var/lib/rpm/Packages). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories (appstream, baseos, extras), owned by rocky-repos; dnf 4.7 names the probes skipped on stderr in its own words.",
+      "inputs": "tests/fixtures/dnf_state/rocky8/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "91a7b0244038f123e115d2f58470996cffc3c0a1f12cb422eeaddb91c34e5775",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "rocky",
+          "version_id": "8.10"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "d002659909f126468c9dbb33df26c2c812beb284ec8524c3a5b3f9eaf52ddb86",
+            "id": "appstream",
+            "name": "Rocky Linux 8 - AppStream",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "8",
+            "has_metadata": true,
+            "date": "2026-12-18T04:36:53Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "7de37276f206dc26fc0132847713dd97d6d85c71a0d9fce62cc76d50f9811cd9",
+            "id": "baseos",
+            "name": "Rocky Linux 8 - BaseOS",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "8",
+            "has_metadata": true,
+            "date": "2026-12-18T04:43:32Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "8",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "8",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "6be2a9974c9fd9e715bcab83d21dcd68fa5f82c2d32a95493b61658313cff6ba",
+            "id": "extras",
+            "name": "Rocky Linux 8 - Extras",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "8",
+            "has_metadata": true,
+            "date": "2026-12-01T12:13:30Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "8",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 1,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 1,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "rocky9": {
+      "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories, owned by rocky-repos; deadprobe failed in three refresh processes.",
+      "inputs": "tests/fixtures/dnf_state/rocky9/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "e62cf61ea1057a8ffc89fc5f81eaa0201550a30a1899ebb9e8f114ae5b9a664d",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "rocky",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+            "id": "appstream",
+            "name": "Rocky Linux 9 - AppStream",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:42:45Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+            "id": "baseos",
+            "name": "Rocky Linux 9 - BaseOS",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T05:43:00Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+            "id": "extras",
+            "name": "Rocky Linux 9 - Extras",
+            "host": "mirrors.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "mirrorlist",
+            "release_package": "rocky-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-11T20:08:53Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 1,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 3
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "Etc/UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "stream10": {
+      "about": "CentOS Stream 10 (dnf 4.20.0), the repository checks on: the three metalinks answered with the metalink dnf itself fetched that day (remote timestamp equal to the local one: answered), deadprobe and nocacheprobe 404 as they answered dnf (http_error), dnsprobe's host not resolving (error, dns). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+      "inputs": "tests/fixtures/dnf_state/stream10/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "def50484e7f1655d52e0263e05cde25d51d06b3b831ea8719d197054c1705b5e",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "centos",
+          "version_id": "10"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "cb244c7a93e3fcb5a8adb658db6f68673b589169be29b9efed08d9d22650438a",
+            "id": "appstream",
+            "name": "CentOS Stream 10 - AppStream",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "10",
+            "has_metadata": true,
+            "date": "2026-12-15T15:57:37Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": {
+              "outcome": "answered",
+              "status": 200,
+              "remote_date": "2026-12-15T15:57:37Z",
+              "alternate_dates": [],
+              "compared_date": "2026-12-15T15:57:37Z",
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "ae091660bd6b5d56e3b88204686639c3c58833d3e2dcf9feb0b5594988d83fbf",
+            "id": "baseos",
+            "name": "CentOS Stream 10 - BaseOS",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "10",
+            "has_metadata": true,
+            "date": "2026-12-15T15:55:26Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": {
+              "outcome": "answered",
+              "status": 200,
+              "remote_date": "2026-12-15T15:55:26Z",
+              "alternate_dates": [],
+              "compared_date": "2026-12-15T15:55:26Z",
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "10",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": {
+              "outcome": "http_error",
+              "status": 404,
+              "remote_date": null,
+              "alternate_dates": [],
+              "compared_date": null,
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "10",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": {
+              "outcome": "error",
+              "status": null,
+              "remote_date": null,
+              "alternate_dates": [],
+              "compared_date": null,
+              "reason": "dns",
+              "detail": null
+            }
+          },
+          {
+            "key": "57efc9a7adfe650fdf3f0b72afed6e6df5197854f3cc4e119ebf50758dde2621",
+            "id": "extras-common",
+            "name": "CentOS Stream 10 - Extras packages",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "10",
+            "has_metadata": true,
+            "date": "2026-11-10T11:33:46Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": {
+              "outcome": "answered",
+              "status": 200,
+              "remote_date": "2026-11-10T11:33:46Z",
+              "alternate_dates": [],
+              "compared_date": "2026-11-10T11:33:46Z",
+              "reason": null,
+              "detail": null
+            }
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "10",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": {
+              "outcome": "http_error",
+              "status": 404,
+              "remote_date": null,
+              "alternate_dates": [],
+              "compared_date": null,
+              "reason": null,
+              "detail": null
+            }
+          }
+        ],
+        "checks": {
+          "enabled": true,
+          "run_id": "00000000000000000000000000000000",
+          "age_s": 0
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "Etc/UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "stream9": {
+      "about": "CentOS Stream 9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock metalink repositories on mirrors.centos.org (a MirrorManager host: the key keeps `repo` and `arch`), owned by centos-stream-repos.",
+      "inputs": "tests/fixtures/dnf_state/stream9/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "4ff8987a5e865a471c73b1ac2c724ab0a1218f52b962626a401e93916d146c72",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "centos",
+          "version_id": "9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "27ec7c6d15b1dd5a83cdd3f2855b4b88dd829c6269ae3638d97fbf74b3594104",
+            "id": "appstream",
+            "name": "CentOS Stream 9 - AppStream",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-15T15:16:39Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "cb2400b95384e9d24512e57c911c7d264dd403e1ee634e767e046230ba2d80c3",
+            "id": "baseos",
+            "name": "CentOS Stream 9 - BaseOS",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-15T15:13:42Z",
+            "confirmed_age_s": 1,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "4c43d4d662add739a7e125dfd5513d3651aa92cf984a3dbdc5c83697af3ce4f7",
+            "id": "extras-common",
+            "name": "CentOS Stream 9 - Extras packages",
+            "host": "mirrors.centos.org",
+            "scheme": "https",
+            "url_kind": "metalink",
+            "release_package": "centos-stream-repos",
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-11-10T11:45:53Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 21600,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 4,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": "Etc/UTC",
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    },
+    "ubi9": {
+      "about": "Red Hat Universal Base Image 9.9 (dnf 4.14.0, os id rhel): `subscription` is sent (RHEL only): subscription-manager installed, no consumer certificate, its dnf plugin enabled. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The ubi.repo repositories (cdn-ubi.redhat.com, owned by no package: release_package null, no client certificate).",
+      "inputs": "tests/fixtures/dnf_state/ubi9/ (agent-side, the server ignores it)",
+      "payload": {
+        "hash": "898328eff5f58e6942f281da0ae92453cacfc0f30ff71b245aef83a953dc6bfd",
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "os": {
+          "id": "rhel",
+          "version_id": "9.9"
+        },
+        "basearch": "x86_64",
+        "repositories": [
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "id": "deadprobe",
+            "name": "Probe dead repository (first definition)",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "id": "dnsprobe",
+            "name": "dnsprobe",
+            "host": "dnf3-probe.invalid",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
+            "id": "nocacheprobe",
+            "name": "Probe never cached",
+            "host": "dl.rockylinux.org",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": false,
+            "date": null,
+            "confirmed_age_s": null,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": false,
+            "check": null
+          },
+          {
+            "key": "6307db1f6abc814b9c80516d2fbae42dae154b47cf72d8f1305eb41ab056ad97",
+            "id": "ubi-9-appstream-rpms",
+            "name": "Red Hat Universal Base Image 9 (RPMs) - AppStream",
+            "host": "cdn-ubi.redhat.com",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-18T02:06:40Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "5507bee32158a83a55bf857fffae607e0d7b52501eb8959862e0750370889943",
+            "id": "ubi-9-baseos-rpms",
+            "name": "Red Hat Universal Base Image 9 (RPMs) - BaseOS",
+            "host": "cdn-ubi.redhat.com",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-17T02:05:13Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          },
+          {
+            "key": "6cca12c286289faffb2800e6578209454ff42833851dbc3789a79f514528ff1f",
+            "id": "ubi-9-codeready-builder-rpms",
+            "name": "Red Hat Universal Base Image 9 (RPMs) - CodeReady Builder",
+            "host": "cdn-ubi.redhat.com",
+            "scheme": "https",
+            "url_kind": "baseurl",
+            "release_package": null,
+            "releasever": "9",
+            "has_metadata": true,
+            "date": "2026-12-16T02:07:07Z",
+            "confirmed_age_s": 0,
+            "metadata_expire_s": 172800,
+            "client_certificate": false,
+            "loaded": true,
+            "check": null
+          }
+        ],
+        "checks": {
+          "enabled": false,
+          "run_id": null,
+          "age_s": null
+        },
+        "repo_errors": [
+          {
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
+            "class": "dns",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          },
+          {
+            "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
+            "class": "http_404",
+            "last_failure_age_s": 0,
+            "run_since_age_s": 3,
+            "run_complete": false,
+            "refreshes": 2
+          }
+        ],
+        "periodic": null,
+        "excluded": [
+          {
+            "pattern": "curl-minimal",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "expat*",
+            "kind": "exclude",
+            "key": null
+          },
+          {
+            "pattern": "probe-only*",
+            "kind": "exclude",
+            "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74"
+          }
+        ],
+        "reboot": {
+          "required": false,
+          "since_age_s": null,
+          "pkgs": [],
+          "container": "docker",
+          "kernel": null
+        },
+        "tz": null,
+        "subscription": {
+          "manager_installed": true,
+          "consumer_certificate": "absent",
+          "plugin_enabled": true
+        },
+        "truncated": {
+          "repositories": false,
+          "repo_errors": false,
+          "excluded": false,
+          "reboot_pkgs": false
+        }
+      }
+    }
+  }
+}

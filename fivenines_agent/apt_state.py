@@ -2132,8 +2132,13 @@ class AptStateWorker(Thread):
             os.path.join(config_dir(), dpkg_events.CURSOR_FILE)
         )
 
+    def _requested(self, config):
+        """Whether config asks this worker for a read (package_state's
+        worker also reads dnf)."""
+        return apt_requested(config)
+
     def update(self, config, journal_readable):
-        enabled = apt_requested(config)
+        enabled = self._requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)
@@ -2229,10 +2234,16 @@ class AptStateWorker(Thread):
             return False
         if message.get("status") == "unavailable":
             self._unavailable_sent_at = time.monotonic()
-        if "hash" in message and dpkg_events.acknowledged(response):
+        if (
+            "hash" in message
+            and "manager" not in message
+            and dpkg_events.acknowledged(response)
+        ):
             # The server says it stored the dpkg events the payload carried
             # (an unchanged ping carries none): they are not sent again.
             # Any other answer ("ignored", or a server that predates them)
             # keeps the cursor, and they are read again under their keys.
+            # A message naming a manager is another reader's: it carried no
+            # dpkg event.
             self._dpkg_log.commit()
         return True

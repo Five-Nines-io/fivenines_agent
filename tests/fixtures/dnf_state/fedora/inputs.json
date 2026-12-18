@@ -1,0 +1,145 @@
+{
+ "about": "Fedora 45 (dnf5 5.4.6.0: repo info --json, the three --dump commands, dnf5.log, whose transfer errors name URLs only and are attributed by URL; nocacheprobe failed too, during a `versionlock add` that tried to fetch it). The versionlock plugin locks curl (versionlock.toml). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+ "checks_enabled": false,
+ "commands": {
+  "dnf5 -C -q --setopt=skip_if_unavailable=True --dump-main-config": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  },
+  "dnf5 -C -q --setopt=skip_if_unavailable=True --dump-repo-config=*": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "dnf5 -C -q --setopt=skip_if_unavailable=True --dump-variables": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "dnf5 -C -q --setopt=skip_if_unavailable=True repo info --json": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/aa-dup.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/zz-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /usr/share/dnf5/repos.d/fedora-cisco-openh264.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /usr/share/dnf5/repos.d/fedora-updates.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /usr/share/dnf5/repos.d/fedora.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "missing": true
+  }
+ },
+ "dirs": {
+  "/proc/1": 1797600523000000000
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/ssl/certs/ca-certificates.crt": 0,
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite": 1797600529000000000,
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal": 1797600529000000000,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/metalink.xml": 1797600523666118338,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/repodata/33b08445a1beb3712913d91fa00042d3a60b678be68f8e68cc2587bbb6b35d06-comps-Everything.x86_64.xml.zst": 1797600525009149049,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/repodata/fa58bda9e83f98087ba5eccefd429e771f9876da7c5bb61917a800de5c79fa53-primary.xml.zck": 1797600525208182296,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/repodata/repomd.xml": 1797600523744110326,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora-group.solvx": 1797600527520267973,
+  "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora.solv": 1797600528653264184,
+  "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/metalink.xml": 1797600523664217830,
+  "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/repodata/a7138d9f5888170243c90a5f8c8bb71bc255893bf3c43647b6113c0d8298b72a-primary.xml.zst": 1797600524679260139,
+  "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/repodata/repomd.xml": 1797600523881109861,
+  "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/solv/fedora-cisco-openh264.solv": 1797600527875266786,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/metalink.xml": 1797600523663905585,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/repodata/1b4a99317a153becbf360ec74518e2f01bb75265b39e49a58864b86bb20fa5fc-updateinfo.xml.zck": 1797600524557107558,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/repodata/53c2941e980762f19839ab193510e2b79ce2c253b9a68e62df80464f0fb98ab8-comps-Everything.x86_64.xml.zst": 1797600524461107885,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/repodata/5c319dbad3fa4db92a7288e8ee67bced7615e243322d70968f668701b77fafd5-primary.xml.zck": 1797600524649107245,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/repodata/repomd.xml": 1797600523977109533,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-group.solvx": 1797600525584245114,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-updateinfo.solvx": 1797600525563241606,
+  "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates.solv": 1797600527800267036,
+  "/var/lib/rpm/rpmdb.sqlite": 1797600529000000000,
+  "/var/lib/rpm/rpmdb.sqlite-wal": 1797600529000000000
+ },
+ "files": {
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797600533000000000
+  },
+  "/etc/dnf/versionlock.toml": {
+   "from": "files/etc/dnf/versionlock.toml",
+   "mtime_ns": 1797600533000000000
+  },
+  "/etc/yum.repos.d/aa-dup.repo": {
+   "from": "files/etc/yum.repos.d/aa-dup.repo",
+   "mtime_ns": 1797600533000000000
+  },
+  "/etc/yum.repos.d/zz-probe.repo": {
+   "from": "files/etc/yum.repos.d/zz-probe.repo",
+   "mtime_ns": 1797600530000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797600481\n",
+   "mtime_ns": 0
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1792713600000000000
+  },
+  "/usr/share/dnf5/repos.d/fedora-cisco-openh264.repo": {
+   "from": "files/usr/share/dnf5/repos.d/fedora-cisco-openh264.repo",
+   "mtime_ns": 1791849600000000000
+  },
+  "/usr/share/dnf5/repos.d/fedora-updates.repo": {
+   "from": "files/usr/share/dnf5/repos.d/fedora-updates.repo",
+   "mtime_ns": 1791849600000000000
+  },
+  "/usr/share/dnf5/repos.d/fedora.repo": {
+   "from": "files/usr/share/dnf5/repos.d/fedora.repo",
+   "mtime_ns": 1791849600000000000
+  },
+  "/var/log/dnf5.log": {
+   "from": "files/var/log/dnf5.log",
+   "mtime_ns": 1797600533000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797600533,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 5
+}

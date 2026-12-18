@@ -1,0 +1,10 @@
+base-module(platform:el9)
+centos-release = 9.0-38.el9
+centos-release-eula
+centos-stream-release = 9.0-38.el9
+config(centos-stream-release) = 9.0-38.el9
+redhat-release = 9.0-38.el9
+redhat-release-eula
+system-release = 9.0-38.el9
+system-release(releasever) = 9
+system-release(releasever_major) = 9

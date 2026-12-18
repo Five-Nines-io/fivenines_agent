@@ -17,7 +17,6 @@ except ImportError:
     systemd_watchdog = None
 
 from fivenines_agent import journal_policy
-from fivenines_agent.apt_state import AptStateWorker, apt_requested, dry_run_payload
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
     COLLECTORS,
@@ -49,6 +48,8 @@ from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
 from fivenines_agent.mqtt import mqtt_metrics, shutdown_mqtt
 from fivenines_agent.os_info import uname_dict
+from fivenines_agent.package_state import PackageStateWorker, dry_run_payload
+from fivenines_agent.package_state import requested as package_state_requested
 from fivenines_agent.packages import packages_sync
 from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
@@ -213,6 +214,9 @@ _DRY_RUN_CONFIG = {
     # in --dry-run only. Outside dry-run it is POSTed to /apt_state by its own
     # worker thread, never carried in /collect.
     "apt": True,
+    # The dnf state (DNF.3): on a Red Hat-like host without apt-get, the same
+    # read through the dnf reader, printed under the same key.
+    "dnf": True,
 }
 
 
@@ -330,7 +334,7 @@ class Agent:
         if self.synchronizer is None:
             self.apt_state_worker = None
         else:
-            self.apt_state_worker = AptStateWorker(self.synchronizer.send_apt_state)
+            self.apt_state_worker = PackageStateWorker(self.synchronizer.send_apt_state)
             self.apt_state_worker.start()
 
         # Set to True after SIGHUP so the next systemd_inventory_sync resends
@@ -651,9 +655,9 @@ class Agent:
         journal_readable = self.permissions.get("journald")
         if self.apt_state_worker is not None:
             self.apt_state_worker.update(self.config, journal_readable)
-        elif apt_requested(self.config):
+        elif package_state_requested(self.config):
             data["apt_state"] = self._collect(
-                "apt_state", dry_run_payload, journal_readable
+                "apt_state", dry_run_payload, journal_readable, self.config
             )
 
     def _systemd_inventory_sync_with_telemetry(self):

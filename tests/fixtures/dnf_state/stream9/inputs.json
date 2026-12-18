@@ -1,0 +1,130 @@
+{
+ "about": "CentOS Stream 9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock metalink repositories on mirrors.centos.org (a MirrorManager host: the key keeps `repo` and `arch`), owned by centos-stream-repos.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "Repository deadprobe is listed more than once in the configuration\nError: Cache-only enabled but no cache for 'deadprobe'\nError: Cache-only enabled but no cache for 'nocacheprobe'\nError: Cache-only enabled but no cache for 'dnsprobe'\nIgnoring repositories: deadprobe, nocacheprobe, dnsprobe\n",
+   "stdout_file": "cmd/001.out"
+  },
+  "rpm -q --provides centos-stream-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/aa-dup.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/centos-addons.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/centos.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/zz-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "missing": true
+  }
+ },
+ "dirs": {
+  "/proc/1": 1797600523000000000
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/metalink.xml": 1797600525089769545,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/repodata/a2f2077c7ef0829ab112c192876050a2a6ce53030e96e056f737011a915dfddf-modules.yaml.xz": 1797600525484778554,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/repodata/cdfb4889915a48be4c6daf162ba202a167695a67248877259ef19c690f48aeff-filelists.xml.zst": 1797600525650782340,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/repodata/dd32133ceb60ced39ee3f1c914fc26d4cd40db2eb11a2c8b8c182d258e86d938-primary.xml.zst": 1797600536580040243,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/repodata/f98e9615d3499314ce1fb872eb16dd40812bf0a70cead8bfb65cf18813d99898-comps-AppStream.x86_64.xml.xz": 1797600525444777642,
+  "/var/cache/dnf/appstream-831abc7e9d6a1a72/repodata/repomd.xml": 1797600525246773127,
+  "/var/cache/dnf/baseos-044cae74d71fe9ea/metalink.xml": 1797600523552734581,
+  "/var/cache/dnf/baseos-044cae74d71fe9ea/repodata/6bdfa1d6e3571270d08180d14ba2996c283b4e9aacb16e80daed2c7514d3034b-primary.xml.zst": 1797600536322033836,
+  "/var/cache/dnf/baseos-044cae74d71fe9ea/repodata/7ec9696f066ef3bcb058a56b8e0b133c414e12d66f0dd86ed2c037dccc527e97-filelists.xml.zst": 1797600524068746288,
+  "/var/cache/dnf/baseos-044cae74d71fe9ea/repodata/93d3c6bada16e2567fe8f6d62c04cecd19d62c8020f8757800bbceb715dd7b0a-comps-BaseOS.x86_64.xml.xz": 1797600523947743543,
+  "/var/cache/dnf/baseos-044cae74d71fe9ea/repodata/repomd.xml": 1797600523772739572,
+  "/var/cache/dnf/extras-common-581a10b8a62294e3/metalink.xml": 1797600529329866246,
+  "/var/cache/dnf/extras-common-581a10b8a62294e3/repodata/0543385bbaa99b89b7f51cc24716c7cc0075ae4deb0d480c9de2c6bc735dd4ae-filelists.xml.gz": 1797600529553871355,
+  "/var/cache/dnf/extras-common-581a10b8a62294e3/repodata/87ce0942e2c27c29448ac2e3167012ef2fea00d42c374e688bbffb1d338c92b4-primary.xml.gz": 1797600537015051046,
+  "/var/cache/dnf/extras-common-581a10b8a62294e3/repodata/repomd.xml": 1797600529437868709,
+  "/var/lib/rpm/rpmdb.sqlite": 1797600531000000000,
+  "/var/lib/rpm/rpmdb.sqlite-wal": 1797600531000000000
+ },
+ "files": {
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797600537000000000
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1780675546000000000
+  },
+  "/etc/yum.repos.d/aa-dup.repo": {
+   "from": "files/etc/yum.repos.d/aa-dup.repo",
+   "mtime_ns": 1797600537000000000
+  },
+  "/etc/yum.repos.d/centos-addons.repo": {
+   "from": "files/etc/yum.repos.d/centos-addons.repo",
+   "mtime_ns": 1780675495000000000
+  },
+  "/etc/yum.repos.d/centos.repo": {
+   "from": "files/etc/yum.repos.d/centos.repo",
+   "mtime_ns": 1780675495000000000
+  },
+  "/etc/yum.repos.d/zz-probe.repo": {
+   "from": "files/etc/yum.repos.d/zz-probe.repo",
+   "mtime_ns": 1797600532000000000
+  },
+  "/etc/yum/vars/stream": {
+   "from": "files/etc/yum/vars/stream",
+   "mtime_ns": 1780675546000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797600313\n",
+   "mtime_ns": 0
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1780675546000000000
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797600537000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797600537,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/Etc/UTC"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}

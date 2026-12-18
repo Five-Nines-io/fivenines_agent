@@ -1,0 +1,245 @@
+"""The package-state worker (DNF.3): which reader each read uses, and the
+messages it posts for each (E1, E7, E26; rulings A1-A3)."""
+
+import time
+
+import pytest
+
+from fivenines_agent import apt_state, dnf_state, package_state
+
+
+@pytest.fixture
+def host(monkeypatch):
+    """A host: apt-get on PATH or not, and what dnf_state.detect() finds."""
+    state = {"apt": False, "dnf": ("dnf", 4)}
+    monkeypatch.setattr(apt_state, "apt_available", lambda: state["apt"])
+    monkeypatch.setattr(dnf_state, "detect", lambda: state["dnf"])
+    return state
+
+
+def test_requested():
+    assert package_state.requested({"apt": True})
+    assert package_state.requested({"dnf": True})
+    assert not package_state.requested({"apt": False, "dnf": False})
+    assert not package_state.requested({})
+
+
+@pytest.mark.parametrize(
+    "apt_get,found,config,choice",
+    [
+        # Nothing asked: nothing to post.
+        (True, ("dnf", 4), {}, None),
+        (False, ("dnf", 4), {}, None),
+        # A2: the apt pick is unchanged, whatever dnf finds.
+        (True, ("dnf", 5), {"apt": True}, ("apt", None)),
+        (True, ("dnf", 5), {"apt": True, "dnf": True}, ("apt", None)),
+        # Only dnf asked of a host apt reads: nothing.
+        (True, ("dnf", 5), {"dnf": True}, None),
+        # E1: dnf only under its key.
+        (False, ("dnf", 4), {"dnf": True}, ("dnf", 4)),
+        (False, ("dnf", 5), {"apt": True, "dnf": True}, ("dnf", 5)),
+        # A1: without the dnf key, 1.24.3's unavailable, no manager.
+        (False, ("dnf", 5), {"apt": True}, ("unavailable", None)),
+        (False, ("yum", None), {"apt": True}, ("unavailable", None)),
+        # Under it, the manager that cannot be read is named.
+        (False, ("yum", None), {"dnf": True}, ("unavailable", "yum")),
+        (False, ("dnf", None), {"dnf": True}, ("unavailable", "dnf")),
+        (False, None, {"dnf": True}, ("unavailable", None)),
+        (False, None, {"apt": True, "dnf": True}, ("unavailable", None)),
+    ],
+)
+def test_choose(host, apt_get, found, config, choice):
+    host.update(apt=apt_get, dnf=found)
+    assert package_state.choose(config) == choice
+
+
+def test_dry_run_payload(host, monkeypatch):
+    monkeypatch.setattr(
+        apt_state, "dry_run_payload", lambda journal_readable: {"apt": journal_readable}
+    )
+    seen = []
+
+    def collect(checks, version, check_budget):
+        seen.append((type(checks), version, check_budget))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    host.update(apt=True)
+    assert package_state.dry_run_payload(True) == {"apt": True}
+    assert package_state.dry_run_payload(False, {"apt": True, "dnf": True}) == {
+        "apt": False
+    }
+    assert package_state.dry_run_payload(True, {"dnf": True}) is None
+    host.update(apt=False)
+    assert package_state.dry_run_payload(True) == {"status": "unavailable"}
+    assert package_state.dry_run_payload(True, {"apt": True, "dnf": True}) == {
+        "status": "ok"
+    }
+    assert seen == [(dnf_state.RepositoryChecks, 4, apt_state.DRY_RUN_CHECK_BUDGET)]
+    host.update(dnf=("yum", None))
+    assert package_state.dry_run_payload(True, {"dnf": True}) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }
+
+
+def worker(send=None):
+    return package_state.PackageStateWorker(send or (lambda message: {}))
+
+
+def test_update_wakes_on_apt_or_dnf():
+    w = worker()
+    w.update({"dnf": True}, False)
+    assert w._wake.is_set() and w._enabled
+    w._wake.clear()
+    w._next_run = 1e12
+    # The dnf key appearing beside apt wakes the worker at once.
+    w.update({"apt": True}, False)
+    w.update({"apt": True, "dnf": True}, False)
+    assert w._wake.is_set() and w._next_run == 0.0
+    w._wake.clear()
+    w.update({"apt": True, "dnf": True}, False)
+    assert not w._wake.is_set()
+    w.update({}, False)
+    assert not w._enabled
+
+
+def test_message_apt_path_is_apt_states(host, monkeypatch):
+    host.update(apt=True)
+    monkeypatch.setattr(
+        apt_state.AptStateWorker,
+        "message",
+        lambda self, config, journal_readable: {"apt": config},
+    )
+    w = worker()
+    assert w.message({"apt": True, "dnf": True}, True) == {
+        "apt": {"apt": True, "dnf": True}
+    }
+    assert w.message({"dnf": True}, True) is None
+    assert w.message({}, True) is None
+
+
+def test_unavailable_once_a_day_and_again_when_it_changes(host, monkeypatch):
+    host.update(dnf=("yum", None))
+    sent = []
+    w = worker(lambda message: sent.append(message) or {})
+    w.update({"apt": True}, False)
+    assert w.cycle({"apt": True}, False)
+    assert w.cycle({"apt": True}, False)
+    assert sent == [{"status": "unavailable"}]
+    # The server starts reading rpm: the manager is named at once.
+    assert w.cycle({"apt": True, "dnf": True}, False)
+    assert w.cycle({"apt": True, "dnf": True}, False)
+    assert sent[1:] == [{"status": "unavailable", "manager": "yum"}]
+    real = time.monotonic
+    monkeypatch.setattr(
+        time, "monotonic", lambda: real() + apt_state.UNAVAILABLE_INTERVAL
+    )
+    assert w.cycle({"apt": True, "dnf": True}, False)
+    assert sent[2:] == [{"status": "unavailable", "manager": "yum"}]
+
+
+@pytest.fixture
+def dnf_reads(host, monkeypatch):
+    """dnf_state.collect answering the payloads queued in the list."""
+    payloads = []
+    calls = []
+
+    def collect(checks, version):
+        calls.append((checks, version))
+        return payloads.pop(0)
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    return payloads, calls
+
+
+def full(hash_="h1"):
+    return {
+        "hash": hash_,
+        "status": "ok",
+        "manager": "dnf",
+        "dnf_version": 4,
+        "repositories": [],
+    }
+
+
+def test_dnf_full_unchanged_and_error(dnf_reads, monkeypatch):
+    payloads, calls = dnf_reads
+    errors = []
+    monkeypatch.setattr(
+        package_state, "log", lambda message, level: errors.append(message)
+    )
+    w = worker()
+    w.update({"dnf": True}, False)
+    w._unavailable_sent_at = 1.0
+    payloads.append(full())
+    assert w.message({"dnf": True}, False) == full()
+    assert w._unavailable_sent_at is None
+    payloads.append(full())
+    assert w.message({"dnf": True, "apt_state_hash": "h1"}, False) == {
+        "hash": "h1",
+        "unchanged": True,
+        "manager": "dnf",
+        "dnf_version": 4,
+    }
+    payloads.append(full("h2"))
+    assert w.message({"dnf": True, "apt_state_hash": "h1"}, False)["hash"] == "h2"
+    error = {"status": "error", "reason": "busy", "manager": "dnf", "dnf_version": 4}
+    payloads.append(dict(error))
+    assert w.message({"dnf": True}, False) == error
+    assert errors == ["package_state: dnf read failed: busy"]
+    # One RepositoryChecks per reader, kept between reads.
+    assert len({id(checks) for checks, _version in calls}) == 1
+    assert isinstance(calls[0][0], dnf_state.RepositoryChecks)
+
+
+def test_dnf_section_stored_under_another_hash_is_sent_whole(dnf_reads):
+    payloads, _ = dnf_reads
+    payload = full()
+    payload["policy"] = {"hash": "p", "rows": []}
+    payloads.append(payload)
+    w = worker()
+    w.update({"dnf": True}, False)
+    config = {"dnf": True, "apt_state_hash": "h1", "apt_policy_hash": "other"}
+    assert w.message(config, False)["policy"] == {"hash": "p", "rows": []}
+
+
+def test_dnf_posts_nothing_when_stopped_or_switched_off(dnf_reads):
+    payloads, _ = dnf_reads
+    w = worker()
+    payloads.append(full())
+    assert w.message({"dnf": True}, False) is None
+    w.update({"dnf": True}, False)
+    w.stop()
+    payloads.append(full())
+    assert w.message({"dnf": True}, False) is None
+
+
+def test_a_dnf_message_never_commits_the_dpkg_cursor(dnf_reads, monkeypatch):
+    payloads, _ = dnf_reads
+    commits = []
+    w = worker(lambda message: {"status": "ok", "dpkg_events": "stored"})
+    monkeypatch.setattr(w._dpkg_log, "commit", lambda: commits.append(1))
+    w.update({"dnf": True}, False)
+    payloads.append(full())
+    assert w.cycle({"dnf": True}, False)
+    payloads.append(full())
+    assert w.cycle({"dnf": True, "apt_state_hash": "h1"}, False)
+    assert commits == []
+
+
+def test_the_thread_reads_dnf(dnf_reads):
+    payloads, _ = dnf_reads
+    payloads.append(full())
+    sent = []
+    w = worker(lambda message: sent.append(message) or {})
+    w.start()
+    try:
+        w.update({"dnf": True}, False)
+        deadline = time.monotonic() + 5
+        while not sent and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        w.stop()
+        w.join(5)
+    assert sent == [full()]

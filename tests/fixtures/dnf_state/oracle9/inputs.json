@@ -1,0 +1,139 @@
+{
+ "about": "Oracle Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock baseurl repositories on yum.oracle.com, owned by oraclelinux-release-el9.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "Repository deadprobe is listed more than once in the configuration\nError: Cache-only enabled but no cache for 'deadprobe'\nError: Cache-only enabled but no cache for 'nocacheprobe'\nError: Cache-only enabled but no cache for 'dnsprobe'\nIgnoring repositories: deadprobe, nocacheprobe, dnsprobe\n",
+   "stdout_file": "cmd/001.out"
+  },
+  "rpm -q --provides oraclelinux-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/aa-dup.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/oracle-linux-ol9.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/zz-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  }
+ },
+ "dirs": {
+  "/proc/1": 1797600522000000000
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite": 1797041095000000000,
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal": 1797041095000000000,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/25237b54b5c6e8edb56835cb1ff93244a9ae0ac124bcb3719fde443e4f2f810f-updateinfo.xml.gz": 1797600537743307626,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/3ea4093166ff89c01a22a67a03250a7cd1aefe8d36c59415c919487325524e61-filelists.xml.gz": 1797600538233313260,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/45736eb952ef9e316b1301bc49268966e7f0754db2b11f16d59361b8736df904-comps.xml.gz": 1797600537641306453,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/8c7078012b2ef7fb69f833e84c947a326fab89993caf34722f61dd758c0238a3-primary.xml.gz": 1797600561120606154,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/dcc122b3043b232e6c393a18c3a55495d2a42e24c3802209f0631729d3d92a36-modules.yaml.gz": 1797600537659306660,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/repomd.xml": 1797600537517305027,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/8d989a2e09c565b95dac73d52bb90b12fee294d54a27d795193c698688627f14-comps.xml.gz": 1797600522459136339,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/ba0a70390b239431cf8827b8c37bd7b510eafd380d521d76b5a9eb3c141113d9-updateinfo.xml.gz": 1797600522547136689,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/ea1cbed665bdf2180f5e93198526b3f13b8ab9b0a4ab0a5c5f689fe711ea826d-primary.xml.gz": 1797600560818602620,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/fb202f8b20f16ea395c984ad47ce86794b86fb50d4aaca5b0b18678a12401482-filelists.xml.gz": 1797600522635137040,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/repomd.xml": 1797600522330135825,
+  "/var/lib/rpm/rpmdb.sqlite": 1797041095000000000,
+  "/var/lib/rpm/rpmdb.sqlite-wal": 1797041095000000000
+ },
+ "files": {
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797600562000000000
+  },
+  "/etc/dnf/vars/ocidomain": {
+   "from": "files/etc/dnf/vars/ocidomain",
+   "mtime_ns": 1797041091000000000
+  },
+  "/etc/dnf/vars/ociregion": {
+   "from": "files/etc/dnf/vars/ociregion",
+   "mtime_ns": 1797041096000000000
+  },
+  "/etc/os-release": {
+   "from": "files/etc/os-release",
+   "mtime_ns": 1794415959000000000
+  },
+  "/etc/yum.repos.d/aa-dup.repo": {
+   "from": "files/etc/yum.repos.d/aa-dup.repo",
+   "mtime_ns": 1797600562000000000
+  },
+  "/etc/yum.repos.d/oracle-linux-ol9.repo": {
+   "from": "files/etc/yum.repos.d/oracle-linux-ol9.repo",
+   "mtime_ns": 1794237463000000000
+  },
+  "/etc/yum.repos.d/uek-ol9.repo": {
+   "from": "files/etc/yum.repos.d/uek-ol9.repo",
+   "mtime_ns": 1797041096000000000
+  },
+  "/etc/yum.repos.d/virt-ol9.repo": {
+   "from": "files/etc/yum.repos.d/virt-ol9.repo",
+   "mtime_ns": 1794237463000000000
+  },
+  "/etc/yum.repos.d/zz-probe.repo": {
+   "from": "files/etc/yum.repos.d/zz-probe.repo",
+   "mtime_ns": 1797600556000000000
+  },
+  "/etc/yum/vars/ocidomain": {
+   "from": "files/etc/yum/vars/ocidomain",
+   "mtime_ns": 1797041091000000000
+  },
+  "/etc/yum/vars/ociregion": {
+   "from": "files/etc/yum/vars/ociregion",
+   "mtime_ns": 1797041096000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797600439\n",
+   "mtime_ns": 0
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797600562000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797600562,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {},
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}
