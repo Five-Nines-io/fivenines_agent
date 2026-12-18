@@ -104,7 +104,40 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `sc.exe config` and reads the account back from the service's registry key
   (`ObjectName`, a local account stored as `.\name`, compared by SID) before it succeeds, and only then does
   `ConfigureServiceStart` make it Automatic (Delayed Start). An install or
-  upgrade cut short in between leaves a service no boot starts.
+  upgrade cut short in between leaves a service no boot starts. The
+  bootstraps never start a service that is not registered to run as its own
+  account (`Test-ServiceRunsAsAgentAccount`: LocalSystem, LocalService,
+  NetworkService, or an account they cannot read, are not): before their
+  final start, and before the in-place password step's restart, such a
+  service is made demand-start and the run exits 1 (a run over the version
+  already installed is a maintenance pass, which never reaches the account
+  step); after a failed msiexec it is made demand-start whatever ran before,
+  since a failed upgrade from a release up to 1.24.6 can leave that
+  release's own registration, automatic and LocalSystem.
+- **No repair.** A repair (`msiexec /f`, Repair in Apps & Features) runs
+  `InstallServices` again, which registers the service with no account,
+  while the account step, the delayed start, the recovery and the start run
+  on a first install or an upgrade only (`NOT Installed`). The package
+  refuses it with a launch condition on `REINSTALL`, which only a repair
+  sets (a first install, an upgrade, an uninstall and the maintenance pass
+  `msiexec /i` runs over the installed version leave it empty), before
+  anything changes (1603 under `/qn`), and `ARPNOREPAIR` takes the Repair
+  button out of Apps & Features. To install the agent again, run
+  `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1`. A
+  repair runs the installed release's own package, so this covers the
+  agents installed from this package on. The Windows E2E runs a refused
+  `msiexec /fa` and checks the service's account, start type and process.
+- **The MSI the bootstraps install is the release they were served.**
+  `Confirm-ReleaseMsi` checks the downloaded MSI against the release's
+  signed `SHA256SUMS` and requires the `VERSION` it lists (digest checked,
+  `MAJOR.MINOR.PATCH`) to equal the MSI's ProductVersion (a missing fourth
+  component read as 0), as `load_release_manifest` does on Linux: every
+  earlier release's manifest is genuinely signed too. A ProductVersion that
+  cannot be read is refused on every path, an MSI older than the installed
+  agent too (the MSI's MajorUpgrade refuses it as well), and an installed
+  agent whose DisplayVersion is not a version number unless
+  `FIVENINES_ALLOW_DOWNGRADE=1`. `FIVENINES_AGENT_SHA256` (a pinned digest)
+  and `FIVENINES_SKIP_VERIFY=1` read no manifest and no VERSION.
 - **User rights through the LSA policy API.** `SeServiceLogonRight` is
   granted (`CreateServiceAccount.ps1`) and removed (`fivenines_uninstall.ps1`)
   with `LsaAddAccountRights`/`LsaRemoveAccountRights` on the account's SID
@@ -217,7 +250,8 @@ is CI-verified, not locally-verified). What's solid:
 - The TOKEN-as-hidden-property pattern.
 - The MajorUpgrade element for in-place upgrades. On an upgrade the installed service is stopped,
   and its processes waited for, before the earlier release is removed
-  (`StopAgentServiceForUpgrade`; the bootstraps start it again if msiexec fails after that stop), and
+  (`StopAgentServiceForUpgrade`; the bootstraps start it again if msiexec fails after that stop,
+  once it runs as its own account), and
   the package does not use the Restart Manager (`MSIRESTARTMANAGERCONTROL`):
   its end-of-install exclusive open of the files it registered killed the
   upgraded agent's first start (#293).

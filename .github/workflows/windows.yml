@@ -1060,6 +1060,9 @@ jobs:
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Set-AgentServiceDemandStart', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Confirm-AgentServiceAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Restore-AgentServiceAfterFailure', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-AgentToken', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-ReleaseSigningKey', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1526,6 +1529,159 @@ jobs:
           name: windows-ci-msi
           path: .
 
+      # The bootstraps' MSI check (Confirm-ReleaseMsi) on the MSI this run
+      # built, under Windows PowerShell 5.1, against releases made here and
+      # signed with a throwaway key standing in for the release key, served
+      # through file:// URLs as the bootstraps download them. Here rather
+      # than in test-windows: Get-MsiProperty and Get-AuthenticodeSignature
+      # need a real MSI, and the E2E below pins this build's digest
+      # (FIVENINES_AGENT_SHA256), so no refusal of the manifest path ran
+      # anywhere else. Accepted: the MSI with a signed VERSION equal to its
+      # ProductVersion. Refused: a manifest without VERSION, a VERSION that is
+      # not the MSI's version, changed after signing or not MAJOR.MINOR.PATCH,
+      # a changed byte in the MSI, an MSI the manifest does not list, an
+      # installed agent newer than the MSI, and one whose version does not
+      # parse (unless FIVENINES_ALLOW_DOWNGRADE=1).
+      - name: Verify the bootstraps' MSI check against a signed release
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Confirm-ReleaseMsi')) {
+            $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
+            if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
+            Invoke-Expression $m.Value
+          }
+          foreach ($var in @("FIVENINES_AGENT_SHA256", "FIVENINES_SKIP_VERIFY", "FIVENINES_ALLOW_DOWNGRADE")) {
+            Remove-Item -LiteralPath "Env:$var" -ErrorAction SilentlyContinue
+          }
+
+          # A throwaway P-256 key in place of the embedded release key.
+          $ecdsa = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+          $q = $ecdsa.ExportParameters($false).Q
+          $spki = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04) + $q.X + $q.Y
+          $testKey = "-----BEGIN PUBLIC KEY-----`n" + [Convert]::ToBase64String([byte[]]$spki) + "`n-----END PUBLIC KEY-----`n"
+          function Get-ReleaseSigningKey { return $testKey }
+          # .NET signs in P1363 (r and s, 32 bytes each); openssl, and so the
+          # release's SHA256SUMS.sig, in DER: SEQUENCE { INTEGER r, INTEGER s },
+          # each integer minimal, with a 0 byte before a high bit.
+          function ConvertTo-Der([byte[]]$P1363) {
+            $parts = foreach ($half in 0, 1) {
+              $v = [byte[]]$P1363[($half * 32)..($half * 32 + 31)]
+              $skip = 0
+              while ($skip -lt 31 -and $v[$skip] -eq 0) { $skip++ }
+              $v = [byte[]]$v[$skip..31]
+              if ($v[0] -ge 0x80) { $v = [byte[]](@(0) + $v) }
+              ,([byte[]](@(0x02, $v.Length) + $v))
+            }
+            $body = [byte[]]($parts[0] + $parts[1])
+            return ,([byte[]](@(0x30, $body.Length) + $body))
+          }
+          $sha = [Security.Cryptography.SHA256]::Create()
+          function Get-Sha256Hex([byte[]]$Bytes) {
+            return (($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString("x2") }) -join "")
+          }
+
+          $msiName = "fivenines-agent-windows-amd64.msi"
+          $msiFile = (Resolve-Path fivenines-agent.msi).Path
+          $msiBytes = [IO.File]::ReadAllBytes($msiFile)
+          $productVersion = [string](Get-MsiProperty -MsiPath $msiFile -Name "ProductVersion")
+          Write-Host "The built MSI's ProductVersion: $productVersion"
+          $root = Join-Path $env:RUNNER_TEMP "confirm-release-msi"
+          # A release directory: $Files (name -> bytes) served, each listed in
+          # the signed SHA256SUMS but those in $Unlisted, then $After (name ->
+          # bytes) written over the served files once the manifest is signed.
+          function New-Release([string]$Label, [hashtable]$Files, [string[]]$Unlisted = @(), [hashtable]$After = @{}) {
+            $dir = Join-Path $root $Label
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $lines = @()
+            foreach ($n in ($Files.Keys | Sort-Object)) {
+              [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$Files[$n])
+              if ($Unlisted -notcontains $n) { $lines += ("{0}  {1}" -f (Get-Sha256Hex ([byte[]]$Files[$n])), $n) }
+            }
+            $manifest = [Text.Encoding]::ASCII.GetBytes(($lines -join "`n") + "`n")
+            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS"), $manifest)
+            $der = ConvertTo-Der ($ecdsa.SignData($manifest, [Security.Cryptography.HashAlgorithmName]::SHA256))
+            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS.sig"), $der)
+            foreach ($n in $After.Keys) { [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$After[$n]) }
+            return $dir
+          }
+          # The bootstraps' own sequence: download the MSI into a work
+          # directory, then check it.
+          function Invoke-Check([string]$Dir, [bool]$Installed = $false, [string]$InstalledVersion = "") {
+            $work = Join-Path $Dir ("work-" + [guid]::NewGuid())
+            New-Item -ItemType Directory -Path $work | Out-Null
+            $url = "file:///" + $Dir.Replace('\', '/') + "/" + $msiName
+            $downloaded = Join-Path $work $msiName
+            Invoke-WebRequest -Uri $url -OutFile $downloaded -UseBasicParsing
+            return Confirm-ReleaseMsi -MsiPath $downloaded -MsiUrl $url -WorkDir $work -Installed $Installed -InstalledVersion $InstalledVersion
+          }
+          function Assert-Refused([string]$Label, [string]$Pattern, [scriptblock]$Call) {
+            $refusal = $null
+            try { & $Call | Out-Null } catch { $refusal = "$_" }
+            if (-not $refusal) { throw "${Label}: accepted" }
+            if ($refusal -notmatch $Pattern) { throw "${Label}: refused, but not for the expected reason: $refusal" }
+            Write-Host "${Label}: refused ($refusal)"
+          }
+          function Get-Ascii([string]$Text) { return ,([Text.Encoding]::ASCII.GetBytes($Text)) }
+          $genuineVersion = Get-Ascii "$productVersion`n"
+
+          $genuine = New-Release "genuine" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion }
+          $accepted = Invoke-Check $genuine
+          if ($accepted -ne $productVersion) { throw "the genuine release returned '$accepted', not '$productVersion'" }
+          if ((Invoke-Check $genuine $true $productVersion) -ne $productVersion) { throw "the same version installed was refused" }
+          if ((Invoke-Check $genuine $true "0.1.0") -ne $productVersion) { throw "an upgrade from an older version was refused" }
+          $crlf = New-Release "genuine-crlf" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion`r`n") }
+          if ((Invoke-Check $crlf) -ne $productVersion) { throw "a VERSION ending in CRLF was refused" }
+          Write-Host "Accepted: the MSI with its signed VERSION, fresh, over the same version and over an older one."
+
+          Assert-Refused "no VERSION in the manifest" "lists no VERSION" {
+            Invoke-Check (New-Release "no-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @("VERSION"))
+          }
+          Assert-Refused "VERSION of another release" "signed VERSION is 0\.0\.1" {
+            Invoke-Check (New-Release "other-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "0.0.1`n") })
+          }
+          Assert-Refused "VERSION changed after signing" "Checksum mismatch for VERSION" {
+            Invoke-Check (New-Release "changed-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ "VERSION" = (Get-Ascii "99.0.0`n") })
+          }
+          Assert-Refused "VERSION not MAJOR.MINOR.PATCH" "VERSION is not a version number" {
+            Invoke-Check (New-Release "bad-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion.0`n") })
+          }
+          $changed = [byte[]]$msiBytes.Clone()
+          $changed[$changed.Length - 1] = $changed[$changed.Length - 1] -bxor 1
+          Assert-Refused "a changed byte in the MSI" "Checksum mismatch for $([regex]::Escape($msiName))" {
+            Invoke-Check (New-Release "changed-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ $msiName = $changed })
+          }
+          Assert-Refused "an MSI the manifest does not list" "is not listed" {
+            Invoke-Check (New-Release "unlisted-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @($msiName))
+          }
+          Assert-Refused "an installed agent newer than the MSI" "refusing to downgrade" {
+            Invoke-Check $genuine $true "99.0.0"
+          }
+          Assert-Refused "an installed agent whose version does not parse" "FIVENINES_ALLOW_DOWNGRADE=1" {
+            Invoke-Check $genuine $true ""
+          }
+          $env:FIVENINES_ALLOW_DOWNGRADE = "1"
+          try {
+            if ((Invoke-Check $genuine $true "not a version") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept an unparsable installed version" }
+            Assert-Refused "an installed agent newer than the MSI, FIVENINES_ALLOW_DOWNGRADE=1" "refusing to downgrade" {
+              Invoke-Check $genuine $true "99.0.0"
+            }
+          } finally {
+            Remove-Item -LiteralPath Env:FIVENINES_ALLOW_DOWNGRADE
+          }
+          # A pinned digest reads no manifest and no VERSION, as before.
+          $env:FIVENINES_AGENT_SHA256 = Get-Sha256Hex $msiBytes
+          try {
+            $bare = Join-Path $root "pinned"
+            New-Item -ItemType Directory -Path $bare -Force | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $bare $msiName), $msiBytes)
+            if ((Invoke-Check $bare) -ne $productVersion) { throw "a pinned digest was refused" }
+          } finally {
+            Remove-Item -LiteralPath Env:FIVENINES_AGENT_SHA256
+          }
+          Write-Host "Confirm-ReleaseMsi refuses every case above, and keeps the pinned-digest path."
+
       # A non-English Windows, simulated: its built-in group names are
       # translated (German here), which is what failed the install with 1603
       # for a customer -- the custom actions looked groups up by their English
@@ -1922,9 +2078,13 @@ jobs:
           # would move it back to fivenines-agent without the rest of an
           # install, so it is refused, and the service keeps its account.
           # sc.exe needs no password for LocalSystem.
-          # The failed-upgrade fallback starts the service only while it runs
-          # as its own account (Test-ServiceRunsAsAgentAccount).
-          foreach ($fn in @('Resolve-ServiceAccountSid', 'Test-ServiceRunsAsAgentAccount')) {
+          # Neither script starts a service that does not run as its own
+          # account (Test-ServiceRunsAsAgentAccount): a run over this very
+          # version (a maintenance pass, which never reaches the MSI's account
+          # step) makes it manual-start and exits 1, and so does the fallback
+          # after a failed msiexec, which otherwise starts the agent the
+          # upgrade's stop left stopped.
+          foreach ($fn in @('Resolve-ServiceAccountSid', 'Test-ServiceRunsAsAgentAccount', 'Set-AgentServiceDemandStart', 'Restore-AgentServiceAfterFailure')) {
             $m = [regex]::Match((Get-Content fivenines_update.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in fivenines_update.ps1" }
             Invoke-Expression $m.Value
@@ -1941,15 +2101,72 @@ jobs:
             if (Test-Path "update-other-account.log") { throw "msiexec ran although the preflight refused" }
             $startName = (Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").StartName
             if ($startName -ne "LocalSystem") { throw "the refused step changed the service's account to '$startName'" }
+
+            # Without a password: a maintenance pass over this very version
+            # (msiexec /i, which the MSI's repair refusal lets through), then
+            # no start of the LocalSystem service, set to manual start.
+            $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent"
+            $global:LASTEXITCODE = 0
+            $scriptErrors = $null
+            & .\fivenines_update.ps1 -MsiUrl $msiUrl -MsiPath (Join-Path $env:TEMP "fn-update.msi") -LogFile (Join-Path $PWD "update-maintenance.log") -ErrorVariable scriptErrors
+            $code = $LASTEXITCODE
+            $said = $scriptErrors -join " "
+            Write-Host "fivenines_update.ps1 over a LocalSystem service: exit $code ($said); service $((Get-Service -Name fivenines-agent).Status)"
+            if ($code -ne 1 -or $said -notmatch "this script did not start it") { throw "fivenines_update.ps1 did not refuse to start a LocalSystem service: exit $code, $said" }
+            if ($said -match "msiexec failed") { throw "the maintenance pass over this very version failed: $said" }
+            if (-not (Test-Path "update-maintenance.log")) { throw "msiexec did not run" }
+            if ([System.IO.File]::ReadAllText((Resolve-Path update-maintenance.log)) -match "Repairing the Fivenines Monitoring Agent is not supported") {
+              throw "the repair refusal fired on a maintenance pass"
+            }
+            if ((Get-ItemProperty $svcKey).Start -ne 3) { throw "the LocalSystem service was left Start=$((Get-ItemProperty $svcKey).Start), not manual (3)" }
+            Write-Host "A run over this very version leaves a LocalSystem service manual-start and does not start it."
+
+            # A failed msiexec over such a service (a failed upgrade from a
+            # release up to 1.24.6 leaves its automatic LocalSystem
+            # registration): manual start, whatever ran before, not started.
+            $scOut = & sc.exe config fivenines-agent start= delayed-auto 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "sc.exe config start= delayed-auto failed: $scOut" }
+            $stoppedLog = Join-Path $env:TEMP "fn-upgrade-stopped.log"
+            Set-Content -LiteralPath $stoppedLog -Value "fivenines-agent: Stopped, processes left: 0"
+            $warned = @(Restore-AgentServiceAfterFailure -WasRunning $true -LogFile $stoppedLog 3>&1) -join " "
+            if ((Get-ItemProperty $svcKey).Start -ne 3 -or $warned -notmatch "set to manual start") {
+              throw "the fallback after a failed msiexec left a LocalSystem service Start=$((Get-ItemProperty $svcKey).Start): $warned"
+            }
+            Write-Host "After a failed msiexec, a LocalSystem service is set to manual start: $warned"
+
+            # LocalService and NetworkService are not the agent's account either.
+            $p = Start-Process sc.exe -ArgumentList 'config fivenines-agent obj= "NT AUTHORITY\LocalService" password= ""' -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw "sc.exe config obj= LocalService failed: $($p.ExitCode)" }
+            if (Test-ServiceRunsAsAgentAccount) { throw "a LocalService service read as running as its own account" }
+            Write-Host "Test-ServiceRunsAsAgentAccount: false for LocalService."
           } finally {
-            # Back to the account, as CreateServiceAccount.ps1 sets it.
+            # Back to the account, as CreateServiceAccount.ps1 sets it, and
+            # to Automatic (Delayed Start), as ConfigureServiceStart does.
             $scArgs = @("config", "fivenines-agent", "obj=", "$env:COMPUTERNAME\fivenines-agent", "password=", $password)
             $scOut = & sc.exe @scArgs 2>&1
             if ($LASTEXITCODE -ne 0) { throw "sc.exe config back to fivenines-agent failed: $scOut" }
+            $scOut = & sc.exe config fivenines-agent start= delayed-auto 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "sc.exe config back to delayed-auto failed: $scOut" }
           }
           Restart-Service -Name "fivenines-agent"
           Assert-Installed
           Write-Host "A service running as another account is refused; its account is untouched."
+
+          # On its account, the fallback after a failed msiexec starts the
+          # agent again only when it ran before msiexec and the log shows the
+          # upgrade's stop.
+          $otherLog = Join-Path $env:TEMP "fn-upgrade-other.log"
+          Set-Content -LiteralPath $otherLog -Value "Another installation is in progress."
+          Stop-Service -Name "fivenines-agent"
+          Restore-AgentServiceAfterFailure -WasRunning $false -LogFile $stoppedLog
+          Restore-AgentServiceAfterFailure -WasRunning $true -LogFile $otherLog
+          Start-Sleep -Seconds 5
+          if ((Get-Service -Name "fivenines-agent").Status -ne "Stopped") { throw "the fallback started an agent that was not running before msiexec, or without the stop in the log" }
+          Restore-AgentServiceAfterFailure -WasRunning $true -LogFile $stoppedLog
+          Assert-Installed
+          $key = Get-ItemProperty $svcKey
+          if ($key.Start -ne 2 -or $key.DelayedAutostart -ne 1) { throw "the service is not Automatic (Delayed Start) again: Start=$($key.Start) DelayedAutostart=$($key.DelayedAutostart)" }
+          Write-Host "On its account, the fallback starts only the agent the upgrade's stop left stopped."
 
           foreach ($log in Get-ChildItem -Filter "*.log") {
             $text = [System.IO.File]::ReadAllText($log.FullName)
@@ -1957,6 +2174,40 @@ jobs:
             if ($text.Contains($token)) { throw "the TOKEN value is in $($log.Name)" }
           }
           Write-Host "No secret in any log."
+
+      # A repair (msiexec /f, Repair in Apps & Features) would run
+      # InstallServices again, registering the service with no account,
+      # while the account step and the delayed start run on a first install
+      # or an upgrade only: the MSI refuses it with a launch condition,
+      # before anything changes (msiexec returns 1603 for a failed launch
+      # condition under /qn; any non-zero code passes here), and offers no
+      # Repair button (ARPNOREPAIR). The service keeps its account, its
+      # start type, and its process.
+      - name: A repair is refused and leaves the service as it was
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Get-ServiceState {
+            $key = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent"
+            $svc = Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'"
+            return "ObjectName={0} Start={1} DelayedAutostart={2} State={3} PID={4}" -f $key.ObjectName, $key.Start, $key.DelayedAutostart, $svc.State, $svc.ProcessId
+          }
+          $before = Get-ServiceState
+          Write-Host "before: $before"
+          if ($before -notmatch "fivenines-agent Start=2 DelayedAutostart=1 State=Running ") { throw "unexpected state before the repair: $before" }
+          $arp = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+                 Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" } | Select-Object -First 1
+          if ($arp.NoRepair -ne 1) { throw "Apps & Features offers a Repair (NoRepair=$($arp.NoRepair))" }
+          $p = Start-Process msiexec -ArgumentList "/fa fivenines-agent.msi /qn /l*v repair.log" -Wait -PassThru
+          $after = Get-ServiceState
+          Write-Host "msiexec /fa exit $($p.ExitCode); after: $after"
+          if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) { throw "the repair ran (msiexec exit $($p.ExitCode))" }
+          if ([System.IO.File]::ReadAllText((Resolve-Path repair.log)) -notmatch "Repairing the Fivenines Monitoring Agent is not supported") {
+            throw "the repair failed, but not on the launch condition (see repair.log)"
+          }
+          if ($after -ne $before) { throw "the refused repair changed the service: $after" }
+          Write-Host "The repair is refused by the launch condition; the service is untouched."
 
       - name: Uninstall MSI silently
         shell: pwsh
@@ -2154,6 +2405,8 @@ jobs:
           name: msi-logs
           path: |
             install.log
+            repair.log
+            update-maintenance.log
             uninstall.log
             rotate.log
             uninstall-rotate.log
