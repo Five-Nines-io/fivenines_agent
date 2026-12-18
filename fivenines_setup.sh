@@ -771,11 +771,12 @@ claim_install_dir() {
 # moved aside first, into a holder of root's, and removed by remove_as_owner
 # once the new tree is in place; the launcher is then a new link to the new
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the new tree cannot be made root's
-# or moved into place -- each of these with the previous tree back where it
-# was -- and 4 when the launcher link cannot be made once the new tree is in
-# place (the agent cannot start until a re-run). What remove_as_owner could
-# not remove is left in a hidden .fivenines-old.* directory, said.
+# executable at the expected path, 3 when the new tree cannot be made root's,
+# moved into place or given its launcher link -- each of these with the
+# previous tree and launcher back where they were -- and 4 when the launcher
+# link cannot be made and the previous ones cannot be put back either (the
+# agent cannot start until a re-run). What remove_as_owner could not remove
+# is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
     iat_dir="$2"
@@ -832,15 +833,31 @@ install_agent_tree() {
         rmdir -- "$iat_old" 2>/dev/null
         return 3
     fi
+    if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        # The new tree goes back to the stage, the previous entries back in
+        # place: the caller then starts the previous agent again.
+        if ! mv -- "${iat_dir}/${iat_name}" "${iat_stage}/${iat_name}"; then
+            return 4
+        fi
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
     rmdir -- "$iat_stage"
-    iat_rc=0
-    ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent" || iat_rc=4
     for iat_back in $iat_moved; do
         remove_as_owner "${iat_old}/${iat_back}" \
             || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
     done
     rmdir -- "$iat_old" 2>/dev/null
-    return "$iat_rc"
+    return 0
 }
 
 # Remove $1 -- a file, a link or a directory tree, in a directory of root's
@@ -2445,11 +2462,16 @@ undo_system_install() {
   if [ "$CREATED_SUDOERS" = "1" ]; then
     rm -f /etc/sudoers.d/fivenines
   fi
+  # remove_as_owner, never rm -rf: /etc/fivenines_agent is the account's by
+  # now, and the service ran as it. Before the account goes, so that what
+  # the account owns can still be removed as the account.
   if [ "$CREATED_CONFIG_DIR" = "1" ]; then
-    rm -rf /etc/fivenines_agent
+    remove_as_owner /etc/fivenines_agent \
+      || print_warning "Could not remove /etc/fivenines_agent: remove it by hand."
   fi
   if [ "$CREATED_INSTALL_DIR" = "1" ]; then
-    rm -rf /opt/fivenines
+    remove_as_owner /opt/fivenines \
+      || print_warning "Could not remove /opt/fivenines: remove it by hand."
   fi
   # Without -r: the account's home is /opt/fivenines, which may not be this
   # run's (it is removed above only when it is).
@@ -2821,6 +2843,22 @@ if ! refuse_older_release "${INSTALL_DIR}/release_version" root; then
   rm -f "$TARBALL_PATH"
   exit_with_contact "Refusing to replace the installed agent with an older release. Any existing installation is untouched."
 fi
+# --from-user replaces the user-level installation: never with an older
+# release than the one it runs. Its record is the user's, so it is read as
+# the user (never by root by name in their directory); a record the user
+# changed can only refuse their own move.
+if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
+  # shellcheck disable=SC2016
+  USER_RELEASE=$(as_user 'head -c 64 -- "$1/release_version" 2> /dev/null | head -n 1' "$USER_INSTALL_DIR" | tr -d '\r')
+  if is_release_version "$USER_RELEASE" && release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"; then
+    if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+      print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over the user-level ${USER_RELEASE}."
+    else
+      rm -f "$TARBALL_PATH"
+      exit_with_contact "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the user-level installation's ${USER_RELEASE}. Nothing was changed. To go back to an older release deliberately, re-run with FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
+    fi
+  fi
+fi
 
 # Save the client token in appropriate location, only now that the release
 # verified and is not older than the installed one: a refusal above leaves
@@ -2871,8 +2909,8 @@ else
     0) ;;
     1) exit_with_contact "Failed to extract agent" ;;
     2) exit_with_contact "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
-    3) exit_with_contact "Could not set the owner or modes of the new agent, or move it into place: any previous one was left in place." ;;
-    *) exit_with_contact "The new agent is in $AGENT_DIR, but its launcher link ${INSTALL_DIR}/fivenines_agent could not be made." ;;
+    3) exit_with_contact "Could not set the owner or modes of the new agent, move it into place or link its launcher: any previous one was left in place." ;;
+    *) exit_with_contact "The launcher link ${INSTALL_DIR}/fivenines_agent could not be made, and any previous agent could not be put back." ;;
   esac
 
   # Restore SELinux label on the symlink (belt-and-suspenders with bulk restorecon)

@@ -701,11 +701,12 @@ claim_install_dir() {
 # moved aside first, into a holder of root's, and removed by remove_as_owner
 # once the new tree is in place; the launcher is then a new link to the new
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the new tree cannot be made root's
-# or moved into place -- each of these with the previous tree back where it
-# was -- and 4 when the launcher link cannot be made once the new tree is in
-# place (the agent cannot start until a re-run). What remove_as_owner could
-# not remove is left in a hidden .fivenines-old.* directory, said.
+# executable at the expected path, 3 when the new tree cannot be made root's,
+# moved into place or given its launcher link -- each of these with the
+# previous tree and launcher back where they were -- and 4 when the launcher
+# link cannot be made and the previous ones cannot be put back either (the
+# agent cannot start until a re-run). What remove_as_owner could not remove
+# is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
     iat_dir="$2"
@@ -762,15 +763,31 @@ install_agent_tree() {
         rmdir -- "$iat_old" 2>/dev/null
         return 3
     fi
+    if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        # The new tree goes back to the stage, the previous entries back in
+        # place: the caller then starts the previous agent again.
+        if ! mv -- "${iat_dir}/${iat_name}" "${iat_stage}/${iat_name}"; then
+            return 4
+        fi
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
     rmdir -- "$iat_stage"
-    iat_rc=0
-    ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent" || iat_rc=4
     for iat_back in $iat_moved; do
         remove_as_owner "${iat_old}/${iat_back}" \
             || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
     done
     rmdir -- "$iat_old" 2>/dev/null
-    return "$iat_rc"
+    return 0
 }
 
 # Remove $1 -- a file, a link or a directory tree, in a directory of root's

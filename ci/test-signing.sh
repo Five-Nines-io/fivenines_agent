@@ -738,7 +738,7 @@ check "fivenines_update.sh verifies the tarball, its release and the service def
   "$(in_order "$ROOT/fivenines_update.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'install_verified_release_file "fivenines-agent.service"' 'restart_agent_and_exit() {' 'Stopping fivenines-agent service')" "yes"
 # shellcheck disable=SC2016
 check "fivenines_update.sh starts the agent again on every failure after its stop that left the previous agent in place" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The new agent is in')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The launcher link')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
 # restart_agent_and_exit itself, outside test mode, with the service commands
 # recorded.
 # Value: protects=a failure after the update's stop starts the agent again (systemd: daemon-reload, since the unit was replaced before the stop, then start; OpenRC: rc-service start) and says whether it runs;
@@ -767,11 +767,13 @@ exit_with_error() { printf '|%s' "\$(printf '%s\\n' "\$1" | sed -n '\$p')"; exit
 SYSTEM_TYPE=\$1 FIVENINES_TEST_MODE=""
 RUNS=\$2
 export RUNS
+PREVIOUS_DEFINITION=\${3:-}
+SERVICE_DEFINITION=\${4:-}
 . "$WORK/restart_agent.sh"
 restart_agent_and_exit "boom"
 EOS
 restart_agent_run() {
-  sh "$WORK/restart_agent_run.sh" "$1" "$2"
+  sh "$WORK/restart_agent_run.sh" "$@"
 }
 check "after a failure past its stop, the update reloads systemd, starts the agent and says it runs" \
   "$(restart_agent_run systemd 0)" \
@@ -779,9 +781,22 @@ check "after a failure past its stop, the update reloads systemd, starts the age
 check "after a failure past its stop, the update says the agent is stopped when systemd could not start it" \
   "$(restart_agent_run systemd 3)" \
   "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+printf 'previous unit\n' > "$WORK/prev-unit"
+printf 'new unit\n' > "$WORK/unit"
+check "after a failure past its stop, the update puts the previous service definition back before it starts the agent" \
+  "$(restart_agent_run systemd 0 "$WORK/prev-unit" "$WORK/unit")|$(cat "$WORK/unit")|$([ -e "$WORK/unit.fivenines-old" ] && echo left || echo 0)" \
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.|previous unit|0"
 check "after a failure past its stop, the update starts the agent with rc-service under OpenRC" \
   "$(restart_agent_run openrc 0)" \
   "rc-service fivenines-agent start;|The agent is running again."
+# The two moves compare the release with the installation they replace too,
+# before anything of it is changed.
+# shellcheck disable=SC2016
+check "--from-user refuses a release older than the user-level installation's, read as the user, before the token is written" \
+  "$(in_order "$ROOT/fivenines_setup.sh" 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'USER_RELEASE=$(as_user '"'"'head -c 64 -- "$1/release_version"' 'release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"' 'write_system_token "$TOKEN" || exit_with_contact')" "yes"
+# shellcheck disable=SC2016
+check "--from-system refuses a release older than the system installation's, before it stops anything" \
+  "$(in_order "$ROOT/fivenines_setup_user.sh" 'if [ "$FROM_SYSTEM" = "1" ] && ! refuse_older_release /opt/fivenines/release_version root; then' '    # Remove the old installation only once' 'download_agent' '    save_token "$TOKEN"' '    take_over_system_install')" "yes"
 # shellcheck disable=SC2016
 check "fivenines_update_user.sh verifies the tarball and its release before it stops the agent" \
   "$(in_order "$ROOT/fivenines_update_user.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "$INSTALL_DIR/release_version"' 'echo "Stopping agent..."' '# Backup old version')" "yes"
@@ -1637,7 +1652,7 @@ fi
 #   why_new=the harness and test-distro roll back only in test mode, which skips the service and the restart; seam=/etc/fivenines_agent, /opt/fivenines, /etc/sudoers.d/fivenines and /etc/group are rewritten to the scratch directory;
 #   no_claim=the OpenRC branch, a real systemd, or that the restart runs as the user (su is a stub)
 sed -n '/^STATE_FILES=/p;/^AS_USER_TIMEOUT=/p;/^as_user()/,/^}/p;/^OWN_AGENTS_FN=/,/^'"'"'$/p
-        /^undo_system_install()/,/^}/p;/^rollback_user_takeover()/,/^}/p' \
+        /^undo_system_install()/,/^}/p;/^rollback_user_takeover()/,/^}/p;/^remove_as_owner()/,/^}/p' \
   "$ROOT/fivenines_setup.sh" \
   | sed "s|/etc/fivenines_agent|$MOVE/etc|g;s|/opt/fivenines|$MOVE/rbopt|g;s|/etc/sudoers.d/fivenines|$MOVE/rbsudoers|g;s|/etc/group|$MOVE/rbgroup|g;s|/etc/init.d/fivenines-agent|$MOVE/rbinit|g;s|/run/systemd/system|$MOVE/rbbooted|g" \
   > "$MOVE/rollback.sh"
@@ -3931,6 +3946,9 @@ tree_run() {
     case "${TREE_FAILS:-}" in
       chown) chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; return 1; } ;;
       ln) ln() { return 1; } ;;
+      ln-stuck)
+        ln() { return 1; }
+        mv() { case "$3" in *.fivenines-new.*) return 1 ;; *) command mv "$@" ;; esac; } ;;
       mv-new) mv() { case "$*" in *.fivenines-new.*) return 1 ;; *) command mv "$@" ;; esac; } ;;
     esac
     rc=0
@@ -3967,16 +3985,18 @@ check "a tarball that does not unpack is status 1, the previous tree and launche
   "$(tree_run link-to-dir "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1,3,4,6)" "1|decoy|kept|"
 check "a tarball without the executable is status 2, the previous tree in place" \
   "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3,4,6)" "2||kept|"
-# Value: protects=a new tree that cannot be made root's or moved into place leaves the previous tree and launcher where they were (status 3, the update then starts that agent again), and a launcher link that cannot be made is status 4 with the new tree in place;
-#   fails_when=a status-3 path removes or keeps aside the previous tree or launcher, leaves the stage or holder behind, a failed launcher link reads as success, or the rollback writes through the launcher link;
+# Value: protects=a new tree that cannot be made root's, moved into place or given its launcher link leaves the previous tree and launcher where they were (status 3, the update then starts that agent again), and status 4 only when that rollback itself fails;
+#   fails_when=a status-3 path removes or keeps aside the previous tree or launcher, leaves the stage or holder behind, a failed launcher link reads as success or deletes the previous agent, or the rollback writes through the launcher link;
 #   why_new=the checks above fail only the unpack and the executable test, before anything is moved; seam=chown, ln and mv as shell functions failing one step;
 #   no_claim=that a real chown, ln or mv fails this way
 check "a staged tree that cannot be made root's is status 3, the previous tree and launcher in place, nothing left aside" \
   "$(TREE_FAILS="chown" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
 check "a staged tree that cannot be moved into place is status 3, the previous tree and launcher moved back" \
   "$(TREE_FAILS="mv-new" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
-check "a launcher link that cannot be made is status 4, the new tree in place and the old one removed" \
-  "$(TREE_FAILS="ln" tree_run link-to-dir)" "4|||gone|$STAGED_CHOWN||"
+check "a launcher link that cannot be made is status 3, the previous tree and launcher moved back" \
+  "$(TREE_FAILS="ln" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
+check "a launcher link that cannot be made, with the new tree stuck in place, is status 4 and the previous tree kept aside" \
+  "$(TREE_FAILS="ln-stuck" tree_run link-to-dir | cut -d'|' -f1,4,6)" "4|gone|.fivenines-new.X .fivenines-old.X "
 _rc=1
 # shellcheck disable=SC2016
 sed -n '/^install_agent_tree()/,/^}/p' "$COMMON" | grep -q 'tar -xzof "$iat_tarball" -C "$iat_stage"' && _rc=0

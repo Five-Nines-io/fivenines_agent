@@ -855,6 +855,12 @@ download_agent() {
         rm -f "$tarball_path"
         exit_with_error "Refusing to replace the installed agent with an older release. Any existing installation is untouched."
     fi
+    # --from-system replaces the system installation: never with an older
+    # release than the one it runs (its record is root's, readable by all).
+    if [ "$FROM_SYSTEM" = "1" ] && ! refuse_older_release /opt/fivenines/release_version root; then
+        rm -f "$tarball_path"
+        exit_with_error "Refusing to replace the system installation with an older release. Nothing was changed."
+    fi
 
     # Remove the old installation only once the replacement has been verified,
     # so a rejected tarball cannot leave the user with no agent at all.
@@ -1821,15 +1827,18 @@ else
     hint_system_installation
 fi
 create_directories
-if [ "$FROM_SYSTEM" != "1" ]; then
-    save_token "$TOKEN"
-fi
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   test_connectivity
 else
   print_warning "Skipping connectivity test (test mode)"
 fi
 download_agent
+# The token only once the release verified and is not older than the
+# installed one (download_agent): a refusal leaves an existing installation's
+# TOKEN as it was.
+if [ "$FROM_SYSTEM" != "1" ]; then
+    save_token "$TOKEN"
+fi
 create_run_script
 if [ "$FROM_SYSTEM" = "1" ]; then
     check_agent_runs
