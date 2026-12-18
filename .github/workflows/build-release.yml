@@ -1593,16 +1593,26 @@ jobs:
             echo "::error::Draft ${GITHUB_REF_NAME} holds ${COUNT} of the ${EXPECTED} files of this release."
             exit 1
           fi
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"
-          # Once the edit succeeded the release is published, and a re-run
-          # refuses a published release: a lookup that fails here is a
-          # warning, never a failure that would skip sync-to-r2 for good.
-          # Only a release GitHub reports as still a draft fails the job.
+          # The edit's own status is not the verdict: it can fail on the
+          # client after GitHub published the release, and a re-run refuses
+          # a published release, so ending the job there would skip
+          # sync-to-r2 for good. What GitHub reports decides: published
+          # (isDraft false) goes on, a draft fails the job, and a lookup
+          # that fails is a warning after an edit that succeeded, an error
+          # after one that did not (nothing then says it was published).
+          EDITED=true
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST" || EDITED=false
           if ! DRAFT=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [ "$EDITED" != true ]; then
+              echo "::error::Could not publish ${GITHUB_REF_NAME}, nor read it back."
+              exit 1
+            fi
             echo "::warning::Published ${GITHUB_REF_NAME}, but could not read it back."
           elif [ "$DRAFT" != false ]; then
             echo "::error::Release ${GITHUB_REF_NAME} is still a draft."
             exit 1
+          elif [ "$EDITED" != true ]; then
+            echo "::warning::gh release edit failed, but ${GITHUB_REF_NAME} is published: check that latest is ${LATEST}."
           fi
           echo "Published ${GITHUB_REF_NAME} (latest: ${LATEST})."
 

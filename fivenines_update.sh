@@ -735,10 +735,13 @@ claim_install_dir() {
 # 0755 there, unreachable by anyone else, and only then renamed into place.
 # The previous tree and whatever stands at the launcher's name (a file, a
 # link, a directory: earlier releases installed a single binary there) are
-# moved aside first, into a holder of root's, and removed by remove_as_owner
-# once the new tree is in place; the launcher is then a new link to the new
-# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the new tree cannot be made root's,
+# moved aside first, into a holder of root's (AGENT_TREE_OLD, what it holds
+# in AGENT_TREE_MOVED), which the caller empties with
+# remove_previous_agent_tree once the agent runs again: remove_as_owner can
+# wait on a stalled file system, and the caller runs this one with signals
+# ignored. The launcher is then a new link to the new executable. Returns 1
+# when the tarball does not unpack, 2 when it holds no executable at the
+# expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
 # previous tree and launcher back where they were -- and 4 when one of these
 # fails and the previous ones cannot be put back either (the agent cannot
@@ -821,11 +824,25 @@ install_agent_tree() {
         return "$iat_rc"
     fi
     rmdir -- "$iat_stage"
-    for iat_back in $iat_moved; do
-        remove_as_owner "${iat_old}/${iat_back}" \
-            || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
+    AGENT_TREE_OLD="$iat_old"
+    AGENT_TREE_MOVED="$iat_moved"
+    return 0
+}
+
+# Remove what install_agent_tree moved aside (AGENT_TREE_OLD), by
+# remove_as_owner, once the agent runs again. Nothing to do when it moved
+# nothing aside or this already ran.
+remove_previous_agent_tree() {
+    if [ -z "${AGENT_TREE_OLD:-}" ]; then
+        return 0
+    fi
+    for rpt_back in ${AGENT_TREE_MOVED:-}; do
+        remove_as_owner "${AGENT_TREE_OLD}/${rpt_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${AGENT_TREE_OLD}."
     done
-    rmdir -- "$iat_old" 2>/dev/null
+    rmdir -- "$AGENT_TREE_OLD" 2>/dev/null
+    AGENT_TREE_OLD=""
+    AGENT_TREE_MOVED=""
     return 0
 }
 
@@ -1618,6 +1635,9 @@ RELEASE_MANIFEST=""
 RELEASE_VERSION=""
 MANIFEST_SOURCE=""
 AGENT_RELEASE_VERSION=""
+# What install_agent_tree moved aside, never inherited.
+AGENT_TREE_OLD=""
+AGENT_TREE_MOVED=""
 
 # Any other argument is ignored, as every argument was before --with-sudoers
 # existed (a token passed out of habit must not stop an update), and said
@@ -1749,11 +1769,14 @@ fi
 # after the stop below that left the previous agent in place must not leave
 # the host unmonitored.
 restart_agent_and_exit() {
-  # Run once to the end, also when a signal's trap called it.
-  trap '' INT TERM HUP
+  # Run once to the end, also when a signal's trap called it, and start the
+  # agent before printing anything: a write to a closed output (a tee the
+  # Ctrl-C ended, a dropped ssh session) must not stop it first.
+  trap '' INT TERM HUP PIPE
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     # The previous definition back first, through a sibling renamed into
     # place (as install_verified_release_file lands one).
+    restart_definition_kept=1
     if [ -n "$PREVIOUS_DEFINITION" ]; then
       if rm -f "${SERVICE_DEFINITION}.fivenines-old" \
         && cp -P -p "$PREVIOUS_DEFINITION" "${SERVICE_DEFINITION}.fivenines-old" \
@@ -1763,15 +1786,21 @@ restart_agent_and_exit() {
         fi
       else
         rm -f "${SERVICE_DEFINITION}.fivenines-old"
-        print_warning "Could not put the previous service definition back: the previous agent starts under this release's."
+        restart_definition_kept=0
       fi
     fi
-    print_warning "Starting the agent again..."
     if [ "$SYSTEM_TYPE" = "openrc" ]; then
-      rc-service fivenines-agent start 2>/dev/null || true
+      # With SIGPIPE at its default for what the service starts.
+      (trap - PIPE; exec rc-service fivenines-agent start) > /dev/null 2>&1 || true
     else
-      systemctl daemon-reload 2>/dev/null || true
-      systemctl start fivenines-agent.service 2>/dev/null || true
+      systemctl daemon-reload > /dev/null 2>&1 || true
+      systemctl start fivenines-agent.service > /dev/null 2>&1 || true
+    fi
+    # The previous tree, if the new one was in place, only once the agent
+    # was started (remove_as_owner can wait on a stalled file system).
+    remove_previous_agent_tree
+    if [ "$restart_definition_kept" = "0" ]; then
+      print_warning "Could not put the previous service definition back: the previous agent was started under this release's."
     fi
     if agent_is_running; then
       exit_with_error "$1
@@ -1786,7 +1815,11 @@ The agent is STOPPED and could not be started again -- start it by hand:
 
 # From here on, an interrupted update starts the agent again on what is
 # installed, never leaving it stopped (armed before the stop: a signal during
-# it would otherwise end the update with the agent down).
+# it would otherwise end the update with the agent down). SIGPIPE is ignored:
+# with the output closed (a tee the Ctrl-C ended, a dropped ssh session),
+# the next message would end the run before the agent is started again; its
+# writes now fail and the run goes on.
+trap '' PIPE
 trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
 
 # stop the agent (skip in test mode)
@@ -1829,6 +1862,13 @@ if [ "$tree_rc" = "0" ]; then
   # the previous release's record would let a later run downgrade it.
   record_release_version "${INSTALL_DIR}/release_version" \
     || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
+  # Its SELinux labels before anything can start it (no-op if SELinux is
+  # not active): the new tree and the launcher only, never a tree of the
+  # install directory that another account may still own.
+  if command -v restorecon >/dev/null 2>&1; then
+    restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
+    restorecon -Rv "$AGENT_DIR" 2>/dev/null || true
+  fi
   # The new agent is in place: an interrupt from here starts it under the
   # new definition, the previous one no longer applies.
   PREVIOUS_DEFINITION=""
@@ -1869,14 +1909,6 @@ fi
 
 print_success "Agent updated successfully at $AGENT_DIR"
 
-# Restore SELinux file contexts after extraction (no-op if SELinux is not
-# active): the new tree and the launcher only, never a tree of the install
-# directory that another account may still own.
-if command -v restorecon >/dev/null 2>&1; then
-  restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
-  restorecon -Rv "$AGENT_DIR" 2>/dev/null || true
-fi
-
 # Before the restart, so the agent's first capability probe sees them. Not
 # fatal: the agent runs without them, as it did before this update.
 SUDOERS_SKIPPED=0
@@ -1894,7 +1926,8 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   # Restart the agent
   print_warning "Restarting fivenines-agent service..."
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
-    rc-service fivenines-agent restart
+    # With SIGPIPE at its default for what the service starts.
+    (trap - PIPE; exec rc-service fivenines-agent restart)
   else
     systemctl restart fivenines-agent.service
   fi
@@ -1904,15 +1937,25 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   # simply stopped reporting, and automation that shells out to this script
   # records success.
   if ! agent_is_running; then
+    # The previous tree is kept, and said: the one way back by hand.
+    update_kept=""
+    if [ -n "$AGENT_TREE_OLD" ]; then
+      update_kept="
+The previous agent is kept in ${AGENT_TREE_OLD}."
+    fi
     exit_with_error "The agent was updated but did not come back up. Check:
   systemctl status fivenines-agent    (or: rc-service fivenines-agent status)
-  journalctl -u fivenines-agent -n 50"
+  journalctl -u fivenines-agent -n 50${update_kept}"
   fi
   print_success "Agent restarted"
 else
   print_warning "Skipping service restart (test mode)"
 fi
 trap - INT TERM HUP
+# The previous tree only now, the agent running again: removed as its owner,
+# which can wait on a stalled file system (remove_as_owner); an interrupt
+# then leaves it in its holder, nothing else.
+remove_previous_agent_tree
 
 echo ""
 printf '%b\n' "${BLUE}===============================================================${NC}"

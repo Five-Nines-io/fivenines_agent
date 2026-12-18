@@ -706,10 +706,13 @@ claim_install_dir() {
 # 0755 there, unreachable by anyone else, and only then renamed into place.
 # The previous tree and whatever stands at the launcher's name (a file, a
 # link, a directory: earlier releases installed a single binary there) are
-# moved aside first, into a holder of root's, and removed by remove_as_owner
-# once the new tree is in place; the launcher is then a new link to the new
-# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the new tree cannot be made root's,
+# moved aside first, into a holder of root's (AGENT_TREE_OLD, what it holds
+# in AGENT_TREE_MOVED), which the caller empties with
+# remove_previous_agent_tree once the agent runs again: remove_as_owner can
+# wait on a stalled file system, and the caller runs this one with signals
+# ignored. The launcher is then a new link to the new executable. Returns 1
+# when the tarball does not unpack, 2 when it holds no executable at the
+# expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
 # previous tree and launcher back where they were -- and 4 when one of these
 # fails and the previous ones cannot be put back either (the agent cannot
@@ -792,11 +795,25 @@ install_agent_tree() {
         return "$iat_rc"
     fi
     rmdir -- "$iat_stage"
-    for iat_back in $iat_moved; do
-        remove_as_owner "${iat_old}/${iat_back}" \
-            || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
+    AGENT_TREE_OLD="$iat_old"
+    AGENT_TREE_MOVED="$iat_moved"
+    return 0
+}
+
+# Remove what install_agent_tree moved aside (AGENT_TREE_OLD), by
+# remove_as_owner, once the agent runs again. Nothing to do when it moved
+# nothing aside or this already ran.
+remove_previous_agent_tree() {
+    if [ -z "${AGENT_TREE_OLD:-}" ]; then
+        return 0
+    fi
+    for rpt_back in ${AGENT_TREE_MOVED:-}; do
+        remove_as_owner "${AGENT_TREE_OLD}/${rpt_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${AGENT_TREE_OLD}."
     done
-    rmdir -- "$iat_old" 2>/dev/null
+    rmdir -- "$AGENT_TREE_OLD" 2>/dev/null
+    AGENT_TREE_OLD=""
+    AGENT_TREE_MOVED=""
     return 0
 }
 

@@ -693,9 +693,14 @@ elif verb == "download":
         shutil.copyfile(os.path.join(ASSETS, name), os.path.join(argv[6], name))
 elif verb == "edit":
     assert argv[5:] in (["--draft=false", "--latest=true"], ["--draft=false", "--latest=false"]), argv
+    edit_fails = os.path.join(ROOT, "edit_fails")
+    if os.path.exists(edit_fails) and open(edit_fails).read() == "before":
+        sys.exit("HTTP 502: Bad Gateway")
     state["isDraft"] = False
     state["latest"] = argv[6].split("=")[1]
     save()
+    if os.path.exists(edit_fails):
+        sys.exit("HTTP 502: Bad Gateway")
 else:
     sys.exit("unexpected gh call: %r" % argv)
 """
@@ -839,7 +844,7 @@ def test_resume_an_unpublished_draft(tmp_path, case, accepted):
         assert "release delete-asset v1.24.7 fivenines_setup.sh" in calls
 
 
-# Value: protects=a release is published only complete, and its latest flag is the strict-tag decision; fails_when=a draft missing an asset, holding an extra or unfinished one, or one whose digest differs is published, the release is published without --latest, or anything but the last step publishes it; why_new=the release used to be published by the upload action itself, with GitHub's legacy latest pick; seam=a fake gh; no_claim=GitHub's handling of make_latest
+# Value: protects=a release is published only complete, and its latest flag is the strict-tag decision; fails_when=a draft missing an asset, holding an extra or unfinished one, or one whose digest differs is published, the release is published without --latest, anything but the last step publishes it, or an edit that published the release but exited non-zero fails the step (the reruns would then refuse the published release and R2 would never be synced); why_new=the release used to be published by the upload action itself, with GitHub's legacy latest pick; seam=a fake gh; no_claim=GitHub's handling of make_latest
 @_RUNS_BASH
 @pytest.mark.parametrize(
     "case, accepted",
@@ -853,6 +858,8 @@ def test_resume_an_unpublished_draft(tmp_path, case, accepted):
         ("other-digest", False),
         ("published", False),
         ("no-decision", False),
+        ("edit-fails-published", True),
+        ("edit-fails-draft", False),
     ],
 )
 def test_publish_only_a_complete_draft(tmp_path, case, accepted):
@@ -878,6 +885,10 @@ def test_publish_only_a_complete_draft(tmp_path, case, accepted):
     elif case == "other-digest":
         assets["VERSION"] = (assets["VERSION"][0], "uploaded", "sha256:" + "0" * 64)
     github = _github(tmp_path, case != "published", assets)
+    if case == "edit-fails-published":
+        (github / "edit_fails").write_text("after")
+    elif case == "edit-fails-draft":
+        (github / "edit_fails").write_text("before")
     latest = {"not-latest": "false", "no-decision": ""}.get(case, "true")
     result = _run_step(
         "release",
@@ -891,6 +902,9 @@ def test_publish_only_a_complete_draft(tmp_path, case, accepted):
     if accepted:
         assert state["isDraft"] is False
         assert state["latest"] == latest
+        # An edit that published the release but exited non-zero is read
+        # back: the release is published, and the step says the edit failed.
+        assert ("::warning::" in result.stdout) == (case == "edit-fails-published")
     else:
         assert "::error::" in result.stdout
         assert "latest" not in state

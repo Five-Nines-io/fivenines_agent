@@ -215,12 +215,20 @@ if [ -d /etc/fivenines_agent ] || [ -L /etc/fivenines_agent ]; then
 else
   echo "/etc/fivenines_agent directory does not exist."
 fi
-# Earlier releases made /opt/fivenines the account's; the installers now
-# keep it root's (claim_install_dir), and userdel -r removes only a home its
-# user owns, so it is removed here.
+# /opt/fivenines is the account's home. It is removed here, as its owner
+# where earlier releases left it to the account, and the account below
+# without -r / --remove-home: userdel -r and deluser --remove-home walk the
+# home as root by name, whoever owns it, so a home this could not remove
+# (or one of an earlier layout, still the account's) would be walked as root.
 if [ -d /opt/fivenines ] || [ -L /opt/fivenines ]; then
   echo "Removing /opt/fivenines directory..."
   remove_as_owner /opt/fivenines || step_failed "could not remove all of /opt/fivenines."
+fi
+# The home of releases before /opt/fivenines, if an update never moved it.
+if [ "$(getent passwd fivenines 2>/dev/null | cut -d: -f6)" = "/home/fivenines" ] \
+  && { [ -d /home/fivenines ] || [ -L /home/fivenines ]; }; then
+  echo "Removing /home/fivenines directory..."
+  remove_as_owner /home/fivenines || step_failed "could not remove all of /home/fivenines."
 fi
 
 # Remove the sudoers rules the installer wrote (--with-sudoers), recognised by
@@ -239,11 +247,12 @@ fi
 # Remove the system user for the agent
 if id -u fivenines >/dev/null 2>&1; then
   echo "Removing system user fivenines..."
+  # Without -r / --remove-home: the home was removed above, as its owner.
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
-    deluser --remove-home fivenines 2>/dev/null || userdel -r fivenines 2>/dev/null || true
+    deluser fivenines 2>/dev/null || userdel fivenines 2>/dev/null || true
     delgroup fivenines 2>/dev/null || true
   else
-    userdel -r fivenines
+    userdel fivenines
   fi
   if id -u fivenines >/dev/null 2>&1; then
     step_failed "could not remove the system user fivenines."

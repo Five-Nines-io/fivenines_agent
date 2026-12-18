@@ -776,10 +776,13 @@ claim_install_dir() {
 # 0755 there, unreachable by anyone else, and only then renamed into place.
 # The previous tree and whatever stands at the launcher's name (a file, a
 # link, a directory: earlier releases installed a single binary there) are
-# moved aside first, into a holder of root's, and removed by remove_as_owner
-# once the new tree is in place; the launcher is then a new link to the new
-# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the new tree cannot be made root's,
+# moved aside first, into a holder of root's (AGENT_TREE_OLD, what it holds
+# in AGENT_TREE_MOVED), which the caller empties with
+# remove_previous_agent_tree once the agent runs again: remove_as_owner can
+# wait on a stalled file system, and the caller runs this one with signals
+# ignored. The launcher is then a new link to the new executable. Returns 1
+# when the tarball does not unpack, 2 when it holds no executable at the
+# expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
 # previous tree and launcher back where they were -- and 4 when one of these
 # fails and the previous ones cannot be put back either (the agent cannot
@@ -862,11 +865,25 @@ install_agent_tree() {
         return "$iat_rc"
     fi
     rmdir -- "$iat_stage"
-    for iat_back in $iat_moved; do
-        remove_as_owner "${iat_old}/${iat_back}" \
-            || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
+    AGENT_TREE_OLD="$iat_old"
+    AGENT_TREE_MOVED="$iat_moved"
+    return 0
+}
+
+# Remove what install_agent_tree moved aside (AGENT_TREE_OLD), by
+# remove_as_owner, once the agent runs again. Nothing to do when it moved
+# nothing aside or this already ran.
+remove_previous_agent_tree() {
+    if [ -z "${AGENT_TREE_OLD:-}" ]; then
+        return 0
+    fi
+    for rpt_back in ${AGENT_TREE_MOVED:-}; do
+        remove_as_owner "${AGENT_TREE_OLD}/${rpt_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${AGENT_TREE_OLD}."
     done
-    rmdir -- "$iat_old" 2>/dev/null
+    rmdir -- "$AGENT_TREE_OLD" 2>/dev/null
+    AGENT_TREE_OLD=""
+    AGENT_TREE_MOVED=""
     return 0
 }
 
@@ -1890,7 +1907,7 @@ as_user() {
   shift
   as_user_tmp=$(mktemp -d "${WORK_DIR:-${TMPDIR:-/tmp}}/as_user.XXXXXX") || return 1
   (
-    trap - INT TERM HUP
+    trap - INT TERM HUP PIPE
     exec env -i PATH="$PATH" setsid su -s /bin/sh -c "cd / && ${as_user_script}" "$FROM_USER_NAME" sh "$@"
   ) < /dev/null > "$as_user_tmp/out" 2> "$as_user_tmp/err" &
   as_user_pid=$!
@@ -2327,6 +2344,19 @@ stop_user_agent() {
 # lines, and only what lies between them is kept. base64's alphabet has no
 # dash, so no encoded line can read as a marker. (--from-system no longer
 # reads through stdout: fivenines_setup_user.sh has root copy each file.)
+# The first line between the fivenines-release-begin and -end marker lines
+# of $1 (as_user's output: what a PAM session module printed comes first),
+# carriage returns dropped; fails when either marker is not on a line of its
+# own.
+marked_release() {
+    if ! printf '%s\n' "$1" | grep -qx 'fivenines-release-begin' \
+        || ! printf '%s\n' "$1" | grep -qx 'fivenines-release-end'; then
+        return 1
+    fi
+    printf '%s\n' "$1" | sed -n '/^fivenines-release-begin$/,/^fivenines-release-end$/p' \
+        | sed '1d;$d' | head -n 1 | tr -d '\r'
+}
+
 decode_state() {
     # Both markers on lines of their own: output printed before the data with
     # no newline would hide the first, and an empty file would read as one.
@@ -2688,6 +2718,9 @@ RELEASE_MANIFEST=""
 RELEASE_VERSION=""
 MANIFEST_SOURCE=""
 AGENT_RELEASE_VERSION=""
+# What install_agent_tree moved aside, never inherited.
+AGENT_TREE_OLD=""
+AGENT_TREE_MOVED=""
 POSITIONAL_COUNT=0
 for arg in "$@"; do
   case "$arg" in
@@ -2741,6 +2774,11 @@ if [ "$FROM_USER" = "1" ]; then
   # created; an interrupt too, until the user-level agent's stop.
   UNDO_SYSTEM_INSTALL=1
   trap 'exit_with_contact "Interrupted."' INT TERM HUP
+  # A closed output (a tee ended by the Ctrl-C, a dropped ssh session) must
+  # not end the run in a message before the rollback has put things back:
+  # its writes then fail, the run goes on. as_user restores it for the
+  # user's own processes.
+  trap '' PIPE
 else
   hint_user_installation
 fi
@@ -2861,15 +2899,21 @@ fi
 if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
   # No record is nothing to compare (an installation older than the
   # record); a record that cannot be read refuses, never reads as none.
+  # Between two marker lines, as the state copy (decode_state): a PAM
+  # session module can print to stdout first (RHEL's pam_lastlog
+  # showfailed), and the leading newline keeps such output without one
+  # from hiding the first marker.
   # shellcheck disable=SC2016
-  if ! USER_RELEASE=$(as_user 'if [ -e "$1/release_version" ] || [ -L "$1/release_version" ]; then
+  if ! USER_RELEASE_OUT=$(as_user 'printf "\nfivenines-release-begin\n"
+    if [ -e "$1/release_version" ] || [ -L "$1/release_version" ]; then
       ur=$(head -c 64 -- "$1/release_version") || exit 1
       printf "%s\n" "$ur" | head -n 1
-    fi' "$USER_INSTALL_DIR"); then
+    fi
+    printf "fivenines-release-end\n"' "$USER_INSTALL_DIR") \
+    || ! USER_RELEASE=$(marked_release "$USER_RELEASE_OUT"); then
     rm -f "$TARBALL_PATH"
     exit_with_contact "Could not read the release of the user-level installation of $FROM_USER_NAME. Nothing was changed."
   fi
-  USER_RELEASE=$(printf '%s' "$USER_RELEASE" | tr -d '\r')
   if is_release_version "$USER_RELEASE" && release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"; then
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
       print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over the user-level ${USER_RELEASE}."
@@ -2954,6 +2998,9 @@ else
   if command -v restorecon >/dev/null 2>&1; then
     restorecon -v "${INSTALL_DIR}/fivenines_agent" 2>/dev/null || true
   fi
+  # The previous tree, outside the window that ignores signals: removed as
+  # its owner, which can wait on a stalled file system.
+  remove_previous_agent_tree
 fi
 
 print_success "Agent installed successfully at $AGENT_DIR"
