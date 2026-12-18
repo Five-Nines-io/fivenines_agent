@@ -729,6 +729,65 @@ check "fivenines_setup_user.sh --from-system: an agent that did not start fails 
   "$(in_order "$ROOT/fivenines_setup_user.sh" '  if ! start_agent; then' '      AGENT_START_FAILED=1' 'add_reboot_entry; then' 'if [ "$FROM_SYSTEM" = "1" ] && [ "$AGENT_START_FAILED" = "1" ]; then' '        exit_with_error "The system installation was removed, but this agent did not start' 'print_final_instructions')" "yes"
 check "fivenines_update_user.sh rewrites its control scripts before it stops the agent" \
   "$(in_order "$ROOT/fivenines_update_user.sh" 'print_success "Created refresh.sh"' 'write_control_scripts' 'echo "Stopping agent..."')" "yes"
+# Value: protects=an update that refuses its release (a tarball or a service definition that does not verify, an older release) leaves the agent running, every failure after the system update's stop that left the previous agent in place starts it again, and a refused install leaves the existing token as it was;
+#   fails_when=the stop moves back ahead of verify_agent_tarball, refuse_older_release or the unit install, a failure after the stop goes back to a bare exit_with_error, or the token is written before the release is accepted;
+#   why_new=test mode (every CI run of the installers) skips the stop and the service, so no run sees the order; seam=none; no_claim=what each step does
+# The $ are the scripts' own text.
+# shellcheck disable=SC2016
+check "fivenines_update.sh verifies the tarball, its release and the service definition before it stops the agent" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'install_verified_release_file "fivenines-agent.service"' 'restart_agent_and_exit() {' 'Stopping fivenines-agent service')" "yes"
+# shellcheck disable=SC2016
+check "fivenines_update.sh starts the agent again on every failure after its stop that left the previous agent in place" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The new agent is in')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
+# restart_agent_and_exit itself, outside test mode, with the service commands
+# recorded.
+# Value: protects=a failure after the update's stop starts the agent again (systemd: daemon-reload, since the unit was replaced before the stop, then start; OpenRC: rc-service start) and says whether it runs;
+#   fails_when=the restart is dropped, runs before the reload, uses the wrong init system, or reports the agent running when it is not;
+#   why_new=only the call sites were checked; seam=none (systemctl, rc-service and the message helpers are shell functions recording their calls);
+#   no_claim=a real systemd or OpenRC
+sed -n '/^restart_agent_and_exit() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/restart_agent.sh"
+sed -n '/^agent_is_running() {$/,/^}$/p' "$ROOT/fivenines_update.sh" >> "$WORK/restart_agent.sh"
+# $1 = systemd|openrc, $2 = 0 when the agent then runs; prints the commands
+# run and the message's last line.
+mkdir -p "$WORK/rabin"
+for cmd in systemctl rc-service; do
+  cat > "$WORK/rabin/$cmd" << EOS
+#!/bin/sh
+printf '%s %s;' "$cmd" "\$*"
+case "\$*" in *is-active*|*status*) exit "\$RUNS" ;; esac
+exit 0
+EOS
+  chmod +x "$WORK/rabin/$cmd"
+done
+# The run happens in a script of its own, whose PATH finds the stubs first.
+cat > "$WORK/restart_agent_run.sh" << EOS
+PATH="$WORK/rabin:\$PATH"
+print_warning() { :; }
+exit_with_error() { printf '|%s' "\$(printf '%s\\n' "\$1" | sed -n '\$p')"; exit 1; }
+SYSTEM_TYPE=\$1 FIVENINES_TEST_MODE=""
+RUNS=\$2
+export RUNS
+. "$WORK/restart_agent.sh"
+restart_agent_and_exit "boom"
+EOS
+restart_agent_run() {
+  sh "$WORK/restart_agent_run.sh" "$1" "$2"
+}
+check "after a failure past its stop, the update reloads systemd, starts the agent and says it runs" \
+  "$(restart_agent_run systemd 0)" \
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again."
+check "after a failure past its stop, the update says the agent is stopped when systemd could not start it" \
+  "$(restart_agent_run systemd 3)" \
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+check "after a failure past its stop, the update starts the agent with rc-service under OpenRC" \
+  "$(restart_agent_run openrc 0)" \
+  "rc-service fivenines-agent start;|The agent is running again."
+# shellcheck disable=SC2016
+check "fivenines_update_user.sh verifies the tarball and its release before it stops the agent" \
+  "$(in_order "$ROOT/fivenines_update_user.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "$INSTALL_DIR/release_version"' 'echo "Stopping agent..."' '# Backup old version')" "yes"
+# shellcheck disable=SC2016
+check "fivenines_setup.sh writes the token only once the tarball and its release are accepted" \
+  "$(in_order "$ROOT/fivenines_setup.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'write_system_token "$TOKEN" || exit_with_contact' 'install_agent_tree "$TARBALL_PATH"')|$(grep -c 'write_system_token "\$TOKEN"' "$ROOT/fivenines_setup.sh")" "yes|1"
 # In an AND-OR list (|| exit_with_error, || true) set -e would no longer stop
 # the update at a control script it failed to write.
 check "fivenines_update_user.sh calls write_control_scripts as a plain command, under set -e" \
@@ -3866,6 +3925,14 @@ tree_run() {
     esac
     # shellcheck source=/dev/null
     . "$ROOTDIRS/tree.sh"
+    # TREE_FAILS makes one step fail: the chown of the staged tree, the
+    # launcher link, or the move of the staged tree into place.
+    # shellcheck disable=SC2317,SC2329
+    case "${TREE_FAILS:-}" in
+      chown) chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; return 1; } ;;
+      ln) ln() { return 1; } ;;
+      mv-new) mv() { case "$*" in *.fivenines-new.*) return 1 ;; *) command mv "$@" ;; esac; } ;;
+    esac
     rc=0
     install_agent_tree "${2:-$ROOTDIRS/agent.tar.gz}" "$ROOTDIRS/opt" fivenines-agent-linux-amd64 > /dev/null 2>&1 || rc=$?
     old="kept"
@@ -3900,6 +3967,16 @@ check "a tarball that does not unpack is status 1, the previous tree and launche
   "$(tree_run link-to-dir "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1,3,4,6)" "1|decoy|kept|"
 check "a tarball without the executable is status 2, the previous tree in place" \
   "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3,4,6)" "2||kept|"
+# Value: protects=a new tree that cannot be made root's or moved into place leaves the previous tree and launcher where they were (status 3, the update then starts that agent again), and a launcher link that cannot be made is status 4 with the new tree in place;
+#   fails_when=a status-3 path removes or keeps aside the previous tree or launcher, leaves the stage or holder behind, a failed launcher link reads as success, or the rollback writes through the launcher link;
+#   why_new=the checks above fail only the unpack and the executable test, before anything is moved; seam=chown, ln and mv as shell functions failing one step;
+#   no_claim=that a real chown, ln or mv fails this way
+check "a staged tree that cannot be made root's is status 3, the previous tree and launcher in place, nothing left aside" \
+  "$(TREE_FAILS="chown" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
+check "a staged tree that cannot be moved into place is status 3, the previous tree and launcher moved back" \
+  "$(TREE_FAILS="mv-new" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
+check "a launcher link that cannot be made is status 4, the new tree in place and the old one removed" \
+  "$(TREE_FAILS="ln" tree_run link-to-dir)" "4|||gone|$STAGED_CHOWN||"
 _rc=1
 # shellcheck disable=SC2016
 sed -n '/^install_agent_tree()/,/^}/p' "$COMMON" | grep -q 'tar -xzof "$iat_tarball" -C "$iat_stage"' && _rc=0
@@ -3983,6 +4060,149 @@ check "the token replaces a link at its name, never writing through it" \
 check "the token replaces an earlier token" "$(token_run file | cut -d'|' -f1-3,5)" "0|file|new-token|750"
 check "a directory at the token's name fails the write, and the directory is given back" \
   "$(token_run dir | cut -d'|' -f1,5)" "1|750"
+
+# fivenines_update_user.sh after its stop: a tarball that does not unpack, or
+# holds no agent, puts the previous version back and starts it again.
+# Value: protects=a user-level update whose tarball fails to unpack leaves the previous agent installed and running, never a stopped host with no agent;
+#   fails_when=the extraction failure exits without moving .old back, leaves a partial new tree in its place, skips start.sh, or a tarball without the executable is taken as a success;
+#   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording that it ran, exit_with_error a function;
+#   no_claim=the real stop.sh, or that start.sh starts an agent
+sed -n '/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
+# Prints the block's status, the installed executable's content, whether a
+# .old tree is left, whether start.sh ran, and the error it ended with.
+user_extract_run() {
+  (
+    unset FIVENINES_TEST_MODE
+    # shellcheck disable=SC2317,SC2329
+    exit_with_error() { printf '%s' "$1" > "$ROOTDIRS/ux/error"; exit 1; }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { :; }
+    # shellcheck disable=SC2317,SC2329
+    record_release_version() { :; }
+    rm -rf "$ROOTDIRS/ux"
+    INSTALL_DIR="$ROOTDIRS/ux/inst"
+    BINARY_NAME=fivenines-agent-linux-amd64
+    mkdir -p "$INSTALL_DIR/$BINARY_NAME"
+    printf 'previous' > "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
+    printf '#!/bin/sh\n: > "%s"\n' "$ROOTDIRS/ux/started" > "$INSTALL_DIR/start.sh"
+    chmod +x "$INSTALL_DIR/start.sh"
+    cp "$1" "$ROOTDIRS/ux/agent.tar.gz"
+    TARBALL_PATH="$ROOTDIRS/ux/agent.tar.gz"
+    rc=0
+    # shellcheck source=/dev/null
+    ( . "$ROOTDIRS/user_extract.sh" ) > /dev/null 2>&1 || rc=$?
+    old=""
+    [ -e "$INSTALL_DIR/$BINARY_NAME.old" ] && old="old-left"
+    started=""
+    [ -e "$ROOTDIRS/ux/started" ] && started="started"
+    printf '%s|%s|%s|%s|%s' "$rc" "$(head -c 20 "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" 2>/dev/null)" \
+      "$old" "$started" "$(cat "$ROOTDIRS/ux/error" 2>/dev/null)"
+  )
+}
+check "a user-level tarball that does not unpack puts the previous agent back and starts it" \
+  "$(user_extract_run "$ROOTDIRS/bad.tar.gz")" \
+  "1|previous||started|Extraction failed: the previous agent was put back."
+check "a user-level tarball without the agent puts the previous agent back and starts it" \
+  "$(user_extract_run "$ROOTDIRS/noexec.tar.gz")" \
+  "1|previous||started|Extraction failed: the previous agent was put back."
+check "a user-level tarball that unpacks replaces the agent, with the previous one kept aside until the end" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz")" "0|#!/bin/sh|old-left||"
+
+# The UNRAID boot script (fivenines_script.sh): root writes TOKEN and
+# MACHINE_ID from flash into /etc/fivenines_agent, which the fivenines
+# account owns, and later copies them back to flash.
+# Value: protects=at every UNRAID boot, root never writes through a link the fivenines account left at TOKEN or MACHINE_ID, and never copies to flash (then hands the account at the next boot) a file such a link names, or a file over 4096 bytes;
+#   fails_when=the restore writes by name into the account's directory again (cp over a link), leaves the directory the account's while it writes, the read-back reads as root, follows a link, or copies an oversized file;
+#   why_new=no test ran the boot script beyond its architecture case; seam=chown is a shell function recording its calls (not root), su and setsid are scripts on PATH recording the account and running the command as this test's user, the paths are rewritten to the scratch directory;
+#   no_claim=the boot script's start of the agent and its 40-round loop, or UNRAID's own boot sequence
+sed -n '/^chown 0:0 \/etc\/fivenines_agent$/,/^chmod 750 \/etc\/fivenines_agent$/p' "$ROOT/fivenines_script.sh" \
+  | sed "s|/etc/fivenines_agent|$ROOTDIRS/ub/etc|g" > "$ROOTDIRS/unraid_restore.sh"
+{
+  sed -n '/^as_agent() {$/,/^}$/p' "$ROOT/fivenines_script.sh"
+  sed -n '/^    for f in MACHINE_ID TOKEN; do$/,/^    done$/p' "$ROOT/fivenines_script.sh"
+} | sed "s|/etc/fivenines_agent|$ROOTDIRS/ub/etc|g" > "$ROOTDIRS/unraid_readback.sh"
+mkdir -p "$ROOTDIRS/ubbin"
+cat > "$ROOTDIRS/ubbin/su" << EOS
+#!/bin/sh
+printf 'su %s\n' "\$1" >> "$ROOTDIRS/ub-su.log"
+exec /bin/sh -c "\$5"
+EOS
+printf '#!/bin/sh\nexec "$@"\n' > "$ROOTDIRS/ubbin/setsid"
+chmod +x "$ROOTDIRS/ubbin/su" "$ROOTDIRS/ubbin/setsid"
+# Prints the restore's status, TOKEN's kind and content, MACHINE_ID's
+# content, what the files the links named hold, the directory's mode and the
+# chown calls made.
+unraid_restore_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    chown() { printf '%s ' "chown $*" | sed "s|$ROOTDIRS/ub/||g" >> "$ROOTDIRS/ub/chown.log"; }
+    rm -rf "$ROOTDIRS/ub"
+    mkdir -p "$ROOTDIRS/ub/etc" "$ROOTDIRS/ub/flash"
+    FLASH_DIR="$ROOTDIRS/ub/flash"
+    printf 'flash-token' > "$FLASH_DIR/TOKEN"
+    printf 'flash-machine' > "$FLASH_DIR/MACHINE_ID"
+    printf 'untouched' > "$ROOTDIRS/ub/victim"
+    printf 'untouched' > "$ROOTDIRS/ub/victim2"
+    ln -s "$ROOTDIRS/ub/victim" "$ROOTDIRS/ub/etc/TOKEN"
+    ln -s "$ROOTDIRS/ub/victim2" "$ROOTDIRS/ub/etc/MACHINE_ID"
+    # No MACHINE_ID on flash yet (a re-run before the read-back copied it):
+    # "kept" with the agent's own regular file in place, "link" with the
+    # account's link still there.
+    case "${1:-}" in
+      kept) rm -f "$FLASH_DIR/MACHINE_ID" "$ROOTDIRS/ub/etc/MACHINE_ID"
+        printf 'kept-id' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
+      link) rm -f "$FLASH_DIR/MACHINE_ID" ;;
+    esac
+    rc=0
+    # shellcheck source=/dev/null
+    ( . "$ROOTDIRS/unraid_restore.sh" ) > /dev/null 2>&1 || rc=$?
+    kind="file"
+    [ -L "$ROOTDIRS/ub/etc/TOKEN" ] && kind="link"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s' "$rc" "$kind" "$(cat "$ROOTDIRS/ub/etc/TOKEN")" \
+      "$(if [ -L "$ROOTDIRS/ub/etc/MACHINE_ID" ]; then echo link; else cat "$ROOTDIRS/ub/etc/MACHINE_ID" 2>/dev/null || echo absent; fi)" "$(cat "$ROOTDIRS/ub/victim")" "$(cat "$ROOTDIRS/ub/victim2")" \
+      "$(stat -c '%a' "$ROOTDIRS/ub/etc")" "$(cat "$ROOTDIRS/ub/chown.log")"
+  )
+}
+check "the UNRAID boot restores the identity from flash, never writing through a link the account left" \
+  "$(unraid_restore_run)" \
+  "0|file|flash-token|flash-machine|untouched|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc/MACHINE_ID chown fivenines:fivenines etc "
+check "the UNRAID boot keeps the agent's own MACHINE_ID when flash has none yet" \
+  "$(unraid_restore_run kept)" \
+  "0|file|flash-token|kept-id|untouched|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc "
+check "the UNRAID boot removes a MACHINE_ID link when flash has none, never following it" \
+  "$(unraid_restore_run link)" \
+  "0|file|flash-token|absent|untouched|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc "
+# Runs one round of the read-back with TOKEN a link to a secret and
+# MACHINE_ID the file $1 makes; prints flash's TOKEN and MACHINE_ID and the
+# accounts su ran as.
+unraid_readback_run() {
+  (
+    PATH="$ROOTDIRS/ubbin:$PATH"
+    rm -rf "$ROOTDIRS/ub" "$ROOTDIRS/ub-su.log"
+    mkdir -p "$ROOTDIRS/ub/etc" "$ROOTDIRS/ub/flash"
+    FLASH_DIR="$ROOTDIRS/ub/flash"
+    printf 'flash-token' > "$FLASH_DIR/TOKEN"
+    printf 'flash-machine' > "$FLASH_DIR/MACHINE_ID"
+    printf 'root-secret' > "$ROOTDIRS/ub/secret"
+    ln -s "$ROOTDIRS/ub/secret" "$ROOTDIRS/ub/etc/TOKEN"
+    case "$1" in
+      small) printf 'new-machine' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
+      big) head -c 4097 /dev/zero | tr '\0' 'a' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
+    esac
+    tmp=$(mktemp)
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/unraid_readback.sh" > /dev/null 2>&1
+    rm -f "$tmp"
+    printf '%s|%s|%s' "$(cat "$FLASH_DIR/TOKEN")" "$(head -c 20 "$FLASH_DIR/MACHINE_ID")" \
+      "$(sort -u "$ROOTDIRS/ub-su.log" | tr '\n' ' ')"
+  )
+}
+check "the UNRAID read-back copies a new MACHINE_ID to flash as the account, never what a TOKEN link names" \
+  "$(unraid_readback_run small)" "flash-token|new-machine|su fivenines "
+check "the UNRAID read-back leaves flash alone for a file over 4096 bytes" \
+  "$(unraid_readback_run big)" "flash-token|flash-machine|su fivenines "
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
