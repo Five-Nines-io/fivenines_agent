@@ -479,6 +479,202 @@ check "the update writes the copy after the directory heal, before the restart" 
 check "the user scripts do not carry it" \
   "$(grep -l 'write_pve_ceph_conf' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | wc -l | tr -d ' ')" "0"
 
+# ---------------------------------------------------------------------------
+# The background updater (fivenines_updater.sh, #410): it switches releases
+# without the installers, so its restart_agent stops the agent, refreshes the
+# copy with its own write_pve_ceph_conf (identical to fivenines_common.sh's:
+# ci/build-scripts.sh), then starts it. Run here with its own functions, the
+# init system's commands stubbed: each records its call and the agent's state
+# in $CASE/svc.log, chown records the agent's state when the copy lands. The
+# whole run is ci/test-updater.sh (containers) and ci/test-updater-real.sh.
+sed -n '/^write_pve_ceph_conf()/,/^}/p; /^restart_agent()/,/^}/p; /^stop_agent()/,/^}/p; /^start_agent()/,/^}/p; /^refresh_pve_ceph_conf()/,/^}/p' \
+  "$ROOT/fivenines_updater.sh" > "$WORK/updater_fn.sh"
+# Value: protects=the updater writes the copy exactly as the installers do (allowlist, give-back, pmxcfs probe, an operator's file kept);
+#   fails_when=its copy of write_pve_ceph_conf drifts from fivenines_common.sh's;
+#   why_new=the updater's copy is new; seam=none; no_claim=none (ci/build-scripts.sh --check says the same in CI)
+check "the updater carries fivenines_common.sh's write_pve_ceph_conf, unchanged" \
+  "$(sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_updater.sh" | cksum)" "$(cksum < "$WORK/fn.sh")"
+# The harness runs as a process of its own ($$ is the updater's shell, which
+# a signal test reaches). Its arguments: the case directory, the init system,
+# the source. $STOP_FAILS, $START_FAILS: those commands fail; $RC_STATUS: what
+# rc-service status returns; $SEND_TERM: chown of the copy sends TERM to the
+# updater's shell; $AGENT_UID: the account's uid (the directory's owner when
+# it is the caller's).
+cat > "$WORK/updater_harness.sh" <<'HARNESS'
+CASE=$1
+INIT=$2
+PVE_CEPH_CONF=$3
+AGENT_CONFIG_DIR="$CASE/dir"
+AGENT_USER=fivenines
+log() { printf '[log] %s\n' "$1"; }
+print_success() { log "$1"; }
+print_warning() { log "warning: $1"; }
+print_error() { log "error: $1"; }
+agent_state() { cat "$CASE/agent"; }
+chown() {
+  echo "chown $* [$(agent_state)]" >> "$CASE/chown.log"
+  case "$*" in
+    *.pve_ceph.conf.new) [ -z "${SEND_TERM:-}" ] || kill -TERM $$ ;;
+  esac
+  if [ -n "${CHOWN_FAILS:-}" ] && printf '%s\n' "$*" | grep -qE "$CHOWN_FAILS"; then
+    return 1
+  fi
+  return 0
+}
+. "$4"
+trap 'exit 1' INT TERM HUP
+rc=0
+restart_agent || rc=$?
+echo "$rc" > "$CASE/rc"
+HARNESS
+# systemctl and rc-service (no shell function can carry a dash in its name).
+mkdir -p "$WORK/svcstubs"
+for _svc in systemctl rc-service; do
+  cat > "$WORK/svcstubs/$_svc" <<STUB
+#!/bin/sh
+echo "$_svc \$* [\$(cat "\$CASE/agent")]" >> "\$CASE/svc.log"
+case "\$*" in
+  *stop*) [ -z "\${STOP_FAILS:-}" ] || exit 1; echo stopped > "\$CASE/agent" ;;
+  *status*) exit "\${RC_STATUS:-0}" ;;
+  *start*) [ -z "\${START_FAILS:-}" ] || exit 1; echo running > "\$CASE/agent" ;;
+esac
+exit 0
+STUB
+  command chmod 755 "$WORK/svcstubs/$_svc"
+done
+# run_restart NAME INIT SOURCE: the agent running, a fresh 0750 directory
+# (SETUP_CASE runs in it first, when defined); the harness's status in
+# $CASE/exit, its output in $CASE/out.
+run_restart() {
+  CASE="$WORK/u_$1"
+  mkdir -p "$CASE/dir" "$CASE/tmp"
+  chmod 750 "$CASE/dir"
+  echo running > "$CASE/agent"
+  if command -v setup_case > /dev/null 2>&1; then
+    (cd "$CASE/dir" && setup_case)
+  fi
+  (
+    PATH="$WORK/svcstubs:$WORK/stubs:$PATH"
+    PROBE_LOG="$CASE/probe.log"
+    TMPDIR="$CASE/tmp"
+    AGENT_UID="${AGENT_UID:-$(id -u)}"
+    export PATH PROBE_LOG TMPDIR AGENT_UID CASE
+    sh "$WORK/updater_harness.sh" "$CASE" "$2" "$3" "$WORK/updater_fn.sh" > "$CASE/out" 2>&1
+    echo "$?" > "$CASE/exit"
+  )
+  unset -f setup_case 2> /dev/null || true
+}
+svc_log() { tr '\n' '|' < "$CASE/svc.log"; }
+# The agent's state when the copy landed, '' when it did not.
+landed() { sed -n 's/^chown fivenines:fivenines .*\.pve_ceph\.conf\.new \[\(.*\)\]$/\1/p' "$CASE/chown.log" 2> /dev/null; }
+
+# Value: protects=a release switch or rollback by the background updater rewrites the copy with the agent stopped, under systemd and OpenRC;
+#   fails_when=the refresh goes, runs before the stop or after the start, or the restart is one command again;
+#   why_new=the updater never wrote the copy (#410); seam=systemctl, rc-service and chown stubbed; no_claim=the real init systems (ci/test-updater-real.sh)
+run_restart systemd systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, systemd: stopped, written with the agent stopped, started, status 0" \
+  "$(svc_log)|$(landed)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")|$(cat "$CASE/agent")" \
+  "systemctl daemon-reload [running]|systemctl stop fivenines-agent.service [running]|systemctl start fivenines-agent.service [stopped]||stopped|$MARKER|0|running"
+check "updater, systemd: the copy is exactly the installers' one" \
+  "$(cat "$CASE/dir/pve_ceph.conf")" "$(cat "$WORK/pve8/dir/pve_ceph.conf")"
+run_restart openrc openrc "$FIXTURES/pve8_ceph.conf"
+check "updater, OpenRC: stopped, written with the agent stopped, started, status 0" \
+  "$(svc_log)|$(landed)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")|$(cat "$CASE/agent")" \
+  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent start [stopped]||stopped|$MARKER|0|running"
+
+# Value: protects=the copy is never refreshed under a running agent: a stop that fails restarts as before and leaves the copy;
+#   fails_when=the refresh runs whatever the stop said, or the agent is not restarted then;
+#   why_new=the stop is new in the updater; seam=the stop fails; no_claim=none
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+STOP_FAILS=1
+RC_STATUS=0
+export STOP_FAILS RC_STATUS
+run_restart stop_fails systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, systemd: a stop that fails: restarted, the copy left, status 0" \
+  "$(svc_log)|$(landed)|$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")|$(grep -c 'did not stop' "$CASE/out")" \
+  "systemctl daemon-reload [running]|systemctl stop fivenines-agent.service [running]|systemctl restart fivenines-agent.service [running]|||last|0|1"
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_restart openrc_stop_fails openrc "$FIXTURES/pve8_ceph.conf"
+check "updater, OpenRC: a stop that fails on a running service: restarted, the copy left" \
+  "$(svc_log)|$(landed)|$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" \
+  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent restart [running]|||last|0"
+# OpenRC may fail the stop of a service already stopped: its status says.
+RC_STATUS=3
+run_restart openrc_already_stopped openrc "$FIXTURES/pve8_ceph.conf"
+STOP_FAILS=""
+RC_STATUS=0
+check "updater, OpenRC: a service already stopped (status 3): written, started" \
+  "$(svc_log)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" \
+  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent start [running]||$MARKER|0"
+
+# Value: protects=a host without Ceph is not touched by a release switch, and a pmxcfs-served node without ceph.conf loses the copy;
+#   fails_when=the updater writes or removes anything without a reason, or a missing source fails the switch;
+#   why_new=the updater's call is new; seam=none; no_claim=none
+run_restart no_ceph systemd "$WORK/no-pve/ceph.conf"
+check "updater, no Proxmox VE: nothing touched, started, status 0" \
+  "$(ls -A "$CASE/dir")|$(mode_of "$CASE/dir")|$([ -e "$CASE/chown.log" ] && echo chowned)|$(cat "$CASE/rc")|$(cat "$CASE/agent")" "|750||0|running"
+mkdir -p "$WORK/served/pve"
+: > "$WORK/served/pve/.version"
+setup_case() { printf '%s\nold\n' "$MARKER" > pve_ceph.conf; }
+run_restart gone systemd "$WORK/served/pve/ceph.conf"
+check "updater, pmxcfs serves no ceph.conf: the copy removed, started" \
+  "$(ls -A "$CASE/dir")|$(cat "$CASE/rc")|$(cat "$CASE/agent")" "|0|running"
+
+# Value: protects=a deadlocked pmxcfs never stops a release switch: the copy is left, the agent started within the bound;
+#   fails_when=the updater waits on the probe or treats it as a failure;
+#   why_new=the updater's call is new; seam=ls on PATH hangs; no_claim=a real FUSE deadlock
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+PROBE_HANGS=1
+export PROBE_HANGS
+STARTED=$(date +%s)
+run_restart stalled systemd "$FIXTURES/pve8_ceph.conf"
+TOOK=$(( $(date +%s) - STARTED ))
+PROBE_HANGS=""
+check "updater, a probe that never answers: the copy left, started, status 0, within the bound" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")|$(cat "$CASE/agent")|$([ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")" \
+  "last|1|0|running|bounded"
+
+# Value: protects=a config directory left root's (no agent can run) is reported as such (2), the agent still started; one whose claim never changed it is not;
+#   fails_when=the give-back's failure is ignored, the agent is left stopped, or a refused chown on an untouched directory fails the switch;
+#   why_new=the updater's handling of it is new; seam=chown fails, $AGENT_UID names another owner; no_claim=the rollback that follows (ci/test-updater.sh)
+CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_giveback[^ ]*/dir$'
+AGENT_UID=99999
+export CHOWN_FAILS AGENT_UID
+run_restart giveback_fails systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, the directory not given back: status 2, said, the agent started" \
+  "$(cat "$CASE/rc")|$(grep -c 'error: .*is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "2|1|running"
+AGENT_UID=""
+run_restart giveback_fails_untouched systemd "$FIXTURES/pve8_ceph.conf"
+CHOWN_FAILS=""
+check "updater, a give-back refused on a directory still the account's: status 0" \
+  "$(cat "$CASE/rc")|$(grep -c 'is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "0|0|running"
+START_FAILS=1
+export START_FAILS
+run_restart start_fails systemd "$FIXTURES/pve8_ceph.conf"
+START_FAILS=""
+check "updater, a start that fails: status 1" "$(cat "$CASE/rc")|$(cat "$CASE/agent")" "1|stopped"
+
+# Value: protects=a signal while the agent is stopped (the updater's unit stopped) never leaves it stopped: started first, then the run ends;
+#   fails_when=the signal's hold goes, or the run goes on after it;
+#   why_new=the stop is new in the updater; seam=chown of the copy sends TERM to the updater's shell; no_claim=SIGKILL
+SEND_TERM=1
+export SEND_TERM
+run_restart signalled systemd "$FIXTURES/pve8_ceph.conf"
+SEND_TERM=""
+check "updater, TERM while the agent is stopped: started, then the run ends (status 1)" \
+  "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$([ -e "$CASE/rc" ] && echo returned)|$(mode_of "$CASE/dir")" "running|1||750"
+
+# Value: protects=the updater restarts the agent through restart_agent at a switch and at a rollback, and a directory no agent can use fails the switch rather than being judged against the release;
+#   fails_when=a switch or a rollback restarts the service directly again, or the status 2 is dropped;
+#   why_new=the call sites are new; seam=none; no_claim=what the run does (ci/test-updater.sh)
+# shellcheck disable=SC2016 # the patterns are the script's own text
+check "updater: a switch restarts through restart_agent, and a directory no agent can use fails it" \
+  "$(in_order "$ROOT/fivenines_updater.sh" 'switch_to_target() {' 'restart_agent || sw_rc=$?' \
+    'if [ "$sw_rc" = "2" ]; then' 'return 1' 'start_health_window' 'J_PHASE=restarted')" "yes"
+check "updater: a rollback restarts through restart_agent" \
+  "$(in_order "$ROOT/fivenines_updater.sh" 'roll_back() {' 'if ! restart_agent; then' \
+    'the next run tries again' 'await_health')" "yes"
+
 else
 
 # ---------------------------------------------------------------------------
