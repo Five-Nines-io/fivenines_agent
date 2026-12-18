@@ -882,9 +882,9 @@ class _JbodPairs:
 
     def _same(self, sd, mega, wwns, serials):
         """Whether two disks read this pass are one drive: the same world
-        wide name, held by no third disk read this pass; else, when the
-        names are both absent, both placeholders or held by a third disk,
-        the same serial number on the same terms."""
+        wide name, held by no third disk read this pass; else, when either
+        has none (absent or a placeholder) or the name is held by a third
+        disk, the same serial number on the same terms."""
         sd_wwn, sd_serial = self.identities[sd]
         mega_wwn, mega_serial = self.identities[mega]
         if sd_wwn and mega_wwn:
@@ -1067,16 +1067,15 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
     little is left before it to start the smartctl read.
 
     facts, when given, is filled once the read succeeded with what the JBOD
-    dedup (#385, see _JbodPairs) needs and the entry never ships: "info"
-    (smartctl printed the INFORMATION section), "wwn" and "serial" (the
-    drive's own identity, see _disk_identity) and "volume" (smartctl refused
-    the device as a MegaRAID or PERC virtual disk). A read that failed fills
-    nothing.
+    dedup (#385, see _JbodPairs) needs and the entry never ships: "wwn" and
+    "serial" (the drive's own identity, read from the INFORMATION section,
+    see _disk_identity) and "volume" (smartctl refused the device as a
+    MegaRAID or PERC virtual disk). A read that failed fills nothing.
     """
     timeout = _timeout(deadline)
     if timeout is None:
         return None
-    read_facts = {"info": False, "wwn": None, "serial": None, "volume": False}
+    read_facts = {"wwn": None, "serial": None, "volume": False}
     try:
         results = {
             "device": device.name
@@ -1101,7 +1100,6 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
                 read_facts["volume"] = True
             if "=== START OF INFORMATION SECTION ===" in stats:
                 current_section = "info"
-                read_facts["info"] = True
                 continue
             elif "=== START OF SMART DATA SECTION ===" in stats:
                 found_section = True

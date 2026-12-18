@@ -3059,8 +3059,10 @@ def _jbod_host(monkeypatch, scan=JBOD_SCAN, hosts=None):
     """A PERC host whose reads a test changes pass by pass: returns run(reads)
     running one health pass (reads as _jbod_reads returns them) and giving
     [(device, verdict or None)], the entries kept in host.entries. sysfs puts
-    every /dev/sdX on SCSI host 0 unless hosts says otherwise."""
+    every /dev/sdX on SCSI host 0 unless hosts says otherwise. Each host is a
+    new agent process: nothing remembered from an earlier host."""
     hosts = {"sda": 0, "sdb": 0, "sdc": 0} if hosts is None else hosts
+    monkeypatch.setattr(smart_storage, "_jbod", smart_storage._JbodPairs())
     current = {}
 
     def answer(target):
@@ -3356,6 +3358,8 @@ def test_a_sysfs_read_that_does_not_answer_merges_nothing_and_is_not_repeated(
     monkeypatch.setattr(smart_storage, "_scsi_host", blocked)
     started = time.monotonic()
     first = host.run()
+    # gstack-timing-ok: the bound is the contract (the pass never waits for a
+    # blocked sysfs read: 0.2s timeout, 5s block, 1s bound)
     assert time.monotonic() - started < 1
     assert [name for name, _ in first] == UNMERGED_NAMES
     assert any(
@@ -3557,23 +3561,123 @@ def test_after_a_restart_an_sdx_ships_no_passed_until_its_twin_was_read(monkeypa
         _jbod_reads(m0=READ_FAILED, sdb=FAILED_SATA_SSD)
     )
 
+    # sdb is another drive than any behind the controller: bus0-megaraid0
+    # reads a third identity with no verdict, so it is no twin; every other
+    # disk on that host has a verdict.
     host = _jbod_host(monkeypatch)
-    host.run(_jbod_reads(m0=READ_FAILED, m2=READ_FAILED, sdb=RAID_MEMBER))
-    host.run(
-        _jbod_reads(
-            m0=_jbod_output("sata_ssd_no_identity.out").replace(
-                "[No Information Found]", "TESTSERIAL000099"
-            ),
-            sdb=RAID_MEMBER,
-            m2=READ_FAILED,
-        )
+    another = RAID_MEMBER.replace("000000011", "000000012").replace(
+        "TESTSERIAL000011", "TESTSERIAL000012"
     )
-    assert ("sdb", "PASSED") in host.run(
-        _jbod_reads(m0=READ_FAILED, m2=READ_FAILED, sdb=RAID_MEMBER)
+    third = "\n".join(
+        line
+        for line in _jbod_output("sata_ssd_no_identity.out")
+        .replace("[No Information Found]", "TESTSERIAL000099")
+        .splitlines()
+        if not line.startswith("SMART overall-health")
     )
+    assert ("sdb", "PASSED") in host.run(_jbod_reads(sdb=another, m0=third))
 
     host = _jbod_host(monkeypatch, hosts={"sda": 0, "sdb": 1, "sdc": 0})
     assert ("sdb", "PASSED") in host.run(_jbod_reads(m0=READ_FAILED))
+
+
+@pytest.mark.parametrize(
+    "sysfs",
+    [mock.Mock(side_effect=OSError("EIO")), lambda name: None],
+    ids=["sysfs read failed", "sysfs names no host"],
+)
+def test_after_a_restart_an_sdx_with_no_known_host_is_held(monkeypatch, sysfs):
+    """Value: protects=after a restart, a /dev/sdX whose SCSI host sysfs does
+    not give may be the twin of any disk behind the controller: while one of
+    them has had no verdict read, sdb ships none; fails_when=an unknown host
+    is read as no controller disk on it (sdb's PASSED replaces a FAILED the
+    server holds from the previous process); why_new=#385 restart hold
+    (ship review coverage audit G4); seam=_scsi_host; no_claim=none beyond
+    protects."""
+    host = _jbod_host(monkeypatch)
+    monkeypatch.setattr(smart_storage, "_scsi_host", sysfs)
+
+    assert ("sdb", None) in host.run(_jbod_reads(m0=READ_FAILED))
+
+
+def test_a_pair_keeps_its_verdict_when_the_scan_lists_no_controller_disk(
+    monkeypatch,
+):
+    """Value: protects=once sdb and bus0-megaraid0 are one disk with a FAILED
+    found behind the controller, a scan that lists no disk behind any
+    controller still ships sdb FAILED until a read of that path says
+    otherwise; fails_when=a host whose scan lists no controller disk skips
+    the dedup although a pair is remembered (sdb's own PASSED clears the
+    FAILED); why_new=#385 requirement 1, the early return (coverage audit
+    G1); seam=list_storage_devices; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    assert ("sdb", "FAILED!") in host.run(_jbod_reads(m0=FAILED_SATA_SSD))
+    no_controller = "".join(
+        line for line in JBOD_SCAN.splitlines(True) if "megaraid" not in line
+    )
+
+    assert ("sdb", "FAILED!") in host.run(scan_text=no_controller)
+
+
+def test_a_merge_waits_for_a_verdict_read_through_the_sdx_path(monkeypatch):
+    """Value: protects=a proven pair whose /dev/sdX read prints its identity
+    but no verdict stays two names (the server keeps what it holds for sdb)
+    and merges on the next pass with a verdict; fails_when=a merge starts
+    without a verdict read through the sdX path (the collector fails whole,
+    or a FAILED the server holds under sdb is replaced); why_new=#385
+    requirement 2, the sdX side of the merge guard (coverage audit G2);
+    seam=run_privileged; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+
+    first = host.run(_jbod_reads(sdb=NO_VERDICT_SATA))
+
+    assert ("sdb", None) in first and ("bus0-megaraid0", "PASSED") in first
+    assert ("sdb", "PASSED") in host.run()
+    assert "bus0-megaraid0" not in [name for name, _ in host.run()]
+
+
+def test_a_wwn_spelled_the_ata_or_the_scsi_way_is_one_identity():
+    """Value: protects=a SATA disk read as SCSI on one path (Logical Unit id
+    0x...) and through SAT on the other (LU WWN Device Id with spaces) holds
+    one WWN, and an all-zero WWN is none; fails_when=the 0x prefix, the
+    spaces or the case are kept (the pair is never proven) or a zero WWN is
+    an identity two different drives share (they merge); why_new=#385
+    requirement 3 (coverage audit G3, G6); seam=none; no_claim=none beyond
+    protects."""
+    scsi = smart_storage._disk_identity({"wwn": "0x500A075000000001"})
+    ata = smart_storage._disk_identity({"wwn": "5 00a075 000000001"})
+
+    assert scsi == ata == ("500a075000000001", None)
+    assert smart_storage._disk_identity({"wwn": "0x0000000000000000"}) == (None, None)
+
+
+def test_two_drives_with_a_zero_wwn_stay_two_names(monkeypatch):
+    """Value: protects=two different drives that both print an all-zero WWN
+    are not one disk; fails_when=the zero WWN counts as an identity held by
+    exactly two disks (bus0-megaraid1 is dropped with any FAILED stored under
+    it); why_new=#385 requirement 3, placeholders (coverage audit G3);
+    seam=run_privileged; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    zero = SAS_TWIN.replace("0x5000cca000000002", "0x0000000000000000")
+    other = zero.replace("TESTSERIAL000002", "TESTSERIAL000077")
+
+    names = [name for name, _ in host.run(_jbod_reads(sdc=zero, m1=other))]
+
+    assert "sdc" in names and "bus0-megaraid1" in names
+
+
+def test_a_wwn_on_one_side_only_falls_back_to_the_serial(monkeypatch):
+    """Value: protects=when one read prints a WWN and the other none, the
+    same serial number, held by no third disk, proves one drive; fails_when=
+    a merge needs a WWN on both sides (the disk stays two names); why_new=
+    #385 requirement 3, WWN then serial (coverage audit G7); seam=
+    run_privileged; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    no_wwn = _jbod_output("sas_hdd_shared_serial.out")
+
+    names = [name for name, _ in host.run(_jbod_reads(sdc=SAS_TWIN, m1=no_wwn))]
+
+    assert names == JBOD_NAMES
 
 
 def test_a_host_without_a_controller_disk_is_left_as_it_was(monkeypatch):
