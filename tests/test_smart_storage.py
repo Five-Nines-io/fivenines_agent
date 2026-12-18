@@ -3392,7 +3392,6 @@ def test_the_sysfs_read_gets_what_is_left_of_the_read_deadline(monkeypatch, cloc
     monkeypatch.setattr(smart_storage, "call_bounded", bounded)
     monkeypatch.setattr(smart_storage, "_scsi_host", lambda name: 0)
     calls = _timed_host(monkeypatch, clock, JBOD_SCAN, lambda t: (4.2, SATA_TWIN))
-    start = clock.t
 
     smart_storage._compute_storage_health()
     # Seven disk reads of 4.2s: 29.4s of the 30s, 0.6s left for sysfs.
@@ -3401,9 +3400,11 @@ def test_the_sysfs_read_gets_what_is_left_of_the_read_deadline(monkeypatch, cloc
     timeouts.clear()
     clock.t += 100
     calls = _timed_host(monkeypatch, clock, JBOD_SCAN, lambda t: (5, SATA_TWIN))
+    second = clock.t
     smart_storage._compute_storage_health()
+    # Six reads of 5s use the 30s: no sysfs read, and the pass ends in time.
     assert timeouts == []
-    assert clock.t - start - 100 <= 32 + smart_storage.READ_DEADLINE + 2
+    assert clock.t - second <= 32 + smart_storage.READ_DEADLINE + 2
 
 
 def test_sysfs_names_the_scsi_host_of_a_disk(monkeypatch):

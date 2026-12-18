@@ -954,7 +954,12 @@ class _JbodPairs:
         merged entry). When the last reads found its identity behind the
         controller, those disks are its twin; else any disk there is, but
         one whose last read found another drive (_differ). A /dev/sdX behind
-        no controller of the scan never holds one."""
+        no controller of the scan never holds one: after a restart, a FAILED
+        an earlier process found only behind the controller is replaced by
+        the sdX read when the scan lists no disk behind it (a known limit,
+        since nothing remembered survives a restart; holding every /dev/sdX
+        of a MegaRAID host instead would hold a disk whose scan never lists
+        its twin for good)."""
         e = shipped[sd]
         verdict = _verdict(e)
         host = hosts.get(sd) if hosts else None
