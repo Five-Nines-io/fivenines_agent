@@ -2916,6 +2916,8 @@ if [ "$SYSTEM_TYPE" = "unraid" ]; then
   # For UNRAID, create a symlink in /usr/local/bin for easy access
   chmod -R 755 "$AGENT_DIR"
   ln -sf "$AGENT_EXECUTABLE" /usr/local/bin/fivenines_agent
+  record_release_version "${INSTALL_DIR}/release_version" \
+    || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 else
   # The previous tree goes, the new one is root's, and the launcher at a
   # fixed path for the service is a new link (claim_install_dir made the
@@ -2927,6 +2929,12 @@ else
   # neither. A move's own interrupt trap is armed again after it.
   trap '' INT TERM HUP
   install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
+  # Its release recorded before any signal can end the run: a new tree under
+  # the previous release's record would let a later run downgrade it.
+  if [ "$tree_rc" = "0" ]; then
+    record_release_version "${INSTALL_DIR}/release_version" \
+      || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
+  fi
   if [ "$FROM_USER" = "1" ]; then
     trap 'exit_with_contact "Interrupted."' INT TERM HUP
   else
@@ -2946,9 +2954,6 @@ else
     restorecon -v "${INSTALL_DIR}/fivenines_agent" 2>/dev/null || true
   fi
 fi
-
-record_release_version "${INSTALL_DIR}/release_version" \
-  || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 
 print_success "Agent installed successfully at $AGENT_DIR"
 

@@ -1783,6 +1783,11 @@ The agent is STOPPED and could not be started again -- start it by hand:
   exit_with_error "$1"
 }
 
+# From here on, an interrupted update starts the agent again on what is
+# installed, never leaving it stopped (armed before the stop: a signal during
+# it would otherwise end the update with the agent down).
+trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
+
 # stop the agent (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   print_warning "Stopping fivenines-agent service..."
@@ -1795,9 +1800,6 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 else
   print_warning "Skipping service stop (test mode)"
 fi
-# From the stop on, an interrupted update starts the agent again on what is
-# installed, never leaving it stopped.
-trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
 
 # if the home directory of user "fivenines" is /home/fivenines (which is the old location), migrate user's home directory to /opt/fivenines
 if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
@@ -1822,6 +1824,10 @@ tree_rc=0
 trap '' INT TERM HUP
 install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
 if [ "$tree_rc" = "0" ]; then
+  # Its release recorded before any signal can end the run: a new tree under
+  # the previous release's record would let a later run downgrade it.
+  record_release_version "${INSTALL_DIR}/release_version" \
+    || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
   # The new agent is in place: an interrupt from here starts it under the
   # new definition, the previous one no longer applies.
   PREVIOUS_DEFINITION=""
@@ -1840,9 +1846,6 @@ esac
 
 # Remove old wrapper script if it exists
 rm -f "${INSTALL_DIR}/run_agent.sh"
-
-record_release_version "${INSTALL_DIR}/release_version" \
-  || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
 
 # Heal installs set up before the config dir was owned by the agent user:
 # without ownership of /etc/fivenines_agent the agent can never persist

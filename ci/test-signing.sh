@@ -790,21 +790,21 @@ check "after a failure past its stop, the update starts the agent with rc-servic
   "$(restart_agent_run openrc 0)" \
   "rc-service fivenines-agent start;|The agent is running again."
 # Value: protects=an update interrupted after the stop starts the agent again, a previous service definition it cannot keep stops the update before anything changed, and no signal cuts the tree swap short in the update or the setup;
-#   fails_when=the interrupt trap is armed after the swap or never, the definition copy failure is ignored, or the setup's install_agent_tree runs with signals live;
+#   fails_when=the interrupt trap is armed after the stop or never, the release record is written once signals are live again, the definition copy failure is ignored, or the setup's install_agent_tree runs with signals live;
 #   why_new=the ordering checks above cover only the failure paths; seam=the scripts' text, in order;
 #   no_claim=a delivered signal
 # shellcheck disable=SC2016
 check "the update keeps a copy of the previous service definition, or stops, before it stops the agent" \
   "$(in_order "$ROOT/fivenines_update.sh" 'cp -P -p "$SERVICE_DEFINITION" "${WORK_DIR}/previous-definition"' '|| exit_with_error "Could not keep a copy of $SERVICE_DEFINITION' 'install_verified_release_file "fivenines-agent.service"' 'Stopping fivenines-agent service')" "yes"
 # shellcheck disable=SC2016
-check "from the stop on, an interrupted update starts the agent again; the swap itself ignores signals" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'print_success "Agent stopped"' "trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' "trap '' INT TERM HUP" 'install_agent_tree "$TARBALL_PATH"' '  PREVIOUS_DEFINITION=""' "trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" 'print_success "Agent restarted"' 'trap - INT TERM HUP' 'Update Complete')" "yes"
+check "from before the stop on, an interrupted update starts the agent again; the swap and its release record ignore signals" \
+  "$(in_order "$ROOT/fivenines_update.sh" "trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'Stopping fivenines-agent service' 'print_success "Agent stopped"' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' "trap '' INT TERM HUP" 'install_agent_tree "$TARBALL_PATH"' '  record_release_version "${INSTALL_DIR}/release_version"' '  PREVIOUS_DEFINITION=""' "trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" 'print_success "Agent restarted"' 'trap - INT TERM HUP' 'Update Complete')" "yes"
 # shellcheck disable=SC2016
 check "restart_agent_and_exit runs to the end once a signal called it" \
   "$(sed -n '/^restart_agent_and_exit() {/,/^}/p' "$ROOT/fivenines_update.sh" | sed -n 2,4p | grep -c "trap '' INT TERM HUP")" "1"
 # shellcheck disable=SC2016
-check "the setup's tree swap ignores signals, the move's interrupt trap armed again after it" \
-  "$(in_order "$ROOT/fivenines_setup.sh" 'print_warning "Extracting agent to $INSTALL_DIR..."' "  trap '' INT TERM HUP" '  install_agent_tree "$TARBALL_PATH"' "    trap 'exit_with_contact \"Interrupted.\"' INT TERM HUP" '    trap - INT TERM HUP' '  case "$tree_rc" in')" "yes"
+check "the setup's tree swap and its release record ignore signals, the move's interrupt trap armed again after it" \
+  "$(in_order "$ROOT/fivenines_setup.sh" '  ln -sf "$AGENT_EXECUTABLE" /usr/local/bin/fivenines_agent' '  record_release_version "${INSTALL_DIR}/release_version"' 'print_warning "Extracting agent to $INSTALL_DIR..."' "  trap '' INT TERM HUP" '  install_agent_tree "$TARBALL_PATH"' '    record_release_version "${INSTALL_DIR}/release_version"' "    trap 'exit_with_contact \"Interrupted.\"' INT TERM HUP" '    trap - INT TERM HUP' '  case "$tree_rc" in')" "yes"
 # The two moves compare the release with the installation they replace too,
 # before anything of it is changed.
 # shellcheck disable=SC2016
