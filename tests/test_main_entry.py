@@ -572,24 +572,25 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
         monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
     )
 
+    handlers = []
+    # Windows has no SIGHUP.
+    expected = [(signal.SIGHUP, signal.SIG_IGN)] if hasattr(signal, "SIGHUP") else []
+
     def acquire_before_the_agent(*_args, **_kwargs):
         agent_cls.assert_not_called()
+        # SIGHUP is ignored BEFORE the wait starts.
+        assert handlers == expected
         return "held", LOCK
 
     acquire.side_effect = acquire_before_the_agent
-    handlers = []
     monkeypatch.setattr(
         main_module.signal,
         "signal",
         lambda sig, handler: handlers.append((sig, handler)),
     )
     main_module.start()
-    # A SIGHUP during the wait must not end the waiting agent (Windows has
-    # none).
-    if hasattr(signal, "SIGHUP"):
-        assert handlers == [(signal.SIGHUP, signal.SIG_IGN)]
-    else:
-        assert handlers == []
+    # A SIGHUP during the wait must not end the waiting agent.
+    assert handlers == expected
     from fivenines_agent.agent import CONFIG_DIR
     from fivenines_agent.agent_update import LOCK_WAIT
 

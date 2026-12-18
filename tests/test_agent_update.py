@@ -788,3 +788,20 @@ def test_lock_wait_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_update, "_lock_fd", lock)
     assert acquire_agent_lock(str(tmp_path), wait=30) == ("busy", None)
     assert now[0] == 130.0
+
+
+# Value: protects=a state file written through `<link>/..` lands where the
+# kernel resolves the path; fails_when=mkstemp gets the directory as spelled,
+# makes it absolute lexically and fails (or writes elsewhere), so no record
+# is ever written for such a CONFIG_DIR; why_new=Codex's third-pass finding;
+# seam=none; no_claim=Windows junctions.
+@posix_only
+def test_a_state_file_follows_the_kernels_resolution(tmp_path):
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    (tmp_path / "real" / "cfg").mkdir()
+    (tmp_path / "a").mkdir()
+    os.symlink(tmp_path / "real" / "sub", tmp_path / "a" / "link")
+    path = os.path.join(str(tmp_path / "a" / "link"), "..", "cfg", "progress")
+    assert agent_update.write_state_file(path, "a=1\n") is True
+    assert (tmp_path / "real" / "cfg" / "progress").read_bytes() == b"a=1\n"
+    assert os.listdir(tmp_path / "real" / "cfg") == ["progress"]

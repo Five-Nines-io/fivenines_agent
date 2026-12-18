@@ -817,10 +817,36 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     stop_waited=$((stop_waited + 1))
   done
   if [ -n "$still_running" ]; then
-    # It was told to stop and is still exiting: aborting here would leave no
-    # agent once it has. The new agent waits for its agent.lock (LOCK_WAIT in
-    # agent_update.py) before it starts.
-    print_warning "The agent has not exited after 60 seconds; the new one waits for it"
+    # Told to stop 60 seconds ago and still there: killed, as systemd does
+    # after its stop timeout. Going on beside it would run two agents (one
+    # older than agent.lock does not wait for it), and stopping here would
+    # leave none once it exits. Only a process running one of this
+    # installation's binaries is killed (/proc/PID/exe, readable for the
+    # user's own processes alone), never one matched by its command line.
+    for pid in $still_running; do
+      case "$(readlink -f "/proc/$pid/exe" 2> /dev/null)" in
+        "$install_home"/fivenines-agent-*/fivenines-agent-*) kill -KILL "$pid" 2> /dev/null || true ;;
+      esac
+    done
+    kill_waited=0
+    while [ "$kill_waited" -lt 10 ]; do
+      left=""
+      for pid in $still_running; do
+        if kill -0 "$pid" 2> /dev/null; then
+          left="$left $pid"
+        fi
+      done
+      [ -z "$left" ] && break
+      sleep 1
+      kill_waited=$((kill_waited + 1))
+    done
+    if [ -n "$left" ]; then
+      # Stuck in the kernel: the new agent waits for its agent.lock
+      # (LOCK_WAIT in agent_update.py) before it starts.
+      print_warning "The agent (PID:$left) did not exit after 60 seconds and a SIGKILL; the new one waits for it"
+    else
+      print_warning "The agent did not exit within 60 seconds and was killed"
+    fi
   else
     print_success "Agent stopped"
   fi

@@ -145,7 +145,10 @@ def write_state_file(path, content):
     try:
         fd, tmp_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(path)}.{TEMP_TAG}.",
-            dir=os.path.dirname(path),
+            # Resolved: mkstemp makes its directory absolute lexically, so a
+            # `..` after a symbolic link would put the temp file elsewhere
+            # than the kernel resolves `path` (and os.replace would fail).
+            dir=os.path.realpath(os.path.dirname(path)),
         )
         with os.fdopen(fd, "wb") as f:
             # mkstemp made it 0600 already; a refused fchmod (an SELinux
