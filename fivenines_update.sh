@@ -1289,6 +1289,17 @@ install_updater_files() {
         print_warning "${iuf_dir} is not a directory, or ${iuf_conf} not a regular file: installing without automatic updates."
         return 2
     fi
+    # The launcher is a link, the single binary of the oldest releases (moved
+    # aside below), or nothing. A directory there, or one at the name it is
+    # moved to, may be another account's (releases before 1.24 gave
+    # /opt/fivenines to the agent account): never root's rm -rf here; the
+    # install without the updater replaces it as before.
+    iuf_launcher="${INSTALL_DIR}/fivenines_agent"
+    if { [ -e "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ] && [ ! -f "$iuf_launcher" ]; } \
+        || { [ -e "${iuf_launcher}.legacy" ] && [ ! -L "${iuf_launcher}.legacy" ] && [ ! -f "${iuf_launcher}.legacy" ]; }; then
+        print_warning "${iuf_launcher} (or ${iuf_launcher}.legacy) is not a file nor a link: installing without automatic updates."
+        return 2
+    fi
     iuf_src="${WORK_DIR}/updater-files"
     rm -rf "$iuf_src"
     mkdir "$iuf_src" || return 1
@@ -1314,6 +1325,22 @@ install_updater_files() {
     elif command -v rc-service > /dev/null 2>&1 && [ -d /etc/init.d ]; then
         set -- "$@" "fivenines-agent-updater.openrc /etc/init.d/fivenines-agent-updater 755"
     fi
+    # Never an older updater than the active one (the one a committed release
+    # installed, recorded root-only in its state): a switch back to an older
+    # release keeps it, and so does a manual install of one. Unknown versions
+    # (a custom URL, no record) replace it as before.
+    iuf_active=""
+    iuf_record=/var/lib/fivenines-updater/updater_version
+    if [ -f "$iuf_record" ] && [ ! -L "$iuf_record" ] \
+        && [ "$(stat -c %u "$iuf_record" 2> /dev/null)" = "0" ]; then
+        iuf_active=$(sed -n 's/^version=//p' "$iuf_record" 2> /dev/null | head -n 1)
+    fi
+    if [ -f "${iuf_dir}/fivenines_updater.sh" ] && is_release_version "$iuf_active" \
+        && is_release_version "${RELEASE_VERSION:-}" \
+        && release_version_older "$RELEASE_VERSION" "$iuf_active"; then
+        print_warning "The active updater (${iuf_active}) is newer than this release's (${RELEASE_VERSION}): kept."
+        set --
+    fi
     iuf_saved="${WORK_DIR}/updater-previous"
     rm -rf "$iuf_saved"
     mkdir "$iuf_saved" || return 1
@@ -1326,7 +1353,11 @@ install_updater_files() {
             return 1
         fi
         if [ -f "$2" ] && [ ! -L "$2" ]; then
-            cp "$2" "${iuf_saved}/$1" || return 1
+            if ! cp "$2" "${iuf_saved}/$1"; then
+                print_error "Could not keep a copy of $2."
+                restore_updater_files
+                return 1
+            fi
         fi
         IUF_SAVED="${IUF_SAVED}$1 $2 $3
 "
@@ -1367,14 +1398,15 @@ install_updater_files() {
             return 1
         fi
     fi
-    # The launcher is a link, or nothing: anything else there (the single
-    # binary of the oldest releases, a directory) is moved aside, in a
+    # The single binary of the oldest releases is moved aside, in a
     # directory root's alone (claim_install_dir), and put back should the
     # updater not install the release (restore_legacy_launcher).
-    iuf_launcher="${INSTALL_DIR}/fivenines_agent"
-    if [ -e "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ]; then
-        rm -rf "${iuf_launcher}.legacy" || return 1
-        mv "$iuf_launcher" "${iuf_launcher}.legacy" || return 1
+    if [ -f "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ]; then
+        if ! rm -f "${iuf_launcher}.legacy" || ! mv "$iuf_launcher" "${iuf_launcher}.legacy"; then
+            print_error "Could not move ${iuf_launcher} aside."
+            restore_updater_files
+            return 1
+        fi
         IUF_LEGACY="${iuf_launcher}.legacy"
     fi
     return 0
@@ -1409,9 +1441,13 @@ restore_updater_files() {
 # Put the single-binary launcher install_updater_files moved aside back, when
 # the updater installed nothing in its place.
 restore_legacy_launcher() {
-    if [ -n "${IUF_LEGACY:-}" ] && [ -e "$IUF_LEGACY" ] \
-        && [ ! -e "${INSTALL_DIR}/fivenines_agent" ] && [ ! -L "${INSTALL_DIR}/fivenines_agent" ]; then
-        mv "$IUF_LEGACY" "${INSTALL_DIR}/fivenines_agent" || return 1
+    # Back where it was when the launcher is absent, or the updater's
+    # rollback left it a link to the moved binary.
+    if [ -n "${IUF_LEGACY:-}" ] && [ -f "$IUF_LEGACY" ] && [ ! -L "$IUF_LEGACY" ] \
+        && { { [ ! -e "${INSTALL_DIR}/fivenines_agent" ] && [ ! -L "${INSTALL_DIR}/fivenines_agent" ]; } \
+            || { [ -L "${INSTALL_DIR}/fivenines_agent" ] \
+                && [ "$(readlink "${INSTALL_DIR}/fivenines_agent")" = "$IUF_LEGACY" ]; }; }; then
+        mv -f "$IUF_LEGACY" "${INSTALL_DIR}/fivenines_agent" || return 1
     fi
     IUF_LEGACY=""
 }
@@ -1829,7 +1865,7 @@ if [ "$UPDATER_RC" = "0" ]; then
   fi
   rm -f "$TARBALL_PATH" "${INSTALL_DIR}/run_agent.sh"
   if [ -n "${IUF_LEGACY:-}" ]; then
-    rm -rf "$IUF_LEGACY"
+    rm -f "$IUF_LEGACY"
   fi
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     start_updater_units || print_warning "Could not start the updater's units: automatic updates wait for the next boot."

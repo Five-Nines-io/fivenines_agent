@@ -1656,7 +1656,7 @@ rollback_run() {
     CREATED_INSTALL_DIR=0
     CREATED_ACCOUNT=0
     CREATED_GROUP=0
-    CREATED_UPDATER=0
+    CREATED_UPDATER=""
     case "$1" in
       imported | created | stuck | broken | unloaded | broken219 | notbooted | openrc-*)
         IMPORTED_STATE_FILES=" TOKEN MACHINE_ID"
@@ -1689,7 +1689,7 @@ rollback_run() {
       CREATED_INSTALL_DIR=1
       CREATED_ACCOUNT=1
       CREATED_GROUP=1
-      CREATED_UPDATER=1
+      CREATED_UPDATER=" $MOVE/rblibexec $MOVE/rbstate $MOVE/rbuconf"
       mkdir -p "$MOVE/rblibexec" "$MOVE/rbstate"
       : > "$MOVE/rbuconf"
     fi
@@ -3886,13 +3886,16 @@ for _f in fivenines_updater.sh fivenines-agent-updater.service fivenines-agent-u
   printf 'new %s\n' "$_f" > "$UPD/src/fivenines-agent-linux-amd64/updater/$_f"
 done
 ( cd "$UPD/src" && tar -czf "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 )
-sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p' "$COMMON" \
+sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
   | sed "s|/usr/local/libexec/fivenines|$UPD/libexec|g;s|/etc/fivenines_updater.conf|$UPD/conf|g
+         s|/var/lib/fivenines-updater|$UPD/state|g
          s|/etc/systemd/system|$UPD/units|g;s|/run/systemd/system|$UPD/run-systemd|g" > "$UPD/fns.sh"
 # Runs it in a fresh scratch: $1 the setting (0, 1, keep), $2 what was there
 # (none, or old: an updater, a unit and enabled=1), $3 the launcher (link or
-# file); then $4 restore: the restore helpers run, as an installer does when
-# the updater installed nothing. Prints its status, the conf's enabled line,
+# file, or dir); then $4 restore: the restore helpers run, as an installer
+# does when the updater installed nothing (rolledback: after the updater's
+# rollback left the launcher a link to the moved binary); $5 the active
+# updater's recorded version, $6 the release's. Prints its status, the conf's enabled line,
 # the active updater's and the .path unit's first line, and the launcher.
 upd_run() {
   (
@@ -3906,8 +3909,15 @@ upd_run() {
     print_warning() { :; }
     # shellcheck disable=SC2317,SC2329
     systemctl() { :; }
-    rm -rf "${UPD:?}/libexec" "${UPD:?}/units" "${UPD:?}/conf" "${UPD:?}/opt" "${UPD:?}/work" "${UPD:?}/run-systemd"
-    mkdir -p "$UPD/units" "$UPD/opt" "$UPD/work" "$UPD/run-systemd"
+    # The record is root's (not run as root here).
+    # shellcheck disable=SC2317,SC2329
+    stat() { echo 0; }
+    rm -rf "${UPD:?}/libexec" "${UPD:?}/units" "${UPD:?}/conf" "${UPD:?}/opt" "${UPD:?}/work" "${UPD:?}/run-systemd" "${UPD:?}/state"
+    mkdir -p "$UPD/units" "$UPD/opt" "$UPD/work" "$UPD/run-systemd" "$UPD/state"
+    if [ -n "${5:-}" ]; then
+      printf 'version=%s\n' "$5" > "$UPD/state/updater_version"
+    fi
+    RELEASE_VERSION="${6:-}"
     if [ "$2" = old ]; then
       mkdir -p "$UPD/libexec"
       printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
@@ -3916,6 +3926,8 @@ upd_run() {
     fi
     if [ "$3" = file ]; then
       printf 'single binary\n' > "$UPD/opt/fivenines_agent"
+    elif [ "$3" = dir ]; then
+      mkdir "$UPD/opt/fivenines_agent"
     else
       ln -s "$UPD/opt/releases/x" "$UPD/opt/fivenines_agent"
     fi
@@ -3926,12 +3938,17 @@ upd_run() {
     . "$UPD/fns.sh"
     rc=0
     install_updater_files "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 "$1" || rc=$?
-    if [ "${4:-}" = restore ]; then
+    if [ "${4:-}" = rolledback ]; then
+      ln -s "$UPD/opt/fivenines_agent.legacy" "$UPD/opt/fivenines_agent"
+    fi
+    if [ "${4:-}" = restore ] || [ "${4:-}" = rolledback ]; then
       restore_updater_files
       restore_legacy_launcher
     fi
     launcher="link"
-    if [ -f "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
+    if [ -d "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
+      launcher="dir"
+    elif [ -f "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
       launcher="file:$(cat "$UPD/opt/fivenines_agent")"
     elif [ ! -e "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
       launcher="none:$(cat "$UPD/opt/fivenines_agent.legacy" 2>/dev/null)"
@@ -3952,6 +3969,54 @@ check "a single-binary launcher is moved aside, not removed" \
 check "a release the updater did not install leaves the active updater, its units and the launcher as they were" \
   "$(upd_run keep old file restore)|$(head -n 1 "$UPD/units/fivenines-agent-updater.timer")" \
   "0|enabled=1|old updater||file:single binary|old timer"
+check "the single binary comes back over the link the updater's rollback left" \
+  "$(upd_run keep old file rolledback | cut -d'|' -f5)" "file:single binary"
+check "an older release keeps the active updater and its units" \
+  "$(upd_run keep old link "" 1.31.0 1.30.0)" "0|enabled=1|old updater||link"
+check "a newer release replaces the active updater" \
+  "$(upd_run keep old link "" 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
+check "a directory at the launcher's name: installed without the updater, nothing written" \
+  "$(upd_run keep none dir)" "2||||dir"
+
+echo ""
+echo "=== fivenines_uninstall.sh: the setup lock --from-system already holds ==="
+# take_uninstall_lock and setup_lock_script from the uninstaller, the lock's
+# paths rewritten into a scratch directory.
+ULK="$WORK/uninstlock"
+rm -rf "$ULK"
+mkdir -p "$ULK/run" "$ULK/etc"
+sed -n '/^setup_lock_script()/,/^}/p;/^take_uninstall_lock()/,/^}/p' "$ROOT/fivenines_uninstall.sh" \
+  | sed "s|/run|$ULK/run|g;s|/etc/fivenines_setup.lock|$ULK/etc/fivenines_setup.lock|g" > "$ULK/fns.sh"
+# $1 the lock's holder (none: no lock), $2 FIVENINES_LOCK_HOLDER. Prints the
+# status, what the lock names after, and whether this run took it.
+ulk_run() {
+  (
+    rm -f "$ULK/run/fivenines_setup.lock" "$ULK/run/fivenines_setup.lock.takeover"
+    if [ "$1" != none ]; then
+      ln -s "$1" "$ULK/run/fivenines_setup.lock"
+    fi
+    FIVENINES_LOCK_HOLDER="$2"
+    # shellcheck source=/dev/null
+    . "$ULK/fns.sh"
+    rc=0
+    take_uninstall_lock || rc=$?
+    taken=no
+    if [ -n "$lock_out" ] && [ "$rc" -eq 0 ]; then
+      taken=yes
+    fi
+    printf '%s|%s|%s' "$rc" "$(readlink "$ULK/run/fivenines_setup.lock")" "$taken"
+  )
+}
+# A live holder: this shell's own parent stands for the move.
+ULK_HOLDER=$$
+check "the lock the move holds, named by FIVENINES_LOCK_HOLDER: used, left to the move" \
+  "$(ulk_run "$ULK_HOLDER" "$ULK_HOLDER" | sed "s/|$ULK_HOLDER|/|holder|/")" "0|holder|no"
+check "a holder FIVENINES_LOCK_HOLDER does not name: refused, the lock left" \
+  "$(ulk_run "$ULK_HOLDER" 1 | sed "s/|$ULK_HOLDER|/|holder|/")" "1|holder|no"
+check "a live installer's lock, with no holder named: refused" \
+  "$(ulk_run "$ULK_HOLDER" "" | cut -d'|' -f1)" "1"
+check "no lock and no holder named: the uninstaller takes it" \
+  "$(ulk_run none "" | cut -d'|' -f1,3)" "0|yes"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

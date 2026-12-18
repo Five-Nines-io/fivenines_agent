@@ -158,12 +158,36 @@ fi
 # (an installer, the updater's --update-now or --install-tarball) is not
 # removed from under itself. An automatic run was stopped with its units
 # above, so its lock is a dead one, which setup_lock_script takes over.
+# fivenines_setup_user.sh --from-system holds the lock itself while it runs
+# this script as root, and names its PID in FIVENINES_LOCK_HOLDER: checked
+# against the lock, not believed (only root runs this script, so only root
+# can name a holder).
+take_uninstall_lock() {
+  SETUP_LOCK=""
+  if [ -n "${FIVENINES_LOCK_HOLDER:-}" ]; then
+    for tul_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
+      if [ "$(readlink "$tul_path" 2> /dev/null)" = "$FIVENINES_LOCK_HOLDER" ]; then
+        lock_out=""
+        return 0
+      fi
+    done
+    lock_out="held by another"
+    return 1
+  fi
+  lock_rc=0
+  lock_out=$(sh -c "$(setup_lock_script)" sh "$$") || lock_rc=$?
+  return "$lock_rc"
+}
+
 SETUP_LOCK=""
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   lock_rc=0
-  lock_out=$(sh -c "$(setup_lock_script)" sh "$$") || lock_rc=$?
+  take_uninstall_lock || lock_rc=$?
   if [ "$lock_rc" -ne 0 ]; then
     case "$lock_out" in
+      "held by another")
+        echo "ERROR: The process FIVENINES_LOCK_HOLDER names does not hold the setup lock. Nothing was removed."
+        ;;
       [0-9]*" /"*)
         echo "ERROR: A fivenines installer or update runs (PID ${lock_out%% *}, ${lock_out#* }): wait for it to end and re-run. Nothing was removed."
         ;;

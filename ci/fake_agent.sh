@@ -5,7 +5,7 @@
 # every send acked; answer: every send refused by the API; network: no send
 # reaches the API; idle: the server switched it off; crash: exits at once;
 # crashtick: one tick, then exits; hourly: one tick and its send, then the
-# next an hour on; hang: never reports) and FAKE_CHECK_FAIL (--check-imports
+# next an hour on; slow: every send acked, a tick every 10 s; hang: never reports) and FAKE_CHECK_FAIL (--check-imports
 # fails).
 parent="$1"
 shift
@@ -36,9 +36,10 @@ case "$behavior" in
     hang) exec sleep 100000 ;;
 esac
 interval="$tick"
-if [ "$behavior" = hourly ]; then
-    interval=3600
-fi
+case "$behavior" in
+    hourly) interval=3600 ;;
+    slow) interval=10 ;;
+esac
 ticks=0
 idle=0
 ok=0
@@ -51,7 +52,7 @@ while :; do
         *) ticks=$((ticks + 1)) ;;
     esac
     case "$behavior" in
-        healthy | hourly) ok=$((ok + 1)) ;;
+        healthy | hourly | slow) ok=$((ok + 1)) ;;
         answer) answer=$((answer + 1)) ;;
         network) network=$((network + 1)) ;;
     esac

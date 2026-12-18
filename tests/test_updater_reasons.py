@@ -19,9 +19,11 @@ with open(
 ) as _f:
     CONTRACT = json.load(_f)["payload_contract"]["last"]
 
+# A case arm (`answer) J_REASON=api_error ;;`) ends with ;;, so an
+# assignment may be followed by it.
 _PATTERNS = [
-    r'FAIL_REASON="?([a-z][a-z_]*)"?$',
-    r'J_REASON="?([a-z][a-z_]*)"?$',
+    r'FAIL_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
+    r'J_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
     r'refuse "\$TARGET" "\$hr_live" ([a-z][a-z_]*)$',
     r'last_record "\$J_TARGET" "\$J_FROM" failed ([a-z][a-z_]*)$',
 ]
@@ -44,6 +46,11 @@ def test_the_updater_writes_the_reasons_the_server_gates_on():
         "version_mismatch",
         "signature",
         "hash",
+        "api_error",
+        "crash_loop",
+        "health_timeout",
+        "interrupted",
+        "disk_space",
     } <= _updater_reasons()
 
 

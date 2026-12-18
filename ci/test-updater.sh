@@ -131,6 +131,7 @@ make_updater() {
         -e "s|^INSTALL_DIR=.*|INSTALL_DIR=$INSTALL|" \
         -e "s|^RELEASES_DIR=.*|RELEASES_DIR=$INSTALL/releases|" \
         -e "s|^LAUNCHER=.*|LAUNCHER=$INSTALL/fivenines_agent|" \
+        -e "s|^LEGACY_LAUNCHER=.*|LEGACY_LAUNCHER=$INSTALL/fivenines_agent.legacy|" \
         -e "s|^ACTIVE_DIR=.*|ACTIVE_DIR=$SBX/libexec|" \
         -e "s|^ACTIVE_UPDATER=.*|ACTIVE_UPDATER=$SBX/libexec/fivenines_updater.sh|" \
         -e "s|^UPDATER_CONF=.*|UPDATER_CONF=$SBX/etc/fivenines_updater.conf|" \
@@ -142,7 +143,7 @@ make_updater() {
         -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
         -e "s|^HEALTH_MIN=.*|HEALTH_MIN=8|" \
-        -e "s|^HEALTH_MAX=.*|HEALTH_MAX=8|" \
+        -e "s|^HEALTH_MAX=.*|HEALTH_MAX=20|" \
         -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
@@ -324,8 +325,8 @@ DIAG
 sh "$SBX/diag.sh" 2>&1 | sed 's/^/    /'
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 hang" \
     "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
-    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
-    "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 hourly"; do
+    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
+    "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -553,6 +554,16 @@ check "crash at committed: the run died there" "grep -q '^phase=committed' '$STA
 run_updater
 check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
 
+echo "=== an installer over a switch never judged ==="
+: > "$SBX/crash_at_restarted"
+request 1.44.6
+run_updater
+check "crash at restarted, again: the run died there" "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.44.6 ]"
+rm -f "$CFG/update_request"
+cp "$MIRROR/r2/v1.44.6/$BIN.tar.gz" "$SBX/b.tar.gz"
+run_updater --install-tarball "$SBX/b.tar.gz" --version 1.44.6
+check "the installer puts the previous release back first, then judges the switch" "grep -q 'never judged: rolling back before the install' '$SBX/last.log' && live_is 1.44.6 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.6 ]"
+
 echo "=== a release tree another account put there ==="
 # Releases before the updater gave /opt/fivenines to the agent account, which
 # could leave a tree at a release's future name.
@@ -572,10 +583,17 @@ run_updater
 check "1.45.1 exits after each tick: rolled back, crash_loop" "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed'"
 check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
 
-echo "=== a host collecting hourly ==="
+echo "=== a longer interval widens the window ==="
+# The window opens for the previous agent's interval (8 s here); the new one
+# reports a tick every 10 s, so its second tick comes only in the widened one.
 request 1.45.2
 run_updater
-check "one tick and its send judge a host whose window holds no second" "live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ]"
+check "the window widens to the new interval: installed" "live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ]"
+
+echo "=== a host collecting hourly ==="
+request 1.45.3
+run_updater
+check "one tick and its send judge a host whose window holds no second" "live_is 1.45.3 && [ \"\$(status_of last_result)\" = installed ]"
 
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do
@@ -595,6 +613,18 @@ for owner in fivenines root; do
     check "legacy -> 1.30.1 installed" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ]"
     check "the legacy tree ($owner's) is removed once committed" "[ ! -e '$INSTALL/$BIN' ]"
 done
+
+echo "=== the single binary of the oldest releases ==="
+# The installer moved it aside (install_updater_files): no launcher, but
+# something to roll back to, so the switch is judged.
+reset_sandbox
+cp "$FAKE_BIN" "$INSTALL/fivenines_agent.legacy"
+cp "$SRC/ci/fake_agent.sh" "$INSTALL/fake_agent.sh"
+printf '1.29.8\n' > "$INSTALL/FAKE_VERSION"
+printf 'healthy\n' > "$INSTALL/FAKE_BEHAVIOR"
+request 1.30.2
+run_updater
+check "a failing release rolls back to the moved single binary" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/fivenines_agent.legacy' ] && [ \"\$(running_version)\" = 1.29.8 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

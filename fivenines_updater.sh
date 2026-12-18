@@ -42,6 +42,8 @@
 INSTALL_DIR=/opt/fivenines
 RELEASES_DIR=/opt/fivenines/releases
 LAUNCHER=/opt/fivenines/fivenines_agent
+# Where the installers move the single binary of the oldest releases.
+LEGACY_LAUNCHER=/opt/fivenines/fivenines_agent.legacy
 ACTIVE_DIR=/usr/local/libexec/fivenines
 ACTIVE_UPDATER=/usr/local/libexec/fivenines/fivenines_updater.sh
 UPDATER_CONF=/etc/fivenines_updater.conf
@@ -72,8 +74,10 @@ CRASH_PIDS_MAX=3
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
-# Free space (KB) a download needs where it lands, checked before it starts.
+# Free space (KB) a download needs where it lands, checked before it starts;
+# the download itself is capped at what is free there less DOWNLOAD_SPARE_KB.
 DOWNLOAD_ROOM_KB=307200
+DOWNLOAD_SPARE_KB=51200
 SMALL_CAP=65536
 # A new retry nonce is honoured at most once an hour; a signature, hash or
 # VERSION refusal is retried after an hour; a failed download after a
@@ -608,6 +612,13 @@ live_target() {
     readlink "$LAUNCHER" 2> /dev/null
 }
 
+# No launcher yet, but the installer moved the single binary of the oldest
+# releases aside (install_updater_files): there is something to roll back to.
+legacy_launcher() {
+    [ ! -e "$LAUNCHER" ] && [ ! -L "$LAUNCHER" ] \
+        && [ -f "$LEGACY_LAUNCHER" ] && [ ! -L "$LEGACY_LAUNCHER" ]
+}
+
 # The release directory a launcher target names, or nothing for a target
 # outside releases/ (the layout before the updater).
 release_dir_of() {
@@ -1062,9 +1073,9 @@ stage_tarball() {
         FAIL_REASON="hash"
         return 1
     fi
-    st_staging="${RELEASES_DIR}/.staging-${st_sha}"
-    rm -rf "${st_staging:?}"
-    if ! mkdir "$st_staging" || ! chmod 700 "$st_staging"; then
+    # A name root makes now (mktemp): one another account left in releases/
+    # is never root's rm -rf.
+    if ! st_staging=$(mktemp -d "${RELEASES_DIR}/.staging-XXXXXXXX") || ! chmod 700 "$st_staging"; then
         FAIL_RESULT=failed
         FAIL_REASON=disk_space
         return 1
@@ -1101,11 +1112,12 @@ stage_tarball() {
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
+        # No version at all may be the host (a timeout under load, as_agent):
+        # retried after the backoff, not held against the release.
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
         FAIL_REASON=version_mismatch
-        FAIL_BINARY=1
         return 1
     fi
     if [ -n "${2:-}" ] && [ "$st_version" != "$2" ]; then
@@ -1139,8 +1151,39 @@ stage_tarball() {
     STAGED_DIR="${st_version}-${st_sha}"
     STAGED_VERSION="$st_version"
     if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
-        # The same build is live (a re-run): kept, not replaced under it.
-        rm -rf "${st_staging:?}"
+        if [ "$MODE" != "install" ]; then
+            # The same build is live: kept, not replaced under it.
+            rm -rf "${st_staging:?}"
+            return 0
+        fi
+        # An installer re-installs the live build: the tree just checked
+        # replaces it (a damaged copy is repaired), the old one renamed out
+        # of the way first, then removed.
+        if ! st_aside=$(mktemp -d "${RELEASES_DIR}/.replaced-XXXXXXXX"); then
+            rm -rf "${st_staging:?}"
+            FAIL_RESULT=failed
+            FAIL_REASON=disk_space
+            return 1
+        fi
+        st_old="${st_aside}/tree"
+        if ! mv "${RELEASES_DIR}/${STAGED_DIR}" "$st_old"; then
+            rmdir "$st_aside" 2> /dev/null
+            rm -rf "${st_staging:?}"
+            log "could not replace ${RELEASES_DIR}/${STAGED_DIR}"
+            FAIL_RESULT=failed
+            FAIL_REASON=disk_space
+            return 1
+        fi
+        if ! mv "$st_staging" "${RELEASES_DIR}/${STAGED_DIR}" \
+            || ! chmod 755 "${RELEASES_DIR}/${STAGED_DIR}"; then
+            mv "$st_old" "${RELEASES_DIR}/${STAGED_DIR}" 2> /dev/null || true
+            rmdir "$st_aside" 2> /dev/null
+            rm -rf "${st_staging:?}"
+            FAIL_RESULT=failed
+            FAIL_REASON=disk_space
+            return 1
+        fi
+        remove_tree "$st_aside"
         return 0
     fi
     if [ -e "${RELEASES_DIR}/${STAGED_DIR}" ] || [ -L "${RELEASES_DIR}/${STAGED_DIR}" ]; then
@@ -1295,7 +1338,7 @@ await_health() {
             return 0
         fi
         ah_up=$(uptime_s)
-        if ! valid_uint "$ah_up" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
+        if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
             break
         fi
         sleep "$HEALTH_POLL"
@@ -1428,6 +1471,11 @@ switch_to_target() {
     # The interval the running agent reports sizes the health window.
     read_progress || true
     J_FROM_LINK=$(live_target)
+    if [ -z "$J_FROM_LINK" ] && legacy_launcher; then
+        # The single binary of the oldest releases, moved aside by the
+        # installer: what a rollback puts back.
+        J_FROM_LINK="$LEGACY_LAUNCHER"
+    fi
     J_UNIT_SAVED=""
     if [ -n "$AGENT_UNIT" ] && [ -f "$AGENT_UNIT" ]; then
         if cp "$AGENT_UNIT" "${STATE_DIR}/previous-unit" && sync; then
@@ -1470,7 +1518,10 @@ roll_back() {
     fi
     J_PHASE=rolling_back
     J_FINISHED=0
-    journal_save || return 1
+    # The previous installation goes back even when the journal cannot be
+    # written (a full disk): left at restarted, a later run finds the live
+    # release changed and closes the transaction.
+    journal_save || log "could not write the journal: rolling back all the same"
     rb_ok=1
     if [ -n "$J_FROM_LINK" ]; then
         swap_launcher "$J_FROM_LINK" || {
@@ -1497,11 +1548,11 @@ roll_back() {
         # have replaced it.
         load_release_policy "$rb_dir"
     fi
-    if [ -n "$J_TARGET" ] && [ "$J_RESULT" = "rolled_back" ]; then
-        mark_failed "$J_TARGET" "$J_RETRY" || return 1
-    fi
-    if [ "$J_MODE" != "no-service" ]; then
-        restart_agent || log "the agent service did not restart cleanly"
+    if [ "$J_MODE" != "no-service" ] && [ "${RB_NO_RESTART:-0}" != "1" ]; then
+        if ! restart_agent; then
+            log "the previous version's service did not restart: the next run tries again"
+            return 1
+        fi
         if [ -n "$J_FROM_LINK" ]; then
             start_health_window "$HEALTH_MIN"
             if [ -n "$rb_dir" ]; then
@@ -1514,6 +1565,10 @@ roll_back() {
             fi
         fi
     fi
+    # The records last: the previous installation already runs.
+    if [ -n "$J_TARGET" ] && [ "$J_RESULT" = "rolled_back" ]; then
+        mark_failed "$J_TARGET" "$J_RETRY" || return 1
+    fi
     # The rejected tree goes (neither live nor committed).
     STAGED_DIR="$J_DIR"
     discard_staged
@@ -1525,7 +1580,10 @@ roll_back() {
 finish_rolled_back() {
     last_record "$J_TARGET" "$J_FROM" "${J_RESULT:-rolled_back}" "$J_REASON" || return 1
     J_FINISHED=1
-    journal_save || return 1
+    if ! journal_save; then
+        J_FINISHED=0
+        return 1
+    fi
     log "rolled back from ${J_TARGET} (${J_REASON}) to ${J_FROM:-the previous installation}"
 }
 
@@ -1549,11 +1607,10 @@ finish_commit() {
     fc_active=$(kv "${STATE_DIR}/updater_version" version)
     if [ -f "${fc_rel}/fivenines_updater.sh" ] \
         && { ! valid_version "$fc_active" || ! version_newer "$fc_active" "$J_TARGET"; }; then
-        if place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755; then
-            state_write updater_version 600 "version=${J_TARGET}
+        place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
+        state_write updater_version 600 "version=${J_TARGET}
 " || return 1
-        fi
-        install_updater_units "$fc_rel"
+        install_updater_units "$fc_rel" || return 1
     fi
     (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
         && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
@@ -1566,7 +1623,10 @@ finish_commit() {
     fi
     last_record "$J_TARGET" "$J_FROM" "$J_RESULT" "$J_REASON" || return 1
     J_FINISHED=1
-    journal_save || return 1
+    if ! journal_save; then
+        J_FINISHED=0
+        return 1
+    fi
     log "committed ${J_TARGET} (${J_RESULT})"
 }
 
@@ -1576,7 +1636,8 @@ install_updater_units() {
             iuu_changed=0
             for iuu in fivenines-agent-updater.service fivenines-agent-updater.path fivenines-agent-updater.timer; do
                 if [ -f "${1}/${iuu}" ] && ! same_content "${1}/${iuu}" "${SYSTEMD_DIR}/${iuu}"; then
-                    place_file "${1}/${iuu}" "${SYSTEMD_DIR}/${iuu}" 644 && iuu_changed=1
+                    place_file "${1}/${iuu}" "${SYSTEMD_DIR}/${iuu}" 644 || return 1
+                    iuu_changed=1
                 fi
             done
             if [ "$iuu_changed" = "1" ]; then
@@ -1585,7 +1646,7 @@ install_updater_units() {
             ;;
         openrc)
             if [ -f "${1}/fivenines-agent-updater.openrc" ]; then
-                place_file "${1}/fivenines-agent-updater.openrc" "${OPENRC_DIR}/fivenines-agent-updater" 755 || true
+                place_file "${1}/fivenines-agent-updater.openrc" "${OPENRC_DIR}/fivenines-agent-updater" 755 || return 1
             fi
             ;;
     esac
@@ -1596,7 +1657,7 @@ install_updater_units() {
 prune_releases() {
     pr_live=$(release_dir_of "$(live_target)")
     pr_keep=$(committed_dirs | grep -vxF -- "$pr_live" | tail -n 2 | tr '\n' ' ')
-    for pr_path in "$RELEASES_DIR"/* "$RELEASES_DIR"/.staging-*; do
+    for pr_path in "$RELEASES_DIR"/* "$RELEASES_DIR"/.staging-* "$RELEASES_DIR"/.replaced-*; do
         [ -e "$pr_path" ] || continue
         pr_name=$(basename "$pr_path")
         if [ "$pr_name" = "$pr_live" ]; then
@@ -1693,7 +1754,10 @@ reconcile() {
             fi
             # An installer's update stops the agent first: started again.
             if [ "$J_MODE" = "install" ] && [ "$MODE" != "install" ]; then
-                restart_agent || log "the agent service did not start"
+                if ! restart_agent; then
+                    log "the agent service did not start: the next run tries again"
+                    return 1
+                fi
             fi
             last_record "$J_TARGET" "$J_FROM" failed interrupted
             J_PHASE=closed
@@ -1705,10 +1769,24 @@ reconcile() {
             roll_back || return 1
             ;;
         restarted)
+            if [ "$MODE" = "install" ] && [ -n "$J_FROM_LINK" ] \
+                && [ "$(release_dir_of "$(live_target)")" = "$J_DIR" ]; then
+                # An installer replaces an unjudged switch (its agent
+                # stopped: nothing to judge): the previous installation is
+                # put back first, never held against the release, and left to
+                # the installer to start.
+                log "an update to ${J_TARGET} was never judged: rolling back before the install"
+                J_REASON=interrupted
+                RB_NO_RESTART=1
+                rc_rb=0
+                roll_back || rc_rb=$?
+                RB_NO_RESTART=0
+                return "$rc_rb"
+            fi
             if [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ] || [ "$MODE" = "install" ]; then
                 # Someone else changed the installation since, or an installer
-                # replaces it now (its agent stopped: nothing to judge): left
-                # alone, never held against the release.
+                # replaces a first install now: left alone, never held
+                # against the release.
                 last_record "$J_TARGET" "$J_FROM" failed interrupted
                 J_PHASE=closed
                 journal_save || return 1
@@ -1752,7 +1830,7 @@ run_switch() {
     J_RESULT=""
     J_REASON=""
     J_FINISHED=0
-    if [ -z "$(live_target)" ] && [ "$J_MODE" != "no-service" ]; then
+    if [ -z "$(live_target)" ] && ! legacy_launcher && [ "$J_MODE" != "no-service" ]; then
         # Nothing ran before: nothing to roll back to.
         J_MODE=first
     fi
@@ -1767,13 +1845,23 @@ run_switch() {
         # Nothing live changed (the host's disk): closed, the release not
         # held against.
         log "switching to ${J_TARGET} failed before anything changed"
+        discard_staged
+        rs_live=$(release_dir_of "$J_FROM_LINK")
+        if [ -n "$rs_live" ]; then
+            load_release_policy "$rs_live"
+        fi
         last_record "$J_TARGET" "$J_FROM" failed disk_space
+        set_backoff "$J_TARGET" "$REFUSAL_BACKOFF" 0 || true
         J_PHASE=closed
         journal_save || true
         return 1
     fi
     if [ "$rs_rc" -ne 0 ]; then
+        # Not the release's fault, nor retried at every run: a switch that
+        # keeps failing (an immutable unit, a full /etc) would download and
+        # restart hourly otherwise.
         log "switching to ${J_TARGET} failed"
+        set_backoff "$J_TARGET" "$REFUSAL_BACKOFF" 0 || true
         J_REASON=interrupted
         roll_back || true
         return 1
@@ -1799,8 +1887,12 @@ fetch_and_stage() {
         FAIL_REASON=disk_space
         return 1
     fi
+    fs_cap=$(((fs_free - DOWNLOAD_SPARE_KB) * 1024))
+    if [ "$fs_cap" -gt "$TARBALL_CAP" ]; then
+        fs_cap="$TARBALL_CAP"
+    fi
     fs_tarball="${WORK}/${BINARY_NAME}.tar.gz"
-    check_artifact "${BINARY_NAME}.tar.gz" "$fs_tarball" "$TARBALL_CAP" || return 1
+    check_artifact "${BINARY_NAME}.tar.gz" "$fs_tarball" "$fs_cap" || return 1
     stage_tarball "$fs_tarball" "$TARGET" || return 1
     rm -f "$fs_tarball"
     if ! run_migration_hook "$STAGED_DIR" "$(live_version)"; then
@@ -2167,11 +2259,16 @@ install_tarball() {
     fi
     if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
         # This very build is live: a re-run restarts it.
-        if [ "$J_MODE" != "no-service" ]; then
-            restart_agent || true
+        if [ "$J_MODE" != "no-service" ] && ! restart_agent; then
+            print_error "The agent service did not restart."
+            write_status
+            return 1
         fi
-        mark_committed "$STAGED_DIR"
-        raise_high_water "$TARGET"
+        if ! mark_committed "$STAGED_DIR" || ! raise_high_water "$TARGET"; then
+            print_error "Could not record the release as committed."
+            write_status
+            return 1
+        fi
         write_status
         return 0
     fi
@@ -2198,6 +2295,9 @@ updater_main() {
     P_INTERVAL=60
     WORK=""
     SETUP_LOCK=""
+    AS_AGENT_WITH=""
+    AS_AGENT_SETSID=""
+    RB_NO_RESTART=0
     case "${1:-}" in
         "" | --once) ;;
         --loop)
@@ -2210,11 +2310,21 @@ updater_main() {
             lp_seen="start"
             lp_last=0
             lp_child=""
-            trap 'if [ -n "$lp_child" ]; then kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
+            # Each run in a process group of its own (setsid: a background
+            # child is no group leader, so setsid runs in place and $! leads
+            # the group), all of which a stop ends: a shell defers its own
+            # TERM trap until its foreground command (a download, the
+            # migration hook) has ended.
+            lp_setsid=""
+            if command -v setsid > /dev/null 2>&1; then
+                lp_setsid=setsid
+            fi
+            trap 'if [ -n "$lp_child" ]; then kill -TERM -- "-$lp_child" 2> /dev/null || kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
             while :; do
                 lp_sig=$(LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none)
                 if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
-                    sh "$ACTIVE_UPDATER" --once &
+                    # shellcheck disable=SC2086 # setsid, or nothing
+                    $lp_setsid sh "$ACTIVE_UPDATER" --once &
                     lp_child=$!
                     wait "$lp_child" || true
                     lp_child=""
