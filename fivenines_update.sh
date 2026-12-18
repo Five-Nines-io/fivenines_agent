@@ -2389,6 +2389,15 @@ fi
 # (claim_install_dir, install_agent_tree).
 claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $INSTALL_DIR: nothing was replaced."
 
+# Ceph on Proxmox VE: the copy of the cluster's client settings the agent
+# reads, rewritten so a change of monitors reaches it (write_pve_ceph_conf).
+# Written here, with the agent stopped, for both paths below: the updater's
+# path ends in its own exit 0, and the updater refreshes the copy only at a
+# restart it makes, never under --no-service (test mode). Its restart after a
+# real switch rewrites it again, which changes nothing.
+write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
+  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
+
 # The updater the release carries installs it (install_updater_files): 2 is
 # a release or a host without one, installed below as before.
 UPDATER_RC=0
@@ -2551,12 +2560,6 @@ if [ -f "/etc/cloudlinux-release" ]; then
 fi
 
 print_success "Agent updated successfully at $AGENT_DIR"
-
-# Ceph on Proxmox VE: the copy of the cluster's client settings the agent
-# reads, rewritten so a change of monitors reaches it (write_pve_ceph_conf;
-# nothing elsewhere).
-write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
-  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
 
 # Before the restart, so the agent's first capability probe sees them. Not
 # fatal: the agent runs without them, as it did before this update.
