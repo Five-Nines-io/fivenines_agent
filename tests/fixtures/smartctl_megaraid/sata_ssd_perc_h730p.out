@@ -1,0 +1,66 @@
+smartctl 7.1 2020-04-05 r5049 [x86_64-linux-4.18.0-394.el8.x86_64] (local build)
+Copyright (C) 2002-19, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Device Model:     MTFDDAK480TDS
+Serial Number:    TESTSERIAL000001
+LU WWN Device Id: 5 00a075 000000001
+Add. Product Id:  DELL(tm)
+Firmware Version: D3DJ004
+User Capacity:    480,103,981,056 bytes [480 GB]
+Sector Sizes:     512 bytes logical, 4096 bytes physical
+Rotation Rate:    Solid State Device
+Form Factor:      2.5 inches
+Device is:        Not in smartctl database [for details use: -P showall]
+ATA Version is:   ACS-4 (minor revision not indicated)
+SATA Version is:  SATA 3.3, 6.0 Gb/s (current: 6.0 Gb/s)
+Local Time is:    Thu Jun 30 09:03:41 2022 PDT
+SMART support is: Available - device has SMART capability.
+SMART support is: Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Status not supported: ATA return descriptor not supported by controller firmware
+SMART overall-health self-assessment test result: PASSED
+Warning: This result is based on an Attribute check.
+
+SMART Attributes Data Structure revision number: 16
+Vendor Specific SMART Attributes with Thresholds:
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+  1 Raw_Read_Error_Rate     0x002e   100   100   050    Old_age   Always       -       0
+  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0
+  9 Power_On_Hours          0x0032   100   100   000    Old_age   Always       -       7129
+ 12 Power_Cycle_Count       0x0032   100   100   000    Old_age   Always       -       21
+ 13 Read_Soft_Error_Rate    0x0032   100   100   000    Old_age   Always       -       0
+173 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       26
+174 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       18
+175 Program_Fail_Count_Chip 0x0032   100   100   000    Old_age   Always       -       19
+179 Used_Rsvd_Blk_Cnt_Tot   0x0033   100   100   010    Pre-fail  Always       -       0
+180 Unused_Rsvd_Blk_Cnt_Tot 0x0032   100   100   000    Old_age   Always       -       2161
+181 Program_Fail_Cnt_Total  0x0032   100   100   000    Old_age   Always       -       0
+182 Erase_Fail_Count_Total  0x0032   100   100   000    Old_age   Always       -       0
+183 Runtime_Bad_Block       0x0032   100   100   000    Old_age   Always       -       0
+184 End-to-End_Error        0x0032   100   100   000    Old_age   Always       -       0
+188 Command_Timeout         0x0032   100   100   000    Old_age   Always       -       38
+194 Temperature_Celsius     0x0022   073   067   000    Old_age   Always       -       27 (Min/Max 20/33)
+195 Hardware_ECC_Recovered  0x0032   100   100   000    Old_age   Always       -       0
+196 Reallocated_Event_Count 0x0032   100   100   000    Old_age   Always       -       0
+198 Offline_Uncorrectable   0x0030   100   100   000    Old_age   Offline      -       0
+199 UDMA_CRC_Error_Count    0x0032   100   100   000    Old_age   Always       -       0
+201 Unknown_SSD_Attribute   0x0033   100   100   001    Pre-fail  Always       -       0
+202 Unknown_SSD_Attribute   0x0033   100   100   005    Pre-fail  Always       -       2028
+206 Unknown_SSD_Attribute   0x000e   100   100   000    Old_age   Always       -       0
+210 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       0
+233 Media_Wearout_Indicator 0x0032   100   100   000    Old_age   Always       -       20980404929
+235 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       20980404929
+245 Unknown_Attribute       0x0030   100   100   000    Old_age   Offline      -       100
+247 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       655638257
+248 Unknown_Attribute       0x0032   100   100   000    Old_age   Always       -       172037544
+241 Total_LBAs_Written      0x0032   100   100   000    Old_age   Always       -       26485625632
+
+Device Statistics (GP Log 0x04)
+Page  Offset Size        Value Flags Description
+0x07  =====  =               =  ===  == Solid State Device Statistics (rev 1) ==
+0x07  0x008  1               0  ---  Percentage Used Endurance Indicator
+                                |||_ C monitored condition met
+                                ||__ D supports DSN
+                                |___ N normalized value

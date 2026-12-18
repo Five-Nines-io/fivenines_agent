@@ -81,7 +81,7 @@ def get_clean_env() -> dict:
 _ABANDON_GRACE = 2
 
 
-def run_privileged(cmd: List[str], timeout: int, **kwargs):
+def run_privileged(cmd: List[str], timeout: float, **kwargs):
     """Run a sudo-wrapped command without ever blocking the caller past the deadline.
 
     `subprocess.run(timeout=...)` does NOT bound a `sudo` child. sudo switches

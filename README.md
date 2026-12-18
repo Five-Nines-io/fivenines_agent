@@ -1212,9 +1212,25 @@ drive gives them in its own words:
   endurance indicator:` on smartctl 6.2), the percentage of its rated
   endurance used, which passes 100 on a drive past it.
 
-A drive behind a MegaRAID controller (`smartctl --scan` lists it as
-`/dev/bus/0 -d megaraid,N`) is not read yet
-([#376](https://github.com/Five-Nines-io/fivenines_agent/issues/376)).
+A drive behind a MegaRAID controller (Broadcom / LSI MegaRAID, Dell PERC
+and others) is read too: `smartctl --scan` lists it as
+`/dev/bus/0 -d megaraid,8`, and the agent reads it with that `-d` option
+and reports it as `bus0-megaraid8` (the command that reads it by hand is
+`smartctl -a -d megaraid,8 /dev/bus/0`). A SAS drive behind it gives the SAS
+verdict above, a SATA drive the SATA one. The smartctl rule above covers
+it, and so does a `smartctl *` rule.
+The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
+of their own and are still listed with none. A drive the controller passes
+through to the system (JBOD, non-RAID, HBA mode) is reported twice for now,
+under its `/dev/sdX` name and behind the controller, each with the verdict
+its own read found
+([#385](https://github.com/Five-Nines-io/fivenines_agent/issues/385)).
+After listing the drives, the agent spends at most 30 seconds a collection
+reading them, whatever their number; a drive it had no time to read, or whose
+read failed, is reported without a verdict, so fivenines keeps the last one
+it received. Each read of the drives starts with the next one, so every
+drive is read first, with its full time, once every as many reads as there
+are drives.
 
 An earlier version of this README gave the bare `/sbin/mdadm` and
 `/usr/bin/fail2ban-client` rules, and the fivenines settings page
@@ -2793,7 +2809,19 @@ sudo chown fivenines /etc/ceph/ceph.client.fivenines.keyring
 sudo chmod 600 /etc/ceph/ceph.client.fivenines.keyring
 ```
 
-`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs). Non-default cluster names, config paths, keyring paths and client ids can be set per cluster from the dashboard.
+`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs; on Proxmox VE it is not, see [below](#proxmox-ve-ceph-managed-by-proxmox)). The server-side target also has fields for a cluster name, a config path, a keyring path and a client id, but no dashboard screen sets them yet: every host polls the default target described here.
+
+### Proxmox VE (Ceph managed by Proxmox)
+
+On a Proxmox VE node whose Ceph was set up by Proxmox (`pveceph`, or the Ceph panel of the web interface), the cluster's configuration is `/etc/pve/ceph.conf`, and `/etc/ceph/ceph.conf` is a link to it. The Proxmox cluster file system (pmxcfs) serves every file under `/etc/pve` as `root:www-data`, mode 0640, and its permissions cannot be changed: the `fivenines` account cannot read the cluster's configuration, so `ceph` cannot find the monitors.
+
+Do not add `fivenines` to the `www-data` group to work around it: that group also reads the private keys of every node's web certificate (`/etc/pve/nodes/*/pve-ssl.key`, `pveproxy-ssl.key`) and `/etc/pve/pve-www.key`.
+
+Instead, the [system installer](#standard-installation-linux) and every [update](#standard-update-with-sudoroot), which run as root, write `/etc/fivenines_agent/pve_ceph.conf` (owned by `fivenines`, mode 0600) with what a Ceph client reads from `/etc/pve/ceph.conf`: the `fsid`, the monitors (`mon_host`, or the `mon_addr` of each `[mon.<id>]` section on older nodes), and the `auth_*` and `ms_*` client settings. Nothing else is copied, in particular not the `keyring = /etc/pve/priv/$cluster.$name.keyring` line Proxmox writes, which would send `ceph` looking for the agent's key in `/etc/pve/priv` (root only). A `ceph.conf` holds no secret. When the dashboard sends no config path for the default `ceph` cluster, `CEPH_CONF` is not set in the agent's environment and `/etc/ceph/ceph.conf` cannot be read, the agent runs `ceph` with `--cluster ceph -c /etc/fivenines_agent/pve_ceph.conf` (`--cluster ceph` keeps the key at `/etc/ceph/ceph.client.fivenines.keyring`: `ceph` would otherwise name the cluster after the file, `pve_ceph`). There is nothing to configure: install or update the agent (the install creates the `fivenines` account the key is given to), then create the `client.fivenines` key with the commands [above](#authentication-no-sudo-required), which work on Proxmox VE as they are (`/etc/ceph` is a real directory there, only `ceph.conf` in it links to `/etc/pve`).
+
+- **After a change of monitors** (one added, removed or given a new address), run the update again on each node with the agent: only an install or an update rewrites the copy. Until then, a copy whose monitors no longer answer reports the cluster as unreachable, with an error message that names the copy and says to run the update.
+- A node without `/etc/pve/ceph.conf` gets no copy, and an update removes the copy once the node no longer has one. While the Proxmox cluster file system is down (`pve-cluster` stopped), the copy is kept as it is, and so it is when `/etc/pve` does not answer within 10 seconds (the install or update goes on without it). A file of your own at that path (one whose first line is not the installer's) is never overwritten nor removed.
+- A [user-level installation](#user-level-installation-no-sudoroot-access) runs without root and writes no copy. Move it to the system installation first (`sudo bash fivenines_setup.sh --from-user`, see [Switching Between User-Level and System Installation](#switching-between-user-level-and-system-installation)).
 
 The `use_sudo` per-cluster option is accepted but **reserved**: this version always uses keyring auth (the agent logs a notice and proceeds). No sudoers entry is needed or honored for Ceph.
 

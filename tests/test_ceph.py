@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -1268,3 +1269,191 @@ def test_run_ceph_redact_input_is_bounded(monkeypatch):
     assert parsed is None
     assert len(error["message"]) <= 500
     assert elapsed < 2  # unbounded redaction measured in tens of seconds
+
+
+# --- Proxmox VE: the installer's copy of /etc/pve/ceph.conf (server #3011) ---
+
+
+@pytest.fixture
+def pve_node(tmp_path, monkeypatch):
+    """A PVE node as the agent sees it: the default config unreadable (here
+    absent, which os.access reports the same way and stays false under root),
+    and the installer's copy in the config directory (CONFIG_DIR is a fresh
+    directory per test, tests/conftest.py)."""
+    monkeypatch.delenv("CEPH_CONF", raising=False)
+    monkeypatch.setattr(ceph, "DEFAULT_CONF", str(tmp_path / "etc-ceph" / "ceph.conf"))
+    monkeypatch.setattr(ceph, "_stalled_access", None)
+    copy = os.path.join(os.environ["CONFIG_DIR"], ceph.PVE_CONF_NAME)
+    with open(copy, "w") as f:
+        f.write("[global]\n\tmon_host = 10.10.10.11\n")
+    return copy
+
+
+def test_pve_conf_used_for_the_default_cluster(pve_node):
+    assert ceph._pve_conf({"name": "ceph"}) == pve_node
+    # The server's bare default target, and a null or empty name, are "ceph".
+    assert ceph._pve_conf({"name": None}) == pve_node
+    assert ceph._pve_conf({}) == pve_node
+
+
+def test_default_conf_is_the_one_ceph_reads_first():
+    # The copy stands in for the file ceph itself reads for the cluster "ceph"
+    # (its name, pve_ceph.conf, is checked against the installer in
+    # tests/test_pve_ceph_conf_installer.py).
+    assert ceph.DEFAULT_CONF == "/etc/ceph/ceph.conf"
+
+
+def test_pve_conf_never_overrides_a_server_conf(pve_node):
+    assert ceph._pve_conf({"name": "ceph", "conf": "/etc/ceph/other.conf"}) is None
+
+
+def test_pve_conf_only_for_the_ceph_cluster(pve_node):
+    # The copy is the PVE cluster's, always named "ceph": a cluster of another
+    # name has its own default (/etc/ceph/<name>.conf).
+    assert ceph._pve_conf({"name": "prod"}) is None
+
+
+def test_pve_conf_not_when_ceph_conf_is_set(pve_node, monkeypatch):
+    monkeypatch.setenv("CEPH_CONF", "/etc/ceph/mine.conf")
+    assert ceph._pve_conf({"name": "ceph"}) is None
+
+
+def test_pve_conf_not_when_the_default_is_readable(pve_node, tmp_path):
+    os.makedirs(os.path.dirname(ceph.DEFAULT_CONF))
+    with open(ceph.DEFAULT_CONF, "w") as f:
+        f.write("[global]\n")
+    assert ceph._pve_conf({"name": "ceph"}) is None
+
+
+def test_pve_conf_not_without_a_copy(pve_node):
+    os.remove(pve_node)
+    assert ceph._pve_conf({"name": "ceph"}) is None
+    # Something else at the name (a directory) is no copy either.
+    os.mkdir(pve_node)
+    assert ceph._pve_conf({"name": "ceph"}) is None
+
+
+def test_pve_conf_no_copy_never_asks_the_default_config(pve_node, monkeypatch):
+    # Value: protects=a host without the copy never stats /etc/ceph/ceph.conf from the agent (it may be on pmxcfs);
+    #   fails_when=the default config is checked before the copy; why_new=the order is new; seam=os.access recorded
+    os.remove(pve_node)
+    asked = []
+    monkeypatch.setattr(os, "access", lambda *a: asked.append(a) or False)
+    assert ceph._pve_conf({"name": "ceph"}) is None
+    assert asked == []
+
+
+def test_pve_conf_a_default_config_that_never_answers(pve_node, monkeypatch):
+    # Value: protects=a deadlocked pmxcfs costs the collection loop DEFAULT_CONF_CHECK_TIMEOUT once, never the watchdog;
+    #   fails_when=the access check runs unbounded, or a second worker starts behind a blocked one, or a finished one is never cleared;
+    #   why_new=the bound is new; seam=os.access blocks on an event; no_claim=a real FUSE hang
+    release = threading.Event()
+    asked = []
+
+    def blocked_access(path, mode):
+        asked.append(path)
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(os, "access", blocked_access)
+    monkeypatch.setattr(ceph, "DEFAULT_CONF_CHECK_TIMEOUT", 0.05)
+    try:
+        # It did not answer: read as unreadable, the copy is used.
+        assert ceph._pve_conf({"name": "ceph"}) == pve_node
+        worker = ceph._stalled_access
+        assert worker is not None and worker.is_alive()
+        # While it is blocked, no second check starts.
+        assert ceph._pve_conf({"name": "ceph"}) == pve_node
+        assert asked == [ceph.DEFAULT_CONF]
+    finally:
+        release.set()
+    worker.join(5)
+    # Once it returned, the next tick asks again (and is answered: readable).
+    assert ceph._pve_conf({"name": "ceph"}) is None
+    assert ceph._stalled_access is None
+    assert len(asked) == 2
+
+
+def test_base_args_pve_conf_is_passed_with_c():
+    args = ceph._base_args({"name": "ceph"}, "/etc/fivenines_agent/pve_ceph.conf")
+    assert args[args.index("-c") + 1] == "/etc/fivenines_agent/pve_ceph.conf"
+    assert args.count("-c") == 1
+    # The key is still looked for where it always was: no --keyring, and the
+    # cluster named ceph (ceph would otherwise name it after the file,
+    # pve_ceph, and look for /etc/ceph/pve_ceph.client.fivenines.keyring).
+    assert args == [
+        "--connect-timeout",
+        str(ceph.CONNECT_TIMEOUT),
+        "--cluster",
+        "ceph",
+        "-c",
+        "/etc/fivenines_agent/pve_ceph.conf",
+        "--name",
+        "client.fivenines",
+    ]
+
+
+def test_base_args_server_conf_wins_over_pve_conf():
+    args = ceph._base_args({"name": "ceph", "conf": "/srv/c.conf"}, "/x/pve_ceph.conf")
+    assert args[args.index("-c") + 1] == "/srv/c.conf"
+    assert args.count("-c") == 1
+    # A server conf keeps ceph's own naming, as before the copy existed.
+    assert "--cluster" not in args
+
+
+def test_poll_uses_the_pve_copy(clock, pve_node):
+    seen = []
+
+    def runner(base, cmd, name):
+        seen.append(list(base))
+        return None, {"type": "unreachable", "message": "x"}
+
+    with patch.object(ceph, "_run_ceph_cached", runner):
+        ceph._poll_cluster({"name": "ceph"})
+    assert seen[0][seen[0].index("-c") + 1] == pve_node
+
+
+def test_poll_without_a_copy_keeps_cephs_search_path(clock, tmp_path, monkeypatch):
+    monkeypatch.delenv("CEPH_CONF", raising=False)
+    monkeypatch.setattr(ceph, "DEFAULT_CONF", str(tmp_path / "absent.conf"))
+    seen = []
+
+    def runner(base, cmd, name):
+        seen.append(list(base))
+        return None, {"type": "unreachable", "message": "no mon"}
+
+    with patch.object(ceph, "_run_ceph_cached", runner):
+        result = ceph._poll_cluster({"name": "ceph"})
+    assert "-c" not in seen[0]
+    # And no hint about a copy that was not used.
+    assert result["collection"]["error"]["message"] == "no mon"
+
+
+def test_poll_stale_pve_copy_is_unreachable_with_the_hint(clock, pve_node):
+    """Monitors changed since the last update: ceph times out hunting for the
+    old ones. The cluster reads unreachable (as before), and the message says
+    which config ceph read and what rewrites it."""
+    stderr = (
+        "2026-12-17T10:00:00.000+0000 7f0c monclient(hunting): authenticate timed "
+        "out after 5\n[errno 110] RADOS timed out (error connecting to the cluster)"
+    )
+    proc = _FakeProc(1, "", stderr)
+    with patch.object(ceph.subprocess, "run", lambda *a, **k: proc):
+        result = ceph._poll_cluster({"name": "ceph"})
+    error = result["collection"]["error"]
+    assert error["type"] == "unreachable"
+    hint = ceph.PVE_CONF_HINT.format(pve_node)
+    assert error["message"].startswith(hint + ": 2026-12-17T10:00:00")
+    assert "run the agent update again" in error["message"]
+    assert result["collection"]["reachable"] is False
+
+
+def test_poll_pve_hint_keeps_the_message_cap(clock, pve_node):
+    def runner(base, cmd, name):
+        return None, {"type": "unreachable", "message": "e" * 500}
+
+    with patch.object(ceph, "_run_ceph_cached", runner):
+        result = ceph._poll_cluster({"name": "ceph"})
+    message = result["collection"]["error"]["message"]
+    assert len(message) == ceph.ERROR_MESSAGE_MAX == 500
+    assert message.startswith(ceph.PVE_CONF_HINT.format(pve_node) + ": eee")

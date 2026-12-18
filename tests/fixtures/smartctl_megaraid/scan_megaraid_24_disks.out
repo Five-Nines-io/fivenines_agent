@@ -1,0 +1,26 @@
+/dev/sda -d scsi # /dev/sda, SCSI device
+/dev/sdb -d scsi # /dev/sdb, SCSI device
+/dev/bus/0 -d megaraid,30 # /dev/bus/0 [megaraid_disk_30], SCSI device
+/dev/bus/0 -d megaraid,31 # /dev/bus/0 [megaraid_disk_31], SCSI device
+/dev/bus/0 -d megaraid,33 # /dev/bus/0 [megaraid_disk_33], SCSI device
+/dev/bus/0 -d megaraid,34 # /dev/bus/0 [megaraid_disk_34], SCSI device
+/dev/bus/0 -d megaraid,35 # /dev/bus/0 [megaraid_disk_35], SCSI device
+/dev/bus/0 -d megaraid,40 # /dev/bus/0 [megaraid_disk_40], SCSI device
+/dev/bus/0 -d megaraid,41 # /dev/bus/0 [megaraid_disk_41], SCSI device
+/dev/bus/0 -d megaraid,47 # /dev/bus/0 [megaraid_disk_47], SCSI device
+/dev/bus/0 -d megaraid,49 # /dev/bus/0 [megaraid_disk_49], SCSI device
+/dev/bus/0 -d megaraid,56 # /dev/bus/0 [megaraid_disk_56], SCSI device
+/dev/bus/0 -d megaraid,57 # /dev/bus/0 [megaraid_disk_57], SCSI device
+/dev/bus/0 -d megaraid,58 # /dev/bus/0 [megaraid_disk_58], SCSI device
+/dev/bus/0 -d megaraid,59 # /dev/bus/0 [megaraid_disk_59], SCSI device
+/dev/bus/0 -d megaraid,60 # /dev/bus/0 [megaraid_disk_60], SCSI device
+/dev/bus/0 -d megaraid,61 # /dev/bus/0 [megaraid_disk_61], SCSI device
+/dev/bus/0 -d megaraid,63 # /dev/bus/0 [megaraid_disk_63], SCSI device
+/dev/bus/0 -d megaraid,65 # /dev/bus/0 [megaraid_disk_65], SCSI device
+/dev/bus/0 -d megaraid,66 # /dev/bus/0 [megaraid_disk_66], SCSI device
+/dev/bus/0 -d megaraid,67 # /dev/bus/0 [megaraid_disk_67], SCSI device
+/dev/bus/0 -d megaraid,68 # /dev/bus/0 [megaraid_disk_68], SCSI device
+/dev/bus/0 -d megaraid,70 # /dev/bus/0 [megaraid_disk_70], SCSI device
+/dev/bus/0 -d megaraid,71 # /dev/bus/0 [megaraid_disk_71], SCSI device
+/dev/bus/0 -d megaraid,73 # /dev/bus/0 [megaraid_disk_73], SCSI device
+/dev/bus/0 -d megaraid,74 # /dev/bus/0 [megaraid_disk_74], SCSI device
