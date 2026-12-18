@@ -481,6 +481,7 @@ journal_load() {
     J_FINISHED=$(kv "$jf" finished)
     J_RESULT=$(kv "$jf" result)
     J_REASON=$(kv "$jf" reason)
+    J_SIGNED=$(kv "$jf" signed)
 }
 
 journal_save() {
@@ -498,6 +499,7 @@ timeout=${J_TIMEOUT}
 finished=${J_FINISHED}
 result=${J_RESULT}
 reason=${J_REASON}
+signed=${J_SIGNED}
 "
 }
 
@@ -1666,9 +1668,18 @@ finish_commit() {
 " || return 1
         install_updater_units "$fc_rel" || return 1
     fi
-    (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
-        && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
-        || true
+    # The installers' record of the release (refuse_older_release), only
+    # for a release checked against the signed manifest: a tarball an
+    # installer handed over without its version (a pinned digest, a custom
+    # URL) names its version itself, and the record is removed, as the
+    # installers' record_release_version does.
+    if [ "$J_SIGNED" = "0" ]; then
+        rm -f "${INSTALL_DIR}/release_version"
+    else
+        (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
+            && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
+            || true
+    fi
     # An installer's switch (--no-service) leaves the previous agent running
     # until the installer restarts the service: its tree stays until the
     # next commit.
@@ -2153,6 +2164,7 @@ at=$(now)
             return 1
         fi
         J_MODE=switch
+        J_SIGNED=1
         run_switch
         return $?
     fi
@@ -2185,6 +2197,7 @@ at=$(now)
         return 1
     fi
     J_MODE=update
+    J_SIGNED=1
     run_switch
 }
 
@@ -2451,6 +2464,12 @@ install_tarball() {
     if [ "$NO_SERVICE" = "1" ]; then
         J_MODE=no-service
     fi
+    # Its version checked against the signed manifest by the installer
+    # (--version), or not (finish_commit's release record).
+    J_SIGNED=1
+    if [ -z "$INSTALL_VERSION" ]; then
+        J_SIGNED=0
+    fi
     # The installer stopped the agent: journalled before anything else, so a
     # run that dies before its switch is journalled leaves staged/install,
     # which the next run reconciles by starting the agent again.
@@ -2478,7 +2497,24 @@ install_tarball() {
     fi
     TARGET="$STAGED_VERSION"
     if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
-        # This very build is live: a re-run restarts it.
+        # This very build is live: a re-run puts the release's own startup
+        # definition back (the installers repair a damaged one: they put
+        # the previous one back before handing the tarball over), then
+        # restarts it. An operator's mask (a link to /dev/null) stays.
+        it_unit="${RELEASES_DIR}/${STAGED_DIR}/${BINARY_NAME}/updater/${RELEASE_UNIT}"
+        if [ -n "$AGENT_UNIT" ] && [ -n "$RELEASE_UNIT" ] && [ -f "$it_unit" ] \
+            && [ "$(readlink "$AGENT_UNIT" 2> /dev/null)" != /dev/null ]; then
+            it_unit_mode=644
+            if [ "$INIT" = openrc ]; then
+                it_unit_mode=755
+            fi
+            if ! place_file "$it_unit" "$AGENT_UNIT" "$it_unit_mode"; then
+                close_install_journal failed
+                print_error "Could not install the agent's startup definition."
+                write_status
+                return 1
+            fi
+        fi
         if [ "$J_MODE" != "no-service" ] && ! restart_agent; then
             close_install_journal failed
             print_error "The agent service did not restart."
@@ -2547,6 +2583,7 @@ updater_main() {
     RB_NO_RESTART=0
     RECONCILE_LEFT_STOPPED=0
     FAIL_NO_VERSION=0
+    J_SIGNED=1
     case "${1:-}" in
         "" | --once) ;;
         --loop)

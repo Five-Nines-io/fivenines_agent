@@ -863,7 +863,7 @@ check "--from-user ignores SIGPIPE for the whole move, and as_user and the OpenR
 #   no_claim=a delivered signal or a real updater (ci/test-distro.sh, ci/test-updater-real.sh)
 # shellcheck disable=SC2016
 check "the update runs the updater after putting the previous definition back, with SIGPIPE at its default and the tarball's version" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' 'install_updater_files "$TARBALL_PATH"' '  restart_agent_and_exit "Could not install the updater' '    put_back_previous_definition' '  if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '    set -- "$@" --version "$AGENT_RELEASE_VERSION"' "  trap 'updater_interrupted' INT TERM HUP" '  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_OK=0' '    restart_agent_and_exit "The new version was not installed' '  PREVIOUS_DEFINITION=""' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" "  trap - INT TERM HUP" '  exit 0')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_update.sh")|$(grep -c -- '--version "$RELEASE_VERSION"' "$ROOT/fivenines_update.sh" "$ROOT/fivenines_setup.sh" | cut -d: -f2 | tr '\n' ' ')" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' 'install_updater_files "$TARBALL_PATH"' '  undo_updater_handoff "Could not install the updater' '    put_back_previous_definition' '  if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '    set -- "$@" --version "$AGENT_RELEASE_VERSION"' "  trap 'updater_interrupted' INT TERM HUP" '  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_OK=0' '    restart_agent_and_exit "The new version was not installed' '  PREVIOUS_DEFINITION=""' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" "  trap - INT TERM HUP" '  exit 0')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_update.sh")|$(grep -c -- '--version "$RELEASE_VERSION"' "$ROOT/fivenines_update.sh" "$ROOT/fivenines_setup.sh" | cut -d: -f2 | tr '\n' ' ')" \
   "yes|1|0 0 "
 # shellcheck disable=SC2016
 check "the setup runs the updater with SIGPIPE at its default and the tarball's version" \
@@ -887,10 +887,27 @@ EOS
 check "an update interrupted while the updater runs starts the updater's units and the agent, and puts no definition back" \
   "$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" systemd 3 > /dev/null; cat "$WORK/rabin.log")#$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" openrc 3 > /dev/null; cat "$WORK/rabin.log")#$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" systemd 0 > /dev/null; cat "$WORK/rabin.log")" \
   "start_updater_units;systemctl is-active --quiet fivenines-agent.service;systemctl start fivenines-agent.service;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch.#start_updater_units;rc-service fivenines-agent status;rc-service fivenines-agent start;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch.#start_updater_units;systemctl is-active --quiet fivenines-agent.service;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch."
+# Value: protects=a failure or an interrupt after install_updater_files and before the updater ran puts the replaced updater and the moved single-binary launcher back before the agent is started again (the service would otherwise start no agent);
+#   fails_when=the pre-handoff trap or failures go straight to restart_agent_and_exit, or the fallback path keeps the handoff trap;
+#   why_new=Codex's merge fix-check (a put-back failure or an interrupt left a single-binary host stopped); seam=the script's text, and the function with its callees stubbed;
+#   no_claim=a delivered signal
+sed -n '/^undo_updater_handoff() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/undo_handoff.sh"
+cat > "$WORK/undo_handoff_run.sh" << EOS
+restore_updater_files() { printf 'restore_updater_files;'; }
+restore_legacy_launcher() { printf 'restore_legacy_launcher;'; }
+restart_agent_and_exit() { printf 'restart:%s' "\$1"; }
+. "$WORK/undo_handoff.sh"
+undo_updater_handoff boom
+EOS
+# shellcheck disable=SC2016
+check "before the updater runs, a failure or an interrupt puts the updater files and the single binary back first" \
+  "$(in_order "$ROOT/fivenines_update.sh" "trap 'undo_updater_handoff \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'install_updater_files "$TARBALL_PATH"' '  undo_updater_handoff "Could not install the updater' 'if [ "$UPDATER_RC" != "0" ]; then' "  trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" '      || undo_updater_handoff "Could not put the previous service definition back' "  trap 'updater_interrupted' INT TERM HUP")|$(sh "$WORK/undo_handoff_run.sh")" \
+  "yes|restore_updater_files;restore_legacy_launcher;restart:boom"
 # Value: protects=the updater's own removals and labels follow #398's rules: remove_tree goes through remove_as_owner (no root rm -rf of a tree another account can change, nor without find), restorecon -R only on trees root made, the uninstaller removes no tree by root rm -rf, the updater's OpenRC units start with SIGPIPE at its default;
 #   fails_when=remove_tree gets its own root rm -rf back, restorecon -R covers releases/ whole, the uninstaller's rm -rf of /opt/fivenines or the updater's paths comes back;
 #   why_new=the merge of #398 into #384; seam=the scripts' text;
 #   no_claim=the removals themselves (ci/test-updater.sh, the remove_as_owner checks below)
+# shellcheck disable=SC2016
 check "the updater removes trees and labels them by #398's rules, and the uninstaller removes no tree by root rm -rf" \
   "$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'remove_as_owner "$1"')|$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'rm -rf')|$(grep -c 'restorecon -R "$STATE_DIR" "$RELEASES_DIR"' "$ROOT/fivenines_updater.sh")|$(grep -c 'rm -rf /opt/fivenines\|rm -rf "$updater_path"' "$ROOT/fivenines_uninstall.sh")|$(sed -n '/^start_updater_units() {/,/^}/p' "$COMMON" | grep -c 'trap - PIPE')|$(sed -n '/^restore_agent_labels() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c 'restorecon -Rv "$INSTALL_DIR"')" \
   "1|0|0|0|1|0"

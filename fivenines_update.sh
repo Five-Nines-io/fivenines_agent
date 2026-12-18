@@ -2104,6 +2104,16 @@ The agent is STOPPED and could not be started again -- start it by hand:
   exit_with_error "$1"
 }
 
+# A failure or an interrupt after install_updater_files, before the updater
+# ran: the updater and units it replaced, and a single-binary launcher it
+# moved aside, back first, then restart_agent_and_exit with $1.
+undo_updater_handoff() {
+  trap '' INT TERM HUP PIPE
+  restore_updater_files
+  restore_legacy_launcher || print_error "Could not put ${INSTALL_DIR}/fivenines_agent back from ${INSTALL_DIR}/fivenines_agent.legacy."
+  restart_agent_and_exit "$1"
+}
+
 # An interrupt while the updater ran (--install-tarball): it ended too, its
 # transaction journalled, which its next run closes (a switch it did not
 # judge is rolled back). Its units and the agent are started again; the
@@ -2166,9 +2176,16 @@ claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $I
 # The updater the release carries installs it (install_updater_files): 2 is
 # a release or a host without one, installed below as before.
 UPDATER_RC=0
+# Until the updater runs, an interrupt also puts back what
+# install_updater_files replaced and the single-binary launcher it moved
+# aside: the service would otherwise start no agent.
+trap 'undo_updater_handoff "The update was interrupted: the previous agent was left in place."' INT TERM HUP
 install_updater_files "$TARBALL_PATH" "$BINARY_NAME" "$AUTO_UPDATE" || UPDATER_RC=$?
 if [ "$UPDATER_RC" = "1" ]; then
-  restart_agent_and_exit "Could not install the updater: the previous agent was not replaced."
+  undo_updater_handoff "Could not install the updater: the previous agent was not replaced."
+fi
+if [ "$UPDATER_RC" != "0" ]; then
+  trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
 fi
 if [ "$UPDATER_RC" = "0" ]; then
   # Before the switch, so the new agent's first capability probe sees them.
@@ -2189,7 +2206,7 @@ if [ "$UPDATER_RC" = "0" ]; then
   # one installed above for the path without the updater.
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     put_back_previous_definition \
-      || restart_agent_and_exit "Could not put the previous service definition back: the previous agent was left in place."
+      || undo_updater_handoff "Could not put the previous service definition back: the previous agent was left in place."
   fi
   # The updater checks this lock is held by its caller (--lock-held): the
   # subshell execs it, so its parent is this shell. SIGPIPE back at its

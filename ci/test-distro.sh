@@ -442,7 +442,9 @@ else
   # and a link inside the tree to a directory of root's holding a file. The
   # previous tree is deleted as the account, so that file stays.
   chown fivenines:fivenines "$INSTALL_DIR"
-  chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
+    chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  fi
   printf 'untouched' > "$LINK_DECOY_DIR/keep"
   su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent' \
       && mkdir -p '$INSTALL_DIR/$BINARY_NAME/sub' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/$BINARY_NAME/sub/decoy'" \
@@ -467,7 +469,16 @@ else
       LINKS_OK=false
     fi
   done
-  if command -v find > /dev/null 2>&1 && [ -n "$(find "$INSTALL_DIR/$BINARY_NAME" ! -user 0 2>/dev/null)" ]; then
+  # The tree the launcher names: with the updater, a release directory (the
+  # account's legacy tree then stays until a commit outside test mode, which
+  # runs the updater with --no-service and so prunes nothing).
+  NEW_TREE="$INSTALL_DIR/$BINARY_NAME"
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/releases/"*)
+      NEW_TREE=$(dirname "$(dirname "$(readlink "$INSTALL_DIR/fivenines_agent")")")
+      ;;
+  esac
+  if command -v find > /dev/null 2>&1 && [ -n "$(find "$NEW_TREE" ! -user 0 2>/dev/null)" ]; then
     echo "  the new agent tree holds files that are not root's"
     LINKS_OK=false
   fi

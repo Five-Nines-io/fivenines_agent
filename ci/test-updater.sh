@@ -605,6 +605,21 @@ request 1.45.3
 run_updater
 check "one tick and its send judge a host whose window holds no second" "live_is 1.45.3 && [ \"\$(status_of last_result)\" = installed ]"
 
+echo "=== a tarball an installer hands over without its version ==="
+# A pinned digest or a custom URL: the installer checked no manifest, so the
+# release record the installers compare is removed (#398's
+# record_release_version), never written from what the binary says.
+make_release 1.45.4 healthy
+cp "$MIRROR/r2/v1.45.4/$BIN.tar.gz" "$SBX/c.tar.gz"
+printf '1.45.3\n' > "$INSTALL/release_version"
+run_updater --install-tarball "$SBX/c.tar.gz"
+check "installed, and no release record left" "live_is 1.45.4 && [ \"\$(status_of last_result)\" = installed ] && [ ! -e '$INSTALL/release_version' ]"
+# A re-install of the live build puts the release's own definition back
+# (the installers put the previous one back before handing it over).
+printf 'damaged\n' > "$SBX/etc/systemd/system/fivenines-agent.service"
+run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
+check "a re-install of the live build repairs its startup definition" "live_is 1.45.4 && grep -q '# release 1.45.4' '$SBX/etc/systemd/system/fivenines-agent.service'"
+
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do
     reset_sandbox
