@@ -1366,6 +1366,33 @@ The agent works without sudo, but these features will be unavailable (this is al
   (`/etc/fivenines_agent/.env`, or `~/.config/fivenines_agent/.env` for a
   user-level installation) and restart it; the dashboard then shows those
   repositories as not verified.
+- DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
+  CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
+  enables it): the repositories dnf is configured with and when each one's
+  metadata was last refreshed, the refresh failures dnf logged for them,
+  the packages excluded or version-locked, and a pending reboot (a newer
+  kernel than the running one, or a core package updated since boot:
+  `kernel`, `kernel-rt`, `glibc`, `linux-firmware`, `systemd`, `dbus`,
+  `dbus-broker`, `dbus-daemon`, `microcode_ctl`, and any package listed in
+  `/etc/dnf/plugins/needs-restarting.d/*.conf`, dnf's own
+  `needs-restarting` rule). Read hourly as the agent's own user through
+  `dnf -C` (or `dnf5 -C`: from dnf's cache only, never a refresh), `rpm -q`,
+  `systemctl show` (dnf's makecache timer, the boot time) and the files dnf
+  already keeps: no sudo, no `dnf makecache`, and the agent never changes
+  dnf's own state or cache (dnf5 runs with a private temporary home,
+  removed after each read; dnf 4, run as a user other than root, keeps its
+  own log files in a per-user directory under `/var/tmp`, `dnf-<user>-*`,
+  which the system installation's service keeps private). It never sends a
+  repository URL or credential: a repository is named by its id, its name
+  (the id instead when the name looks like a URL or a credential, or is 128
+  characters or longer), its host and a hash of its source. Every 6 hours
+  the agent also fetches each repository's metalink or `repomd.xml` over
+  HTTPS (the file dnf itself fetches, through dnf's own proxy, never with a
+  credential, at most 64 repositories, 10 s each, following a redirect only
+  to the same host over HTTPS) to tell whether its local copy is current.
+  The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
+  too.
+  Amazon Linux 2 and the EL family before 8 (yum) are not read.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)
