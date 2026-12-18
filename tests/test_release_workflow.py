@@ -3,17 +3,21 @@
 One manifest per release: the release job builds SHA256SUMS once over every
 file both mirrors serve, VERSION included, signs it once and hands that exact
 set to sync-to-r2, which checks it and publishes it as is. A published version
-is write-once on both mirrors, and R2's latest/ follows the highest v* tag
-only. The installers (fivenines_common.sh, load_release_manifest) read that one
-manifest per run and refuse one without a VERSION, so each of these is a rule
-they rely on.
+is write-once on both mirrors, and resumable: GitHub's release is a draft until
+every asset is there, and an R2 prefix that already holds part of the very same
+set is completed. Both latest pointers follow the highest vMAJOR.MINOR.PATCH
+tag only. The installers (fivenines_common.sh, load_release_manifest) read that
+one manifest per run and refuse one without a VERSION, so each of these is a
+rule they rely on.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -101,11 +105,18 @@ def test_one_manifest_built_and_signed_once():
 def test_the_signed_set_is_handed_to_sync_to_r2():
     names = [name for name, _ in _steps(_job("release"))]
     hand = names.index("Hand the signed release to sync-to-r2")
-    assert names.index("Sign SHA256SUMS") < hand < names.index("Create GitHub Release")
+    assert (
+        names.index("Sign SHA256SUMS")
+        < names.index("Resume an unpublished draft")
+        < hand
+        < names.index("Upload the release as a draft")
+    )
     assert names.index("Refuse a tag already released") < names.index("Sign SHA256SUMS")
     step = _step(_job("release"), "Hand the signed release to sync-to-r2")
     assert "name: signed-release" in step
     assert "path: release/" in step
+    # A resumed release job hands the set again, under the same name.
+    assert "overwrite: true" in step
     assert not "signed-release".startswith("fivenines-agent-")
     sync = _job("sync-to-r2")
     download = _step(sync, "Download the signed release")
@@ -115,33 +126,63 @@ def test_the_signed_set_is_handed_to_sync_to_r2():
     assert sources and set(sources) == {"r2-upload/release/"}
 
 
-# Value: protects=a published version is never rewritten, on either mirror; fails_when=the version prefix is written with rclone sync or without --immutable or the emptiness check, or the GitHub release may replace assets or run over an existing release; why_new=rclone sync rewrote v<tag>/ on any re-run; seam=none; no_claim=R2 object retention, which is a bucket setting
+def _rclone_commands(script):
+    """Each rclone command line of a script as (verb, source, destination)."""
+    commands = []
+    for line in _code(script).splitlines():
+        if not re.search(r"(?:^|[\s($])rclone ", line):
+            continue
+        words = []
+        command = line.split("rclone ", 1)[1]
+        for word in re.findall(r'"[^"]*"|[^\s)]+', "rclone " + command):
+            if word in ("||", "&&", ";", "then", "|"):
+                break
+            words.append(word)
+        values = ("--header-upload", "--include", "--exclude")
+        operands = [
+            w.strip('"')
+            for i, w in enumerate(words[2:], 2)
+            if not w.startswith("-") and words[i - 1] not in values
+        ]
+        commands.append((words[1], operands[0], operands[1] if operands[1:] else ""))
+    return commands
+
+
+# Value: protects=a published version is never rewritten, on either mirror; fails_when=anything writes the version prefix but rclone copy --immutable, the prefix is written before it is listed and checked, or the GitHub release may replace assets, picks its latest release itself, or runs over a published release; why_new=rclone sync rewrote v<tag>/ on any re-run; seam=none; no_claim=R2 object retention, which is a bucket setting
 def test_published_versions_are_write_once():
-    publish = _code(_step_script(_step(_job("sync-to-r2"), "Sync to R2")))
-    versioned = [
-        line
-        for line in publish.splitlines()
-        if "${VERSION}/" in line and "rclone" in line
-    ]
-    lsf = [line for line in versioned if "rclone lsf" in line]
-    writes = [line for line in versioned if "rclone lsf" not in line]
-    assert lsf and writes
-    for line in writes:
-        assert line.lstrip().startswith("rclone copy "), line
-        assert "--immutable" in line, line
-    assert publish.index(lsf[0]) < publish.index(writes[0])
-    create = _step(_job("release"), "Create GitHub Release")
+    publish = _step_script(_step(_job("sync-to-r2"), "Sync to R2"))
+    commands = _rclone_commands(publish)
+    versioned = "r2:${BUCKET}/${VERSION}/"
+    writes = [c for c in commands if c[2] and c[2].startswith(versioned)]
+    assert writes == [("copy", "r2-upload/release/", versioned)]
+    reads = [c[0] for c in commands if c[1].startswith(versioned)]
+    assert reads == ["lsf", "copyto", "check"]
+    code = _code(publish)
+    copy = next(line for line in code.splitlines() if "rclone copy " in line)
+    assert "--immutable" in copy and "--checksum" in copy
+    assert code.index("rclone lsf") < code.index("rclone check") < code.index(copy)
+    # The check reads every object of the prefix back (--download), and
+    # accepts files still missing from it (--one-way): it is the R2 side
+    # that must be a part of the signed set.
+    check = next(line for line in code.splitlines() if "rclone check" in line)
+    assert "--one-way" in check and "--download" in check
+    create = _step(_job("release"), "Upload the release as a draft")
+    assert "draft: true" in create
     assert "overwrite_files: false" in create
-    assert "make_latest: legacy" in create
+    assert "make_latest" not in _code(create)
     refuse = _step_script(_step(_job("release"), "Refuse a tag already released"))
     assert 'gh release view "$GITHUB_REF_NAME"' in refuse
     assert "exit 1" in refuse
 
 
-# Value: protects=latest/ follows the highest v* tag, and never pairs one release's manifest with another's files; fails_when=an older tag's run writes latest/, or the manifest lands before the files it lists; why_new=TODOS P2 (an older tag re-run rolled every install back); seam=none; no_claim=git ls-remote on the runner
+# Value: protects=latest/ follows the highest release tag, and never pairs one release's manifest with another's files; fails_when=an older tag's run writes latest/, or the manifest lands before the files it lists; why_new=TODOS P2 (an older tag re-run rolled every install back); seam=none; no_claim=git ls-remote on the runner
 def test_latest_follows_the_highest_tag_manifest_last():
-    publish = _code(_step_script(_step(_job("sync-to-r2"), "Sync to R2")))
-    highest = publish.index("sort -V")
+    sync = _job("sync-to-r2")
+    names = [name for name, _ in _steps(sync)]
+    assert names.index("Find the highest release tag") < names.index("Sync to R2")
+    publish = _code(_step_script(_step(sync, "Sync to R2")))
+    assert "LATEST: ${{ steps.highest.outputs.latest }}" in _step(sync, "Sync to R2")
+    highest = publish.index('if [ "$LATEST" != true ]')
     latest = [
         line for line in publish.splitlines() if "/latest/" in line and "rclone" in line
     ]
@@ -270,3 +311,620 @@ def test_sync_checks_the_signed_set(tmp_path, change, accepted):
         text=True,
     )
     assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+
+
+_RUNS_BASH = pytest.mark.skipif(
+    sys.platform == "win32" or not (shutil.which("bash") and shutil.which("openssl")),
+    reason="runs the step's bash script with openssl",
+)
+
+
+def _run_step(job, name, cwd, env, stubs=None):
+    """Run step `name` of `job` as the runner does (bash -e, no profile),
+    with the stub commands of `stubs` (a directory) first on PATH."""
+    script = Path(cwd).parent / ("%s-%s.sh" % (job, re.sub(r"\W+", "-", name)))
+    script.write_text(_step_script(_step(_job(job), name)))
+    path = os.environ.get("PATH", "")
+    full_env = {"PATH": (str(stubs) + os.pathsep + path) if stubs else path}
+    full_env.update({"LC_ALL": "C"}, **env)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", str(script)],
+        cwd=cwd,
+        env=full_env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _stub(directory, name, body):
+    """An executable stub `name` in `directory`, written in Python."""
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text("#!%s -I\n%s" % (sys.executable, body))
+    path.chmod(0o755)
+    return directory
+
+
+# --- the highest release tag ------------------------------------------------
+
+_LS_REMOTE = "".join(
+    "%040x\trefs/tags/%s\n" % (i, tag)
+    for i, tag in enumerate(
+        [
+            "v.1.0.5",
+            "v.1.0.6",
+            "v1.9.0",
+            "v1.24.6",
+            "v1.24.7",
+            "v1.25.0-rc1",
+            "v2.0.0beta",
+            "vnext",
+        ]
+    )
+)
+
+_FAKE_GIT = """import os, sys
+if sys.argv[1:] != ["ls-remote", "--tags", "--refs", "origin", "refs/tags/v*"]:
+    sys.exit("unexpected git call: %r" % sys.argv[1:])
+sys.stdout.write(open(os.environ["FAKE_LS_REMOTE"]).read())
+sys.exit(int(os.environ.get("FAKE_GIT_STATUS", "0")))
+"""
+
+
+# Value: protects=both latest pointers move to a new release; fails_when=a malformed tag (v.1.0.6, which origin has and sort -V puts after every release) or a pre-release tag counts as the highest, the lookup's failure or an empty list reads as "not the highest" (exit 0, latest left behind), or the two jobs decide differently; why_new=the unfiltered sort -V named v.1.0.6 the highest, so v1.24.7 would never have reached latest/; seam=a fake git printing a recorded-shape ls-remote; no_claim=what origin really lists
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "ref, listing, status, highest, latest",
+    [
+        ("v1.24.7", _LS_REMOTE, 0, "v1.24.7", "true"),
+        ("v1.24.6", _LS_REMOTE, 0, "v1.24.7", "false"),
+        ("v1.9.0", _LS_REMOTE, 0, "v1.24.7", "false"),
+        ("v1.24.7", _LS_REMOTE, 128, None, None),
+        ("v1.24.7", "%040x\trefs/tags/v.1.0.6\n" % 1, 0, None, None),
+        ("v1.24.7", "", 0, None, None),
+        ("v1.24.8", _LS_REMOTE, 0, None, None),
+    ],
+    ids=[
+        "highest",
+        "older",
+        "much-older",
+        "lookup-fails",
+        "malformed-only",
+        "no-tags",
+        "tag-not-listed",
+    ],
+)
+def test_highest_release_tag(tmp_path, ref, listing, status, highest, latest):
+    steps = [
+        _step(_job(j), "Find the highest release tag")
+        for j in ("release", "sync-to-r2")
+    ]
+    assert _step_script(steps[0]) == _step_script(steps[1])
+    assert all(re.search(r"(?m)^        id: highest$", step) for step in steps)
+    stubs = _stub(tmp_path / "stubs", "git", _FAKE_GIT)
+    (tmp_path / "ls-remote").write_text(listing)
+    output = tmp_path / "output"
+    output.write_text("")
+    work = tmp_path / "work"
+    work.mkdir()
+    result = _run_step(
+        "release",
+        "Find the highest release tag",
+        work,
+        {
+            "FAKE_LS_REMOTE": str(tmp_path / "ls-remote"),
+            "FAKE_GIT_STATUS": str(status),
+            "GITHUB_REF_NAME": ref,
+            "GITHUB_OUTPUT": str(output),
+        },
+        stubs,
+    )
+    if highest is None:
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "::error::" in result.stdout
+        assert output.read_text() == ""
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert output.read_text() == "tag=%s\nlatest=%s\n" % (highest, latest)
+
+
+# Value: protects=VERSION and every name the release derives from its tag are a plain MAJOR.MINOR.PATCH; fails_when=a malformed or pre-release tag reaches the release assets or the signature; why_new=VERSION was written from the tag unchecked; seam=none; no_claim=the tag ruleset on GitHub
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "ref, accepted",
+    [
+        ("refs/tags/v1.24.7", True),
+        ("refs/tags/v10.0.123", True),
+        ("refs/tags/v.1.0.6", False),
+        ("refs/tags/v1.25.0-rc1", False),
+        ("refs/tags/v1.24", False),
+        ("refs/tags/v1.24.7.1", False),
+        ("refs/tags/1.24.7", False),
+        ("refs/tags/v1.24.7\nrefs/tags/x", False),
+        ("refs/heads/v1.24.7", False),
+    ],
+)
+def test_release_tag_is_a_release_version(tmp_path, ref, accepted):
+    names = [name for name, _ in _steps(_job("release"))]
+    check = names.index("Refuse a tag that is not a release version")
+    assert (
+        check < names.index("Prepare release assets") < names.index("Sign SHA256SUMS")
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    result = _run_step(
+        "release",
+        "Refuse a tag that is not a release version",
+        work,
+        {"GITHUB_REF": ref, "GITHUB_REF_NAME": ref.rsplit("/", 1)[-1]},
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+
+
+# --- R2: write-once, resumable ------------------------------------------------
+
+# Every flag the stub accepts was checked against rclone v1.75.1, the version
+# the job installs: an unknown one fails the test.
+_FAKE_RCLONE = r"""import filecmp, fnmatch, os, shutil, sys
+ROOT = os.environ["FAKE_R2"]
+FLAGS = {"-R", "--s3-no-check-bucket", "--one-way", "--download", "--immutable",
+         "--checksum", "--verbose"}
+VALUED = {"--header-upload", "--include", "--exclude"}
+args, opts, i = [], {}, 2
+while i < len(sys.argv):
+    a = sys.argv[i]
+    if a in VALUED:
+        opts[a] = sys.argv[i + 1]
+        i += 2
+        continue
+    if a.startswith("-"):
+        if a not in FLAGS:
+            sys.exit("unknown rclone flag %s" % a)
+        opts[a] = True
+    else:
+        args.append(a)
+    i += 1
+with open(os.path.join(ROOT, "calls"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+def path(p):
+    return os.path.join(ROOT, p[len("r2:"):]) if p.startswith("r2:") else p
+def files(d):
+    out = []
+    for base, _, names in os.walk(d):
+        out += [os.path.relpath(os.path.join(base, n), d) for n in names]
+    return sorted(out)
+def keep(name):
+    if "--include" in opts:
+        return fnmatch.fnmatch(name, opts["--include"])
+    if "--exclude" in opts:
+        return not fnmatch.fnmatch(name, opts["--exclude"])
+    return True
+verb = sys.argv[1]
+if verb == "lsf":
+    status = int(os.environ.get("FAKE_LSF_STATUS", "0"))
+    if status:
+        sys.exit(status)
+    for name in files(path(args[0])):
+        print(name)
+elif verb == "copyto":
+    shutil.copyfile(path(args[0]), path(args[1]))
+elif verb == "check":
+    assert opts.get("--one-way") and opts.get("--download")
+    src, dst = path(args[0]), path(args[1])
+    bad = [n for n in files(src) if not os.path.isfile(os.path.join(dst, n))
+           or not filecmp.cmp(os.path.join(src, n), os.path.join(dst, n), shallow=False)]
+    sys.exit(1 if bad else 0)
+elif verb in ("copy", "sync"):
+    src, dst = path(args[0]), path(args[1])
+    os.makedirs(dst, exist_ok=True)
+    wanted = [n for n in files(src) if keep(n)]
+    for n in wanted:
+        target = os.path.join(dst, n)
+        if os.path.exists(target):
+            if filecmp.cmp(os.path.join(src, n), target, shallow=False):
+                continue
+            if opts.get("--immutable"):
+                sys.exit("immutable file modified: %s" % n)
+        shutil.copyfile(os.path.join(src, n), target)
+    if verb == "sync":
+        for n in files(dst):
+            if keep(n) and n not in wanted:
+                os.remove(os.path.join(dst, n))
+else:
+    sys.exit("unexpected rclone verb %s" % verb)
+"""
+
+
+def _tree(directory):
+    if not directory.is_dir():
+        return None
+    return {p.name: p.read_bytes() for p in directory.iterdir()}
+
+
+# Value: protects=a sync to R2 cut short can be run again and completes the very same set, while a prefix holding anything else is refused, and v<tag>/ and latest/ always carry the same signature; fails_when=a non-empty prefix is refused outright (no resume), a prefix holding another or an extra file is completed, a failed listing reads as empty, a second valid signature of the same manifest replaces the published one or reaches latest/ beside it, an unverifiable one is accepted, or an older tag writes latest/; why_new=an interrupted sync could never be rerun, and the listing's errors were read as "empty"; seam=a fake rclone over a local tree (its flags pinned to those of the rclone the job installs); no_claim=R2's own listing or hashing
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "case, accepted",
+    [
+        ("fresh", True),
+        ("partial", True),
+        ("complete", True),
+        ("other-signature", True),
+        ("not-latest", True),
+        ("bad-signature", False),
+        ("other-file", False),
+        ("extra-file", False),
+        ("listing-fails", False),
+    ],
+)
+def test_sync_to_r2_resumes_only_the_signed_set(tmp_path, case, accepted):
+    workspace = tmp_path / "workspace"
+    release, sign = _signed_set(tmp_path, workspace)
+    signature = (release / "SHA256SUMS.sig").read_bytes()
+    sign()
+    other_signature = (release / "SHA256SUMS.sig").read_bytes()
+    (release / "SHA256SUMS.sig").write_bytes(signature)
+    assert other_signature != signature  # ECDSA signatures are randomized
+    job = tmp_path / "job"
+    shutil.copytree(release, job / "r2-upload" / "release")
+    r2 = tmp_path / "r2"
+    prefix = r2 / "bucket" / "v1.24.7"
+    latest = r2 / "bucket" / "latest"
+    latest.mkdir(parents=True)
+    (latest / "fivenines-agent-linux-amd64.tar.gz").write_bytes(b"older agent")
+    (latest / "SHA256SUMS").write_text("older manifest\n")
+    old_latest = _tree(latest)
+    prefix.mkdir()
+    if case == "partial":
+        shutil.copy(release / "VERSION", prefix)
+        shutil.copy(release / "SHA256SUMS.sig", prefix)
+    elif case == "complete":
+        shutil.copytree(release, prefix, dirs_exist_ok=True)
+    elif case == "other-signature":
+        shutil.copy(release / "SHA256SUMS", prefix)
+        (prefix / "SHA256SUMS.sig").write_bytes(other_signature)
+    elif case == "bad-signature":
+        (prefix / "SHA256SUMS.sig").write_bytes(signature[:-4] + b"\0\0\0\0")
+    elif case == "other-file":
+        (prefix / "VERSION").write_text("1.24.6\n")
+    elif case == "extra-file":
+        shutil.copy(release / "VERSION", prefix)
+        (prefix / "extra.sh").write_text("#!/bin/sh\n")
+    before = _tree(prefix)
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    result = _run_step(
+        "sync-to-r2",
+        "Sync to R2",
+        job,
+        {
+            "FAKE_R2": str(r2),
+            "FAKE_LSF_STATUS": "1" if case == "listing-fails" else "0",
+            "BUCKET": "bucket",
+            "HIGHEST": "v1.24.7",
+            "LATEST": "false" if case == "not-latest" else "true",
+            "GITHUB_REF": "refs/tags/v1.24.7",
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(runner),
+        },
+        _stub(tmp_path / "stubs", "rclone", _FAKE_RCLONE),
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+    if not accepted:
+        assert "::error::" in result.stdout
+        assert _tree(prefix) == before
+        assert _tree(latest) == old_latest
+        return
+    published = _tree(release)
+    if case == "other-signature":
+        published["SHA256SUMS.sig"] = other_signature
+    assert _tree(prefix) == published
+    if case == "not-latest":
+        assert _tree(latest) == old_latest
+    else:
+        assert _tree(latest) == published
+    calls = (r2 / "calls").read_text().splitlines()
+    latest_calls = [c for c in calls if "/latest/" in c]
+    if case == "not-latest":
+        assert latest_calls == []
+    else:
+        assert "--exclude SHA256SUMS*" in latest_calls[0]
+        assert "--include SHA256SUMS*" in latest_calls[-1]
+
+
+# --- GitHub: a draft, resumed, published last ----------------------------------
+
+# The gh calls the steps make, and the jq programs they pass (each checked
+# against the real gh on a published release): an unknown one fails the test.
+_FAKE_GH = r"""import hashlib, json, os, shutil, sys
+ROOT = os.environ["FAKE_GH"]
+STATE = os.path.join(ROOT, "release.json")
+ASSETS = os.path.join(ROOT, "assets")
+with open(os.path.join(ROOT, "calls"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+argv = sys.argv[1:]
+assert argv[:1] == ["release"] and argv[3:5] == ["--repo", "Five-Nines-io/fivenines_agent"] or \
+    argv[:2] == ["release", "delete-asset"], argv
+if os.path.exists(os.path.join(ROOT, "fail")):
+    sys.exit("HTTP 502: Bad Gateway")
+if not os.path.exists(STATE):
+    sys.stderr.write("release not found\n")
+    sys.exit(1)
+state = json.load(open(STATE))
+def save():
+    json.dump(state, open(STATE, "w"))
+def assets():
+    out = []
+    for a in state["assets"]:
+        data = open(os.path.join(ASSETS, a["name"]), "rb").read()
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        out.append(dict({"size": len(data), "digest": digest}, **a))
+    return out
+verb = argv[1]
+if verb == "view":
+    fields = argv[argv.index("--json") + 1]
+    jq = argv[argv.index("--jq") + 1]
+    if fields == "isDraft" and jq == ".isDraft":
+        print("true" if state["isDraft"] else "false")
+    elif fields == "assets" and jq == '.assets[] | select(.state != "uploaded") | .name':
+        for a in assets():
+            if a["state"] != "uploaded":
+                print(a["name"])
+    elif fields == "assets" and jq == '.assets[] | select(.state == "uploaded") | .name':
+        for a in assets():
+            if a["state"] == "uploaded":
+                print(a["name"])
+    elif fields == "assets" and jq == '.assets[] | [.name, .state, (.size | tostring), (.digest // "")] | @tsv':
+        for a in assets():
+            print("\t".join([a["name"], a["state"], str(a["size"]), a["digest"] or ""]))
+    else:
+        sys.exit("unexpected gh view: %r" % argv)
+elif verb == "delete-asset":
+    assert argv[4:] == ["--repo", "Five-Nines-io/fivenines_agent", "--yes"], argv
+    state["assets"] = [a for a in state["assets"] if a["name"] != argv[3]]
+    os.remove(os.path.join(ASSETS, argv[3]))
+    save()
+elif verb == "download":
+    assert argv[5] == "--dir", argv
+    names = [a["name"] for a in state["assets"] if a["state"] == "uploaded"]
+    if not names:
+        sys.exit("no assets to download")
+    for name in names:
+        shutil.copyfile(os.path.join(ASSETS, name), os.path.join(argv[6], name))
+elif verb == "edit":
+    assert argv[5:] in (["--draft=false", "--latest=true"], ["--draft=false", "--latest=false"]), argv
+    state["isDraft"] = False
+    state["latest"] = argv[6].split("=")[1]
+    save()
+else:
+    sys.exit("unexpected gh call: %r" % argv)
+"""
+
+
+def _github(tmp_path, draft, assets, fail=False):
+    """A fake GitHub release: `draft` None = no release; `assets` maps a name
+    to (bytes, state, digest override or ...)."""
+    root = tmp_path / "github"
+    (root / "assets").mkdir(parents=True)
+    if fail:
+        (root / "fail").write_text("")
+    if draft is not None:
+        entries = []
+        for name, (data, state, *digest) in assets.items():
+            (root / "assets" / name).write_bytes(data)
+            entry = {"name": name, "state": state}
+            if digest:
+                entry["digest"] = digest[0]
+            entries.append(entry)
+        (root / "release.json").write_text(
+            json.dumps({"isDraft": draft, "assets": entries})
+        )
+    return root
+
+
+def _release_job(tmp_path):
+    """The release job's workspace: release/ signed, the embedded key, and a
+    second valid signature of the same manifest."""
+    workspace = tmp_path / "workspace"
+    release, sign = _signed_set(tmp_path, workspace)
+    signature = (release / "SHA256SUMS.sig").read_bytes()
+    sign()
+    other_signature = (release / "SHA256SUMS.sig").read_bytes()
+    (release / "SHA256SUMS.sig").write_bytes(signature)
+    job = tmp_path / "job"
+    shutil.copytree(release, job / "release")
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    return job, workspace, runner, other_signature
+
+
+def _gh_env(github, workspace, runner, **extra):
+    env = {
+        "FAKE_GH": str(github),
+        "GH_TOKEN": "token",
+        "GITHUB_REF_NAME": "v1.24.7",
+        "GITHUB_REPOSITORY": "Five-Nines-io/fivenines_agent",
+        "GITHUB_WORKSPACE": str(workspace),
+        "RUNNER_TEMP": str(runner),
+    }
+    env.update(extra)
+    return env
+
+
+# Value: protects=a published release is never run over, while a draft an earlier attempt left is resumed; fails_when=a published release passes, a draft is refused, or a failed lookup reads as "no release"; why_new=any existing release, a draft included, used to stop the run, so a failed upload could never be resumed; seam=a fake gh; no_claim=gh's own lookup of a draft by tag (it finds one: cli/cli FetchRelease)
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "draft, fail, accepted",
+    [
+        (None, False, True),
+        (True, False, True),
+        (False, False, False),
+        (None, True, False),
+    ],
+)
+def test_refuse_only_a_published_release(tmp_path, draft, fail, accepted):
+    job, workspace, runner, _ = _release_job(tmp_path)
+    github = _github(tmp_path, draft, {}, fail)
+    result = _run_step(
+        "release",
+        "Refuse a tag already released",
+        job,
+        _gh_env(github, workspace, runner),
+        _stub(tmp_path / "stubs", "gh", _FAKE_GH),
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+
+
+# Value: protects=a resumed draft holds only this run's signed set, and GitHub and R2 serve one signature; fails_when=a draft holding another manifest, another file or an extra file is resumed, a draft signature that does not verify is kept, a valid draft signature is replaced by this run's (two signatures of one release), an unfinished asset is kept, or a published release is resumed; why_new=new resume path; seam=a fake gh over a local asset tree; no_claim=GitHub's asset states and downloads
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "case, accepted",
+    [
+        ("none", True),
+        ("empty", True),
+        ("same", True),
+        ("other-signature", True),
+        ("unfinished", True),
+        ("published", False),
+        ("bad-signature", False),
+        ("other-manifest", False),
+        ("other-file", False),
+        ("extra-file", False),
+    ],
+)
+def test_resume_an_unpublished_draft(tmp_path, case, accepted):
+    job, workspace, runner, other_signature = _release_job(tmp_path)
+    release = job / "release"
+    own = _tree(release)
+    assets = {}
+    if case in ("same", "unfinished", "published"):
+        assets = {
+            "VERSION": (own["VERSION"], "uploaded"),
+            "SHA256SUMS": (own["SHA256SUMS"], "uploaded"),
+            "SHA256SUMS.sig": (own["SHA256SUMS.sig"], "uploaded"),
+        }
+    if case == "unfinished":
+        assets["fivenines_setup.sh"] = (b"#!/bi", "starter")
+    elif case == "other-signature":
+        assets = {"SHA256SUMS.sig": (other_signature, "uploaded")}
+    elif case == "bad-signature":
+        assets = {
+            "SHA256SUMS.sig": (own["SHA256SUMS.sig"][:-4] + b"\0\0\0\0", "uploaded")
+        }
+    elif case == "other-manifest":
+        assets = {"SHA256SUMS": (own["SHA256SUMS"] + b"0  other\n", "uploaded")}
+    elif case == "other-file":
+        assets = {"VERSION": (b"1.24.6\n", "uploaded")}
+    elif case == "extra-file":
+        assets = {"extra.sh": (b"#!/bin/sh\n", "uploaded")}
+    github = _github(tmp_path, None if case == "none" else case != "published", assets)
+    result = _run_step(
+        "release",
+        "Resume an unpublished draft",
+        job,
+        _gh_env(github, workspace, runner),
+        _stub(tmp_path / "stubs", "gh", _FAKE_GH),
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+    expected = dict(own)
+    if case == "other-signature":
+        expected["SHA256SUMS.sig"] = other_signature
+    if accepted:
+        assert _tree(release) == expected
+    else:
+        assert "::error::" in result.stdout
+    if case == "unfinished":
+        assert not (github / "assets" / "fivenines_setup.sh").exists()
+        calls = (github / "calls").read_text()
+        assert "release delete-asset v1.24.7 fivenines_setup.sh" in calls
+
+
+# Value: protects=a release is published only complete, and its latest flag is the strict-tag decision; fails_when=a draft missing an asset, holding an extra or unfinished one, or one whose digest differs is published, the release is published without --latest, or anything but the last step publishes it; why_new=the release used to be published by the upload action itself, with GitHub's legacy latest pick; seam=a fake gh; no_claim=GitHub's handling of make_latest
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "case, accepted",
+    [
+        ("complete", True),
+        ("not-latest", True),
+        ("no-digest", True),
+        ("missing", False),
+        ("extra", False),
+        ("unfinished", False),
+        ("other-digest", False),
+        ("published", False),
+        ("no-decision", False),
+    ],
+)
+def test_publish_only_a_complete_draft(tmp_path, case, accepted):
+    names = [name for name, _ in _steps(_job("release"))]
+    assert names[-1] == "Publish the release"
+    assert names.index("Attest build provenance") < names.index(
+        "Upload the release as a draft"
+    )
+    job, workspace, runner, _ = _release_job(tmp_path)
+    assets = {name: (data, "uploaded") for name, data in _tree(job / "release").items()}
+    if case == "no-digest":
+        assets["VERSION"] = (assets["VERSION"][0], "uploaded", None)
+    elif case == "missing":
+        del assets["VERSION"]
+    elif case == "extra":
+        assets["extra.sh"] = (b"#!/bin/sh\n", "uploaded")
+    elif case == "unfinished":
+        assets["VERSION"] = (assets["VERSION"][0], "starter")
+    elif case == "other-digest":
+        assets["VERSION"] = (assets["VERSION"][0], "uploaded", "sha256:" + "0" * 64)
+    github = _github(tmp_path, case != "published", assets)
+    latest = {"not-latest": "false", "no-decision": ""}.get(case, "true")
+    result = _run_step(
+        "release",
+        "Publish the release",
+        job,
+        _gh_env(github, workspace, runner, LATEST=latest),
+        _stub(tmp_path / "stubs", "gh", _FAKE_GH),
+    )
+    assert (result.returncode == 0) == accepted, result.stdout + result.stderr
+    state = json.loads((github / "release.json").read_text())
+    if accepted:
+        assert state["isDraft"] is False
+        assert state["latest"] == latest
+    else:
+        assert "::error::" in result.stdout
+        assert "latest" not in state
+
+
+# --- the agent tarballs ------------------------------------------------------
+
+
+def _tarball_lines():
+    return [
+        line.strip()
+        for line in _code(_workflow()).splitlines()
+        if re.match(r"\s*tar\b", line) and re.search(r"\s-c\w*\b", line)
+    ]
+
+
+# Value: protects=the published agent tarballs own their files as root, whatever account built them; fails_when=a tarball is created without --owner=0 --group=0 --numeric-owner (it stores the runner's uid 1001, which a root tar -x restores); why_new=the published tarballs stored runner:runner; seam=GNU tar on the test host; no_claim=how the installers extract them
+def test_agent_tarballs_store_root_ownership(tmp_path):
+    lines = _tarball_lines()
+    assert len(lines) == 4
+    for line in lines:
+        assert "--owner=0 --group=0 --numeric-owner" in line, line
+    if (
+        sys.platform == "win32"
+        or "GNU tar"
+        not in subprocess.run(
+            ["tar", "--version"], capture_output=True, text=True
+        ).stdout
+    ):
+        return
+    tree = tmp_path / "fivenines-agent-linux-amd64"
+    tree.mkdir()
+    (tree / "fivenines-agent-linux-amd64").write_bytes(b"agent")
+    subprocess.run(
+        ["bash", "-ec", lines[0]], cwd=tmp_path, check=True, capture_output=True
+    )
+    with tarfile.open(tmp_path / "fivenines-agent-linux-amd64.tar.gz") as archive:
+        members = archive.getmembers()
+    assert members
+    for member in members:
+        assert (member.uid, member.gid, member.uname, member.gname) == (0, 0, "", "")

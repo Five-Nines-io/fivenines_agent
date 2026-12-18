@@ -167,7 +167,9 @@ jobs:
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-linux-amd64/selinux/
           cd dist/linux
-          tar -czvf fivenines-agent-linux-amd64.tar.gz fivenines-agent-linux-amd64/
+          # Stored as root (0:0), never the runner's account: a root
+          # extraction that keeps owners would hand the tree to that uid.
+          tar --owner=0 --group=0 --numeric-owner -czvf fivenines-agent-linux-amd64.tar.gz fivenines-agent-linux-amd64/
           mv fivenines-agent-linux-amd64.tar.gz ../
 
       - name: Upload artifact (amd64)
@@ -263,7 +265,9 @@ jobs:
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-linux-arm64/selinux/
           cd dist/linux
-          tar -czvf fivenines-agent-linux-arm64.tar.gz fivenines-agent-linux-arm64/
+          # Stored as root (0:0), never the runner's account: a root
+          # extraction that keeps owners would hand the tree to that uid.
+          tar --owner=0 --group=0 --numeric-owner -czvf fivenines-agent-linux-arm64.tar.gz fivenines-agent-linux-arm64/
           mv fivenines-agent-linux-arm64.tar.gz ../
 
       - name: Upload artifact (arm64)
@@ -344,7 +348,9 @@ jobs:
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-alpine-amd64/selinux/
           cd dist/linux
-          tar -czvf fivenines-agent-alpine-amd64.tar.gz fivenines-agent-alpine-amd64/
+          # Stored as root (0:0), never the runner's account: a root
+          # extraction that keeps owners would hand the tree to that uid.
+          tar --owner=0 --group=0 --numeric-owner -czvf fivenines-agent-alpine-amd64.tar.gz fivenines-agent-alpine-amd64/
           mv fivenines-agent-alpine-amd64.tar.gz ../
 
       - name: Upload artifact (alpine-amd64)
@@ -425,7 +431,9 @@ jobs:
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-alpine-arm64/selinux/
           cd dist/linux
-          tar -czvf fivenines-agent-alpine-arm64.tar.gz fivenines-agent-alpine-arm64/
+          # Stored as root (0:0), never the runner's account: a root
+          # extraction that keeps owners would hand the tree to that uid.
+          tar --owner=0 --group=0 --numeric-owner -czvf fivenines-agent-alpine-arm64.tar.gz fivenines-agent-alpine-arm64/
           mv fivenines-agent-alpine-arm64.tar.gz ../
 
       - name: Upload artifact (alpine-arm64)
@@ -1181,6 +1189,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # The tag names the release everywhere: VERSION (which the installers
+      # compare), the R2 prefix, GitHub's latest. Only vMAJOR.MINOR.PATCH,
+      # digits only, is a release tag; anything else (v.1.0.6, v1.25.0-rc1)
+      # stops here, before anything is built into the set or signed.
+      - name: Refuse a tag that is not a release version
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf '::error::%s is not a release tag: tag vMAJOR.MINOR.PATCH, digits only.\n' "$GITHUB_REF"
+            exit 1
+          fi
+
       # Releases are cut from main: merge first, then tag main's commit. A v*
       # tag on any other commit -- one no pull request ever reviewed -- is
       # refused here, before anything is signed or published.
@@ -1193,15 +1212,69 @@ jobs:
 
       # A published version is never rewritten: a re-run of this tag, or a
       # workflow_dispatch on it, stops here rather than replacing assets
-      # hosts may already have checked.
+      # hosts may already have checked. A DRAFT is not published: the
+      # release is uploaded as one and published last, so a run that failed
+      # on the way leaves a draft, which a re-run resumes (see "Resume an
+      # unpublished draft"). A lookup that fails is a failure, never "no
+      # release".
       - name: Refuse a tag already released
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::A release ${GITHUB_REF_NAME} already exists. Published versions are write-once: tag a new version."
+          set -o pipefail
+          ERR="$RUNNER_TEMP/release-view.err"
+          if ! DRAFT=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$ERR"); then
+            if [ "$(cat "$ERR")" = "release not found" ]; then
+              echo "No release ${GITHUB_REF_NAME} yet."
+              exit 0
+            fi
+            cat "$ERR" >&2
+            echo "::error::Could not look up release ${GITHUB_REF_NAME}."
             exit 1
           fi
+          if [ "$DRAFT" != true ]; then
+            echo "::error::A release ${GITHUB_REF_NAME} is already published. Published versions are write-once: tag a new version."
+            exit 1
+          fi
+          echo "Release ${GITHUB_REF_NAME} is an unpublished draft: this run resumes it."
+
+      # The highest release tag, vMAJOR.MINOR.PATCH only: sort -V puts a
+      # malformed tag such as v.1.0.6 (origin has two) after every release,
+      # so an unfiltered list never named a new release the highest. It
+      # decides GitHub's latest release here and R2's latest/ in sync-to-r2
+      # (the same step in both jobs). Any failure fails the job: a lookup
+      # read as "not the highest" would leave latest on the previous release.
+      - name: Find the highest release tag
+        id: highest
+        run: |
+          set -o pipefail
+          if ! REFS=$(git ls-remote --tags --refs origin 'refs/tags/v*'); then
+            echo "::error::Could not list the v* tags of origin."
+            exit 1
+          fi
+          RELEASES=$(printf '%s\n' "$REFS" \
+            | sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/||p' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V)
+          HIGHEST=$(printf '%s\n' "$RELEASES" | tail -n 1)
+          if [ -z "$HIGHEST" ]; then
+            echo "::error::origin lists no vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          if ! grep -qxF -- "$GITHUB_REF_NAME" <<< "$RELEASES"; then
+            echo "::error::origin lists no release tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" = "$HIGHEST" ]; then
+            LATEST=true
+          else
+            LATEST=false
+          fi
+          echo "Highest release tag: ${HIGHEST}. ${GITHUB_REF_NAME} becomes the latest release: ${LATEST}."
+          {
+            echo "tag=${HIGHEST}"
+            echo "latest=${LATEST}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1342,6 +1415,82 @@ jobs:
             echo "::warning::Release signing is NOT armed: no public key embedded and no SHA256SUMS.sig published. Artifacts ship with checksum-only verification."
           fi
 
+      # A draft an earlier attempt left (an upload or the publication failed)
+      # may only hold this very set: every asset on it must be one of these
+      # files, byte for byte, SHA256SUMS included -- a re-run that rebuilt
+      # the binaries has another manifest, and is refused (delete the draft,
+      # which nobody could download, to publish this run's set). The one
+      # exception is SHA256SUMS.sig: ECDSA signatures are randomized, so this
+      # run's signature of the same manifest has other bytes. A draft
+      # signature that verifies against the embedded key over this manifest
+      # is kept, and replaces this run's before the set goes to sync-to-r2,
+      # so GitHub and R2 serve the same signature. An asset whose upload
+      # never finished (state other than uploaded) is removed and uploaded
+      # again.
+      - name: Resume an unpublished draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          ERR="$RUNNER_TEMP/release-view.err"
+          if ! DRAFT=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> "$ERR"); then
+            if [ "$(cat "$ERR")" = "release not found" ]; then
+              echo "No release ${GITHUB_REF_NAME} yet: nothing to resume."
+              exit 0
+            fi
+            cat "$ERR" >&2
+            echo "::error::Could not look up release ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$DRAFT" != true ]; then
+            echo "::error::A release ${GITHUB_REF_NAME} is already published. Published versions are write-once: tag a new version."
+            exit 1
+          fi
+
+          UNFINISHED=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.state != "uploaded") | .name')
+          while IFS= read -r NAME; do
+            [ -n "$NAME" ] || continue
+            echo "Removing ${NAME}, whose upload never finished."
+            gh release delete-asset "$GITHUB_REF_NAME" "$NAME" --repo "$GITHUB_REPOSITORY" --yes
+          done <<< "$UNFINISHED"
+
+          DRAFT_DIR="$RUNNER_TEMP/draft-assets"
+          rm -rf "$DRAFT_DIR"
+          mkdir "$DRAFT_DIR"
+          UPLOADED=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+          if [ -z "$UPLOADED" ]; then
+            echo "Draft ${GITHUB_REF_NAME} holds no asset yet."
+            exit 0
+          fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$DRAFT_DIR"
+          while IFS= read -r NAME; do
+            if [ ! -f "$DRAFT_DIR/$NAME" ]; then
+              echo "::error::Could not download ${NAME} from draft ${GITHUB_REF_NAME}."
+              exit 1
+            fi
+            if [ ! -f "release/$NAME" ]; then
+              echo "::error::Draft ${GITHUB_REF_NAME} holds ${NAME}, which this release does not. Delete the draft to publish this run's set."
+              exit 1
+            fi
+            if [ "$NAME" != SHA256SUMS.sig ] && ! cmp -s "$DRAFT_DIR/$NAME" "release/$NAME"; then
+              echo "::error::Draft ${GITHUB_REF_NAME} holds another ${NAME} than this run built. Delete the draft to publish this run's set."
+              exit 1
+            fi
+          done <<< "$UPLOADED"
+
+          if [ -f "$DRAFT_DIR/SHA256SUMS.sig" ] && ! cmp -s "$DRAFT_DIR/SHA256SUMS.sig" release/SHA256SUMS.sig; then
+            EMBEDDED="$RUNNER_TEMP/embedded.pub"
+            sed -n '/-----BEGIN PUBLIC KEY-----/,/-----END PUBLIC KEY-----/p' \
+              "$GITHUB_WORKSPACE/fivenines_common.sh" > "$EMBEDDED"
+            if [ ! -s "$EMBEDDED" ] || ! openssl dgst -sha256 -verify "$EMBEDDED" -signature "$DRAFT_DIR/SHA256SUMS.sig" release/SHA256SUMS; then
+              echo "::error::Draft ${GITHUB_REF_NAME} holds a SHA256SUMS.sig that does not verify this manifest against the embedded key. Delete the draft to publish this run's set."
+              exit 1
+            fi
+            cp "$DRAFT_DIR/SHA256SUMS.sig" release/SHA256SUMS.sig
+            echo "Keeping the draft's SHA256SUMS.sig (same manifest, verified) instead of this run's."
+          fi
+          echo "Draft ${GITHUB_REF_NAME} holds only this release's files: resuming it."
+
       # Signed build provenance for every asset the manifest lists, binding
       # each digest to this workflow, the commit and the tag. Runs before the
       # release is created, so a release never goes out without it.
@@ -1360,18 +1509,22 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 7
+          # A re-run of this job (resuming a draft) hands the set again: the
+          # same manifest, and the draft's signature when it had one.
+          overwrite: true
 
-      - name: Create GitHub Release
+      # Uploaded as a DRAFT, published by the next step once every asset is
+      # there: a failed upload leaves a draft nobody can download, which a
+      # re-run resumes, never a public release missing files.
+      - name: Upload the release as a draft
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Release ${{ steps.version.outputs.VERSION }}
-          draft: false
+          draft: true
           prerelease: false
-          # Never replace an asset already there, and let GitHub pick the
-          # latest release by version: an older tag released later must not
-          # become releases/latest, the installers' fallback mirror.
+          # Never replace an asset already there: a resumed draft keeps what
+          # "Resume an unpublished draft" found identical to this set.
           overwrite_files: false
-          make_latest: legacy
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
@@ -1392,6 +1545,56 @@ jobs:
             release/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # The last step: publish the draft only when it holds exactly this set
+      # (every file, finished uploading, same size, same SHA-256 where GitHub
+      # reports one, nothing else). latest is explicit, from the strict tag
+      # list ("Find the highest release tag"), never GitHub's `legacy` pick:
+      # an older tag released later must not become releases/latest, the
+      # installers' fallback mirror.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.highest.outputs.latest }}
+        run: |
+          set -o pipefail
+          case "$LATEST" in
+            true | false) ;;
+            *)
+              echo "::error::No latest decision for ${GITHUB_REF_NAME}."
+              exit 1
+              ;;
+          esac
+          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]; then
+            echo "::error::Release ${GITHUB_REF_NAME} is not an unpublished draft."
+            exit 1
+          fi
+          ASSETS=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | [.name, .state, (.size | tostring), (.digest // "")] | @tsv')
+          COUNT=0
+          while IFS=$'\t' read -r NAME STATE SIZE DIGEST; do
+            [ -n "$NAME" ] || continue
+            FILE="release/$NAME"
+            if [ ! -f "$FILE" ] || [ "$STATE" != uploaded ] || [ "$SIZE" != "$(stat -c %s "$FILE")" ]; then
+              echo "::error::Draft asset ${NAME} (${STATE}, ${SIZE} bytes) is not this release's file."
+              exit 1
+            fi
+            if [ -n "$DIGEST" ] && [ "$DIGEST" != "sha256:$(sha256sum < "$FILE" | cut -d' ' -f1)" ]; then
+              echo "::error::Draft asset ${NAME} has digest ${DIGEST}, not this release's."
+              exit 1
+            fi
+            COUNT=$((COUNT + 1))
+          done <<< "$ASSETS"
+          EXPECTED=$(find release -maxdepth 1 -type f | wc -l)
+          if [ "$COUNT" -ne "$EXPECTED" ]; then
+            echo "::error::Draft ${GITHUB_REF_NAME} holds ${COUNT} of the ${EXPECTED} files of this release."
+            exit 1
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"
+          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::Release ${GITHUB_REF_NAME} is still a draft."
+            exit 1
+          fi
+          echo "Published ${GITHUB_REF_NAME} (latest: ${LATEST})."
 
   # Sync releases to Cloudflare R2 for IPv6 support
   sync-to-r2:
@@ -1458,6 +1661,44 @@ jobs:
             exit 1
           fi
 
+      # The highest release tag, vMAJOR.MINOR.PATCH only: sort -V puts a
+      # malformed tag such as v.1.0.6 (origin has two) after every release,
+      # so an unfiltered list never named a new release the highest. It
+      # decides GitHub's latest release here and R2's latest/ in sync-to-r2
+      # (the same step in both jobs). Any failure fails the job: a lookup
+      # read as "not the highest" would leave latest on the previous release.
+      - name: Find the highest release tag
+        id: highest
+        run: |
+          set -o pipefail
+          if ! REFS=$(git ls-remote --tags --refs origin 'refs/tags/v*'); then
+            echo "::error::Could not list the v* tags of origin."
+            exit 1
+          fi
+          RELEASES=$(printf '%s\n' "$REFS" \
+            | sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/||p' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V)
+          HIGHEST=$(printf '%s\n' "$RELEASES" | tail -n 1)
+          if [ -z "$HIGHEST" ]; then
+            echo "::error::origin lists no vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          if ! grep -qxF -- "$GITHUB_REF_NAME" <<< "$RELEASES"; then
+            echo "::error::origin lists no release tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" = "$HIGHEST" ]; then
+            LATEST=true
+          else
+            LATEST=false
+          fi
+          echo "Highest release tag: ${HIGHEST}. ${GITHUB_REF_NAME} becomes the latest release: ${LATEST}."
+          {
+            echo "tag=${HIGHEST}"
+            echo "latest=${LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
       # Pinned and checksum-verified, never `curl .../install.sh | sudo bash`:
       # this job holds the R2 write credentials and the release signing key,
       # and a root shell running whatever a URL serves today could read both.
@@ -1493,24 +1734,63 @@ jobs:
       - name: Sync to R2
         env:
           BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+          HIGHEST: ${{ steps.highest.outputs.tag }}
+          LATEST: ${{ steps.highest.outputs.latest }}
         run: |
+          set -o pipefail
           VERSION="${GITHUB_REF#refs/tags/}"
 
-          # The version prefix is write-once: a prefix that already holds
-          # anything is never touched again, and --immutable refuses to
-          # modify a file that exists.
-          if [ -n "$(rclone lsf "r2:${BUCKET}/${VERSION}/" --s3-no-check-bucket 2>/dev/null)" ]; then
-            echo "::error::r2:${VERSION}/ already holds files. Published versions are write-once: tag a new version."
+          # The version prefix is write-once, and resumable: a sync cut short
+          # (mid-copy, or before latest/) is run again. It may already hold
+          # files only when every one of them is this signed set's, byte for
+          # byte (rclone check --download reads them back; --one-way: the
+          # files still missing are what this run adds); any other file
+          # refuses the run. A listing that fails fails the job: read as
+          # "empty", it would skip that check.
+          STATUS=0
+          PRESENT=$(rclone lsf -R "r2:${BUCKET}/${VERSION}/" --s3-no-check-bucket) || STATUS=$?
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error::Could not list r2:${VERSION}/ (rclone exit ${STATUS}). Nothing was published."
             exit 1
           fi
-          rclone copy r2-upload/release/ "r2:${BUCKET}/${VERSION}/" --immutable --s3-no-check-bucket --verbose --header-upload "Cache-Control: max-age=31536000, immutable"
+          if [ -n "$PRESENT" ]; then
+            echo "r2:${VERSION}/ already holds, from an earlier attempt:"
+            printf '%s\n' "$PRESENT" | sed 's/^/  /'
+            # ECDSA signatures are randomized: a signature of the same
+            # manifest from another attempt of the release job has other
+            # bytes. One already published under ${VERSION}/ is kept, if it
+            # verifies this manifest against the embedded key, and goes to
+            # latest/ too, so the two prefixes never disagree.
+            if grep -qxF SHA256SUMS.sig <<< "$PRESENT"; then
+              PUBLISHED_SIG="$RUNNER_TEMP/published.sig"
+              rclone copyto "r2:${BUCKET}/${VERSION}/SHA256SUMS.sig" "$PUBLISHED_SIG" --s3-no-check-bucket
+              if ! cmp -s "$PUBLISHED_SIG" r2-upload/release/SHA256SUMS.sig; then
+                EMBEDDED="$RUNNER_TEMP/embedded.pub"
+                sed -n '/-----BEGIN PUBLIC KEY-----/,/-----END PUBLIC KEY-----/p' \
+                  "$GITHUB_WORKSPACE/fivenines_common.sh" > "$EMBEDDED"
+                if [ ! -s "$EMBEDDED" ] || ! openssl dgst -sha256 -verify "$EMBEDDED" -signature "$PUBLISHED_SIG" r2-upload/release/SHA256SUMS; then
+                  echo "::error::r2:${VERSION}/SHA256SUMS.sig does not verify this release's manifest against the embedded key."
+                  exit 1
+                fi
+                cp "$PUBLISHED_SIG" r2-upload/release/SHA256SUMS.sig
+                echo "::warning::Keeping the SHA256SUMS.sig already published under ${VERSION}/ (same manifest, verified), not the release job's."
+              fi
+            fi
+            if ! rclone check "r2:${BUCKET}/${VERSION}/" r2-upload/release/ --one-way --download --s3-no-check-bucket; then
+              echo "::error::r2:${VERSION}/ holds files that are not this release's signed set. Published versions are write-once: tag a new version."
+              exit 1
+            fi
+          fi
+          # --immutable refuses to modify a file that exists; --checksum
+          # skips one already there by size and hash, never touching it.
+          rclone copy r2-upload/release/ "r2:${BUCKET}/${VERSION}/" --immutable --checksum --s3-no-check-bucket --verbose --header-upload "Cache-Control: max-age=31536000, immutable"
 
-          # latest/ follows the highest v* tag only: re-running an older tag,
-          # or a backport tagged after a newer release, must not roll every
-          # install back (its signature is genuine too).
-          HIGHEST=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
-          if [ "$VERSION" != "$HIGHEST" ]; then
-            echo "::warning::${VERSION} is not the highest v* tag (${HIGHEST}): published under ${VERSION}/ only, latest/ left as it is."
+          # latest/ follows the highest release tag only (see "Find the
+          # highest release tag"): re-running an older tag, or a backport
+          # tagged after a newer release, must not roll every install back
+          # (its signature is genuine too).
+          if [ "$LATEST" != true ]; then
+            echo "::warning::${VERSION} is not the highest release tag (${HIGHEST}): published under ${VERSION}/ only, latest/ left as it is."
             exit 0
           fi
 
