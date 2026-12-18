@@ -162,7 +162,7 @@ def _reset_module_state():
     "raw, label",
     [
         ("http://wsus01:8530", "wsus01:8530"),
-        ("HTTP://WSUS01.Corp.Example:8530/", "wsus01.corp.example:8530"),
+        ("HTTP://WSUS01.Example.Net:8530/", "wsus01.example.net:8530"),
         ("https://wsus01", "wsus01:443"),
         ("http://wsus01", "wsus01:80"),
         ("http://svc_user@wsus01:8530/ClientWebService?token=x#f", "wsus01:8530"),
@@ -408,11 +408,11 @@ def test_wu_server_path_query_and_userinfo_never_leave_the_host():
     inputs = _inputs()
     inputs["keys"][wu.POLICY]["values"][
         "WUServer"
-    ] = "https://svcacct@wsus01.corp.example:8531/ClientWebService/client.asmx?tok=s3"
+    ] = "https://svcacct@wsus01.example.net:8531/ClientWebService/client.asmx?tok=s3"
     text = json.dumps(_collect(inputs))
     for leak in ("svcacct", "ClientWebService", "asmx", "tok=", "s3"):
         assert leak not in text
-    assert "wsus01.corp.example:8531" in text
+    assert "wsus01.example.net:8531" in text
 
 
 def test_a_wu_server_that_is_no_url_is_set_but_unnamed():

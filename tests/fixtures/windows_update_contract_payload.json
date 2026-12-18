@@ -38,9 +38,9 @@
       "key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532"
     },
     {
-      "policy": "https://svc@WSUS01.corp.example/ClientWebService/client.asmx?x=1",
-      "wu_server": "wsus01.corp.example:443",
-      "key": "a74ed6f2b8dc7ac345e88548b0d7eb29377d4e6fa871fec8770a8b105c94fa1e"
+      "policy": "https://svc@WSUS01.example.net/ClientWebService/client.asmx?x=1",
+      "wu_server": "wsus01.example.net:443",
+      "key": "8f5e43fadefc0926a37209a562f6d3e271da55723e336a523e842e6c91e2a8b9"
     },
     {
       "policy": "http://[FE80::1]:8530",

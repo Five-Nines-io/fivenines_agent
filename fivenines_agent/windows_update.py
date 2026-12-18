@@ -52,6 +52,15 @@ from fivenines_agent.scrub import log_safe, scrub_str
 
 MANAGER = "windows_update"
 
+# What the reader imports (py2exe_windows.ps1's --check-imports names them).
+PYWIN32_MODULES = (
+    "winreg",
+    "pythoncom",
+    "win32com.client",
+    "win32evtlog",
+    "win32service",
+)
+
 # --- Bounds ---------------------------------------------------------------------
 
 # The whole pass (W4-W10 measured each read well under a second on fresh
@@ -163,12 +172,8 @@ def available():
     """True where the pywin32 modules the reader uses import (the MSI's
     binary bundles them); False elsewhere."""
     try:
-        import winreg  # noqa: F401
-
-        import pythoncom  # noqa: F401
-        import win32com.client  # noqa: F401
-        import win32evtlog  # noqa: F401
-        import win32service  # noqa: F401
+        for module in PYWIN32_MODULES:
+            importlib.import_module(module)
     except ImportError:
         return False
     return True

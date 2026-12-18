@@ -388,7 +388,9 @@ def test_distro_test_checks_the_optional_modules_each_build_checks():
     # is dropped from the --check-imports line; why_new=WIN.1 added the
     # reader; seam=none; no_claim=that the frozen import succeeds (the Windows
     # build job runs the check itself)
-    for module in ("pythoncom", "win32com.client", "win32evtlog"):
+    from fivenines_agent.windows_update import PYWIN32_MODULES
+
+    for module in (m for m in PYWIN32_MODULES if m != "winreg"):
         assert re.search(
             rf"^& \$exePath --check-imports .*(?<![\w.]){re.escape(module)}(?![\w.])",
             windows,
