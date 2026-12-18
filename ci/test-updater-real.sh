@@ -29,6 +29,11 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL}"
 PASS=0
 FAIL=0
+# Steps 2-4 write /etc/pve, then remove it: never on a real Proxmox VE node.
+if [ -e /etc/pve ] || [ -L /etc/pve ]; then
+    echo "FAIL: /etc/pve exists: this test writes and removes it, so it runs only on a throwaway host without one"
+    exit 1
+fi
 T=$(mktemp -d /var/tmp/fivenines-real.XXXXXX)
 chmod 755 "$T"
 MIRROR="$T/mirror"

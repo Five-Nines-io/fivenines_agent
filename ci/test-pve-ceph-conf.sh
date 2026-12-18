@@ -84,6 +84,8 @@ MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewri
 # $CASE/mode_at_read when it runs, with $AWK_FAILS it fails (status 2), and
 # with $PROBE_HANGS the probe of the source's directory never answers in time,
 # with $PROBE_DIES its listing is ended by a signal, with $CAT_KILLED its read is.
+# with $MKTEMP_FAILS no directory can be made for the probe, with $SELF_PIPE
+# the claim of the directory sends PIPE to the process making it.
 # The probe's ls calls go to $CASE/probe.log, its directory (mktemp -d) under
 # $CASE/tmp; kill only records its arguments in $CASE/kill.log.
 # Setup: $1 the case name, $2 the source
@@ -106,6 +108,9 @@ run_case() {
     # shellcheck disable=SC2317,SC2329
     chown() {
       echo "chown $*" >> "$CASE/chown.log"
+      case "$*" in
+        "0:0 $CASE/dir") [ -z "${SELF_PIPE:-}" ] || sh -c 'kill -PIPE "$PPID"' ;;
+      esac
       if [ -n "${CHOWN_FAILS:-}" ] && printf '%s\n' "$*" | grep -qE "$CHOWN_FAILS"; then
         return 1
       fi
@@ -123,6 +128,13 @@ run_case() {
     }
     # shellcheck disable=SC2317,SC2329
     kill() { echo "kill $*" >> "$CASE/kill.log"; }
+    # shellcheck disable=SC2317,SC2329
+    mktemp() {
+      if [ -n "${MKTEMP_FAILS:-}" ]; then
+        return 1
+      fi
+      command mktemp "$@"
+    }
     PATH="$WORK/stubs:$PATH"
     PROBE_LOG="$CASE/probe.log"
     TMPDIR="$CASE/tmp"
@@ -293,6 +305,16 @@ check "no monitor: the last copy stays" "$(sed -n 2p "$CASE/dir/pve_ceph.conf")"
 # Value: protects=a refresh that fails keeps the last copy (the new one replaces it only once finished);
 #   fails_when=the old copy is removed before the new one is complete, or the temporary file is left;
 #   why_new=the atomic replace is new; seam=chmod fails on the temporary file; no_claim=a full disk
+# Value: protects=a closed output (SIGPIPE) while the directory is root's never leaves it root-only: the give-back still runs;
+#   fails_when=the claim's subshell stops ignoring PIPE;
+#   why_new=the Codex review of #410; seam=the claim sends PIPE to its own subshell; no_claim=a real closed pipe
+SELF_PIPE=1
+export SELF_PIPE
+run_case piped "$FIXTURES/pve8_ceph.conf"
+SELF_PIPE=""
+check "SIGPIPE while the directory is root's: written and given back" \
+  "$(chown_log)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")" \
+  "chown 0:0 D|chown fivenines:fivenines D/.pve_ceph.conf.new|chown fivenines:fivenines D||$MARKER"
 CHMOD_FAILS='^600 '
 setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
 run_case refresh_fails "$FIXTURES/pve8_ceph.conf"
@@ -338,6 +360,16 @@ CAT_KILLED=1
 export CAT_KILLED
 stalled_case cat_killed
 CAT_KILLED=""
+# Value: protects=no directory for the probe (a full disk) never lets the read of pmxcfs run unbounded: nothing is read or touched;
+#   fails_when=a failed mktemp falls through to the source's stat and read again;
+#   why_new=the adversarial reviews of #410 (the updater's TMPDIR is its state directory); seam=mktemp fails; no_claim=a real full disk
+MKTEMP_FAILS=1
+export MKTEMP_FAILS
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_case no_probe_dir "$FIXTURES/pve8_ceph.conf"
+MKTEMP_FAILS=""
+check "no directory for the probe: nothing read or touched, said, status 0" \
+  "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$([ -e "$CASE/probe.log" ] && echo probed)|$(grep -c 'No directory could be made' "$CASE/out")|$(cat "$CASE/rc")" "last|||1|0"
 run_case probed "$FIXTURES/pve8_ceph.conf"
 check "a source that answers: probed once, written, the probe's directory removed" \
   "$(sed "s#$FIXTURES#F#" "$CASE/probe.log")|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(ls -A "$CASE/tmp")|$(cat "$CASE/rc")" "ls -a F|$MARKER||0"
@@ -498,8 +530,9 @@ check "the updater carries fivenines_common.sh's write_pve_ceph_conf, unchanged"
 # a signal test reaches). Its arguments: the case directory, the init system,
 # the source. $STOP_FAILS, $START_FAILS, $RESTART_FAILS: those commands fail; $RC_STATUS: what
 # rc-service status returns; $SEND_TERM: chown of the copy sends TERM to the
-# updater's shell; $AGENT_UID: the account's uid (the directory's owner when
-# it is the caller's).
+# updater's shell; $AGENT_UID: the account's uid. The directory's owner is
+# $CASE/owner (the account's unless the case wrote another), which chown of
+# the directory sets and stat reads: the tests run unprivileged.
 cat > "$WORK/updater_harness.sh" <<'HARNESS'
 CASE=$1
 INIT=$2
@@ -511,15 +544,30 @@ print_success() { log "$1"; }
 print_warning() { log "warning: $1"; }
 print_error() { log "error: $1"; }
 agent_state() { cat "$CASE/agent"; }
+[ -f "$CASE/owner" ] || echo "$AGENT_UID" > "$CASE/owner"
 chown() {
   echo "chown $* [$(agent_state)]" >> "$CASE/chown.log"
   case "$*" in
-    *.pve_ceph.conf.new) [ -z "${SEND_TERM:-}" ] || kill -TERM $$ ;;
+    *.pve_ceph.conf.new)
+      [ -z "${SEND_TERM:-}" ] || kill -TERM $$
+      [ -z "${SEND_PIPE:-}" ] || kill -PIPE $$
+      ;;
   esac
   if [ -n "${CHOWN_FAILS:-}" ] && printf '%s\n' "$*" | grep -qE "$CHOWN_FAILS"; then
     return 1
   fi
+  case "$*" in
+    "0:0 $AGENT_CONFIG_DIR") echo 0 > "$CASE/owner" ;;
+    "fivenines:fivenines $AGENT_CONFIG_DIR") echo "$AGENT_UID" > "$CASE/owner" ;;
+  esac
   return 0
+}
+stat() {
+  if [ "$*" = "-c %u $AGENT_CONFIG_DIR" ]; then
+    cat "$CASE/owner"
+  else
+    command stat "$@"
+  fi
 }
 . "$4"
 trap 'exit 1' INT TERM HUP
@@ -535,7 +583,7 @@ for _svc in systemctl rc-service; do
 echo "$_svc \$* [\$(cat "\$CASE/agent")]" >> "\$CASE/svc.log"
 case "\$*" in
   *stop*) [ -z "\${STOP_FAILS:-}" ] || exit 1; echo stopped > "\$CASE/agent" ;;
-  *status*) exit "\${RC_STATUS:-0}" ;;
+  *status*) [ "\${RC_STATUS:-0}" != 3 ] || echo stopped > "\$CASE/agent"; exit "\${RC_STATUS:-0}" ;;
   *restart*) [ -z "\${RESTART_FAILS:-}" ] || exit 1; echo running > "\$CASE/agent" ;;
   *start*) [ -z "\${START_FAILS:-}" ] || exit 1; echo running > "\$CASE/agent" ;;
 esac
@@ -622,9 +670,9 @@ RC_STATUS=3
 run_restart openrc_already_stopped openrc "$FIXTURES/pve8_ceph.conf"
 STOP_FAILS=""
 RC_STATUS=0
-check "updater, OpenRC: a service already stopped (status 3): written, started" \
-  "$(svc_log)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" \
-  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent start [running]||$MARKER|0"
+check "updater, OpenRC: a service already stopped (status 3): written with it stopped, started" \
+  "$(svc_log)|$(landed)|$(sed -n 1p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")|$(cat "$CASE/agent")" \
+  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent start [stopped]||stopped|$MARKER|0|running"
 
 # Value: protects=a host without Ceph is not touched by a release switch, and a pmxcfs-served node without ceph.conf loses the copy;
 #   fails_when=the updater writes or removes anything without a reason, or a missing source fails the switch;
@@ -657,16 +705,30 @@ check "updater, a probe that never answers: the copy left, started, status 0, wi
 #   fails_when=the give-back's failure is ignored, the agent is left stopped, or a refused chown on an untouched directory fails the switch;
 #   why_new=the updater's handling of it is new; seam=chown fails, $AGENT_UID names another owner; no_claim=the rollback that follows (ci/test-updater.sh)
 CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_giveback[^ ]*/dir$'
-AGENT_UID=99999
-export CHOWN_FAILS AGENT_UID
+export CHOWN_FAILS
 run_restart giveback_fails systemd "$FIXTURES/pve8_ceph.conf"
 check "updater, the directory not given back: status 2, said, the agent started" \
-  "$(cat "$CASE/rc")|$(grep -c 'error: .*is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "2|1|running"
-AGENT_UID=""
+  "$(cat "$CASE/rc")|$(grep -c 'error: .*is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")|$(cat "$CASE/owner")" "2|1|running|0"
+# An immutable /etc: neither the claim nor the give-back changes anything.
+CHOWN_FAILS='^(0:0|fivenines:fivenines) [^ ]*/u_giveback[^ ]*/dir$'
 run_restart giveback_fails_untouched systemd "$FIXTURES/pve8_ceph.conf"
 CHOWN_FAILS=""
 check "updater, a give-back refused on a directory still the account's: status 0" \
   "$(cat "$CASE/rc")|$(grep -c 'is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "0|0|running"
+
+# Value: protects=a config directory an earlier run left root's (killed between the claim and the give-back) is given back at the next restart, even when the write has nothing to do;
+#   fails_when=the owner is read back only when the write failed, or the give-back is not retried;
+#   why_new=the red team and Codex reviews of #410; seam=chown and stat stubbed (the owner a file); no_claim=a real root-owned directory (ci/test-updater.sh)
+setup_case() { echo 0 > ../owner; }
+run_restart left_root systemd "$WORK/no-pve/ceph.conf"
+check "updater, a directory an earlier run left root's, no Ceph: given back, status 0" \
+  "$(cat "$CASE/rc")|$(cat "$CASE/owner")|$(grep -c 'was root.s: given back' "$CASE/out")|$(cat "$CASE/agent")" "0|$(id -u)|1|running"
+CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_left_root_stays/dir$'
+setup_case() { echo 0 > ../owner; }
+run_restart left_root_stays systemd "$WORK/no-pve/ceph.conf"
+CHOWN_FAILS=""
+check "updater, a directory left root's that cannot be given back: status 2, said" \
+  "$(cat "$CASE/rc")|$(grep -c 'error: .*is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "2|1|running"
 START_FAILS=1
 export START_FAILS
 run_restart start_fails systemd "$FIXTURES/pve8_ceph.conf"
@@ -674,11 +736,9 @@ check "updater, a start that fails: status 1" "$(cat "$CASE/rc")|$(cat "$CASE/ag
 # No agent can start in a directory not the account's: that, not the start,
 # is what the switch must hear (2), or the health window blames the release.
 CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_giveback[^ ]*/dir$'
-AGENT_UID=99999
 run_restart giveback_and_start_fail systemd "$FIXTURES/pve8_ceph.conf"
 START_FAILS=""
 CHOWN_FAILS=""
-AGENT_UID=""
 check "updater, the directory not given back and a start that fails: status 2" \
   "$(cat "$CASE/rc")|$(cat "$CASE/agent")" "2|stopped"
 # No init system the updater knows: nothing stopped, written or started.
@@ -694,6 +754,13 @@ export SEND_TERM
 run_restart signalled systemd "$FIXTURES/pve8_ceph.conf"
 SEND_TERM=""
 check "updater, TERM while the agent is stopped: started, then the run ends (status 1)" \
+  "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$([ -e "$CASE/rc" ] && echo returned)|$(mode_of "$CASE/dir")" "running|1||750"
+# A closed output (an installer's pipe) is held the same way.
+SEND_PIPE=1
+export SEND_PIPE
+run_restart piped systemd "$FIXTURES/pve8_ceph.conf"
+SEND_PIPE=""
+check "updater, PIPE while the agent is stopped: started, then the run ends (status 1)" \
   "$(cat "$CASE/agent")|$(cat "$CASE/exit")|$([ -e "$CASE/rc" ] && echo returned)|$(mode_of "$CASE/dir")" "running|1||750"
 
 # Value: protects=the updater restarts the agent through restart_agent at a switch and at a rollback, and a directory no agent can use fails the switch rather than being judged against the release;

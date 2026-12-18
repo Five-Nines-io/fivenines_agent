@@ -1818,8 +1818,14 @@ write_pve_ceph_conf() {
     # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
     # uninterruptibly, which no signal ends, so neither would a wait). It is
     # neither killed nor waited for then, and its directory stays: removed,
-    # another account could put a link where the probe writes as root.
-    if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
+    # another account could put a link where the probe writes as root. No
+    # directory for the probe (a full disk) is no answer either: a read
+    # without it could wait forever.
+    if [ "$pcc_listed" = "1" ]; then
+        if ! pcc_flag=$(mktemp -d 2> /dev/null); then
+            print_warning "No directory could be made to ask ${pcc_srcdir} in: the copy of the Proxmox VE Ceph configuration was left as it is."
+            return 0
+        fi
         sh -c 'ls -a "$1" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; fi; : > "$3/done"' \
             sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
         pcc_probe=$!
@@ -1930,9 +1936,10 @@ write_pve_ceph_conf() {
     fi
     # From here the directory is root's until it is given back: in a subshell
     # that ignores INT, TERM and HUP, so an interrupt (the installer's trap
-    # runs once the subshell has returned) never leaves it root-only.
+    # runs once the subshell has returned) never leaves it root-only, and
+    # PIPE, so a closed output does not either.
     (
-        trap '' INT TERM HUP
+        trap '' INT TERM HUP PIPE
         if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
             print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
             if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then

@@ -411,8 +411,14 @@ write_pve_ceph_conf() {
     # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
     # uninterruptibly, which no signal ends, so neither would a wait). It is
     # neither killed nor waited for then, and its directory stays: removed,
-    # another account could put a link where the probe writes as root.
-    if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
+    # another account could put a link where the probe writes as root. No
+    # directory for the probe (a full disk) is no answer either: a read
+    # without it could wait forever.
+    if [ "$pcc_listed" = "1" ]; then
+        if ! pcc_flag=$(mktemp -d 2> /dev/null); then
+            print_warning "No directory could be made to ask ${pcc_srcdir} in: the copy of the Proxmox VE Ceph configuration was left as it is."
+            return 0
+        fi
         sh -c 'ls -a "$1" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; fi; : > "$3/done"' \
             sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
         pcc_probe=$!
@@ -523,9 +529,10 @@ write_pve_ceph_conf() {
     fi
     # From here the directory is root's until it is given back: in a subshell
     # that ignores INT, TERM and HUP, so an interrupt (the installer's trap
-    # runs once the subshell has returned) never leaves it root-only.
+    # runs once the subshell has returned) never leaves it root-only, and
+    # PIPE, so a closed output does not either.
     (
-        trap '' INT TERM HUP
+        trap '' INT TERM HUP PIPE
         if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
             print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
             if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
@@ -1087,7 +1094,9 @@ restart_agent() {
     esac
     ra_rc=0
     ra_signal=""
-    trap 'ra_signal=1' INT TERM HUP
+    # PIPE too: a closed output (an installer's pipe) must not end the run
+    # with the agent stopped.
+    trap 'ra_signal=1' INT TERM HUP PIPE
     if stop_agent; then
         refresh_pve_ceph_conf || ra_rc=2
         if ! start_agent && [ "$ra_rc" = "0" ]; then
@@ -1104,6 +1113,7 @@ restart_agent() {
         esac
     fi
     trap 'exit 1' INT TERM HUP
+    trap - PIPE
     if [ -n "$ra_signal" ]; then
         exit 1
     fi
@@ -1136,17 +1146,32 @@ start_agent() {
 # The copy of the Proxmox VE Ceph client settings (write_pve_ceph_conf),
 # called with the agent stopped. A host without Ceph is not touched, a
 # pmxcfs that does not answer leaves everything as it is, a copy that
-# cannot be written keeps the last one: each is logged, none fails. 1 only
-# when the config directory is not the agent account's afterwards (its
-# give-back failed): the agent can then read neither its TOKEN nor write its
-# state, whichever release runs. A give-back refused on a directory the
-# claim never changed (an immutable or read-only /etc) is no such case.
+# cannot be written keeps the last one: each is logged, none fails. Then
+# the config directory's owner is read back, whatever the write said: a
+# directory left root's (a give-back that failed, or a run killed between
+# the claim and the give-back, which a later write that has nothing to do,
+# the source gone or pmxcfs hung, would never see) is given back. 1 only
+# when it is still not the agent account's: the agent can then read
+# neither its TOKEN nor write its state, whichever release runs. A
+# give-back refused on a directory the claim never changed (an immutable or
+# read-only /etc) is no such case.
 refresh_pve_ceph_conf() {
-    if write_pve_ceph_conf "$PVE_CEPH_CONF" "$AGENT_CONFIG_DIR" "$AGENT_USER"; then
+    write_pve_ceph_conf "$PVE_CEPH_CONF" "$AGENT_CONFIG_DIR" "$AGENT_USER" || true
+    if [ -L "$AGENT_CONFIG_DIR" ] || [ ! -d "$AGENT_CONFIG_DIR" ]; then
         return 0
     fi
-    if [ ! -L "$AGENT_CONFIG_DIR" ] \
-        && [ "$(stat -c '%u' "$AGENT_CONFIG_DIR" 2> /dev/null)" = "$AGENT_UID" ]; then
+    rp_owner=$(stat -c '%u' "$AGENT_CONFIG_DIR" 2> /dev/null)
+    if [ "$rp_owner" = "0" ]; then
+        # /etc is root's: no other account can swap the name meanwhile.
+        if (
+            trap '' INT TERM HUP PIPE
+            chown "${AGENT_USER}:${AGENT_USER}" "$AGENT_CONFIG_DIR" && chmod 750 "$AGENT_CONFIG_DIR"
+        ); then
+            log "${AGENT_CONFIG_DIR} was root's: given back to the ${AGENT_USER} account"
+        fi
+        rp_owner=$(stat -c '%u' "$AGENT_CONFIG_DIR" 2> /dev/null)
+    fi
+    if [ "$rp_owner" = "$AGENT_UID" ]; then
         return 0
     fi
     print_error "${AGENT_CONFIG_DIR} is not the ${AGENT_USER} account's: no agent can run until it is (chown ${AGENT_USER}:${AGENT_USER} ${AGENT_CONFIG_DIR}; chmod 750 ${AGENT_CONFIG_DIR}). The update is not held against the release."
