@@ -219,7 +219,8 @@ else
     check "the updater loop runs" "rc-service fivenines-agent-updater status > /dev/null 2>&1"
 fi
 check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0 ]'"
-check "the agent reports the updater's status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
+check "the updater writes its status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
+check "the agent reports the updater's status to the API" "wait_for 90 'grep -q \"\\\"updater\\\": \\\"$INIT\\\"\" \"$API/agent_update\"'"
 
 # Steps 2-4 need the installed agent (each waits minutes for it otherwise).
 if [ "$(live_version)" = 9.0.0 ]; then
@@ -228,6 +229,7 @@ printf '9.0.1\n' > "$API/target"
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request'"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
+check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
 check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"

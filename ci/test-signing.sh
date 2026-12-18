@@ -1601,7 +1601,9 @@ fi
 sed -n '/^STATE_FILES=/p;/^AS_USER_TIMEOUT=/p;/^as_user()/,/^}/p;/^OWN_AGENTS_FN=/,/^'"'"'$/p
         /^undo_system_install()/,/^}/p;/^rollback_user_takeover()/,/^}/p' \
   "$ROOT/fivenines_setup.sh" \
-  | sed "s|/etc/fivenines_agent|$MOVE/etc|g;s|/opt/fivenines|$MOVE/rbopt|g;s|/etc/sudoers.d/fivenines|$MOVE/rbsudoers|g;s|/etc/group|$MOVE/rbgroup|g;s|/etc/init.d/fivenines-agent|$MOVE/rbinit|g;s|/run/systemd/system|$MOVE/rbbooted|g" \
+  | sed "s|/etc/fivenines_agent|$MOVE/etc|g;s|/opt/fivenines|$MOVE/rbopt|g;s|/etc/sudoers.d/fivenines|$MOVE/rbsudoers|g;s|/etc/group|$MOVE/rbgroup|g;s|/etc/init.d/fivenines-agent|$MOVE/rbinit|g;s|/run/systemd/system|$MOVE/rbbooted|g
+       s|/usr/local/libexec/fivenines|$MOVE/rblibexec|g;s|/var/lib/fivenines-updater|$MOVE/rbstate|g
+       s|/etc/fivenines_updater.conf|$MOVE/rbuconf|g;s|/etc/systemd/system/fivenines-agent-updater|$MOVE/rbunits-updater|g" \
   > "$MOVE/rollback.sh"
 mkdir -p "$MOVE/rbinst" "$MOVE/acctbin"
 printf '#!/bin/sh\necho start.sh >> %s\n' "'$MOVE/svc.log'" > "$MOVE/rbinst/start.sh"
@@ -1654,6 +1656,7 @@ rollback_run() {
     CREATED_INSTALL_DIR=0
     CREATED_ACCOUNT=0
     CREATED_GROUP=0
+    CREATED_UPDATER=0
     case "$1" in
       imported | created | stuck | broken | unloaded | broken219 | notbooted | openrc-*)
         IMPORTED_STATE_FILES=" TOKEN MACHINE_ID"
@@ -1686,6 +1689,9 @@ rollback_run() {
       CREATED_INSTALL_DIR=1
       CREATED_ACCOUNT=1
       CREATED_GROUP=1
+      CREATED_UPDATER=1
+      mkdir -p "$MOVE/rblibexec" "$MOVE/rbstate"
+      : > "$MOVE/rbuconf"
     fi
     # The systemctl, userdel and groupdel stubs, for this run only.
     # shellcheck disable=SC2030,SC2031
@@ -1704,8 +1710,8 @@ check "--from-user rolls back what it installed, then the service, then restarts
 #   why_new=the rollback used to leave them all; seam=as above, userdel and groupdel stubbed;
 #   no_claim=the SELinux module (left to the uninstaller), or the OpenRC branch
 check "--from-user rolls back what the move created of the system installation, and only that" \
-  "$(rollback_run created)|$([ -e "$MOVE/etc" ] && echo etc)$([ -e "$MOVE/rbopt" ] && echo opt)$([ -e "$MOVE/rbsudoers" ] && echo sudoers)$([ -e "$MOVE/rbunit" ] && echo unit)|$(tr '\n' '|' < "$MOVE/svc.log")" \
-  "0||systemctl stop fivenines-agent.service|systemctl disable fivenines-agent.service|systemctl daemon-reload|userdel fivenines|groupdel fivenines|start.sh|"
+  "$(rollback_run created)|$([ -e "$MOVE/etc" ] && echo etc)$([ -e "$MOVE/rbopt" ] && echo opt)$([ -e "$MOVE/rbsudoers" ] && echo sudoers)$([ -e "$MOVE/rbunit" ] && echo unit)$([ -e "$MOVE/rblibexec" ] && echo libexec)$([ -e "$MOVE/rbstate" ] && echo state)$([ -e "$MOVE/rbuconf" ] && echo conf)|$(tr '\n' '|' < "$MOVE/svc.log")" \
+  "0||systemctl stop fivenines-agent.service|systemctl disable fivenines-agent.service|systemctl daemon-reload|userdel fivenines|groupdel fivenines|systemctl daemon-reload|start.sh|"
 # A service that does not stop runs with the identity: no user-level agent
 # is started beside it, nothing is taken back from under it, and the
 # operator is told what to do.
@@ -2337,7 +2343,8 @@ system_uninstall() {
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
        s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
-       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g" \
+       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
+       s|/etc/fivenines_setup.lock|$MOVE/u-lock|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # A path the list above misses would be removed for real: refused instead.
   if grep -nE '/etc/fivenines|/opt/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/usr/local/libexec|/var/lib/fivenines' \
@@ -3865,6 +3872,86 @@ check "the token replaces a link at its name, never writing through it" \
 check "the token replaces an earlier token" "$(token_run file | cut -d'|' -f1-3,5)" "0|file|new-token|750"
 check "a directory at the token's name fails the write, and the directory is given back" \
   "$(token_run dir | cut -d'|' -f1,5)" "1|750"
+
+echo ""
+echo "=== install_updater_files: the local veto, the active updater kept, a single-binary launcher ==="
+# install_updater_files and its two restore helpers, every root path
+# rewritten into a scratch directory, chown and root_only_chain stubbed (not
+# run as root), FIVENINES_TEST_MODE so the init check passes.
+UPD="$WORK/updfiles"
+rm -rf "$UPD"
+mkdir -p "$UPD/src/fivenines-agent-linux-amd64/updater"
+for _f in fivenines_updater.sh fivenines-agent-updater.service fivenines-agent-updater.path \
+  fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
+  printf 'new %s\n' "$_f" > "$UPD/src/fivenines-agent-linux-amd64/updater/$_f"
+done
+( cd "$UPD/src" && tar -czf "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 )
+sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p' "$COMMON" \
+  | sed "s|/usr/local/libexec/fivenines|$UPD/libexec|g;s|/etc/fivenines_updater.conf|$UPD/conf|g
+         s|/etc/systemd/system|$UPD/units|g;s|/run/systemd/system|$UPD/run-systemd|g" > "$UPD/fns.sh"
+# Runs it in a fresh scratch: $1 the setting (0, 1, keep), $2 what was there
+# (none, or old: an updater, a unit and enabled=1), $3 the launcher (link or
+# file); then $4 restore: the restore helpers run, as an installer does when
+# the updater installed nothing. Prints its status, the conf's enabled line,
+# the active updater's and the .path unit's first line, and the launcher.
+upd_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    chown() { :; }
+    # shellcheck disable=SC2317,SC2329
+    root_only_chain() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_error() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { :; }
+    # shellcheck disable=SC2317,SC2329
+    systemctl() { :; }
+    rm -rf "${UPD:?}/libexec" "${UPD:?}/units" "${UPD:?}/conf" "${UPD:?}/opt" "${UPD:?}/work" "${UPD:?}/run-systemd"
+    mkdir -p "$UPD/units" "$UPD/opt" "$UPD/work" "$UPD/run-systemd"
+    if [ "$2" = old ]; then
+      mkdir -p "$UPD/libexec"
+      printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
+      printf 'old timer\n' > "$UPD/units/fivenines-agent-updater.timer"
+      printf 'enabled=1\n' > "$UPD/conf"
+    fi
+    if [ "$3" = file ]; then
+      printf 'single binary\n' > "$UPD/opt/fivenines_agent"
+    else
+      ln -s "$UPD/opt/releases/x" "$UPD/opt/fivenines_agent"
+    fi
+    INSTALL_DIR="$UPD/opt"
+    WORK_DIR="$UPD/work"
+    FIVENINES_TEST_MODE=1
+    # shellcheck source=/dev/null
+    . "$UPD/fns.sh"
+    rc=0
+    install_updater_files "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 "$1" || rc=$?
+    if [ "${4:-}" = restore ]; then
+      restore_updater_files
+      restore_legacy_launcher
+    fi
+    launcher="link"
+    if [ -f "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
+      launcher="file:$(cat "$UPD/opt/fivenines_agent")"
+    elif [ ! -e "$UPD/opt/fivenines_agent" ] && [ ! -L "$UPD/opt/fivenines_agent" ]; then
+      launcher="none:$(cat "$UPD/opt/fivenines_agent.legacy" 2>/dev/null)"
+    fi
+    printf '%s|%s|%s|%s|%s' "$rc" "$(grep '^enabled=' "$UPD/conf" 2>/dev/null)" \
+      "$(head -n 1 "$UPD/libexec/fivenines_updater.sh" 2>/dev/null)" \
+      "$(head -n 1 "$UPD/units/fivenines-agent-updater.path" 2>/dev/null)" "$launcher"
+  )
+}
+check "--no-auto-update writes enabled=0 on a new host" \
+  "$(upd_run 0 none link)" "0|enabled=0|new fivenines_updater.sh|new fivenines-agent-updater.path|link"
+check "--no-auto-update turns an enabled host off" \
+  "$(upd_run 0 old link)" "0|enabled=0|new fivenines_updater.sh|new fivenines-agent-updater.path|link"
+check "keep leaves an existing setting as it is" "$(upd_run keep old link | cut -d'|' -f2)" "enabled=1"
+check "a new host is on by default" "$(upd_run keep none link | cut -d'|' -f2)" "enabled=1"
+check "a single-binary launcher is moved aside, not removed" \
+  "$(upd_run keep none file | cut -d'|' -f5)" "none:single binary"
+check "a release the updater did not install leaves the active updater, its units and the launcher as they were" \
+  "$(upd_run keep old file restore)|$(head -n 1 "$UPD/units/fivenines-agent-updater.timer")" \
+  "0|enabled=1|old updater||file:single binary|old timer"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

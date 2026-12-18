@@ -1286,6 +1286,9 @@ warn_unpinned_sudoers_rules() {
 install_updater_files() {
     iuf_tarball="$1"
     iuf_bin="$2"
+    iuf_auto="$3"
+    IUF_SAVED=""
+    IUF_LEGACY=""
     for iuf_tool in find timeout stat readlink awk gzip tar sed; do
         if ! command -v "$iuf_tool" > /dev/null 2>&1; then
             print_warning "No ${iuf_tool} on this host: installing without automatic updates."
@@ -1300,10 +1303,23 @@ install_updater_files() {
         return 2
     fi
     # The updater acts only under directories root alone can write (it
-    # refuses otherwise, at every run): where the install directory or
-    # /var/lib is not, the agent is installed without it, as before.
-    if ! root_only_chain "$INSTALL_DIR" || ! root_only_chain /var/lib; then
-        print_warning "${INSTALL_DIR} or /var/lib can be written by another account than root: installing without automatic updates."
+    # refuses otherwise, at every run): where the install directory, /var/lib
+    # or the updater's own directory (its nearest existing parent: a
+    # /usr/local of group staff, 2775, on Debian hosts installed long ago) is
+    # not, the agent is installed without it, as before.
+    iuf_dir=/usr/local/libexec/fivenines
+    iuf_parent="$iuf_dir"
+    while [ ! -e "$iuf_parent" ] && [ ! -L "$iuf_parent" ]; do
+        iuf_parent=$(dirname "$iuf_parent")
+    done
+    if ! root_only_chain "$INSTALL_DIR" || ! root_only_chain /var/lib || ! root_only_chain "$iuf_parent"; then
+        print_warning "${INSTALL_DIR}, /var/lib or ${iuf_parent} can be written by another account than root: installing without automatic updates."
+        return 2
+    fi
+    iuf_conf=/etc/fivenines_updater.conf
+    if [ -L "$iuf_dir" ] || { [ -e "$iuf_dir" ] && [ ! -d "$iuf_dir" ]; } \
+        || [ -L "$iuf_conf" ] || { [ -e "$iuf_conf" ] && [ ! -f "$iuf_conf" ]; }; then
+        print_warning "${iuf_dir} is not a directory, or ${iuf_conf} not a regular file: installing without automatic updates."
         return 2
     fi
     iuf_src="${WORK_DIR}/updater-files"
@@ -1314,17 +1330,15 @@ install_updater_files() {
         return 1
     fi
     iuf_src="${iuf_src}/${iuf_bin}/updater"
-    iuf_dir=/usr/local/libexec/fivenines
-    if [ -L "$iuf_dir" ] || { [ -e "$iuf_dir" ] && [ ! -d "$iuf_dir" ]; }; then
-        print_error "${iuf_dir} is not a directory."
-        return 1
-    fi
     if ! mkdir -p "$iuf_dir" || ! chown 0:0 "$iuf_dir" || ! chmod 755 "$iuf_dir" \
         || ! root_only_chain "$iuf_dir"; then
         print_error "Could not make ${iuf_dir} root's alone."
         return 1
     fi
-    # Each file through a sibling temp file, mode and label set, then renamed.
+    # Each file through a sibling temp file, mode and label set, then renamed;
+    # the one it replaces kept in the work directory first, so a release the
+    # updater does not install leaves the active updater as it was
+    # (restore_updater_files).
     set -- "fivenines_updater.sh ${iuf_dir}/fivenines_updater.sh 755"
     if [ -d /run/systemd/system ]; then
         set -- "$@" "fivenines-agent-updater.service /etc/systemd/system/fivenines-agent-updater.service 644" \
@@ -1333,18 +1347,28 @@ install_updater_files() {
     elif command -v rc-service > /dev/null 2>&1 && [ -d /etc/init.d ]; then
         set -- "$@" "fivenines-agent-updater.openrc /etc/init.d/fivenines-agent-updater 755"
     fi
+    iuf_saved="${WORK_DIR}/updater-previous"
+    rm -rf "$iuf_saved"
+    mkdir "$iuf_saved" || return 1
     for iuf_entry in "$@"; do
         # shellcheck disable=SC2086 # three words: name, destination, mode
         set -- $iuf_entry
         if [ ! -f "${iuf_src}/$1" ] || [ -L "${iuf_src}/$1" ]; then
             print_error "The agent tarball carries no updater/$1."
+            restore_updater_files
             return 1
         fi
+        if [ -f "$2" ] && [ ! -L "$2" ]; then
+            cp "$2" "${iuf_saved}/$1" || return 1
+        fi
+        IUF_SAVED="${IUF_SAVED}$1 $2 $3
+"
         rm -f "$2.fivenines-new"
         if ! cp "${iuf_src}/$1" "$2.fivenines-new" || ! chown 0:0 "$2.fivenines-new" \
             || ! chmod "$3" "$2.fivenines-new"; then
             rm -f "$2.fivenines-new"
             print_error "Could not install $2."
+            restore_updater_files
             return 1
         fi
         if command -v restorecon > /dev/null 2>&1; then
@@ -1353,18 +1377,14 @@ install_updater_files() {
         if ! mv -f "$2.fivenines-new" "$2"; then
             rm -f "$2.fivenines-new"
             print_error "Could not install $2."
+            restore_updater_files
             return 1
         fi
     done
     # The local veto (I5): written by root, read by the updater only when no
     # one else could change it.
-    iuf_conf=/etc/fivenines_updater.conf
-    if [ -L "$iuf_conf" ] || { [ -e "$iuf_conf" ] && [ ! -f "$iuf_conf" ]; }; then
-        print_error "${iuf_conf} is not a regular file."
-        return 1
-    fi
     iuf_enabled=""
-    if [ "$3" = "0" ]; then
+    if [ "$iuf_auto" = "0" ]; then
         iuf_enabled=0
     elif [ ! -e "$iuf_conf" ]; then
         iuf_enabled=1
@@ -1376,16 +1396,57 @@ install_updater_files() {
             || ! mv -f "${iuf_conf}.fivenines-new" "$iuf_conf"; then
             rm -f "${iuf_conf}.fivenines-new"
             print_error "Could not write ${iuf_conf}."
+            restore_updater_files
             return 1
         fi
     fi
     # The launcher is a link, or nothing: anything else there (the single
-    # binary of the oldest releases, a directory) goes, in a directory root's
-    # alone (claim_install_dir).
-    if [ -e /opt/fivenines/fivenines_agent ] && [ ! -L /opt/fivenines/fivenines_agent ]; then
-        rm -rf /opt/fivenines/fivenines_agent || return 1
+    # binary of the oldest releases, a directory) is moved aside, in a
+    # directory root's alone (claim_install_dir), and put back should the
+    # updater not install the release (restore_legacy_launcher).
+    iuf_launcher="${INSTALL_DIR}/fivenines_agent"
+    if [ -e "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ]; then
+        rm -rf "${iuf_launcher}.legacy" || return 1
+        mv "$iuf_launcher" "${iuf_launcher}.legacy" || return 1
+        IUF_LEGACY="${iuf_launcher}.legacy"
     fi
     return 0
+}
+
+# Put back what install_updater_files replaced (IUF_SAVED): the updater and
+# its units as they were, a file that was not there removed.
+restore_updater_files() {
+    printf '%s' "$IUF_SAVED" | while read -r ruf_name ruf_dest ruf_mode; do
+        [ -n "$ruf_name" ] || continue
+        if [ -f "${WORK_DIR}/updater-previous/${ruf_name}" ]; then
+            rm -f "${ruf_dest}.fivenines-new"
+            if cp "${WORK_DIR}/updater-previous/${ruf_name}" "${ruf_dest}.fivenines-new" \
+                && chown 0:0 "${ruf_dest}.fivenines-new" && chmod "$ruf_mode" "${ruf_dest}.fivenines-new"; then
+                if command -v restorecon > /dev/null 2>&1; then
+                    restorecon "${ruf_dest}.fivenines-new" > /dev/null 2>&1 || true
+                fi
+                mv -f "${ruf_dest}.fivenines-new" "$ruf_dest" || rm -f "${ruf_dest}.fivenines-new"
+            else
+                rm -f "${ruf_dest}.fivenines-new"
+            fi
+        else
+            rm -f "$ruf_dest"
+        fi
+    done
+    IUF_SAVED=""
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload > /dev/null 2>&1 || true
+    fi
+}
+
+# Put the single-binary launcher install_updater_files moved aside back, when
+# the updater installed nothing in its place.
+restore_legacy_launcher() {
+    if [ -n "${IUF_LEGACY:-}" ] && [ -e "$IUF_LEGACY" ] \
+        && [ ! -e "${INSTALL_DIR}/fivenines_agent" ] && [ ! -L "${INSTALL_DIR}/fivenines_agent" ]; then
+        mv "$IUF_LEGACY" "${INSTALL_DIR}/fivenines_agent" || return 1
+    fi
+    IUF_LEGACY=""
 }
 
 # Start the updater's units: the systemd path and timer, or the OpenRC loop.
@@ -1685,8 +1746,9 @@ setup_systemd() {
   # Enable fivenines-agent service on every reboot
   systemctl enable fivenines-agent.service
 
-  # Start the fivenines-agent
-  if ! systemctl start fivenines-agent; then
+  # Start the fivenines-agent, or restart one that runs already: a re-run
+  # installed another release, which the running process is not.
+  if ! systemctl restart fivenines-agent; then
     exit_with_contact "Failed to start the fivenines-agent service. Check the system logs for more information."
   fi
 
@@ -1731,8 +1793,9 @@ setup_openrc() {
   # Enable on boot
   rc-update add fivenines-agent default
 
-  # Start the agent
-  if ! rc-service fivenines-agent start; then
+  # Start the agent, or restart one that runs already (a re-run installed
+  # another release)
+  if ! rc-service fivenines-agent restart > /dev/null 2>&1 && ! rc-service fivenines-agent start; then
     exit_with_contact "Failed to start the fivenines-agent service. Check /var/log/fivenines-agent.log for details."
   fi
 
@@ -2431,8 +2494,26 @@ undo_system_install() {
       groupdel fivenines > /dev/null 2>&1 || delgroup fivenines > /dev/null 2>&1 || true
     fi
   fi
+  if [ "$CREATED_UPDATER" = "1" ]; then
+    for updater_unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$updater_unit" ]; then
+        systemctl disable --now "$updater_unit" > /dev/null 2>&1 || true
+      fi
+    done
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      rc-service fivenines-agent-updater stop > /dev/null 2>&1 || true
+      rc-update del fivenines-agent-updater default > /dev/null 2>&1 || true
+    fi
+    rm -rf /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf \
+      /etc/systemd/system/fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.timer \
+      /etc/systemd/system/fivenines-agent-updater.service /etc/init.d/fivenines-agent-updater
+    if [ "$SYSTEM_TYPE" = "systemd" ]; then
+      systemctl daemon-reload > /dev/null 2>&1 || true
+    fi
+  fi
   CREATED_UNIT=""
   CREATED_SUDOERS=0
+  CREATED_UPDATER=0
   CREATED_CONFIG_DIR=0
   CREATED_INSTALL_DIR=0
   CREATED_ACCOUNT=0
@@ -2622,6 +2703,7 @@ CREATED_CONFIG_DIR=0
 CREATED_INSTALL_DIR=0
 CREATED_UNIT=""
 CREATED_SUDOERS=0
+CREATED_UPDATER=0
 WORK_DIR=""
 SETUP_LOCK=""
 POSITIONAL_COUNT=0
@@ -2832,6 +2914,27 @@ else
   # this script does, below). 2: a release or a host without an updater,
   # installed here as before.
   updater_rc=0
+  # --from-user: what the updater may create (it installs the agent's
+  # startup definition too) is recorded before it does, so an undone move
+  # takes it back (#311).
+  if [ "$FROM_USER" = "1" ]; then
+    case "$SYSTEM_TYPE" in
+      openrc)
+        if [ ! -e /etc/init.d/fivenines-agent ]; then
+          CREATED_UNIT=/etc/init.d/fivenines-agent
+        fi
+        ;;
+      systemd)
+        if [ ! -e /etc/systemd/system/fivenines-agent.service ]; then
+          CREATED_UNIT=/etc/systemd/system/fivenines-agent.service
+        fi
+        ;;
+    esac
+    if [ ! -e /usr/local/libexec/fivenines ] && [ ! -e /var/lib/fivenines-updater ] \
+      && [ ! -e /etc/fivenines_updater.conf ]; then
+      CREATED_UPDATER=1
+    fi
+  fi
   if [ "$AUTO_UPDATE" = "0" ]; then
     install_updater_files "$TARBALL_PATH" "$BINARY_NAME" 0 || updater_rc=$?
   else
@@ -2848,7 +2951,12 @@ else
       fi
       if ! sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@"; then
         rm -f "$TARBALL_PATH"
+        restore_updater_files
+        restore_legacy_launcher || print_error "Could not put ${INSTALL_DIR}/fivenines_agent back from ${INSTALL_DIR}/fivenines_agent.legacy."
         exit_with_contact "The updater could not install the agent (see its lines above)."
+      fi
+      if [ -n "${IUF_LEGACY:-}" ]; then
+        rm -rf "$IUF_LEGACY"
       fi
       UPDATER_INSTALLED=1
       # The tree the release landed in (its selinux/ sources, below).

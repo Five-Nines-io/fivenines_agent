@@ -4,7 +4,9 @@
 # FAKE_VERSION (the version it prints and reports), FAKE_BEHAVIOR (healthy:
 # every send acked; answer: every send refused by the API; network: no send
 # reaches the API; idle: the server switched it off; crash: exits at once;
-# hang: never reports) and FAKE_CHECK_FAIL (--check-imports fails).
+# crashtick: one tick, then exits; hourly: one tick and its send, then the
+# next an hour on; hang: never reports) and FAKE_CHECK_FAIL (--check-imports
+# fails).
 parent="$1"
 shift
 dir=$(dirname "$0")
@@ -33,6 +35,10 @@ case "$behavior" in
         ;;
     hang) exec sleep 100000 ;;
 esac
+interval="$tick"
+if [ "$behavior" = hourly ]; then
+    interval=3600
+fi
 ticks=0
 idle=0
 ok=0
@@ -45,17 +51,21 @@ while :; do
         *) ticks=$((ticks + 1)) ;;
     esac
     case "$behavior" in
-        healthy) ok=$((ok + 1)) ;;
+        healthy | hourly) ok=$((ok + 1)) ;;
         answer) answer=$((answer + 1)) ;;
         network) network=$((network + 1)) ;;
     esac
-    printf 'pid=%s\nversion=%s\nboot_id=%s\nuptime=1\ntime=%s\nticks=%s\nidle_ticks=%s\ninterval=60\n' \
-        "$parent" "$version" "$boot" "$(date +%s)" "$ticks" "$idle" > "$cfg/progress.tmp" \
+    printf 'pid=%s\nversion=%s\nboot_id=%s\nuptime=1\ntime=%s\nticks=%s\nidle_ticks=%s\ninterval=%s\n' \
+        "$parent" "$version" "$boot" "$(date +%s)" "$ticks" "$idle" "$interval" > "$cfg/progress.tmp" \
         && mv -f "$cfg/progress.tmp" "$cfg/progress"
+    if [ "$behavior" = crashtick ]; then
+        sleep 1.5
+        exit 1
+    fi
     if [ "$behavior" != "idle" ]; then
         printf 'pid=%s\nversion=%s\nboot_id=%s\nuptime=1\ntime=%s\nok=%s\nnetwork=%s\nanswer=%s\nlast=x\n' \
             "$parent" "$version" "$boot" "$(date +%s)" "$ok" "$network" "$answer" > "$cfg/acked.tmp" \
             && mv -f "$cfg/acked.tmp" "$cfg/acked"
     fi
-    sleep "$tick"
+    sleep "$interval"
 done

@@ -54,12 +54,16 @@ R2_URL="https://releases.fivenines.io"
 GITHUB_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/download"
 SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Health (open question 4): REQUIRED_TICKS completed ticks of the new
-# version, then an acked metrics payload, within max(HEALTH_MIN, 3 intervals).
+# version, then an acked metrics payload, within max(HEALTH_MIN, 3 intervals)
+# of the new version's interval.
 REQUIRED_TICKS=2
 HEALTH_MIN=300
 # The window's ceiling: a host collecting every 20 minutes or more is judged
-# within an hour.
+# within an hour, on one tick and its send when two do not fit in it.
 HEALTH_MAX=3600
+# Room after the first tick for the second: two ticks fit the window when one
+# interval and this margin (the start, the config fetch, a collection) do.
+TICK_MARGIN=120
 HEALTH_POLL=5
 # Answer-class failures with no success that roll back before the timeout.
 ANSWER_FAILURES_MAX=3
@@ -68,6 +72,8 @@ CRASH_PIDS_MAX=3
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
+# Free space (KB) a download needs where it lands, checked before it starts.
+DOWNLOAD_ROOM_KB=307200
 SMALL_CAP=65536
 # A new retry nonce is honoured at most once an hour; a signature, hash or
 # VERSION refusal is retried after an hour; a failed download after a
@@ -536,7 +542,9 @@ mark_committed() {
 # The newest committed directory of version $1 still on disk.
 committed_dir_of() {
     committed_dirs | while IFS= read -r cdo; do
-        if [ "$(version_of_dir "$cdo")" = "$1" ] && [ -d "${RELEASES_DIR}/${cdo}" ]; then
+        if [ "$(version_of_dir "$cdo")" = "$1" ] && [ -d "${RELEASES_DIR}/${cdo}" ] \
+            && [ ! -L "${RELEASES_DIR}/${cdo}" ] \
+            && [ -z "$(find "${RELEASES_DIR}/${cdo}" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
             printf '%s\n' "$cdo"
         fi
     done | tail -n 1
@@ -644,7 +652,11 @@ uptime_s() {
 # device it put there then reaches only what the agent may open itself, and a
 # read that blocks is cut by timeout. setpriv and chroot --userspec drop to
 # it without a PAM session (no auth-log line per read); su where neither is
-# there (BusyBox).
+# there (BusyBox). Each one in a session of its own (setsid) with its input
+# from /dev/null: run from an installer at a root terminal, a process of the
+# agent account must not have that terminal as its controlling one (TIOCSTI
+# would push keystrokes into root's shell). The updater's commands are never
+# process group leaders (no job control), so setsid execs in place.
 
 as_agent() {
     case "${AS_AGENT_WITH:-}" in
@@ -652,19 +664,21 @@ as_agent() {
     esac
     case "$AS_AGENT_WITH" in
         setpriv)
-            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
-                setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups -- "$@"
+            # shellcheck disable=SC2086 # setsid, or nothing
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C $AS_AGENT_SETSID \
+                setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups -- "$@" < /dev/null
             ;;
         chroot)
-            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
-                chroot --userspec="${AGENT_UID}:${AGENT_GID}" --groups="$AGENT_GID" / "$@"
+            # shellcheck disable=SC2086 # setsid, or nothing
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C $AS_AGENT_SETSID \
+                chroot --userspec="${AGENT_UID}:${AGENT_GID}" --groups="$AGENT_GID" / "$@" < /dev/null
             ;;
         *)
             # "--" first: su's getopt permutes, so an option in the command
             # (sh -c) would otherwise be read as su's own -c.
-            # shellcheck disable=SC2016 # expanded by the agent's shell
-            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C \
-                su -s /bin/sh -c 'exec "$0" "$@"' -- "$AGENT_USER" "$@"
+            # shellcheck disable=SC2016,SC2086 # expanded by the agent's shell; setsid, or nothing
+            env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C $AS_AGENT_SETSID \
+                su -s /bin/sh -c 'exec "$0" "$@"' -- "$AGENT_USER" "$@" < /dev/null
             ;;
     esac
 }
@@ -672,6 +686,10 @@ as_agent() {
 # util-linux's setpriv and coreutils' chroot, not BusyBox's applets of the
 # same names, which take none of these options.
 pick_as_agent() {
+    AS_AGENT_SETSID=""
+    if command -v setsid > /dev/null 2>&1; then
+        AS_AGENT_SETSID=setsid
+    fi
     if setpriv --help 2>&1 | grep -q -- --reuid; then
         AS_AGENT_WITH=setpriv
     elif chroot --help 2>&1 | grep -q -- --userspec; then
@@ -751,13 +769,17 @@ read_progress() {
 # The agent's acked record, into A_*.
 read_acked() {
     A_PID=""
+    A_VERSION=""
+    A_BOOT=""
     A_OK=0
-    # shellcheck disable=SC2034 # kept beside ok and answer for the log
     A_NETWORK=0
     A_ANSWER=0
     ra=$(agent_read "${AGENT_CONFIG_DIR}/acked" 1024) || return 1
     A_PID=$(kv_text "$ra" pid)
     valid_uint "$A_PID" || A_PID=""
+    A_VERSION=$(kv_text "$ra" version)
+    valid_version "$A_VERSION" || A_VERSION=""
+    A_BOOT=$(kv_text "$ra" boot_id | tr -cd '0-9a-f-')
     for ra_key in ok network answer; do
         ra_v=$(kv_text "$ra" "$ra_key")
         if valid_uint "$ra_v"; then
@@ -942,9 +964,22 @@ load_manifest() {
         FAIL_REASON=download
         return 1
     fi
-    fetch_release_file SHA256SUMS.sig "${WORK}/SHA256SUMS.sig" 4096 || true
+    # A signature the mirrors did not serve, or a host with no openssl, is no
+    # verdict on the release: the host or the mirrors (download), never
+    # `signature`, which pauses a rollout.
+    if ! fetch_release_file SHA256SUMS.sig "${WORK}/SHA256SUMS.sig" 4096; then
+        FAIL_RESULT=failed
+        FAIL_REASON=download
+        return 1
+    fi
     lm_rc=0
     verify_sums_signature "$MANIFEST" "${WORK}/SHA256SUMS.sig" || lm_rc=$?
+    if [ "$lm_rc" -eq 3 ]; then
+        log "no openssl on this host: no release can be verified here"
+        FAIL_RESULT=failed
+        FAIL_REASON=download
+        return 1
+    fi
     if [ "$lm_rc" -ne 0 ]; then
         FAIL_RESULT=refused
         FAIL_REASON=signature
@@ -991,6 +1026,7 @@ check_artifact() {
 
 stage_tarball() {
     st_tarball="$1"
+    FAIL_BINARY=0
     st_sha=$(compute_sha256 "$st_tarball" | cut -c1-12)
     case "$st_sha" in
         "" | *[!0-9a-f]*)
@@ -1062,11 +1098,14 @@ stage_tarball() {
     # the release to the binary (D5).
     st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
     st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
+    # A binary that does not print the target's version is the release's
+    # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
         FAIL_REASON=version_mismatch
+        FAIL_BINARY=1
         return 1
     fi
     if [ -n "${2:-}" ] && [ "$st_version" != "$2" ]; then
@@ -1074,6 +1113,7 @@ stage_tarball() {
         log "the new binary prints ${st_version}, not ${2}"
         FAIL_RESULT=refused
         FAIL_REASON=version_mismatch
+        FAIL_BINARY=1
         return 1
     fi
     # The optional modules this build bundles, as its own smoke check names
@@ -1098,10 +1138,24 @@ stage_tarball() {
     fi
     STAGED_DIR="${st_version}-${st_sha}"
     STAGED_VERSION="$st_version"
-    if [ -d "${RELEASES_DIR}/${STAGED_DIR}" ]; then
-        # The same build is already here (a re-run): kept, not replaced.
+    if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
+        # The same build is live (a re-run): kept, not replaced under it.
         rm -rf "${st_staging:?}"
         return 0
+    fi
+    if [ -e "${RELEASES_DIR}/${STAGED_DIR}" ] || [ -L "${RELEASES_DIR}/${STAGED_DIR}" ]; then
+        # Whatever stands at the name goes, the tree just checked takes its
+        # place: a copy damaged since, or one another account put there
+        # (releases before the updater gave /opt/fivenines to the agent
+        # account), is never run.
+        remove_tree "${RELEASES_DIR}/${STAGED_DIR}"
+        if [ -e "${RELEASES_DIR}/${STAGED_DIR}" ] || [ -L "${RELEASES_DIR}/${STAGED_DIR}" ]; then
+            rm -rf "${st_staging:?}"
+            log "could not replace ${RELEASES_DIR}/${STAGED_DIR}"
+            FAIL_RESULT=failed
+            FAIL_REASON=disk_space
+            return 1
+        fi
     fi
     if ! mv "$st_staging" "${RELEASES_DIR}/${STAGED_DIR}" \
         || ! chmod 755 "${RELEASES_DIR}/${STAGED_DIR}"; then
@@ -1158,6 +1212,11 @@ load_release_policy() {
     if [ "$lrp_ok" = "1" ]; then
         state_write policy 600 "sha256=${lrp_sum}
 "
+        # A module that brings new types labels what it names only once
+        # loaded (the status file's directory, the release trees).
+        if command -v restorecon > /dev/null 2>&1; then
+            restorecon -R "$STATE_DIR" "$RELEASES_DIR" > /dev/null 2>&1 || true
+        fi
         log "loaded the release's SELinux policy module"
     else
         log "the release's SELinux policy module did not load: the loaded one stays"
@@ -1215,79 +1274,140 @@ health_timeout() {
 
 # Wait for release dir $1 (or, with $2 = at, the launcher target $1) to
 # report: H_VERDICT healthy / unconfirmed / answer / timeout / crash_loop.
-# $3 = local: progress alone (a rollback's wait, a first install).
+# $3 = local: progress alone, one tick (a rollback's wait: the version that
+# ran before; an API outage never stalls it). Records are read at least once,
+# even past the deadline: a run that resumes a transaction late (the timer,
+# an hour on) judges what the agent wrote meanwhile.
 await_health() {
     ah_seen=""
     ah_count=0
+    ah_want=""
+    if [ "${2:-}" != "at" ]; then
+        ah_want=$(version_of_dir "$1")
+    fi
+    AH_PID=""
+    AH_VERSION=""
+    AH_TICKS=0
+    AH_IDLE=0
+    AH_INTERVAL=60
     while :; do
+        if await_health_once "$@"; then
+            return 0
+        fi
         ah_up=$(uptime_s)
         if ! valid_uint "$ah_up" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
             break
         fi
-        if read_progress && [ "$P_BOOT" = "$(boot_id)" ]; then
-            if { [ "${2:-}" = "at" ] && agent_process_at "$P_PID" "$1"; } \
-                || { [ "${2:-}" != "at" ] && agent_process_of "$P_PID" "$1"; }; then
-                case " $ah_seen " in
-                    *" $P_PID "*) ;;
-                    *)
-                        ah_seen="$ah_seen $P_PID"
-                        ah_count=$((ah_count + 1))
-                        ;;
-                esac
-                if [ "$ah_count" -ge "$CRASH_PIDS_MAX" ]; then
-                    H_VERDICT=crash_loop
-                    return 0
-                fi
-                if [ "$P_TICKS" -ge "$REQUIRED_TICKS" ]; then
-                    if [ "${3:-}" = "local" ]; then
-                        H_VERDICT=healthy
-                        return 0
-                    fi
-                    if read_acked && [ "$A_PID" = "$P_PID" ]; then
-                        if [ "$A_OK" -ge 1 ]; then
-                            H_VERDICT=healthy
-                            return 0
-                        fi
-                        if [ "$A_ANSWER" -ge "$ANSWER_FAILURES_MAX" ]; then
-                            H_VERDICT=answer
-                            return 0
-                        fi
-                    fi
-                elif [ "$P_IDLE" -ge "$REQUIRED_TICKS" ] && [ "${3:-}" = "local" ]; then
-                    H_VERDICT=healthy
-                    return 0
-                fi
-            fi
-        fi
         sleep "$HEALTH_POLL"
     done
-    # Timed out: what the last records say.
-    log "health window over: progress pid=${P_PID:-none} version=${P_VERSION:-none} ticks=${P_TICKS:-0} idle=${P_IDLE:-0}, agent processes seen ${ah_count}"
-    if [ "$ah_count" -ge 1 ] && agent_process_running "$1" "${2:-}"; then
-        if [ "$P_TICKS" -ge "$REQUIRED_TICKS" ]; then
-            if read_acked && [ "$A_PID" = "$P_PID" ] && [ "$A_ANSWER" -ge 1 ] && [ "$A_OK" -eq 0 ]; then
+    # Timed out: what the last records of the new process say.
+    log "health window over: progress pid=${AH_PID:-none} ticks=${AH_TICKS} idle=${AH_IDLE}, agent processes seen ${ah_count}"
+    H_VERDICT="timeout"
+    if [ "$ah_count" -lt 1 ] || ! agent_process_running "$AH_PID" "$1" "${2:-}"; then
+        return 0
+    fi
+    if [ "$AH_TICKS" -ge "$(required_ticks "$AH_INTERVAL")" ]; then
+        if read_acked && acked_matches; then
+            if [ "$A_OK" -ge 1 ]; then
+                H_VERDICT=healthy
+            elif [ "$A_ANSWER" -ge 1 ]; then
                 H_VERDICT=answer
-                return 0
+            elif [ "$A_NETWORK" -ge 1 ]; then
+                # Network-class failures only: the network is the suspect,
+                # not the release.
+                H_VERDICT=unconfirmed
             fi
-            # Network-class failures only, or no send yet: the network is the
-            # suspect, not the release.
-            H_VERDICT=unconfirmed
+        fi
+        # No send outcome at all after its ticks: the sender is broken.
+        return 0
+    fi
+    if [ "$AH_IDLE" -ge "$REQUIRED_TICKS" ]; then
+        # The server switched this host off (its loop passes every 25
+        # seconds, whatever the interval): nothing to judge.
+        H_VERDICT=unconfirmed
+    fi
+}
+
+# One look at the records (await_health): 0 with H_VERDICT set once decided.
+await_health_once() {
+    read_progress || return 1
+    [ "$P_BOOT" = "$(boot_id)" ] || return 1
+    if [ -n "$ah_want" ] && [ "$P_VERSION" != "$ah_want" ]; then
+        return 1
+    fi
+    agent_process_running "$P_PID" "$1" "${2:-}" || return 1
+    case " $ah_seen " in
+        *" $P_PID "*) ;;
+        *)
+            ah_seen="$ah_seen $P_PID"
+            ah_count=$((ah_count + 1))
+            ;;
+    esac
+    AH_PID=$P_PID
+    AH_TICKS=$P_TICKS
+    AH_IDLE=$P_IDLE
+    AH_VERSION=$P_VERSION
+    AH_INTERVAL=$P_INTERVAL
+    if [ "$ah_count" -ge "$CRASH_PIDS_MAX" ]; then
+        H_VERDICT=crash_loop
+        return 0
+    fi
+    if [ "${3:-}" = "local" ]; then
+        if [ "$P_TICKS" -ge 1 ] || [ "$P_IDLE" -ge 1 ]; then
+            H_VERDICT=healthy
             return 0
         fi
-        if [ "$P_IDLE" -ge "$REQUIRED_TICKS" ]; then
-            # The server switched this host off: nothing to judge.
-            H_VERDICT=unconfirmed
+        return 1
+    fi
+    # The new version's own interval sizes the window (the previous
+    # version's did when it opened).
+    widen_health_window
+    if [ "$P_TICKS" -ge "$(required_ticks "$P_INTERVAL")" ] && read_acked && acked_matches; then
+        if [ "$A_OK" -ge 1 ]; then
+            H_VERDICT=healthy
+            return 0
+        fi
+        if [ "$A_ANSWER" -ge "$ANSWER_FAILURES_MAX" ]; then
+            H_VERDICT=answer
             return 0
         fi
     fi
-    H_VERDICT="timeout"
+    return 1
 }
 
-agent_process_running() {
-    if [ "${2:-}" = "at" ]; then
-        agent_process_at "$P_PID" "$1"
+# Is the acked record the new process's own: its pid, its version, this boot
+# (a pid reused after a reboot is another process)?
+acked_matches() {
+    [ "$A_PID" = "$AH_PID" ] && [ "$A_BOOT" = "$(boot_id)" ] && [ "$A_VERSION" = "$AH_VERSION" ]
+}
+
+# Two ticks, unless the interval leaves room for one only within the
+# window's ceiling (a host collecting about hourly or less often): then one,
+# with its send. The first tick comes at the start, the second an interval on.
+required_ticks() {
+    if [ $(($1 + TICK_MARGIN)) -gt "$HEALTH_MAX" ]; then
+        printf '1'
     else
-        agent_process_of "$P_PID" "$1"
+        printf '%s' "$REQUIRED_TICKS"
+    fi
+}
+
+# Widen the window to the new version's interval (never narrow it).
+widen_health_window() {
+    wh_timeout=$(health_timeout)
+    if valid_uint "$J_TIMEOUT" && valid_uint "$J_DEADLINE" && [ "$wh_timeout" -gt "$J_TIMEOUT" ]; then
+        J_DEADLINE=$((J_DEADLINE - J_TIMEOUT + wh_timeout))
+        J_TIMEOUT=$wh_timeout
+        journal_save || true
+    fi
+}
+
+# Does process $1 run release dir $2 (or, with $3 = at, launcher target $2)?
+agent_process_running() {
+    if [ "${3:-}" = "at" ]; then
+        agent_process_at "$1" "$2"
+    else
+        agent_process_of "$1" "$2"
     fi
 }
 
@@ -1295,14 +1415,15 @@ agent_process_running() {
 # The transaction.
 
 # Begin the health window now: deadline on the uptime clock (an NTP step does
-# not move it; a reboot restarts it).
+# not move it; a reboot restarts it). $1: its length (default: health_timeout).
 start_health_window() {
     J_BOOT=$(boot_id)
-    J_TIMEOUT=$(health_timeout)
+    J_TIMEOUT=${1:-$(health_timeout)}
     J_DEADLINE=$(($(uptime_s) + J_TIMEOUT))
 }
 
 # Switch the live installation to release directory J_DIR: journal first.
+# 2: it failed before anything live changed; 1: after.
 switch_to_target() {
     # The interval the running agent reports sizes the health window.
     read_progress || true
@@ -1312,11 +1433,11 @@ switch_to_target() {
         if cp "$AGENT_UNIT" "${STATE_DIR}/previous-unit" && sync; then
             J_UNIT_SAVED=1
         else
-            return 1
+            return 2
         fi
     fi
     J_PHASE=switching
-    journal_save || return 1
+    journal_save || return 2
     if ! swap_launcher "${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/${BINARY_NAME}"; then
         return 1
     fi
@@ -1335,25 +1456,54 @@ switch_to_target() {
     journal_save
 }
 
-# Put the previous installation back: launcher, unit, restart, wait for its
-# progress (bounded, local only: an API outage never stalls a rollback).
+# Put the previous installation back: launcher, unit (and its SELinux module),
+# restart, wait for its progress (bounded, local only: an API outage never
+# stalls a rollback). The transaction stays open (1) until the previous
+# installation is back in place: the next run tries again. An interrupted
+# switch is `failed`, the release not held against; anything else is
+# `rolled_back`, the release in the failed set.
 roll_back() {
+    if [ "$J_REASON" = "interrupted" ]; then
+        J_RESULT=failed
+    else
+        J_RESULT=rolled_back
+    fi
     J_PHASE=rolling_back
-    journal_save
+    J_FINISHED=0
+    journal_save || return 1
+    rb_ok=1
     if [ -n "$J_FROM_LINK" ]; then
-        swap_launcher "$J_FROM_LINK" || log "could not restore the launcher"
+        swap_launcher "$J_FROM_LINK" || {
+            log "could not restore the launcher"
+            rb_ok=0
+        }
     fi
     if [ "$J_UNIT_SAVED" = "1" ] && [ -f "${STATE_DIR}/previous-unit" ] && [ -n "$AGENT_UNIT" ]; then
         case "$INIT" in
-            systemd) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 644 || log "could not restore the unit" ;;
-            openrc) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 755 || log "could not restore the init script" ;;
+            systemd) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 644 || rb_ok=0 ;;
+            openrc) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 755 || rb_ok=0 ;;
         esac
+        if [ "$rb_ok" != "1" ]; then
+            log "could not restore the agent's startup definition"
+        fi
+    fi
+    if [ "$rb_ok" != "1" ]; then
+        log "the previous installation is not back in place: the next run tries again"
+        return 1
+    fi
+    rb_dir=$(release_dir_of "$J_FROM_LINK")
+    if [ -n "$rb_dir" ]; then
+        # The previous release's own policy module, should the target's
+        # have replaced it.
+        load_release_policy "$rb_dir"
+    fi
+    if [ -n "$J_TARGET" ] && [ "$J_RESULT" = "rolled_back" ]; then
+        mark_failed "$J_TARGET" "$J_RETRY" || return 1
     fi
     if [ "$J_MODE" != "no-service" ]; then
         restart_agent || log "the agent service did not restart cleanly"
         if [ -n "$J_FROM_LINK" ]; then
-            start_health_window
-            rb_dir=$(release_dir_of "$J_FROM_LINK")
+            start_health_window "$HEALTH_MIN"
             if [ -n "$rb_dir" ]; then
                 await_health "$rb_dir" "" local
             else
@@ -1364,42 +1514,44 @@ roll_back() {
             fi
         fi
     fi
-    if [ -n "$J_TARGET" ]; then
-        mark_failed "$J_TARGET" "$J_RETRY"
-    fi
+    # The rejected tree goes (neither live nor committed).
+    STAGED_DIR="$J_DIR"
+    discard_staged
     J_PHASE=rolled_back
-    J_FINISHED=0
-    J_RESULT=rolled_back
-    journal_save
+    journal_save || return 1
     finish_rolled_back
 }
 
 finish_rolled_back() {
-    last_record "$J_TARGET" "$J_FROM" rolled_back "$J_REASON"
+    last_record "$J_TARGET" "$J_FROM" "${J_RESULT:-rolled_back}" "$J_REASON" || return 1
     J_FINISHED=1
-    journal_save
+    journal_save || return 1
     log "rolled back from ${J_TARGET} (${J_REASON}) to ${J_FROM:-the previous installation}"
 }
 
 # X healthy: the high-water mark moves, X's updater and its units become the
-# active ones, old releases go.
+# active ones (never an older updater than the active one), old releases go.
+# Every record is written before the transaction is finished: one that fails
+# leaves it open, and the next run finishes it.
 commit_target() {
     J_PHASE=committed
     J_FINISHED=0
-    journal_save
+    journal_save || return 1
     finish_commit
 }
 
 finish_commit() {
-    mark_committed "$J_DIR"
-    raise_high_water "$J_TARGET"
-    clear_failed "$J_TARGET"
-    clear_backoff "$J_TARGET"
+    mark_committed "$J_DIR" || return 1
+    raise_high_water "$J_TARGET" || return 1
+    clear_failed "$J_TARGET" || return 1
+    clear_backoff "$J_TARGET" || return 1
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
-    if [ -f "${fc_rel}/fivenines_updater.sh" ]; then
+    fc_active=$(kv "${STATE_DIR}/updater_version" version)
+    if [ -f "${fc_rel}/fivenines_updater.sh" ] \
+        && { ! valid_version "$fc_active" || ! version_newer "$fc_active" "$J_TARGET"; }; then
         if place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755; then
             state_write updater_version 600 "version=${J_TARGET}
-"
+" || return 1
         fi
         install_updater_units "$fc_rel"
     fi
@@ -1412,9 +1564,9 @@ finish_commit() {
     if [ "$J_MODE" != "no-service" ]; then
         prune_releases
     fi
-    last_record "$J_TARGET" "$J_FROM" "$J_RESULT" "$J_REASON"
+    last_record "$J_TARGET" "$J_FROM" "$J_RESULT" "$J_REASON" || return 1
     J_FINISHED=1
-    journal_save
+    journal_save || return 1
     log "committed ${J_TARGET} (${J_RESULT})"
 }
 
@@ -1456,11 +1608,7 @@ prune_releases() {
         if [ "$J_DIR" = "$pr_name" ] && [ "$J_PHASE" != "committed" ]; then
             continue
         fi
-        if [ -L "$pr_path" ] || [ -n "$(find "$pr_path" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
-            log "leaving ${pr_path}: not root's alone"
-            continue
-        fi
-        rm -rf "${pr_path:?}"
+        remove_tree "$pr_path"
     done
     if [ -n "$pr_live" ]; then
         remove_legacy_trees
@@ -1476,16 +1624,26 @@ remove_legacy_trees() {
         if [ ! -e "$rlt" ] || [ -L "$rlt" ] || [ ! -d "$rlt" ]; then
             continue
         fi
-        if [ -z "$(find "$rlt" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
-            rm -rf "${rlt:?}"
-            continue
-        fi
-        # Its name is in /opt/fivenines, root's: the agent removes what it
-        # owns below it, root then only the empty directory (rmdir follows
-        # no link).
-        as_agent rm -rf -- "$rlt" > /dev/null 2>&1 || true
-        rmdir "$rlt" 2> /dev/null || log "leaving ${rlt}: not empty"
+        remove_tree "$rlt"
     done
+}
+
+# Remove $1, a name in a directory of root's alone. A link goes itself. A
+# tree that is root's alone goes; one that is not is removed AS the agent,
+# which can then only remove its own files, and root removes only the empty
+# directory left (rmdir follows no link): a root rm -rf of a tree another
+# account can change while it runs could be led elsewhere.
+remove_tree() {
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+        rm -f "$1"
+        return 0
+    fi
+    if [ -z "$(find "$1" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
+        rm -rf "${1:?}"
+        return 0
+    fi
+    as_agent rm -rf -- "$1" > /dev/null 2>&1 || true
+    rmdir "$1" 2> /dev/null || log "leaving ${1}: not empty"
 }
 
 # Health of the restarted target, then commit or roll back.
@@ -1494,7 +1652,7 @@ judge_target() {
         J_RESULT=installed
         J_REASON=""
         commit_target
-        return 0
+        return $?
     fi
     await_health "$J_DIR"
     case "$H_VERDICT" in
@@ -1502,32 +1660,26 @@ judge_target() {
             J_RESULT=installed
             J_REASON=""
             commit_target
+            return $?
             ;;
         unconfirmed)
             J_RESULT=kept_unconfirmed
             J_REASON=""
             commit_target
+            return $?
             ;;
-        answer)
-            J_REASON=api_error
-            roll_back
-            return 1
-            ;;
-        crash_loop)
-            J_REASON=crash_loop
-            roll_back
-            return 1
-            ;;
-        *)
-            J_REASON=health_timeout
-            roll_back
-            return 1
-            ;;
+        answer) J_REASON=api_error ;;
+        crash_loop) J_REASON=crash_loop ;;
+        *) J_REASON=health_timeout ;;
     esac
+    roll_back || true
+    return 1
 }
 
 # Reconcile whatever a crash or a reboot left in the journal, before anything
-# else and whatever `enabled` says.
+# else and whatever `enabled` says. 1: the transaction is still open (a
+# rollback that could not put the previous installation back, a record that
+# could not be written): nothing new starts until a later run closes it.
 reconcile() {
     journal_load
     case "$J_PHASE" in
@@ -1537,46 +1689,57 @@ reconcile() {
             if [ -n "$J_DIR" ] && valid_release_dir "$J_DIR" \
                 && ! committed_dirs | grep -qxF -- "$J_DIR" \
                 && [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
-                rm -rf "${RELEASES_DIR:?}/${J_DIR:?}"
+                remove_tree "${RELEASES_DIR}/${J_DIR}"
+            fi
+            # An installer's update stops the agent first: started again.
+            if [ "$J_MODE" = "install" ] && [ "$MODE" != "install" ]; then
+                restart_agent || log "the agent service did not start"
             fi
             last_record "$J_TARGET" "$J_FROM" failed interrupted
             J_PHASE=closed
-            journal_save
+            journal_save || return 1
             ;;
         switching)
             log "an update to ${J_TARGET} was interrupted while switching: rolling back"
             J_REASON=interrupted
-            roll_back
+            roll_back || return 1
             ;;
         restarted)
-            if [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
-                # Someone else changed the installation since: left alone.
+            if [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ] || [ "$MODE" = "install" ]; then
+                # Someone else changed the installation since, or an installer
+                # replaces it now (its agent stopped: nothing to judge): left
+                # alone, never held against the release.
                 last_record "$J_TARGET" "$J_FROM" failed interrupted
                 J_PHASE=closed
-                journal_save
+                journal_save || return 1
                 return 0
             fi
             if [ "$J_BOOT" != "$(boot_id)" ]; then
                 # A reboot restarts the health window.
                 read_progress || true
                 start_health_window
-                journal_save
+                journal_save || return 1
             fi
             judge_target || true
             ;;
         rolling_back)
-            roll_back
+            roll_back || return 1
             ;;
         committed)
             if [ "$J_FINISHED" != "1" ]; then
-                finish_commit
+                finish_commit || return 1
             fi
             ;;
         rolled_back)
             if [ "$J_FINISHED" != "1" ]; then
-                finish_rolled_back
+                finish_rolled_back || return 1
             fi
             ;;
+    esac
+    case "$J_PHASE" in
+        "" | closed) return 0 ;;
+        committed | rolled_back) [ "$J_FINISHED" = "1" ] ;;
+        *) return 1 ;;
     esac
 }
 
@@ -1598,10 +1761,21 @@ run_switch() {
     last_record "$J_TARGET" "$J_FROM" in_progress ""
     write_status
     load_release_policy "$J_DIR"
-    if ! switch_to_target; then
+    rs_rc=0
+    switch_to_target || rs_rc=$?
+    if [ "$rs_rc" -eq 2 ]; then
+        # Nothing live changed (the host's disk): closed, the release not
+        # held against.
+        log "switching to ${J_TARGET} failed before anything changed"
+        last_record "$J_TARGET" "$J_FROM" failed disk_space
+        J_PHASE=closed
+        journal_save || true
+        return 1
+    fi
+    if [ "$rs_rc" -ne 0 ]; then
         log "switching to ${J_TARGET} failed"
         J_REASON=interrupted
-        roll_back
+        roll_back || true
         return 1
     fi
     judge_target
@@ -1616,6 +1790,15 @@ fetch_and_stage() {
     }
     TXN_END=$(($(now) + TXN_DEADLINE))
     load_manifest || return 1
+    # Room for the download before it starts: a request must never make
+    # root fill the disk (and its reserved blocks) with a tarball.
+    fs_free=$(df -Pk "$STATE_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
+    if ! valid_uint "$fs_free" || [ "$fs_free" -lt "$DOWNLOAD_ROOM_KB" ]; then
+        log "not enough room in ${STATE_DIR} for the download"
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
     fs_tarball="${WORK}/${BINARY_NAME}.tar.gz"
     check_artifact "${BINARY_NAME}.tar.gz" "$fs_tarball" "$TARBALL_CAP" || return 1
     stage_tarball "$fs_tarball" "$TARGET" || return 1
@@ -1661,7 +1844,12 @@ at=$(now)
     if valid_uint "$hr_until" && [ "$(now)" -lt "$hr_until" ] && [ "$MODE" != "update-now" ]; then
         return 0
     fi
+    # No high-water mark yet (a first switch that never committed): the live
+    # version is the floor.
     hr_hw=$(high_water)
+    if [ -z "$hr_hw" ]; then
+        hr_hw=$hr_live
+    fi
     if [ -n "$hr_hw" ] && ! version_newer "$TARGET" "$hr_hw"; then
         # At or below the high-water mark: committed healthy here and still
         # on disk, or refused (A1).
@@ -1694,6 +1882,13 @@ at=$(now)
             set_backoff "$TARGET" "$hr_delay" "$((hr_count + 1))"
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
+            # The release itself is broken (its binary's version, imports or
+            # migration hook): refused until a new retry nonce, not retried
+            # hourly. A manifest or a digest that does not match is the
+            # mirror's doing: retried after the backoff.
+            if [ "${FAIL_BINARY:-0}" = "1" ]; then
+                mark_failed "$TARGET" "$REQ_RETRY"
+            fi
             case "$FAIL_REASON" in
                 check_imports | migration_hook) mark_failed "$TARGET" "$REQ_RETRY" ;;
             esac
@@ -1907,7 +2102,11 @@ latest_version_hint() {
 }
 
 run_once() {
-    reconcile
+    if ! reconcile; then
+        log "an earlier update is not closed yet (see above): nothing new starts"
+        write_status
+        return 1
+    fi
     if ! updater_enabled && [ "$MODE" = "auto" ]; then
         write_status
         return 0
@@ -1929,6 +2128,13 @@ run_once() {
                     write_status
                     return 1
                 fi
+                # An unsigned hint: never a way back to an older release.
+                ro_live=$(live_version)
+                if [ -n "$ro_live" ] && ! version_newer "$TARGET" "$ro_live"; then
+                    print_success "Release ${ro_live} runs; the latest release is ${TARGET}: nothing to do."
+                    write_status
+                    return 0
+                fi
             fi
             print_success "Updating to release ${TARGET}."
             ;;
@@ -1940,7 +2146,11 @@ run_once() {
 }
 
 install_tarball() {
-    reconcile
+    if ! reconcile; then
+        print_error "An earlier update could not be closed (see above): nothing was installed."
+        write_status
+        return 1
+    fi
     WORK=$(make_work_dir) || return 1
     TXN_END=$(($(now) + TXN_DEADLINE))
     FAIL_REASON=""
@@ -1995,12 +2205,19 @@ updater_main() {
             # one: a run when the request's stat changes, and every hour.
             # Each run is the ACTIVE updater started afresh, so a committed
             # release's updater takes over at the next one.
+            # Stopped (supervise-daemon's TERM: an uninstall, a restart), the
+            # loop ends its run too, which the journal resumes later.
             lp_seen="start"
             lp_last=0
+            lp_child=""
+            trap 'if [ -n "$lp_child" ]; then kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
             while :; do
                 lp_sig=$(LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none)
                 if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
-                    sh "$ACTIVE_UPDATER" --once || true
+                    sh "$ACTIVE_UPDATER" --once &
+                    lp_child=$!
+                    wait "$lp_child" || true
+                    lp_child=""
                     lp_seen="$lp_sig"
                     lp_last=$(now)
                 fi

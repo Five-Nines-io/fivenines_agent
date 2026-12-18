@@ -94,7 +94,16 @@ mkdir -p "$MIRROR/r2" "$MIRROR/gh"
 PORT=18555
 (cd "$MIRROR" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 > /dev/null 2>&1) &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" 2> /dev/null; pkill -KILL -u fivenines 2> /dev/null; rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock' EXIT
+# The stub service's supervisor (Restart=always), outside the sandbox.
+SUP=/tmp/fivenines-test-supervisor.pid
+stop_supervisor() {
+    if [ -f "$SUP" ]; then
+        kill "$(cat "$SUP")" 2> /dev/null
+        rm -f "$SUP"
+    fi
+    pkill -KILL -u fivenines 2> /dev/null
+}
+trap 'kill "$HTTP_PID" 2> /dev/null; stop_supervisor; rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock' EXIT
 sleep 1
 
 CFG="$SBX/etc/fivenines_agent"
@@ -134,6 +143,7 @@ make_updater() {
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
         -e "s|^HEALTH_MIN=.*|HEALTH_MIN=8|" \
         -e "s|^HEALTH_MAX=.*|HEALTH_MAX=8|" \
+        -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
         -e "s|/run/systemd/system|$SBX/run/systemd/system|" \
@@ -152,7 +162,8 @@ updater_main "\$@"
 EOF
 }
 
-# A systemctl that starts the fake agent as the agent account.
+# A systemctl that starts the fake agent as the agent account, and starts it
+# again whenever it exits (Restart=always).
 make_stubs() {
     mkdir -p "$SBX/bin" "$SBX/run/systemd/system"
     cat > "$SBX/bin/systemctl" << EOF
@@ -160,9 +171,18 @@ make_stubs() {
 echo "systemctl \$*" >> "$SBX/systemctl.log"
 case "\$*" in
     "restart fivenines-agent.service"|"start fivenines-agent.service")
+        if [ -f "$SUP" ]; then
+            kill "\$(cat "$SUP")" 2> /dev/null
+        fi
         pkill -KILL -u fivenines 2> /dev/null
         sleep 0.3
-        su -s /bin/sh -c 'CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" < /dev/null > /dev/null 2>&1 &
+        (
+            while :; do
+                su -s /bin/sh -c 'CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" < /dev/null > /dev/null 2>&1
+                sleep 0.5
+            done
+        ) > /dev/null 2>&1 &
+        echo "\$!" > "$SUP"
         ;;
 esac
 exit 0
@@ -171,7 +191,7 @@ EOF
 }
 
 reset_sandbox() {
-    pkill -KILL -u fivenines 2> /dev/null
+    stop_supervisor
     sleep 0.3
     rm -rf "$SBX"
     rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock
@@ -304,7 +324,8 @@ DIAG
 sh "$SBX/diag.sh" 2>&1 | sed 's/^/    /'
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 hang" \
     "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
-    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy"; do
+    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
+    "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 hourly"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -391,6 +412,7 @@ done
 check "no staging directory is left behind" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
 check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.30.10-\|^1.31.1-'"
 check "a release whose migration hook failed is in the failed set" "grep -q '^1.30.10 ' '$STATE/failed' && grep -q '^1.30.4 ' '$STATE/failed'"
+check "a binary that prints another version is in the failed set, a mirror's VERSION is not" "grep -q '^1.30.8 ' '$STATE/failed' && ! grep -q '^1.30.7 ' '$STATE/failed'"
 request 1.30.5
 run_updater
 check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
@@ -499,11 +521,15 @@ run_updater
 check "crash at switching: the run died there" "grep -q '^phase=switching' '$STATE/journal'"
 rm -f "$CFG/update_request"
 run_updater
-check "crash at switching: rolled back, marked failed" "live_is 1.44.0 && [ \"\$(status_of last_reason)\" = interrupted ] && grep -q '^1.44.1 ' '$STATE/failed'"
+check "crash at switching: put back, failed (interrupted), not held against the release" "live_is 1.44.0 && [ \"\$(status_of last_result)\" = failed ] && [ \"\$(status_of last_reason)\" = interrupted ] && ! grep -q '^1.44.1 ' '$STATE/failed'"
+check "crash at switching: the release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.44.1-'"
 : > "$SBX/crash_at_restarted"
 request 1.44.2
 run_updater
 check "crash at restarted: the run died there" "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.44.2 ]"
+# The next run comes after the window closed (the hourly timer): it judges
+# what the agent wrote meanwhile.
+sleep 10
 run_updater
 check "crash at restarted: the health check resumed and committed" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.2 ]"
 : > "$SBX/crash_at_rolling_back"
@@ -526,6 +552,30 @@ run_updater
 check "crash at committed: the run died there" "grep -q '^phase=committed' '$STATE/journal' && [ \"\$(status_of high_water)\" = 1.44.2 ]"
 run_updater
 check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
+
+echo "=== a release tree another account put there ==="
+# Releases before the updater gave /opt/fivenines to the agent account, which
+# could leave a tree at a release's future name.
+pl="$INSTALL/releases/1.45.0-$(sha "$MIRROR/r2/v1.45.0/$BIN.tar.gz" | cut -c1-12)"
+mkdir -p "$pl/$BIN/updater"
+printf '#!/bin/sh\ntouch %s/pwned\n' "$SBX" > "$pl/$BIN/updater/fivenines_updater.sh"
+cp "$pl/$BIN/updater/fivenines_updater.sh" "$pl/$BIN/$BIN"
+chmod 755 "$pl/$BIN/updater/fivenines_updater.sh" "$pl/$BIN/$BIN"
+chown -R fivenines:fivenines "$pl"
+request 1.45.0
+run_updater
+check "the tree is replaced by the one checked, never run" "live_is 1.45.0 && [ ! -e '$SBX/pwned' ] && [ -z \"\$(find '$pl' ! -user 0 -print | head -n 1)\" ]"
+
+echo "=== a crash loop ==="
+request 1.45.1
+run_updater
+check "1.45.1 exits after each tick: rolled back, crash_loop" "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed'"
+check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
+
+echo "=== a host collecting hourly ==="
+request 1.45.2
+run_updater
+check "one tick and its send judge a host whose window holds no second" "live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ]"
 
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do

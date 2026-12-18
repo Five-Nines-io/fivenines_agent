@@ -7,6 +7,9 @@ own version is listed in REFUSE_FILE: that agent gets HTTP 500 for its metric
 payloads (its config fetch is still answered, as the server does, so it
 collects), which are answer-class failures, and the updater rolls it back.
 
+The last agent_update block a payload carried is kept in STATE_DIR/agent_update
+(JSON): what the agent reports of the updater.
+
 Usage: mock_update_api.py PORT STATE_DIR
 """
 
@@ -44,6 +47,9 @@ class Handler(BaseHTTPRequestHandler):
             parsed = json.loads(body.decode("utf-8"))
             version = parsed.get("version")
             config_fetch = bool(parsed.get("get_config"))
+            if parsed.get("agent_update") is not None:
+                with open(os.path.join(STATE_DIR, "agent_update"), "w") as f:
+                    f.write(json.dumps(parsed["agent_update"], sort_keys=True))
         except (ValueError, AttributeError, IOError, OSError):
             # A body that is not gzip JSON is answered like any other.
             version = None
