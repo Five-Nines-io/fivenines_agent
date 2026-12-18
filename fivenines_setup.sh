@@ -1805,8 +1805,9 @@ setup_openrc() {
   # Enable on boot
   rc-update add fivenines-agent default
 
-  # Start the agent
-  if ! rc-service fivenines-agent start; then
+  # Start the agent, with SIGPIPE at its default for what the service
+  # starts (the --from-user move ignores it).
+  if ! (trap - PIPE; exec rc-service fivenines-agent start); then
     exit_with_contact "Failed to start the fivenines-agent service. Check /var/log/fivenines-agent.log for details."
   fi
 
@@ -2346,15 +2347,21 @@ stop_user_agent() {
 # reads through stdout: fivenines_setup_user.sh has root copy each file.)
 # The first line between the fivenines-release-begin and -end marker lines
 # of $1 (as_user's output: what a PAM session module printed comes first),
-# carriage returns dropped; fails when either marker is not on a line of its
-# own.
+# carriage returns dropped; fails unless each marker is on exactly one line
+# of its own, the begin marker first (a block printed before the run's own
+# could otherwise stand for it).
 marked_release() {
-    if ! printf '%s\n' "$1" | grep -qx 'fivenines-release-begin' \
-        || ! printf '%s\n' "$1" | grep -qx 'fivenines-release-end'; then
+    mr_begin=$(printf '%s\n' "$1" | grep -nx 'fivenines-release-begin' | cut -d: -f1)
+    mr_end=$(printf '%s\n' "$1" | grep -nx 'fivenines-release-end' | cut -d: -f1)
+    case "${mr_begin}:${mr_end}" in
+        *[!0-9:]* | :* | *:) return 1 ;;
+    esac
+    if [ "$mr_begin" -ge "$mr_end" ]; then
         return 1
     fi
-    printf '%s\n' "$1" | sed -n '/^fivenines-release-begin$/,/^fivenines-release-end$/p' \
-        | sed '1d;$d' | head -n 1 | tr -d '\r'
+    if [ "$((mr_begin + 1))" -lt "$mr_end" ]; then
+        printf '%s\n' "$1" | sed -n "$((mr_begin + 1))p" | tr -d '\r'
+    fi
 }
 
 decode_state() {
@@ -2907,7 +2914,7 @@ if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
   if ! USER_RELEASE_OUT=$(as_user 'printf "\nfivenines-release-begin\n"
     if [ -e "$1/release_version" ] || [ -L "$1/release_version" ]; then
       ur=$(head -c 64 -- "$1/release_version") || exit 1
-      printf "%s\n" "$ur" | head -n 1
+      printf "%s\n" "$ur" | head -n 1 | tr -d "\r"
     fi
     printf "fivenines-release-end\n"' "$USER_INSTALL_DIR") \
     || ! USER_RELEASE=$(marked_release "$USER_RELEASE_OUT"); then

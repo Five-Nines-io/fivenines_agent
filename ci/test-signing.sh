@@ -765,6 +765,7 @@ PATH="$WORK/rabin:\$PATH"
 print_warning() { printf '%s\\n' "\$1"; }
 remove_previous_agent_tree() { printf 'remove_previous_agent_tree;' >> "$WORK/rabin.log"; }
 exit_with_error() { printf '|%s' "\$(printf '%s\\n' "\$1" | sed -n '\$p')" >> "$WORK/rabin.log"; exit 1; }
+print_error() { printf '|%s' "\$(printf '%s\\n' "\$1" | sed -n '\$p')" >> "$WORK/rabin.log"; }
 SYSTEM_TYPE=\$1 FIVENINES_TEST_MODE=""
 RUNS=\$2
 export RUNS
@@ -782,33 +783,40 @@ restart_agent_run() {
   sh "$WORK/restart_agent_run.sh" "$@" > /dev/null
   cat "$WORK/rabin.log"
 }
-check "after a failure past its stop, the update reloads systemd, starts the agent, then removes the previous tree and says it runs" \
+check "after a failure past its stop, the update reloads systemd, starts the agent, says it runs, then removes the previous tree" \
   "$(restart_agent_run systemd 0)" \
-  "systemctl daemon-reload;systemctl start fivenines-agent.service;remove_previous_agent_tree;systemctl is-active --quiet fivenines-agent.service;|The agent is running again."
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;"
 check "after a failure past its stop, the update says the agent is stopped when systemd could not start it" \
   "$(restart_agent_run systemd 3)" \
-  "systemctl daemon-reload;systemctl start fivenines-agent.service;remove_previous_agent_tree;systemctl is-active --quiet fivenines-agent.service;|  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+# Value: protects=an agent that did not start again keeps the previous tree, the way back by hand, and the message names it;
+#   fails_when=the previous tree is removed before the liveness check, or the stopped message does not name the holder;
+#   why_new=the handler removed the holder before checking that the agent runs; seam=stubbed systemctl;
+#   no_claim=a real holder
+check "an agent that did not start again keeps the previous tree, and the update says where" \
+  "$(AGENT_TREE_OLD=/opt/fivenines/.fivenines-old.X restart_agent_run systemd 3)" \
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The previous agent is kept in /opt/fivenines/.fivenines-old.X."
 printf 'previous unit\n' > "$WORK/prev-unit"
 printf 'new unit\n' > "$WORK/unit"
 check "after a failure past its stop, the update puts the previous service definition back before it starts the agent" \
   "$(restart_agent_run systemd 0 "$WORK/prev-unit" "$WORK/unit")|$(cat "$WORK/unit")|$([ -e "$WORK/unit.fivenines-old" ] && echo left || echo 0)" \
-  "systemctl daemon-reload;systemctl start fivenines-agent.service;remove_previous_agent_tree;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.|previous unit|0"
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;|previous unit|0"
 check "after a failure past its stop, the update starts the agent with rc-service under OpenRC" \
   "$(restart_agent_run openrc 0)" \
-  "rc-service fivenines-agent start;remove_previous_agent_tree;rc-service fivenines-agent status;|The agent is running again."
+  "rc-service fivenines-agent start;rc-service fivenines-agent status;|The agent is running again.remove_previous_agent_tree;"
 # Value: protects=a handler whose output was closed (tee ended by the Ctrl-C, ssh dropped) still starts the agent: SIGPIPE ignored, nothing printed before the start;
 #   fails_when=the handler prints before the start or SIGPIPE is not ignored;
 #   why_new=every run above had a live stdout; seam=a pipe whose reader exits at once;
 #   no_claim=a real tee or ssh session
 check "with its output closed, the update's handler still starts the agent again (systemd)" \
   "$(rm -f "$WORK/rabin.log"; CLOSED_OUTPUT=1 sh "$WORK/restart_agent_run.sh" systemd 0 | true; cat "$WORK/rabin.log")" \
-  "systemctl daemon-reload;systemctl start fivenines-agent.service;remove_previous_agent_tree;systemctl is-active --quiet fivenines-agent.service;|The agent is running again."
+  "systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;"
 check "with its output closed, the update's handler still starts the agent again (OpenRC)" \
   "$(rm -f "$WORK/rabin.log"; CLOSED_OUTPUT=1 sh "$WORK/restart_agent_run.sh" openrc 0 | true; cat "$WORK/rabin.log")" \
-  "rc-service fivenines-agent start;remove_previous_agent_tree;rc-service fivenines-agent status;|The agent is running again."
+  "rc-service fivenines-agent start;rc-service fivenines-agent status;|The agent is running again.remove_previous_agent_tree;"
 check "a failed definition restore is said, after the start" \
   "$(rm -f "$WORK/rabin.log"; sh "$WORK/restart_agent_run.sh" systemd 0 "$WORK/missing-prev-unit" "$WORK/unit" 2>/dev/null | sed -n 1p)|$(cat "$WORK/rabin.log")" \
-  "Could not put the previous service definition back: the previous agent was started under this release's.|systemctl daemon-reload;systemctl start fivenines-agent.service;remove_previous_agent_tree;systemctl is-active --quiet fivenines-agent.service;|The agent is running again."
+  "Could not put the previous service definition back: the previous agent was started under this release's.|systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;"
 # Value: protects=an update interrupted after the stop starts the agent again, a previous service definition it cannot keep stops the update before anything changed, and no signal cuts the tree swap short in the update or the setup;
 #   fails_when=the interrupt trap is armed after the stop or never, the release record is written once signals are live again, the definition copy failure is ignored, or the setup's install_agent_tree runs with signals live;
 #   why_new=the ordering checks above cover only the failure paths; seam=the scripts' text, in order;
@@ -826,8 +834,8 @@ check "restart_agent_and_exit runs to the end once a signal called it, SIGPIPE i
 check "the update ignores SIGPIPE from before its stop, and starts OpenRC services with it at its default" \
   "$(in_order "$ROOT/fivenines_update.sh" "trap '' PIPE" "trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'Stopping fivenines-agent service')|$(grep -c '(trap - PIPE; exec rc-service fivenines-agent' "$ROOT/fivenines_update.sh")" "yes|2"
 # shellcheck disable=SC2016
-check "--from-user ignores SIGPIPE for the whole move, and as_user gives the user's processes the default back" \
-  "$(in_order "$ROOT/fivenines_setup.sh" '  preflight_user_takeover' "  trap 'exit_with_contact \"Interrupted.\"' INT TERM HUP" "  trap '' PIPE")|$(sed -n '/^as_user() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c 'trap - INT TERM HUP PIPE')" "yes|1"
+check "--from-user ignores SIGPIPE for the whole move, and as_user and the OpenRC start give the default back" \
+  "$(in_order "$ROOT/fivenines_setup.sh" '  preflight_user_takeover' "  trap 'exit_with_contact \"Interrupted.\"' INT TERM HUP" "  trap '' PIPE")|$(sed -n '/^as_user() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c 'trap - INT TERM HUP PIPE')|$(sed -n '/^setup_openrc() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c '(trap - PIPE; exec rc-service fivenines-agent start)')" "yes|1|1"
 # shellcheck disable=SC2016
 check "the update restores the new tree's SELinux labels before an interrupt can start it, and removes the previous tree only after the restart, its interrupt trap gone" \
   "$(in_order "$ROOT/fivenines_update.sh" 'install_agent_tree "$TARBALL_PATH"' '    restorecon -Rv "$AGENT_DIR"' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" 'systemctl restart fivenines-agent.service' 'trap - INT TERM HUP' 'remove_previous_agent_tree' 'Update Complete')|$(sed -n '/^install_agent_tree() {/,/^}/p' "$ROOT/fivenines_update.sh" | grep -v '^ *#' | grep -c remove_as_owner)" "yes|0"
@@ -857,6 +865,20 @@ check "output without the end marker is refused, never read as no record" \
   "$(marked_release "$(printf 'fivenines-release-begin\n1.24.7\n')" > /dev/null; echo "rc=$?")" "rc=1"
 check "output without the begin marker on a line of its own is refused" \
   "$(marked_release "$(printf 'noisefivenines-release-begin\n1.24.7\nfivenines-release-end\n')" > /dev/null; echo "rc=$?")" "rc=1"
+check "a second marker block (one printed before the run's own) is refused, never read for the run's" \
+  "$(marked_release "$(printf 'fivenines-release-begin\n1.0.0\nfivenines-release-end\n\nfivenines-release-begin\n2.0.0\nfivenines-release-end\n')" > /dev/null; echo "rc=$?")" "rc=1"
+check "an end marker before the begin marker is refused" \
+  "$(marked_release "$(printf 'fivenines-release-end\nfivenines-release-begin\n2.0.0\n')" > /dev/null; echo "rc=$?")" "rc=1"
+# The read as the user, through as_user's control-character filter: a CRLF
+# record is still read (the carriage return dropped on the user's side,
+# before the filter turns it into ?).
+# shellcheck disable=SC2016
+sed -n '/USER_RELEASE_OUT=\$(as_user /,/fivenines-release-end/p' "$ROOT/fivenines_setup.sh" \
+  | sed "1s/^.*as_user '//;\$s/'.*\$//" > "$WORK/user_release.sh"
+mkdir -p "$WORK/user-release"
+printf '2.0.0\r\n' > "$WORK/user-release/release_version"
+check "a CRLF release record of the user-level installation reads as its release" \
+  "$(marked_release "$(sh "$WORK/user_release.sh" "$WORK/user-release" | LC_ALL=C tr '\000-\010\013-\037\177-\377' '?')")" "2.0.0"
 # shellcheck disable=SC2016
 check "--from-system refuses a release older than the system installation's, before it stops anything" \
   "$(in_order "$ROOT/fivenines_setup_user.sh" 'if [ "$FROM_SYSTEM" = "1" ] && ! refuse_older_release /opt/fivenines/release_version root; then' '    # Remove the old installation only once' 'download_agent' '    save_token "$TOKEN"' '    take_over_system_install')" "yes"
@@ -2440,8 +2462,8 @@ done
 # getent: the account's home, an earlier layout's (rewritten below) when
 # MOVE_LEGACY_HOME is set, else the install directory.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\n[ "$1 $2" = "passwd fivenines" ] || exit 2\nif [ -n "${MOVE_LEGACY_HOME:-}" ]; then echo "fivenines:x:999:999::%s:/sbin/nologin"; else echo "fivenines:x:999:999::%s:/sbin/nologin"; fi\n' \
-  "$MOVE/u-home" "$MOVE/u-opt" > "$MOVE/uninstbin/getent"
+printf '#!/bin/sh\n[ "$1 $2" = "passwd fivenines" ] && [ -z "${MOVE_NO_GETENT:-}" ] || exit 2\nif [ -n "${MOVE_LEGACY_HOME:-}" ]; then echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; else echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; fi\n' \
+  "$(id -u)" "$MOVE/u-home" "$(id -u)" "$MOVE/u-opt" > "$MOVE/uninstbin/getent"
 chmod 755 "$MOVE/uninstbin/"*
 # SELinux reads as disabled, so no policy module is touched.
 printf '#!/bin/sh\necho Disabled\n' > "$MOVE/uninstbin/getenforce"
@@ -2453,11 +2475,12 @@ chmod 755 "$MOVE/uninstbin/getenforce"
 system_uninstall() {
   rm -f "$MOVE/fivenines-gone" "$MOVE/uninst-sudo" "$MOVE/uninst-su" "$MOVE/uninst-userdel"
   sed "s|/etc/fivenines_agent|$MOVE/u-etc|g;s|/etc/sudoers.d/fivenines|$MOVE/u-sudoers|g;s|/opt/fivenines|$MOVE/u-opt|g;s|/home/fivenines|$MOVE/u-home|g
+       s|/var/spool/mail/fivenines|$MOVE/u-spool|g;s|/var/mail/fivenines|$MOVE/u-mail|g;s|/etc/passwd|$MOVE/u-passwd|g
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # A path the list above misses would be removed for real: refused instead.
-  if grep -nE '/etc/fivenines|/opt/fivenines|/home/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines' \
+  if grep -nE '/etc/fivenines|/opt/fivenines|/home/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/var/mail|/var/spool/mail|/etc/passwd' \
     "$MOVE/run/fivenines_uninstall.sh" > "$MOVE/u-system-paths"; then
     printf 'system path left: %s|' "$(head -n 1 "$MOVE/u-system-paths")"
     return
@@ -2466,6 +2489,9 @@ system_uninstall() {
   if [ -n "${MOVE_LEGACY_HOME:-}" ]; then
     mkdir -p "$MOVE/u-home/.cache"
   fi
+  # The account's mail spool, and its passwd line for a host without getent.
+  printf 'mail\n' > "$MOVE/u-mail"
+  printf 'fivenines:x:%s:999::%s:/sbin/nologin\n' "$(id -u)" "$MOVE/u-home" > "$MOVE/u-passwd"
   printf 'per-host-token-0001' > "$MOVE/u-etc/TOKEN"
   : > "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
   (
@@ -2498,6 +2524,16 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh removes an earlier layout's home as the account, then the account without -r" \
     "$(MOVE_LEGACY_HOME=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')|$([ -e "$MOVE/u-home" ] && echo kept)|$(cat "$MOVE/uninst-userdel")" \
     "0|su $(id -un) u-etc su $(id -un) u-home su $(id -un) u-opt ||userdel fivenines"
+  # Value: protects=without -r, the account's mail spool still goes (its own file only), and a host without getent still finds an earlier layout's home;
+  #   fails_when=the spool is left, another owner's file at that name is removed, or a missing getent skips the legacy home;
+  #   why_new=userdel -r used to remove the spool; seam=getent stubbed, /etc/passwd and the spool rewritten;
+  #   no_claim=a real mail spool
+  check "fivenines_uninstall.sh removes the account's mail spool, and only the account's" \
+    "$(system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-mail" ] && echo kept)|$(MOVE_UID=4242424 system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-mail" ] && echo kept)" \
+    "0||0|kept"
+  check "fivenines_uninstall.sh reads the account's home from /etc/passwd where there is no getent" \
+    "$(MOVE_NO_GETENT=1 MOVE_LEGACY_HOME=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')" \
+    "0|su $(id -un) u-etc su $(id -un) u-home su $(id -un) u-opt "
   check "fivenines_uninstall.sh still removes the account without -r when its home could not be removed" \
     "$(: > "$MOVE/su.fails.uninst"; system_uninstall | cut -d'|' -f1)|$(grep -c 'could not remove all of' "$MOVE/out")|$(cat "$MOVE/uninst-userdel")|$(rm -f "$MOVE/su.fails.uninst")" \
     "1|1|userdel fivenines|"

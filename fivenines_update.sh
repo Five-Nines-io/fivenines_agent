@@ -1796,19 +1796,28 @@ restart_agent_and_exit() {
       systemctl daemon-reload > /dev/null 2>&1 || true
       systemctl start fivenines-agent.service > /dev/null 2>&1 || true
     fi
-    # The previous tree, if the new one was in place, only once the agent
-    # was started (remove_as_owner can wait on a stalled file system).
-    remove_previous_agent_tree
     if [ "$restart_definition_kept" = "0" ]; then
       print_warning "Could not put the previous service definition back: the previous agent was started under this release's."
     fi
     if agent_is_running; then
-      exit_with_error "$1
+      print_error "$1
 The agent is running again."
+      # The previous tree, if the new one was in place, only now, with the
+      # signals back: removed as its owner, which can wait on a stalled file
+      # system, and an interrupt then leaves it in its holder.
+      trap - INT TERM HUP
+      remove_previous_agent_tree
+      exit 1
+    fi
+    # The previous tree is kept, and said: the one way back by hand.
+    restart_kept=""
+    if [ -n "${AGENT_TREE_OLD:-}" ]; then
+      restart_kept="
+The previous agent is kept in ${AGENT_TREE_OLD}."
     fi
     exit_with_error "$1
 The agent is STOPPED and could not be started again -- start it by hand:
-  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)${restart_kept}"
   fi
   exit_with_error "$1"
 }
