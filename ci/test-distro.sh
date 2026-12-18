@@ -519,6 +519,54 @@ else
 fi
 
 # ---------------------------------------------------------------
+# Test 7b: Proxmox VE Ceph configuration copy (fivenines_server#3011)
+# ---------------------------------------------------------------
+# On a PVE node the agent's account cannot read /etc/pve/ceph.conf: the
+# install (as root) copies what a Ceph client reads into the config
+# directory, the account's 0600, and an update removes the copy once the
+# node has no ceph.conf any more. The content, the rewrite and the refusals
+# are checked by ci/test-pve-ceph-conf.sh; this runs the real install and
+# update, and the real chown, as root, on each image.
+echo ""
+echo "=== Test 7b: Proxmox VE Ceph configuration copy ==="
+
+# The test makes /etc/pve and removes it: never where one already exists (a
+# real Proxmox VE node, or a container with its /etc/pve mounted).
+if [ -e /etc/pve ] || [ -L /etc/pve ]; then
+  record_result "pve-ceph-conf" "SKIP" "/etc/pve already exists: left alone"
+else
+  PVE_COPY="/etc/fivenines_agent/pve_ceph.conf"
+  mkdir -p /etc/pve
+  cp "${SCRIPTS_DIR}/tests/fixtures/pve_ceph/pve8_ceph.conf" /etc/pve/ceph.conf
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_setup.sh" "test-token-ci-setup" > "${OUTPUT_DIR}/pve_ceph_output" 2>&1; then
+    record_result "pve-ceph-conf" "FAIL" "install failed with /etc/pve/ceph.conf present"
+    cat "${OUTPUT_DIR}/pve_ceph_output" 2>/dev/null || true
+  else
+    COPY_STAT=$(stat -c '%U:%G %a' "$PVE_COPY" 2>/dev/null || echo missing)
+    DIR_STAT=$(stat -c '%U:%G %a' /etc/fivenines_agent 2>/dev/null || echo missing)
+    if [ "$COPY_STAT" != "fivenines:fivenines 600" ] || [ "$DIR_STAT" != "fivenines:fivenines 750" ]; then
+      record_result "pve-ceph-conf" "FAIL" "copy $COPY_STAT, config dir $DIR_STAT"
+    elif ! grep -q '^	mon_host = 10.10.10.11 10.10.10.12 10.10.10.13$' "$PVE_COPY" || grep -q '^[[:space:]]*keyring' "$PVE_COPY"; then
+      record_result "pve-ceph-conf" "FAIL" "copy content"
+      cat "$PVE_COPY"
+    else
+      rm -rf /etc/pve
+      make_tarball
+      if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/pve_ceph_output" 2>&1; then
+        record_result "pve-ceph-conf" "FAIL" "update failed once /etc/pve/ceph.conf was gone"
+        cat "${OUTPUT_DIR}/pve_ceph_output" 2>/dev/null || true
+      elif [ -e "$PVE_COPY" ]; then
+        record_result "pve-ceph-conf" "FAIL" "copy left once /etc/pve/ceph.conf was gone"
+      else
+        record_result "pve-ceph-conf" "PASS" "written fivenines:fivenines 600, removed with the source"
+      fi
+    fi
+  fi
+  rm -rf /etc/pve
+fi
+
+# ---------------------------------------------------------------
 # Test 8: System uninstall script
 # ---------------------------------------------------------------
 echo ""

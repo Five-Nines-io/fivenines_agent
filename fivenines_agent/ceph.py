@@ -23,6 +23,8 @@ omits them entirely) keeps ingesting bit-identically.
 
 Auth: a least-privilege cephx keyring (client.fivenines, caps mon 'allow r'
 mgr 'allow r'), invoked explicitly with --name/--keyring. No sudo by default.
+On a Proxmox VE node, whose ceph.conf this account cannot read, ceph is pointed
+at the copy the installer writes (see PVE_CONF_NAME).
 
 Reachability and health are reported as DATA (collection.reachable +
 health.status), not via the capability gate: a cluster outage must surface as a
@@ -30,13 +32,16 @@ red metric, not make the collector vanish for the 5-minute reprobe window.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import time
 
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import log
+from fivenines_agent.env import config_dir
 from fivenines_agent.logs import redact
 from fivenines_agent.subprocess_utils import get_clean_env
 
@@ -66,6 +71,36 @@ OSD_CAP = 2048
 # ASCII [0-9] (not \d) so a Unicode digit in an odd locale cannot slip through
 # the codebase's ASCII-only rule.
 _LEADING_INT = re.compile(r"\s*([0-9]+)")
+
+# Ceph on Proxmox VE (fivenines_server#3011): /etc/ceph/ceph.conf links to
+# /etc/pve/ceph.conf, which pmxcfs serves root:www-data 0640, so the agent's
+# account cannot read it (and the www-data group also reads the nodes' TLS
+# private keys: no way out). The system installers copy, as root, what a client
+# reads (fsid, monitors, auth_* and ms_* settings, never a keyring path) into
+# the config directory under this name, at every install and update
+# (write_pve_ceph_conf in fivenines_common.sh). The agent passes that copy with
+# -c when the server sends no conf path and the default one cannot be read.
+PVE_CONF_NAME = "pve_ceph.conf"
+DEFAULT_CONF = "/etc/ceph/ceph.conf"
+
+# Prefixed to the error of a cluster polled through that copy: a copy older
+# than a change of monitors fails as an unreachable cluster, and only a new
+# install or update rewrites it.
+PVE_CONF_HINT = (
+    "ceph read {}, the copy of /etc/pve/ceph.conf the agent installer wrote; "
+    "if the Ceph monitors changed since, run the agent update again"
+)
+
+# The error message cap _run_ceph applies to ceph's stderr, kept with the hint.
+ERROR_MESSAGE_MAX = 500
+# On a PVE node DEFAULT_CONF links into pmxcfs, a FUSE file system: a pmxcfs
+# that is up but deadlocked never answers, and a stat of it on the collection
+# loop would hold it past the systemd watchdog. Asked on a worker abandoned
+# after this many seconds; while one is still blocked none other starts, and
+# the default config reads as unreadable (the copy is used, which ceph reads
+# without touching pmxcfs).
+DEFAULT_CONF_CHECK_TIMEOUT = 2
+_stalled_access = None
 
 _cache = TTLCache()
 
@@ -122,7 +157,8 @@ def _poll_cluster(cluster):
     serial main loop for the full 5 x SUBPROCESS_TIMEOUT.
     """
     name = cluster.get("name") or "ceph"
-    base = _base_args(cluster)
+    pve_conf = _pve_conf(cluster)
+    base = _base_args(cluster, pve_conf)
     result = _empty_result(name)
     deadline = time.monotonic() + ENRICHMENT_DEADLINE
 
@@ -134,6 +170,10 @@ def _poll_cluster(cluster):
         # level keyed by (machine_id, configured_name) rather than by fsid (see
         # the cluster-scope contract). fsid-keying applies only to reachable
         # clusters whose status succeeded.
+        if pve_conf:
+            error["message"] = "{}: {}".format(
+                PVE_CONF_HINT.format(pve_conf), error.get("message")
+            )[:ERROR_MESSAGE_MAX]
         result["collection"]["error"] = error
         return result
 
@@ -250,7 +290,56 @@ def _empty_result(name):
     }
 
 
-def _base_args(cluster):
+def _pve_conf(cluster):
+    """The installer's copy of a Proxmox VE node's ceph.conf, when ceph needs it.
+
+    Only for the default cluster ("ceph", the one name pveceph creates) with no
+    conf path from the server, no CEPH_CONF in the environment, a default config
+    this account cannot read (on a PVE node, the link to /etc/pve/ceph.conf)
+    and a copy in the config directory. Anywhere else ceph keeps its own search
+    path, as before. Checked every tick: an update that writes or removes the
+    copy, or a change of the default config's permissions, takes effect on the
+    next one (and changes the cache key, which holds the -c argument).
+    """
+    if cluster.get("conf") or (cluster.get("name") or "ceph") != "ceph":
+        return None
+    if os.environ.get("CEPH_CONF"):
+        return None
+    # The copy first: it is in the agent's own directory, and only a node
+    # that has one is asked about the default config, which may be on pmxcfs.
+    path = os.path.join(config_dir(), PVE_CONF_NAME)
+    if not os.path.isfile(path):
+        return None
+    if _default_conf_readable():
+        return None
+    return path
+
+
+def _default_conf_readable():
+    """os.access(DEFAULT_CONF, R_OK), bounded: False while pmxcfs does not answer."""
+    global _stalled_access
+    if _stalled_access is not None:
+        if _stalled_access.is_alive():
+            return False
+        _stalled_access = None
+    try:
+        return call_bounded(
+            lambda: os.access(DEFAULT_CONF, os.R_OK),
+            DEFAULT_CONF_CHECK_TIMEOUT,
+            name="ceph-default-conf",
+        )
+    except WorkerTimeout as stalled:
+        _stalled_access = stalled.worker
+        log(
+            "ceph: {} did not answer in {}s (pmxcfs); using {}".format(
+                DEFAULT_CONF, DEFAULT_CONF_CHECK_TIMEOUT, PVE_CONF_NAME
+            ),
+            "error",
+        )
+        return False
+
+
+def _base_args(cluster, pve_conf=None):
     """Build the shared CLI args for auth/connection for one cluster.
 
     Trust model: cluster config (name/conf/keyring/id) comes from the fivenines
@@ -261,12 +350,21 @@ def _base_args(cluster):
     str so a mis-typed (non-string, even non-hashable) config field cannot crash
     the subprocess call or the cache key -- it degrades to a clean CLI error
     contained by the per-cluster guard in ceph_metrics.
+
+    pve_conf (_pve_conf) is the config path used when the server sends none.
     """
     args = ["--connect-timeout", str(CONNECT_TIMEOUT)]
     name = cluster.get("name") or "ceph"
     if name != "ceph":
         args += ["--cluster", str(name)]
     conf = cluster.get("conf")
+    if not conf and pve_conf:
+        # ceph names the cluster after a -c file it is not told otherwise:
+        # through pve_ceph.conf it would be "pve_ceph", and the key looked
+        # for at /etc/ceph/pve_ceph.client.<id>.keyring instead of the
+        # ceph.client.<id>.keyring the README has the operator create.
+        args += ["--cluster", "ceph"]
+        conf = pve_conf
     if conf:
         args += ["-c", str(conf)]
     cid = cluster.get("id") or "fivenines"
@@ -343,7 +441,7 @@ def _run_ceph(base, cmd, name):
         # dump whole blobs) is avoidable CPU on the collection loop.
         return None, {
             "type": _classify_error(stderr),
-            "message": redact(stderr[:2000])[:500],
+            "message": redact(stderr[:2000])[:ERROR_MESSAGE_MAX],
         }
 
     try:
