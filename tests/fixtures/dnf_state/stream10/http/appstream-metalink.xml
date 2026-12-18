@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<metalink version="3.0" xmlns="http://www.metalinker.org/" type="dynamic" pubdate="Fri, 18 Dec 2026 13:02:16 GMT" generator="mirrormanager" xmlns:mm0="http://fedorahosted.org/mirrormanager">
+ <files>
+  <file name="repomd.xml">
+   <mm0:timestamp>1797350257</mm0:timestamp>
+   <size>2150</size>
+   <verification>
+    <hash type="md5">2b883c06d04fc5f8425d7c2363e70589</hash>
+    <hash type="sha1">e86a19678156981ee1ddd397b611916a5895dbe2</hash>
+    <hash type="sha256">dc5307ba26bfb7592fbea5510aac791350dc080414fa0b5431f5bb8828dfe5c5</hash>
+    <hash type="sha512">2ef6f99e0da914a94dfd103b54c8395bf1bddfb7f3ae46f98aea0975a69313fc797bc592c98372ccacb8b3a268157b64bf9cc2da6daec311be2dac12d030820b</hash>
+   </verification>
+   <resources maxconnections="1">
+    <url protocol="http" type="http" location="US" preference="100">http://ftpmirror.your.org/pub/CentOS-Stream-All/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="100">https://ftpmirror.your.org/pub/CentOS-Stream-All/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="99">http://mirror.shastacoe.net/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="99">https://mirror.shastacoe.net/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="98">http://ftp2.osuosl.org/pub/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="98">https://ftp2.osuosl.org/pub/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="97">https://mirror.shomepower.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="97">http://mirror.shomepower.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="96">https://us.mirrors.cicku.me/centos/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="95">https://mirror.tzulo.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="95">http://mirror.tzulo.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="94">http://mirror.siena.edu/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="93">https://iad.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="93">http://iad.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="92">http://mirrors.mit.edu/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="92">https://mirrors.mit.edu/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="91">http://ord.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="91">https://ord.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="90">http://linux-mirrors.fnal.gov/linux/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="90">https://linux-mirrors.fnal.gov/linux/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="89">https://dfw.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="US" preference="89">http://dfw.mirror.rackspace.com/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="88">https://download.cf.centos.org/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="US" preference="87">https://mirror.stream.centos.org/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="CA" preference="86">https://ca.mirrors.cicku.me/centos/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="CA" preference="85">https://mirror.cpsc.ucalgary.ca/mirror/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="CA" preference="85">http://mirror.cpsc.ucalgary.ca/mirror/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="https" type="https" location="CA" preference="84">https://mirror.dst.ca/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+    <url protocol="http" type="http" location="CA" preference="84">http://mirror.dst.ca/centos-stream/10-stream/AppStream/x86_64/os/repodata/repomd.xml</url>
+   </resources>
+  </file>
+ </files>
+</metalink>

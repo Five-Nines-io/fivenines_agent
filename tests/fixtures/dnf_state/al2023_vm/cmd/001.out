@@ -1,0 +1,58 @@
+Registered handler LocalFileHandler for scheme 'file'
+Registered handler HttpsFileHandler for scheme 'https'
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, release-notification, repoclosure, repodiff, repograph, repomanage, reposync, supportinfo
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+repo: using cache for: amazonlinux
+amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+repo: using cache for: kernel-livepatch
+kernel-livepatch: using metadata from Wed Nov 11 20:32:25 2026.
+Last metadata expiration check: 0:00:02 ago on Fri Dec 18 13:55:46 2026.
+Repo-id            : amazonlinux
+Repo-name          : Amazon Linux 2023 repository
+Repo-status        : enabled
+Repo-revision      : 1797452768
+Repo-updated       : Wed Dec 16 20:26:08 2026
+Repo-pkgs          : 42685
+Repo-available-pkgs: 42685
+Repo-size          : 204 G
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/x86_64/mirror.list
+Repo-baseurl       : https://cdn.amazonlinux.com/al2023/core/guids/044a9bcb4cf01fed84dc700a767846c694ff6fc750620e482cfc78bde50c956f/x86_64/ (0 more)
+Repo-expire        : 172800 second(s) (last: Fri Dec 18 13:55:28 2026)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : amazonlinux-debuginfo
+Repo-name          : Amazon Linux 2023 repository - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/debuginfo/x86_64/mirror.list
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : amazonlinux-source
+Repo-name          : Amazon Linux 2023 repository - Source packages
+Repo-status        : disabled
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/SRPMS/mirror.list
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : kernel-livepatch
+Repo-name          : Amazon Linux 2023 Kernel Livepatch repository
+Repo-status        : enabled
+Repo-revision      : 1794429145
+Repo-updated       : Wed Nov 11 20:32:25 2026
+Repo-pkgs          : 454
+Repo-available-pkgs: 454
+Repo-size          : 12 M
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/kernel-livepatch/mirrors/al2023/x86_64/mirror.list
+Repo-baseurl       : https://cdn.amazonlinux.com/al2023/kernel-livepatch/guids/617903b5eb5cd9fe5b5aaa482c9c73b8704a2a9b0d1540e703ffd2a0abf2f0d7/x86_64/ (0 more)
+Repo-expire        : 172800 second(s) (last: Fri Dec 18 13:55:46 2026)
+Repo-filename      : /etc/yum.repos.d/kernel-livepatch.repo
+
+Repo-id            : kernel-livepatch-source
+Repo-name          : Amazon Linux 2023 Kernel Livepatch repository - Source packages
+Repo-status        : disabled
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/kernel-livepatch/mirrors/al2023/SRPMS/mirror.list
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/kernel-livepatch.repo
+Total packages: 43139
