@@ -1071,12 +1071,13 @@ detect_init() {
 # the Proxmox VE Ceph configuration refreshed (refresh_pve_ceph_conf), then
 # started, so every release switch and every rollback brings a change of
 # monitors to the agent, as the installers do. 0: started; 1: the service
-# did not start; 2: started, but the agent's config directory is no longer
-# the agent account's, so no agent can run (callers treat it as a failure:
-# the transaction stays open, retried at each run, never held against a
-# release). A service that does not stop is restarted as before, the copy
-# left as it is: it is never refreshed under a running agent, whose state
-# writes would fail while the directory is root's. A signal is held until
+# did not start; 2: the agent's config directory is no longer the agent
+# account's, so no agent can run, whether the service started or not
+# (callers treat it as a failure: the transaction stays open, retried at
+# each run, never held against a release; a 1 there would let the health
+# window blame the release). A service that does not stop is restarted as
+# before, the copy left as it is: it is never refreshed under a running
+# agent, whose state writes would fail while the directory is root's. A signal is held until
 # the agent is started again: the run then ends, its journal resumed later.
 restart_agent() {
     case "$INIT" in
@@ -1089,7 +1090,7 @@ restart_agent() {
     trap 'ra_signal=1' INT TERM HUP
     if stop_agent; then
         refresh_pve_ceph_conf || ra_rc=2
-        if ! start_agent; then
+        if ! start_agent && [ "$ra_rc" = "0" ]; then
             ra_rc=1
         fi
     else

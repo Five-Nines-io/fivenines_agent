@@ -496,7 +496,7 @@ check "the updater carries fivenines_common.sh's write_pve_ceph_conf, unchanged"
   "$(sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_updater.sh" | cksum)" "$(cksum < "$WORK/fn.sh")"
 # The harness runs as a process of its own ($$ is the updater's shell, which
 # a signal test reaches). Its arguments: the case directory, the init system,
-# the source. $STOP_FAILS, $START_FAILS: those commands fail; $RC_STATUS: what
+# the source. $STOP_FAILS, $START_FAILS, $RESTART_FAILS: those commands fail; $RC_STATUS: what
 # rc-service status returns; $SEND_TERM: chown of the copy sends TERM to the
 # updater's shell; $AGENT_UID: the account's uid (the directory's owner when
 # it is the caller's).
@@ -536,6 +536,7 @@ echo "$_svc \$* [\$(cat "\$CASE/agent")]" >> "\$CASE/svc.log"
 case "\$*" in
   *stop*) [ -z "\${STOP_FAILS:-}" ] || exit 1; echo stopped > "\$CASE/agent" ;;
   *status*) exit "\${RC_STATUS:-0}" ;;
+  *restart*) [ -z "\${RESTART_FAILS:-}" ] || exit 1; echo running > "\$CASE/agent" ;;
   *start*) [ -z "\${START_FAILS:-}" ] || exit 1; echo running > "\$CASE/agent" ;;
 esac
 exit 0
@@ -598,6 +599,24 @@ run_restart openrc_stop_fails openrc "$FIXTURES/pve8_ceph.conf"
 check "updater, OpenRC: a stop that fails on a running service: restarted, the copy left" \
   "$(svc_log)|$(landed)|$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")" \
   "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent restart [running]|||last|0"
+# A restart that fails is said (1); OpenRC's falls back on a start.
+RESTART_FAILS=1
+export RESTART_FAILS
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_restart restart_fails systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, systemd: a stop and a restart that fail: status 1, the copy left" \
+  "$(cat "$CASE/rc")|$(landed)|$(sed -n 2p "$CASE/dir/pve_ceph.conf")" "1||last"
+setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
+run_restart openrc_restart_fails openrc "$FIXTURES/pve8_ceph.conf"
+check "updater, OpenRC: a restart that fails falls back on a start: status 0, the copy left" \
+  "$(svc_log)|$(landed)|$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(cat "$CASE/rc")|$(cat "$CASE/agent")" \
+  "rc-service fivenines-agent stop [running]|rc-service fivenines-agent status [running]|rc-service fivenines-agent restart [running]|rc-service fivenines-agent start [running]|||last|0|running"
+START_FAILS=1
+export START_FAILS
+run_restart openrc_restart_start_fail openrc "$FIXTURES/pve8_ceph.conf"
+START_FAILS=""
+RESTART_FAILS=""
+check "updater, OpenRC: a restart and a start that fail: status 1" "$(cat "$CASE/rc")" "1"
 # OpenRC may fail the stop of a service already stopped: its status says.
 RC_STATUS=3
 run_restart openrc_already_stopped openrc "$FIXTURES/pve8_ceph.conf"
@@ -651,8 +670,21 @@ check "updater, a give-back refused on a directory still the account's: status 0
 START_FAILS=1
 export START_FAILS
 run_restart start_fails systemd "$FIXTURES/pve8_ceph.conf"
-START_FAILS=""
 check "updater, a start that fails: status 1" "$(cat "$CASE/rc")|$(cat "$CASE/agent")" "1|stopped"
+# No agent can start in a directory not the account's: that, not the start,
+# is what the switch must hear (2), or the health window blames the release.
+CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_giveback[^ ]*/dir$'
+AGENT_UID=99999
+run_restart giveback_and_start_fail systemd "$FIXTURES/pve8_ceph.conf"
+START_FAILS=""
+CHOWN_FAILS=""
+AGENT_UID=""
+check "updater, the directory not given back and a start that fails: status 2" \
+  "$(cat "$CASE/rc")|$(cat "$CASE/agent")" "2|stopped"
+# No init system the updater knows: nothing stopped, written or started.
+run_restart no_init none "$FIXTURES/pve8_ceph.conf"
+check "updater, no known init system: status 0, nothing done" \
+  "$(cat "$CASE/rc")|$([ -e "$CASE/svc.log" ] && echo called)|$([ -e "$CASE/chown.log" ] && echo chowned)|$(ls -A "$CASE/dir")" "0|||"
 
 # Value: protects=a signal while the agent is stopped (the updater's unit stopped) never leaves it stopped: started first, then the run ends;
 #   fails_when=the signal's hold goes, or the run goes on after it;
