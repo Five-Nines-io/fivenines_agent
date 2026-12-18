@@ -45,6 +45,7 @@ from fivenines_agent.packages import (
     _DPKG_STATUS_ABSENT,
     get_packages_hash,
     parse_os_release,
+    source_identity,
 )
 from fivenines_agent.queue_uploader import QueueUploader
 
@@ -340,6 +341,12 @@ def _parse_dpkg_status(text, limit=None):
     config-files') is falsely reported as installed. Continuation lines (leading
     space/tab) are skipped.
 
+    The Source line gives the package's source identity (#3251,
+    packages.source_identity, the host reader's rule): `Source: samba
+    (2:4.22.11+dfsg-0+deb13u3)` on a binary versioned unlike its source. A
+    Source folded over several lines is no pair, as on the host, whose
+    dpkg-query prints the fold.
+
     Returns (packages, truncated). Parsing stops one past *limit* so the caller
     can tell "exactly limit packages" from "more than limit"; the cap is read at
     call time (not as a default argument) so tests can patch MAX_PACKAGES."""
@@ -350,26 +357,37 @@ def _parse_dpkg_status(text, limit=None):
     # carry -- so they are one package, exactly as in the host reader and in
     # _get_packages_rpm. Left as a list, the duplicates would also burn
     # MAX_PACKAGES slots and pull `truncated` forward, turning an image that
-    # fits into one the server must render as a floor.
+    # fits into one the server must render as a floor. The FIRST stanza of a
+    # (name, version) is kept, as on the host.
     packages = {}
     for stanza in _iter_stanzas(text):
         if not stanza.strip():
             continue
         name = version = status = None
+        source = ""
+        field = None
         for line in stanza.split("\n"):
             if line[:1] in (" ", "\t"):
+                if field == "Source":
+                    source = ""  # folded: no pair, as on the host
                 continue  # folded continuation line
+            field = line.split(":", 1)[0]
             if line.startswith("Package:"):
                 name = line.split(":", 1)[1].strip()
             elif line.startswith("Status:"):
                 status = line.split(":", 1)[1].strip()
             elif line.startswith("Version:"):
                 version = line.split(":", 1)[1].strip()
+            elif line.startswith("Source:"):
+                source = line.split(":", 1)[1].strip()
         if name and version and status and _dpkg_status_is_on_disk(status):
             entry = _package(name, version)
             if entry is not None:
                 # Scrubbed values, since _package may rewrite either field.
-                packages[(entry["name"], entry["version"])] = entry
+                key = (entry["name"], entry["version"])
+                if key not in packages:
+                    entry.update(source_identity(source, entry["version"]))
+                    packages[key] = entry
                 if len(packages) > limit:
                     return list(packages.values())[:limit], True
     return list(packages.values()), False

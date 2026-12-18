@@ -44,7 +44,7 @@ verification_preflight verify_from_manifest verify_agent_tarball"
 # the one above, which would report it "MISSING" from the user scripts that
 # have no business installing a service at all. The --with-sudoers helpers
 # are system-only for the same reason: they write a root-read sudoers file.
-SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
+SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree remove_previous_agent_tree remove_as_owner root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
 sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules install_updater_files restore_updater_files active_updater_version restore_legacy_launcher start_updater_units"
 
 ALL_SCRIPTS="$SCRIPT_DIR/fivenines_setup.sh \
@@ -105,6 +105,11 @@ for func in $SYSTEM_FUNCTIONS; do
     # shellcheck disable=SC2086
     check_function_in "$func" $SYSTEM_SCRIPTS
 done
+
+# The system uninstaller removes what the fivenines account owns in
+# /etc/fivenines_agent and /opt/fivenines the same way the installers remove
+# a previous agent tree: as that account, never by a root walk of it.
+check_function_in remove_as_owner "$SCRIPT_DIR/fivenines_uninstall.sh"
 
 # Functions the verification chain DEPENDS on but which cannot be canonical:
 # download_with_fallback and download_release_file fetch with wget in the
@@ -176,7 +181,7 @@ check_function_pair cleanup_on_exit \
 # or automatic), which must not drift from theirs.
 UPDATER_FUNCTIONS="detect_libc select_agent_binary make_work_dir compute_sha256 \
 sha256_from_sums verify_sha256 release_signing_pubkey verify_sums_signature \
-is_release_version release_version_older root_only_path root_only_chain"
+is_release_version release_version_older root_only_path root_only_chain remove_as_owner"
 for func in $UPDATER_FUNCTIONS; do
     check_function_in "$func" "$SCRIPT_DIR/fivenines_updater.sh"
 done

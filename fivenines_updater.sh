@@ -1300,9 +1300,19 @@ load_release_policy() {
         state_write policy 600 "sha256=${lrp_sum}
 "
         # A module that brings new types labels what it names only once
-        # loaded (the status file's directory, the release trees).
+        # loaded (the status file's directory, the release trees). Only the
+        # trees root made (uid 0: the agent account cannot make one; whatever
+        # it left in releases/ is no tree of root's and goes unlabelled,
+        # never given the agent's executable label).
         if command -v restorecon > /dev/null 2>&1; then
-            restorecon -R "$STATE_DIR" "$RELEASES_DIR" > /dev/null 2>&1 || true
+            restorecon -R "$STATE_DIR" > /dev/null 2>&1 || true
+            restorecon "$RELEASES_DIR" > /dev/null 2>&1 || true
+            for lrp_tree in "$RELEASES_DIR"/*; do
+                if [ ! -L "$lrp_tree" ] && [ -d "$lrp_tree" ] \
+                    && [ "$(stat -c '%u' "$lrp_tree" 2> /dev/null)" = "0" ]; then
+                    restorecon -R "$lrp_tree" > /dev/null 2>&1 || true
+                fi
+            done
         fi
         log "loaded the release's SELinux policy module"
     else
@@ -1785,23 +1795,75 @@ remove_leftover_trees() {
     done
 }
 
-# Remove $1, a name in a directory of root's alone. A link goes itself. A
-# tree that is root's alone goes; one that is not is removed AS the agent,
-# which can then only remove its own files, and root removes only the empty
-# directory left (rmdir follows no link): a root rm -rf of a tree another
-# account can change while it runs could be led elsewhere.
+# Remove $1, a name in a directory of root's alone, the installers' way
+# (remove_as_owner): a link goes itself; root removes only what no other
+# account can change while it runs (a root rm -rf of such a tree, BusyBox's
+# above all, could be led elsewhere), and what another account owns goes AS
+# that account, which can then only remove its own files.
 remove_tree() {
-    if [ -L "$1" ] || [ ! -d "$1" ]; then
-        rm -f "$1"
-        return 0
-    fi
-    if [ -z "$(find "$1" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
-        rm -rf "${1:?}"
-        return 0
-    fi
-    as_agent rm -rf -- "$1" > /dev/null 2>&1 || true
-    rmdir "$1" 2> /dev/null || log "leaving ${1}: not empty"
+    remove_as_owner "$1" > /dev/null 2>&1 || log "leaving ${1}: not empty"
 }
+
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
+}
+
 
 # Health of the restarted target, then commit or roll back.
 judge_target() {

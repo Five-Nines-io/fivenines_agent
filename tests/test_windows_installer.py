@@ -105,6 +105,9 @@ def _constant(path, name):
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-MsiProperty", SETUP, UPDATE),
         ("Test-ServiceRunsAsAgentAccount", SETUP, UPDATE),
+        ("Set-AgentServiceDemandStart", SETUP, UPDATE),
+        ("Confirm-AgentServiceAccount", SETUP, UPDATE),
+        ("Restore-AgentServiceAfterFailure", SETUP, UPDATE),
         ("Test-AgentToken", SETUP, UPDATE),
         ("Get-ReleaseSigningKey", SETUP, UPDATE),
         ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
@@ -1108,11 +1111,10 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
         r"\s*if \(\$exitCode -eq 3010\) \{\n\s*\$restartPending = \$true\n"
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
-        # The agent an upgrade stopped is started again first (#293).
-        # Only when it runs as its own account, never as LocalSystem.
-        r"(\s*if \(\$agentWasRunning [^\n]+\{\n"
-        r"\s*if \(Test-ServiceRunsAsAgentAccount\) \{\n\s*& sc\.exe start [^\n]+\n"
-        r"\s*\} else \{\n\s*Write-Warning [^\n]+\n\s*\}\n\s*\}\n)?"
+        # The service set right first: a LocalSystem one made manual-start,
+        # the agent an upgrade stopped started again (#293).
+        r"(\s*Restore-AgentServiceAfterFailure -WasRunning \$agentWasRunning"
+        r" -LogFile \$LogFile\n)?"
         r"\s*Write-Error [^\n]+ -ErrorAction Continue\n"
         r"\s*exit \$exitCode\n",
         outside,
@@ -1300,7 +1302,7 @@ def test_upgrade_stops_the_old_agent_before_removing_its_release():
         assert f'Name="{name}"' in wxs, f"no installed file {name}"
 
 
-# Value: protects=the agent of an earlier release whose removal fails during an upgrade (#293's stop runs before RemoveExistingProducts, outside any rollback, so that release stays installed with its agent stopped); fails_when=a bootstrap exits on an msiexec failure without starting the agent again, starts it when it was not running before msiexec (an agent the operator stopped) or when this run's MSI log does not show the stop (a 1618 never ran the package; another installer may be setting up the service), or starts it with a call that waits for Running (a hang before the failure is reported); why_new=no Windows job makes an upgrade's removal fail; seam=none; no_claim=that the log line is written, which the E2E's upgrade.log ("fivenines-agent: Stopped") shows
+# Value: protects=the agent of an earlier release whose removal fails during an upgrade (#293's stop runs before RemoveExistingProducts, outside any rollback, so that release stays installed with its agent stopped), and no boot starting a service left on LocalSystem by such a failure (a release up to 1.24.6 registers its service automatic and LocalSystem, and its rollback leaves that registration); fails_when=a bootstrap exits on an msiexec failure without the fallback, the fallback starts the agent when it was not running before msiexec (an agent the operator stopped) or when this run's MSI log does not show the stop (a 1618 never ran the package; another installer may be setting up the service), starts it with a call that waits for Running (a hang before the failure is reported), starts a service that is not on its account, or leaves such a service automatic (only declined to start it, so the next boot ran it as SYSTEM); why_new=no Windows job makes an upgrade's removal fail (windows.yml runs the fallback function itself, on a LocalSystem service and on its account); seam=none; no_claim=that the log line is written, which the E2E's upgrade.log ("fivenines-agent: Stopped") shows
 @pytest.mark.parametrize("path", [SETUP, UPDATE])
 def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
     code = _code(path)
@@ -1314,23 +1316,93 @@ def test_bootstrap_restarts_the_agent_when_the_upgrade_fails(path):
     )
     assert failed, "no msiexec failure branch"
     lines = [line.strip() for line in failed.group(1).splitlines()]
-    assert lines[:4] == [
-        "if ($agentWasRunning -and (Select-String -LiteralPath $LogFile"
+    assert lines[0] == (
+        "Restore-AgentServiceAfterFailure -WasRunning $agentWasRunning -LogFile $LogFile"
+    ), lines
+    assert "Start-Service" not in failed.group(1)
+    assert "sc.exe" not in failed.group(1)
+
+    fallback = [
+        line.strip()
+        for line in _strip_comments(
+            _function(path, "Restore-AgentServiceAfterFailure")
+        ).splitlines()
+    ]
+    body = "\n".join(fallback)
+    # Not on its account: made manual-start before anything else, whatever
+    # ran before msiexec, and never started.
+    off_account = re.search(
+        r"if \(-not \(Test-ServiceRunsAsAgentAccount\)\) \{\n(.*?)\nreturn\n\}",
+        body,
+        re.S,
+    )
+    assert off_account, body
+    assert off_account.group(1).startswith("if (Set-AgentServiceDemandStart) {")
+    assert "sc.exe start" not in off_account.group(1)
+    assert "manual start" in off_account.group(1)
+    assert body.index("Test-ServiceRunsAsAgentAccount") < body.index("if ($WasRunning")
+    # On its account: started again only after the upgrade's own stop, with
+    # sc.exe (which returns once the SCM accepts it).
+    assert fallback[-4:] == [
+        "if ($WasRunning -and (Select-String -LiteralPath $LogFile"
         ' -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {',
-        "if (Test-ServiceRunsAsAgentAccount) {",
         "& sc.exe start fivenines-agent | Out-Null",
-        "} else {",
-    ], lines
-    # Never a LocalSystem service: the check resolves the registered account
-    # and refuses SYSTEM's SID, or anything it cannot read.
+        "}",
+        "}",
+    ], fallback
+    assert "Start-Service" not in body and "Restart-Service" not in body
+    assert "& sc.exe config fivenines-agent start= demand | Out-Null" in _function(
+        path, "Set-AgentServiceDemandStart"
+    )
+    # Never a LocalSystem, LocalService or NetworkService service: the check
+    # resolves the registered account and refuses their SIDs, or anything it
+    # cannot read.
     check = _function(path, "Test-ServiceRunsAsAgentAccount")
     assert "Services\\fivenines-agent" in check and "-Name ObjectName" in check
-    assert '(Resolve-ServiceAccountSid $objectName).Value -ne "S-1-5-18"' in check
+    assert (
+        "(Resolve-ServiceAccountSid $objectName).Value -notin"
+        ' @("S-1-5-18", "S-1-5-19", "S-1-5-20")' in check
+    )
     assert re.search(r"\} catch \{\s*return \$false\s*\}", check)
     assert check.count("return $true") == 0
-    assert "Start-Service" not in failed.group(1)
     # The line it looks for is the one the MSI's stop prints.
     assert "'fivenines-agent: ' + $s.Status" in _read(PRODUCT_WXS)
+
+
+# Value: protects=no start of a service that does not run as its own account on a run that succeeded: a run over the version already installed is a maintenance pass that never reaches the MSI's account step, so a service an earlier failure left on LocalSystem was started as SYSTEM by the final Start-Service (and by the in-place password step's restart); fails_when=a bootstrap starts or restarts the service without Confirm-AgentServiceAccount right before, the check stops making such a service manual-start, or its refusal stops exiting 1; why_new=windows.yml runs it on a LocalSystem service only after an MSI build; seam=none; no_claim=that the maintenance pass reaches the check, which windows.yml's same-version run shows
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_starts_the_service_only_on_its_account(path):
+    # Every start the script makes: the in-place step's restart, the final
+    # start, and the failure fallback's (test above). A new one needs a guard.
+    sites = re.findall(
+        r"[^\n]*\b(?:Start-Service|Restart-Service|sc\.exe start)\b[^\n]*",
+        _strip_comments(_read(path)),
+    )
+    assert sorted(site.strip() for site in sites) == [
+        "& sc.exe start fivenines-agent | Out-Null",
+        'Restart-Service -Name "fivenines-agent" -ErrorAction Stop',
+        'Start-Service -Name "fivenines-agent" -ErrorAction Stop',
+    ], sites
+    assert "sc.exe start" in _function(path, "Restore-AgentServiceAfterFailure")
+    main = _main(path)
+    assert re.search(
+        r"try \{\n\s*Confirm-AgentServiceAccount\n\s*\} catch \{\n"
+        r"\s*Write-Error \$_ -ErrorAction Continue\n\s*exit 1\n\}\n"
+        r"Start-Service -Name \"fivenines-agent\" -ErrorAction Stop\n",
+        main,
+    ), "the final Start-Service is not preceded by the account check"
+    preflight = _strip_comments(_function(path, "Invoke-AccountPreflight"))
+    assert re.search(
+        r"\n\s*Confirm-AgentServiceAccount\n"
+        r"\s*Restart-Service -Name \"fivenines-agent\" -ErrorAction Stop\n",
+        preflight,
+    ), "the in-place step's restart is not preceded by the account check"
+    confirm = _strip_comments(_function(path, "Confirm-AgentServiceAccount"))
+    assert confirm.index(
+        "if (Test-ServiceRunsAsAgentAccount) { return }"
+    ) < confirm.index("Set-AgentServiceDemandStart")
+    assert "throw" in confirm
+    assert "Start-Service" not in confirm and "sc.exe start" not in confirm
 
 
 def _xml_without_comments(path):
@@ -1443,3 +1515,87 @@ def test_bootstrap_validates_the_token_before_msiexec(path, variable):
     from fivenines_agent.synchronizer import TOKEN_PATTERN
 
     assert pattern.group(1) == TOKEN_PATTERN.pattern
+
+
+# Value: protects=the MSI the bootstraps install being the release they were served, not any earlier one: every earlier release's SHA256SUMS is genuinely signed too, so on a fresh install (or an installed version that does not parse) a mirror could serve an older release's manifest and MSI, which the signature and digest checks accept (every release up to 1.24.6 registers an automatic LocalSystem placeholder); fails_when=Confirm-ReleaseMsi stops requiring VERSION in the manifest, stops checking VERSION's digest or its MAJOR.MINOR.PATCH shape, stops comparing it with the MSI's ProductVersion, lets a missing ProductVersion through on any path, lets an installed agent whose version does not parse through without FIVENINES_ALLOW_DOWNGRADE=1, or a bootstrap stops saying whether an agent is installed; why_new=windows.yml runs the refusals on a Windows runner after the MSI build only; seam=none; no_claim=that the comparison is right on Windows, which windows.yml's "Verify the bootstraps' MSI check against a signed release" step runs
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_requires_the_signed_version_of_the_msi(path):
+    helper = _strip_comments(_function(path, "Confirm-ReleaseMsi"))
+    branch_start = helper.index("} else {\n            $base = ")
+    branch_end = helper.index("if ($actual -ne $expected)")
+    manifest_branch = helper[branch_start:branch_end]
+    # VERSION is listed, fetched once beside the manifest, checked against
+    # its digest and read as MAJOR.MINOR.PATCH, on the manifest path only.
+    assert '$versionDigest = Get-ManifestDigest -Manifest $text -Name "VERSION"' in (
+        manifest_branch
+    )
+    assert re.search(r"if \(-not \$versionDigest\) \{\s*throw ", manifest_branch)
+    assert helper.count('($base + "VERSION")') == 1
+    assert '($base + "VERSION")' in manifest_branch
+    assert '$versionPath = Join-Path $WorkDir "VERSION"' in manifest_branch
+    assert re.search(
+        r"if \(\$versionActual -ne \$versionDigest\) \{\s*throw ", manifest_branch
+    )
+    assert r"$releaseVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z'" in manifest_branch
+    assert "FIVENINES_AGENT_SHA256" not in manifest_branch
+    # The ProductVersion: read and parsed on every path (before the
+    # FIVENINES_SKIP_VERIFY branch that skips Authenticode), and equal to
+    # VERSION whenever VERSION was read.
+    unreadable = helper.index("if (-not $msiVersion) {")
+    assert re.match(r"if \(-not \$msiVersion\) \{\s*throw ", helper[unreadable:])
+    assert unreadable < helper.index('if ($env:FIVENINES_SKIP_VERIFY -ne "1")')
+    assert re.search(
+        r"if \(\$releaseVersion\) \{\s*if \(\$msiVersion -ne \(& \$parse \$releaseVersion\)\) \{\s*throw ",
+        helper,
+    )
+    # A missing fourth component reads as 0, as Windows Installer reads it.
+    assert "[Math]::Max($parsed.Build, 0), [Math]::Max($parsed.Revision, 0)" in helper
+    # An installed agent: never older, and an unparsable version only with
+    # the Linux installers' override.
+    installed = helper.split("if ($Installed) {", 1)[1]
+    assert re.search(
+        r'if \(-not \$old\) \{\s*if \(\$env:FIVENINES_ALLOW_DOWNGRADE -ne "1"\) \{\s*throw ',
+        installed,
+    )
+    assert re.search(r"\} elseif \(\$msiVersion -lt \$old\) \{\s*throw ", installed)
+    call = re.search(r"\$msiVersion = Confirm-ReleaseMsi ([^\n]+)", _main(path))
+    assert call and " -Installed " in call.group(
+        1
+    ), "the bootstrap does not say whether an agent is installed"
+
+
+# Value: protects=the service's account after a repair: a repair (msiexec /f, Repair in Apps & Features) runs InstallServices again, which registers the service with no account, while the account step, the delayed start, the recovery and the start run on NOT Installed only, so nothing switched it back; fails_when=the launch condition goes or stops being on REINSTALL alone (a condition that also blocked a first install, an upgrade, an uninstall or the same-version maintenance pass would break those), its message names a property MSI formatting would read, ARPNOREPAIR goes, or windows.yml stops running the refused repair; why_new=only the Windows E2E runs a repair, after a build; seam=none; no_claim=that Windows Installer fails the repair before any change, which the E2E checks (exit code, the message in repair.log, the service's account, start type and process unchanged)
+def test_msi_refuses_a_repair():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    launches = re.findall(
+        r'<Launch\s+Condition="([^"]*)"\s+Message="([^"]*)"\s*/>', wxs
+    )
+    assert len(launches) == 1, launches
+    condition, message = launches[0]
+    assert condition == "NOT REINSTALL"
+    assert "fivenines_setup.ps1" in message
+    assert not re.search(r"[\[\]{}]", message), "MSI formatting would read it"
+    # The remedy it gives names parameters the bootstraps declare.
+    assert "fivenines_uninstall.ps1 -KeepAccount" in message
+    assert "fivenines_setup.ps1 -Token" in message
+    assert "keepaccount" in _declared_parameters(UNINSTALL)
+    assert "token" in _declared_parameters(SETUP)
+    assert re.search(r'<Property Id="ARPNOREPAIR" Value="[^"]+"', wxs)
+    # What a repair would skip: the account switch and the delayed start.
+    for action in ("CreateServiceAccount", "ConfigureServiceStart"):
+        assert re.search(
+            r'<Custom Action="%s" [^>]*Condition="NOT Installed" />' % action, wxs
+        )
+    smoke = _job(_read(WINDOWS_WORKFLOW), "smoke-msi")
+    repair = smoke.index(
+        'msiexec -ArgumentList "/fa fivenines-agent.msi /qn /l*v repair.log"'
+    )
+    assert repair < smoke.index("- name: Uninstall MSI silently")
+    step_start = smoke.rindex("      - name: ", 0, repair)
+    step_end = smoke.index("      - name: Uninstall MSI silently")
+    step = smoke[step_start:step_end]
+    assert "Repairing the Fivenines Monitoring Agent is not supported" in step
+    assert message.startswith(
+        "Repairing the Fivenines Monitoring Agent is not supported"
+    )
+    assert "$after -ne $before" in step

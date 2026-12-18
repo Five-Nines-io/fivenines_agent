@@ -19,7 +19,8 @@
 #      service-account creation, password generation, group membership, the
 #      SeServiceLogonRight grant, WMI Storage namespace delegation, and
 #      writing TOKEN under a restrictive ACL.
-#   5. Starts the service and reports its status.
+#   5. Starts the service, once it runs as its own account, and reports its
+#      status.
 #
 # Domain controllers: a DC has no local accounts, so the MSI creates the
 # service account in the DOMAIN, where every DC sees it. The first DC creates
@@ -315,17 +316,79 @@ function ConvertTo-MsiPasswordArgument {
 
 
 # Whether the service is registered to log on as an account other than
-# LocalSystem (its ObjectName, resolved by Resolve-ServiceAccountSid's rule).
-# A failed upgrade can leave a service an earlier release's rollback
-# recreated before its account step ran, i.e. as LocalSystem: such a service
-# is never started by this script. Unreadable or unresolvable reads as no.
+# LocalSystem, LocalService or NetworkService (its ObjectName, resolved by
+# Resolve-ServiceAccountSid's rule): none of the three is the agent's own
+# account. A failed upgrade can leave a service an earlier release's rollback
+# recreated before its account step ran, i.e. as LocalSystem, and a
+# same-version run never reaches the account step: such a service is never
+# started by this script (Confirm-AgentServiceAccount,
+# Restore-AgentServiceAfterFailure). Unreadable or unresolvable reads as no.
 function Test-ServiceRunsAsAgentAccount {
     try {
         $objectName = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName -ErrorAction Stop).ObjectName
         if (-not $objectName) { return $false }
-        return (Resolve-ServiceAccountSid $objectName).Value -ne "S-1-5-18"
+        return (Resolve-ServiceAccountSid $objectName).Value -notin @("S-1-5-18", "S-1-5-19", "S-1-5-20")
     } catch {
         return $false
+    }
+}
+
+# Makes the fivenines-agent service demand-start (manual), so that no boot
+# starts it. For a service not registered to run as its own account
+# (Test-ServiceRunsAsAgentAccount): an earlier release's own ServiceInstall
+# registers it automatic and LocalSystem, and a failed upgrade from such a
+# release can leave that registration behind. Returns whether sc.exe did it.
+function Set-AgentServiceDemandStart {
+    & sc.exe config fivenines-agent start= demand | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Before any start of the service this script makes (the final start, the
+# restart after an in-place password step): a service that is not registered
+# to run as its own account is made demand-start and never started, and this
+# throws with what to do. A run over the version already installed is a
+# maintenance pass that never reaches the MSI's account step, so it finds the
+# service as an earlier install left it.
+function Confirm-AgentServiceAccount {
+    if (Test-ServiceRunsAsAgentAccount) { return }
+    $done = if (Set-AgentServiceDemandStart) {
+        "It was set to manual start, so that no boot starts it either, and this script did not start it."
+    } else {
+        "This script did not start it, and setting it to manual start failed: run 'sc.exe config fivenines-agent start= demand' so that no boot starts it."
+    }
+    throw ("The fivenines-agent service is not registered to run as its own account (it is set to LocalSystem, LocalService or NetworkService, or its account cannot be read). {0} To install the agent again under its account, run fivenines_uninstall.ps1 -KeepAccount, then fivenines_setup.ps1 -Token <token>." -f $done)
+}
+
+# What a failed msiexec leaves to do, before the script exits with its code.
+#   * A service that is not registered to run as its own account is made
+#     demand-start and not started, whatever ran before msiexec: a failed
+#     upgrade from a release up to 1.24.6 can leave that release's own
+#     registration, automatic and LocalSystem, which the next boot would
+#     start as SYSTEM. Running the setup again (an upgrade, which reaches
+#     the account step) puts it right.
+#   * Otherwise: an upgrade stops the installed agent before it removes the
+#     earlier release (StopAgentServiceForUpgrade in Product.wxs, #293),
+#     outside any rollback, so when that removal fails, the earlier release
+#     is still installed, its agent stopped. It is started again only when
+#     it ran before this msiexec ($WasRunning) and this run's own log
+#     ($LogFile) shows that action stopped it: never an agent the operator
+#     had stopped, nor a service another installer is setting up (a 1618
+#     never ran this package). sc.exe start returns once the SCM accepts it,
+#     so it cannot hang here.
+function Restore-AgentServiceAfterFailure {
+    param([bool]$WasRunning, [string]$LogFile)
+
+    if (-not (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue)) { return }
+    if (-not (Test-ServiceRunsAsAgentAccount)) {
+        if (Set-AgentServiceDemandStart) {
+            Write-Warning "The fivenines-agent service is not registered to run as its own account (LocalSystem, LocalService or NetworkService, or its account cannot be read): it was set to manual start, so that no boot starts it, and this script did not start it. Run fivenines_setup.ps1 (or fivenines_update.ps1) again: the install switches it to its account."
+        } else {
+            Write-Warning "The fivenines-agent service is not registered to run as its own account (LocalSystem, LocalService or NetworkService, or its account cannot be read), and setting it to manual start failed: run 'sc.exe config fivenines-agent start= demand' so that no boot starts it, then fivenines_setup.ps1 (or fivenines_update.ps1) again."
+        }
+        return
+    }
+    if ($WasRunning -and (Select-String -LiteralPath $LogFile -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {
+        & sc.exe start fivenines-agent | Out-Null
     }
 }
 
@@ -471,19 +534,46 @@ function Get-ManifestDigest {
 #     signature (SHA256SUMS.sig), or does not list the MSI's SHA-256: the
 #     Linux installers check every artifact the same way, and the signing
 #     key lives in the release pipeline, never on a mirror;
+#   * that manifest lists no VERSION, the VERSION file fetched beside it
+#     does not match the digest it lists or does not read MAJOR.MINOR.PATCH
+#     (digits only), or the MSI's ProductVersion is not that version: every
+#     earlier release's manifest is genuinely signed too, so without it a
+#     mirror could serve any earlier release, and its MSI, as the current
+#     one (load_release_manifest in the Linux installers reads VERSION the
+#     same way);
 #   * the MSI carries an Authenticode signature that is not Valid (an
 #     unsigned MSI is installed on the manifest's word: releases are not
 #     Authenticode-signed yet);
-#   * its ProductVersion is older than $InstalledVersion (a downgrade).
+#   * its ProductVersion cannot be read or is not a version number, whatever
+#     the overrides below say;
+#   * an agent is installed ($Installed) and the MSI is older than its
+#     DisplayVersion ($InstalledVersion): a downgrade, which the MSI's own
+#     MajorUpgrade refuses too;
+#   * an agent is installed and its DisplayVersion is not a version number,
+#     so whether the MSI would downgrade it is not known, unless
+#     FIVENINES_ALLOW_DOWNGRADE=1 (the Linux installers' override).
+# Versions are compared as Windows Installer reads them, a missing component
+# as 0: VERSION's 1.24.7 is ProductVersion 1.24.7 (what the build writes)
+# and 1.24.7.0 alike.
 # FIVENINES_AGENT_SHA256=<digest> checks the MSI against that digest instead
-# of the manifest (a build no stable release lists), and
-# FIVENINES_SKIP_VERIFY=1 skips both digest and Authenticode checks, loudly:
-# the same two overrides the Linux installers read.
+# of the manifest (a build no stable release lists: no VERSION is read
+# then), and FIVENINES_SKIP_VERIFY=1 skips the digest, VERSION and
+# Authenticode checks, loudly: the same two overrides the Linux installers
+# read.
 function Confirm-ReleaseMsi {
-    param([string]$MsiPath, [string]$MsiUrl, [string]$WorkDir, [string]$InstalledVersion)
+    param([string]$MsiPath, [string]$MsiUrl, [string]$WorkDir, [bool]$Installed, [string]$InstalledVersion)
 
+    # A version spelled with digits only, two to four components, as a
+    # four-component [version] (a missing one is 0), or $null.
+    $parse = {
+        param([string]$Text)
+        $parsed = $null
+        if ($Text -cnotmatch '^[0-9]+(\.[0-9]+){1,3}\z' -or -not [version]::TryParse($Text, [ref]$parsed)) { return $null }
+        return New-Object System.Version -ArgumentList @($parsed.Major, $parsed.Minor, [Math]::Max($parsed.Build, 0), [Math]::Max($parsed.Revision, 0))
+    }
     $name = [System.IO.Path]::GetFileName(([Uri]$MsiUrl).AbsolutePath)
     $actual = (Get-FileHash -LiteralPath $MsiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $releaseVersion = $null
     if ($env:FIVENINES_SKIP_VERIFY -eq "1") {
         Write-Warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED MSI."
     } else {
@@ -506,8 +596,28 @@ function Confirm-ReleaseMsi {
                 throw "The release signature (SHA256SUMS.sig) does NOT verify against the embedded public key: someone may be serving files fivenines.io did not publish."
             }
             Write-Host "Release signature verified against the embedded public key."
-            $expected = Get-ManifestDigest -Manifest ([System.Text.Encoding]::ASCII.GetString($manifest)) -Name $name
+            $text = [System.Text.Encoding]::ASCII.GetString($manifest)
+            $expected = Get-ManifestDigest -Manifest $text -Name $name
             if (-not $expected) { throw "$name is not listed in the release's signed SHA256SUMS." }
+            # The release's version, under the same signature.
+            $versionDigest = Get-ManifestDigest -Manifest $text -Name "VERSION"
+            if (-not $versionDigest) {
+                throw "The release's signed SHA256SUMS lists no VERSION: it is not a release this script can check."
+            }
+            $versionPath = Join-Path $WorkDir "VERSION"
+            try {
+                Invoke-WebRequest -Uri ($base + "VERSION") -OutFile $versionPath -UseBasicParsing
+            } catch {
+                throw ("Could not download the release's VERSION from {0}: {1}" -f $base, $_)
+            }
+            $versionActual = (Get-FileHash -LiteralPath $versionPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($versionActual -ne $versionDigest) {
+                throw ("Checksum mismatch for VERSION: expected {0} (the signed SHA256SUMS), got {1}." -f $versionDigest, $versionActual)
+            }
+            $releaseVersion = ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($versionPath)) -split "`n")[0].TrimEnd("`r")
+            if ($releaseVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z' -or -not (& $parse $releaseVersion)) {
+                throw "The release's VERSION is not a version number (MAJOR.MINOR.PATCH)."
+            }
             $source = "the signed SHA256SUMS"
         }
         if ($actual -ne $expected) {
@@ -522,6 +632,16 @@ function Confirm-ReleaseMsi {
     } catch {
         throw ("Windows Installer cannot read the MSI's ProductVersion: {0}" -f $_)
     }
+    $msiVersion = & $parse ([string]$version)
+    if (-not $msiVersion) {
+        throw ("The MSI's ProductVersion ('{0}') is missing or is not a version number." -f $version)
+    }
+    if ($releaseVersion) {
+        if ($msiVersion -ne (& $parse $releaseVersion)) {
+            throw ("The MSI is version {0}, but the release's signed VERSION is {1}: someone may be serving another release's MSI as this one." -f $version, $releaseVersion)
+        }
+        Write-Host ("Release {0}: the MSI's ProductVersion matches the signed VERSION." -f $releaseVersion)
+    }
     if ($env:FIVENINES_SKIP_VERIFY -ne "1") {
         $authenticode = Get-AuthenticodeSignature -LiteralPath $MsiPath
         if ($authenticode.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
@@ -532,10 +652,16 @@ function Confirm-ReleaseMsi {
             Write-Host ("Authenticode signature valid: {0}" -f $authenticode.SignerCertificate.Subject)
         }
     }
-    $new = $null
-    $old = $null
-    if ($InstalledVersion -and [version]::TryParse([string]$version, [ref]$new) -and [version]::TryParse($InstalledVersion, [ref]$old) -and $new -lt $old) {
-        throw ("The downloaded MSI is version {0}, older than the installed {1}: refusing to downgrade the agent." -f $version, $InstalledVersion)
+    if ($Installed) {
+        $old = & $parse $InstalledVersion
+        if (-not $old) {
+            if ($env:FIVENINES_ALLOW_DOWNGRADE -ne "1") {
+                throw ("The installed agent's version ('{0}') is not a version number, so whether the MSI's {1} would downgrade it is not known. To install it anyway, run this script again with FIVENINES_ALLOW_DOWNGRADE=1." -f $InstalledVersion, $version)
+            }
+            Write-Warning ("FIVENINES_ALLOW_DOWNGRADE=1 - installing {0} over an agent whose version ('{1}') is not a version number." -f $version, $InstalledVersion)
+        } elseif ($msiVersion -lt $old) {
+            throw ("The downloaded MSI is version {0}, older than the installed {1}: refusing to downgrade the agent (the MSI refuses it too). To go back to an earlier release, uninstall the agent first (fivenines_uninstall.ps1 -KeepAccount), then run fivenines_setup.ps1 -Token <token> with that release's MSI." -f $version, $InstalledVersion)
+        }
     }
     return $version
 }
@@ -741,6 +867,7 @@ function Invoke-AccountPreflight {
         if ($verdict.Action -ne "InPlace") { return $false }
         Write-Host "This version is already installed: applying the service account password to it..."
         & $runAccountStep | Out-Host
+        Confirm-AgentServiceAccount
         Restart-Service -Name "fivenines-agent" -ErrorAction Stop
         return $true
     } finally {
@@ -781,7 +908,7 @@ try {
 
 # Before msiexec reads it at all (the preflight's msiexec /a included).
 try {
-    $msiVersion = Confirm-ReleaseMsi -MsiPath $MsiPath -MsiUrl $MsiUrl -WorkDir $WorkDir -InstalledVersion $installedVersion
+    $msiVersion = Confirm-ReleaseMsi -MsiPath $MsiPath -MsiUrl $MsiUrl -WorkDir $WorkDir -Installed ([bool]$installedAgent) -InstalledVersion $installedVersion
 } catch {
     Write-Error ("Refusing to install {0}: {1} Nothing was changed." -f $MsiPath, $_) -ErrorAction Continue
     exit 1
@@ -821,21 +948,9 @@ if (-not $applied) {
         $restartPending = $true
         Write-Warning "Installed; Windows needs a restart to finish replacing files in use (msiexec 3010). See $LogFile."
     } elseif ($exitCode -ne 0) {
-        # An upgrade stops the installed agent before it removes the earlier
-        # release (StopAgentServiceForUpgrade in Product.wxs, #293), outside
-        # any rollback: when that removal fails, the earlier release is still
-        # installed, its agent stopped. Start it again only when it ran before
-        # this msiexec and this run's own log shows that action stopped it:
-        # never an agent the operator had stopped, nor a service another
-        # installer is setting up (a 1618 never ran this package). sc.exe
-        # start returns once the SCM accepts it, so it cannot hang here.
-        if ($agentWasRunning -and (Select-String -LiteralPath $LogFile -SimpleMatch "fivenines-agent: Stopped" -Quiet -ErrorAction SilentlyContinue)) {
-            if (Test-ServiceRunsAsAgentAccount) {
-                & sc.exe start fivenines-agent | Out-Null
-            } else {
-                Write-Warning "The fivenines-agent service is not registered to run as its own account (LocalSystem, or unreadable): it was not started. Run fivenines_setup.ps1 again."
-            }
-        }
+        # A service left on LocalSystem made manual-start, or an agent the
+        # upgrade's stop left stopped started again (see the function).
+        Restore-AgentServiceAfterFailure -WasRunning $agentWasRunning -LogFile $LogFile
         # Continue: under "Stop" Write-Error would end the script with 1.
         Write-Error "msiexec failed with exit code $exitCode. See $LogFile." -ErrorAction Continue
         exit $exitCode
@@ -853,6 +968,14 @@ Write-Host "Starting service..."
 # messages at this time". Start-Service is idempotent against a service
 # already transitioning to Running, so this redundant call is safe.
 Start-Sleep -Seconds 2
+# Never a service that does not run as its own account: a run over the
+# version already installed never reaches the MSI's account step.
+try {
+    Confirm-AgentServiceAccount
+} catch {
+    Write-Error $_ -ErrorAction Continue
+    exit 1
+}
 Start-Service -Name "fivenines-agent" -ErrorAction Stop
 Start-Sleep -Seconds 3
 

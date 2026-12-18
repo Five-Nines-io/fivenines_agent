@@ -40,11 +40,12 @@
     "message_determinism": "errors[].message is deterministic -- it never embeds raw SDK exception text, which varies by daemon version. The raw exception goes to the agent's debug log instead. Safe for the server to key on."
   },
   "packages_contract": {
-    "ordering": "packages is sorted by name, and packages_hash is ORDER-SENSITIVE (it is the concatenation of 'name=version\\n' over the list as given). Preserve order if you re-serialize, or the hash will not match.",
-    "packages_hash": "sha256 over 'name=version\\n' per entry, byte-compatible with the host /packages path (same get_packages_hash function). It covers name+version ONLY -- it deliberately does NOT include `ecosystem`. Once a later phase populates ecosystem, two sets differing only in ecosystem would hash identically, so do not use packages_hash as a set identity beyond OS packages. null on a failure payload.",
+    "ordering": "packages is sorted by name, and packages_hash is ORDER-SENSITIVE (it is the concatenation of each entry's line, see packages_hash, over the list as given). Preserve order if you re-serialize, or the hash will not match.",
+    "packages_hash": "sha256 over 'name=version\\n' per entry ('name=version\\tsource_name=source_version\\n' for an entry carrying its source identity, see source_identity), byte-compatible with the host /packages path (same get_packages_hash function). It covers name+version (+ the source pair) ONLY -- it deliberately does NOT include `ecosystem`. Once a later phase populates ecosystem, two sets differing only in ecosystem would hash identically, so do not use packages_hash as a set identity beyond OS packages. null on a failure payload.",
     "ecosystem_null": "null means 'the image's OS ecosystem'. The slot exists so a future phase can send {\"name\":\"lodash\",\"version\":\"4.17.20\",\"ecosystem\":\"npm\"} on the SAME endpoint without a contract break.",
     "merge_semantics": "UNRESOLVED - decide before the language-ecosystem phase. If a POST replaces all packages for an image_id, the future npm POST would wipe the OS packages, and the agent will never re-send them (mark_done is once-per-digest-forever). Upserting by (name, version, ecosystem) avoids that.",
-    "field_hygiene": "name and version have C0/C1 control characters and U+FFFD stripped and are truncated to 256 chars by the agent; an entry whose name or version scrubs to empty is dropped rather than shipped."
+    "field_hygiene": "name and version have C0/C1 control characters and U+FFFD stripped and are truncated to 256 chars by the agent; an entry whose name or version scrubs to empty is dropped rather than shipped.",
+    "source_identity": "OPTIONAL source_name + source_version per entry (#3251, server Osv::PackageSource): both or neither, present only when the dpkg stanza's `Source: name (version)` line names a version that differs from the entry's version (exact strings: a binNMU `5.2.37-2+b10` built from `5.2.37-2` carries them). Absent for `Source: name` without a version, no Source line, a Source the agent cannot read (outside dpkg's name/version grammar, over 200 characters, folded over several lines) and every apk entry. The agent sends only a pair the server keeps (Osv::BinaryMaps::Writer clean_name / clean_version). An agent before this field sends none, and an entry without the fields from an agent that sends any carries its source's version (dpkg's word). The same fields and the same hash line ride on the HOST /packages path (fivenines_agent/packages.py source_identity, shared by both readers)."
   },
   "error_path_audit": {
     "daemon_unreachable": "get_docker_client returns None -> build_image_inventory returns None (NOT a payload) -> the uploader calls on_failure -> the digest is released and retried on a later tick. A transient infra condition is never a scan verdict.",
@@ -55,7 +56,7 @@
   },
   "scenarios": {
     "debian_slim": {
-      "description": "Debian 12 slim image, dpkg. os-release -> debian:12; /var/lib/dpkg/status parsed to three installed packages (sorted by name). Extra RFC822 fields and a folded Description continuation are ignored -- only Package/Status/Version are read. The reference success shape: non-empty packages, empty errors.",
+      "description": "Debian 12 slim image, dpkg. os-release -> debian:12; /var/lib/dpkg/status parsed to three installed packages (sorted by name). Extra RFC822 fields and a folded Description continuation are ignored -- only Package/Status/Version/Source are read. The reference success shape: non-empty packages, empty errors.",
       "sdk": {
         "image_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "container_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -373,6 +374,73 @@
           {
             "name": "coreutils",
             "version": "9.1-1",
+            "ecosystem": null
+          }
+        ],
+        "errors": []
+      }
+    },
+    "debian_trixie_source_identity": {
+      "description": "Debian 13 image whose binaries carry their SOURCE identity (#3251; server Osv::PackageSource, fivenines_server PR #3262). OSV's Debian advisories name the source and its versions, and dpkg writes `Source: name (version)` exactly when a binary's version differs from its source's, so such a package carries source_name + source_version: libldb2 and libtalloc2 from samba (versioned unlike it), bsdutils from util-linux (an epoch-1 binary of an epoch-0 source), bash from bash (a binNMU, `+b10`). `Source: openssl` (no version) and no Source at all mean the binary carries its source's version: no fields. A Source whose version breaks dpkg's grammar (vendor-agent) or that is folded over two lines (vendor-tools) is no pair, and the package is still reported. The libtalloc2 i386 twin collapses into one package; telnet (config-files) is not reported. The stanzas of bash, bsdutils, libldb2, libssl3t64, libtalloc2 and openssl are Debian 13's own (trixie and trixie-security amd64 Packages, 2026-12-17), trimmed to the fields read. packages_hash covers the pairs (packages_contract.source_identity).",
+      "sdk": {
+        "image_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "container_id": "7777777777777777777777777777777777777777777777777777777777777777",
+        "files": {
+          "/etc/os-release": "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nID=debian\n",
+          "/var/lib/dpkg/status": "Package: bash\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: bash (5.2.37-2)\nVersion: 5.2.37-2+b10\nDescription: x\n\nPackage: bsdutils\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: util-linux (2.41.5-0+deb13u1)\nVersion: 1:2.41.5-0+deb13u1\nDescription: x\n\nPackage: libldb2\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: samba (2:4.22.11+dfsg-0+deb13u3)\nVersion: 2:2.11.0+samba4.22.11+dfsg-0+deb13u3\nDescription: x\n\nPackage: libssl3t64\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: openssl\nVersion: 3.5.9-1~deb13u1\nDescription: x\n\nPackage: libtalloc2\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nMulti-Arch: same\nSource: samba (2:4.22.11+dfsg-0+deb13u3)\nVersion: 2:2.6.0+samba4.22.11+dfsg-0+deb13u3\nDescription: x\n\nPackage: libtalloc2\nStatus: install ok installed\nPriority: optional\nArchitecture: i386\nMulti-Arch: same\nSource: samba (2:4.22.11+dfsg-0+deb13u3)\nVersion: 2:2.6.0+samba4.22.11+dfsg-0+deb13u3\nDescription: x\n\nPackage: openssl\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nVersion: 3.5.9-1~deb13u1\nDescription: x\n\nPackage: vendor-agent\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: vendor-agent (2.0_rc1)\nVersion: 2.0-1\nDescription: x\n\nPackage: vendor-tools\nStatus: install ok installed\nPriority: optional\nArchitecture: amd64\nSource: vendor\n (3.0-1)\nVersion: 3.1-1\nDescription: x\n\nPackage: telnet\nStatus: deinstall ok config-files\nPriority: optional\nArchitecture: amd64\nSource: inetutils (2:2.6-3+deb13u3)\nVersion: 0.17+2.6-3+deb13u3\nDescription: x\n"
+        }
+      },
+      "payload": {
+        "image_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "distro": "debian:13",
+        "packages_hash": "ccf3ab061594dbefae4d98564ab0989dfeb822daf9ced082b2f9a32a44479235",
+        "packages": [
+          {
+            "name": "bash",
+            "version": "5.2.37-2+b10",
+            "ecosystem": null,
+            "source_name": "bash",
+            "source_version": "5.2.37-2"
+          },
+          {
+            "name": "bsdutils",
+            "version": "1:2.41.5-0+deb13u1",
+            "ecosystem": null,
+            "source_name": "util-linux",
+            "source_version": "2.41.5-0+deb13u1"
+          },
+          {
+            "name": "libldb2",
+            "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+            "ecosystem": null,
+            "source_name": "samba",
+            "source_version": "2:4.22.11+dfsg-0+deb13u3"
+          },
+          {
+            "name": "libssl3t64",
+            "version": "3.5.9-1~deb13u1",
+            "ecosystem": null
+          },
+          {
+            "name": "libtalloc2",
+            "version": "2:2.6.0+samba4.22.11+dfsg-0+deb13u3",
+            "ecosystem": null,
+            "source_name": "samba",
+            "source_version": "2:4.22.11+dfsg-0+deb13u3"
+          },
+          {
+            "name": "openssl",
+            "version": "3.5.9-1~deb13u1",
+            "ecosystem": null
+          },
+          {
+            "name": "vendor-agent",
+            "version": "2.0-1",
+            "ecosystem": null
+          },
+          {
+            "name": "vendor-tools",
+            "version": "3.1-1",
             "ecosystem": null
           }
         ],
