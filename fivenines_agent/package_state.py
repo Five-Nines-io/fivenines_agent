@@ -83,6 +83,7 @@ class PackageStateWorker(AptStateWorker):
     def __init__(self, send_fn):
         super().__init__(send_fn)
         self._reader_checks = {}
+        self._apt = False
         self._dnf = False
         self._unavailable_last = None
 
@@ -91,15 +92,22 @@ class PackageStateWorker(AptStateWorker):
 
     def update(self, config, journal_readable):
         super().update(config, journal_readable)
+        apt = apt_requested(config)
         dnf = dnf_state.dnf_requested(config)
         with self._lock:
-            newly = dnf and not self._dnf
-            self._dnf = dnf
-        if not newly:
+            newly_apt = apt and not self._apt
+            newly_dnf = dnf and not self._dnf
+            self._apt, self._dnf = apt, dnf
+        if not (newly_apt or newly_dnf):
             return
         choice = choose(config)
-        if choice is None or choice[0] == "apt":
-            # A host apt reads keeps apt's schedule (A2).
+        if choice is None:
+            return
+        if choice[0] == "apt" and not newly_apt:
+            # A host apt reads keeps apt's schedule when only `dnf` appears
+            # (A2).
+            return
+        if choice[0] != "apt" and not newly_dnf:
             return
         with self._lock:
             # A server that starts reading rpm payloads gets one at once.
@@ -112,7 +120,13 @@ class PackageStateWorker(AptStateWorker):
             return None
         kind, detail = choice
         if kind == "apt":
-            return super().message(config, journal_readable)
+            message = super().message(config, journal_readable)
+            with self._lock:
+                latest = self._config
+            if message is not None and not apt_requested(latest):
+                # `apt` withdrawn during the read: post nothing.
+                return None
+            return message
         if kind == "unavailable":
             return self._unavailable(_unavailable_message(detail))
         return self._read(kind, detail, config)
@@ -139,7 +153,11 @@ class PackageStateWorker(AptStateWorker):
         payload = reader.collect(checks, version)
         with self._lock:
             enabled = self._enabled
+            latest = self._config
         if self._stop_event.is_set() or not enabled:
+            return None
+        if not dnf_state.dnf_requested(latest):
+            # `dnf` withdrawn during the read: post nothing.
             return None
         if payload["status"] == "unavailable":
             # The reader cannot read this host's manager (a dnf5 without

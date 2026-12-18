@@ -35,6 +35,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -92,6 +93,8 @@ BODY_BUDGET_BYTES = 6_000_000
 OS_RELEASE = "/etc/os-release"
 OS_RELEASE_FALLBACK = "/usr/lib/os-release"
 DNF4_CONF = "/etc/dnf/dnf.conf"
+# dnf 4's default reposdir.
+DNF4_REPOSDIRS = ("/etc/yum.repos.d", "/etc/yum/repos.d", "/etc/distro.repos.d")
 DNF4_LOG = "/var/log/dnf.log"
 DNF5_LOG = "/var/log/dnf5.log"
 DNF4_CACHE = "/var/cache/dnf"
@@ -289,10 +292,14 @@ _stalled_command = None
 class _Reader:
     """apt_state._Reader's twin: one deadline for the read, each command on a
     bounded worker, LC_ALL=C (the clean env) and TZ=UTC (dnf 4 and systemctl
-    print times in the process's zone)."""
+    print times in the process's zone). `home`: a private directory for the
+    user state and cache dnf5 creates (XDG_STATE_HOME, XDG_CACHE_HOME), since
+    the agent's own home is root's (/opt/fivenines): dnf5 fails every command
+    when it cannot create ~/.local/state (measured on dnf5 5.4)."""
 
-    def __init__(self, budget=READ_BUDGET):
+    def __init__(self, budget=READ_BUDGET, home=None):
         self.deadline = time.monotonic() + budget
+        self.home = home
 
     def run(self, argv):
         global _stalled_command
@@ -305,6 +312,9 @@ class _Reader:
         timeout = min(COMMAND_TIMEOUT, remaining)
         env = get_clean_env()
         env["TZ"] = "UTC"
+        if self.home is not None:
+            env["XDG_STATE_HOME"] = os.path.join(self.home, "state")
+            env["XDG_CACHE_HOME"] = os.path.join(self.home, "cache")
         try:
             result = call_bounded(
                 lambda: subprocess.run(
@@ -430,12 +440,24 @@ def parse_log_time(line):
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ftp": 21}
 
 
+def _split(url):
+    """urlsplit, None for a URL it refuses (a bracketed host that is no IP
+    address): a configured or cached URL is never trusted to parse."""
+    try:
+        return urlsplit((url or "").strip())
+    except ValueError:
+        return None
+
+
 def canonical_source(url):
     """A source as the key covers it: scheme, userinfo and fragment dropped,
     the host lowercased, a non-default port kept, the trailing slash
     stripped, the query dropped except a MirrorManager host's `repo` and
-    `arch` (sorted), which name the repository there."""
-    split = urlsplit((url or "").strip())
+    `arch` (sorted), which name the repository there. A URL urlsplit
+    refuses is kept as written."""
+    split = _split(url)
+    if split is None:
+        return (url or "").strip()
     host = (split.hostname or "").lower()
     if ":" in host:
         host = f"[{host}]"
@@ -465,7 +487,9 @@ def repository_key(repo_id, source):
 
 
 def repository_host(source):
-    split = urlsplit((source or "").strip())
+    split = _split(source)
+    if split is None:
+        return None
     return _scrub((split.hostname or "").lower() or None, NAME_MAX)
 
 
@@ -566,6 +590,12 @@ class _Config:
         # are then unknown (null), and so is every proxy (no check).
         self.readable = readable
 
+    def known(self, repo_id):
+        """True when the repository's own options were read (its section of
+        the file dnf 4 read it from, or dnf5's repo dump): else its proxy,
+        certificate and excludes are unknown, never guessed."""
+        return self.readable and repo_id in self.repos
+
     def repo(self, repo_id):
         return self.repos.get(repo_id, {})
 
@@ -624,6 +654,9 @@ _DNF4_NO_CACHE = re.compile(r"^Error: Cache-only enabled but no cache for '(.+)'
 _DNF4_IGNORING = re.compile(r"^Ignoring repositories: (.+)$")
 _DNF4_KNOWN = (
     re.compile(r"^Repository .+ is listed more than once in the configuration$"),
+    # A .repo section without name= (measured on dnf 4.7 and 4.14): dnf
+    # names it after its id, and lists it.
+    re.compile(r"^Repository .+ is missing name in configuration, using id\.$"),
     re.compile(r"^Last metadata expiration check: "),
     re.compile(r"^Not root, Subscription Management repositories not updated$"),
     re.compile(r"^This system is (?:not )?registered\b"),
@@ -769,6 +802,11 @@ def read_dnf4_listing(reader):
         repo.has_metadata = status == "enabled" and repo.date is not None
         repo.loaded = repo.has_metadata and repo_id not in skipped and not unknown
         repos.append(repo)
+    listed = {block.get("Repo-id") for block in blocks}
+    if skipped - listed:
+        # dnf named a repository it skipped that the listing does not show:
+        # a listing the agent cannot read, never a shorter inventory.
+        raise DnfStateError("parse_failed")
     return repos, unknown
 
 
@@ -812,8 +850,17 @@ def dnf5_lists_json(reader):
     return supported
 
 
-def read_dnf5_listing(reader):
-    rc, stdout, stderr = reader.run(_dnf(5, "repo", "info", "--json"))
+def dnf5_listing_argv(cache_dir):
+    """dnf5's listing, its cache directory pinned to the system's: under -C a
+    non-root dnf5 otherwise copies the system cache into its user cache (94
+    MB on Fedora 45) and reports the copy's time as each repository's
+    `timestamp`, its last confirmation (measured: same rows, no copy, the
+    system cache's own times)."""
+    return _dnf(5, f"--setopt=cachedir={cache_dir}", "repo", "info", "--json")
+
+
+def read_dnf5_listing(reader, cache_dir=DNF5_CACHE):
+    rc, stdout, stderr = reader.run(dnf5_listing_argv(cache_dir))
     if rc != 0:
         raise DnfStateError("dnf_failed")
     try:
@@ -973,35 +1020,31 @@ def _snapshot(cache_dir):
 # --- The repository rows ------------------------------------------------------
 
 
-def _repo_cache_dirs(cache_dir, repo_id):
-    """The cache directories of a repository id (`<id>-<16 hex>`), newest
-    first: a changed URL leaves the old hash's directory behind."""
-    root = _path(cache_dir)
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return []
-    pattern = re.compile(re.escape(repo_id) + r"-[0-9a-f]{16}")
-    found = []
-    for name in names:
-        if pattern.fullmatch(name):
-            st = apt_state._stat(os.path.join(root, name, "repodata", "repomd.xml"))
-            found.append((st.st_mtime if st is not None else 0, name))
-    return [os.path.join(root, name) for _mtime, name in sorted(found, reverse=True)]
+def _repo_cache_dir(cache_dir, repo):
+    """The cache directory of the repository's current source: dnf (4 and 5)
+    names it `<id>-<the first 16 hex of the sha256 of the metalink, else the
+    mirror list, else the first base URL>` (measured on every recording). A
+    changed URL leaves the old directory behind, never read for the new one."""
+    source = repo.source
+    if not source:
+        return None
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_path(cache_dir), f"{repo.id}-{digest}")
 
 
-def _cached_mirrors(cache_dir, repo_id):
+def _cached_mirrors(cache_dir, repo):
     """The mirror list dnf cached for a repository (its `mirrorlist` file)."""
-    for directory in _repo_cache_dirs(cache_dir, repo_id):
-        data = _read_file(os.path.join(directory, "mirrorlist"), CONFIG_MAX_BYTES)
-        if data is None:
-            continue
-        return [
-            line.strip()
-            for line in data.decode("utf-8", "replace").splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
-    return []
+    directory = _repo_cache_dir(cache_dir, repo)
+    if directory is None:
+        return []
+    data = _read_file(os.path.join(directory, "mirrorlist"), CONFIG_MAX_BYTES)
+    if data is None:
+        return []
+    return [
+        line.strip()
+        for line in data.decode("utf-8", "replace").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
 
 
 def _repo_option(config, repo, name):
@@ -1018,14 +1061,16 @@ def _client_certificate(config, repo):
 
 def _repository_row(repo, config, owners, releasever, now, identities):
     key = repository_key(repo.id, repo.source or "")
-    split = urlsplit(repo.source or "")
+    split = _split(repo.source)
     identities.setdefault("repositories", {})[key] = [repo.date, repo.confirmed]
     return {
         "key": key,
         "id": _scrub(repo.id),
         "name": repository_name(repo.name, repo.id),
         "host": repository_host(repo.source),
-        "scheme": _scrub(split.scheme.lower() or None, NAME_MAX),
+        "scheme": _scrub(
+            (split.scheme.lower() if split is not None else "") or None, NAME_MAX
+        ),
         "url_kind": repo.url_kind,
         "release_package": owners.get(repo.file),
         "releasever": _scrub(releasever, NAME_MAX),
@@ -1044,7 +1089,10 @@ def _repository_row(repo, config, owners, releasever, now, identities):
 # --- Excludes and the version lock --------------------------------------------
 
 _TOML_TABLE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
-_TOML_NAME = re.compile(r'^\s*name\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$')
+_TOML_NAME_KEY = re.compile(r"^\s*name\s*=")
+_TOML_NAME = re.compile(
+    r"""^\s*name\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$"""
+)
 
 
 def _versionlock_dnf4():
@@ -1084,9 +1132,14 @@ def _versionlock_dnf5():
         if header:
             table = header.group(1)
             continue
+        if table != "packages" or not _TOML_NAME_KEY.match(line):
+            continue
         match = _TOML_NAME.match(line)
-        if match and table == "packages":
-            names.append(match.group(1))
+        if not match:
+            # A name the agent cannot read (a multi-line string, a key
+            # spelled otherwise): the lock list is unknown, never shorter.
+            return None
+        names.append(match.group(1) if match.group(1) is not None else match.group(2))
     return names
 
 
@@ -1095,6 +1148,10 @@ def _excluded(config, repos, keys, version):
     repository's own (its key), the version lock's names; None when the main
     configuration or the lock list cannot be read."""
     if not config.readable:
+        return None, False
+    if version == 4 and not all(config.known(r.id) for r in repos):
+        # A repository's own excludes come from its file: one unread is an
+        # unknown list, never a shorter one.
         return None, False
     locked = _versionlock_dnf5() if version == 5 else _versionlock_dnf4()
     if locked is None:
@@ -1199,9 +1256,9 @@ _DNF4_ERRORS_FOR = re.compile(
     r"Errors during downloading metadata for repository '(.+)':$"
 )
 _DNF4_FAILED = re.compile(r"Failed to download metadata for repo '([^']+)'")
-_DNF4_LINE = re.compile(r"^\S+ ([A-Z]+) (.*)$")
+_DNF4_LINE = re.compile(r"^\S+ (?P<level>[A-Z]+) (?P<message>.*)$")
 # dnf5 (dnf5.log): `<time> [<pid>] <LEVEL> <message>`.
-_DNF5_LINE = re.compile(r"^\S+ \[\d+\] ([A-Z]+) (.*)$")
+_DNF5_LINE = re.compile(r"^\S+ \[(?P<pid>\d+)\] (?P<level>[A-Z]+) (?P<message>.*)$")
 _DNF5_PROCESS = "--- DNF5 launched with arguments: "
 _DNF5_TRANSFER = re.compile(r" for ([a-z][a-z0-9+.-]*://\S+)")
 _DNF5_FAILED = (
@@ -1213,12 +1270,16 @@ _DNF5_FAILED = (
 def parse_log(text, version, prefixes):
     """(failures by repository id: [(time, process, class)], the first time
     read). prefixes maps a repository id to its URLs, so dnf5's transfer
-    errors, which name a URL and no repository, give its class."""
+    errors, which name a URL and no repository, give its class. dnf5's lines
+    name their process (PID): two dnf5 processes logging at once keep their
+    own transfers and refresh."""
     failures = {}
     first = None
     process = 0
     pending = None
     transfers = []
+    # dnf5: PID -> [process number, its transfer errors].
+    running = {}
     line_re = _DNF5_LINE if version == 5 else _DNF4_LINE
     marker = _DNF5_PROCESS if version == 5 else _DNF4_PROCESS
     for line in text.splitlines():
@@ -1232,11 +1293,19 @@ def parse_log(text, version, prefixes):
         if first is None:
             first = when
         match = line_re.match(line)
-        message = match.group(2) if match else ""
-        if message.startswith(marker):
+        message = match.group("message") if match else ""
+        if version == 5:
+            pid = match.group("pid") if match else ""
+            if message.startswith(marker) or pid not in running:
+                # A new process, or one whose start is before what was read.
+                process += 1
+                running[pid] = [process, []]
+                if message.startswith(marker):
+                    continue
+            current, transfers = running[pid]
+        elif message.startswith(marker):
             process += 1
             pending = None
-            transfers = []
             continue
         if version == 5:
             klass = failure_class(message)
@@ -1249,7 +1318,7 @@ def parse_log(text, version, prefixes):
                 if failed:
                     repo_id = failed.group(1)
                     failures.setdefault(repo_id, []).append(
-                        [when, process, _attributed(transfers, prefixes.get(repo_id))]
+                        [when, current, _attributed(transfers, prefixes.get(repo_id))]
                     )
                     break
             continue
@@ -1294,7 +1363,13 @@ def fold_repo_errors(failures, first, repos, keys, now, identities):
             continue
         events.sort(key=lambda e: e[0])
         since, last = events[0][0], events[-1][0]
-        klass = next((e[2] for e in reversed(events) if e[2] is not None), "other")
+        last_process = events[-1][1]
+        # The class of its last failure: the last refresh's (a dnf 4 refresh
+        # logs several lines, one naming the class), never an older one's.
+        klass = next(
+            (e[2] for e in reversed(events) if e[1] == last_process and e[2]),
+            "other",
+        )
         key = keys[repo.id]
         identities.setdefault("repo_errors", {})[key] = [since, last]
         rows.append(
@@ -1315,7 +1390,7 @@ def fold_repo_errors(failures, first, repos, keys, now, identities):
 def _url_prefixes(repo, cache_dir):
     prefixes = [u for u in (repo.metalink, repo.mirrorlist) if u]
     prefixes += repo.baseurls
-    prefixes += _cached_mirrors(cache_dir, repo.id)
+    prefixes += _cached_mirrors(cache_dir, repo)
     return prefixes
 
 
@@ -1383,12 +1458,11 @@ def _core_names():
     return names
 
 
-def _kernel(reader, packages):
+def _kernel(release, owner, packages):
     """The running kernel: its release (shown only), the package owning its
-    files with that package's EVR (E25), and every installed EVR of that
-    name and arch, unordered (E2: the server orders rpm versions)."""
-    release = apt_state._running_release()
-    owner = _owner(reader, f"{MODULES_DIR}/{release}/vmlinuz")
+    files with that package's EVR (E25, read in the consistent read), and
+    every installed EVR of that name and arch, unordered (E2: the server
+    orders rpm versions)."""
     installed = []
     if owner is not None and packages is not None:
         installed = sorted(
@@ -1410,11 +1484,12 @@ def _kernel(reader, packages):
     }
 
 
-def _reboot(reader, packages, now, identities):
+def _reboot(reader, state, now, identities):
     """needs-restarting -r's rule from rpm alone (probe 11, probe 14): a core
     package installed after the boot. None when rpm or the boot time
     cannot be read."""
-    container = apt_state._container()
+    packages = state.packages
+    container = state.container
     boot = _boot_time(reader)
     identities["boot_time"] = boot
     if packages is None or boot is None:
@@ -1437,7 +1512,11 @@ def _reboot(reader, packages, now, identities):
             "since_age_s": None if since is None else _age(since, now),
             "pkgs": [_scrub(n, NAME_MAX) for n in names[:MAX_REBOOT_PKGS]],
             "container": container,
-            "kernel": None if container else _kernel(reader, packages),
+            "kernel": (
+                None
+                if container
+                else _kernel(state.kernel_release, state.kernel_owner, packages)
+            ),
         },
         len(names) > MAX_REBOOT_PKGS,
     )
@@ -1520,7 +1599,10 @@ def _basearch(config, version):
 
 _MM_TIMESTAMP = re.compile(r"<(?:\w+:)?timestamp>\s*(\d+)\s*</(?:\w+:)?timestamp>")
 _MM_FILE = re.compile(r'<file\s+name="repomd\.xml"\s*>')
-_MM_ALTERNATES = re.compile(r"<(?:\w+:)?alternates>(.*?)</(?:\w+:)?alternates>", re.S)
+_MM_ALTERNATES = re.compile(
+    r"<(?:\w+:)?alternates>((?:(?!</?(?:\w+:)?alternates>).)*)</(?:\w+:)?alternates>",
+    re.S,
+)
 
 
 def parse_metalink(body):
@@ -1570,7 +1652,9 @@ def _rebuilt(url):
     """The URL the check sends (E3, E32): HTTPS; on a MirrorManager host the
     query rebuilt from `repo` and `arch` alone. (url, None) or (None, the
     reason it is not checkable)."""
-    split = urlsplit(url)
+    split = _split(url)
+    if split is None:
+        return None, "scheme"
     scheme = split.scheme.lower()
     if scheme == "file":
         return None, "file"
@@ -1602,7 +1686,7 @@ def _check_url(repo, cache_dir):
         return url, "metalink", why
     candidates = list(repo.baseurls)
     if repo.mirrorlist and not candidates:
-        candidates = _cached_mirrors(cache_dir, repo.id)
+        candidates = _cached_mirrors(cache_dir, repo)
         if not candidates:
             return None, None, "no_mirror"
     why = "no_url"
@@ -1622,7 +1706,7 @@ def _proxy(config, repo):
     options = config.repo(repo.id)
     value = options.get("proxy")
     username = options.get("proxy_username")
-    if value is None or (value == "" and repo.id not in config.repos):
+    if value is None:
         value = config.main.get("proxy")
     if username is None:
         username = config.main.get("proxy_username")
@@ -1641,6 +1725,25 @@ def _proxy(config, repo):
     if split.username is not None or split.password is not None:
         return None, "proxy_credentials"
     return value, None
+
+
+def _option(config, repo, name):
+    """A repository's option, else [main]'s (dnf's inheritance)."""
+    value = _repo_option(config, repo, name)
+    if value is None:
+        value = (config.main.get(name) or "").strip()
+    return value
+
+
+def _not_checkable(config, repo):
+    """Why an anonymous, verifying GET would prove nothing for a repository
+    dnf fetches otherwise: HTTP credentials (an anonymous GET reads 401), or
+    TLS verification off (a certificate the agent rejects). None otherwise."""
+    if _option(config, repo, "username") or _option(config, repo, "password"):
+        return "credentials"
+    if _option(config, repo, "sslverify").lower() in ("0", "false", "no", "off"):
+        return "no_verify"
+    return None
 
 
 def _verify(config, repo):
@@ -1671,8 +1774,11 @@ def check_targets(repos, rows, config, cache_dir):
         else:
             url, kind, why = _check_url(repo, cache_dir)
             proxy, skip = (
-                _proxy(config, repo) if config.readable else (None, "config_unreadable")
+                _proxy(config, repo)
+                if config.known(repo.id)
+                else (None, "config_unreadable")
             )
+            skip = skip or _not_checkable(config, repo)
             if why or skip:
                 target["detail"] = why or skip
             else:
@@ -1876,22 +1982,69 @@ class _State:
         self.packages = None
         self.owners = {}
         self.release = (None, None, None)
+        self.container = None
+        self.kernel_release = None
+        self.kernel_owner = None
+        # dnf 4 left out a repository file it could not read.
+        self.unread_files = False
 
 
 def _read_once(reader, version, osr, config):
     state = _State()
     if version == 5:
-        state.repos, state.unknown_stderr = read_dnf5_listing(reader)
+        state.repos, state.unknown_stderr = read_dnf5_listing(
+            reader, config.cache_dir(5)
+        )
         state.config = config
     else:
         state.repos, state.unknown_stderr = read_dnf4_listing(reader)
         state.config = _config_dnf4({r.id: r.file for r in state.repos})
+        state.unread_files = _unread_repo_files(state.config)
     stdout = reader.optional(["rpm", "-qa", "--qf", RPM_QA_QF])
     state.packages = None if stdout is None else parse_rpm_qa(stdout)
-    state.owners = _release_packages(reader, [r.file for r in state.repos])
+    state.owners = _release_packages(reader, [r.file for r in _shown(state.repos)])
+    # The running kernel's owner, between the same two snapshots as the
+    # installed packages it is compared with.
+    state.container = apt_state._container()
+    if not state.container:
+        state.kernel_release = apt_state._running_release()
+        state.kernel_owner = _owner(
+            reader, f"{MODULES_DIR}/{state.kernel_release}/vmlinuz"
+        )
     if version != 5 or osr.get("ID", "").lower() == "amzn":
         state.release = _system_release(reader)
     return state
+
+
+def _unread_repo_files(config):
+    """True when dnf 4's reposdir holds a .repo file the agent's user cannot
+    read: dnf 4, run as that user, leaves it out without a word (measured on
+    4.7 and 4.14: a 0600 file, exit 0, nothing on stderr), so the listing may
+    lack repositories that root's dnf reads (dnf5 fails the read instead).
+    A directory that cannot be listed counts too."""
+    raw = config.main.get("reposdir")
+    directories = re.split(r"[\s,]+", raw) if raw else DNF4_REPOSDIRS
+    for directory in directories:
+        if not directory:
+            continue
+        try:
+            names = os.listdir(_path(directory))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        for name in names:
+            if name.endswith(".repo") and not os.access(
+                _path(os.path.join(directory, name)), os.R_OK
+            ):
+                return True
+    return False
+
+
+def _shown(repos):
+    """The repositories the payload carries: the first MAX_REPOSITORIES by
+    id."""
+    return sorted(repos, key=lambda r: r.id)[:MAX_REPOSITORIES]
 
 
 def _consistent_read(reader, version, osr, cache_dir, config):
@@ -1917,11 +2070,20 @@ def naming(version):
 def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
     """One read: the full payload or {status: error, reason}, each naming its
     manager (E26); {status: unavailable, manager} for a dnf5 whose listing
-    takes no --json."""
+    takes no --json. dnf5 runs with a private home for its user state, removed
+    after the read."""
+    if version != 5:
+        return _collect(_Reader(), checks, version, run_checks, check_budget)
+    with tempfile.TemporaryDirectory(
+        prefix="fivenines-dnf5-", ignore_cleanup_errors=True
+    ) as home:
+        return _collect(_Reader(home=home), checks, version, run_checks, check_budget)
+
+
+def _collect(reader, checks, version, run_checks, check_budget):
     named = naming(version)
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
-    reader = _Reader()
     osr = read_os_release()
     cache_dir = DNF5_CACHE if version == 5 else DNF4_CACHE
     try:
@@ -1940,7 +2102,7 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
         identities = {}
         config = state.config
         releasever = _releasever(config, state)
-        repos = sorted(state.repos, key=lambda r: r.id)[:MAX_REPOSITORIES]
+        repos = _shown(state.repos)
         rows = [
             _repository_row(r, config, state.owners, releasever, now, identities)
             for r in repos
@@ -1950,7 +2112,7 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
             version, repos, keys, cache_dir, now, identities
         )
         excluded, excluded_truncated = _excluded(config, repos, keys, version)
-        reboot, reboot_truncated = _reboot(reader, state.packages, now, identities)
+        reboot, reboot_truncated = _reboot(reader, state, now, identities)
         periodic = _periodic(reader, config, identities["boot_time"], now, identities)
     except DnfStateError as e:
         return {"status": "error", "reason": e.reason, **named}
@@ -1998,10 +2160,15 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
             "installed": _scrub(state.release[1], NAME_MAX),
             "releasever": _scrub(releasever, NAME_MAX),
         }
+    # repo_errors and excluded cover the repositories shown only: when the
+    # repository list was cut, or dnf 4 left a file it could not read out of
+    # it, so are they (write rows, prune nothing).
+    repositories_cut = len(state.repos) > MAX_REPOSITORIES or state.unread_files
     payload["truncated"] = {
-        "repositories": len(state.repos) > MAX_REPOSITORIES,
-        "repo_errors": errors_truncated,
-        "excluded": excluded_truncated,
+        "repositories": repositories_cut,
+        "repo_errors": errors_truncated
+        or (repositories_cut and repo_errors is not None),
+        "excluded": excluded_truncated or (repositories_cut and excluded is not None),
         "reboot_pkgs": reboot_truncated,
     }
     payload = fit_budget(payload)

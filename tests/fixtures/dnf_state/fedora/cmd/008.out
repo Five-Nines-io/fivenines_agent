@@ -1,1 +1,1 @@
-fedora-repos
+file /etc/yum.repos.d/zz-probe.repo is not owned by any package

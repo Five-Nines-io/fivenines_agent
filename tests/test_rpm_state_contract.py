@@ -269,3 +269,37 @@ def test_messages(monkeypatch):
 def test_contract_is_ascii():
     with open("tests/fixtures/rpm_state_contract_payload.json", "rb") as f:
         f.read().decode("ascii")
+
+
+def test_a_repository_cut_truncates_what_is_read_per_repository(tmp_path):
+    """Past the repository cap, repo_errors and excluded only cover the
+    repositories shown: both read truncated (write rows, prune nothing),
+    unless they are null, which already says unknown."""
+    with mock.patch.object(dnf_state, "MAX_REPOSITORIES", 1):
+        payload = collect("rocky9", tmp_path / "cut")
+        assert len(payload["repositories"]) == 1
+        assert payload["truncated"] == {
+            "repositories": True,
+            "repo_errors": True,
+            "excluded": True,
+            "reboot_pkgs": False,
+        }
+        with mock.patch.object(
+            dnf_state, "_repo_errors", return_value=(None, False)
+        ), mock.patch.object(dnf_state, "_excluded", return_value=(None, False)):
+            payload = collect("rocky9", tmp_path / "unknown")
+    assert payload["repo_errors"] is None and payload["excluded"] is None
+    assert payload["truncated"]["repo_errors"] is False
+    assert payload["truncated"]["excluded"] is False
+    assert collect("rocky9", tmp_path / "whole")["truncated"]["repo_errors"] is False
+
+
+def test_a_repository_file_dnf_4_could_not_read_truncates(tmp_path):
+    """dnf 4 leaves out, silently, a .repo file the agent's user cannot read
+    (probe/DNF.3-warnings): the list may be short, so it reads truncated."""
+    with mock.patch.object(dnf_state, "_unread_repo_files", return_value=True):
+        payload = collect("rocky9", tmp_path)
+    assert payload["repositories"] == SCENARIOS["rocky9"]["payload"]["repositories"]
+    assert payload["truncated"]["repositories"] is True
+    assert payload["truncated"]["repo_errors"] is True
+    assert payload["truncated"]["excluded"] is True

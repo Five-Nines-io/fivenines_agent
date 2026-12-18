@@ -135,11 +135,59 @@ def test_message_apt_path_is_apt_states(host, monkeypatch):
         lambda self, config, journal_readable: {"apt": config},
     )
     w = worker()
+    w.update({"apt": True, "dnf": True}, False)
     assert w.message({"apt": True, "dnf": True}, True) == {
         "apt": {"apt": True, "dnf": True}
     }
     assert w.message({"dnf": True}, True) is None
     assert w.message({}, True) is None
+
+
+def test_a_key_withdrawn_during_the_read_posts_nothing(host, monkeypatch, dnf_reads):
+    """The server drops `apt` (or `dnf`) while a read of that reader runs,
+    the other key kept: the read's payload is not posted."""
+    payloads, _ = dnf_reads
+    host.update(apt=True)
+    w = worker()
+    w.update({"apt": True, "dnf": True}, False)
+
+    def apt_read(self, config, journal_readable):
+        w.update({"dnf": True}, False)
+        return {"apt": True}
+
+    monkeypatch.setattr(apt_state.AptStateWorker, "message", apt_read)
+    assert w.message({"apt": True, "dnf": True}, True) is None
+    host.update(apt=False)
+    w.update({"apt": True, "dnf": True}, False)
+
+    def dnf_read(checks, version):
+        w.update({"apt": True}, False)
+        return full()
+
+    monkeypatch.setattr(dnf_state, "collect", dnf_read)
+    assert w.message({"apt": True, "dnf": True}, True) is None
+
+
+def test_apt_appearing_after_dnf_on_an_apt_host_reads_at_once(host):
+    """`dnf` alone on a host apt reads posts nothing and waits an hour;
+    `apt` added then wakes the worker for an apt read at once."""
+    host.update(apt=True)
+    w = worker()
+    w.update({"dnf": True}, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"dnf": True, "apt": True}, False)
+    assert w._wake.is_set() and w._next_run == 0.0
+    # Kept: no wake while neither key newly appears.
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"dnf": True, "apt": True}, False)
+    assert not w._wake.is_set() and w._next_run == 1e12
+    # `apt` newly on a host apt does not read (dnf chosen) moves nothing.
+    host.update(apt=False)
+    w.update({"dnf": True}, False)
+    w.update({"dnf": True, "apt": True}, False)
+    assert not w._wake.is_set() and w._next_run == 1e12
 
 
 def test_unavailable_once_a_day_and_again_when_it_changes(host, monkeypatch):
