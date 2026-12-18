@@ -2329,6 +2329,73 @@ def test_worker_drains_dpkg_events_sooner(monkeypatch):
     )
 
 
+class _CountedWake:
+    """The worker's wake Event, stopping the worker at its `last` wait."""
+
+    def __init__(self, worker, last):
+        self.worker = worker
+        self.last = last
+        self.timeouts = []
+
+    def wait(self, timeout=None):
+        self.timeouts.append(timeout)
+        if len(self.timeouts) >= self.last:
+            self.worker._stop_event.set()
+        return True
+
+    def set(self):
+        pass
+
+    def clear(self):
+        pass
+
+
+# Value: protects=apt's hourly schedule after the wake counter (DNF.3 round 2
+# #6): one read, then the next RUN_INTERVAL later; fails_when=the counter
+# keeps _next_run at 0 with no wake; why_new=the counter; seam=run;
+# no_claim=what the read posts.
+def test_worker_schedule_unchanged_without_a_wake_mid_cycle(monkeypatch):
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker._dpkg_log = FakeDpkgLog()
+    worker.update({"apt": True}, False)
+    reads = []
+    monkeypatch.setattr(worker, "cycle", lambda c, j: reads.append(c) or True)
+    worker._wake = _CountedWake(worker, 2)
+    before = time.monotonic()
+    worker.run()
+    assert reads == [{"apt": True}]
+    assert (
+        before + apt_state.RUN_INTERVAL - 5
+        < worker._next_run
+        < before + apt_state.RUN_INTERVAL + 5
+    )
+    assert worker._wake.timeouts[0] == 0.0
+    assert apt_state.RUN_INTERVAL - 5 < worker._wake.timeouts[1]
+
+
+# Value: protects=a wake landing during a read (the key switched off and on
+# again) gets its read at once; fails_when=the cycle's schedule overwrites
+# the wake's _next_run; why_new=round 2 #6; seam=run; no_claim=package_state.
+def test_worker_wake_during_a_cycle_keeps_its_read(monkeypatch):
+    worker = apt_state.AptStateWorker(lambda m: {})
+    worker._dpkg_log = FakeDpkgLog()
+    worker.update({"apt": True}, False)
+    reads = []
+
+    def cycle(config, journal_readable):
+        reads.append(config)
+        if len(reads) == 1:
+            worker.update({}, False)
+            worker.update({"apt": True, "n": 2}, False)
+        return True
+
+    monkeypatch.setattr(worker, "cycle", cycle)
+    worker._wake = _CountedWake(worker, 3)
+    worker.run()
+    assert reads == [{"apt": True}, {"apt": True, "n": 2}]
+    assert worker._wake.timeouts[1] == 0.0
+
+
 def test_worker_stops_while_idle():
     worker = apt_state.AptStateWorker(lambda m: {})
     worker.start()

@@ -93,8 +93,9 @@ BODY_BUDGET_BYTES = 6_000_000
 OS_RELEASE = "/etc/os-release"
 OS_RELEASE_FALLBACK = "/usr/lib/os-release"
 DNF4_CONF = "/etc/dnf/dnf.conf"
-# dnf 4's default reposdir.
+# dnf 4's default reposdir; dnf5 adds its own.
 DNF4_REPOSDIRS = ("/etc/yum.repos.d", "/etc/yum/repos.d", "/etc/distro.repos.d")
+DNF5_REPOSDIR = "/usr/share/dnf5/repos.d"
 DNF4_LOG = "/var/log/dnf.log"
 DNF5_LOG = "/var/log/dnf5.log"
 DNF4_CACHE = "/var/cache/dnf"
@@ -187,7 +188,13 @@ def _scrub(value, max_len=FIELD_MAX):
 
 
 def _read_file(path, limit):
-    return apt_state._read_file(path, limit)
+    """A regular file whole, None when it cannot be read or is over limit:
+    a configuration read in part would read as complete (an option past the
+    cut taken for absent)."""
+    data = apt_state._read_file(path, limit + 1)
+    if data is None or len(data) > limit:
+        return None
+    return data
 
 
 def _iso(epoch):
@@ -634,14 +641,18 @@ def _config_dnf4(repo_files):
 
 
 def _config_dnf5(reader):
-    main_text = reader.optional(_dnf(5, "--dump-main-config"))
+    """dnf5's resolved configuration. Its main configuration is required: a
+    dump that fails is dnf itself failing (dnf_failed)."""
+    rc, main_text, _stderr = reader.run(_dnf(5, "--dump-main-config"))
+    if rc != 0:
+        raise DnfStateError("dnf_failed")
     repos_text = reader.optional(_dnf(5, "--dump-repo-config=*"))
     vars_text = reader.optional(_dnf(5, "--dump-variables"))
-    main = parse_dump(main_text or "").get("", {})
+    main = parse_dump(main_text).get("", {})
     repos = parse_dump(repos_text or "")
     repos.pop("", None)
     variables = parse_dump(vars_text or "").get("", {})
-    return _Config(main, repos, variables, main_text is not None)
+    return _Config(main, repos, variables, True)
 
 
 # --- The repository listing ---------------------------------------------------
@@ -983,16 +994,50 @@ def _system_release(reader):
 SNAPSHOT_MAX_ENTRIES = 8192
 
 
-def _snapshot(cache_dir):
+def _reposdirs(main, version):
+    """dnf's reposdir: the configuration's (comma or space separated), else
+    the default."""
+    raw = main.get("reposdir")
+    if raw:
+        return [d for d in re.split(r"[\s,]+", raw) if d]
+    if version == 5:
+        return list(DNF4_REPOSDIRS) + [DNF5_REPOSDIR]
+    return list(DNF4_REPOSDIRS)
+
+
+def _snapshot(cache_dir, reposdirs=()):
     """What moves when dnf or rpm writes: the rpm database's files, and every
     file of the cache's repository directories (repomd.xml, the primary file
-    whose mtime is dnf 4's confirmation, metalink.xml)."""
+    whose mtime is dnf 4's confirmation, metalink.xml); and what moves when
+    the repository configuration changes: every file of the reposdir, with
+    its mode and ctime (a chmod changes neither mtime nor size)."""
     state = []
     for path in RPMDB_PATHS:
         for name in (path, path + "-wal"):
             st = apt_state._stat(_path(name))
             state.append((name, None if st is None else (st.st_mtime_ns, st.st_size)))
     count = 0
+    for directory in reposdirs:
+        try:
+            names = sorted(os.listdir(_path(directory)))
+        except OSError as e:
+            state.append((directory, e.errno))
+            continue
+        for name in names:
+            count += 1
+            if count > SNAPSHOT_MAX_ENTRIES:
+                return state
+            st = apt_state._stat(_path(os.path.join(directory, name)))
+            state.append(
+                (
+                    f"{directory}/{name}",
+                    (
+                        None
+                        if st is None
+                        else (st.st_mode, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+                    ),
+                )
+            )
     root = _path(cache_dir)
     try:
         dirs = sorted(os.listdir(root))
@@ -1089,10 +1134,12 @@ def _repository_row(repo, config, owners, releasever, now, identities):
 # --- Excludes and the version lock --------------------------------------------
 
 _TOML_TABLE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
-_TOML_NAME_KEY = re.compile(r"^\s*name\s*=")
-_TOML_NAME = re.compile(
-    r"""^\s*name\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$"""
+# A key line: its key (bare, quoted or dotted) up to the `=`.
+_TOML_KEY = re.compile(
+    r"""^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*="""
 )
+# The one spelling read: a bare `name`, a string with no escape.
+_TOML_NAME = re.compile(r"""^\s*name\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$""")
 
 
 def _versionlock_dnf4():
@@ -1132,12 +1179,20 @@ def _versionlock_dnf5():
         if header:
             table = header.group(1)
             continue
-        if table != "packages" or not _TOML_NAME_KEY.match(line):
+        key = _TOML_KEY.match(line)
+        if key is None:
+            continue
+        parts = [p.strip().strip("\"'") for p in key.group(1).split(".")]
+        if table is None and parts[0] == "packages":
+            # Packages written as an array or a dotted key at the top level.
+            return None
+        if table != "packages" or "name" not in parts:
             continue
         match = _TOML_NAME.match(line)
         if not match:
-            # A name the agent cannot read (a multi-line string, a key
-            # spelled otherwise): the lock list is unknown, never shorter.
+            # A name the agent cannot read (a quoted or dotted key, an
+            # escape, a multi-line string): the lock list is unknown, never
+            # shorter.
             return None
         names.append(match.group(1) if match.group(1) is not None else match.group(2))
     return names
@@ -2022,11 +2077,7 @@ def _unread_repo_files(config):
     4.7 and 4.14: a 0600 file, exit 0, nothing on stderr), so the listing may
     lack repositories that root's dnf reads (dnf5 fails the read instead).
     A directory that cannot be listed counts too."""
-    raw = config.main.get("reposdir")
-    directories = re.split(r"[\s,]+", raw) if raw else DNF4_REPOSDIRS
-    for directory in directories:
-        if not directory:
-            continue
+    for directory in _reposdirs(config.main, 4):
         try:
             names = os.listdir(_path(directory))
         except FileNotFoundError:
@@ -2050,10 +2101,15 @@ def _shown(repos):
 def _consistent_read(reader, version, osr, cache_dir, config):
     """The read between two snapshots of the rpm database and dnf's cache;
     one retry, then busy."""
+    if config is None:
+        main = (_ini(DNF4_CONF) or {}).get("main", {})
+    else:
+        main = config.main
+    reposdirs = _reposdirs(main, version)
     for _attempt in range(2):
-        before = _snapshot(cache_dir)
+        before = _snapshot(cache_dir, reposdirs)
         state = _read_once(reader, version, osr, config)
-        if _snapshot(cache_dir) == before:
+        if _snapshot(cache_dir, reposdirs) == before:
             return state
     raise DnfStateError("busy")
 
@@ -2074,9 +2130,15 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
     after the read."""
     if version != 5:
         return _collect(_Reader(), checks, version, run_checks, check_budget)
-    with tempfile.TemporaryDirectory(
-        prefix="fivenines-dnf5-", ignore_cleanup_errors=True
-    ) as home:
+    try:
+        private = tempfile.TemporaryDirectory(
+            prefix="fivenines-dnf5-", ignore_cleanup_errors=True
+        )
+    except OSError:
+        # No private home (a full or read-only temporary file system): an
+        # agent-side failure, posted like any other.
+        return {"status": "error", "reason": "command_failed", **naming(version)}
+    with private as home:
         return _collect(_Reader(home=home), checks, version, run_checks, check_budget)
 
 
@@ -2094,8 +2156,12 @@ def _collect(reader, checks, version, run_checks, check_budget):
                 # rpm system dnf cannot read.
                 return {"status": "unavailable", "manager": MANAGER}
             # dnf5's resolved configuration, and its cache directory, which
-            # the snapshot reads.
+            # the snapshot and the listing read.
             config = _config_dnf5(reader)
+            if not config.main.get("system_cachedir", "").startswith("/"):
+                # A dnf5 whose dump names no system cache: a shape never
+                # probed, read as one dnf cannot read (never a guessed path).
+                return {"status": "unavailable", "manager": MANAGER}
             cache_dir = config.cache_dir(5)
         state = _consistent_read(reader, version, osr, cache_dir, config)
         now = _now()

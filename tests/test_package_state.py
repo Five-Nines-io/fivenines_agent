@@ -6,6 +6,7 @@ import time
 import pytest
 
 from fivenines_agent import apt_state, dnf_state, package_state
+from tests.test_apt_state import _CountedWake
 
 
 @pytest.fixture
@@ -168,6 +169,27 @@ def test_a_key_withdrawn_during_the_read_posts_nothing(host, monkeypatch, dnf_re
     assert w.message({"apt": True, "dnf": True}, True) is None
 
 
+def test_dnf_withdrawn_while_detecting_names_no_manager(host, monkeypatch):
+    """`dnf` withdrawn while the host is detected, `apt` kept: the manager
+    word is named only under `dnf` (A1), so nothing is posted."""
+    w = worker()
+    w.update({"apt": True, "dnf": True}, False)
+
+    def detect():
+        w.update({"apt": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"apt": True, "dnf": True}, True) is None
+    # Without the withdrawal, the manager is named.
+    monkeypatch.setattr(dnf_state, "detect", lambda: ("yum", None))
+    w.update({"apt": True, "dnf": True}, False)
+    assert w.message({"apt": True, "dnf": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }
+
+
 def test_apt_appearing_after_dnf_on_an_apt_host_reads_at_once(host):
     """`dnf` alone on a host apt reads posts nothing and waits an hour;
     `apt` added then wakes the worker for an apt read at once."""
@@ -190,6 +212,26 @@ def test_apt_appearing_after_dnf_on_an_apt_host_reads_at_once(host):
     assert not w._wake.is_set() and w._next_run == 1e12
 
 
+def test_dnf_wake_during_a_cycle_keeps_its_read(host, monkeypatch):
+    """`dnf` appearing beside `apt` while a read runs: the read it asked for
+    comes at once, not after the running read's schedule."""
+    w = worker()
+    w.update({"apt": True}, False)
+    reads = []
+
+    def cycle(config, journal_readable):
+        reads.append(config)
+        if len(reads) == 1:
+            w.update({"apt": True, "dnf": True}, False)
+        return True
+
+    monkeypatch.setattr(w, "cycle", cycle)
+    w._wake = _CountedWake(w, 3)
+    w.run()
+    assert reads == [{"apt": True}, {"apt": True, "dnf": True}]
+    assert w._wake.timeouts[1] == 0.0
+
+
 def test_unavailable_once_a_day_and_again_when_it_changes(host, monkeypatch):
     host.update(dnf=("yum", None))
     sent = []
@@ -199,6 +241,7 @@ def test_unavailable_once_a_day_and_again_when_it_changes(host, monkeypatch):
     assert w.cycle({"apt": True}, False)
     assert sent == [{"status": "unavailable"}]
     # The server starts reading rpm: the manager is named at once.
+    w.update({"apt": True, "dnf": True}, False)
     assert w.cycle({"apt": True, "dnf": True}, False)
     assert w.cycle({"apt": True, "dnf": True}, False)
     assert sent[1:] == [{"status": "unavailable", "manager": "yum"}]

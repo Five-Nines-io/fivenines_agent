@@ -112,6 +112,7 @@ class PackageStateWorker(AptStateWorker):
         with self._lock:
             # A server that starts reading rpm payloads gets one at once.
             self._next_run = 0.0
+            self._wakes += 1
         self._wake.set()
 
     def message(self, config, journal_readable):
@@ -128,6 +129,13 @@ class PackageStateWorker(AptStateWorker):
                 return None
             return message
         if kind == "unavailable":
+            if detail is not None:
+                with self._lock:
+                    latest = self._config
+                if not dnf_state.dnf_requested(latest):
+                    # `dnf` withdrawn while the host was being detected: a
+                    # manager is named only under it (A1). Post nothing.
+                    return None
             return self._unavailable(_unavailable_message(detail))
         return self._read(kind, detail, config)
 

@@ -416,6 +416,23 @@ def test_ini(root):
     assert dnf_state._ini("/etc/dnf/dnf.conf") is None
 
 
+def test_a_file_over_its_limit_is_unreadable_never_partial(root, monkeypatch):
+    """A repository section before the cut and its proxy after it: read in
+    part, the proxy would be taken for absent (a direct check)."""
+    head = "[repo]\nbaseurl=https://a.example/\n"
+    put(root, "/etc/yum.repos.d/r.repo", head + "proxy=http://p:3128/\n")
+    monkeypatch.setattr(dnf_state, "CONFIG_MAX_BYTES", len(head))
+    assert dnf_state._ini("/etc/yum.repos.d/r.repo") is None
+    monkeypatch.setattr(dnf_state, "CONFIG_MAX_BYTES", len(head) + 64)
+    assert dnf_state._ini("/etc/yum.repos.d/r.repo")["repo"]["proxy"] == (
+        "http://p:3128/"
+    )
+    # Exactly at the limit is whole.
+    put(root, "/etc/x", b"12345")
+    assert dnf_state._read_file(os.path.join(str(root), "etc/x"), 5) == b"12345"
+    assert dnf_state._read_file(os.path.join(str(root), "etc/x"), 4) is None
+
+
 def test_small_parsers():
     assert dnf_state._patterns("a*, b  c,") == ["a*", "b", "c"]
     assert dnf_state._patterns(None) == []
@@ -508,9 +525,17 @@ def test_config_dnf5():
     assert config.cache_dir(5) == "/c"
     assert config.repos == {"f": {"proxy": ""}}
     assert config.variables == {"basearch": "aarch64"}
-    failed = dnf_state._config_dnf5(FakeReader({}))
-    assert failed.readable is False
-    assert failed.cache_dir(5) == dnf_state.DNF5_CACHE
+    # The main configuration's dump failing is dnf itself failing.
+    main = " ".join(dnf_state._dnf(5, "--dump-main-config"))
+    with pytest.raises(dnf_state.DnfStateError) as e:
+        dnf_state._config_dnf5(FakeReader({main: (1, "", "error")}))
+    assert e.value.reason == "dnf_failed"
+    with pytest.raises(dnf_state.DnfStateError) as e:
+        dnf_state._config_dnf5(FakeReader({}))
+    assert e.value.reason == "command_failed"
+    # The other two dumps are optional.
+    partial = dnf_state._config_dnf5(FakeReader({main: reader.answers[main]}))
+    assert partial.readable is True and partial.repos == {}
 
 
 # --- the dnf 4 listing (E20) --------------------------------------------------
@@ -860,6 +885,41 @@ def test_snapshot_sees_rpm_and_the_cache(root, monkeypatch):
     )
 
 
+def test_snapshot_sees_the_repository_configuration(root, monkeypatch):
+    """A .repo file changed during the read, its mode included (a chmod moves
+    neither mtime nor size), moves the snapshot: the read is retried."""
+    path = put(root, "/etc/yum.repos.d/a.repo", b"[a]\n", mtime=10)
+    dirs = ["/etc/yum.repos.d", "/etc/none.d"]
+    first = dnf_state._snapshot("/var/cache/dnf", dirs)
+    assert ("/etc/none.d", 2) in first
+    assert first == dnf_state._snapshot("/var/cache/dnf", dirs)
+    os.chmod(path, 0o600)
+    second = dnf_state._snapshot("/var/cache/dnf", dirs)
+    assert second != first
+    put(root, "/etc/yum.repos.d/b.repo", b"[b]\n", mtime=10)
+    assert dnf_state._snapshot("/var/cache/dnf", dirs) != second
+    # A file gone between the listing and its stat.
+    real_stat = dnf_state.apt_state._stat
+    monkeypatch.setattr(
+        dnf_state.apt_state,
+        "_stat",
+        lambda p: None if p.endswith("b.repo") else real_stat(p),
+    )
+    assert ("/etc/yum.repos.d/b.repo", None) in dnf_state._snapshot(
+        "/var/cache/dnf", dirs
+    )
+    monkeypatch.setattr(dnf_state, "SNAPSHOT_MAX_ENTRIES", 1)
+    assert len(dnf_state._snapshot("/var/cache/dnf", dirs)) == (
+        2 * len(dnf_state.RPMDB_PATHS) + 1
+    )
+
+
+def test_reposdirs():
+    assert dnf_state._reposdirs({}, 4) == list(dnf_state.DNF4_REPOSDIRS)
+    assert dnf_state._reposdirs({}, 5)[-1] == dnf_state.DNF5_REPOSDIR
+    assert dnf_state._reposdirs({"reposdir": " /a, /b c"}, 4) == ["/a", "/b", "c"]
+
+
 def test_cache_dir_is_the_current_sources(root):
     """dnf names a repository's cache `<id>-<sha256(source)[:16]>` (rocky9's
     BaseOS mirror list gives baseos-522ed8e2b2f761ff, as recorded): the
@@ -995,6 +1055,26 @@ def test_versionlock_dnf5_names_in_every_spelling(root):
     # A `name` outside [[packages]] is not a lock.
     put(root, dnf_state.VERSIONLOCK_TOML, '[other]\nname = """x"""\n')
     assert dnf_state._versionlock_dnf5() == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[[packages]]\n"name" = "curl"\n',
+        "[[packages]]\n'name' = 'curl'\n",
+        '[[packages]]\nname.first = "curl"\n',
+        '[[packages]]\nname = "c\\u0075rl"\n',
+        '[[packages]]\nname = "curl" "x"\n',
+        'packages = [{name = "curl"}]\n',
+        'packages.name = "curl"\n',
+    ],
+)
+def test_versionlock_dnf5_unusual_spellings_are_unknown(root, text):
+    """Valid TOML the agent does not read (a quoted or dotted key, an escape,
+    packages written as an array): the lock list is unknown, never a shorter
+    complete one."""
+    put(root, dnf_state.VERSIONLOCK_TOML, text)
+    assert dnf_state._versionlock_dnf5() is None
 
 
 def test_excluded(root, monkeypatch):
@@ -2039,9 +2119,22 @@ def test_fit_budget_unknown_shapes():
 
 def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     snapshots = iter([1, 2, 3, 3])
-    monkeypatch.setattr(dnf_state, "_snapshot", lambda cache: next(snapshots))
+    dirs = []
+    monkeypatch.setattr(
+        dnf_state,
+        "_snapshot",
+        lambda cache, reposdirs: dirs.append(reposdirs) or next(snapshots),
+    )
     monkeypatch.setattr(dnf_state, "_read_once", lambda *a: "state")
+    monkeypatch.setattr(dnf_state, "_ini", lambda path: None)
     assert dnf_state._consistent_read(None, 4, {}, "/c", None) == "state"
+    # dnf 4: dnf.conf's reposdir (unreadable here: the default).
+    assert dirs[0] == list(dnf_state.DNF4_REPOSDIRS)
+    # dnf5: its dumped configuration's.
+    config = dnf_state._Config({"reposdir": "/a,/b"}, {}, {}, True)
+    snapshots = iter([1, 1])
+    assert dnf_state._consistent_read(None, 5, {}, "/c", config) == "state"
+    assert dirs[-1] == ["/a", "/b"]
     snapshots = iter([1, 2, 3, 4])
     with pytest.raises(dnf_state.DnfStateError) as e:
         dnf_state._consistent_read(None, 4, {}, "/c", None)
@@ -2167,6 +2260,50 @@ def test_collect_a_dnf5_without_json_is_unavailable(monkeypatch):
     assert calls == [dnf_state._dnf(5, *dnf_state.DNF5_HELP_ARGS)]
 
 
+@pytest.mark.parametrize(
+    "dump, expected",
+    [
+        ((1, "", "Error"), {"status": "error", "reason": "dnf_failed"}),
+        ((0, "======== Main configuration: ========\n", ""), {"status": "unavailable"}),
+        (
+            (0, "======== Main configuration: ========\nsystem_cachedir = c\n", ""),
+            {"status": "unavailable"},
+        ),
+    ],
+)
+def test_collect_dnf5_needs_its_system_cache_directory(monkeypatch, dump, expected):
+    """dnf5's main dump failing is dnf failing (dnf_failed); one naming no
+    absolute system cache is a dnf5 never probed (unavailable, once a day):
+    the listing never reads a guessed cache directory."""
+    monkeypatch.setattr(dnf_state, "_json_support", None)
+    monkeypatch.setattr(dnf_state, "_binary_identity", lambda name: None)
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: {"ID": "fedora"})
+    answers = {
+        tuple(dnf_state._dnf(5, *dnf_state.DNF5_HELP_ARGS)): (0, HELP_WITH_JSON, ""),
+        tuple(dnf_state._dnf(5, "--dump-main-config")): dump,
+    }
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(tuple(argv))
+        rc, out, err = answers.get(tuple(argv), (1, "", ""))
+        return subprocess.CompletedProcess(
+            argv, rc, stdout=out.encode(), stderr=err.encode()
+        )
+
+    monkeypatch.setattr(dnf_state.subprocess, "run", run)
+    payload = dnf_state.collect(dnf_state.RepositoryChecks(), 5, run_checks=False)
+    expected = dict(expected)
+    if expected["status"] == "error":
+        expected.update(dnf_state.naming(5))
+    else:
+        expected["manager"] = "dnf"
+    assert payload == expected
+    # Never the listing.
+    assert tuple(dnf_state.dnf5_listing_argv(dnf_state.DNF5_CACHE)) not in calls
+    assert not any("repo info --json" in " ".join(c) for c in calls)
+
+
 def test_collect_gives_dnf5_a_private_home_removed_after(monkeypatch):
     """The agent's home is root's: dnf5 gets a private 0700 directory for its
     user state and cache, removed once the read is done (dnf 4 none)."""
@@ -2197,6 +2334,24 @@ def test_collect_gives_dnf5_a_private_home_removed_after(monkeypatch):
     )
     assert dnf_state.collect(checks, 4, run_checks=False) == {"status": "x"}
     assert homes == [None]
+
+
+def test_collect_without_a_private_home_posts_an_error(monkeypatch):
+    """A temporary directory that cannot be made (ENOSPC, EROFS) is an
+    agent-side error naming the manager, never an exception the worker
+    swallows."""
+
+    def refuse(**_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dnf_state.tempfile, "TemporaryDirectory", refuse)
+    checks = dnf_state.RepositoryChecks()
+    assert dnf_state.collect(checks, 5, run_checks=False) == {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "dnf",
+        "dnf_version": 5,
+    }
 
 
 def stat_mode(path):

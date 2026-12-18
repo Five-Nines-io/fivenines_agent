@@ -2126,6 +2126,10 @@ class AptStateWorker(Thread):
         self._wake = Event()
         self._stop_event = Event()
         self._next_run = 0.0
+        # Counts the wakes that set _next_run to 0: one landing during a
+        # cycle keeps the read it asked for (the cycle's own schedule would
+        # otherwise overwrite it).
+        self._wakes = 0
         self._checks = RepositoryChecks()
         self._unavailable_sent_at = None
         self._dpkg_log = dpkg_events.DpkgLog(
@@ -2146,6 +2150,7 @@ class AptStateWorker(Thread):
             self._enabled = enabled
             if newly:
                 self._next_run = 0.0
+                self._wakes += 1
         if newly:
             self._wake.set()
 
@@ -2167,6 +2172,7 @@ class AptStateWorker(Thread):
                 journal_readable = self._journal_readable
                 enabled = self._enabled
                 due = time.monotonic() >= self._next_run
+                wakes = self._wakes
             if not enabled or not due:
                 continue
             ok = self.cycle(config, journal_readable)
@@ -2177,7 +2183,8 @@ class AptStateWorker(Thread):
             else:
                 interval = RUN_INTERVAL
             with self._lock:
-                self._next_run = time.monotonic() + interval
+                if self._wakes == wakes:
+                    self._next_run = time.monotonic() + interval
 
     def message(self, config, journal_readable):
         """What this cycle posts, or None when there is nothing to post."""

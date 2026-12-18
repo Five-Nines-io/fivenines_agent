@@ -262,7 +262,9 @@ def test_messages(monkeypatch):
         (("dnf", None), {"dnf": True}),
     ):
         monkeypatch.setattr(dnf_state, "detect", lambda found=found: found)
-        posted.append(package_state.PackageStateWorker(None).message(config, False))
+        fresh = package_state.PackageStateWorker(None)
+        fresh.update(config, False)
+        posted.append(fresh.message(config, False))
     assert posted == messages["unavailable"]["examples"]
 
 
