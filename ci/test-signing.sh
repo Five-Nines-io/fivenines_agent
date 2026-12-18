@@ -718,6 +718,27 @@ check "--from-user removes the user-level installation under its own bound, and 
 # shellcheck disable=SC2016
 check "fivenines_update_user.sh reads the agent it started by agent.pid and its binary, never by a pgrep of its path" \
   "$(in_order "$ROOT/fivenines_update_user.sh" 'echo $! > "$INSTALL_DIR/agent.pid"' '  if agent_started; then')|$(grep -c 'pgrep -f "$(agent_pattern' "$ROOT/fivenines_update_user.sh")" "yes|0"
+# Value: protects=the user update SIGKILLs, after its 60s wait, only a process
+#   whose resolved binary is one of this installation's, one directory deep;
+#   fails_when=the check goes back to a case pattern whose * also matches a
+#   slash, so an installation nested in this one (or a sibling sharing its
+#   prefix) has its agent killed; why_new=Codex's fourth-pass finding;
+#   seam=the helper extracted from the script; no_claim=the wait loop itself
+#   (test mode skips the stop)
+sed -n '/^  is_own_agent_exe() {$/,/^  }$/p' "$ROOT/fivenines_update_user.sh" > "$WORK/own_exe.sh"
+OWN_EXE=$(
+  # shellcheck source=/dev/null
+  . "$WORK/own_exe.sh"
+  install_home=/opt/agent
+  for _p in /opt/agent/fivenines-agent-x/fivenines-agent-x \
+    /opt/agent/fivenines-agent-s/n/fivenines-agent-x/fivenines-agent-x \
+    /opt/agentX/fivenines-agent-x/fivenines-agent-x /opt/agent/other/fivenines-agent-x ""; do
+    if is_own_agent_exe "$_p"; then printf y; else printf n; fi
+  done
+  install_home=""
+  if is_own_agent_exe /fivenines-agent-x/fivenines-agent-x; then printf y; else printf n; fi
+)
+check "fivenines_update_user.sh kills only its own installation's agent binaries" "$OWN_EXE" "ynnnnn"
 # Value: protects=a --from-user that fails takes back what it created: the records are made before each piece, the undo is armed from the preflight until the service runs, and a failed stop arms the rollback (#311, #316); a --from-system whose agent did not start ends in an error once its @reboot line is added (#315);
 #   fails_when=a record, an arming or a disarming moves or is dropped (test mode, which CI runs, skips the stop and the service);
 #   why_new=the functions are unit-tested, their call sites in the main flow are not; seam=none; no_claim=what each step does
@@ -2224,7 +2245,8 @@ done
 printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Xy12Zw dpkg_log_cursor \
-  dpkg_log_cursor.tmp .env .env.system; do
+  dpkg_log_cursor.tmp update_request .update_request.fivenines-tmp.qw12er34 progress \
+  .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_UC/$_f"
 done
 # The user-level agent, started again since the move stopped it.
@@ -2417,10 +2439,15 @@ chmod 755 "$MOVE_DAVE/bin/start.sh" "$MOVE_DAVE/bin/stop.sh"
 printf 'mine\n' > "$MOVE_DAVE/bin/my-tool"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Ab12Cd dpkg_log_cursor \
-  dpkg_log_cursor.tmp .env .env.system; do
+  dpkg_log_cursor.tmp update_request .update_request.fivenines-tmp.qw12er34 progress \
+  .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system; do
   printf '%s\n' "$_f" > "$MOVE_DAVE/.config/$_f"
 done
 mkdir -p "$MOVE_DAVE/.config/some-app"
+# Another program's files that merely start like the agent's state files.
+printf 'mine\n' > "$MOVE_DAVE/.config/progress.json"
+printf 'mine\n' > "$MOVE_DAVE/.config/progress.tmp.20261218"
+printf 'mine\n' > "$MOVE_DAVE/.config/acked.tmp.notmine"
 rm -f "$MOVE/crontab"
 cp "$ROOT/fivenines_uninstall_user.sh" "$MOVE/run/fivenines_uninstall_user.sh"
 (
@@ -2431,7 +2458,7 @@ cp "$ROOT/fivenines_uninstall_user.sh" "$MOVE/run/fivenines_uninstall_user.sh"
 )
 check "fivenines_uninstall_user.sh removes only its own files from shared directories, and keeps them" \
   "$?|$(move_names "$MOVE_DAVE/bin")|$(move_names "$MOVE_DAVE/.config")|$(grep -c 'Kept ' "$MOVE/out")" \
-  "0|my-tool |some-app |2"
+  "0|my-tool |acked.tmp.notmine progress.json progress.tmp.20261218 some-app |2"
 
 # fivenines_uninstall.sh, run whole from a scratch copy in test mode (no
 # service management), with id answering root and an existing fivenines

@@ -1,0 +1,511 @@
+"""The agent's side of auto-update (design: agent-auto-upgrade, step 1).
+
+The agent decides nothing, downloads nothing and runs nothing for an update
+(invariant I1). It relays a version string and reports on itself:
+
+- `update_request` (config dir): the version the server's config asks for,
+  written when it differs from the agent's own, removed when the config no
+  longer asks for one. The updater (root) reads it as untrusted input.
+- `progress` (config dir): after each completed collection tick, this
+  process's PID, version, boot id, /proc/uptime, tick count and collection
+  interval, so the updater can tell a new version that collects from one
+  that crash-loops, on a clock no NTP step moves. A host the server's config
+  disables collects nothing: each pass of its loop counts as an idle tick.
+- `acked` (config dir): after each METRICS payload, whether the server
+  answered it with a config object, and when not, the failure's class
+  (`network` or `answer`). Never after the start-up get_config, which the
+  server answers before ingesting anything.
+- `agent.lock` (config dir): held for the agent's whole life, so two agents
+  of one installation never run at once (I6), whatever started them.
+- The `agent_update` payload block, built each tick from the updater's
+  status file (root-written), null when no updater is installed.
+
+Every file the agent writes here goes through a temp file of its own and
+os.replace, owner-only (the config-dir state file pattern). Nothing here is
+written under --dry-run.
+"""
+
+import contextlib
+import errno
+import os
+import re
+import stat
+import tempfile
+import threading
+import time
+
+from fivenines_agent.debug import log
+from fivenines_agent.env import config_dir, is_windows, restrict_to_owner
+
+# The release grammar the server sends and the updater accepts: X.Y.Z, each
+# part 0 or 1-4 digits without a leading zero. Never a pre-release.
+VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}")
+# The retry nonce (the permissions_recheck_token style).
+RETRY_RE = re.compile(r"[A-Za-z0-9:._-]{1,64}")
+
+REQUEST_FILE = "update_request"
+PROGRESS_FILE = "progress"
+ACKED_FILE = "acked"
+LOCK_FILE = "agent.lock"
+# What names the state files' temp files (see write_state_file).
+TEMP_TAG = "fivenines-tmp"
+# How long start() waits for a predecessor to release agent.lock, and how
+# often it looks: a stopping agent may finish a synchronous POST (up to ~45s
+# during an API outage) and its cleanup first.
+LOCK_WAIT = 120
+LOCK_POLL_INTERVAL = 0.5
+
+# The request is two key=value lines, well under this; the updater refuses
+# anything at or over 256 bytes unread.
+MAX_REQUEST_BYTES = 256
+# The updater's status file is a dozen short key=value lines.
+MAX_STATUS_BYTES = 4096
+
+# Where each system updater keeps its status (design, "Files and ownership"
+# and "Windows updater"). Only an agent using the installation's default
+# config directory reads it: a user installation (its own CONFIG_DIR) has no
+# system updater of its own, and the Linux directory is root:fivenines 0750.
+LINUX_STATUS_PATH = "/var/lib/fivenines-updater/status"
+LINUX_DEFAULT_CONFIG_DIR = "/etc/fivenines_agent"
+
+UPDATER_KINDS = ("systemd", "openrc", "user", "windows")
+RESULTS = (
+    "in_progress",
+    "installed",
+    "kept_unconfirmed",
+    "rolled_back",
+    "refused",
+    "failed",
+)
+# A reason is a word of the updater's closed vocabulary (signature, hash,
+# below_high_water, ...): shipped when it has that shape, never free text.
+REASON_RE = re.compile(r"[a-z][a-z_]{0,31}")
+# At most this many versions in on_disk (the updater keeps the current one
+# and two previous; room for a staged one and a margin).
+MAX_ON_DISK = 8
+
+SEND_OK = "ok"
+SEND_NETWORK = "network"
+SEND_ANSWER = "answer"
+SEND_OUTCOMES = (SEND_OK, SEND_NETWORK, SEND_ANSWER)
+
+
+def version_key(version):
+    """Sort key of a VERSION_RE version."""
+    return tuple(int(part) for part in version.split("."))
+
+
+def _read_bounded(path, max_bytes, nofollow=True):
+    """The bytes of `path`, or raise OSError / ValueError.
+
+    The sudo_refusals reading rules: opened O_NONBLOCK (a FIFO would block a
+    plain open, then its read), refused unless a regular file, and refused
+    when longer than `max_bytes` (read at most one byte past it).
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if nofollow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"over {max_bytes} bytes")
+    return raw
+
+
+def _parse_lines(raw):
+    """{key: value} of `key=value` lines (ASCII; a line without '=' and a
+    repeated key after its first are ignored)."""
+    values = {}
+    for line in raw.decode("ascii").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key not in values:
+            values[key] = value
+    return values
+
+
+def write_state_file(path, content):
+    """Write `content` (ASCII) to `path` owner-only, through a temp file of
+    this write's own then os.replace: no torn file, and the updater (or the
+    systemd path unit watching it) only ever sees a whole one. Returns True
+    when written.
+
+    The temp file is `.<name>.fivenines-tmp.XXXXXXXX` (mkstemp: 0600 from
+    creation), a name in the agent's own namespace: the uninstallers' cleanup
+    globs match that and nothing another program in a shared config
+    directory would write. Bytes, never text mode: Windows' text mode would
+    write CRLF, and the contract (and the read-back that keeps a restart from
+    rewriting the request) is LF.
+    """
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{os.path.basename(path)}.{TEMP_TAG}.",
+            # Resolved: mkstemp makes its directory absolute lexically, so a
+            # `..` after a symbolic link would put the temp file elsewhere
+            # than the kernel resolves `path` (and os.replace would fail).
+            dir=os.path.realpath(os.path.dirname(path)),
+        )
+        with os.fdopen(fd, "wb") as f:
+            # mkstemp made it 0600 already; a refused fchmod (an SELinux
+            # module older than 1.4, which grants no setattr) changes nothing.
+            with contextlib.suppress(OSError):
+                restrict_to_owner(f.fileno())
+            f.write(content.encode("ascii"))
+        os.replace(tmp_path, path)
+        return True
+    except (OSError, ValueError) as e:
+        log(f"agent_update: cannot write {path}: {e}", "error")
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+        return False
+
+
+def _remove(path):
+    """Remove `path`; True when it is gone."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log(f"agent_update: cannot remove {path}: {e}", "error")
+        return False
+    return True
+
+
+def boot_id():
+    """This boot's id (Linux), or None."""
+    try:
+        raw = _read_bounded("/proc/sys/kernel/random/boot_id", 64, nofollow=False)
+        value = raw.decode("ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return value if re.fullmatch(r"[0-9a-f-]{1,40}", value) else None
+
+
+def uptime():
+    """Seconds since boot from /proc/uptime (Linux), as written there, or None."""
+    try:
+        raw = _read_bounded("/proc/uptime", 128, nofollow=False)
+        value = raw.decode("ascii").split()[0]
+    except (OSError, ValueError, IndexError):
+        return None
+    return value if re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,3})?", value) else None
+
+
+def _identity_lines(version):
+    """The lines every health record starts with: who wrote it, and when."""
+    lines = [f"pid={os.getpid()}", f"version={version}"]
+    for key, value in (("boot_id", boot_id()), ("uptime", uptime())):
+        if value is not None:
+            lines.append(f"{key}={value}")
+    lines.append(f"time={int(time.time())}")
+    return lines
+
+
+class UpdateRequest:
+    """Relays config["agent_update"] to the updater through `update_request`."""
+
+    def __init__(self, own_version, directory=None):
+        self.own_version = own_version
+        self.path = os.path.join(directory or config_dir(), REQUEST_FILE)
+        # What the file holds, None for no file; read on first use.
+        self._current = None
+        self._known = False
+        self._last_invalid = None
+
+    def _log_invalid_once(self, what):
+        if what != self._last_invalid:
+            self._last_invalid = what
+            log(f"agent_update: ignoring the server's {what}", "error")
+
+    def content_for(self, value):
+        """The request file's content for config["agent_update"] = `value`,
+        or None when no request should exist."""
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            self._log_invalid_once("agent_update (not an object)")
+            return None
+        version = value.get("version")
+        if not isinstance(version, str) or VERSION_RE.fullmatch(version) is None:
+            # Never the value itself: it is the server's, and lands in a log.
+            self._log_invalid_once("agent_update version (not X.Y.Z)")
+            return None
+        retry = value.get("retry")
+        if retry is not None and (
+            not isinstance(retry, str) or RETRY_RE.fullmatch(retry) is None
+        ):
+            self._log_invalid_once("agent_update retry (not a nonce)")
+            retry = None
+        if version == self.own_version:
+            return None
+        return f"version={version}\nretry={retry or ''}\n"
+
+    def _read_current(self):
+        try:
+            raw = _read_bounded(self.path, MAX_REQUEST_BYTES)
+            return raw.decode("ascii")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            # Not something this agent wrote: rewrite or remove it.
+            log(f"agent_update: unexpected {self.path}: {e}", "debug")
+            return ""
+
+    def apply(self, config):
+        """Write or remove the request for this config. A config the server
+        never sent (the agent's defaults before the first fetch) changes
+        nothing."""
+        if not isinstance(config, dict) or config.get("enabled") is None:
+            return
+        wanted = self.content_for(config.get("agent_update"))
+        if not self._known:
+            self._current = self._read_current()
+            self._known = True
+        if wanted == self._current:
+            return
+        if wanted is None:
+            done = _remove(self.path)
+        else:
+            done = write_state_file(self.path, wanted)
+            if done:
+                log(f"agent_update: requested {wanted.splitlines()[0]}", "info")
+        if done:
+            self._current = wanted
+
+
+class HealthRecords:
+    """Writes `progress` (main loop) and `acked` (synchronizer thread)."""
+
+    def __init__(self, own_version, directory=None):
+        self.own_version = own_version
+        directory = directory or config_dir()
+        self.progress_path = os.path.join(directory, PROGRESS_FILE)
+        self.acked_path = os.path.join(directory, ACKED_FILE)
+        self.ticks = 0
+        self.idle_ticks = 0
+        self._sends = {outcome: 0 for outcome in SEND_OUTCOMES}
+        self._lock = threading.Lock()
+
+    def tick_completed(self, interval):
+        """A collection tick ended with its payload queued. `interval` is the
+        collection interval it ran under (the updater's health timeout is
+        3 of them, at least 5 minutes)."""
+        self.ticks += 1
+        self._write_progress(interval)
+
+    def tick_idle(self, interval):
+        """A pass of the loop for a host the server's config disables: no
+        collection to judge, but the loop runs (the updater keeps a version
+        such a host runs, unconfirmed, rather than rolling it back)."""
+        self.idle_ticks += 1
+        self._write_progress(interval)
+
+    def _write_progress(self, interval):
+        lines = _identity_lines(self.own_version)
+        lines.append(f"ticks={self.ticks}")
+        lines.append(f"idle_ticks={self.idle_ticks}")
+        lines.append(f"interval={max(1, int(interval))}")
+        write_state_file(self.progress_path, "\n".join(lines) + "\n")
+
+    def metrics_sent(self, outcome):
+        """A metrics payload was answered with a config (SEND_OK), or its
+        send failed with a SEND_NETWORK or SEND_ANSWER class error."""
+        with self._lock:
+            self._sends[outcome] += 1
+            lines = _identity_lines(self.own_version)
+            lines += [f"{name}={self._sends[name]}" for name in SEND_OUTCOMES]
+            lines.append(f"last={outcome}")
+            write_state_file(self.acked_path, "\n".join(lines) + "\n")
+
+
+def status_path(directory=None):
+    """The updater status file the agent of config directory `directory`
+    (default: config_dir()) reads, or None (no updater can serve this
+    installation). Both sides resolved (realpath), so a trailing slash, a
+    `..` or a symbolic link never decides which installation the root
+    updater's status is reported for."""
+    directory = os.path.realpath(directory or config_dir())
+    if is_windows():
+        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+        default = os.path.realpath(os.path.join(program_data, "fivenines_agent"))
+        if os.path.normcase(directory) != os.path.normcase(default):
+            return None
+        return os.path.join(program_data, "fivenines_updater", "status")
+    if directory != os.path.realpath(LINUX_DEFAULT_CONFIG_DIR):
+        return None
+    return LINUX_STATUS_PATH
+
+
+def _version_or_none(value):
+    if isinstance(value, str) and VERSION_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _age(stamp, now):
+    """Whole seconds since the epoch time `stamp` (a decimal string), or
+    None when absent, malformed or in the future (a clock step)."""
+    if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{1,12}", stamp):
+        return None
+    age = int(now) - int(stamp)
+    return age if age >= 0 else None
+
+
+def _error_block(error):
+    return {
+        "updater": None,
+        "updater_version": None,
+        "enabled": False,
+        "last_run_age_s": None,
+        "high_water": None,
+        "on_disk": [],
+        "last": None,
+        "error": error,
+    }
+
+
+def updater_status(path=None, now=None, directory=None):
+    """The `agent_update` payload block, from the updater's status file.
+
+    None when no updater is installed (no status file): the server never
+    targets such a host. A status file that exists but cannot be read as the
+    updater writes it is a block with `error` set (unreadable, not_regular,
+    too_large, malformed) and `enabled` false, so the server sends no target
+    and can say why.
+    """
+    path = path if path is not None else status_path(directory)
+    if path is None:
+        return None
+    now = time.time() if now is None else now
+    try:
+        raw = _read_bounded(path, MAX_STATUS_BYTES)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        log(f"agent_update: cannot read {path}: {e}", "debug")
+        return _error_block("unreadable")
+    except ValueError as e:
+        log(f"agent_update: refusing {path}: {e}", "debug")
+        return _error_block("not_regular" if "regular" in str(e) else "too_large")
+    try:
+        values = _parse_lines(raw)
+    except UnicodeDecodeError:
+        return _error_block("malformed")
+    updater = values.get("updater")
+    if updater not in UPDATER_KINDS or values.get("enabled") not in ("0", "1"):
+        return _error_block("malformed")
+    on_disk = sorted(
+        {v for v in values.get("on_disk", "").split() if VERSION_RE.fullmatch(v)},
+        key=version_key,
+    )[-MAX_ON_DISK:]
+    last = None
+    result = values.get("last_result")
+    if result in RESULTS:
+        reason = values.get("last_reason")
+        last = {
+            "version": _version_or_none(values.get("last_version")),
+            "from": _version_or_none(values.get("last_from")),
+            "result": result,
+            "reason": reason if reason and REASON_RE.fullmatch(reason) else None,
+            "age_s": _age(values.get("last_at"), now),
+        }
+    return {
+        "updater": updater,
+        "updater_version": _version_or_none(values.get("updater_version")),
+        "enabled": values["enabled"] == "1",
+        "last_run_age_s": _age(values.get("last_run"), now),
+        "high_water": _version_or_none(values.get("high_water")),
+        "on_disk": on_disk,
+        "last": last,
+        "error": None,
+    }
+
+
+def acquire_agent_lock(directory=None, wait=0):
+    """Take `agent.lock` for this process's life.
+
+    Returns ("held", fd) once taken (keep the fd open: closing it releases
+    the lock), ("busy", None) when another process still holds it after
+    `wait` seconds, or ("error", None) when the lock file cannot be opened or
+    locked for another reason (an unwritable config directory): the agent
+    then runs without it, as before, rather than not at all. The descriptor
+    is not inherited by the agent's children (PEP 446), so a sudo or smartctl
+    child never keeps it.
+
+    The wait covers a predecessor still exiting: a stop that does not wait
+    for it (Synology's start-stop-status, UNRAID's boot script, an operator's
+    kill then start) would otherwise start an agent that exits at once, with
+    no supervisor to start it again.
+    """
+    path = os.path.join(directory or config_dir(), LOCK_FILE)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as e:
+        log(f"agent_update: cannot open {path}: {e}", "error")
+        return "error", None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+    except (OSError, ValueError) as e:
+        os.close(fd)
+        log(f"agent_update: cannot lock {path}: {e}", "error")
+        return "error", None
+    # Owner-only even when the file was there before (os.open's mode applies
+    # only at creation); a refused fchmod (an SELinux module older than 1.4)
+    # still leaves the lock worth taking.
+    with contextlib.suppress(OSError):
+        restrict_to_owner(fd)
+    deadline = time.monotonic() + wait
+    waiting = False
+    while True:
+        try:
+            _lock_fd(fd)
+            return "held", fd
+        except OSError as e:
+            if not _held_elsewhere(e):
+                os.close(fd)
+                log(f"agent_update: cannot lock {path}: {e}", "error")
+                return "error", None
+        if time.monotonic() >= deadline:
+            os.close(fd)
+            return "busy", None
+        if not waiting:
+            waiting = True
+            log(f"agent_update: {path} is held; waiting up to {wait}s", "info")
+        time.sleep(LOCK_POLL_INTERVAL)
+
+
+# What msvcrt.locking raises for a lock held by another process.
+_WINDOWS_BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
+
+
+def _held_elsewhere(error):
+    """True when `error` from _lock_fd means another process holds the lock:
+    flock's EWOULDBLOCK (a BlockingIOError), or msvcrt.locking's EACCES or
+    EDEADLOCK. flock never reports a held lock as EACCES: on Linux that is a
+    refusal (a security module), which must read as "cannot lock" and run
+    without it, never as "busy", which would exit 1 at every restart."""
+    if isinstance(error, BlockingIOError):
+        return True
+    return is_windows() and error.errno in _WINDOWS_BUSY_ERRNOS
+
+
+def _lock_fd(fd):
+    """An exclusive, non-blocking lock on `fd` for the process's life."""
+    if is_windows():
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]  # diff-guard-ok: mypy runs on Linux, whose msvcrt stub lacks LK_NBLCK
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

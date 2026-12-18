@@ -1,6 +1,7 @@
 #!/usr/bin/python
 
 import json
+import math
 import os
 import signal
 import sys
@@ -17,6 +18,7 @@ except ImportError:
     systemd_watchdog = None
 
 from fivenines_agent import journal_policy
+from fivenines_agent.agent_update import HealthRecords, UpdateRequest, updater_status
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
     COLLECTORS,
@@ -63,6 +65,9 @@ from fivenines_agent.systemd import (
     systemd_inventory_sync,
 )
 from fivenines_agent.ubuntu_pro import ubuntu_pro_status
+
+# The longest collection interval the agent waits for (a day).
+MAX_INTERVAL = 86400
 
 CONFIG_DIR = config_dir()
 load_dotenv(dotenv_path=env_file())
@@ -246,6 +251,8 @@ class Agent:
     # Set in __init__; the class default keeps partially-constructed instances
     # (tests) working through _cleanup and _handle_apt_state.
     apt_state_worker = None
+    update_request = None
+    health_records = None
 
     def __init__(self):
         setup_signals()
@@ -274,6 +281,12 @@ class Agent:
             "machine_id": get_machine_id(),
         }
 
+        # Auto-update (step 1 of the design): the request relayed to the
+        # updater and the health records it judges a new version by. Neither
+        # writes anything under --dry-run (no synchronizer, no config).
+        self.update_request = UpdateRequest(VERSION, CONFIG_DIR)
+        self.health_records = None if dry_run() else HealthRecords(VERSION, CONFIG_DIR)
+
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
             # Skip the synchronizer entirely. The synchronizer is a non-daemon
@@ -284,7 +297,9 @@ class Agent:
             # _DRY_RUN_CONFIG so every collector that has the capability runs.
             self.synchronizer = None
         else:
-            self.synchronizer = Synchronizer(self.token, self.queue, self.static_data)
+            self.synchronizer = Synchronizer(
+                self.token, self.queue, self.static_data, health=self.health_records
+            )
             self.synchronizer.start()
 
         # Dedicated channel for incident log-capture bundles (Brique A), kept off
@@ -392,6 +407,10 @@ class Agent:
                     # fast gap detection work for not-yet-enabled onboarding
                     # hosts too.
                     self._apply_config_driven_refresh(self.config)
+                    # Whether monitoring is enabled or not: the request
+                    # follows the server's config (absent key, no request).
+                    if self.update_request is not None:
+                        self.update_request.apply(self.config)
                     if not self.config.get("enabled", False):
                         # The apt state worker schedules itself: tell it the
                         # host is off, or it keeps reading and posting.
@@ -408,6 +427,13 @@ class Agent:
                         # every pass, so the queued poll adds nothing.
                         if self.config.get("enabled") is not None:
                             self.queue.put({"get_config": True, **self.static_data})
+                            # The server switched this host off: its loop
+                            # runs, with nothing to collect (an update the
+                            # updater judges is kept, unconfirmed).
+                            if self.health_records is not None:
+                                self.health_records.tick_idle(
+                                    self._collection_interval(self.config)
+                                )
                         exit_event.wait(25)
                         continue
 
@@ -471,6 +497,13 @@ class Agent:
                         # not fresher (QUEUED_MS_HEADER names what it
                         # cannot measure).
                         self.queue.put(QueuedPayload(blob, start))
+                        # Only a tick whose payload was queued counts: a
+                        # release whose payload never serializes is not
+                        # healthy, however many collections it runs.
+                        if self.health_records is not None:
+                            self.health_records.tick_completed(
+                                self._collection_interval(self.config)
+                            )
                     self._wait_interval(running_time)
             exit_code = 0
 
@@ -508,6 +541,11 @@ class Agent:
             # dict lookup on all but one tick in fifteen minutes.
             data["ubuntu_pro"] = self._collect("ubuntu_pro", ubuntu_pro_status)
         self._collect_file_handles(data)
+        # The updater's status (null when none is installed): read every
+        # tick, it is one small root-written file.
+        data["agent_update"] = self._collect(
+            "agent_update", updater_status, directory=CONFIG_DIR
+        )
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())
@@ -817,13 +855,20 @@ class Agent:
 
     def _collection_interval(self, config):
         """Collection interval, clamped: a low warmup value (e.g. 5s) is allowed,
-        but 0/negative/non-numeric falls back to 60s to avoid a tight loop."""
+        but 0/negative/non-numeric falls back to 60s to avoid a tight loop.
+        Python's json reads Infinity and NaN, and an integer of any size:
+        none of them is a wait (Event.wait raises past threading.TIMEOUT_MAX),
+        so they fall back to 60s too, and a finite value is capped at a day."""
         interval = config.get("interval", 60)
         if isinstance(interval, bool) or not isinstance(interval, (int, float)):
             return 60
-        if interval <= 0:
+        try:
+            finite = math.isfinite(interval)
+        except OverflowError:
+            finite = False
+        if not finite or interval <= 0:
             return 60
-        return interval
+        return min(interval, MAX_INTERVAL)
 
     def _gap_probe_interval(self, config, interval):
         """Seconds between selective gap re-probes. Default 0 = every tick;
