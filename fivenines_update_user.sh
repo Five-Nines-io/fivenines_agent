@@ -799,23 +799,68 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   # uploaders get up to 15s). By its path, and by the PID start.sh recorded
   # when it still runs one of this installation's binaries.
   install_home=$(cd "$INSTALL_DIR" 2> /dev/null && pwd -P) || install_home=""
+  # True when $1 (a resolved /proc/PID/exe) is an agent binary of this
+  # installation: <install_home>/fivenines-agent-*/fivenines-agent-*, one
+  # directory deep (a case pattern's * also matches a slash, which took an
+  # installation nested inside this one for this one's).
+  is_own_agent_exe() {
+    [ -n "$install_home" ] || return 1
+    own_rel=${1#"$install_home"/}
+    [ "$own_rel" != "$1" ] || return 1
+    case "$own_rel" in
+      */*/*) return 1 ;;
+      fivenines-agent-*/fivenines-agent-*) return 0 ;;
+    esac
+    return 1
+  }
   stop_waited=0
-  while [ "$stop_waited" -lt 60 ]; do
+  while :; do
     still_running=$(pgrep -u "$(id -u)" -f "$(agent_pattern "$INSTALL_DIR")" 2> /dev/null) || still_running=""
     case "$stopped_pid" in
       "" | *[!0-9]*) ;;
       *)
-        case "$(readlink -f "/proc/$stopped_pid/exe" 2> /dev/null)" in
-          "$install_home"/fivenines-agent-*/fivenines-agent-*) still_running="$still_running $stopped_pid" ;;
-        esac
+        if is_own_agent_exe "$(readlink -f "/proc/$stopped_pid/exe" 2> /dev/null)"; then
+          still_running="$still_running $stopped_pid"
+        fi
         ;;
     esac
-    [ -z "$still_running" ] && break
+    if [ -z "$still_running" ] || [ "$stop_waited" -ge 60 ]; then
+      break
+    fi
     sleep 1
     stop_waited=$((stop_waited + 1))
   done
   if [ -n "$still_running" ]; then
-    print_warning "The agent has not exited after 60 seconds; the new one may not start"
+    # Told to stop 60 seconds ago and still there: killed, as systemd does
+    # after its stop timeout. Going on beside it would run two agents (one
+    # older than agent.lock does not wait for it), and stopping here would
+    # leave none once it exits. Only a process running one of this
+    # installation's binaries is killed (/proc/PID/exe, readable for the
+    # user's own processes alone), never one matched by its command line.
+    for pid in $still_running; do
+      if is_own_agent_exe "$(readlink -f "/proc/$pid/exe" 2> /dev/null)"; then
+        kill -KILL "$pid" 2> /dev/null || true
+      fi
+    done
+    kill_waited=0
+    while [ "$kill_waited" -lt 10 ]; do
+      left=""
+      for pid in $still_running; do
+        if kill -0 "$pid" 2> /dev/null; then
+          left="$left $pid"
+        fi
+      done
+      [ -z "$left" ] && break
+      sleep 1
+      kill_waited=$((kill_waited + 1))
+    done
+    if [ -n "$left" ]; then
+      # Stuck in the kernel: the new agent waits for its agent.lock
+      # (LOCK_WAIT in agent_update.py) before it starts.
+      print_warning "The agent (PID:$left) did not exit after 60 seconds and a SIGKILL; the new one waits for it"
+    else
+      print_warning "The agent did not exit within 60 seconds and was killed"
+    fi
   else
     print_success "Agent stopped"
   fi

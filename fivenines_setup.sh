@@ -1779,8 +1779,9 @@ STATE_FILE_MAX=16777216
 # installation's two directories, and all a move removes from them: a
 # directory FIVENINES_INSTALL_DIR or FIVENINES_CONFIG_DIR pointed at keeps
 # every other file. The agent directories (fivenines-agent-*, the update's
-# .old backup among them) and the agent's temporary files (sudo_refusals.*, update_request.*, progress.*, acked.*) are
-# found by name. ci/build-scripts.sh keeps both lines equal to
+# .old backup among them) and the agent's temporary files (sudo_refusals.*,
+# and .update_request, .progress and .acked followed by .fivenines-tmp. and
+# mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
@@ -2558,7 +2559,8 @@ remove_user_installation() {
     for name in $4; do
       rm -f -- "${2:?}/${name:?}" || rc=1
     done
-    for name in "$2"/sudo_refusals.* "$2"/update_request.* "$2"/progress.* "$2"/acked.*; do
+    for name in "$2"/sudo_refusals.* "$2"/.update_request.fivenines-tmp.???????? \
+      "$2"/.progress.fivenines-tmp.???????? "$2"/.acked.fivenines-tmp.????????; do
       if [ -e "$name" ] || [ -L "$name" ]; then
         rm -f -- "$name" || rc=1
       fi

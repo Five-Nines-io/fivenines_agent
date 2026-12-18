@@ -6,6 +6,8 @@ and the config-driven refresh dispatch.
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # Mock libvirt before any fivenines_agent imports that transitively need it
 sys.modules.setdefault("libvirt", MagicMock())
 
@@ -88,6 +90,25 @@ def test_collection_interval_rejects_non_numeric_and_bool():
     agent = _agent()
     assert agent._collection_interval({"interval": "x"}) == 60
     assert agent._collection_interval({"interval": True}) == 60
+
+
+# Value: protects=an interval Python's json reads but no wait accepts
+# (Infinity, NaN, an integer past float) falls back to 60s, and a huge one is
+# capped at a day; fails_when=the loop waits on it (Event.wait raises, the
+# agent exits; int(inf) in the health record raises too); why_new=the review;
+# seam=none; no_claim=the server's own bounds.
+@pytest.mark.parametrize(
+    "value, want",
+    [
+        (float("inf"), 60),
+        (float("-inf"), 60),
+        (float("nan"), 60),
+        (10**400, 60),
+        (10**12, 86400),
+    ],
+)
+def test_collection_interval_refuses_what_no_wait_accepts(value, want):
+    assert _agent()._collection_interval({"interval": value}) == want
 
 
 def test_collection_interval_passes_normal_value():

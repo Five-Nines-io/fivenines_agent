@@ -102,7 +102,7 @@ private directory.
 
 On systemd hosts the bundled unit is sandbox-hardened (agent version
 **1.17.4+**): `UMask=0077` (state files the agent writes -- the per-host
-token, capture, inventory and sudo-refusal state -- are owner-only, `0600`), `PrivateTmp=true`
+token, capture, inventory, sudo-refusal and update/health state -- are owner-only, `0600`), `PrivateTmp=true`
 and `ProtectHome=read-only`. Heavier directives (`NoNewPrivileges`, seccomp
 filters, `ProtectSystem`) are deliberately absent: they would silently break
 the sudo-based collectors (SMART, RAID, fail2ban, and WireGuard since

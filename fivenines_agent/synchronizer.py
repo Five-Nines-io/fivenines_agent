@@ -242,6 +242,8 @@ class Synchronizer(Thread):
         try_count = 0
         while try_count < self.config["request_options"]["retry"]:
             reused = self._has_cached_conn()
+            # The status of this attempt's answer, once one arrived.
+            status = None
             try:
                 start_time = time.monotonic()
                 conn = self._acquire_conn()
@@ -258,6 +260,7 @@ class Synchronizer(Thread):
                     )
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
+                status = res.status
                 body = res.read().decode("utf-8")
 
                 if res.status == 200:
@@ -265,11 +268,19 @@ class Synchronizer(Thread):
                         f"Sync time: {(time.monotonic() - start_time) * 1000} ms",
                         "debug",
                     )
+                    # The API answered: a body that decodes to null (None to
+                    # send_metrics) is an unusable answer, not a network one.
+                    self._conn_local.failure = SEND_ANSWER
                     return json.loads(body)
                 else:
                     raise _HTTPStatusError(f"HTTP {res.status}: {body}")
             except Exception as e:
-                self._conn_local.failure = _failure_class(e)
+                if status is not None and status != 200:
+                    # The API answered an error status, whatever then broke
+                    # while its body was read (a truncated error page).
+                    self._conn_local.failure = SEND_ANSWER
+                else:
+                    self._conn_local.failure = _failure_class(e)
                 if isinstance(e, _HTTPStatusError):
                     # The error body was fully drained (res.read() above), so
                     # the connection itself is healthy and reusable. Closing
@@ -282,9 +293,10 @@ class Synchronizer(Thread):
                     pass
                 else:
                     self._discard_conn()
-                if reused and not isinstance(e, _HTTPStatusError):
+                if reused and status is None:
                     # A kept-alive socket the server closed between requests
-                    # fails on first reuse. Rebuild once without consuming a
+                    # fails on first reuse, before any status arrives (once
+                    # one did, the server answered: a real attempt). Rebuild once without consuming a
                     # retry or logging an error -- this is the expected cost
                     # of connection reuse, not a real failure. The rebuilt
                     # attempt starts with no cached conn, so a second failure

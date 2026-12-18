@@ -47,6 +47,13 @@ REQUEST_FILE = "update_request"
 PROGRESS_FILE = "progress"
 ACKED_FILE = "acked"
 LOCK_FILE = "agent.lock"
+# What names the state files' temp files (see write_state_file).
+TEMP_TAG = "fivenines-tmp"
+# How long start() waits for a predecessor to release agent.lock, and how
+# often it looks: a stopping agent may finish a synchronous POST (up to ~45s
+# during an API outage) and its cleanup first.
+LOCK_WAIT = 120
+LOCK_POLL_INTERVAL = 0.5
 
 # The request is two key=value lines, well under this; the updater refuses
 # anything at or over 256 bytes unread.
@@ -122,21 +129,36 @@ def _parse_lines(raw):
 
 
 def write_state_file(path, content):
-    """Write `content` to `path` owner-only, through a temp file of this
-    write's own then os.replace: no torn file, and the updater (or the systemd
-    path unit watching it) only ever sees a whole one. Returns True when
-    written."""
+    """Write `content` (ASCII) to `path` owner-only, through a temp file of
+    this write's own then os.replace: no torn file, and the updater (or the
+    systemd path unit watching it) only ever sees a whole one. Returns True
+    when written.
+
+    The temp file is `.<name>.fivenines-tmp.XXXXXXXX` (mkstemp: 0600 from
+    creation), a name in the agent's own namespace: the uninstallers' cleanup
+    globs match that and nothing another program in a shared config
+    directory would write. Bytes, never text mode: Windows' text mode would
+    write CRLF, and the contract (and the read-back that keeps a restart from
+    rewriting the request) is LF.
+    """
     tmp_path = None
     try:
         fd, tmp_path = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".", dir=os.path.dirname(path)
+            prefix=f".{os.path.basename(path)}.{TEMP_TAG}.",
+            # Resolved: mkstemp makes its directory absolute lexically, so a
+            # `..` after a symbolic link would put the temp file elsewhere
+            # than the kernel resolves `path` (and os.replace would fail).
+            dir=os.path.realpath(os.path.dirname(path)),
         )
-        restrict_to_owner(fd)
-        with os.fdopen(fd, "w") as f:
-            f.write(content)
+        with os.fdopen(fd, "wb") as f:
+            # mkstemp made it 0600 already; a refused fchmod (an SELinux
+            # module older than 1.4, which grants no setattr) changes nothing.
+            with contextlib.suppress(OSError):
+                restrict_to_owner(f.fileno())
+            f.write(content.encode("ascii"))
         os.replace(tmp_path, path)
         return True
-    except OSError as e:
+    except (OSError, ValueError) as e:
         log(f"agent_update: cannot write {path}: {e}", "error")
         if tmp_path is not None:
             with contextlib.suppress(OSError):
@@ -303,21 +325,20 @@ class HealthRecords:
             write_state_file(self.acked_path, "\n".join(lines) + "\n")
 
 
-def status_path():
-    """The updater status file this agent reads, or None (no updater can
-    serve this installation)."""
+def status_path(directory=None):
+    """The updater status file the agent of config directory `directory`
+    (default: config_dir()) reads, or None (no updater can serve this
+    installation). Both sides resolved (realpath), so a trailing slash, a
+    `..` or a symbolic link never decides which installation the root
+    updater's status is reported for."""
+    directory = os.path.realpath(directory or config_dir())
     if is_windows():
-        default = os.path.join(
-            os.environ.get("ProgramData", r"C:\ProgramData"), "fivenines_agent"
-        )
-        if os.path.normcase(config_dir()) != os.path.normcase(default):
+        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+        default = os.path.realpath(os.path.join(program_data, "fivenines_agent"))
+        if os.path.normcase(directory) != os.path.normcase(default):
             return None
-        return os.path.join(
-            os.environ.get("ProgramData", r"C:\ProgramData"),
-            "fivenines_updater",
-            "status",
-        )
-    if config_dir() != LINUX_DEFAULT_CONFIG_DIR:
+        return os.path.join(program_data, "fivenines_updater", "status")
+    if directory != os.path.realpath(LINUX_DEFAULT_CONFIG_DIR):
         return None
     return LINUX_STATUS_PATH
 
@@ -350,7 +371,7 @@ def _error_block(error):
     }
 
 
-def updater_status(path=None, now=None):
+def updater_status(path=None, now=None, directory=None):
     """The `agent_update` payload block, from the updater's status file.
 
     None when no updater is installed (no status file): the server never
@@ -359,7 +380,7 @@ def updater_status(path=None, now=None):
     too_large, malformed) and `enabled` false, so the server sends no target
     and can say why.
     """
-    path = path if path is not None else status_path()
+    path = path if path is not None else status_path(directory)
     if path is None:
         return None
     now = time.time() if now is None else now
@@ -407,15 +428,21 @@ def updater_status(path=None, now=None):
     }
 
 
-def acquire_agent_lock(directory=None):
+def acquire_agent_lock(directory=None, wait=0):
     """Take `agent.lock` for this process's life.
 
     Returns ("held", fd) once taken (keep the fd open: closing it releases
-    the lock), ("busy", None) when another process holds it, or ("error",
-    None) when the lock file cannot be opened or locked for another reason
-    (an unwritable config directory): the agent then runs without it, as
-    before, rather than not at all. The descriptor is not inherited by the
-    agent's children (PEP 446), so a sudo or smartctl child never keeps it.
+    the lock), ("busy", None) when another process still holds it after
+    `wait` seconds, or ("error", None) when the lock file cannot be opened or
+    locked for another reason (an unwritable config directory): the agent
+    then runs without it, as before, rather than not at all. The descriptor
+    is not inherited by the agent's children (PEP 446), so a sudo or smartctl
+    child never keeps it.
+
+    The wait covers a predecessor still exiting: a stop that does not wait
+    for it (Synology's start-stop-status, UNRAID's boot script, an operator's
+    kill then start) would otherwise start an agent that exits at once, with
+    no supervisor to start it again.
     """
     path = os.path.join(directory or config_dir(), LOCK_FILE)
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
@@ -428,25 +455,48 @@ def acquire_agent_lock(directory=None):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("not a regular file")
-        restrict_to_owner(fd)
     except (OSError, ValueError) as e:
         os.close(fd)
         log(f"agent_update: cannot lock {path}: {e}", "error")
         return "error", None
-    try:
-        _lock_fd(fd)
-    except OSError as e:
-        os.close(fd)
-        if isinstance(e, BlockingIOError) or e.errno in _BUSY_ERRNOS:
+    # Owner-only even when the file was there before (os.open's mode applies
+    # only at creation); a refused fchmod (an SELinux module older than 1.4)
+    # still leaves the lock worth taking.
+    with contextlib.suppress(OSError):
+        restrict_to_owner(fd)
+    deadline = time.monotonic() + wait
+    waiting = False
+    while True:
+        try:
+            _lock_fd(fd)
+            return "held", fd
+        except OSError as e:
+            if not _held_elsewhere(e):
+                os.close(fd)
+                log(f"agent_update: cannot lock {path}: {e}", "error")
+                return "error", None
+        if time.monotonic() >= deadline:
+            os.close(fd)
             return "busy", None
-        log(f"agent_update: cannot lock {path}: {e}", "error")
-        return "error", None
-    return "held", fd
+        if not waiting:
+            waiting = True
+            log(f"agent_update: {path} is held; waiting up to {wait}s", "info")
+        time.sleep(LOCK_POLL_INTERVAL)
 
 
-# What a lock held by another process raises: flock's EWOULDBLOCK (a
-# BlockingIOError), msvcrt.locking's EACCES or EDEADLOCK.
-_BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
+# What msvcrt.locking raises for a lock held by another process.
+_WINDOWS_BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
+
+
+def _held_elsewhere(error):
+    """True when `error` from _lock_fd means another process holds the lock:
+    flock's EWOULDBLOCK (a BlockingIOError), or msvcrt.locking's EACCES or
+    EDEADLOCK. flock never reports a held lock as EACCES: on Linux that is a
+    refusal (a security module), which must read as "cannot lock" and run
+    without it, never as "busy", which would exit 1 at every restart."""
+    if isinstance(error, BlockingIOError):
+        return True
+    return is_windows() and error.errno in _WINDOWS_BUSY_ERRNOS
 
 
 def _lock_fd(fd):
@@ -454,7 +504,7 @@ def _lock_fd(fd):
     if is_windows():
         import msvcrt
 
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]  # diff-guard-ok: mypy runs on Linux, whose msvcrt stub lacks LK_NBLCK
     else:
         import fcntl
 

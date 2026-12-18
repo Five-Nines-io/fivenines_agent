@@ -1,6 +1,7 @@
 #!/usr/bin/python
 
 import json
+import math
 import os
 import signal
 import sys
@@ -63,6 +64,9 @@ from fivenines_agent.systemd import (
     systemd_inventory_sync,
 )
 from fivenines_agent.ubuntu_pro import ubuntu_pro_status
+
+# The longest collection interval the agent waits for (a day).
+MAX_INTERVAL = 86400
 
 CONFIG_DIR = config_dir()
 load_dotenv(dotenv_path=env_file())
@@ -535,7 +539,9 @@ class Agent:
         self._collect_file_handles(data)
         # The updater's status (null when none is installed): read every
         # tick, it is one small root-written file.
-        data["agent_update"] = self._collect("agent_update", updater_status)
+        data["agent_update"] = self._collect(
+            "agent_update", updater_status, directory=CONFIG_DIR
+        )
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())
@@ -845,13 +851,20 @@ class Agent:
 
     def _collection_interval(self, config):
         """Collection interval, clamped: a low warmup value (e.g. 5s) is allowed,
-        but 0/negative/non-numeric falls back to 60s to avoid a tight loop."""
+        but 0/negative/non-numeric falls back to 60s to avoid a tight loop.
+        Python's json reads Infinity and NaN, and an integer of any size:
+        none of them is a wait (Event.wait raises past threading.TIMEOUT_MAX),
+        so they fall back to 60s too, and a finite value is capped at a day."""
         interval = config.get("interval", 60)
         if isinstance(interval, bool) or not isinstance(interval, (int, float)):
             return 60
-        if interval <= 0:
+        try:
+            finite = math.isfinite(interval)
+        except OverflowError:
+            finite = False
+        if not finite or interval <= 0:
             return 60
-        return interval
+        return min(interval, MAX_INTERVAL)
 
     def _gap_probe_interval(self, config, interval):
         """Seconds between selective gap re-probes. Default 0 = every tick;
