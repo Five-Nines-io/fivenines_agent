@@ -33,8 +33,9 @@ def requested(config):
 
 def choose(config):
     """What this read is: ("apt", None) the apt reader; (manager, version) a
-    reader of READERS; ("unavailable", manager or None); None when there is
-    nothing to post (only `dnf` asked of a host apt reads)."""
+    reader of READERS; ("unavailable", manager or None); ("error", version)
+    when the os-release file cannot be read; None when there is nothing to
+    post (only `dnf` asked of a host apt reads)."""
     apt = apt_requested(config)
     dnf = dnf_state.dnf_requested(config)
     if not (apt or dnf):
@@ -45,10 +46,16 @@ def choose(config):
         found = dnf_state.detect()
         if found is not None:
             manager, version = found
-            if version is not None:
+            if manager == "error" or version is not None:
                 return (manager, version)
             return ("unavailable", manager)
     return ("unavailable", None)
+
+
+def _os_release_error(version):
+    """The read cannot tell which system this is: an error (it keeps what
+    the server stored), never an `unavailable` (it clears it)."""
+    return {"status": "error", "reason": "command_failed", **dnf_state.naming(version)}
 
 
 def _unavailable_message(manager):
@@ -69,6 +76,8 @@ def dry_run_payload(journal_readable, config=None):
         return apt_state.dry_run_payload(journal_readable)
     if kind == "unavailable":
         return _unavailable_message(detail)
+    if kind == "error":
+        return _os_release_error(detail)
     reader = READERS[kind]
     return reader.collect(
         reader.RepositoryChecks(),
@@ -148,6 +157,11 @@ class PackageStateWorker(AptStateWorker):
             if not self._still_asked(asked):
                 return None
             return self._unavailable(_unavailable_message(detail))
+        if kind == "error":
+            if not self._still_asked(dnf_state.dnf_requested):
+                return None
+            log("package_state: the os-release file cannot be read", "error")
+            return _os_release_error(detail)
         return self._read(kind, detail, config)
 
     def _unavailable(self, message):

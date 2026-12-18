@@ -213,6 +213,18 @@ def _read_file(path, limit):
     return data
 
 
+def _absent(path):
+    """True only when nothing is at path (ENOENT): a path the agent cannot
+    look at (EACCES on a directory above it) is not an absent one."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _iso(epoch):
     """An epoch as ISO 8601 UTC, None for a missing or absurd one."""
     if epoch is None or epoch <= 0:
@@ -236,10 +248,13 @@ def _os_release_value(raw):
 
 def read_os_release():
     """{ID, ID_LIKE, VERSION_ID} of /etc/os-release (else /usr/lib's), {}
-    when neither is readable."""
+    when neither exists, None when one exists but neither can be read (an
+    unknown system, never one outside the family)."""
+    unreadable = False
     for path in (OS_RELEASE, OS_RELEASE_FALLBACK):
         data = _read_file(_path(path), CONFIG_MAX_BYTES)
         if data is None:
+            unreadable = unreadable or not _absent(_path(path))
             continue
         values = {}
         for line in data.decode("utf-8", "replace").splitlines():
@@ -247,7 +262,7 @@ def read_os_release():
             if sep and name.strip() in ("ID", "ID_LIKE", "VERSION_ID"):
                 values[name.strip()] = _os_release_value(raw)
         return values
-    return {}
+    return None if unreadable else {}
 
 
 def rpm_family(osr):
@@ -299,8 +314,15 @@ def detect():
     """What this host's package manager is, for the dnf reader:
     ("dnf", 5) or ("dnf", 4) to read; ("yum", None) or ("dnf", None) for an
     rpm system dnf cannot read (an `unavailable` naming it); None for a host
-    outside the Red Hat family (an `unavailable` naming none)."""
+    outside the Red Hat family (an `unavailable` naming none); ("error",
+    version) when the os-release file cannot be read: an error, never an
+    `unavailable`, which clears what the server stored."""
     osr = read_os_release()
+    if osr is None:
+        dnf = _which("dnf")
+        if dnf:
+            return ("error", _dnf_version(dnf))
+        return ("error", 5 if _which("dnf5") else None)
     if not rpm_family(osr):
         return None
     if yum_release(osr):
@@ -1252,14 +1274,14 @@ def _versionlock_dnf4():
     line is `[!]name-[epoch:]version-release.*`."""
     conf = _ini(VERSIONLOCK_CONF)
     if conf is None:
-        return None if os.path.lexists(_path(VERSIONLOCK_CONF)) else []
+        return [] if _absent(_path(VERSIONLOCK_CONF)) else None
     main = conf.get("main", {})
     if not _flag(main.get("enabled"), True):
         return []
     path = main.get("locklist") or VERSIONLOCK_LIST
     data = _read_file(_path(path), CONFIG_MAX_BYTES)
     if data is None:
-        return [] if not os.path.lexists(_path(path)) else None
+        return [] if _absent(_path(path)) else None
     names = []
     for line in data.decode("utf-8", "replace").splitlines():
         line = line.strip().lstrip("!")
@@ -1276,7 +1298,7 @@ def _versionlock_dnf5():
     path = _path(VERSIONLOCK_TOML)
     data = _read_file(path, CONFIG_MAX_BYTES)
     if data is None:
-        return [] if not os.path.lexists(path) else None
+        return [] if _absent(path) else None
     text = data.decode("utf-8", "replace")
     if '"""' in text or "'''" in text:
         # A multi-line string: its lines are not keys, which a line reader
@@ -1297,6 +1319,9 @@ def _versionlock_dnf5():
         parts = [p.strip().strip("\"'") for p in key.group(1).split(".")]
         if table is None and parts[0] == "packages":
             # Packages written as an array or a dotted key at the top level.
+            return None
+        if table == "packages" and "\\" in key.group(1):
+            # An escaped key (it may spell `name`): unknown, never shorter.
             return None
         if table != "packages" or "name" not in parts:
             continue
@@ -1339,6 +1364,11 @@ def _excluded(config, repos, keys, version):
             rows.add(("exclude", keys[repo.id], pattern))
     for name in locked:
         rows.add(("versionlock", "", name))
+    if any("=" in p or redact(p) != p for _kind, _key, p in rows):
+        # A configuration line read as a pattern (an indented
+        # `proxy_password=...` continues the exclude above it): never sent,
+        # and the list is unknown, never shorter.
+        return None, False
     out = []
     for kind, key, pattern in sorted(rows):
         scrubbed = _scrub(pattern)
@@ -1665,7 +1695,8 @@ def _reboot(state, boot, now, identities):
     container = state.container
     identities["boot_time"] = boot
     core = _core_names()
-    if packages is None or boot is None or core is None:
+    if not packages or boot is None or core is None:
+        # An empty rpm listing is no evidence: no host runs without packages.
         return None, False
     after = sorted(
         {
@@ -2314,6 +2345,8 @@ def _collect(reader, checks, version, run_checks, check_budget):
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
     osr = read_os_release()
+    if osr is None:
+        return {"status": "error", "reason": "command_failed", **named}
     try:
         if version == 5 and not dnf5_lists_json(reader):
             # A dnf5 whose listing has no JSON: read once a day as an rpm
@@ -2403,7 +2436,13 @@ def _collect(reader, checks, version, run_checks, check_budget):
     # repo_errors and excluded cover the repositories shown only: when the
     # repository list was cut, or dnf 4 left a file it could not read out of
     # it, so are they (write rows, prune nothing).
-    repositories_cut = len(state.repos) > MAX_REPOSITORIES or state.unread_files
+    # A stderr line the agent does not know may be dnf skipping a file it
+    # could not parse: the list may be short.
+    repositories_cut = (
+        len(state.repos) > MAX_REPOSITORIES
+        or state.unread_files
+        or state.unknown_stderr
+    )
     payload["truncated"] = {
         "repositories": repositories_cut,
         "repo_errors": errors_truncated

@@ -311,3 +311,20 @@ def test_a_repository_file_dnf_4_could_not_read_truncates(tmp_path):
     assert payload["truncated"]["repositories"] is True
     assert payload["truncated"]["repo_errors"] is True
     assert payload["truncated"]["excluded"] is True
+
+
+def test_a_stderr_line_the_agent_does_not_know_truncates(tmp_path):
+    """dnf 4 skips a .repo file it cannot parse with a warning: a stderr line
+    the agent does not know may be that, so the list may be short and reads
+    truncated (write rows, prune nothing)."""
+    parse = dnf_state.parse_dnf4_stderr
+    with mock.patch.object(
+        dnf_state,
+        "parse_dnf4_stderr",
+        side_effect=lambda stderr: (parse(stderr)[0], True),
+    ):
+        payload = collect("rocky9", tmp_path)
+    assert {r["loaded"] for r in payload["repositories"]} == {False}
+    assert payload["truncated"]["repositories"] is True
+    assert payload["truncated"]["repo_errors"] is True
+    assert payload["truncated"]["excluded"] is True

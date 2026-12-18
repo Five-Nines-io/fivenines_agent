@@ -47,6 +47,10 @@ def test_requested():
         (False, ("dnf", None), {"dnf": True}, ("unavailable", "dnf")),
         (False, None, {"dnf": True}, ("unavailable", None)),
         (False, None, {"apt": True, "dnf": True}, ("unavailable", None)),
+        # An os-release that cannot be read: an error, never unavailable.
+        (False, ("error", 4), {"dnf": True}, ("error", 4)),
+        (False, ("error", None), {"dnf": True}, ("error", None)),
+        (False, ("error", 4), {"apt": True}, ("unavailable", None)),
     ],
 )
 def test_choose(host, apt_get, found, config, choice):
@@ -81,6 +85,13 @@ def test_dry_run_payload(host, monkeypatch):
     assert package_state.dry_run_payload(True, {"dnf": True}) == {
         "status": "unavailable",
         "manager": "yum",
+    }
+    host.update(dnf=("error", 5))
+    assert package_state.dry_run_payload(True, {"dnf": True}) == {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "dnf",
+        "dnf_version": 5,
     }
 
 
@@ -222,6 +233,31 @@ def test_an_unavailable_rechecks_the_latest_config_and_the_stop(host, monkeypatc
     assert w.message({"dnf": True}, True) is None
     w._stop_event.clear()
     assert w.message({"dnf": True}, True) == {"status": "unavailable"}
+
+
+def test_an_unreadable_os_release_is_an_error_never_unavailable(host, monkeypatch):
+    """An os-release that cannot be read (EIO, out of descriptors) leaves the
+    system unknown: an error keeps what the server stored, where an
+    unavailable would clear it; `dnf` withdrawn meanwhile posts nothing."""
+    w = worker()
+    host.update(dnf=("error", 4))
+    w.update({"dnf": True}, False)
+    error = {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "dnf",
+        "dnf_version": 4,
+    }
+    assert w.message({"dnf": True}, True) == error
+    # Hourly like any error, never throttled to once a day.
+    assert w.message({"dnf": True}, True) == error
+
+    def detect():
+        w.update({}, False)
+        return ("error", 4)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
 
 
 def test_apt_appearing_after_dnf_on_an_apt_host_reads_at_once(host):

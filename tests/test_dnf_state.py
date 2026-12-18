@@ -108,6 +108,43 @@ def test_read_os_release(root):
     assert dnf_state.read_os_release() == {"ID": "fedora", "VERSION_ID": "45"}
 
 
+def test_read_os_release_there_but_unreadable_is_unknown(root, monkeypatch):
+    """An os-release that exists but cannot be read is an unknown system,
+    never one outside the family (whose `unavailable` clears the server's
+    state)."""
+    os.makedirs(os.path.join(str(root), dnf_state.OS_RELEASE.lstrip("/")))
+    assert dnf_state.read_os_release() is None
+    put(root, dnf_state.OS_RELEASE_FALLBACK, "ID=rocky\n")
+    assert dnf_state.read_os_release() == {"ID": "rocky"}
+
+
+def test_detect_an_unreadable_os_release_is_an_error(monkeypatch, tmp_path):
+    found = {}
+    monkeypatch.setattr(dnf_state, "_which", _found(found))
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: None)
+    assert dnf_state.detect() == ("error", None)
+    found["dnf5"] = "/usr/bin/dnf5"
+    assert dnf_state.detect() == ("error", 5)
+    (tmp_path / "dnf-3").write_text("")
+    found["dnf"] = str(tmp_path / "dnf-3")
+    assert dnf_state.detect() == ("error", 4)
+
+
+def test_collect_an_unreadable_os_release_is_an_error(monkeypatch):
+    def read(*args):
+        raise dnf_state.DnfStateError("dnf_failed")
+
+    monkeypatch.setattr(dnf_state, "_consistent_read", read)
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: None)
+    checks = dnf_state.RepositoryChecks()
+    assert dnf_state.collect(checks, 4, run_checks=False) == {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "dnf",
+        "dnf_version": 4,
+    }
+
+
 @pytest.mark.parametrize(
     "osr,family,yum",
     [
@@ -1152,6 +1189,8 @@ def test_versionlock_dnf5_names_in_every_spelling(root):
         "[[packages]]\n'name' = 'curl'\n",
         '[[packages]]\nname.first = "curl"\n',
         '[[packages]]\nname = "c\\u0075rl"\n',
+        # An escaped key, which spells `name`.
+        '[[packages]]\n"n\\u0061me" = "curl"\n',
         '[[packages]]\nname = "curl" "x"\n',
         'packages = [{name = "curl"}]\n',
         'packages.name = "curl"\n',
@@ -1169,6 +1208,82 @@ def test_versionlock_dnf5_unusual_spellings_are_unknown(root, text):
     complete one."""
     put(root, dnf_state.VERSIONLOCK_TOML, text)
     assert dnf_state._versionlock_dnf5() is None
+
+
+def _lstat_denied(monkeypatch, denied):
+    real = dnf_state.os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path.endswith(denied):
+            raise PermissionError(13, "denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(dnf_state.os, "lstat", lstat)
+
+
+def test_absent_is_enoent_only(root, monkeypatch):
+    path = put(root, "/etc/x")
+    assert dnf_state._absent(path) is False
+    assert dnf_state._absent(path + ".missing") is True
+    _lstat_denied(monkeypatch, "/etc/y")
+    assert dnf_state._absent(os.path.join(str(root), "etc/y")) is False
+
+
+def test_versionlock_behind_a_denied_directory_is_unknown(root, monkeypatch):
+    """A lock file the agent cannot even look at (EACCES on a directory
+    above it) is not an absent one: unknown, never no lock."""
+    _lstat_denied(monkeypatch, dnf_state.VERSIONLOCK_CONF)
+    assert dnf_state._versionlock_dnf4() is None
+    monkeypatch.undo()
+    monkeypatch.setattr(apt_state, "_ROOT", str(root))
+    put(root, dnf_state.VERSIONLOCK_CONF, "[main]\nenabled=1\n")
+    _lstat_denied(monkeypatch, dnf_state.VERSIONLOCK_LIST)
+    assert dnf_state._versionlock_dnf4() is None
+    _lstat_denied(monkeypatch, dnf_state.VERSIONLOCK_TOML)
+    assert dnf_state._versionlock_dnf5() is None
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["proxy_password=s3cret", "abcdefghij0123456789abcdefghij0123456789"],
+)
+def test_excluded_never_sends_a_configuration_line(root, monkeypatch, pattern):
+    """An indented line after exclude= continues it (dnf.conf, a .repo):
+    a pattern holding `=`, or one the log redaction would change, makes the
+    list unknown, never sent and never shorter."""
+    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: [])
+    config = dnf_state._Config({"exclude": "kernel*"}, {"a": {}}, {}, True)
+    a = repo("a")
+    assert dnf_state._excluded(config, [a], {"a": "ka"}, 4)[0] == [
+        {"pattern": "kernel*", "kind": "exclude", "key": None}
+    ]
+    for main, repos in (
+        ({"exclude": "kernel*\n" + pattern}, {"a": {}}),
+        ({}, {"a": {"excludepkgs": "x " + pattern}}),
+    ):
+        config = dnf_state._Config(main, repos, {}, True)
+        assert dnf_state._excluded(config, [a], {"a": "ka"}, 4) == (None, False)
+    assert dnf_state._excluded(
+        dnf_state._Config({}, {}, {}, True),
+        [repo("a", excludes=[pattern])],
+        {"a": "ka"},
+        5,
+    ) == (None, False)
+
+
+def test_excluded_reads_an_indented_secret_as_dnf_does(root):
+    """The file shape that put a credential in the list: the indented line
+    continues exclude=."""
+    path = put(
+        root,
+        "/etc/yum.repos.d/r.repo",
+        "[r]\nexclude=kernel*\n  proxy_password=s3cret\n",
+    )
+    data = dnf_state._ini("/" + os.path.relpath(path, str(root)))
+    assert dnf_state._patterns(data["r"]["exclude"]) == [
+        "kernel*",
+        "proxy_password=s3cret",
+    ]
 
 
 def test_excluded(root, monkeypatch):
@@ -1564,6 +1679,9 @@ def test_reboot(monkeypatch):
     assert reboot["required"] is False and reboot["since_age_s"] is None
     assert reboot["kernel"] is None and reboot["container"] == "docker"
     assert dnf_state._reboot(state_of(None), boot, 0, {}) == (None, False)
+    # An empty rpm listing is no evidence that nothing was installed after
+    # the boot: unknown, never "no reboot needed".
+    assert dnf_state._reboot(state_of([]), boot, 0, {}) == (None, False)
     assert dnf_state._reboot(state_of(PACKAGES), None, 0, {}) == (None, False)
 
 
