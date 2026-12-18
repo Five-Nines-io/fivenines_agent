@@ -2106,9 +2106,14 @@ jobs:
             # (msiexec /i, which the MSI's repair refusal lets through), then
             # no start of the LocalSystem service, set to manual start.
             $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent"
+            # Under the installed package's own file name: Windows Installer
+            # refuses a maintenance pass from a package of another name
+            # (SecureRepair, Error 1316), as the bootstraps' default name is.
+            $maintDir = Join-Path $env:TEMP ("fn-maint-" + (Get-Random))
+            New-Item -ItemType Directory -Path $maintDir | Out-Null
             $global:LASTEXITCODE = 0
             $scriptErrors = $null
-            & .\fivenines_update.ps1 -MsiUrl $msiUrl -MsiPath (Join-Path $env:TEMP "fn-update.msi") -LogFile (Join-Path $PWD "update-maintenance.log") -ErrorVariable scriptErrors
+            & .\fivenines_update.ps1 -MsiUrl $msiUrl -MsiPath (Join-Path $maintDir "fivenines-agent.msi") -LogFile (Join-Path $PWD "update-maintenance.log") -ErrorVariable scriptErrors
             $code = $LASTEXITCODE
             $said = $scriptErrors -join " "
             Write-Host "fivenines_update.ps1 over a LocalSystem service: exit $code ($said); service $((Get-Service -Name fivenines-agent).Status)"
