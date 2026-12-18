@@ -1189,7 +1189,10 @@ stage_tarball() {
         # An installer re-installs the live build: the tree just checked
         # replaces it (a damaged copy is repaired), the old one renamed out
         # of the way first, then removed.
-        if ! st_aside=$(mktemp -d "${RELEASES_DIR}/.replaced-XXXXXXXX"); then
+        # 0700 whatever releases/ passes down (a setgid bit): the mode
+        # replaced_name checks.
+        if ! st_aside=$(mktemp -d "${RELEASES_DIR}/.replaced-XXXXXXXX") || ! chmod 0700 "$st_aside"; then
+            rmdir "$st_aside" 2> /dev/null
             rm -rf "${st_staging:?}"
             FAIL_RESULT=failed
             FAIL_REASON=disk_space
@@ -1283,7 +1286,11 @@ load_release_policy() {
     fi
     # The record first goes: a run that dies mid-load leaves no record that
     # says the previous module is still the loaded one.
-    state_write policy 600 "" || true
+    if ! state_write policy 600 ""; then
+        log "could not write the policy record: the loaded module stays"
+        rm -rf "$lrp_work"
+        return 0
+    fi
     lrp_ok=1
     for lrp_pp in "${lrp_work}"/*.pp; do
         semodule -i "$lrp_pp" -X 100 > /dev/null 2>&1 || lrp_ok=0
@@ -2429,6 +2436,11 @@ install_tarball() {
     fi
     it_rc=0
     run_switch || it_rc=$?
+    # A setup (--no-service) whose switch failed: an agent an interrupted
+    # install left stopped is started (close_install_journal's rule).
+    if [ "$it_rc" -ne 0 ] && [ "$NO_SERVICE" = "1" ] && [ "${RECONCILE_LEFT_STOPPED:-0}" = "1" ]; then
+        restart_agent || log "the agent service did not start"
+    fi
     write_status
     return "$it_rc"
 }

@@ -1337,10 +1337,15 @@ install_updater_files() {
             restore_updater_files
             return 1
         fi
-        # A unit the operator masked (a link to /dev/null) stays masked.
-        if [ "$(readlink "$2" 2> /dev/null)" = /dev/null ]; then
-            continue
-        fi
+        # A unit the operator masked (a link to /dev/null) stays masked; the
+        # updater script itself is always installed.
+        case "$1" in
+            *.service | *.path | *.timer)
+                if [ "$(readlink "$2" 2> /dev/null)" = /dev/null ]; then
+                    continue
+                fi
+                ;;
+        esac
         if [ -f "$2" ] && [ ! -L "$2" ]; then
             if ! cp "$2" "${iuf_saved}/$1"; then
                 print_error "Could not keep a copy of $2."
@@ -1419,8 +1424,8 @@ install_updater_files() {
 restore_updater_files() {
     # The updater installed one itself meanwhile (it finished an earlier
     # commit, recorded root-only): that one stays.
+    # IUF_SAVED is kept: --from-user's undo restores whatever the record says.
     if [ -n "${IUF_SAVED:-}" ] && [ "$(active_updater_version)" != "${IUF_ACTIVE:-}" ]; then
-        IUF_SAVED=""
         return 0
     fi
     printf '%s' "${IUF_SAVED:-}" | while read -r ruf_name ruf_dest ruf_mode; do
@@ -1470,10 +1475,17 @@ restore_legacy_launcher() {
 
 # Start the updater's units: the systemd path and timer, or the OpenRC loop.
 start_updater_units() {
-    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/fivenines-agent-updater.path ]; then
+    if [ -d /run/systemd/system ] && { [ -f /etc/systemd/system/fivenines-agent-updater.path ] \
+        || [ -f /etc/systemd/system/fivenines-agent-updater.timer ]; }; then
         systemctl daemon-reload
-        systemctl enable fivenines-agent-updater.path fivenines-agent-updater.timer > /dev/null 2>&1 || return 1
-        systemctl restart fivenines-agent-updater.path fivenines-agent-updater.timer || return 1
+        # Each trigger the operator has not masked (a mask is a link to
+        # /dev/null, no regular file).
+        for suu in fivenines-agent-updater.path fivenines-agent-updater.timer; do
+            if [ -f "/etc/systemd/system/$suu" ]; then
+                systemctl enable "$suu" > /dev/null 2>&1 || return 1
+                systemctl restart "$suu" || return 1
+            fi
+        done
     elif [ -f /etc/init.d/fivenines-agent-updater ]; then
         rc-update add fivenines-agent-updater default > /dev/null 2>&1 || return 1
         rc-service fivenines-agent-updater restart > /dev/null 2>&1 \

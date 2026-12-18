@@ -3921,6 +3921,10 @@ upd_run() {
     if [ "$2" = masked ]; then
       ln -s /dev/null "$UPD/units/fivenines-agent-updater.timer"
     fi
+    if [ "$2" = nullscript ]; then
+      mkdir -p "$UPD/libexec"
+      ln -s /dev/null "$UPD/libexec/fivenines_updater.sh"
+    fi
     if [ "$2" = old ]; then
       mkdir -p "$UPD/libexec"
       printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
@@ -3981,6 +3985,8 @@ check "the single binary comes back over the link the updater's rollback left" \
   "$(upd_run keep old file rolledback | cut -d'|' -f5)" "file:single binary"
 check "a unit the operator masked stays masked" \
   "$(upd_run keep masked link >/dev/null; readlink "$UPD/units/fivenines-agent-updater.timer")" "/dev/null"
+check "an updater script linked to /dev/null is replaced (only units stay masked)" \
+  "$(upd_run keep nullscript link | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "a restore keeps an updater the updater itself installed meanwhile" \
   "$(upd_run keep old link committed 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "an older release keeps the active updater and its units" \
