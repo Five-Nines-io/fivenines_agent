@@ -233,20 +233,9 @@ if [ "$(printf '%s\n' "$FIVENINES_PASSWD" | cut -d: -f6)" = "/home/fivenines" ] 
   echo "Removing /home/fivenines directory..."
   remove_as_owner /home/fivenines || step_failed "could not remove all of /home/fivenines."
 fi
-# The account's mail spool, which userdel removes only with -r: a regular
-# file of the account's, by name (rm removes a link, never its target).
-FIVENINES_UID=$(printf '%s\n' "$FIVENINES_PASSWD" | cut -d: -f3)
-case "$FIVENINES_UID" in
-  "" | *[!0-9]*) ;;
-  *)
-    for spool in /var/mail/fivenines /var/spool/mail/fivenines; do
-      if [ -f "$spool" ] && [ ! -L "$spool" ] \
-        && [ "$(stat -c %u -- "$spool" 2>/dev/null)" = "$FIVENINES_UID" ]; then
-        rm -f -- "$spool" || step_failed "could not remove $spool."
-      fi
-    done
-    ;;
-esac
+# A mail spool of the account, if one exists, is left: userdel removes it
+# only with -r, and root would remove it by name in a directory other
+# accounts may write (the mail spool directory).
 
 # Remove the sudoers rules the installer wrote (--with-sudoers), recognised by
 # their first line. A file without it was written by the operator: it is left,

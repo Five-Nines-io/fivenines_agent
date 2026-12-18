@@ -2524,13 +2524,12 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh removes an earlier layout's home as the account, then the account without -r" \
     "$(MOVE_LEGACY_HOME=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')|$([ -e "$MOVE/u-home" ] && echo kept)|$(cat "$MOVE/uninst-userdel")" \
     "0|su $(id -un) u-etc su $(id -un) u-home su $(id -un) u-opt ||userdel fivenines"
-  # Value: protects=without -r, the account's mail spool still goes (its own file only), and a host without getent still finds an earlier layout's home;
-  #   fails_when=the spool is left, another owner's file at that name is removed, or a missing getent skips the legacy home;
+  # Value: protects=root never removes a file by name in the mail spool directory, which other accounts may write, and a host without getent still finds an earlier layout's home;
+  #   fails_when=the uninstaller removes the spool, or a missing getent skips the legacy home;
   #   why_new=userdel -r used to remove the spool; seam=getent stubbed, /etc/passwd and the spool rewritten;
   #   no_claim=a real mail spool
-  check "fivenines_uninstall.sh removes the account's mail spool, and only the account's" \
-    "$(system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-mail" ] && echo kept)|$(MOVE_UID=4242424 system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-mail" ] && echo kept)" \
-    "0||0|kept"
+  check "fivenines_uninstall.sh leaves a mail spool of the account where it is" \
+    "$(system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-mail" ] && echo kept)" "0|kept"
   check "fivenines_uninstall.sh reads the account's home from /etc/passwd where there is no getent" \
     "$(MOVE_NO_GETENT=1 MOVE_LEGACY_HOME=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')" \
     "0|su $(id -un) u-etc su $(id -un) u-home su $(id -un) u-opt "

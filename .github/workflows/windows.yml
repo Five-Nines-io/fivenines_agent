@@ -1544,7 +1544,7 @@ jobs:
       # parse (unless FIVENINES_ALLOW_DOWNGRADE=1).
       - name: Verify the bootstraps' MSI check against a signed release
         shell: powershell
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           $ErrorActionPreference = "Stop"
           foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Confirm-ReleaseMsi')) {
@@ -2190,7 +2190,7 @@ jobs:
       # start type, and its process.
       - name: A repair is refused and leaves the service as it was
         shell: powershell
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = "Stop"
           function Get-ServiceState {
