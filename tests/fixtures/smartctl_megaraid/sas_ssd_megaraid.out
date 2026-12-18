@@ -1,0 +1,33 @@
+smartctl 6.5 2016-05-07 r4318 [x86_64-linux-3.10.0-957.27.2.el7.x86_64] (local build)
+Copyright (C) 2002-16, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               SAMSUNG
+Product:              MZILT800HAHQ0D3
+Revision:             DWF8
+Compliance:           SPC-5
+User Capacity:        800,166,076,416 bytes [800 GB]
+Logical block size:   512 bytes
+LU is resource provisioned, LBPRZ=1
+Rotation Rate:        Solid State Device
+Form Factor:          2.5 inches
+Logical Unit id:      0x5002538000000003
+Device type:          disk
+Transport protocol:   SAS (SPL-3)
+Local Time is:        Wed Nov  6 09:48:53 2019 PST
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Disabled or Not Supported
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: OK
+
+Percentage used endurance indicator: 0%
+Current Drive Temperature:     33 C
+Drive Trip Temperature:        70 C
+
+Manufactured in week 39 of year 2018
+Accumulated start-stop cycles:  19
+Specified load-unload count over device lifetime:  0
+Accumulated load-unload cycles:  0
+Elements in grown defect list: 0

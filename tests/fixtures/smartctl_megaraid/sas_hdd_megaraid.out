@@ -1,0 +1,42 @@
+smartctl 7.0 2018-12-30 r4883 [x86_64-linux-4.14.35-1818.1.6.el7uek.x86_64] (local build)
+Copyright (C) 2002-18, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Vendor:               HGST
+Product:              HUH721212AL5204
+Revision:             C3D0
+Compliance:           SPC-4
+User Capacity:        12,000,138,625,024 bytes [12.0 TB]
+Logical block size:   512 bytes
+Physical block size:  4096 bytes
+LU is fully provisioned
+Rotation Rate:        7200 rpm
+Form Factor:          3.5 inches
+Logical Unit id:      0x5000cca000000002
+Serial number:        TESTSERIAL000002
+Device type:          disk
+Transport protocol:   SAS (SPL-3)
+Local Time is:        Mon Sep  9 13:04:29 2019 VLAT
+SMART support is:     Available - device has SMART capability.
+SMART support is:     Enabled
+Temperature Warning:  Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART Health Status: OK
+
+Grown defects during certification <not available>
+Total blocks reassigned during format <not available>
+Total new blocks reassigned <not available>
+Power on minutes since format <not available>
+Current Drive Temperature:     29 C
+Drive Trip Temperature:        85 C
+
+Manufactured in week 43 of year 2017
+Specified cycle count over device lifetime:  50000
+Accumulated start-stop cycles:  1
+Specified load-unload count over device lifetime:  600000
+Accumulated load-unload cycles:  310
+Elements in grown defect list: 0
+
+Vendor (Seagate Cache) information
+  Blocks sent to initiator = 2358107820785664
