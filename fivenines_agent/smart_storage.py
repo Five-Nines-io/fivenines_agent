@@ -655,6 +655,8 @@ _PLACEHOLDER_SERIALS = frozenset(
 # /dev/sd[a-z][a-z]...): the only names a controller can also list.
 _SD_DISK = re.compile(r"/dev/sd[a-z]+")
 _MEGARAID_NAME = re.compile(r"bus([0-9]+)-megaraid[0-9]+")
+# A world wide name as _disk_identity normalizes it: an NAA name.
+_WWN = re.compile(r"[0-9a-f]{16}|[0-9a-f]{32}")
 # /sys/block/<sdX>/device links to its SCSI device, named H:C:T:L: H is the
 # SCSI host, the number smartctl puts in /dev/bus/<H> for a megaraid_sas
 # controller (os_linux.cpp get_dev_megasas).
@@ -688,7 +690,7 @@ def _disk_identity(facts):
     wwn = (facts.get("wwn") or "").replace(" ", "").lower()
     if wwn.startswith("0x"):
         wwn = wwn[2:]
-    if not re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{32}", wwn) or set(wwn) in ({"0"}, {"f"}):
+    if set(wwn) in ({"0"}, {"f"}) or not _WWN.fullmatch(wwn):
         wwn = ""
     serial = (facts.get("serial") or "").strip()
     if serial.lower() in _PLACEHOLDER_SERIALS:
@@ -781,7 +783,15 @@ class _JbodPairs:
     (wwn, serial) its last read found. known: the sdX names whose verdict on
     the server this process accounts for (it shipped one, or merged them).
     relisted: the twins split off a pair whose last verdict ships under
-    their own name until a read through them finds one. All in memory: a restart starts empty (see _held).
+    their own name until a read through them finds one. owed: shipped name
+    -> {path: the failing verdict a read through that path found, shipped
+    under that name}, each kept until a read through that path finds
+    another verdict or another drive than the failing one (failed_as: path
+    -> the identity of the drive its last failing read found, None when
+    that read found none); while any is kept, that name ships it
+    (requirement 1, whatever else this pass decided). active: whether a
+    scan of this process listed a disk behind a controller. All in memory:
+    a restart starts empty (see _held).
     """
 
     def __init__(self):
@@ -790,11 +800,16 @@ class _JbodPairs:
         self.identities = {}
         self.known = set()
         self.relisted = set()
+        self.owed = {}
+        self.failed_as = {}
+        self.active = False
+        self._serials = Counter()
 
     def apply(self, devices, entries, facts, hosts):
         """The entries to ship for this pass's reads: devices and entries in
         scan order, facts {device: what its read found, see get_storage_info}
         for each read that succeeded, hosts as _scsi_hosts returns it."""
+        self.active = True
         entry = {device.name: e for device, e in zip(devices, entries)}
         read = {device.name: found for device, found in facts.items()}
         # The identities this pass's reads found; a read that found none
@@ -802,14 +817,26 @@ class _JbodPairs:
         now = {name: _disk_identity(found) for name, found in read.items()}
         now = {name: identity for name, identity in now.items() if any(identity)}
         for name, identity in now.items():
-            if _two_drives(self.identities.get(name, (None, None)), identity):
+            last = self.identities.get(name, (None, None))
+            if _two_drives(last, identity):
                 # Another drive under that name (a disk replaced): what was
                 # read through it was another drive's.
                 self.verdicts.pop(name, None)
-        self.identities.update(now)
+                self.identities[name] = identity
+            else:
+                # The same drive as far as both reads tell: a read that
+                # found only one of the two keeps the other.
+                self.identities[name] = (
+                    identity[0] or last[0],
+                    identity[1] or last[1],
+                )
+        self._serials = Counter(
+            identity[1] for identity in self.identities.values() if identity[1]
+        )
         for name, e in entry.items():
             if _verdict(e):
                 self.verdicts[name] = _verdict(e)
+        self._settle(entry, now)
         megas = [device for device in devices if device.smartctl_type is not None]
         sds = [device for device in devices if _is_sd(device)]
         proven, complete = self._proof(megas, sds, read, now, hosts)
@@ -856,7 +883,54 @@ class _JbodPairs:
         for device in sds:
             if device.name in shipped and device.name not in self.pairs:
                 shipped[device.name] = self._held(device.name, shipped, megas, hosts)
+        for name, e in shipped.items():
+            self._owe(name, e)
+        # A failing verdict owed to a path that ships one under its own name
+        # this pass is not lost (a pair split): the name it lived under
+        # ships its own verdict meanwhile.
+        failing = {
+            name
+            for name, e in shipped.items()
+            if _verdict_rank(_verdict(e)) == 3 or name in self.owed.get(name, {})
+        }
+        for name, e in shipped.items():
+            owed = {
+                path: verdict
+                for path, verdict in self.owed.get(name, {}).items()
+                if path == name or path not in failing
+            }
+            if owed and _verdict_rank(_verdict(e)) < 3:
+                shipped[name] = {**e, "smart_overall_health": owed[min(owed)]}
         return [shipped[device.name] for device in devices if device.name in shipped]
+
+    def _settle(self, entry, now):
+        """Forget each failing verdict owed that a read through the path
+        that found it settles this pass: another verdict, or another drive
+        than the one it found failing (a disk replaced, when that read
+        found an identity), and note the drive of each failing read."""
+        for name, e in entry.items():
+            if _verdict_rank(_verdict(e)) == 3:
+                self.failed_as[name] = self.identities[name] if name in now else None
+        for owed in self.owed.values():
+            for path in list(owed):
+                verdict = _verdict(entry.get(path, {}))
+                failed = self.failed_as.get(path)
+                if 0 < _verdict_rank(verdict) < 3 or (
+                    path in now and failed and _two_drives(failed, now[path])
+                ):
+                    del owed[path]
+        self.owed = {name: owed for name, owed in self.owed.items() if owed}
+
+    def _owe(self, name, e):
+        """A failing verdict shipped under a name is owed to the paths whose
+        last verdict it is (that name, its twin when merged) until they
+        settle it (_settle): while one is owed, that name ships it."""
+        if _verdict_rank(_verdict(e)) < 3:
+            return
+        owed = self.owed.setdefault(name, {})
+        for path in [name, self.pairs[name]] if name in self.pairs else [name]:
+            if _verdict_rank(self.verdicts.get(path)) == 3:
+                owed.setdefault(path, self.verdicts[path])
 
     def _proof(self, megas, sds, read, now, hosts):
         """(the (sdX, twin) pairs this pass proves, the controllers it read
@@ -872,7 +946,7 @@ class _JbodPairs:
             return set(), set()
         wwns = Counter(identity[0] for identity in now.values())
         serials = Counter(identity[1] for identity in now.values())
-        proven = set()
+        candidates = {}
         complete = set()
         for bus in sorted({_megaraid_bus(device.name) for device in megas}):
             behind = [
@@ -888,13 +962,20 @@ class _JbodPairs:
                 continue
             complete.add(bus)
             for mega in behind:
-                twins = [sd for sd in beside if self._same(sd, mega, wwns, serials)]
-                if len(twins) == 1:
-                    proven.add((twins[0], mega))
-        # An sdX two controller disks would each be one drive with (a WWN
-        # match beside a serial match) proves neither.
-        claimed = Counter(sd for sd, _ in proven)
-        return {pair for pair in proven if claimed[pair[0]] == 1}, complete
+                candidates[mega] = [
+                    sd for sd in beside if self._same(sd, mega, wwns, serials)
+                ]
+        # A pair is proven when each is the other's only match: an sdX two
+        # controller disks would each be one drive with (a WWN match beside
+        # a serial match) proves neither, nor does a controller disk
+        # matching two.
+        claimed = Counter(sd for twins in candidates.values() for sd in twins)
+        proven = {
+            (twins[0], mega)
+            for mega, twins in candidates.items()
+            if len(twins) == 1 and claimed[twins[0]] == 1
+        }
+        return proven, complete
 
     def _same(self, sd, mega, wwns, serials):
         """Whether two disks read this pass are one drive: the same world
@@ -950,10 +1031,11 @@ class _JbodPairs:
         second_wwn, second_serial = self.identities.get(second, (None, None))
         if first_wwn or second_wwn:
             return first_wwn == second_wwn
-        holders = [
-            name for name, identity in self.identities.items() if identity[1] == first_serial
-        ]
-        return bool(first_serial) and first_serial == second_serial and len(holders) == 2
+        return (
+            bool(first_serial)
+            and first_serial == second_serial
+            and self._serials[first_serial] == 2
+        )
 
     def _merged(self, sd, entry):
         """The merged entry, under the sdX name: the sdX read's data (else
@@ -993,6 +1075,8 @@ class _JbodPairs:
         other path may have found)."""
         e = shipped[sd]
         verdict = _verdict(e)
+        if sd in self.known:
+            return e
         host = hosts.get(sd) if hosts else None
         twins = [
             device.name
@@ -1000,11 +1084,14 @@ class _JbodPairs:
             if host is None or _megaraid_bus(device.name) == host
         ]
         matching = [name for name in twins if self._twin_of(sd, name)]
-        if matching:
-            twins = matching
-        if sd in self.known or all(
-            self.verdicts.get(name) or self._differ(sd, name) for name in twins
+        # A serial alone names the twin only when every disk there has had
+        # an identity read: one never read may hold it too.
+        if matching and (
+            self.identities.get(sd, (None, None))[0]
+            or all(name in self.identities for name in twins)
         ):
+            twins = matching
+        if all(self.verdicts.get(name) or self._differ(sd, name) for name in twins):
             if verdict:
                 self.known.add(sd)
             return e
@@ -1392,8 +1479,10 @@ def _compute_storage_identification():
     if smartctl_version is None:
         log("smartctl unavailable (not installed or no sudo permissions)", 'debug')
         # Identification cannot read at all: keeping the turn would leave
-        # the health pass none under a long interval.
+        # the health pass none under a long interval, and the deferred
+        # passes until its next refresh send what it read now: nothing.
         _health_read[0] = False
+        _last_identification[0] = []
         return []
 
     devices = list_storage_devices()
@@ -1493,7 +1582,7 @@ def _compute_storage_health():
 
     deadline: list = [None]
     entries = _read_pass("health", devices, read, deadline)
-    if not _jbod.verdicts and not any(dev.smartctl_type is not None for dev in devices):
+    if not _jbod.active and not any(dev.smartctl_type is not None for dev in devices):
         # A host whose scan never listed a disk behind a controller: nothing
         # to merge, nothing remembered to keep current.
         return entries
