@@ -738,7 +738,7 @@ check "fivenines_update.sh verifies the tarball, its release and the service def
   "$(in_order "$ROOT/fivenines_update.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'install_verified_release_file "fivenines-agent.service"' 'restart_agent_and_exit() {' 'Stopping fivenines-agent service')" "yes"
 # shellcheck disable=SC2016
 check "fivenines_update.sh starts the agent again on every failure after its stop that left the previous agent in place" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The launcher link')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The new agent could not be put in place')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
 # restart_agent_and_exit itself, outside test mode, with the service commands
 # recorded.
 # Value: protects=a failure after the update's stop starts the agent again (systemd: daemon-reload, since the unit was replaced before the stop, then start; OpenRC: rc-service start) and says whether it runs;
@@ -789,11 +789,27 @@ check "after a failure past its stop, the update puts the previous service defin
 check "after a failure past its stop, the update starts the agent with rc-service under OpenRC" \
   "$(restart_agent_run openrc 0)" \
   "rc-service fivenines-agent start;|The agent is running again."
+# Value: protects=an update interrupted after the stop starts the agent again, a previous service definition it cannot keep stops the update before anything changed, and no signal cuts the tree swap short in the update or the setup;
+#   fails_when=the interrupt trap is armed after the swap or never, the definition copy failure is ignored, or the setup's install_agent_tree runs with signals live;
+#   why_new=the ordering checks above cover only the failure paths; seam=the scripts' text, in order;
+#   no_claim=a delivered signal
+# shellcheck disable=SC2016
+check "the update keeps a copy of the previous service definition, or stops, before it stops the agent" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'cp -P -p "$SERVICE_DEFINITION" "${WORK_DIR}/previous-definition"' '|| exit_with_error "Could not keep a copy of $SERVICE_DEFINITION' 'install_verified_release_file "fivenines-agent.service"' 'Stopping fivenines-agent service')" "yes"
+# shellcheck disable=SC2016
+check "from the stop on, an interrupted update starts the agent again; the swap itself ignores signals" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'print_success "Agent stopped"' "trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' "trap '' INT TERM HUP" 'install_agent_tree "$TARBALL_PATH"' '  PREVIOUS_DEFINITION=""' "trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" 'print_success "Agent restarted"' 'trap - INT TERM HUP' 'Update Complete')" "yes"
+# shellcheck disable=SC2016
+check "restart_agent_and_exit runs to the end once a signal called it" \
+  "$(sed -n '/^restart_agent_and_exit() {/,/^}/p' "$ROOT/fivenines_update.sh" | sed -n 2,4p | grep -c "trap '' INT TERM HUP")" "1"
+# shellcheck disable=SC2016
+check "the setup's tree swap ignores signals, the move's interrupt trap armed again after it" \
+  "$(in_order "$ROOT/fivenines_setup.sh" 'print_warning "Extracting agent to $INSTALL_DIR..."' "  trap '' INT TERM HUP" '  install_agent_tree "$TARBALL_PATH"' "    trap 'exit_with_contact \"Interrupted.\"' INT TERM HUP" '    trap - INT TERM HUP' '  case "$tree_rc" in')" "yes"
 # The two moves compare the release with the installation they replace too,
 # before anything of it is changed.
 # shellcheck disable=SC2016
 check "--from-user refuses a release older than the user-level installation's, read as the user, before the token is written" \
-  "$(in_order "$ROOT/fivenines_setup.sh" 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'USER_RELEASE=$(as_user '"'"'head -c 64 -- "$1/release_version"' 'release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"' 'write_system_token "$TOKEN" || exit_with_contact')" "yes"
+  "$(in_order "$ROOT/fivenines_setup.sh" 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'if ! USER_RELEASE=$(as_user '"'"'if [ -e "$1/release_version" ]' 'exit_with_contact "Could not read the release of the user-level installation' 'release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"' 'write_system_token "$TOKEN" || exit_with_contact')" "yes"
 # shellcheck disable=SC2016
 check "--from-system refuses a release older than the system installation's, before it stops anything" \
   "$(in_order "$ROOT/fivenines_setup_user.sh" 'if [ "$FROM_SYSTEM" = "1" ] && ! refuse_older_release /opt/fivenines/release_version root; then' '    # Remove the old installation only once' 'download_agent' '    save_token "$TOKEN"' '    take_over_system_install')" "yes"
@@ -3488,6 +3504,7 @@ older_run() {
     AGENT_RELEASE_VERSION="$1"
     rm -rf "$WORK/rec"
     mkdir -p "$WORK/rec"
+    chmod "${6:-755}" "$WORK/rec"
     if [ -n "$2" ]; then
       printf '%s\n' "$2" > "$WORK/rec/release_version"
       chmod "${4:-644}" "$WORK/rec/release_version"
@@ -3508,6 +3525,12 @@ check "no record, nothing to compare" "$(older_run 1.24.6 "" root)" "0"
 check "a tarball not checked against the manifest, nothing to compare" "$(older_run "" 1.24.7 root)" "0"
 check "a record others can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 666)" "0"
 check "a record its group can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 664)" "0"
+check "a record in a directory its group can write is ignored by the system installers" \
+  "$(older_run 1.24.6 1.24.7 root 644 "" 775)" "0"
+check "a record in a directory others can write is ignored by the system installers" \
+  "$(older_run 1.24.6 1.24.7 root 644 "" 757)" "0"
+check "the user installers take their own record in a directory its group can write" \
+  "$(older_run 1.24.6 1.24.7 "" 644 "" 775)" "1"
 check "a record that is not a version is ignored" "$(older_run 1.24.6 garbage root)" "0"
 check "the user installers take their own record" "$(older_run 1.24.6 1.24.7 "")" "1"
 check "FIVENINES_ALLOW_DOWNGRADE=1 takes an older release" "$(older_run 1.24.6 1.24.7 root 644 1)" "0"
@@ -3950,6 +3973,8 @@ tree_run() {
         ln() { return 1; }
         mv() { case "$3" in *.fivenines-new.*) return 1 ;; *) command mv "$@" ;; esac; } ;;
       mv-new) mv() { case "$*" in *.fivenines-new.*) return 1 ;; *) command mv "$@" ;; esac; } ;;
+      mv-new-stuck)
+        mv() { case "$2" in *.fivenines-new.* | *.fivenines-old.*/tree) return 1 ;; *) command mv "$@" ;; esac; } ;;
     esac
     rc=0
     install_agent_tree "${2:-$ROOTDIRS/agent.tar.gz}" "$ROOTDIRS/opt" fivenines-agent-linux-amd64 > /dev/null 2>&1 || rc=$?
@@ -3997,6 +4022,8 @@ check "a launcher link that cannot be made is status 3, the previous tree and la
   "$(TREE_FAILS="ln" tree_run link-to-dir)" "3||decoy|kept|$STAGED_CHOWN||"
 check "a launcher link that cannot be made, with the new tree stuck in place, is status 4 and the previous tree kept aside" \
   "$(TREE_FAILS="ln-stuck" tree_run link-to-dir | cut -d'|' -f1,4,6)" "4|gone|.fivenines-new.X .fivenines-old.X "
+check "a staged tree that cannot be moved into place, with the previous tree stuck aside, is status 4, never 3" \
+  "$(TREE_FAILS="mv-new-stuck" tree_run link-to-dir | cut -d'|' -f1,4,6)" "4|gone|.fivenines-old.X "
 _rc=1
 # shellcheck disable=SC2016
 sed -n '/^install_agent_tree()/,/^}/p' "$COMMON" | grep -q 'tar -xzof "$iat_tarball" -C "$iat_stage"' && _rc=0

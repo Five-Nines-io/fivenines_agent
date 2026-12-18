@@ -436,7 +436,15 @@ refuse_older_release() {
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -703,9 +711,9 @@ claim_install_dir() {
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
 # executable at the expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
-# previous tree and launcher back where they were -- and 4 when the launcher
-# link cannot be made and the previous ones cannot be put back either (the
-# agent cannot start until a re-run). What remove_as_owner could not remove
+# previous tree and launcher back where they were -- and 4 when one of these
+# fails and the previous ones cannot be put back either (the agent cannot
+# start until a re-run). What remove_as_owner could not remove
 # is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
@@ -739,29 +747,31 @@ install_agent_tree() {
         fi
         if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
             if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                iat_rc=3
                 for iat_back in $iat_moved; do
                     if [ "$iat_back" = "tree" ]; then
-                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
                     fi
                 done
                 rm -rf -- "$iat_stage"
                 rmdir -- "$iat_old" 2>/dev/null
-                return 3
+                return "$iat_rc"
             fi
             iat_moved="$iat_moved $iat_entry"
         fi
     done
     if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        iat_rc=3
         for iat_back in $iat_moved; do
             if [ "$iat_back" = "tree" ]; then
-                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
             else
-                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent"
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
             fi
         done
         rm -rf -- "$iat_stage"
         rmdir -- "$iat_old" 2>/dev/null
-        return 3
+        return "$iat_rc"
     fi
     if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
         # The new tree goes back to the stage, the previous entries back in

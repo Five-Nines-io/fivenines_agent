@@ -506,7 +506,15 @@ refuse_older_release() {
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -773,9 +781,9 @@ claim_install_dir() {
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
 # executable at the expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
-# previous tree and launcher back where they were -- and 4 when the launcher
-# link cannot be made and the previous ones cannot be put back either (the
-# agent cannot start until a re-run). What remove_as_owner could not remove
+# previous tree and launcher back where they were -- and 4 when one of these
+# fails and the previous ones cannot be put back either (the agent cannot
+# start until a re-run). What remove_as_owner could not remove
 # is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
@@ -809,29 +817,31 @@ install_agent_tree() {
         fi
         if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
             if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                iat_rc=3
                 for iat_back in $iat_moved; do
                     if [ "$iat_back" = "tree" ]; then
-                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
                     fi
                 done
                 rm -rf -- "$iat_stage"
                 rmdir -- "$iat_old" 2>/dev/null
-                return 3
+                return "$iat_rc"
             fi
             iat_moved="$iat_moved $iat_entry"
         fi
     done
     if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        iat_rc=3
         for iat_back in $iat_moved; do
             if [ "$iat_back" = "tree" ]; then
-                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
             else
-                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent"
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
             fi
         done
         rm -rf -- "$iat_stage"
         rmdir -- "$iat_old" 2>/dev/null
-        return 3
+        return "$iat_rc"
     fi
     if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
         # The new tree goes back to the stage, the previous entries back in
@@ -2848,8 +2858,17 @@ fi
 # the user (never by root by name in their directory); a record the user
 # changed can only refuse their own move.
 if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
+  # No record is nothing to compare (an installation older than the
+  # record); a record that cannot be read refuses, never reads as none.
   # shellcheck disable=SC2016
-  USER_RELEASE=$(as_user 'head -c 64 -- "$1/release_version" 2> /dev/null | head -n 1' "$USER_INSTALL_DIR" | tr -d '\r')
+  if ! USER_RELEASE=$(as_user 'if [ -e "$1/release_version" ] || [ -L "$1/release_version" ]; then
+      ur=$(head -c 64 -- "$1/release_version") || exit 1
+      printf "%s\n" "$ur" | head -n 1
+    fi' "$USER_INSTALL_DIR"); then
+    rm -f "$TARBALL_PATH"
+    exit_with_contact "Could not read the release of the user-level installation of $FROM_USER_NAME. Nothing was changed."
+  fi
+  USER_RELEASE=$(printf '%s' "$USER_RELEASE" | tr -d '\r')
   if is_release_version "$USER_RELEASE" && release_version_older "$AGENT_RELEASE_VERSION" "$USER_RELEASE"; then
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
       print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over the user-level ${USER_RELEASE}."
@@ -2903,14 +2922,23 @@ else
   # directory root's alone first).
   print_warning "Extracting agent to $INSTALL_DIR..."
   tree_rc=0
+  # No signal cuts the swap short: between moving the previous tree aside
+  # and putting the new one (or the previous one) in place, the host has
+  # neither. A move's own interrupt trap is armed again after it.
+  trap '' INT TERM HUP
   install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
+  if [ "$FROM_USER" = "1" ]; then
+    trap 'exit_with_contact "Interrupted."' INT TERM HUP
+  else
+    trap - INT TERM HUP
+  fi
   rm -f "$TARBALL_PATH"
   case "$tree_rc" in
     0) ;;
     1) exit_with_contact "Failed to extract agent" ;;
     2) exit_with_contact "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
     3) exit_with_contact "Could not set the owner or modes of the new agent, move it into place or link its launcher: any previous one was left in place." ;;
-    *) exit_with_contact "The launcher link ${INSTALL_DIR}/fivenines_agent could not be made, and any previous agent could not be put back." ;;
+    *) exit_with_contact "The new agent could not be put in place in ${INSTALL_DIR}, and any previous agent could not be put back." ;;
   esac
 
   # Restore SELinux label on the symlink (belt-and-suspenders with bulk restorecon)

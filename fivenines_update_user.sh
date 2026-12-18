@@ -486,7 +486,15 @@ refuse_older_release() {
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;

@@ -465,7 +465,15 @@ refuse_older_release() {
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -732,9 +740,9 @@ claim_install_dir() {
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
 # executable at the expected path, 3 when the new tree cannot be made root's,
 # moved into place or given its launcher link -- each of these with the
-# previous tree and launcher back where they were -- and 4 when the launcher
-# link cannot be made and the previous ones cannot be put back either (the
-# agent cannot start until a re-run). What remove_as_owner could not remove
+# previous tree and launcher back where they were -- and 4 when one of these
+# fails and the previous ones cannot be put back either (the agent cannot
+# start until a re-run). What remove_as_owner could not remove
 # is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
@@ -768,29 +776,31 @@ install_agent_tree() {
         fi
         if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
             if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                iat_rc=3
                 for iat_back in $iat_moved; do
                     if [ "$iat_back" = "tree" ]; then
-                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
                     fi
                 done
                 rm -rf -- "$iat_stage"
                 rmdir -- "$iat_old" 2>/dev/null
-                return 3
+                return "$iat_rc"
             fi
             iat_moved="$iat_moved $iat_entry"
         fi
     done
     if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        iat_rc=3
         for iat_back in $iat_moved; do
             if [ "$iat_back" = "tree" ]; then
-                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
             else
-                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent"
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
             fi
         done
         rm -rf -- "$iat_stage"
         rmdir -- "$iat_old" 2>/dev/null
-        return 3
+        return "$iat_rc"
     fi
     if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
         # The new tree goes back to the stage, the previous entries back in
@@ -1713,9 +1723,12 @@ if [ "$SYSTEM_TYPE" = "openrc" ]; then
 else
   SERVICE_DEFINITION=/etc/systemd/system/fivenines-agent.service
 fi
+# A link is kept as a link (cp -P); a copy that fails stops the update
+# here, before anything changed.
 PREVIOUS_DEFINITION=""
-if [ -f "$SERVICE_DEFINITION" ] && [ ! -L "$SERVICE_DEFINITION" ] \
-  && cp -p "$SERVICE_DEFINITION" "${WORK_DIR}/previous-definition"; then
+if [ -e "$SERVICE_DEFINITION" ] || [ -L "$SERVICE_DEFINITION" ]; then
+  cp -P -p "$SERVICE_DEFINITION" "${WORK_DIR}/previous-definition" \
+    || exit_with_error "Could not keep a copy of $SERVICE_DEFINITION. Nothing was changed and the agent is still running."
   PREVIOUS_DEFINITION="${WORK_DIR}/previous-definition"
 fi
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
@@ -1735,11 +1748,14 @@ fi
 # after the stop below that left the previous agent in place must not leave
 # the host unmonitored.
 restart_agent_and_exit() {
+  # Run once to the end, also when a signal's trap called it.
+  trap '' INT TERM HUP
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     # The previous definition back first, through a sibling renamed into
     # place (as install_verified_release_file lands one).
     if [ -n "$PREVIOUS_DEFINITION" ]; then
-      if cp -p "$PREVIOUS_DEFINITION" "${SERVICE_DEFINITION}.fivenines-old" \
+      if rm -f "${SERVICE_DEFINITION}.fivenines-old" \
+        && cp -P -p "$PREVIOUS_DEFINITION" "${SERVICE_DEFINITION}.fivenines-old" \
         && mv -f "${SERVICE_DEFINITION}.fivenines-old" "$SERVICE_DEFINITION"; then
         if command -v restorecon > /dev/null 2>&1; then
           restorecon "$SERVICE_DEFINITION" 2>/dev/null || true
@@ -1779,6 +1795,9 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 else
   print_warning "Skipping service stop (test mode)"
 fi
+# From the stop on, an interrupted update starts the agent again on what is
+# installed, never leaving it stopped.
+trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
 
 # if the home directory of user "fivenines" is /home/fivenines (which is the old location), migrate user's home directory to /opt/fivenines
 if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
@@ -1802,14 +1821,21 @@ tree_rc=0
 # putting the new one (or the previous one) in place, the host has neither.
 trap '' INT TERM HUP
 install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
-trap - INT TERM HUP
+if [ "$tree_rc" = "0" ]; then
+  # The new agent is in place: an interrupt from here starts it under the
+  # new definition, the previous one no longer applies.
+  PREVIOUS_DEFINITION=""
+  trap 'restart_agent_and_exit "The update was interrupted: the new agent is in place."' INT TERM HUP
+else
+  trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
+fi
 rm -f "$TARBALL_PATH"
 case "$tree_rc" in
         0) ;;
         1) restart_agent_and_exit "Failed to extract the agent: the previous one was left in place." ;;
         2) restart_agent_and_exit "No agent executable in the tarball at $AGENT_EXECUTABLE: the previous agent was left in place." ;;
         3) restart_agent_and_exit "Could not set the owner or modes of the new agent, move it into place or link its launcher: the previous one was left in place." ;;
-        *) exit_with_error "The launcher link ${INSTALL_DIR}/fivenines_agent could not be made, and the previous agent could not be put back: the agent cannot start. Re-run this update." ;;
+        *) exit_with_error "The new agent could not be put in place in ${INSTALL_DIR}, and the previous agent could not be put back: the agent cannot start. Re-run this update." ;;
 esac
 
 # Remove old wrapper script if it exists
@@ -1882,6 +1908,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 else
   print_warning "Skipping service restart (test mode)"
 fi
+trap - INT TERM HUP
 
 echo ""
 printf '%b\n' "${BLUE}===============================================================${NC}"
