@@ -1,0 +1,9 @@
+[Unit]
+Description=Five Nines agent updater: watch for an update request
+
+[Path]
+PathChanged=/etc/fivenines_agent/update_request
+Unit=fivenines-agent-updater.service
+
+[Install]
+WantedBy=multi-user.target

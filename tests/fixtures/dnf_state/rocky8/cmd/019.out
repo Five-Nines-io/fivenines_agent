@@ -1,0 +1,12 @@
+base-module(platform:el8)
+centos-release = 8.10-1.7.el8
+centos-release(upstream) = 8.10
+centos-release-eula = 8.10-1.7.el8
+config(rocky-release) = 8.10-1.7.el8
+redhat-release = 8.10-0.2
+redhat-release-eula = 8.10-0.2
+rocky-release = 8.10-1.7.el8
+rocky-release(upstream) = 8.10
+rocky-release-eula = 8.10-1.7.el8
+system-release = 8.10-1.7.el8
+system-release(releasever) = 8

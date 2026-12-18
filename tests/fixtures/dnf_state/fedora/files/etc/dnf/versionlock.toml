@@ -1,0 +1,11 @@
+version = "1.0"
+
+[[packages]]
+name = "curl"
+comment = "Added by 'versionlock add' command on 2026-12-18 14:49:44"
+
+[[packages.conditions]]
+key = "evr"
+comparator = "="
+value = "8.21.0-8.fc45"
+

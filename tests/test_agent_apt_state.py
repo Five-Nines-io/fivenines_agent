@@ -1,6 +1,6 @@
-"""Agent wiring of the apt state worker (agent #347): built and started only
-with a synchronizer, handed the tick's config, read once in --dry-run, and
-stopped at shutdown."""
+"""Agent wiring of the package state worker (agent #347, DNF.3): built and
+started only with a synchronizer, handed the tick's config, read once in
+--dry-run, and stopped at shutdown."""
 
 import sys
 from unittest.mock import MagicMock, patch
@@ -29,6 +29,7 @@ def _bare_agent(config, journald=True):
 
 def test_dry_run_config_requests_the_apt_state():
     assert _DRY_RUN_CONFIG.get("apt") is True
+    assert _DRY_RUN_CONFIG.get("dnf") is True
 
 
 def test_tick_hands_the_config_to_the_worker():
@@ -45,8 +46,8 @@ def test_tick_hands_the_config_to_the_worker():
 def test_dry_run_reads_once_into_the_tick_data(monkeypatch):
     seen = []
 
-    def payload(journal_readable):
-        seen.append(journal_readable)
+    def payload(journal_readable, config):
+        seen.append((journal_readable, config))
         return {"status": "ok", "hash": "h"}
 
     monkeypatch.setattr(agent_module, "dry_run_payload", payload)
@@ -54,8 +55,12 @@ def test_dry_run_reads_once_into_the_tick_data(monkeypatch):
     data = {}
     agent._handle_apt_state(data)
     assert data == {"apt_state": {"status": "ok", "hash": "h"}}
-    assert seen == [True]
+    assert seen == [(True, {"apt": True})]
     assert "apt_state" in agent._telemetry
+    # The dnf key alone asks for the read too (DNF.3).
+    agent = _bare_agent({"dnf": True})
+    agent._handle_apt_state(data)
+    assert seen[-1] == (True, {"dnf": True})
 
 
 def test_nothing_without_the_apt_key(monkeypatch):
@@ -86,7 +91,7 @@ def _construct_agent(tmp_path, synchronizer):
     ), patch(
         "fivenines_agent.agent.get_machine_id", return_value="machine"
     ), patch(
-        "fivenines_agent.agent.AptStateWorker"
+        "fivenines_agent.agent.PackageStateWorker"
     ) as worker_class:
         return Agent(), worker_class
 
@@ -153,7 +158,11 @@ def test_send_apt_state_posts_to_its_endpoint(mock_post):
 
 
 def test_worker_class_is_the_real_one():
-    assert agent_module.AptStateWorker is AptStateWorker
+    # The agent's import loaded the module: no import of our own after the
+    # libvirt mock.
+    package_state = sys.modules["fivenines_agent.package_state"]
+    assert agent_module.PackageStateWorker is package_state.PackageStateWorker
+    assert issubclass(package_state.PackageStateWorker, AptStateWorker)
 
 
 def test_a_host_switched_off_turns_the_worker_off():

@@ -1,0 +1,6 @@
+# The recorded host files keep their real paths (/usr/lib, /var, dnf.log):
+# the repository's ignore rules for build output must not drop them.
+!lib/
+!lib64/
+!var/
+!*.log

@@ -1,0 +1,177 @@
+{
+ "about": "The rocky9_vm_pending machine after its reboot: the running kernel is the new one (owner evr 5.14.0-741.37.1.el9_9), both releases still installed, reboot.required false.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  },
+  "rpm -q --provides rocky-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/rocky-extras.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/rocky.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n /lib/modules/5.14.0-741.37.1.el9_9.x86_64/vmlinuz": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/013.out"
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  }
+ },
+ "dirs": {
+  "/proc/1": 1797602240000000000
+ },
+ "empty": {
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/02aacc0ae77ac495ce21ebe06911a8222199d489d61d976f684d925d14a0c7e5-primary.xml.gz": 1797602143071600454,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/15df2f9011be9267a7103b28a4dd24f98e5b23e3855da61c78762f4230d3f5df-modules.yaml.xz": 1797602143021767120,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/1f84ae05a280d62a1e5a15049f25163e6d869626ba75ec36b2d4dbba0d292abc-filelists.xml.gz": 1797602143276350453,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/2929bbf89e7b7578edfd75180dd28b3a4dd1880e529d9d46a0e4742668446aa6-comps-AppStream.x86_64.xml": 1797602142916683788,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/fc3e40f99efd83ed526e7eb9081f2734cf7b5658ba65ebae5f224b341a61b3d7-updateinfo.xml.gz": 1797602143370600453,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/repomd.xml": 1797602142318683789,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/1ab33ae3505ead26bf43fd53398b1d922879a3e1c6d6a217a335e90da344da33-updateinfo.xml.gz": 1797602140457000000,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/370bd00fee648eb0ea5f1d817c5a113529ca57a3c0e073c37414ea0197752d6f-comps-BaseOS.x86_64.xml": 1797602140196000000,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/3fb64522baf764b420aeeaabd7bc203a076208741526f6c8cf2aa20a77d65f20-primary.xml.gz": 1797602140615000000,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/7390081a391b3d4415895371329e63e559d7578a2307109dabdae3fcb3dbd67f-filelists.xml.gz": 1797602140331000000,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/repomd.xml": 1797602139702000000,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/05a7de7d01c8a2aa13daeb799542a9a58db7451d8c5568263b601fcb3202a28a-filelists.xml.gz": 1797602146269600439,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/2feeebfb0dd43219f1c43f77652aca4b7ca4680de820200c59d6674ff4602176-primary.xml.gz": 1797602146258767106,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/repomd.xml": 1797602146206767106,
+  "/var/lib/rpm/rpmdb.sqlite": 1797602233000000000,
+  "/var/lib/rpm/rpmdb.sqlite-wal": 1797602233000000000
+ },
+ "files": {
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1662722473000000000
+  },
+  "/etc/dnf/vars/contentdir": {
+   "from": "files/etc/dnf/vars/contentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/infra": {
+   "from": "files/etc/dnf/vars/infra",
+   "mtime_ns": 1794529658000000000
+  },
+  "/etc/dnf/vars/rltype": {
+   "from": "files/etc/dnf/vars/rltype",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/sigcontentdir": {
+   "from": "files/etc/dnf/vars/sigcontentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/yum.repos.d/rocky-addons.repo": {
+   "from": "files/etc/yum.repos.d/rocky-addons.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-devel.repo": {
+   "from": "files/etc/yum.repos.d/rocky-devel.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-extras.repo": {
+   "from": "files/etc/yum.repos.d/rocky-extras.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-security.repo": {
+   "from": "files/etc/yum.repos.d/rocky-security.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky.repo": {
+   "from": "files/etc/yum.repos.d/rocky.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum/vars/contentdir": {
+   "from": "files/etc/yum/vars/contentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/yum/vars/infra": {
+   "from": "files/etc/yum/vars/infra",
+   "mtime_ns": 1794529658000000000
+  },
+  "/etc/yum/vars/rltype": {
+   "from": "files/etc/yum/vars/rltype",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/yum/vars/sigcontentdir": {
+   "from": "files/etc/yum/vars/sigcontentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/yum/vars/stream": {
+   "from": "files/etc/yum/vars/stream",
+   "mtime_ns": 1794319487000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797602239\n",
+   "mtime_ns": 0
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1794319486000000000
+  },
+  "/var/cache/dnf/appstream-25485261a76941d3/mirrorlist": {
+   "from": "files/var/cache/dnf/appstream-25485261a76941d3/mirrorlist",
+   "mtime_ns": 1797602142000000000
+  },
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/mirrorlist": {
+   "from": "files/var/cache/dnf/baseos-522ed8e2b2f761ff/mirrorlist",
+   "mtime_ns": 1797602139000000000
+  },
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/mirrorlist": {
+   "from": "files/var/cache/dnf/extras-90dfbd6ba528f77b/mirrorlist",
+   "mtime_ns": 1797602146000000000
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797602233000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797602268,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC"
+ },
+ "uname_release": "5.14.0-741.37.1.el9_9.x86_64",
+ "version": 4
+}

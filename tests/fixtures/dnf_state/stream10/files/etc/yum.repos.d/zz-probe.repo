@@ -1,0 +1,12 @@
+[deadprobe]
+name=Probe dead repository
+baseurl=https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/$basearch/
+enabled=1
+gpgcheck=0
+
+[dnsprobe]
+name=Probe mirror https://example.invalid/repo
+baseurl=https://dnf3-probe.invalid/repo/
+enabled=1
+gpgcheck=0
+exclude=probe-only*

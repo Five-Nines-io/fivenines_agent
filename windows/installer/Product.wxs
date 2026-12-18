@@ -20,6 +20,8 @@
       CreateServiceAccount.ps1).
     - Major upgrades are clean (UpgradeCode kept stable); uninstall removes
       the service, config dir, and logs.
+    - No repair (launch condition on REINSTALL, ARPNOREPAIR): a repair would
+      register the service again without its account.
 
   This file is WiX 5 syntax. The Windows CI runner (T14) builds the MSI with
   the WiX 5 toolset. Source variables:
@@ -70,6 +72,27 @@
          with that release's package, which uses it: StopAgentServiceForUpgrade
          below covers that one. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!-- No repair. A repair (msiexec /f, or Repair in Apps & Features)
+         runs InstallServices again, which registers the service again as
+         ServiceInstall below describes (demand-start, no account of its
+         own), while CreateServiceAccount, ConfigureServiceStart,
+         ConfigureServiceRecovery and StartAgentService run on a first
+         install or an upgrade only (NOT Installed): nothing would switch
+         the service back to its account and its delayed start.
+         REINSTALL is set by a repair alone: a first install, an upgrade
+         (this package's, and its removal of an earlier release, which runs
+         that release's own package), an uninstall (msiexec /x, Remove in
+         Apps & Features, the removal a later release's upgrade runs) and the
+         maintenance pass msiexec /i runs over this very version (the
+         bootstraps' same-version run) leave it empty. LaunchConditions runs
+         before anything is changed, and fails the repair with 1603 under
+         /qn. ARPNOREPAIR takes the Repair button out of Apps & Features.
+         Only the agents installed from this package on are covered: a
+         repair runs the installed release's own package. -->
+    <Launch Condition="NOT REINSTALL"
+            Message="Repairing the Fivenines Monitoring Agent is not supported. To install it again, run fivenines_uninstall.ps1 -KeepAccount, then fivenines_setup.ps1 -Token &lt;token&gt;." />
+    <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -464,7 +487,10 @@
              5. StartAgentService: now that the service account, TOKEN, and
                 WMI delegation are all in place, kick the service. Bootstraps
                 (fivenines_setup.ps1, fivenines_update.ps1) still call
-                Start-Service afterwards for idempotency. -->
+                Start-Service afterwards for idempotency, once they read
+                that the service runs as its own account (a run over this
+                very version never reaches these actions); otherwise they
+                make it demand-start and start nothing. -->
       <Custom Action="CreateServiceAccount" After="InstallServices" Condition="NOT Installed" />
       <Custom Action="WriteTokenAcl" After="CreateServiceAccount" Condition="NOT Installed" />
       <Custom Action="DelegateWmi" After="WriteTokenAcl" Condition="NOT Installed" />

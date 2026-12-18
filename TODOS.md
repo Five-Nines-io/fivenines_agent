@@ -220,7 +220,7 @@ while production read keys the agent never sent).
 
 ## P3: Narrow the SELinux net_admin grant to the privileged child (#144)
 
-`selinux/fivenines_agent.te` (v1.3) now grants `fivenines_agent_t`
+`selinux/fivenines_agent.te` (v1.3+, now v1.4) grants `fivenines_agent_t`
 `self:capability net_admin` plus a `netlink_generic_socket` rule, because
 `sudo` changes Unix credentials but NOT the SELinux domain: with
 `execute_no_trans`, the `wg` child stays confined as `fivenines_agent_t`, so

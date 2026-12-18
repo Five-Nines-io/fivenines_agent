@@ -1,0 +1,125 @@
+2026-12-18T13:55:39+0000 INFO --- logging initialized ---
+2026-12-18T13:55:39+0000 DDEBUG timer: config: 24 ms
+2026-12-18T13:55:39+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:55:39+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:55:39+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:55:39+0000 DDEBUG Installroot: /
+2026-12-18T13:55:39+0000 DDEBUG Releasever: 9
+2026-12-18T13:55:39+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:55:39+0000 DDEBUG Base command: makecache
+2026-12-18T13:55:39+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:55:39+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:55:39+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:55:39+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:55:39+0000 DEBUG extras: has expired and will be refreshed.
+2026-12-18T13:55:39+0000 DEBUG repo: downloading from remote: baseos
+2026-12-18T13:55:39+0000 DEBUG countme: no event for baseos: budget to spend: 2
+2026-12-18T13:55:41+0000 DEBUG baseos: using metadata from Fri 18 Dec 2026 05:43:00 AM UTC.
+2026-12-18T13:55:41+0000 DEBUG repo: downloading from remote: appstream
+2026-12-18T13:55:41+0000 DEBUG countme: event triggered for appstream: bucket 1
+2026-12-18T13:55:45+0000 DEBUG appstream: using metadata from Fri 18 Dec 2026 05:42:45 AM UTC.
+2026-12-18T13:55:45+0000 DEBUG repo: downloading from remote: extras
+2026-12-18T13:55:45+0000 DEBUG countme: no event for extras: budget to spend: 2
+2026-12-18T13:55:46+0000 DEBUG extras: using metadata from Fri 11 Dec 2026 08:08:53 PM UTC.
+2026-12-18T13:55:46+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:55:46+0000 DDEBUG timer: sack setup: 7642 ms
+2026-12-18T13:55:46+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:55:46+0000 INFO Metadata cache created.
+2026-12-18T13:55:46+0000 DDEBUG Cleaning up.
+2026-12-18T13:55:46+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:55:48+0000 INFO --- logging initialized ---
+2026-12-18T13:55:48+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:55:48+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:55:48+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:55:48+0000 DDEBUG Command: dnf -q check-update kernel-core 
+2026-12-18T13:55:48+0000 DDEBUG Installroot: /
+2026-12-18T13:55:48+0000 DDEBUG Releasever: 9
+2026-12-18T13:55:48+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:55:48+0000 DDEBUG Base command: check-update
+2026-12-18T13:55:48+0000 DDEBUG Extra commands: ['-q', 'check-update', 'kernel-core']
+2026-12-18T13:55:48+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: baseos
+2026-12-18T13:55:48+0000 DEBUG baseos: using metadata from Fri 18 Dec 2026 05:43:00 AM UTC.
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: appstream
+2026-12-18T13:55:48+0000 DEBUG appstream: using metadata from Fri 18 Dec 2026 05:42:45 AM UTC.
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: extras
+2026-12-18T13:55:48+0000 DEBUG extras: using metadata from Fri 11 Dec 2026 08:08:53 PM UTC.
+2026-12-18T13:55:48+0000 INFO Last metadata expiration check: 0:00:02 ago on Fri 18 Dec 2026 01:55:46 PM UTC.
+2026-12-18T13:55:48+0000 DDEBUG timer: sack setup: 197 ms
+2026-12-18T13:55:48+0000 DDEBUG Cleaning up.
+2026-12-18T13:55:48+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:55:48+0000 INFO --- logging initialized ---
+2026-12-18T13:55:48+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:55:48+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:55:48+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:55:48+0000 DDEBUG Command: dnf -y upgrade kernel kernel-core kernel-modules kernel-modules-core 
+2026-12-18T13:55:48+0000 DDEBUG Installroot: /
+2026-12-18T13:55:48+0000 DDEBUG Releasever: 9
+2026-12-18T13:55:48+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:55:48+0000 DDEBUG Base command: upgrade
+2026-12-18T13:55:48+0000 DDEBUG Extra commands: ['-y', 'upgrade', 'kernel', 'kernel-core', 'kernel-modules', 'kernel-modules-core']
+2026-12-18T13:55:48+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 9.9; generic; Linux.x86_64)'
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: baseos
+2026-12-18T13:55:48+0000 DEBUG baseos: using metadata from Fri 18 Dec 2026 05:43:00 AM UTC.
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: appstream
+2026-12-18T13:55:48+0000 DEBUG appstream: using metadata from Fri 18 Dec 2026 05:42:45 AM UTC.
+2026-12-18T13:55:48+0000 DEBUG repo: using cache for: extras
+2026-12-18T13:55:48+0000 DEBUG extras: using metadata from Fri 11 Dec 2026 08:08:53 PM UTC.
+2026-12-18T13:55:48+0000 INFO Last metadata expiration check: 0:00:02 ago on Fri 18 Dec 2026 01:55:46 PM UTC.
+2026-12-18T13:55:48+0000 DDEBUG timer: sack setup: 230 ms
+2026-12-18T13:55:48+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:55:48+0000 DEBUG ---> Package kernel.x86_64 5.14.0-741.37.1.el9_9 will be installed
+2026-12-18T13:55:48+0000 DEBUG ---> Package kernel-core.x86_64 5.14.0-741.37.1.el9_9 will be installed
+2026-12-18T13:55:48+0000 DEBUG ---> Package kernel-modules.x86_64 5.14.0-741.37.1.el9_9 will be installed
+2026-12-18T13:55:48+0000 DEBUG ---> Package kernel-modules-core.x86_64 5.14.0-741.37.1.el9_9 will be installed
+2026-12-18T13:55:48+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:55:48+0000 DDEBUG timer: depsolve: 31 ms
+2026-12-18T13:55:48+0000 INFO Dependencies resolved.
+2026-12-18T13:55:48+0000 INFO ================================================================================
+ Package                 Arch       Version                    Repository  Size
+================================================================================
+Installing:
+ kernel                  x86_64     5.14.0-741.37.1.el9_9      baseos     940 k
+ kernel-core             x86_64     5.14.0-741.37.1.el9_9      baseos      17 M
+Installing dependencies:
+ kernel-modules          x86_64     5.14.0-741.37.1.el9_9      baseos      41 M
+ kernel-modules-core     x86_64     5.14.0-741.37.1.el9_9      baseos      31 M
+
+Transaction Summary
+================================================================================
+Install  4 Packages
+
+2026-12-18T13:55:48+0000 INFO Total download size: 90 M
+2026-12-18T13:55:48+0000 INFO Installed size: 137 M
+2026-12-18T13:55:48+0000 INFO Downloading Packages:
+2026-12-18T13:55:51+0000 INFO --------------------------------------------------------------------------------
+2026-12-18T13:55:51+0000 INFO Total                                            29 MB/s |  90 MB     00:03     
+2026-12-18T13:55:52+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-18T13:55:52+0000 CRITICAL Importing GPG key 0x350D275D:
+ Userid     : "Rocky Enterprise Software Foundation - Release key 2022 <releng@rockylinux.org>"
+ Fingerprint: 21CB 256A E16F C54C 6E65 2949 702D 426D 350D 275D
+ From       : /etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9
+2026-12-18T13:55:52+0000 INFO Key imported successfully
+2026-12-18T13:55:52+0000 INFO Running transaction check
+2026-12-18T13:55:52+0000 INFO Transaction check succeeded.
+2026-12-18T13:55:52+0000 INFO Running transaction test
+2026-12-18T13:55:53+0000 INFO Transaction test succeeded.
+2026-12-18T13:55:53+0000 DDEBUG timer: transaction test: 583 ms
+2026-12-18T13:55:53+0000 INFO Running transaction
+2026-12-18T13:55:53+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-18T13:55:53+0000 DDEBUG RPM transaction start.
+2026-12-18T13:57:13+0000 DDEBUG RPM transaction over.
+2026-12-18T13:57:13+0000 DDEBUG timer: verify transaction: 47 ms
+2026-12-18T13:57:13+0000 DDEBUG timer: transaction: 80130 ms
+2026-12-18T13:57:13+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:57:13+0000 DEBUG Installed: kernel-5.14.0-741.37.1.el9_9.x86_64
+2026-12-18T13:57:13+0000 DEBUG Installed: kernel-core-5.14.0-741.37.1.el9_9.x86_64
+2026-12-18T13:57:13+0000 DEBUG Installed: kernel-modules-5.14.0-741.37.1.el9_9.x86_64
+2026-12-18T13:57:13+0000 DEBUG Installed: kernel-modules-core-5.14.0-741.37.1.el9_9.x86_64
+2026-12-18T13:57:13+0000 INFO Complete!
+2026-12-18T13:57:13+0000 DDEBUG Cleaning up.
+2026-12-18T13:57:13+0000 DDEBUG /var/cache/dnf/baseos-522ed8e2b2f761ff/packages/kernel-5.14.0-741.37.1.el9_9.x86_64.rpm removed
+2026-12-18T13:57:13+0000 DDEBUG /var/cache/dnf/baseos-522ed8e2b2f761ff/packages/kernel-modules-core-5.14.0-741.37.1.el9_9.x86_64.rpm removed
+2026-12-18T13:57:13+0000 DDEBUG /var/cache/dnf/baseos-522ed8e2b2f761ff/packages/kernel-core-5.14.0-741.37.1.el9_9.x86_64.rpm removed
+2026-12-18T13:57:13+0000 DDEBUG /var/cache/dnf/baseos-522ed8e2b2f761ff/packages/kernel-modules-5.14.0-741.37.1.el9_9.x86_64.rpm removed
+2026-12-18T13:57:13+0000 DDEBUG Plugins were unloaded.

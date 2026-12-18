@@ -305,8 +305,21 @@ else
   PERMS_OK=false
 fi
 
-# Check binary permissions (755)
-INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+# Check binary permissions (755). With the updater (a tarball carrying
+# updater/) the launcher names a release directory under releases/; without
+# it, the tree the installer unpacked in the install directory.
+launcher_target_ok() {
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+    "${INSTALL_DIR}/releases/"*"/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+  esac
+  return 1
+}
+if launcher_target_ok; then
+  INSTALLED_BINARY=$(readlink "$INSTALL_DIR/fivenines_agent")
+else
+  INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+fi
 if [ -f "$INSTALLED_BINARY" ]; then
   BIN_PERMS=$(stat -c '%a' "$INSTALLED_BINARY" 2>/dev/null || stat -f '%Lp' "$INSTALLED_BINARY" 2>/dev/null || echo "unknown")
   if [ "$BIN_PERMS" = "755" ]; then
@@ -420,14 +433,21 @@ else
     echo "  a link was written into the directory the launcher link named: $(ls -A "$LINK_DECOY_DIR")"
     LINKS_OK=false
   fi
-  if [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
-    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
+  if ! launcher_target_ok || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
     echo "  launcher link or install dir owner not as expected"
     LINKS_OK=false
   fi
-  # The same for the update, over an install directory an earlier release left.
+  # The same for the update, over an install directory an earlier release
+  # left: the directory and the agent tree the account's, a launcher link,
+  # and a link inside the tree to a directory of root's holding a file. The
+  # previous tree is deleted as the account, so that file stays.
   chown fivenines:fivenines "$INSTALL_DIR"
-  su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent'" \
+  if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
+    chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  fi
+  printf 'untouched' > "$LINK_DECOY_DIR/keep"
+  su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent' \
+      && mkdir -p '$INSTALL_DIR/$BINARY_NAME/sub' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/$BINARY_NAME/sub/decoy'" \
     > /dev/null 2>&1 || LINKS_OK=false
   make_tarball
   if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/relink_update_output" 2>&1; then
@@ -435,10 +455,31 @@ else
     cat "${OUTPUT_DIR}/relink_update_output" 2>/dev/null || true
     LINKS_OK=false
   fi
-  if [ -n "$(ls -A "$LINK_DECOY_DIR")" ] \
-    || [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
+  if [ "$(ls -A "$LINK_DECOY_DIR")" != "keep" ] \
+    || ! launcher_target_ok \
     || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
-    echo "  the update followed the launcher link, or left the install dir to the account"
+    echo "  the update followed a link, or left the install dir to the account"
+    LINKS_OK=false
+  fi
+  # The new tree is root's throughout, and nothing of the previous one (or of
+  # the stage it was unpacked in) is left beside it.
+  for _left in "$INSTALL_DIR"/.fivenines-*; do
+    if [ -e "$_left" ]; then
+      echo "  left in the install directory: $_left"
+      LINKS_OK=false
+    fi
+  done
+  # The tree the launcher names: with the updater, a release directory (the
+  # account's legacy tree then stays until a commit outside test mode, which
+  # runs the updater with --no-service and so prunes nothing).
+  NEW_TREE="$INSTALL_DIR/$BINARY_NAME"
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/releases/"*)
+      NEW_TREE=$(dirname "$(dirname "$(readlink "$INSTALL_DIR/fivenines_agent")")")
+      ;;
+  esac
+  if command -v find > /dev/null 2>&1 && [ -n "$(find "$NEW_TREE" ! -user 0 2>/dev/null)" ]; then
+    echo "  the new agent tree holds files that are not root's"
     LINKS_OK=false
   fi
   if [ "$LINKS_OK" = true ]; then
@@ -466,7 +507,7 @@ elif FIVENINES_AGENT_SHA256="$BAD_SHA256" timeout 120 sh "${SCRIPTS_DIR}/fivenin
   echo "--- mismatch output ---"
   cat "${OUTPUT_DIR}/mismatch_output" 2>/dev/null || true
   echo "--- end output ---"
-elif [ ! -f "$INSTALLED_BINARY" ]; then
+elif ! launcher_target_ok || [ ! -f "$(readlink "$INSTALL_DIR/fivenines_agent")" ]; then
   record_result "checksum-mismatch" "FAIL" "aborted but destroyed the existing install"
 elif ! grep -q "Checksum mismatch" "${OUTPUT_DIR}/mismatch_output" 2>/dev/null; then
   record_result "checksum-mismatch" "FAIL" "aborted for some other reason than the digest"
@@ -539,10 +580,10 @@ printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
 if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.sh" > "${OUTPUT_DIR}/uninstall_output" 2>&1; then
   # Verify cleanup
-  if [ ! -e "/etc/fivenines_agent" ] && ! id fivenines > /dev/null 2>&1; then
+  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && ! id fivenines > /dev/null 2>&1; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
-    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent or the fivenines user left behind"
+    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines or the fivenines user left behind"
     echo "--- uninstall output ---"
     cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
     echo "--- end output ---"

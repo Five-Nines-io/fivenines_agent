@@ -1,5 +1,7 @@
 """Tests for packages_sync() standalone function."""
 
+import hashlib
+import os
 from unittest.mock import MagicMock, mock_open, patch
 
 from fivenines_agent.packages import get_packages_hash, packages_sync
@@ -237,18 +239,19 @@ def test_rhel_host_sends_nothing_when_rpm_output_is_untrustworthy(
 
 
 # The Debian-family half of the RHEL pair above. Shape-accurate
-# `dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n'` output from
+# `dpkg-query -W -f 'R\t${db:Status-Status}\t${Package}\t${Version}\n'` output
+# (records without the Source column #3251 added, which the reader still reads) from
 # an Ubuntu 24.04 host: two live kernel ABIs, a removed-but-not-purged third
 # one, a config-files row from an `apt remove nginx-common`, and a package
 # caught mid-apt-run in triggers-pending.
 UBUNTU_DPKG_QUERY_OUTPUT = (
-    "installed\tbash\t5.2.21-2ubuntu4\n"
-    "config-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
-    "installed\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
-    "config-files\tnginx-common\t1.24.0-2ubuntu7\n"
-    "triggers-pending\tman-db\t2.12.0-4build2\n"
-    "installed\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
-    "installed\topenssl\t3.0.13-0ubuntu3.4\n"
+    "R\tinstalled\tbash\t5.2.21-2ubuntu4\n"
+    "R\tconfig-files\tlinux-image-6.8.0-31-generic\t6.8.0-31.31\n"
+    "R\tinstalled\tlinux-image-6.8.0-51-generic\t6.8.0-51.52\n"
+    "R\tconfig-files\tnginx-common\t1.24.0-2ubuntu7\n"
+    "R\ttriggers-pending\tman-db\t2.12.0-4build2\n"
+    "R\tinstalled\tlinux-image-6.8.0-45-generic\t6.8.0-45.45\n"
+    "R\tinstalled\topenssl\t3.0.13-0ubuntu3.4\n"
 )
 
 
@@ -270,7 +273,7 @@ def test_debian_host_posts_only_packages_whose_files_are_on_disk(
         "/usr/bin/dpkg-query" if cmd == "dpkg-query" else None
     )
     mock_run.return_value = MagicMock(
-        returncode=0, stdout=UBUNTU_DPKG_QUERY_OUTPUT
+        returncode=0, stdout=UBUNTU_DPKG_QUERY_OUTPUT.encode()
     )
     os_release = 'NAME="Ubuntu"\nID="ubuntu"\nVERSION_ID="24.04"\n'
     send_fn = MagicMock(return_value={"status": "ok", "changed": True})
@@ -294,6 +297,58 @@ def test_debian_host_posts_only_packages_whose_files_are_on_disk(
     )
 
 
+_DEBIAN_13_DPKG_QUERY_OUTPUT = os.path.join(
+    os.path.dirname(__file__), "fixtures", "dpkg_source_identity", "dpkg-query.out"
+)
+
+
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.is_windows", return_value=False)
+@patch("fivenines_agent.packages.shutil.which")
+@patch("fivenines_agent.packages.get_clean_env", return_value={})
+@patch("fivenines_agent.packages.subprocess.run")
+def test_debian_13_host_posts_the_source_of_binaries_versioned_unlike_it(
+    mock_run, mock_env, mock_which, mock_is_windows, mock_dry
+):
+    """The exact /packages body of a Debian 13 host (#3251), from Debian 13's
+    own dpkg-query output (tests/fixtures/dpkg_source_identity). libldb2 is
+    2:2.11.0+samba4.22.11... built from samba 2:4.22.11..., and OSV's advisories
+    name samba and its versions: the pair is what lets the server compare the
+    right numbers. A package whose Source cannot be read is still sent, without
+    one. The hash line of a package carrying a pair carries it too, as the
+    server recomputes it."""
+    mock_which.side_effect = lambda cmd: (
+        "/usr/bin/dpkg-query" if cmd == "dpkg-query" else None
+    )
+    with open(_DEBIAN_13_DPKG_QUERY_OUTPUT, "rb") as f:
+        mock_run.return_value = MagicMock(returncode=0, stdout=f.read())
+    os_release = 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="13"\n'
+    send_fn = MagicMock(return_value={"status": "ok", "changed": True})
+
+    with patch("builtins.open", mock_open(read_data=os_release)):
+        packages_sync({"enabled": True, "packages": PACKAGES_CONFIG}, send_fn)
+
+    body = send_fn.call_args[0][0]
+    assert body["distro"] == "debian:13"
+    by_name = {p["name"]: p for p in body["packages"]}
+    assert by_name["libldb2"] == {
+        "name": "libldb2",
+        "version": "2:2.11.0+samba4.22.11+dfsg-0+deb13u3",
+        "source_name": "samba",
+        "source_version": "2:4.22.11+dfsg-0+deb13u3",
+    }
+    assert by_name["openssl"] == {"name": "openssl", "version": "3.5.9-1~deb13u1"}
+    assert by_name["vendor-agent"] == {"name": "vendor-agent", "version": "2.0-1"}
+    assert [p["name"] for p in body["packages"]] == sorted(by_name)
+    content = "".join(
+        f"{p['name']}={p['version']}"
+        + (f"\t{p['source_name']}={p['source_version']}" if "source_name" in p else "")
+        + "\n"
+        for p in body["packages"]
+    )
+    assert body["packages_hash"] == hashlib.sha256(content.encode()).hexdigest()
+
+
 @patch("fivenines_agent.packages.dry_run", return_value=False)
 @patch("fivenines_agent.packages.is_windows", return_value=False)
 @patch("fivenines_agent.packages.shutil.which")
@@ -312,7 +367,7 @@ def test_debian_host_sends_nothing_when_dpkg_output_is_untrustworthy(
     )
     mock_run.return_value = MagicMock(
         returncode=0,
-        stdout="installed\tbash\t5.2.21-2\nreinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
+        stdout=b"R\tinstalled\tbash\t5.2.21-2\nR\treinstreq\topenssl\t3.0.13-0ubuntu3.4\n",
     )
     send_fn = MagicMock()
 

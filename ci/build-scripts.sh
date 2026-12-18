@@ -44,8 +44,8 @@ verification_preflight verify_from_manifest verify_agent_tarball"
 # the one above, which would report it "MISSING" from the user scripts that
 # have no business installing a service at all. The --with-sudoers helpers
 # are system-only for the same reason: they write a root-read sudoers file.
-SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
-sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules"
+SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree remove_previous_agent_tree remove_as_owner root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
+sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules install_updater_files restore_updater_files active_updater_version restore_legacy_launcher start_updater_units"
 
 ALL_SCRIPTS="$SCRIPT_DIR/fivenines_setup.sh \
 $SCRIPT_DIR/fivenines_update.sh \
@@ -113,6 +113,11 @@ done
 # shellcheck disable=SC2086
 check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS
 
+# The system uninstaller removes what the fivenines account owns in
+# /etc/fivenines_agent and /opt/fivenines the same way the installers remove
+# a previous agent tree: as that account, never by a root walk of it.
+check_function_in remove_as_owner "$SCRIPT_DIR/fivenines_uninstall.sh"
+
 # Functions the verification chain DEPENDS on but which cannot be canonical:
 # download_with_fallback and download_release_file fetch with wget in the
 # system scripts and through download_file (wget or curl) in the user scripts.
@@ -176,6 +181,23 @@ for script in fivenines_update.sh fivenines_setup_user.sh; do
 done
 check_function_pair cleanup_on_exit \
     "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_update.sh"
+
+# The updater (fivenines_updater.sh) runs as root on what mirrors serve: it
+# carries the installers' own verification chain, the architecture mapping,
+# the root-only path checks and the setup lock (one update at a time, manual
+# or automatic), which must not drift from theirs.
+UPDATER_FUNCTIONS="detect_libc select_agent_binary make_work_dir compute_sha256 \
+sha256_from_sums verify_sha256 release_signing_pubkey verify_sums_signature \
+is_release_version release_version_older root_only_path root_only_chain remove_as_owner"
+for func in $UPDATER_FUNCTIONS; do
+    check_function_in "$func" "$SCRIPT_DIR/fivenines_updater.sh"
+done
+check_function_pair setup_lock_script \
+    "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_updater.sh"
+# The system uninstaller takes it too: an update running is not removed from
+# under itself.
+check_function_pair setup_lock_script \
+    "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_uninstall.sh"
 
 # Constants two scripts must agree on, each a whole line. STATE_FILES and
 # STATE_FILE_MAX: what fivenines_setup.sh --from-user and
