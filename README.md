@@ -670,7 +670,8 @@ agent whose version cannot be read is refused unless
 (`msiexec /f`, or Repair in Apps & Features, is refused); to reinstall, run
 `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1 -Token
 <token>`. The bootstraps never start a service that is not registered to run
-as its own account: they set it to manual start and exit 1.
+as its own account: they set it to manual start and exit 1 (with msiexec's
+own exit code when msiexec failed).
 
 From **v1.18.1** this covers the **startup definitions** as well as the agent
 tarball: the systemd unit, the Alpine/OpenRC init script and the UNRAID boot
