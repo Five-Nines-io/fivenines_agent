@@ -896,13 +896,14 @@ class _JbodPairs:
 
     def _contradicted(self, sd, mega, now, hosts, proven, complete):
         """Whether this pass shows a merged pair is not one disk: sysfs puts
-        the sdX on another host, the controller was read whole and the pair
-        is not proven, or a read this pass found another identity than its
-        twin's last one."""
+        the sdX on another host, the controller was read whole with the twin
+        among its disks and the pair is not proven, or a read this pass found
+        another identity than its twin's last one. A controller read whole
+        without the twin (the scan left it out) proves nothing about it."""
         bus = _megaraid_bus(mega)
         if hosts is not None and hosts.get(sd) not in (None, bus):
             return True
-        if bus in complete and (sd, mega) not in proven:
+        if bus in complete and mega in now and (sd, mega) not in proven:
             return True
         return (sd in now or mega in now) and self._differ(sd, mega)
 
@@ -959,7 +960,11 @@ class _JbodPairs:
         the sdX read when the scan lists no disk behind it (a known limit,
         since nothing remembered survives a restart; holding every /dev/sdX
         of a MegaRAID host instead would hold a disk whose scan never lists
-        its twin for good)."""
+        its twin for good). The hold lasts as long as a disk that may be the
+        twin gets no verdict, so a controller disk whose read always fails
+        keeps a possible twin's PASSED out of the payload for the life of
+        the process (requirement 1: the sdX path alone never clears what the
+        other path may have found)."""
         e = shipped[sd]
         verdict = _verdict(e)
         host = hosts.get(sd) if hosts else None

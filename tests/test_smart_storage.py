@@ -3582,6 +3582,28 @@ def test_after_a_restart_an_sdx_ships_no_passed_until_its_twin_was_read(monkeypa
     assert ("sdb", "PASSED") in host.run(_jbod_reads(m0=READ_FAILED))
 
 
+def test_a_pair_stays_when_the_scan_leaves_out_its_twin_but_lists_others(
+    monkeypatch,
+):
+    """Value: protects=a merged pair whose controller disk the scan leaves out
+    for a pass stays merged with its FAILED, although every other disk behind
+    that controller and every /dev/sdX on its host is read whole; fails_when=
+    a controller read whole without the twin counts as disproving the pair
+    (sdb ships its own PASSED, the FAILED found behind the controller is lost
+    and comes back on the next merge: flapping); why_new=#385 requirement 1
+    and stable pairing (ship red team); seam=list_storage_devices;
+    no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    assert ("sdb", "FAILED!") in host.run(_jbod_reads(m0=FAILED_SATA_SSD))
+    without_twin = "".join(
+        line for line in JBOD_SCAN.splitlines(True) if "megaraid,0" not in line
+    )
+
+    shipped = host.run(scan_text=without_twin)
+
+    assert ("sdb", "FAILED!") in shipped and ("sdc", "PASSED") in shipped
+
+
 @pytest.mark.parametrize(
     "sysfs",
     [mock.Mock(side_effect=OSError("EIO")), lambda name: None],
