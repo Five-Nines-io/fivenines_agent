@@ -458,7 +458,7 @@ as `LocalSystem` and never as an administrator:
 #### Windows-specific collectors
 
 Core metrics (CPU, memory, disk I/O, network, partitions, ports, processes) and
-every HTTP-based application integration behave the same as on Linux. Four
+every HTTP-based application integration behave the same as on Linux. Five
 things differ:
 
 - **Disk health** (the Windows counterpart to SMART) reads `MSFT_PhysicalDisk`
@@ -1373,7 +1373,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | Windows disk health | WMI `root\Microsoft\Windows\Storage` read access (delegated by the MSI); reliability counters (temperature, wear) need an administrator account |
 | Windows services | Service Control Manager connect + enumerate access; a service whose security settings deny the account the status read is left out of the list |
 | Windows software inventory | `HKLM\...\Uninstall` registry read access |
-| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` COM object, the WindowsUpdateClient Operational log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
+| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
 
 ### Capabilities by Permission Level
 
