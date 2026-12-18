@@ -853,6 +853,7 @@ remove_as_owner() {
     # this waits for rm. No variable of root's environment but PATH reaches
     # that process.
     command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
     env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
         < /dev/null > /dev/null 2>&1
     rmdir -- "$rao_path" 2>/dev/null

@@ -3938,6 +3938,7 @@ printf 'not a tarball' > "$ROOTDIRS/bad.tar.gz"
 # holds, where the launcher points, whether the old file is gone, the chown
 # calls made (the stage's random name as X), what is left of the stage and
 # holder directories, and the su calls made.
+# shellcheck disable=SC2030,SC2031
 tree_run() {
   (
     # shellcheck disable=SC2317,SC2329
@@ -4031,6 +4032,7 @@ check "the tarball is unpacked into the stage without the archive's owners (tar 
 # remove_as_owner on a root tree holding a directory the account owns (the
 # uninstaller's /opt/fivenines after an update from an earlier release): the
 # root parts are removed by root, the account's directory as the account.
+# shellcheck disable=SC2030,SC2031
 rao_run() {
   (
     # shellcheck disable=SC2317,SC2329
@@ -4224,6 +4226,7 @@ check "the UNRAID boot removes a MACHINE_ID link when flash has none, never foll
 # Runs one round of the read-back with TOKEN a link to a secret and
 # MACHINE_ID the file $1 makes; prints flash's TOKEN and MACHINE_ID and the
 # accounts su ran as.
+# shellcheck disable=SC2030,SC2031
 unraid_readback_run() {
   (
     PATH="$ROOTDIRS/ubbin:$PATH"
