@@ -29,6 +29,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURES="$ROOT/tests/fixtures/pve_ceph"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# The PATH each case's subshell runs with, built once here: a subshell that
+# read $PATH after another one set it would read the caller's, not the
+# other's (shellcheck SC2030/SC2031).
+STUB_PATH="$WORK/stubs:$PATH"
+UPDATER_PATH="$WORK/svcstubs:$STUB_PATH"
 
 sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_common.sh" > "$WORK/fn.sh"
 
@@ -135,7 +140,7 @@ run_case() {
       fi
       command mktemp "$@"
     }
-    PATH="$WORK/stubs:$PATH"
+    PATH="$STUB_PATH"
     PROBE_LOG="$CASE/probe.log"
     TMPDIR="$CASE/tmp"
     mkdir -p "$TMPDIR"
@@ -603,7 +608,7 @@ run_restart() {
     (cd "$CASE/dir" && setup_case)
   fi
   (
-    PATH="$WORK/svcstubs:$WORK/stubs:$PATH"
+    PATH="$UPDATER_PATH"
     PROBE_LOG="$CASE/probe.log"
     TMPDIR="$CASE/tmp"
     # Never 0, whoever runs the tests: as root, id -u would make the
