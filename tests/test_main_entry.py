@@ -49,9 +49,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture(autouse=True)
 def _private_config_dir(monkeypatch, tmp_path):
-    """start() takes agent.lock in the config directory: keep it here."""
+    """start() takes agent.lock in agent.CONFIG_DIR (read when the agent
+    module was imported): keep it in this test's directory, never the host's
+    /etc/fivenines_agent, and release it after the test, since a second flock
+    of the same file in this process would wait LOCK_WAIT."""
+    import fivenines_agent.agent as agent_module
+
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(agent_module, "CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(main_module, "_agent_lock", None)
+    yield
+    if isinstance(main_module._agent_lock, int):
+        os.close(main_module._agent_lock)
 
 
 # --- cli.parse_args / cli.get_args ----------------------------------------
@@ -554,14 +563,18 @@ def _start_with(monkeypatch, args, lock_state):
     return agent_cls, acquire
 
 
+# A stand-in for the lock descriptor (never an int the fixture would close).
+LOCK = object()
+
+
 def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     agent_cls, acquire = _start_with(
-        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", 7)
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
     )
 
     def acquire_before_the_agent(*_args, **_kwargs):
         agent_cls.assert_not_called()
-        return "held", 7
+        return "held", LOCK
 
     acquire.side_effect = acquire_before_the_agent
     handlers = []
@@ -583,7 +596,7 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     # The directory the agent's other state files use, with a bounded wait.
     acquire.assert_called_once_with(CONFIG_DIR, wait=LOCK_WAIT)
     agent_cls.return_value.run.assert_called_once_with()
-    assert main_module._agent_lock == 7
+    assert main_module._agent_lock is LOCK
 
 
 def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
