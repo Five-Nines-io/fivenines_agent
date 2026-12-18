@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -315,6 +316,20 @@ def test_event_record_reads_the_rendered_xml():
     assert wu.event_record(xml.replace("SystemTime", "X"))["time"] is None
     assert wu.event_record(xml.replace("<EventRecordID>37</EventRecordID>", "")) is None
     assert wu.event_record(None) is None
+    # Value: protects=an EventID carrying attributes (Qualifiers) and attributes
+    # in double quotes read like Windows' usual rendering; fails_when=a pattern
+    # is narrowed to the bare single-quoted form and every such event is lost;
+    # why_new=the XML above has neither spelling; seam=none; no_claim=that
+    # EvtRender emits these spellings for this channel (hand-written XML)
+    spelled = (
+        xml.replace("<EventID>25<", "<EventID Qualifiers='0'>25<")
+        .replace(
+            "SystemTime='2026-12-18T18:31:31.1246775Z'",
+            'SystemTime="2026-12-18T18:31:31.1246775Z"',
+        )
+        .replace("<Data Name='errorCode'>", '<Data Name="errorCode">')
+    )
+    assert wu.event_record(spelled) == wu.event_record(xml)
 
 
 def test_requested_only_by_the_top_level_key():
@@ -543,20 +558,63 @@ def test_never_is_null_for_windows_own_dates():
 
 
 def test_events_without_a_service_or_a_time():
+    # Value: protects=services are ordered by id with the null service id last
+    # (the payload's order, which the hash covers); fails_when=the sort key is
+    # simplified and None sorts first or raises (events null); why_new=no other
+    # test mixes a null service id with a real one; seam=none; no_claim=none
+    # beyond protects
     inputs = _inputs()
     inputs["operational"]["records"] = [
+        _event(10, 26, "2026-12-18T18:10:00Z", updateCount="3", serviceGuid=WU),
         _event(9, 26, "2026-12-18T18:00:00Z", updateCount="x"),
         _event(8, 25, None, errorCode="0x1"),
         _event(7, 25, "2026-12-18T17:00:00Z", errorCode="junk", serviceGuid="nope"),
     ]
     events = _collect(inputs)["scans"]["events"]
-    assert events["records"] == 3
-    [service] = events["services"]
+    assert events["records"] == 4
+    microsoft, service = events["services"]
+    assert microsoft["service_id"] == WU
+    assert microsoft["last_success"] == {"age_s": int(NOW - 1797617400), "found": 3}
     assert service["service_id"] is None
     assert service["last_success"] == {"age_s": int(NOW - 1797616800), "found": None}
     assert service["last_failure"]["hresult"] is None
     # The failure is older than the success: no streak.
     assert service["failure_streak_age_s"] is None
+
+
+def _ago(seconds):
+    moment = datetime.fromtimestamp(NOW - seconds, tz=timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.0Z")
+
+
+def test_the_failure_streak_starts_at_the_oldest_failure_since_the_last_success():
+    # Value: protects=failure_streak_age_s is the age of the OLDEST failure
+    # since the newest success, or of the oldest failure read when there is no
+    # success (S-A5); fails_when=it keeps the newest failure, or counts one
+    # older than the success; why_new=every other test and recorded scenario
+    # has at most one failure before a success; seam=none; no_claim=none
+    # beyond protects
+    inputs = _inputs()
+    wu_guid, wsus_guid = "{%s}" % WU, "{%s}" % WSUS
+    inputs["operational"]["records"] = [
+        _event(9, 25, _ago(30), errorCode="0x8024401c", serviceGuid=wsus_guid),
+        _event(8, 25, _ago(60), errorCode="0x8024402c", serviceGuid=wu_guid),
+        _event(7, 25, _ago(90), errorCode="0x8024401c", serviceGuid=wsus_guid),
+        _event(6, 25, _ago(120), errorCode="0x8024402f", serviceGuid=wu_guid),
+        _event(5, 25, _ago(150), errorCode="0x8024401c", serviceGuid=wsus_guid),
+        _event(4, 26, _ago(180), updateCount="1", serviceGuid=wu_guid),
+        _event(3, 25, _ago(240), errorCode="0x80072ee2", serviceGuid=wu_guid),
+    ]
+    wsus, microsoft = _collect(inputs)["scans"]["events"]["services"]
+    assert microsoft["last_failure"] == {"age_s": 60, "hresult": "0x8024402C"}
+    assert microsoft["last_success"] == {"age_s": 180, "found": 1}
+    assert microsoft["failure_streak_age_s"] == 120
+    assert microsoft["failures_24h"] == 3 and microsoft["successes_24h"] == 1
+    # No success in the log: the streak runs from the oldest failure read.
+    assert wsus["last_success"] is None
+    assert wsus["last_failure"] == {"age_s": 30, "hresult": "0x8024401C"}
+    assert wsus["failure_streak_age_s"] == 150
+    assert wsus["failures_24h"] == 3
 
 
 def test_caps_name_what_they_cut():
@@ -1196,6 +1254,15 @@ def test_worker_wakes_on_the_windows_update_key_only():
     assert worker._config == {"windows_update": True, "apt_state_hash": "h"}
     worker.update({}, False)
     assert not worker._enabled
+    # Value: protects=a key turned off then on again reads at once (the
+    # schedule reset and a wake), not an hour after the last read;
+    # fails_when=the re-enable leaves _next_run or the wake count alone;
+    # why_new=the lines above enable only once; seam=none; no_claim=the
+    # thread's own wait (AptStateWorker.run, tested with apt)
+    worker._next_run = time.monotonic() + 3600
+    worker.update({"windows_update": True}, False)
+    assert worker._enabled and worker._next_run == 0.0
+    assert worker._wakes == 2 and worker._wake.is_set()
 
 
 def test_worker_unavailable_once_a_day(monkeypatch):
