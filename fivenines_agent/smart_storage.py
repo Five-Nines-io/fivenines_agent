@@ -950,7 +950,8 @@ class _JbodPairs:
         whole). A controller is read whole when every disk behind it and
         every /dev/sdX on its SCSI host (but the virtual disks smartctl
         refuses) was read with an identity this pass; nothing is proven
-        without sysfs naming the host of every /dev/sdX listed."""
+        without sysfs naming the host of every /dev/sdX listed, and nothing
+        by a serial unless every disk there was read with one."""
         if (
             not megas
             or hosts is None
@@ -974,9 +975,13 @@ class _JbodPairs:
             if not all(name in now for name in behind + beside):
                 continue
             complete.add(bus)
+            # A serial proves a pair only when this pass read the serial of
+            # every disk there: one read without it may hold it too.
+            known = all(now[name][1] for name in behind + beside)
+            by_serial = serials if known else Counter()
             for mega in behind:
                 candidates[mega] = [
-                    sd for sd in beside if _same(now[sd], now[mega], wwns, serials)
+                    sd for sd in beside if _same(now[sd], now[mega], wwns, by_serial)
                 ]
         # A pair is proven when each is the other's only match: an sdX two
         # controller disks would each be one drive with (a WWN match beside

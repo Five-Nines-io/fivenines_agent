@@ -4211,6 +4211,34 @@ def test_a_controller_id_now_failing_on_another_drive_settles_the_first(
         assert "FAIL" in shipped["sdc"]
 
 
+def test_a_serial_proves_no_pair_while_a_disk_there_was_read_without_one(
+    monkeypatch,
+):
+    """Value: protects=a serial match between /dev/sdb and a controller disk
+    proves nothing while another disk behind that controller was read with
+    its WWN but no serial (it may hold that serial: the real twin), so after
+    a restart sdb is neither merged with the namesake nor released; fails_when=
+    the serial counts of this pass ignore the disk read without its serial
+    and sdb merges with the other drive and ships its PASSED; why_new=#385
+    requirement 3 (ship Codex third verification, finding 1); seam=
+    run_privileged; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    namesake = RAID_MEMBER.replace("TESTSERIAL000011", "TESTSERIAL000001")
+    assert ("sdb", None) in host.run(_jbod_reads(m0=INFO_ONLY_SATA, m2=namesake))
+
+    shipped = host.run(
+        _jbod_reads(
+            sdb=_drop(SATA_TWIN, "LU WWN Device Id"),
+            m0=_drop(INFO_ONLY_SATA, "Serial Number"),
+            m2=namesake,
+        )
+    )
+
+    names = [name for name, _ in shipped]
+    assert "bus0-megaraid2" in names
+    assert ("sdb", None) in shipped
+
+
 def test_a_failed_version_probe_replays_no_earlier_identification(monkeypatch):
     """Value: protects=once identification cannot probe smartctl, its
     deferred passes send nothing, not the disks an earlier refresh listed;
