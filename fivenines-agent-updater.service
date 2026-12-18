@@ -1,0 +1,26 @@
+[Unit]
+Description=Five Nines agent updater
+Documentation=https://github.com/Five-Nines-io/fivenines_agent
+Wants=network-online.target
+After=network-online.target
+
+# One run: reconcile an interrupted update, then act on the request the agent
+# relayed (/etc/fivenines_agent/update_request), if any and if automatic
+# updates are on (/etc/fivenines_updater.conf). Started by
+# fivenines-agent-updater.path when the request changes and by
+# fivenines-agent-updater.timer every hour. Runs as root: it verifies every
+# release against the signed SHA256SUMS before it lands, and reads the agent's
+# files as the agent account.
+#
+# To turn automatic updates off (the server can never turn them back on):
+#   sudo /usr/local/libexec/fivenines/fivenines_updater.sh --disable
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/libexec/fivenines/fivenines_updater.sh --once
+# A download (at most 25 minutes) and the health check of the new version
+# (at most an hour). A run stopped meanwhile resumes from its journal.
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+UMask=0022

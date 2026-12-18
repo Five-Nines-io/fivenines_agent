@@ -1,0 +1,59 @@
+"""Every reason the Linux updater writes is named by the agent_update contract.
+
+The server's rollout gate reads last.reason (which reasons count as release
+failures), so a reason the updater writes must be in the vocabulary the
+shared fixture documents (payload_contract.last).
+"""
+
+import json
+import os
+import re
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+with open(os.path.join(_ROOT, "fivenines_updater.sh")) as _f:
+    UPDATER = _f.read()
+
+with open(
+    os.path.join(_ROOT, "tests", "fixtures", "agent_update_contract_payload.json")
+) as _f:
+    CONTRACT = json.load(_f)["payload_contract"]["last"]
+
+# A case arm (`answer) J_REASON=api_error ;;`) ends with ;;, so an
+# assignment may be followed by it.
+_PATTERNS = [
+    r'FAIL_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
+    r'J_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
+    r'refuse "\$TARGET" "\$hr_live" ([a-z][a-z_]*)$',
+    r'last_record "\$J_TARGET" "\$J_FROM" failed ([a-z][a-z_]*)$',
+]
+
+
+def _updater_reasons():
+    reasons = set()
+    for line in UPDATER.splitlines():
+        for pattern in _PATTERNS:
+            match = re.search(pattern, line.strip())
+            if match:
+                reasons.add(match.group(1))
+    return reasons
+
+
+def test_the_updater_writes_the_reasons_the_server_gates_on():
+    assert {
+        "check_imports",
+        "migration_hook",
+        "version_mismatch",
+        "signature",
+        "hash",
+        "api_error",
+        "crash_loop",
+        "health_timeout",
+        "interrupted",
+        "disk_space",
+    } <= _updater_reasons()
+
+
+def test_every_reason_the_updater_writes_is_in_the_contract():
+    named = set(re.findall(r"[a-z][a-z_]+", CONTRACT))
+    assert _updater_reasons() - named == set()

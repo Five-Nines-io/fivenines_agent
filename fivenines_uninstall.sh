@@ -24,6 +24,56 @@ detect_system() {
   fi
 }
 
+setup_lock_script() {
+    cat << 'SETUP_LOCK_EOF'
+lock_path=/etc/fivenines_setup.lock
+if [ -d /run ]; then
+    lock_path=/run/fivenines_setup.lock
+fi
+# A directory there would take the link inside it (ln -s DIR), and every run
+# would believe it held the lock.
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$1" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_pid=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_pid" in
+        "")
+            # Released between the two: tried again, once.
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9]*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] && ! kill -0 "$lock_pid" 2> /dev/null \
+                && ln -s "$1" "$lock_path.takeover" 2> /dev/null; then
+                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_pid" ]; then
+                    rm -f "$lock_path"
+                fi
+                rm -f "$lock_path.takeover"
+                continue
+            fi
+            ;;
+    esac
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+# Made by this run, not inside a directory that appeared meanwhile.
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
+    if [ -L "$lock_path/$1" ]; then
+        rm -f "$lock_path/$1"
+    fi
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+SETUP_LOCK_EOF
+}
+
 cleanup_selinux_contexts() {
   # Detect SELinux using getenforce (same as setup script)
   if command -v getenforce >/dev/null 2>&1; then
@@ -71,6 +121,66 @@ cleanup_selinux_contexts() {
   fi
 }
 
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
+}
+
 # Test mode: skip service management for CI testing
 if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
   echo "WARNING: Test mode enabled - skipping service management"
@@ -89,8 +199,97 @@ step_failed() {
   UNINSTALL_FAILED=1
 }
 
+# The updater first: stopped while it switched or rolled back, it would
+# otherwise start the agent again after the stop below.
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      rc-service fivenines-agent-updater stop > /dev/null 2>&1 || true
+    fi
+  else
+    for unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$unit" ]; then
+        systemctl stop "$unit" > /dev/null 2>&1 || true
+      fi
+    done
+  fi
+fi
+# The setup lock the installers and the updater share: a manual update
+# (an installer, the updater's --update-now or --install-tarball) is not
+# removed from under itself. An automatic run was stopped with its units
+# above, so its lock is a dead one, which setup_lock_script takes over.
+# fivenines_setup_user.sh --from-system holds the lock itself while it runs
+# this script as root, and names its PID in FIVENINES_LOCK_HOLDER: checked
+# against the lock, not believed (only root runs this script, so only root
+# can name a holder).
+take_uninstall_lock() {
+  SETUP_LOCK=""
+  if [ -n "${FIVENINES_LOCK_HOLDER:-}" ]; then
+    for tul_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
+      if [ "$(readlink "$tul_path" 2> /dev/null)" = "$FIVENINES_LOCK_HOLDER" ]; then
+        lock_out=""
+        return 0
+      fi
+    done
+    lock_out="held by another"
+    return 1
+  fi
+  lock_rc=0
+  lock_out=$(sh -c "$(setup_lock_script)" sh "$$") || lock_rc=$?
+  return "$lock_rc"
+}
+
+SETUP_LOCK=""
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  lock_rc=0
+  take_uninstall_lock || lock_rc=$?
+  if [ "$lock_rc" -ne 0 ]; then
+    case "$lock_out" in
+      "held by another")
+        echo "ERROR: The process FIVENINES_LOCK_HOLDER names does not hold the setup lock. Nothing was removed."
+        ;;
+      [0-9]*" /"*)
+        echo "ERROR: A fivenines installer or update runs (PID ${lock_out%% *}, ${lock_out#* }): wait for it to end and re-run. Nothing was removed."
+        ;;
+      *)
+        echo "ERROR: Could not take the setup lock (/run/fivenines_setup.lock): if no fivenines installer runs, remove it and re-run. Nothing was removed."
+        ;;
+    esac
+    echo "The updater's units were stopped: they start again at the next boot, or now with"
+    if [ "$SYSTEM_TYPE" = "openrc" ]; then
+      echo "  rc-service fivenines-agent-updater start"
+    else
+      echo "  systemctl start fivenines-agent-updater.path fivenines-agent-updater.timer"
+    fi
+    exit 1
+  fi
+  SETUP_LOCK="$lock_out"
+  trap 'if [ -n "$SETUP_LOCK" ] && [ "$(readlink "$SETUP_LOCK" 2> /dev/null)" = "$$" ]; then rm -f "$SETUP_LOCK"; fi' EXIT
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      echo "Removing the fivenines-agent-updater service..."
+      rc-update del fivenines-agent-updater default > /dev/null 2>&1 || true
+      rm -f /etc/init.d/fivenines-agent-updater || step_failed "could not remove /etc/init.d/fivenines-agent-updater."
+    fi
+  else
+    for unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$unit" ]; then
+        echo "Removing $unit..."
+        systemctl disable --now "$unit" > /dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/$unit" || step_failed "could not remove /etc/systemd/system/$unit."
+      fi
+    done
+  fi
+fi
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
+
+for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /var/log/fivenines-agent-updater.log; do
+  if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
+    echo "Removing $updater_path..."
+    remove_as_owner "$updater_path" || step_failed "could not remove $updater_path."
+  fi
+done
 
 # Service management (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
@@ -145,13 +344,37 @@ else
   echo "Skipping service management (test mode)"
 fi
 
-# Remove the /etc/fivenines_agent directory
-if [ -d /etc/fivenines_agent ]; then
+# Remove the /etc/fivenines_agent directory, which the fivenines account owns,
+# and the install directory /opt/fivenines (the account's home): each before
+# the account is removed, since what it owns there is deleted as that account
+# (remove_as_owner: root never walks a directory another account can change).
+if [ -d /etc/fivenines_agent ] || [ -L /etc/fivenines_agent ]; then
   echo "Removing /etc/fivenines_agent directory..."
-  rm -rf /etc/fivenines_agent || step_failed "could not remove /etc/fivenines_agent, which holds the agent's TOKEN."
+  remove_as_owner /etc/fivenines_agent || step_failed "could not remove /etc/fivenines_agent, which holds the agent's TOKEN."
 else
   echo "/etc/fivenines_agent directory does not exist."
 fi
+# /opt/fivenines is the account's home. It is removed here, as its owner
+# where earlier releases left it to the account, and the account below
+# without -r / --remove-home: userdel -r and deluser --remove-home walk the
+# home as root by name, whoever owns it, so a home this could not remove
+# (or one of an earlier layout, still the account's) would be walked as root.
+if [ -d /opt/fivenines ] || [ -L /opt/fivenines ]; then
+  echo "Removing /opt/fivenines directory..."
+  remove_as_owner /opt/fivenines || step_failed "could not remove all of /opt/fivenines."
+fi
+# The account's entry (/etc/passwd where there is no getent), read while
+# the account exists.
+FIVENINES_PASSWD=$( (getent passwd fivenines || grep '^fivenines:' /etc/passwd) 2>/dev/null | head -n 1)
+# The home of releases before /opt/fivenines, if an update never moved it.
+if [ "$(printf '%s\n' "$FIVENINES_PASSWD" | cut -d: -f6)" = "/home/fivenines" ] \
+  && { [ -d /home/fivenines ] || [ -L /home/fivenines ]; }; then
+  echo "Removing /home/fivenines directory..."
+  remove_as_owner /home/fivenines || step_failed "could not remove all of /home/fivenines."
+fi
+# A mail spool of the account, if one exists, is left: userdel removes it
+# only with -r, and root would remove it by name in a directory other
+# accounts may write (the mail spool directory).
 
 # Remove the sudoers rules the installer wrote (--with-sudoers), recognised by
 # their first line. A file without it was written by the operator: it is left,
@@ -169,11 +392,12 @@ fi
 # Remove the system user for the agent
 if id -u fivenines >/dev/null 2>&1; then
   echo "Removing system user fivenines..."
+  # Without -r / --remove-home: the home was removed above, as its owner.
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
-    deluser --remove-home fivenines 2>/dev/null || userdel -r fivenines 2>/dev/null || true
+    deluser fivenines 2>/dev/null || userdel fivenines 2>/dev/null || true
     delgroup fivenines 2>/dev/null || true
   else
-    userdel -r fivenines
+    userdel fivenines
   fi
   if id -u fivenines >/dev/null 2>&1; then
     step_failed "could not remove the system user fivenines."

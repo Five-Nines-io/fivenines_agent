@@ -1,0 +1,265 @@
+2026-12-18T13:28:47+0000 INFO --- logging initialized ---
+2026-12-18T13:28:47+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:28:47+0000 DEBUG DNF version: 4.7.0
+2026-12-18T13:28:47+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-18T13:28:47+0000 DDEBUG Installroot: /
+2026-12-18T13:28:47+0000 DDEBUG Releasever: 8
+2026-12-18T13:28:47+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:47+0000 DDEBUG Base command: install
+2026-12-18T13:28:47+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-18T13:28:47+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 8.10; generic; Linux.x86_64)'
+2026-12-18T13:28:47+0000 DEBUG repo: downloading from remote: appstream
+2026-12-18T13:28:47+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:28:47+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:28:47+0000 DEBUG countme: no event for appstream: budget to spend: 2
+2026-12-18T13:28:53+0000 DEBUG appstream: using metadata from Fri Dec 18 04:36:53 2026.
+2026-12-18T13:28:53+0000 DEBUG repo: downloading from remote: baseos
+2026-12-18T13:28:53+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:28:53+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:28:53+0000 DEBUG countme: no event for baseos: budget to spend: 1
+2026-12-18T13:29:03+0000 DEBUG baseos: using metadata from Wed Oct 28 04:31:03 2026.
+2026-12-18T13:29:03+0000 DEBUG repo: downloading from remote: extras
+2026-12-18T13:29:03+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:03+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:03+0000 DEBUG countme: event triggered for extras: bucket 1
+2026-12-18T13:29:04+0000 DEBUG extras: using metadata from Tue Dec  1 12:13:30 2026.
+2026-12-18T13:29:05+0000 DDEBUG timer: sack setup: 18174 ms
+2026-12-18T13:29:05+0000 INFO Package util-linux-2.32.1-46.el8.x86_64 is already installed.
+2026-12-18T13:29:05+0000 INFO Package shadow-utils-2:4.6-22.el8.x86_64 is already installed.
+2026-12-18T13:29:05+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:29:06+0000 DEBUG ---> Package findutils.x86_64 1:4.6.0-24.el8_10 will be installed
+2026-12-18T13:29:06+0000 DEBUG ---> Package procps-ng.x86_64 3.3.15-14.el8 will be installed
+2026-12-18T13:29:06+0000 DEBUG ---> Package libblkid.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package libblkid.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package libfdisk.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package libfdisk.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package libmount.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package libmount.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package libsmartcols.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package libsmartcols.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package libuuid.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package libuuid.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package shadow-utils.x86_64 2:4.6-22.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package shadow-utils.x86_64 2:4.6-23.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG ---> Package util-linux.x86_64 2.32.1-46.el8 will be upgraded
+2026-12-18T13:29:06+0000 DEBUG ---> Package util-linux.x86_64 2.32.1-48.el8_10 will be an upgrade
+2026-12-18T13:29:06+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:29:06+0000 DDEBUG timer: depsolve: 25 ms
+2026-12-18T13:29:06+0000 INFO Dependencies resolved.
+2026-12-18T13:29:06+0000 INFO ================================================================================
+ Package             Architecture  Version                  Repository     Size
+================================================================================
+Installing:
+ findutils           x86_64        1:4.6.0-24.el8_10        baseos        526 k
+ procps-ng           x86_64        3.3.15-14.el8            baseos        329 k
+Upgrading:
+ libblkid            x86_64        2.32.1-48.el8_10         baseos        220 k
+ libfdisk            x86_64        2.32.1-48.el8_10         baseos        253 k
+ libmount            x86_64        2.32.1-48.el8_10         baseos        236 k
+ libsmartcols        x86_64        2.32.1-48.el8_10         baseos        179 k
+ libuuid             x86_64        2.32.1-48.el8_10         baseos         99 k
+ shadow-utils        x86_64        2:4.6-23.el8_10          baseos        1.2 M
+ util-linux          x86_64        2.32.1-48.el8_10         baseos        2.5 M
+
+Transaction Summary
+================================================================================
+Install  2 Packages
+Upgrade  7 Packages
+
+2026-12-18T13:29:06+0000 INFO Total download size: 5.5 M
+2026-12-18T13:29:06+0000 INFO Downloading Packages:
+2026-12-18T13:29:06+0000 INFO --------------------------------------------------------------------------------
+2026-12-18T13:29:06+0000 INFO Total                                            11 MB/s | 5.5 MB     00:00     
+2026-12-18T13:29:06+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-18T13:29:06+0000 CRITICAL Importing GPG key 0x6D745A60:
+ Userid     : "Release Engineering <infrastructure@rockylinux.org>"
+ Fingerprint: 7051 C470 A929 F454 CEBE 37B7 15AF 5DAC 6D74 5A60
+ From       : /etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial
+2026-12-18T13:29:06+0000 INFO Key imported successfully
+2026-12-18T13:29:06+0000 INFO Running transaction check
+2026-12-18T13:29:06+0000 INFO Transaction check succeeded.
+2026-12-18T13:29:06+0000 INFO Running transaction test
+2026-12-18T13:29:06+0000 INFO Transaction test succeeded.
+2026-12-18T13:29:06+0000 DDEBUG timer: transaction test: 32 ms
+2026-12-18T13:29:06+0000 INFO Running transaction
+2026-12-18T13:29:06+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-18T13:29:06+0000 DDEBUG RPM transaction start.
+2026-12-18T13:29:07+0000 DDEBUG RPM transaction over.
+2026-12-18T13:29:07+0000 DDEBUG timer: verify transaction: 17 ms
+2026-12-18T13:29:07+0000 DDEBUG timer: transaction: 572 ms
+2026-12-18T13:29:07+0000 DEBUG Upgraded: libblkid-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: libfdisk-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: libmount-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: libsmartcols-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: libuuid-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: shadow-utils-2:4.6-23.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Upgraded: util-linux-2.32.1-48.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Installed: findutils-1:4.6.0-24.el8_10.x86_64
+2026-12-18T13:29:07+0000 DEBUG Installed: procps-ng-3.3.15-14.el8.x86_64
+2026-12-18T13:29:07+0000 INFO Complete!
+2026-12-18T13:29:07+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/shadow-utils-4.6-23.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/libfdisk-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/findutils-4.6.0-24.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/util-linux-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/libsmartcols-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/libmount-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/libblkid-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/procps-ng-3.3.15-14.el8.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG /var/cache/dnf/baseos-3e608afeebc9a90b/packages/libuuid-2.32.1-48.el8_10.x86_64.rpm removed
+2026-12-18T13:29:07+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:07+0000 INFO --- logging initialized ---
+2026-12-18T13:29:07+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:29:07+0000 DEBUG DNF version: 4.7.0
+2026-12-18T13:29:07+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:29:07+0000 DDEBUG Installroot: /
+2026-12-18T13:29:07+0000 DDEBUG Releasever: 8
+2026-12-18T13:29:07+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:07+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:07+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:29:07+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:07+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:29:07+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:29:07+0000 DEBUG extras: has expired and will be refreshed.
+2026-12-18T13:29:07+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:07+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:07+0000 DEBUG countme: no event for appstream: budget to spend: 1
+2026-12-18T13:29:07+0000 DEBUG reviving: 'appstream' can be revived - repomd matches.
+2026-12-18T13:29:07+0000 DEBUG appstream: using metadata from Fri Dec 18 04:36:53 2026.
+2026-12-18T13:29:07+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:07+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:07+0000 DEBUG countme: event triggered for baseos: bucket 1
+2026-12-18T13:29:07+0000 DEBUG reviving: failed for 'baseos', mismatched repomd.
+2026-12-18T13:29:07+0000 DEBUG repo: downloading from remote: baseos
+2026-12-18T13:29:07+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:07+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:07+0000 DEBUG countme: no event for baseos: window already counted
+2026-12-18T13:29:20+0000 DEBUG baseos: using metadata from Fri Dec 18 04:43:32 2026.
+2026-12-18T13:29:20+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:20+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:20+0000 DEBUG countme: no event for extras: window already counted
+2026-12-18T13:29:20+0000 DEBUG reviving: 'extras' can be revived - repomd matches.
+2026-12-18T13:29:20+0000 DEBUG extras: using metadata from Tue Dec  1 12:13:30 2026.
+2026-12-18T13:29:20+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 8.10; generic; Linux.x86_64)'
+2026-12-18T13:29:21+0000 DDEBUG timer: sack setup: 14259 ms
+2026-12-18T13:29:21+0000 INFO Metadata cache created.
+2026-12-18T13:29:21+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:21+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:21+0000 INFO --- logging initialized ---
+2026-12-18T13:29:21+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:29:21+0000 DEBUG DNF version: 4.7.0
+2026-12-18T13:29:21+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:21+0000 DDEBUG Installroot: /
+2026-12-18T13:29:21+0000 DDEBUG Releasever: 8
+2026-12-18T13:29:21+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:21+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:21+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:21+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:21+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:21+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:29:21+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:29:21+0000 DEBUG extras: has expired and will be refreshed.
+2026-12-18T13:29:21+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:21+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:21+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:21+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:21+0000 DEBUG countme: event triggered for appstream: bucket 1
+2026-12-18T13:29:22+0000 DEBUG reviving: 'appstream' can be revived - repomd matches.
+2026-12-18T13:29:22+0000 DEBUG appstream: using metadata from Fri Dec 18 04:36:53 2026.
+2026-12-18T13:29:22+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:22+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:22+0000 DEBUG countme: no event for baseos: window already counted
+2026-12-18T13:29:22+0000 DEBUG reviving: 'baseos' can be revived - repomd matches.
+2026-12-18T13:29:22+0000 DEBUG baseos: using metadata from Fri Dec 18 04:43:32 2026.
+2026-12-18T13:29:22+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:22+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:22+0000 DEBUG countme: no event for extras: window already counted
+2026-12-18T13:29:22+0000 DEBUG reviving: failed for 'extras', mismatched repomd.
+2026-12-18T13:29:22+0000 DEBUG repo: downloading from remote: extras
+2026-12-18T13:29:22+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:22+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:22+0000 DEBUG countme: no event for extras: window already counted
+2026-12-18T13:29:23+0000 DEBUG extras: using metadata from Tue Dec  1 12:13:30 2026.
+2026-12-18T13:29:23+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:23+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:23+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:23+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.38.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.38.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.38.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.38.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.38.132)
+2026-12-18T13:29:23+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:23+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:23+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:23+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:23+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:23+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:23+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:23+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:23+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 8.10; generic; Linux.x86_64)'
+2026-12-18T13:29:24+0000 DDEBUG timer: sack setup: 2130 ms
+2026-12-18T13:29:24+0000 INFO Metadata cache created.
+2026-12-18T13:29:24+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:24+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:26+0000 INFO --- logging initialized ---
+2026-12-18T13:29:26+0000 DDEBUG timer: config: 1 ms
+2026-12-18T13:29:26+0000 DEBUG DNF version: 4.7.0
+2026-12-18T13:29:26+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:26+0000 DDEBUG Installroot: /
+2026-12-18T13:29:26+0000 DDEBUG Releasever: 8
+2026-12-18T13:29:26+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:26+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:26+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:26+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:26+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:26+0000 DEBUG appstream: has expired and will be refreshed.
+2026-12-18T13:29:26+0000 DEBUG baseos: has expired and will be refreshed.
+2026-12-18T13:29:26+0000 DEBUG extras: has expired and will be refreshed.
+2026-12-18T13:29:26+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:26+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:26+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:26+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:26+0000 DEBUG countme: no event for appstream: window already counted
+2026-12-18T13:29:26+0000 DEBUG reviving: 'appstream' can be revived - repomd matches.
+2026-12-18T13:29:26+0000 DEBUG appstream: using metadata from Fri Dec 18 04:36:53 2026.
+2026-12-18T13:29:26+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:26+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:26+0000 DEBUG countme: no event for baseos: window already counted
+2026-12-18T13:29:26+0000 DEBUG reviving: 'baseos' can be revived - repomd matches.
+2026-12-18T13:29:26+0000 DEBUG baseos: using metadata from Fri Dec 18 04:43:32 2026.
+2026-12-18T13:29:26+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:26+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:26+0000 DEBUG countme: no event for extras: window already counted
+2026-12-18T13:29:26+0000 DEBUG reviving: 'extras' can be revived - repomd matches.
+2026-12-18T13:29:26+0000 DEBUG extras: using metadata from Tue Dec  1 12:13:30 2026.
+2026-12-18T13:29:26+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:26+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:26+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:26+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.150.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.150.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.150.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.150.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.150.132)
+2026-12-18T13:29:26+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:26+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:26+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-18T13:29:26+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-18T13:29:26+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:26+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:26+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:26+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:27+0000 DEBUG User-Agent: constructed: 'libdnf (Rocky Linux 8.10; generic; Linux.x86_64)'
+2026-12-18T13:29:27+0000 DDEBUG timer: sack setup: 1354 ms
+2026-12-18T13:29:27+0000 INFO Metadata cache created.
+2026-12-18T13:29:27+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:27+0000 DDEBUG Plugins were unloaded.

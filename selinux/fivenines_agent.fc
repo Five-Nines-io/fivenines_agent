@@ -11,6 +11,9 @@
 # Config directory (TOKEN file, .env)
 /etc/fivenines_agent(/.*)?	--	system_u:object_r:fivenines_agent_config_t:s0
 
+# The updater's state (its status file, read by the agent)
+/var/lib/fivenines-updater(/.*)?	system_u:object_r:fivenines_agent_updater_state_t:s0
+
 # Log file
 /var/log/fivenines-agent\.log	--	system_u:object_r:fivenines_agent_log_t:s0
 

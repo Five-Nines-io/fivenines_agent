@@ -135,7 +135,7 @@ def _no_host_apt_read(monkeypatch):
     and tests/test_apt_state.py calls the module directly."""
     monkeypatch.setattr(
         "fivenines_agent.agent.dry_run_payload",
-        lambda journal_readable: {"status": "unavailable"},
+        lambda journal_readable, config=None: {"status": "unavailable"},
     )
 
 

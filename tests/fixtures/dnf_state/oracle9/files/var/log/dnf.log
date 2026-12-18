@@ -1,0 +1,136 @@
+2026-12-18T13:28:42+0000 INFO --- logging initialized ---
+2026-12-18T13:28:42+0000 DDEBUG timer: config: 3 ms
+2026-12-18T13:28:42+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:28:42+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:28:42+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-18T13:28:42+0000 DDEBUG Installroot: /
+2026-12-18T13:28:42+0000 DDEBUG Releasever: 9
+2026-12-18T13:28:42+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:28:42+0000 DDEBUG Base command: install
+2026-12-18T13:28:42+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-18T13:28:42+0000 DEBUG User-Agent: constructed: 'libdnf (Oracle Linux Server 9.9; server; Linux.x86_64)'
+2026-12-18T13:28:42+0000 DEBUG repo: downloading from remote: ol9_baseos_latest
+2026-12-18T13:28:57+0000 DEBUG ol9_baseos_latest: using metadata from Fri Dec 18 04:11:32 2026.
+2026-12-18T13:28:57+0000 DEBUG repo: downloading from remote: ol9_appstream
+2026-12-18T13:29:12+0000 DEBUG ol9_appstream: using metadata from Fri Dec 18 11:29:12 2026.
+2026-12-18T13:29:12+0000 INFO Last metadata expiration check: 0:00:14 ago on Fri Dec 18 13:28:57 2026.
+2026-12-18T13:29:15+0000 DDEBUG timer: sack setup: 33136 ms
+2026-12-18T13:29:15+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-18T13:29:15+0000 INFO Package util-linux-2.37.4-28.0.1.el9_9.1.x86_64 is already installed.
+2026-12-18T13:29:15+0000 INFO Package shadow-utils-2:4.9-17.el9.x86_64 is already installed.
+2026-12-18T13:29:15+0000 INFO Package findutils-1:4.8.0-7.el9.x86_64 is already installed.
+2026-12-18T13:29:15+0000 INFO Package procps-ng-3.3.17-15.0.1.el9.x86_64 is already installed.
+2026-12-18T13:29:15+0000 DEBUG --> Starting dependency resolution
+2026-12-18T13:29:15+0000 DEBUG --> Finished dependency resolution
+2026-12-18T13:29:15+0000 DDEBUG timer: depsolve: 64 ms
+2026-12-18T13:29:15+0000 INFO Dependencies resolved.
+2026-12-18T13:29:15+0000 INFO Nothing to do.
+2026-12-18T13:29:15+0000 INFO Complete!
+2026-12-18T13:29:15+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:15+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:15+0000 INFO --- logging initialized ---
+2026-12-18T13:29:15+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:29:15+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:29:15+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:15+0000 DDEBUG Command: dnf -y makecache 
+2026-12-18T13:29:15+0000 DDEBUG Installroot: /
+2026-12-18T13:29:15+0000 DDEBUG Releasever: 9
+2026-12-18T13:29:15+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:15+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:15+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-18T13:29:15+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:15+0000 DEBUG ol9_baseos_latest: has expired and will be refreshed.
+2026-12-18T13:29:15+0000 DEBUG ol9_appstream: has expired and will be refreshed.
+2026-12-18T13:29:15+0000 DEBUG reviving: 'ol9_baseos_latest' can be revived - repomd matches.
+2026-12-18T13:29:16+0000 DEBUG ol9_baseos_latest: using metadata from Fri Dec 18 04:11:32 2026.
+2026-12-18T13:29:16+0000 DEBUG reviving: 'ol9_appstream' can be revived - repomd matches.
+2026-12-18T13:29:16+0000 DEBUG ol9_appstream: using metadata from Fri Dec 18 11:29:12 2026.
+2026-12-18T13:29:16+0000 DEBUG User-Agent: constructed: 'libdnf (Oracle Linux Server 9.9; server; Linux.x86_64)'
+2026-12-18T13:29:16+0000 DDEBUG timer: sack setup: 970 ms
+2026-12-18T13:29:16+0000 INFO Metadata cache created.
+2026-12-18T13:29:16+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:16+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:16+0000 INFO --- logging initialized ---
+2026-12-18T13:29:16+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:29:16+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:29:16+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:16+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:16+0000 DDEBUG Installroot: /
+2026-12-18T13:29:16+0000 DDEBUG Releasever: 9
+2026-12-18T13:29:16+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:16+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:16+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:16+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:16+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:17+0000 DEBUG ol9_baseos_latest: has expired and will be refreshed.
+2026-12-18T13:29:17+0000 DEBUG ol9_appstream: has expired and will be refreshed.
+2026-12-18T13:29:17+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:17+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:17+0000 DEBUG reviving: 'ol9_baseos_latest' can be revived - repomd matches.
+2026-12-18T13:29:17+0000 DEBUG ol9_baseos_latest: using metadata from Fri Dec 18 04:11:32 2026.
+2026-12-18T13:29:17+0000 DEBUG reviving: 'ol9_appstream' can be revived - repomd matches.
+2026-12-18T13:29:17+0000 DEBUG ol9_appstream: using metadata from Fri Dec 18 11:29:12 2026.
+2026-12-18T13:29:17+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 140.248.146.132)
+2026-12-18T13:29:17+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:17+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:17+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:17+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:18+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:18+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:18+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:18+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:18+0000 DEBUG User-Agent: constructed: 'libdnf (Oracle Linux Server 9.9; server; Linux.x86_64)'
+2026-12-18T13:29:18+0000 DDEBUG timer: sack setup: 1328 ms
+2026-12-18T13:29:18+0000 INFO Metadata cache created.
+2026-12-18T13:29:18+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:18+0000 DDEBUG Plugins were unloaded.
+2026-12-18T13:29:20+0000 INFO --- logging initialized ---
+2026-12-18T13:29:20+0000 DDEBUG timer: config: 2 ms
+2026-12-18T13:29:20+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+2026-12-18T13:29:20+0000 DEBUG DNF version: 4.14.0
+2026-12-18T13:29:20+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-18T13:29:20+0000 DDEBUG Installroot: /
+2026-12-18T13:29:20+0000 DDEBUG Releasever: 9
+2026-12-18T13:29:20+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-18T13:29:20+0000 DDEBUG Base command: makecache
+2026-12-18T13:29:20+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-18T13:29:20+0000 DEBUG Excludes in repo dnsprobe: probe-only*
+2026-12-18T13:29:20+0000 DEBUG Making cache files for all metadata files.
+2026-12-18T13:29:20+0000 DEBUG ol9_baseos_latest: has expired and will be refreshed.
+2026-12-18T13:29:20+0000 DEBUG ol9_appstream: has expired and will be refreshed.
+2026-12-18T13:29:20+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-18T13:29:20+0000 DEBUG dnsprobe: has expired and will be refreshed.
+2026-12-18T13:29:20+0000 DEBUG reviving: 'ol9_baseos_latest' can be revived - repomd matches.
+2026-12-18T13:29:20+0000 DEBUG ol9_baseos_latest: using metadata from Fri Dec 18 04:11:32 2026.
+2026-12-18T13:29:21+0000 DEBUG reviving: 'ol9_appstream' can be revived - repomd matches.
+2026-12-18T13:29:21+0000 DEBUG ol9_appstream: using metadata from Fri Dec 18 11:29:12 2026.
+2026-12-18T13:29:21+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-18T13:29:21+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/x86_64/repodata/repomd.xml (IP: 146.75.106.132)
+2026-12-18T13:29:21+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:21+0000 DEBUG repo: downloading from remote: dnsprobe
+2026-12-18T13:29:21+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 DEBUG error: Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid] (https://dnf3-probe.invalid/repo/repodata/repomd.xml).
+2026-12-18T13:29:21+0000 WARNING Errors during downloading metadata for repository 'dnsprobe':
+  - Curl error (6): Couldn't resolve host name for https://dnf3-probe.invalid/repo/repodata/repomd.xml [Could not resolve host: dnf3-probe.invalid]
+2026-12-18T13:29:21+0000 WARNING Error: Failed to download metadata for repo 'dnsprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-18T13:29:21+0000 WARNING Ignoring repositories: deadprobe, dnsprobe
+2026-12-18T13:29:21+0000 DEBUG User-Agent: constructed: 'libdnf (Oracle Linux Server 9.9; server; Linux.x86_64)'
+2026-12-18T13:29:22+0000 DDEBUG timer: sack setup: 1409 ms
+2026-12-18T13:29:22+0000 INFO Metadata cache created.
+2026-12-18T13:29:22+0000 DDEBUG Cleaning up.
+2026-12-18T13:29:22+0000 DDEBUG Plugins were unloaded.

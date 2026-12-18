@@ -25,7 +25,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Cloning VMs or building golden images](#cloning-vms-or-building-golden-images)
   - [Verifying a release artifact](#verifying-a-release-artifact)
     ([build provenance](#build-provenance))
-- [Update](#update) / [Remove](#remove) / [Debug](#debug)
+- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation)) / [Remove](#remove) / [Debug](#debug)
 - [Permissions](#permissions)
 - [Security evidence](#security-evidence) (see also [SECURITY.md](SECURITY.md))
 - **Host and platform monitoring**
@@ -91,9 +91,13 @@ platform-specific notes.
 What the agent runs is root's: `/opt/fivenines`, the agent's home directory,
 is `root:root 0755` and so is everything the installer unpacks in it, so the
 `fivenines` account can read and run its binary but cannot change it, or
-leave anything there for the next install or update to act on. Earlier
-releases gave that directory to the account; the next install or update takes
-it back (files the account created in it stay, untouched). Only the config
+leave anything there for the next install or update to act on. The new agent
+is unpacked into a fresh directory only root can reach, made root's there,
+and only then moved into place. Earlier releases gave that directory to the
+account; the next install or update takes it back (files the account created
+in it stay, untouched), and the previous agent, which the account owned, is
+deleted as that account, never by root. The system uninstaller removes
+`/opt/fivenines` the same way. Only the config
 directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
 agent's to write. A file you place in the home directory for the agent, such
 as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode
@@ -102,7 +106,7 @@ private directory.
 
 On systemd hosts the bundled unit is sandbox-hardened (agent version
 **1.17.4+**): `UMask=0077` (state files the agent writes -- the per-host
-token, capture, inventory and sudo-refusal state -- are owner-only, `0600`), `PrivateTmp=true`
+token, capture, inventory, sudo-refusal and update/health state -- are owner-only, `0600`), `PrivateTmp=true`
 and `ProtectHome=read-only`. Heavier directives (`NoNewPrivileges`, seccomp
 filters, `ProtectSystem`) are deliberately absent: they would silently break
 the sudo-based collectors (SMART, RAID, fail2ban, and WireGuard since
@@ -590,7 +594,10 @@ What it does differently:
   `TOKEN` and `MACHINE_ID` are copied from flash into `/etc/fivenines_agent` at
   boot and copied back whenever the agent changes them. Without this, every
   reboot would look like a brand-new machine to the backend and enroll a
-  duplicate host. Requires agent version **1.14.5+**.
+  duplicate host. Requires agent version **1.14.5+**. Root writes the two
+  files while `/etc/fivenines_agent` is root's alone, and the copy back to
+  flash reads them as the `fivenines` account (a regular file of at most
+  4096 bytes), never as root.
 
 ### Synology Installation (DSM 7+)
 
@@ -653,7 +660,18 @@ check cannot be silently downgraded by suppressing one request.
 
 The Windows `fivenines_setup.ps1` and `fivenines_update.ps1` check the MSI the
 same way, against the same signed manifest and key, before `msiexec` reads it
-(see [Windows Installation](#windows-installation)).
+(see [Windows Installation](#windows-installation)). They also require the
+release's signed `VERSION` (listed in `SHA256SUMS`, its digest checked,
+`MAJOR.MINOR.PATCH`) to equal the MSI's ProductVersion, so an earlier,
+genuinely signed release cannot be served as the current one; an installed
+agent whose version cannot be read is refused unless
+`FIVENINES_ALLOW_DOWNGRADE=1`. With `FIVENINES_AGENT_SHA256` or
+`FIVENINES_SKIP_VERIFY=1` no VERSION is read. The MSI cannot be repaired
+(`msiexec /f`, or Repair in Apps & Features, is refused); to reinstall, run
+`fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1 -Token
+<token>`. The bootstraps never start a service that is not registered to run
+as its own account: they set it to manual start and exit 1 (with msiexec's
+own exit code when msiexec failed).
 
 From **v1.18.1** this covers the **startup definitions** as well as the agent
 tarball: the systemd unit, the Alpine/OpenRC init script and the UNRAID boot
@@ -673,10 +691,20 @@ run and check every file of the run against it (the tarball, the startup
 definition, VERSION), so the files of one install always come from one
 release. They refuse a manifest that lists no `VERSION`, and a release older
 than the one installed (recorded in `release_version` in the install
-directory at each install or update; `FIVENINES_ALLOW_DOWNGRADE=1` goes back
-to an older release on purpose). A published version is never rewritten:
-`v<version>/` on R2 and the GitHub release's assets are written once, and
-`latest/` follows the highest released version.
+directory at each install or update, only for a tarball checked against the
+signed manifest; `FIVENINES_ALLOW_DOWNGRADE=1` goes back to an older release
+on purpose). Every later file of a run comes from the mirror that served its
+manifest. The update scripts download and check everything they will install
+-- the tarball, its release, and for the system update the service definition
+-- while the agent still runs: a refusal changes nothing and leaves it
+running, and a failure after the stop that left the previous agent in place
+starts it again. A published version is never rewritten: `v<version>/` on R2
+and the GitHub release's assets are written once. A publication cut short can
+be run again: it only completes the same signed set, byte for byte, and
+refuses anything else. The GitHub release stays a draft until all its assets
+are there. `latest/`, and GitHub's latest release, follow the highest
+`vMAJOR.MINOR.PATCH` tag. The agent tarballs store their files as owned by
+root (0:0).
 
 To check an artifact by hand:
 
@@ -904,6 +932,58 @@ On Windows the artifact to verify is the MSI, which `SHA256SUMS` also covers;
 ```bash
 wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh
 ```
+
+### Automatic updates (Linux system installation)
+
+A system installation on systemd or OpenRC also installs the fivenines
+updater, a root script at `/usr/local/libexec/fivenines/fivenines_updater.sh`.
+The agent itself never downloads or runs an update: when the fivenines
+server asks this host to run another release, the agent writes that version
+to `/etc/fivenines_agent/update_request`, and the updater does the rest:
+
+1. It downloads the release from releases.fivenines.io (GitHub as a
+   fallback) and checks it against the release's signed `SHA256SUMS`, the
+   same check as the installer. A release older than one this host already
+   ran is refused, as is a release that failed here before.
+2. It unpacks the release in its own directory under
+   `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
+   as the `fivenines` account, before anything changes.
+3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
+   link swap) and restarts the agent.
+4. It waits for the new agent to collect and send metrics (at least 5
+   minutes, 3 collection intervals). If the agent crashes, or the fivenines
+   API rejects what it sends, the updater puts the previous release back and
+   restarts it. The release is then marked failed on this host.
+
+The two previous releases stay on disk. The updater runs from a systemd
+path unit (`fivenines-agent-updater.path`) and an hourly timer, or, on
+OpenRC, from the `fivenines-agent-updater` service. What it did last is
+in `/var/lib/fivenines-updater/status`, which the agent reports to the
+dashboard.
+
+To install the agent with automatic updates turned off, pass
+`--no-auto-update` to `fivenines_setup.sh` or `fivenines_update.sh`. On an
+installed host, as root:
+
+```bash
+# Turn automatic updates off (the host stays on the release it runs)
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --disable
+# Turn them back on
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --enable
+# What the updater did last
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --status
+# Update now, to the latest release or to a given one
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
+```
+
+`--disable` writes `enabled=0` to `/etc/fivenines_updater.conf`, which is
+the local veto: no request from the server overrides it. `--update-now`
+works with automatic updates off, and also retries a release that failed
+before. `fivenines_update.sh` installs through the updater too, so a
+manual update gets the same checks and the same rollback.
+
+User-level installations, UNRAID, Synology and Windows are not updated
+automatically yet.
 
 ### User-Level Update (no sudo/root)
 
@@ -1314,7 +1394,12 @@ The agent works without sudo, but these features will be unavailable (this is al
   to be scanned as if it were still installed -- on one Ubuntu 24.04 host,
   eleven removed kernel ABIs accounted for about 94% of the vulnerabilities
   reported, and no amount of `apt autoremove --purge` could clear them (agent
-  version **1.17.2+**)
+  version **1.17.2+**). A Debian/Ubuntu binary versioned unlike the source it
+  was built from (Debian 13's `libldb2` `2:2.11.0+samba4.22.11...`, built from
+  `samba` `2:4.22.11...`; an epoch-1 `bsdutils` from `util-linux`; a binNMU's
+  `+bN`) is reported with that source and its version, read from dpkg's
+  `Source:` field, because security advisories name the source and its
+  versions
 - APT state on Debian, Ubuntu and Proxmox VE (collected once the dashboard
   enables it): the repositories apt is configured with and whether each one's
   index is there and fresh, held packages, a pending reboot (including a newer
@@ -1349,6 +1434,34 @@ The agent works without sudo, but these features will be unavailable (this is al
   (`/etc/fivenines_agent/.env`, or `~/.config/fivenines_agent/.env` for a
   user-level installation) and restart it; the dashboard then shows those
   repositories as not verified.
+- DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
+  CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
+  enables it): the repositories dnf is configured with and when each one's
+  metadata was last refreshed, the refresh failures dnf logged for them,
+  the packages excluded or version-locked, and a pending reboot (a newer
+  kernel than the running one, or a core package updated since boot:
+  `kernel`, `kernel-rt`, `glibc`, `linux-firmware`, `systemd`, `dbus`,
+  `dbus-broker`, `dbus-daemon`, `microcode_ctl`, and any package listed in
+  `/etc/dnf/plugins/needs-restarting.d/*.conf`, dnf's own
+  `needs-restarting` rule). Read hourly as the agent's own user through
+  `dnf -C` (or `dnf5 -C`: from dnf's cache only, never a refresh), `rpm -q`,
+  `systemctl show` (dnf's makecache timer, the boot time) and the files dnf
+  already keeps: no sudo, no `dnf makecache`, and the agent never changes
+  dnf's own state or cache (dnf5 runs with a private temporary home,
+  removed after each read; dnf 4, run as a user other than root, keeps its
+  own log files in a per-user directory under `/var/tmp`, `dnf-<user>-*`,
+  which the system installation's service keeps private). It never sends a
+  repository URL or credential: a repository is named by its id, its name
+  (the id instead when the name looks like a URL or a credential, or is 128
+  characters or longer), its host and a hash of its source. Every 6 hours
+  the agent also fetches each repository's metalink or `repomd.xml` over
+  HTTPS (the file dnf itself fetches, through dnf's own proxy, never with a
+  credential, at most 64 repositories, 10 s each, following a redirect only
+  to the same host over HTTPS) to tell whether its local copy is current.
+  The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
+  too.
+  Amazon Linux 2 and the EL family before 8 (yum) are not read, and
+  neither is dnf when the agent runs as root.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)
@@ -1552,7 +1665,7 @@ there is nothing to find.
 | Bandit | Python security lint of the shipped code. Fails on any finding that is not suppressed under the [policy](CONTRIBUTING.md#findings-and-suppressions). Each run's summary lists every suppression with its reason. | [Bandit runs](https://github.com/Five-Nines-io/fivenines_agent/actions/workflows/bandit.yml?query=branch%3Amain) |
 | OpenSSF Scorecard | Repository and supply-chain practices (pinned dependencies, workflow token permissions, branch protection, code review, signed releases and more), each scored 0-10 with the reason. Runs weekly and on every push to `main`. | [scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/Five-Nines-io/fivenines_agent) |
 | Dependabot | Security updates for the Python lockfile (`poetry.lock`, which every release build installs from) and for the pinned GitHub Actions. The alerts themselves are visible only to maintainers. | [configuration](.github/dependabot.yml) |
-| Signed checksums | ECDSA-signed `SHA256SUMS` over every release asset. The Linux install and update scripts check it before anything is unpacked; the Windows installer and the Synology packages are not verified automatically yet (Windows code signing: [#63](https://github.com/Five-Nines-io/fivenines_agent/issues/63)). | [Verifying a release artifact](#verifying-a-release-artifact) |
+| Signed checksums | ECDSA-signed `SHA256SUMS` over every release asset. The Linux install and update scripts check it before anything is unpacked, and the Windows `fivenines_setup.ps1` and `fivenines_update.ps1` before `msiexec` reads the MSI; an MSI installed with `msiexec` directly and the Synology packages are not verified automatically yet (Windows code signing: [#63](https://github.com/Five-Nines-io/fivenines_agent/issues/63)). | [Verifying a release artifact](#verifying-a-release-artifact) |
 | Build provenance | A signed attestation for every release asset (from v1.19.1) that ties it to the tag, commit and workflow that built it. | [attestations](https://github.com/Five-Nines-io/fivenines_agent/attestations), [how to verify](#build-provenance) |
 
 Each results page lists every run with its date and outcome. Use it rather
@@ -1633,7 +1746,9 @@ idiom -- records a package as `hold ok installed`, and agents before version
 froze at an old version, the ones most likely to carry a CVE, went unscanned
 while the image still rendered as clean. Packages awaiting trigger processing
 are scanned for the same reason. Entries that are removed but not purged stay
-excluded -- their files are gone.
+excluded -- their files are gone. A package whose `Source:` line names another
+version than its own (`Source: samba (2:4.22.11...)` on `libldb2`) is reported
+with that source and its version, as on a host.
 
 Because an image digest is immutable, each image is extracted **once, ever** --
 not once per tick. Completed digests are recorded on disk and survive a restart.
@@ -2684,7 +2799,19 @@ sudo chown fivenines /etc/ceph/ceph.client.fivenines.keyring
 sudo chmod 600 /etc/ceph/ceph.client.fivenines.keyring
 ```
 
-`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs). Non-default cluster names, config paths, keyring paths and client ids can be set per cluster from the dashboard.
+`/etc/ceph/ceph.client.fivenines.keyring` is on the standard keyring search path, so no extra agent configuration is needed -- the default target polls the local `ceph` cluster with `--name client.fivenines`. `/etc/ceph/ceph.conf` must be readable by the `fivenines` user (it is world-readable on standard installs; on Proxmox VE it is not, see [below](#proxmox-ve-ceph-managed-by-proxmox)). The server-side target also has fields for a cluster name, a config path, a keyring path and a client id, but no dashboard screen sets them yet: every host polls the default target described here.
+
+### Proxmox VE (Ceph managed by Proxmox)
+
+On a Proxmox VE node whose Ceph was set up by Proxmox (`pveceph`, or the Ceph panel of the web interface), the cluster's configuration is `/etc/pve/ceph.conf`, and `/etc/ceph/ceph.conf` is a link to it. The Proxmox cluster file system (pmxcfs) serves every file under `/etc/pve` as `root:www-data`, mode 0640, and its permissions cannot be changed: the `fivenines` account cannot read the cluster's configuration, so `ceph` cannot find the monitors.
+
+Do not add `fivenines` to the `www-data` group to work around it: that group also reads the private keys of every node's web certificate (`/etc/pve/nodes/*/pve-ssl.key`, `pveproxy-ssl.key`) and `/etc/pve/pve-www.key`.
+
+Instead, the [system installer](#standard-installation-linux) and every [update](#standard-update-with-sudoroot), which run as root, write `/etc/fivenines_agent/pve_ceph.conf` (owned by `fivenines`, mode 0600) with what a Ceph client reads from `/etc/pve/ceph.conf`: the `fsid`, the monitors (`mon_host`, or the `mon_addr` of each `[mon.<id>]` section on older nodes), and the `auth_*` and `ms_*` client settings. Nothing else is copied, in particular not the `keyring = /etc/pve/priv/$cluster.$name.keyring` line Proxmox writes, which would send `ceph` looking for the agent's key in `/etc/pve/priv` (root only). A `ceph.conf` holds no secret. When the dashboard sends no config path for the default `ceph` cluster, `CEPH_CONF` is not set in the agent's environment and `/etc/ceph/ceph.conf` cannot be read, the agent runs `ceph` with `--cluster ceph -c /etc/fivenines_agent/pve_ceph.conf` (`--cluster ceph` keeps the key at `/etc/ceph/ceph.client.fivenines.keyring`: `ceph` would otherwise name the cluster after the file, `pve_ceph`). There is nothing to configure: install or update the agent (the install creates the `fivenines` account the key is given to), then create the `client.fivenines` key with the commands [above](#authentication-no-sudo-required), which work on Proxmox VE as they are (`/etc/ceph` is a real directory there, only `ceph.conf` in it links to `/etc/pve`).
+
+- **After a change of monitors** (one added, removed or given a new address), run the update again on each node with the agent: only an install or an update rewrites the copy. Until then, a copy whose monitors no longer answer reports the cluster as unreachable, with an error message that names the copy and says to run the update.
+- A node without `/etc/pve/ceph.conf` gets no copy, and an update removes the copy once the node no longer has one. While the Proxmox cluster file system is down (`pve-cluster` stopped), the copy is kept as it is, and so it is when `/etc/pve` does not answer within 10 seconds (the install or update goes on without it). A file of your own at that path (one whose first line is not the installer's) is never overwritten nor removed.
+- A [user-level installation](#user-level-installation-no-sudoroot-access) runs without root and writes no copy. Move it to the system installation first (`sudo bash fivenines_setup.sh --from-user`, see [Switching Between User-Level and System Installation](#switching-between-user-level-and-system-installation)).
 
 The `use_sudo` per-cluster option is accepted but **reserved**: this version always uses keyring auth (the agent logs a notice and proceeds). No sudoers entry is needed or honored for Ceph.
 

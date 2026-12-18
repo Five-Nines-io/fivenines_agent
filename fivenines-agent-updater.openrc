@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+
+name="fivenines-agent-updater"
+description="Five Nines agent updater"
+supervisor="supervise-daemon"
+
+# A supervised loop: a run when /etc/fivenines_agent/update_request changes,
+# and every hour. Each run is the ACTIVE updater, started afresh, so a
+# committed release's updater takes over at the next one. To turn automatic
+# updates off (the server can never turn them back on):
+#   /usr/local/libexec/fivenines/fivenines_updater.sh --disable
+command="/bin/sh"
+command_args="/usr/local/libexec/fivenines/fivenines_updater.sh --loop"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+supervise_daemon_args="--respawn-delay 60 --respawn-max 0"
+
+output_log="/var/log/fivenines-agent-updater.log"
+error_log="/var/log/fivenines-agent-updater.log"
+
+depend() {
+    need net
+    after fivenines-agent
+}

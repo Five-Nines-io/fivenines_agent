@@ -59,6 +59,19 @@ download_with_fallback() {
     # canonical one must too, or the source of truth is a trap.
     DOWNLOAD_SOURCE=""
 
+    # Once the run's manifest is loaded, every later file comes from the
+    # mirror that served it (load_release_manifest): the other one may serve
+    # another release for a while.
+    if [ -n "${MANIFEST_SOURCE:-}" ]; then
+        DOWNLOAD_SOURCE="$MANIFEST_SOURCE"
+        if download_release_file "$filename" "$output"; then
+            print_success "Downloaded from the mirror that served the release's manifest"
+            return 0
+        fi
+        DOWNLOAD_SOURCE=""
+        return 1
+    fi
+
     # Try R2 first (IPv6 compatible)
     if download_file "$r2_url" "$output" 2>/dev/null; then
         DOWNLOAD_SOURCE="r2"
@@ -266,9 +279,10 @@ verify_from_manifest() {
 # file, as earlier releases did, two files of one install could be checked
 # against two different, each genuinely signed, manifests: one release's
 # agent with another release's unit. The manifest comes from the mirror that
-# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
-# same signed manifest on both mirrors, so a later file from the other mirror
-# is checked against it too.
+# served the first file checked (DOWNLOAD_SOURCE), and every later file of the
+# run from that same mirror (MANIFEST_SOURCE, download_with_fallback): during
+# a release the two mirrors can briefly serve different releases, and a file
+# from the other one would be refused against this manifest.
 #
 # The manifest must also list VERSION, the release's version, which is
 # fetched and checked like any other file, then read into RELEASE_VERSION
@@ -278,14 +292,19 @@ verify_from_manifest() {
 # The copy lives in WORK_DIR (the private directory of the run; next to the
 # first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
 # that file's name on the mirror, for the messages. Sets
-# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
-# when the manifest cannot be trusted.
+# RELEASE_MANIFEST, RELEASE_VERSION and MANIFEST_SOURCE (the mirror it came
+# from: download_with_fallback fetches every later file of the run there);
+# returns non-zero, with all three empty, when the manifest cannot be
+# trusted. The three are set empty at the top of each script, never taken
+# from the environment: an inherited RELEASE_MANIFEST would skip the
+# signature.
 load_release_manifest() {
     if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
         return 0
     fi
     RELEASE_MANIFEST=""
     RELEASE_VERSION=""
+    MANIFEST_SOURCE=""
 
     lrm_dir="${WORK_DIR:-}"
     if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
@@ -364,6 +383,7 @@ load_release_manifest() {
 
     RELEASE_MANIFEST="$lrm_sums"
     RELEASE_VERSION="$lrm_version"
+    MANIFEST_SOURCE="$DOWNLOAD_SOURCE"
     print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
     return 0
 }
@@ -401,19 +421,30 @@ release_version_older() {
 # version is the one record_release_version wrote at the last install or
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
-# earlier releases the install directory was the agent account's). Nothing to compare
-# when no manifest was read this run (a pinned digest, a custom URL,
-# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
-# the operator's way back to an older release.
+# earlier releases the install directory was the agent account's). The
+# version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
+# verify_agent_tarball only when the tarball was checked against the signed
+# manifest), never merely the version of a manifest this run read for another
+# file: nothing to compare when the tarball was not checked against one (a
+# pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
+        # The directory too: in one another account can change (an install
+        # directory an earlier release left to the agent account) the file
+        # checked may not be the file read.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
+            "0 "*[2367]? | "0 "*[2367]) return 0 ;;
+            "0 "*) ;;
+            *) return 0 ;;
+        esac
+        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
             *) return 0 ;;
@@ -423,28 +454,29 @@ refuse_older_release() {
     if ! is_release_version "$ror_installed"; then
         return 0
     fi
-    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+    if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
     fi
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
-        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over ${ror_installed}."
         return 0
     fi
-    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the installed ${ror_installed}."
     print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
     print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
     return 1
 }
 
 # Record the version just installed ($1: the record's path in the install
-# directory), for the next run's refuse_older_release; removed when this run
-# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+# directory), for the next run's refuse_older_release; removed when the
+# tarball was not checked against the signed manifest (a pinned digest, a
+# custom URL), whose version is unknown.
 record_release_version() {
     rm -f "$1" || return 1
-    if [ -z "${RELEASE_VERSION:-}" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
+    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -510,6 +542,10 @@ verification_preflight() {
 verify_agent_tarball() {
     tarball="$1"
     asset_name="$2"
+    # The tarball's release, for refuse_older_release and
+    # record_release_version: known only once the tarball itself verified
+    # against the signed manifest.
+    AGENT_RELEASE_VERSION=""
 
     if [ "${FIVENINES_SKIP_VERIFY:-}" = "1" ]; then
         print_warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED agent tarball."
@@ -535,7 +571,8 @@ verify_agent_tarball() {
         return 0
     fi
 
-    verify_from_manifest "$tarball" "$asset_name"
+    verify_from_manifest "$tarball" "$asset_name" || return 1
+    AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
 # Download one of the release's startup definitions - the systemd unit, the
@@ -660,27 +697,184 @@ claim_install_dir() {
 }
 
 # Unpack a verified agent tarball into the install directory claim_install_dir
-# made root's: the previous tree, and whatever stands at the launcher's name
-# (a file, a link, a directory), are removed first, so nothing found there is
-# followed; the new tree is root's (tar run as root keeps the archive's
-# owners otherwise), every file 0755, and the launcher a new link to its
-# executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the tree's owner, modes or link
-# cannot be set.
+# made root's, then swap it for the previous tree. The tarball is unpacked
+# into a new directory of root's alone (mktemp -d, 0700) inside the install
+# directory, with -o (no-same-owner, in GNU and BusyBox tar alike): run as
+# root, tar otherwise gives each file the archive's owner, a uid that may be
+# an account of this host, and that account could open a file of the new
+# tree before the chown below took it back. The tree is made root's and
+# 0755 there, unreachable by anyone else, and only then renamed into place.
+# The previous tree and whatever stands at the launcher's name (a file, a
+# link, a directory: earlier releases installed a single binary there) are
+# moved aside first, into a holder of root's (AGENT_TREE_OLD, what it holds
+# in AGENT_TREE_MOVED), which the caller empties with
+# remove_previous_agent_tree once the agent runs again: remove_as_owner can
+# wait on a stalled file system, and the caller runs this one with signals
+# ignored. The launcher is then a new link to the new executable. Returns 1
+# when the tarball does not unpack, 2 when it holds no executable at the
+# expected path, 3 when the new tree cannot be made root's,
+# moved into place or given its launcher link -- each of these with the
+# previous tree and launcher back where they were -- and 4 when one of these
+# fails and the previous ones cannot be put back either (the agent cannot
+# start until a re-run). What remove_as_owner could not remove
+# is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
     iat_dir="$2"
     iat_name="$3"
-    rm -rf "${iat_dir:?}/${iat_name:?}" "${iat_dir:?}/fivenines_agent" || return 3
-    tar -xzf "$iat_tarball" -C "$iat_dir" || return 1
-    if [ ! -f "${iat_dir}/${iat_name}/${iat_name}" ] || [ -L "${iat_dir}/${iat_name}" ]; then
+    iat_stage=$(mktemp -d "${iat_dir:?}/.fivenines-new.XXXXXX") || return 3
+    if ! tar -xzof "$iat_tarball" -C "$iat_stage"; then
+        rm -rf -- "$iat_stage"
+        return 1
+    fi
+    if [ -L "${iat_stage}/${iat_name}" ] || [ -L "${iat_stage}/${iat_name}/${iat_name}" ] \
+        || [ ! -f "${iat_stage}/${iat_name}/${iat_name}" ]; then
+        rm -rf -- "$iat_stage"
         return 2
     fi
-    if ! chown -R 0:0 "${iat_dir}/${iat_name}" || ! chmod -R 755 "${iat_dir}/${iat_name}" \
-        || ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+    if ! chown -R 0:0 "${iat_stage}/${iat_name}" || ! chmod -R 755 "${iat_stage}/${iat_name}"; then
+        rm -rf -- "$iat_stage"
         return 3
     fi
+    iat_old=$(mktemp -d "${iat_dir}/.fivenines-old.XXXXXX") || { rm -rf -- "$iat_stage"; return 3; }
+    # 0711: the account owning a previous tree may reach it there, by its
+    # name, to delete it (remove_as_owner), but cannot list or change the
+    # holder.
+    chmod 711 "$iat_old" || { rm -rf -- "$iat_stage"; rmdir -- "$iat_old"; return 3; }
+    iat_moved=""
+    for iat_entry in tree launcher; do
+        if [ "$iat_entry" = "tree" ]; then
+            iat_path="${iat_dir}/${iat_name}"
+        else
+            iat_path="${iat_dir}/fivenines_agent"
+        fi
+        if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
+            if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                iat_rc=3
+                for iat_back in $iat_moved; do
+                    if [ "$iat_back" = "tree" ]; then
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+                    fi
+                done
+                rm -rf -- "$iat_stage"
+                rmdir -- "$iat_old" 2>/dev/null
+                return "$iat_rc"
+            fi
+            iat_moved="$iat_moved $iat_entry"
+        fi
+    done
+    if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
+    if ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+        # The new tree goes back to the stage, the previous entries back in
+        # place: the caller then starts the previous agent again.
+        if ! mv -- "${iat_dir}/${iat_name}" "${iat_stage}/${iat_name}"; then
+            return 4
+        fi
+        iat_rc=3
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}" || iat_rc=4
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent" || iat_rc=4
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return "$iat_rc"
+    fi
+    rmdir -- "$iat_stage"
+    AGENT_TREE_OLD="$iat_old"
+    AGENT_TREE_MOVED="$iat_moved"
     return 0
+}
+
+# Remove what install_agent_tree moved aside (AGENT_TREE_OLD), by
+# remove_as_owner, once the agent runs again. Nothing to do when it moved
+# nothing aside or this already ran.
+remove_previous_agent_tree() {
+    if [ -z "${AGENT_TREE_OLD:-}" ]; then
+        return 0
+    fi
+    for rpt_back in ${AGENT_TREE_MOVED:-}; do
+        remove_as_owner "${AGENT_TREE_OLD}/${rpt_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${AGENT_TREE_OLD}."
+    done
+    rmdir -- "$AGENT_TREE_OLD" 2>/dev/null
+    AGENT_TREE_OLD=""
+    AGENT_TREE_MOVED=""
+    return 0
+}
+
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    # shellcheck disable=SC2016
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
 
 # --with-sudoers (fivenines_setup.sh, fivenines_update.sh): the README's "Full
@@ -1203,6 +1397,268 @@ warn_unpinned_sudoers_rules() {
     return 0
 }
 
+# The updater (fivenines_updater.sh) installs and switches every release from
+# 1.25 on: the installers verify a tarball as before, install the updater the
+# tarball carries (<binary>/updater/, covered by the tarball's signature) and
+# hand it the tarball (fivenines_updater.sh --install-tarball), which unpacks
+# it into /opt/fivenines/releases/, checks it as the agent account and points
+# the launcher at it. Returns 2, having changed nothing, where the updater
+# cannot run: a tarball without one (a release before it, a custom build),
+# or a host without the tools it needs (findutils: rockylinux:8 images), so
+# the installer installs the tree itself, as before. $1 the tarball, $2 the
+# binary name, $3 1 to turn automatic updates on in a new configuration, 0 to
+# turn them off (--no-auto-update), keep to leave an existing one as it is.
+install_updater_files() {
+    iuf_tarball="$1"
+    iuf_bin="$2"
+    iuf_auto="$3"
+    IUF_SAVED=""
+    IUF_LEGACY=""
+    for iuf_tool in find timeout stat readlink awk gzip tar sed; do
+        if ! command -v "$iuf_tool" > /dev/null 2>&1; then
+            print_warning "No ${iuf_tool} on this host: installing without automatic updates."
+            return 2
+        fi
+    done
+    if [ ! -d /run/systemd/system ] && ! command -v rc-service > /dev/null 2>&1 \
+        && [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+        return 2
+    fi
+    if ! tar -tzf "$iuf_tarball" 2> /dev/null | grep -qx "${iuf_bin}/updater/fivenines_updater.sh"; then
+        return 2
+    fi
+    # The updater acts only under directories root alone can write (it
+    # refuses otherwise, at every run): where the install directory, /var/lib
+    # or the updater's own directory (its nearest existing parent: a
+    # /usr/local of group staff, 2775, on Debian hosts installed long ago) is
+    # not, the agent is installed without it, as before.
+    iuf_dir=/usr/local/libexec/fivenines
+    iuf_parent="$iuf_dir"
+    while [ ! -e "$iuf_parent" ] && [ ! -L "$iuf_parent" ]; do
+        iuf_parent=$(dirname "$iuf_parent")
+    done
+    if ! root_only_chain "$INSTALL_DIR" || ! root_only_chain /var/lib || ! root_only_chain "$iuf_parent"; then
+        print_warning "${INSTALL_DIR}, /var/lib or ${iuf_parent} can be written by another account than root: installing without automatic updates."
+        return 2
+    fi
+    iuf_conf=/etc/fivenines_updater.conf
+    if [ -L "$iuf_dir" ] || { [ -e "$iuf_dir" ] && [ ! -d "$iuf_dir" ]; } \
+        || [ -L "$iuf_conf" ] || { [ -e "$iuf_conf" ] && [ ! -f "$iuf_conf" ]; }; then
+        print_warning "${iuf_dir} is not a directory, or ${iuf_conf} not a regular file: installing without automatic updates."
+        return 2
+    fi
+    iuf_src="${WORK_DIR}/updater-files"
+    rm -rf "$iuf_src"
+    mkdir "$iuf_src" || return 1
+    if ! tar -xzf "$iuf_tarball" -C "$iuf_src" "${iuf_bin}/updater" 2> /dev/null; then
+        print_error "Could not unpack the updater from the agent tarball."
+        return 1
+    fi
+    iuf_src="${iuf_src}/${iuf_bin}/updater"
+    if ! mkdir -p "$iuf_dir" || ! chown 0:0 "$iuf_dir" || ! chmod 755 "$iuf_dir" \
+        || ! root_only_chain "$iuf_dir"; then
+        print_error "Could not make ${iuf_dir} root's alone."
+        return 1
+    fi
+    # Each file through a sibling temp file, mode and label set, then renamed;
+    # the one it replaces kept in the work directory first, so a release the
+    # updater does not install leaves the active updater as it was
+    # (restore_updater_files).
+    set -- "fivenines_updater.sh ${iuf_dir}/fivenines_updater.sh 755"
+    if [ -d /run/systemd/system ]; then
+        set -- "$@" "fivenines-agent-updater.service /etc/systemd/system/fivenines-agent-updater.service 644" \
+            "fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.path 644" \
+            "fivenines-agent-updater.timer /etc/systemd/system/fivenines-agent-updater.timer 644"
+    elif command -v rc-service > /dev/null 2>&1 && [ -d /etc/init.d ]; then
+        set -- "$@" "fivenines-agent-updater.openrc /etc/init.d/fivenines-agent-updater 755"
+    fi
+    # Never an older updater than the active one (the one a committed release
+    # installed, recorded root-only in its state): a switch back to an older
+    # release keeps it, and so does a manual install of one. The release's
+    # version is the tarball's (AGENT_RELEASE_VERSION, known only when it
+    # verified against the signed manifest); unknown versions (a pinned
+    # digest, a custom URL, no record) replace it as before.
+    iuf_active=$(active_updater_version)
+    IUF_ACTIVE="$iuf_active"
+    if [ -f "${iuf_dir}/fivenines_updater.sh" ] && is_release_version "$iuf_active" \
+        && is_release_version "${AGENT_RELEASE_VERSION:-}" \
+        && release_version_older "$AGENT_RELEASE_VERSION" "$iuf_active"; then
+        print_warning "The active updater (${iuf_active}) is newer than this release's (${AGENT_RELEASE_VERSION}): kept."
+        set --
+    fi
+    iuf_saved="${WORK_DIR}/updater-previous"
+    rm -rf "$iuf_saved"
+    mkdir "$iuf_saved" || return 1
+    for iuf_entry in "$@"; do
+        # shellcheck disable=SC2086 # three words: name, destination, mode
+        set -- $iuf_entry
+        if [ ! -f "${iuf_src}/$1" ] || [ -L "${iuf_src}/$1" ]; then
+            print_error "The agent tarball carries no updater/$1."
+            restore_updater_files
+            return 1
+        fi
+        # A unit the operator masked (a link to /dev/null) stays masked; the
+        # updater script itself is always installed.
+        case "$1" in
+            *.service | *.path | *.timer)
+                if [ "$(readlink "$2" 2> /dev/null)" = /dev/null ]; then
+                    continue
+                fi
+                ;;
+        esac
+        if [ -f "$2" ] && [ ! -L "$2" ]; then
+            if ! cp "$2" "${iuf_saved}/$1"; then
+                print_error "Could not keep a copy of $2."
+                restore_updater_files
+                return 1
+            fi
+        fi
+        IUF_SAVED="${IUF_SAVED}$1 $2 $3
+"
+        rm -f "$2.fivenines-new"
+        if ! cp "${iuf_src}/$1" "$2.fivenines-new" || ! chown 0:0 "$2.fivenines-new" \
+            || ! chmod "$3" "$2.fivenines-new"; then
+            rm -f "$2.fivenines-new"
+            print_error "Could not install $2."
+            restore_updater_files
+            return 1
+        fi
+        if command -v restorecon > /dev/null 2>&1; then
+            restorecon "$2.fivenines-new" > /dev/null 2>&1 || true
+        fi
+        if ! mv -f "$2.fivenines-new" "$2"; then
+            rm -f "$2.fivenines-new"
+            print_error "Could not install $2."
+            restore_updater_files
+            return 1
+        fi
+    done
+    # The local veto (I5): written by root, read by the updater only when no
+    # one else could change it.
+    iuf_enabled=""
+    if [ "$iuf_auto" = "0" ]; then
+        iuf_enabled=0
+    elif [ ! -e "$iuf_conf" ]; then
+        iuf_enabled=1
+    fi
+    if [ -n "$iuf_enabled" ]; then
+        rm -f "${iuf_conf}.fivenines-new"
+        if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuf_enabled" > "${iuf_conf}.fivenines-new" \
+            || ! chown 0:0 "${iuf_conf}.fivenines-new" || ! chmod 644 "${iuf_conf}.fivenines-new" \
+            || ! mv -f "${iuf_conf}.fivenines-new" "$iuf_conf"; then
+            rm -f "${iuf_conf}.fivenines-new"
+            print_error "Could not write ${iuf_conf}."
+            restore_updater_files
+            return 1
+        fi
+    fi
+    # The launcher is a link, the single binary of the oldest releases (moved
+    # aside below), or nothing. A directory there, or one at the name it is
+    # moved to, may be another account's (releases before 1.24 gave
+    # /opt/fivenines to the agent account): never root's rm -rf here; the
+    # install without the updater replaces it as before. Checked after the
+    # conf, so --no-auto-update still turns an installed updater off.
+    iuf_launcher="${INSTALL_DIR}/fivenines_agent"
+    if { [ -e "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ] && [ ! -f "$iuf_launcher" ]; } \
+        || { [ -e "${iuf_launcher}.legacy" ] && [ ! -L "${iuf_launcher}.legacy" ] && [ ! -f "${iuf_launcher}.legacy" ]; }; then
+        print_warning "${iuf_launcher} (or ${iuf_launcher}.legacy) is not a file nor a link: installing without automatic updates."
+        restore_updater_files
+        return 2
+    fi
+    # The single binary of the oldest releases is moved aside, in a
+    # directory root's alone (claim_install_dir), and put back should the
+    # updater not install the release (restore_legacy_launcher).
+    if [ -f "$iuf_launcher" ] && [ ! -L "$iuf_launcher" ]; then
+        if ! rm -f "${iuf_launcher}.legacy" || ! mv "$iuf_launcher" "${iuf_launcher}.legacy"; then
+            print_error "Could not move ${iuf_launcher} aside."
+            restore_updater_files
+            return 1
+        fi
+        IUF_LEGACY="${iuf_launcher}.legacy"
+    fi
+    return 0
+}
+
+# Put back what install_updater_files replaced (IUF_SAVED): the updater and
+# its units as they were, a file that was not there removed.
+restore_updater_files() {
+    # The updater installed one itself meanwhile (it finished an earlier
+    # commit, recorded root-only): that one stays.
+    # IUF_SAVED is kept: --from-user's undo restores whatever the record says.
+    if [ -n "${IUF_SAVED:-}" ] && [ "$(active_updater_version)" != "${IUF_ACTIVE:-}" ]; then
+        return 0
+    fi
+    printf '%s' "${IUF_SAVED:-}" | while read -r ruf_name ruf_dest ruf_mode; do
+        [ -n "$ruf_name" ] || continue
+        if [ -f "${WORK_DIR}/updater-previous/${ruf_name}" ]; then
+            rm -f "${ruf_dest}.fivenines-new"
+            if cp "${WORK_DIR}/updater-previous/${ruf_name}" "${ruf_dest}.fivenines-new" \
+                && chown 0:0 "${ruf_dest}.fivenines-new" && chmod "$ruf_mode" "${ruf_dest}.fivenines-new"; then
+                if command -v restorecon > /dev/null 2>&1; then
+                    restorecon "${ruf_dest}.fivenines-new" > /dev/null 2>&1 || true
+                fi
+                mv -f "${ruf_dest}.fivenines-new" "$ruf_dest" || rm -f "${ruf_dest}.fivenines-new"
+            else
+                rm -f "${ruf_dest}.fivenines-new"
+            fi
+        else
+            rm -f "$ruf_dest"
+        fi
+    done
+    IUF_SAVED=""
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload > /dev/null 2>&1 || true
+    fi
+}
+
+# The version of the active updater, as the updater recorded it (root's).
+active_updater_version() {
+    auv_record=/var/lib/fivenines-updater/updater_version
+    if [ -f "$auv_record" ] && [ ! -L "$auv_record" ] \
+        && [ "$(stat -c %u "$auv_record" 2> /dev/null)" = "0" ]; then
+        sed -n 's/^version=//p' "$auv_record" 2> /dev/null | head -n 1
+    fi
+}
+# Put the single-binary launcher install_updater_files moved aside back, when
+# the updater installed nothing in its place.
+restore_legacy_launcher() {
+    # Back where it was when the launcher is absent, or the updater's
+    # rollback left it a link to the moved binary.
+    if [ -n "${IUF_LEGACY:-}" ] && [ -f "$IUF_LEGACY" ] && [ ! -L "$IUF_LEGACY" ] \
+        && { { [ ! -e "${INSTALL_DIR}/fivenines_agent" ] && [ ! -L "${INSTALL_DIR}/fivenines_agent" ]; } \
+            || { [ -L "${INSTALL_DIR}/fivenines_agent" ] \
+                && [ "$(readlink "${INSTALL_DIR}/fivenines_agent")" = "$IUF_LEGACY" ]; }; }; then
+        mv -f "$IUF_LEGACY" "${INSTALL_DIR}/fivenines_agent" || return 1
+    fi
+    IUF_LEGACY=""
+}
+
+# Start the updater's units: the systemd path and timer, or the OpenRC loop.
+start_updater_units() {
+    if [ -d /run/systemd/system ] && { [ -f /etc/systemd/system/fivenines-agent-updater.path ] \
+        || [ -f /etc/systemd/system/fivenines-agent-updater.timer ]; }; then
+        systemctl daemon-reload
+        # Each trigger the operator has not masked (a mask is a link to
+        # /dev/null, no regular file).
+        for suu in fivenines-agent-updater.path fivenines-agent-updater.timer; do
+            if [ -f "/etc/systemd/system/$suu" ]; then
+                systemctl enable "$suu" > /dev/null 2>&1 || return 1
+                systemctl restart "$suu" || return 1
+            fi
+        done
+    elif [ -f /etc/init.d/fivenines-agent-updater ]; then
+        rc-update add fivenines-agent-updater default > /dev/null 2>&1 || return 1
+        # With SIGPIPE at its default for what the service starts (the
+        # installers ignore it).
+        (
+            trap - PIPE
+            rc-service fivenines-agent-updater restart > /dev/null 2>&1 \
+                || exec rc-service fivenines-agent-updater start > /dev/null 2>&1
+        ) || return 1
+    fi
+    return 0
+}
+
 detect_libc() {
     # Check ldd first - if it explicitly reports glibc or musl, trust that
     LDD_OUTPUT=$(ldd --version 2>&1 || true)
@@ -1300,4 +1756,211 @@ detect_system() {
     else
         echo "unknown"
     fi
+}
+
+# Ceph on Proxmox VE (fivenines_server#3011): the cluster's configuration is
+# /etc/pve/ceph.conf (/etc/ceph/ceph.conf links to it), and pmxcfs serves every
+# file there root:www-data 0640 whatever chmod says, so the agent's account
+# cannot read it -- and the www-data group is no way out: it also reads the
+# nodes' TLS private keys (/etc/pve/nodes/*/pve-ssl.key, pve-www.key). Root
+# copies what a Ceph CLIENT reads into the agent's config directory instead,
+# where the agent finds it (fivenines_agent/ceph.py, when the dashboard sends
+# no config path and the default one is unreadable): the fsid, the monitors
+# (mon_host, and the legacy [mon.<id>] mon_addr), the auth_* and ms_* settings
+# a client uses. Only those keys, named one by one: never a keyring path (PVE
+# puts `keyring = /etc/pve/priv/$cluster.$name.keyring` in [client], in
+# [global] on PVE 5, and ceph would then look for client.fivenines' key where
+# the agent cannot read), nor any other setting. A ceph.conf holds no secret,
+# and this one holds none of the keys that could name one (key, keyfile).
+# Rewritten by every install and update, so a change of monitors reaches it
+# with the next update; removed when the node no longer has a ceph.conf.
+#
+# Never writes over, nor removes, a file at that name whose first line is not
+# the marker below (a copy the operator made by hand). Root acts by name in a
+# directory of the agent's account, so the directory is root's alone for the
+# duration (as for import_user_state): no process of that account can put a
+# link or a FIFO where root reads or writes. A host without the source and
+# without a copy is not touched at all. A copy that cannot be made is a
+# warning: the agent runs without it. Returns 1 only when the directory could
+# not be given back to the account.
+write_pve_ceph_conf() {
+    pcc_src="$1"
+    pcc_dir="$2"
+    pcc_owner="$3"
+    pcc_dest="${pcc_dir}/pve_ceph.conf"
+    pcc_marker="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewritten by every install and update."
+    pcc_tmp="${pcc_dir}/.pve_ceph.conf.new"
+    pcc_srcdir=$(dirname "$pcc_src")
+    # Listed by its parent even where a stat of it fails (ENOTCONN): a
+    # directory read of /etc, never of pmxcfs.
+    pcc_listed=0
+    for pcc_entry in "$(dirname "$pcc_srcdir")"/* "$(dirname "$pcc_srcdir")"/.*; do
+        if [ "$pcc_entry" = "$pcc_srcdir" ]; then
+            pcc_listed=1
+        fi
+    done
+    # A pmxcfs that is up but deadlocked never answers a stat or a read, and
+    # the update calls this with the agent stopped: asked first in a child
+    # that marks its answer (an error is one, a command a signal ended is
+    # not) in a directory of root's, abandoned when it has
+    # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
+    # uninterruptibly, which no signal ends, so neither would a wait). It is
+    # neither killed nor waited for then, and its directory stays: removed,
+    # another account could put a link where the probe writes as root.
+    if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
+        sh -c 'ls -a "$1" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; fi; : > "$3/done"' \
+            sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
+        pcc_probe=$!
+        pcc_tenths=0
+        while [ ! -e "${pcc_flag}/done" ]; do
+            if [ "$pcc_tenths" -ge 100 ]; then
+                print_warning "${pcc_srcdir} did not answer in 10 seconds (is pve-cluster hung?): the copy of the Proxmox VE Ceph configuration was left as it is."
+                return 0
+            fi
+            if sleep 0.2 2> /dev/null; then
+                pcc_tenths=$((pcc_tenths + 2))
+            else
+                sleep 1
+                pcc_tenths=$((pcc_tenths + 10))
+            fi
+        done
+        wait "$pcc_probe" 2> /dev/null
+        rm -rf "$pcc_flag"
+    fi
+    if [ ! -e "$pcc_src" ] && [ ! -e "$pcc_dest" ] && [ ! -L "$pcc_dest" ]; then
+        return 0
+    fi
+    if [ -L "$pcc_dir" ] || [ ! -d "$pcc_dir" ]; then
+        print_warning "${pcc_dir} is not a directory: no copy of the Proxmox VE Ceph configuration was written."
+        return 0
+    fi
+    # The source is read before the directory is made root's: a read that
+    # hangs on pmxcfs, then an interrupt, would otherwise leave the agent's
+    # directory root-only.
+    pcc_body=""
+    if [ -e "$pcc_src" ]; then
+        pcc_state="write"
+    elif [ -e "${pcc_srcdir}/.version" ] || [ "$pcc_listed" = "0" ]; then
+        # pmxcfs serves .version: the cluster file system is up and has no
+        # ceph.conf, or the directory itself is gone (no longer a PVE node).
+        pcc_state="gone"
+    else
+        # The empty mount point (pve-cluster stopped), or a stat that fails
+        # with ENOTCONN after a crash: nothing tells whether Ceph is still
+        # configured.
+        pcc_state="unmounted"
+    fi
+    if [ "$pcc_state" = "write" ]; then
+        if [ ! -f "$pcc_src" ] || [ ! -r "$pcc_src" ]; then
+            pcc_state="unreadable"
+        elif pcc_body=$(awk '
+            function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+            # A quoted value is kept with its quotes; an unquoted one ends at a
+            # comment (# or ;), as ceph reads it.
+            function value_of(v,   q, c) {
+                v = trim(v)
+                q = substr(v, 1, 1)
+                if (q == "\"" || q == "\047") {
+                    c = index(substr(v, 2), q)
+                    return c ? substr(v, 1, c + 1) : ""
+                }
+                c = match(v, /[#;]/)
+                if (c) v = substr(v, 1, c - 1)
+                return trim(v)
+            }
+            BEGIN {
+                n = split("fsid mon_host mon_dns_srv_name auth_client_required auth_cluster_required auth_service_required auth_supported ms_bind_ipv4 ms_bind_ipv6 ms_bind_msgr1 ms_bind_msgr2 ms_client_mode ms_cluster_mode ms_service_mode ms_mon_client_mode ms_mon_cluster_mode ms_mon_service_mode", w, " ")
+                for (i = 1; i <= n; i++) keep[w[i]] = 1
+            }
+            {
+                line = $0
+                while (line ~ /\\$/ && (getline more) > 0) line = substr(line, 1, length(line) - 1) more
+                line = trim(line)
+                if (line == "" || line ~ /^[#;]/) next
+                if (substr(line, 1, 1) == "[") {
+                    c = index(line, "]")
+                    sec = c ? trim(substr(line, 2, c - 2)) : ""
+                    next
+                }
+                c = index(line, "=")
+                if (!c) next
+                # ceph reads a space in a key as an underscore (PVE 5 wrote
+                # "mon addr"), and a dash too.
+                key = trim(substr(line, 1, c - 1))
+                gsub(/[ \t-]+/, "_", key)
+                val = value_of(substr(line, c + 1))
+                if (val == "" || val == "\"\"" || val == "\047\047") next
+                if (sec == "global" && (key in keep)) {
+                    g[++ng] = key " = " val
+                    if (key == "mon_host" || key == "mon_dns_srv_name") mons = 1
+                } else if (sec ~ /^mon\.[A-Za-z0-9_.-]+$/ && key == "mon_addr") {
+                    if (!(sec in seen)) { seen[sec] = 1; order[++nm] = sec }
+                    addr[sec] = val
+                    mons = 1
+                }
+            }
+            END {
+                if (!mons) exit 3
+                print "# Written as root from /etc/pve/ceph.conf, which only root and www-data"
+                print "# can read: what a client needs (no keyring path, no other setting)."
+                print "# After a change of monitors, run the agent update again."
+                print "[global]"
+                for (i = 1; i <= ng; i++) print "\t" g[i]
+                for (i = 1; i <= nm; i++) printf "[%s]\n\tmon_addr = %s\n", order[i], addr[order[i]]
+            }' "$pcc_src"); then
+            :
+        elif [ "$?" = "3" ]; then
+            pcc_state="nomon"
+        else
+            # A read that failed half-way (EIO on pmxcfs).
+            pcc_state="unreadable"
+        fi
+    fi
+    # From here the directory is root's until it is given back: in a subshell
+    # that ignores INT, TERM and HUP, so an interrupt (the installer's trap
+    # runs once the subshell has returned) never leaves it root-only.
+    (
+        trap '' INT TERM HUP
+        if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
+            print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
+            if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
+                print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
+                exit 1
+            fi
+            exit 0
+        fi
+        pcc_ours=1
+        if [ -L "$pcc_dest" ] || { [ -e "$pcc_dest" ] && [ ! -f "$pcc_dest" ]; }; then
+            pcc_ours=0
+        elif [ -f "$pcc_dest" ] && [ "$(head -c 200 "$pcc_dest" | head -n 1)" != "$pcc_marker" ]; then
+            pcc_ours=0
+        fi
+        if [ "$pcc_ours" = "0" ]; then
+            print_warning "${pcc_dest} was not written by this installer: left as it is."
+        elif [ "$pcc_state" = "gone" ]; then
+            if rm -f "$pcc_dest"; then
+                print_success "Removed ${pcc_dest}: this node has no Ceph configuration any more."
+            fi
+        elif [ "$pcc_state" = "unmounted" ]; then
+            print_warning "${pcc_srcdir} is not mounted (is pve-cluster running?): ${pcc_dest} was left as it is."
+        elif [ "$pcc_state" = "unreadable" ]; then
+            print_warning "${pcc_src} cannot be read: no copy of the Proxmox VE Ceph configuration was written."
+        elif [ "$pcc_state" = "nomon" ]; then
+            print_warning "${pcc_src} names no monitor: no copy of the Proxmox VE Ceph configuration was written."
+        elif ! rm -f "$pcc_tmp" \
+            || ! (set -C && umask 077 && printf '%s\n%s\n' "$pcc_marker" "$pcc_body" > "$pcc_tmp") \
+            || ! chown "${pcc_owner}:${pcc_owner}" "$pcc_tmp" || ! chmod 600 "$pcc_tmp" \
+            || ! mv -f "$pcc_tmp" "$pcc_dest"; then
+            # The last copy, if any, stays: it is replaced only by a finished one.
+            rm -f "$pcc_tmp"
+            print_warning "Could not write ${pcc_dest}: the Proxmox VE Ceph configuration was not refreshed."
+        else
+            print_success "Wrote ${pcc_dest}: the Ceph monitors of this Proxmox VE node, for the agent."
+        fi
+        if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
+            print_error "Could not give ${pcc_dir} back to the ${pcc_owner} account."
+            exit 1
+        fi
+        exit 0
+    )
 }
