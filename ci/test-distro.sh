@@ -305,8 +305,21 @@ else
   PERMS_OK=false
 fi
 
-# Check binary permissions (755)
-INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+# Check binary permissions (755). With the updater (a tarball carrying
+# updater/) the launcher names a release directory under releases/; without
+# it, the tree the installer unpacked in the install directory.
+launcher_target_ok() {
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+    "${INSTALL_DIR}/releases/"*"/${BINARY_NAME}/${BINARY_NAME}") return 0 ;;
+  esac
+  return 1
+}
+if launcher_target_ok; then
+  INSTALLED_BINARY=$(readlink "$INSTALL_DIR/fivenines_agent")
+else
+  INSTALLED_BINARY="${INSTALL_DIR}/${BINARY_NAME}/${BINARY_NAME}"
+fi
 if [ -f "$INSTALLED_BINARY" ]; then
   BIN_PERMS=$(stat -c '%a' "$INSTALLED_BINARY" 2>/dev/null || stat -f '%Lp' "$INSTALLED_BINARY" 2>/dev/null || echo "unknown")
   if [ "$BIN_PERMS" = "755" ]; then
@@ -420,8 +433,7 @@ else
     echo "  a link was written into the directory the launcher link named: $(ls -A "$LINK_DECOY_DIR")"
     LINKS_OK=false
   fi
-  if [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
-    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
+  if ! launcher_target_ok || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
     echo "  launcher link or install dir owner not as expected"
     LINKS_OK=false
   fi
@@ -430,7 +442,9 @@ else
   # and a link inside the tree to a directory of root's holding a file. The
   # previous tree is deleted as the account, so that file stays.
   chown fivenines:fivenines "$INSTALL_DIR"
-  chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
+    chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  fi
   printf 'untouched' > "$LINK_DECOY_DIR/keep"
   su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent' \
       && mkdir -p '$INSTALL_DIR/$BINARY_NAME/sub' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/$BINARY_NAME/sub/decoy'" \
@@ -442,7 +456,7 @@ else
     LINKS_OK=false
   fi
   if [ "$(ls -A "$LINK_DECOY_DIR")" != "keep" ] \
-    || [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
+    || ! launcher_target_ok \
     || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
     echo "  the update followed a link, or left the install dir to the account"
     LINKS_OK=false
@@ -455,7 +469,16 @@ else
       LINKS_OK=false
     fi
   done
-  if command -v find > /dev/null 2>&1 && [ -n "$(find "$INSTALL_DIR/$BINARY_NAME" ! -user 0 2>/dev/null)" ]; then
+  # The tree the launcher names: with the updater, a release directory (the
+  # account's legacy tree then stays until a commit outside test mode, which
+  # runs the updater with --no-service and so prunes nothing).
+  NEW_TREE="$INSTALL_DIR/$BINARY_NAME"
+  case "$(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)" in
+    "${INSTALL_DIR}/releases/"*)
+      NEW_TREE=$(dirname "$(dirname "$(readlink "$INSTALL_DIR/fivenines_agent")")")
+      ;;
+  esac
+  if command -v find > /dev/null 2>&1 && [ -n "$(find "$NEW_TREE" ! -user 0 2>/dev/null)" ]; then
     echo "  the new agent tree holds files that are not root's"
     LINKS_OK=false
   fi
@@ -484,7 +507,7 @@ elif FIVENINES_AGENT_SHA256="$BAD_SHA256" timeout 120 sh "${SCRIPTS_DIR}/fivenin
   echo "--- mismatch output ---"
   cat "${OUTPUT_DIR}/mismatch_output" 2>/dev/null || true
   echo "--- end output ---"
-elif [ ! -f "$INSTALLED_BINARY" ]; then
+elif ! launcher_target_ok || [ ! -f "$(readlink "$INSTALL_DIR/fivenines_agent")" ]; then
   record_result "checksum-mismatch" "FAIL" "aborted but destroyed the existing install"
 elif ! grep -q "Checksum mismatch" "${OUTPUT_DIR}/mismatch_output" 2>/dev/null; then
   record_result "checksum-mismatch" "FAIL" "aborted for some other reason than the digest"

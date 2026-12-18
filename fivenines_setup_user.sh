@@ -1660,8 +1660,10 @@ take_over_system_install() {
     # and those could as well wrap sudo itself (an alias, PATH) -- the trust
     # the README's own wget && sudo bash commands rest on.
     # shellcheck disable=SC2016
-    if ! as_root 'cd "$1" && FIVENINES_TEST_MODE="$2" sh ./fivenines_uninstall.sh' \
-        "$WORK_DIR" "${FIVENINES_TEST_MODE:-}"; then
+    # FIVENINES_LOCK_HOLDER: this run holds the setup lock (acquire_setup_lock),
+    # which the uninstaller would otherwise wait for and refuse.
+    if ! as_root 'cd "$1" && FIVENINES_TEST_MODE="$2" FIVENINES_LOCK_HOLDER="$3" sh ./fivenines_uninstall.sh' \
+        "$WORK_DIR" "${FIVENINES_TEST_MODE:-}" "$$"; then
         print_warning "fivenines_uninstall.sh reported an error."
     fi
     # The system TOKEN must be gone, not merely the agent stopped: a service

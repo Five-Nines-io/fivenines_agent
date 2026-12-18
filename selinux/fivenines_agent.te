@@ -6,7 +6,7 @@
 #          semodule -i fivenines_agent.pp -X 100
 # Then:    restorecon -Rv /opt/fivenines /etc/fivenines_agent
 
-policy_module(fivenines_agent, 1.4)
+policy_module(fivenines_agent, 1.5)
 
 ########################################################################
 # Required base-policy types (single block to avoid typeattributeset
@@ -21,7 +21,7 @@ gen_require(`
 	type cert_t;
 	type lib_t, ld_so_t, ld_so_cache_t;
 	type usr_t;
-	type var_run_t, var_log_t, tmp_t;
+	type var_run_t, var_log_t, var_lib_t, tmp_t;
 	type devpts_t, null_device_t, urandom_device_t;
 	type node_t, port_t, dns_port_t, http_port_t;
 	type postgresql_port_t, redis_port_t;
@@ -36,6 +36,7 @@ type fivenines_agent_t;
 type fivenines_agent_exec_t;
 type fivenines_agent_config_t;
 type fivenines_agent_log_t;
+type fivenines_agent_updater_state_t;
 
 role system_r types fivenines_agent_t;
 
@@ -90,6 +91,15 @@ allow fivenines_agent_t fivenines_agent_config_t:lnk_file { getattr read };
 ########################################################################
 allow fivenines_agent_t fivenines_agent_log_t:file { getattr open read write create append lock ioctl };
 allow fivenines_agent_t var_log_t:dir { getattr search open };
+
+########################################################################
+# The updater's status file: /var/lib/fivenines-updater/status, written by
+# the root updater (fivenines_updater.sh), read by the agent every tick for
+# its agent_update block. Read only: the agent writes nothing there.
+########################################################################
+allow fivenines_agent_t var_lib_t:dir { getattr search };
+allow fivenines_agent_t fivenines_agent_updater_state_t:dir { getattr search };
+allow fivenines_agent_t fivenines_agent_updater_state_t:file { getattr open read };
 
 ########################################################################
 # /proc (psutil, /proc/cpuinfo, /proc/mdstat, /proc/net/*, etc.)

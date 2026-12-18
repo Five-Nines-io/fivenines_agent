@@ -166,6 +166,7 @@ jobs:
         run: |
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-linux-amd64/selinux/
+          sh ci/bundle-updater.sh dist/linux/fivenines-agent-linux-amd64
           cd dist/linux
           # Stored as root (0:0), never the runner's account: a root
           # extraction that keeps owners would hand the tree to that uid.
@@ -264,6 +265,7 @@ jobs:
         run: |
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-linux-arm64/selinux/
+          sh ci/bundle-updater.sh dist/linux/fivenines-agent-linux-arm64
           cd dist/linux
           # Stored as root (0:0), never the runner's account: a root
           # extraction that keeps owners would hand the tree to that uid.
@@ -347,6 +349,7 @@ jobs:
         run: |
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-alpine-amd64/selinux/
+          sh ci/bundle-updater.sh dist/linux/fivenines-agent-alpine-amd64
           cd dist/linux
           # Stored as root (0:0), never the runner's account: a root
           # extraction that keeps owners would hand the tree to that uid.
@@ -430,6 +433,7 @@ jobs:
         run: |
           sudo chown -R $(id -u):$(id -g) dist/
           cp -r selinux/ dist/linux/fivenines-agent-alpine-arm64/selinux/
+          sh ci/bundle-updater.sh dist/linux/fivenines-agent-alpine-arm64
           cd dist/linux
           # Stored as root (0:0), never the runner's account: a root
           # extraction that keeps owners would hand the tree to that uid.
@@ -681,7 +685,14 @@ jobs:
             ci/test-32bit-userland.sh \
             ci/test-sudo-mail.sh \
             ci/check-nosec.sh \
-            ci/requirements/compile.sh
+            ci/requirements/compile.sh \
+            fivenines_updater.sh \
+            fivenines-agent-updater.openrc \
+            ci/bundle-updater.sh \
+            ci/fake_agent.sh \
+            ci/test-updater.sh \
+            ci/test-updater-real.sh \
+            ci/openrc-container-init.sh
 
       - name: Verify release-signature checking
         run: sh ci/test-signing.sh
@@ -711,6 +722,33 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: sh ci/test-sudo-mail.sh
+
+  # The updater against a fake mirror, a fake agent and a stub systemctl,
+  # as root in a throwaway container per userland (GNU, BusyBox, RHEL):
+  # forged and mixed manifests, older releases, hostile requests, a crash at
+  # each journal phase, rollbacks. Signed with a key made for the run.
+  test-updater:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the fake agent
+        run: gcc -static -O2 -Wall -o "$RUNNER_TEMP/fake-agent" ci/fake-agent.c
+
+      - name: Run the updater tests
+        timeout-minutes: 25
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
+            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent
 
   # Distro regression testing
   test-distro-matrix:
@@ -872,7 +910,7 @@ jobs:
   test-selinux-vm:
     needs: [build-amd64]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -925,9 +963,67 @@ jobs:
           path: /tmp/vm-console.log
           retention-days: 7
 
+  # The updater with a real init system, the real agent and the real
+  # installers: install, an update A->B the mock API asks for, a forced
+  # rollback (the API refuses every payload of C), a manual update through the
+  # updater, the uninstall. Releases signed with a key made for the run, served
+  # by a local mirror. systemd on the runner itself; OpenRC in an Alpine
+  # container booted with OpenRC; SELinux Enforcing in test-selinux-vm.
+  test-updater-real-systemd:
+    needs: [build-amd64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fivenines-agent-linux-amd64
+          path: artifacts
+
+      - name: Run the updater on systemd
+        run: sudo sh ci/test-updater-real.sh artifacts/fivenines-agent-linux-amd64.tar.gz
+
+  test-updater-real-openrc:
+    needs: [build-alpine-amd64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fivenines-agent-alpine-amd64
+          path: artifacts
+
+      - name: Boot an Alpine container with OpenRC
+        run: |
+          docker run -d --name openrc --cap-add SYS_PTRACE \
+            -v "$PWD:/src:ro" -v "$PWD/artifacts:/artifacts:ro" \
+            alpine:3.21 sh /src/ci/openrc-container-init.sh
+          for _ in $(seq 1 60); do
+            if docker exec openrc test -e /run/openrc/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs openrc
+          exit 1
+
+      - name: Run the updater on OpenRC
+        run: docker exec openrc sh /src/ci/test-updater-real.sh /artifacts/fivenines-agent-alpine-amd64.tar.gz
+
   # Pre-release for feature and release branches
   pre-release:
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm]
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, test-updater, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'push' &&
@@ -1166,8 +1262,9 @@ jobs:
     # shellcheck-scripts carries the signature-verification test and the
     # shared-function sync check (which covers the embedded public key in
     # every installer): a release must not publish scripts that failed them.
-    # windows-e2e is the MSI's end-to-end test (above).
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, shellcheck-scripts, windows-e2e]
+    # windows-e2e is the MSI's end-to-end test (above). The updater's own
+    # tests too: every tarball carries the root updater the hosts install.
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, shellcheck-scripts, windows-e2e, test-updater, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # RELEASE_SIGNING_KEY and the R2 credentials are secrets of this GitHub

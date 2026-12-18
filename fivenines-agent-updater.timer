@@ -1,0 +1,13 @@
+[Unit]
+Description=Five Nines agent updater: hourly run
+
+# Retries (a download that failed, a retry nonce), and the reconcile after a
+# reboot interrupted an update.
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+Unit=fivenines-agent-updater.service
+
+[Install]
+WantedBy=timers.target

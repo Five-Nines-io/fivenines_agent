@@ -386,6 +386,11 @@ case "$VERSION_OUTPUT" in
         ;;
 esac
 
+# The modules this smoke check named, shipped beside the binary: the updater
+# runs the same --check-imports, as the agent account, before it switches
+# to this build (fivenines_updater.sh, stage_tarball).
+printf '%s\n' "${CHECK_IMPORTS[*]}" > ./build/$BINARY_NAME/CHECK_IMPORTS
+
 # Move to final location
 if [ -n "${SYNOLOGY:-}" ]; then
     mv ./build/$BINARY_NAME ./dist/linux/$DIR_NAME

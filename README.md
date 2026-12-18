@@ -25,7 +25,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Cloning VMs or building golden images](#cloning-vms-or-building-golden-images)
   - [Verifying a release artifact](#verifying-a-release-artifact)
     ([build provenance](#build-provenance))
-- [Update](#update) / [Remove](#remove) / [Debug](#debug)
+- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation)) / [Remove](#remove) / [Debug](#debug)
 - [Permissions](#permissions)
 - [Security evidence](#security-evidence) (see also [SECURITY.md](SECURITY.md))
 - **Host and platform monitoring**
@@ -932,6 +932,58 @@ On Windows the artifact to verify is the MSI, which `SHA256SUMS` also covers;
 ```bash
 wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh
 ```
+
+### Automatic updates (Linux system installation)
+
+A system installation on systemd or OpenRC also installs the fivenines
+updater, a root script at `/usr/local/libexec/fivenines/fivenines_updater.sh`.
+The agent itself never downloads or runs an update: when the fivenines
+server asks this host to run another release, the agent writes that version
+to `/etc/fivenines_agent/update_request`, and the updater does the rest:
+
+1. It downloads the release from releases.fivenines.io (GitHub as a
+   fallback) and checks it against the release's signed `SHA256SUMS`, the
+   same check as the installer. A release older than one this host already
+   ran is refused, as is a release that failed here before.
+2. It unpacks the release in its own directory under
+   `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
+   as the `fivenines` account, before anything changes.
+3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
+   link swap) and restarts the agent.
+4. It waits for the new agent to collect and send metrics (at least 5
+   minutes, 3 collection intervals). If the agent crashes, or the fivenines
+   API rejects what it sends, the updater puts the previous release back and
+   restarts it. The release is then marked failed on this host.
+
+The two previous releases stay on disk. The updater runs from a systemd
+path unit (`fivenines-agent-updater.path`) and an hourly timer, or, on
+OpenRC, from the `fivenines-agent-updater` service. What it did last is
+in `/var/lib/fivenines-updater/status`, which the agent reports to the
+dashboard.
+
+To install the agent with automatic updates turned off, pass
+`--no-auto-update` to `fivenines_setup.sh` or `fivenines_update.sh`. On an
+installed host, as root:
+
+```bash
+# Turn automatic updates off (the host stays on the release it runs)
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --disable
+# Turn them back on
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --enable
+# What the updater did last
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --status
+# Update now, to the latest release or to a given one
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
+```
+
+`--disable` writes `enabled=0` to `/etc/fivenines_updater.conf`, which is
+the local veto: no request from the server overrides it. `--update-now`
+works with automatic updates off, and also retries a release that failed
+before. `fivenines_update.sh` installs through the updater too, so a
+manual update gets the same checks and the same rollback.
+
+User-level installations, UNRAID, Synology and Windows are not updated
+automatically yet.
 
 ### User-Level Update (no sudo/root)
 

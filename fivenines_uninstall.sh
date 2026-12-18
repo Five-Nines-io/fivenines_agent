@@ -24,6 +24,56 @@ detect_system() {
   fi
 }
 
+setup_lock_script() {
+    cat << 'SETUP_LOCK_EOF'
+lock_path=/etc/fivenines_setup.lock
+if [ -d /run ]; then
+    lock_path=/run/fivenines_setup.lock
+fi
+# A directory there would take the link inside it (ln -s DIR), and every run
+# would believe it held the lock.
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$1" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_pid=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_pid" in
+        "")
+            # Released between the two: tried again, once.
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9]*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] && ! kill -0 "$lock_pid" 2> /dev/null \
+                && ln -s "$1" "$lock_path.takeover" 2> /dev/null; then
+                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_pid" ]; then
+                    rm -f "$lock_path"
+                fi
+                rm -f "$lock_path.takeover"
+                continue
+            fi
+            ;;
+    esac
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+# Made by this run, not inside a directory that appeared meanwhile.
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
+    if [ -L "$lock_path/$1" ]; then
+        rm -f "$lock_path/$1"
+    fi
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+SETUP_LOCK_EOF
+}
+
 cleanup_selinux_contexts() {
   # Detect SELinux using getenforce (same as setup script)
   if command -v getenforce >/dev/null 2>&1; then
@@ -149,8 +199,97 @@ step_failed() {
   UNINSTALL_FAILED=1
 }
 
+# The updater first: stopped while it switched or rolled back, it would
+# otherwise start the agent again after the stop below.
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      rc-service fivenines-agent-updater stop > /dev/null 2>&1 || true
+    fi
+  else
+    for unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$unit" ]; then
+        systemctl stop "$unit" > /dev/null 2>&1 || true
+      fi
+    done
+  fi
+fi
+# The setup lock the installers and the updater share: a manual update
+# (an installer, the updater's --update-now or --install-tarball) is not
+# removed from under itself. An automatic run was stopped with its units
+# above, so its lock is a dead one, which setup_lock_script takes over.
+# fivenines_setup_user.sh --from-system holds the lock itself while it runs
+# this script as root, and names its PID in FIVENINES_LOCK_HOLDER: checked
+# against the lock, not believed (only root runs this script, so only root
+# can name a holder).
+take_uninstall_lock() {
+  SETUP_LOCK=""
+  if [ -n "${FIVENINES_LOCK_HOLDER:-}" ]; then
+    for tul_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
+      if [ "$(readlink "$tul_path" 2> /dev/null)" = "$FIVENINES_LOCK_HOLDER" ]; then
+        lock_out=""
+        return 0
+      fi
+    done
+    lock_out="held by another"
+    return 1
+  fi
+  lock_rc=0
+  lock_out=$(sh -c "$(setup_lock_script)" sh "$$") || lock_rc=$?
+  return "$lock_rc"
+}
+
+SETUP_LOCK=""
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  lock_rc=0
+  take_uninstall_lock || lock_rc=$?
+  if [ "$lock_rc" -ne 0 ]; then
+    case "$lock_out" in
+      "held by another")
+        echo "ERROR: The process FIVENINES_LOCK_HOLDER names does not hold the setup lock. Nothing was removed."
+        ;;
+      [0-9]*" /"*)
+        echo "ERROR: A fivenines installer or update runs (PID ${lock_out%% *}, ${lock_out#* }): wait for it to end and re-run. Nothing was removed."
+        ;;
+      *)
+        echo "ERROR: Could not take the setup lock (/run/fivenines_setup.lock): if no fivenines installer runs, remove it and re-run. Nothing was removed."
+        ;;
+    esac
+    echo "The updater's units were stopped: they start again at the next boot, or now with"
+    if [ "$SYSTEM_TYPE" = "openrc" ]; then
+      echo "  rc-service fivenines-agent-updater start"
+    else
+      echo "  systemctl start fivenines-agent-updater.path fivenines-agent-updater.timer"
+    fi
+    exit 1
+  fi
+  SETUP_LOCK="$lock_out"
+  trap 'if [ -n "$SETUP_LOCK" ] && [ "$(readlink "$SETUP_LOCK" 2> /dev/null)" = "$$" ]; then rm -f "$SETUP_LOCK"; fi' EXIT
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    if [ -f /etc/init.d/fivenines-agent-updater ]; then
+      echo "Removing the fivenines-agent-updater service..."
+      rc-update del fivenines-agent-updater default > /dev/null 2>&1 || true
+      rm -f /etc/init.d/fivenines-agent-updater || step_failed "could not remove /etc/init.d/fivenines-agent-updater."
+    fi
+  else
+    for unit in fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.service; do
+      if [ -f "/etc/systemd/system/$unit" ]; then
+        echo "Removing $unit..."
+        systemctl disable --now "$unit" > /dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/$unit" || step_failed "could not remove /etc/systemd/system/$unit."
+      fi
+    done
+  fi
+fi
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
+
+for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /var/log/fivenines-agent-updater.log; do
+  if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
+    echo "Removing $updater_path..."
+    remove_as_owner "$updater_path" || step_failed "could not remove $updater_path."
+  fi
+done
 
 # Service management (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
