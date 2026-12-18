@@ -40,6 +40,8 @@ fi
 # Create symlink for easy access
 ln -sf "$AGENT_EXEC" /usr/local/bin/fivenines_agent
 
+FLASH_DIR="/boot/config/custom/fivenines_agent"
+
 mkdir -p /etc/fivenines_agent
 
 # Create user if it doesn't exist
@@ -47,27 +49,46 @@ if ! id -u fivenines >/dev/null 2>&1; then
   useradd --system --user-group fivenines --shell /bin/false --create-home
 fi
 
+# Without a terminal of root's: a process of the fivenines account could
+# otherwise push keystrokes into it (TIOCSTI) or read it, when this script
+# runs from an administrator's shell (the installer runs it). setsid does not
+# fork here (a command of a non-interactive shell is no process group
+# leader).
+# $1 is the whole command, run by /bin/sh as the account.
+as_agent() {
+  if command -v setsid > /dev/null 2>&1; then
+    setsid su fivenines -s /bin/sh -c "$1" < /dev/null
+  else
+    su fivenines -s /bin/sh -c "$1" < /dev/null
+  fi
+}
+
 # /etc is a ramdisk on UNRAID; the agent user must own the directory so the
 # agent can persist MACHINE_ID (and the swapped per-host TOKEN) at runtime.
+# While root writes the identity from flash into it, the directory is root's
+# alone: root writes there by name, and a link the fivenines account left at
+# one of those names would be followed (by the write, and by the chown that
+# hands the file over). Each file is removed and created anew (noclobber:
+# O_EXCL), then given to the account, and the directory given back last.
+chown 0:0 /etc/fivenines_agent
+chmod 700 /etc/fivenines_agent
+for f in TOKEN MACHINE_ID; do
+  rm -f "/etc/fivenines_agent/$f"
+  # MACHINE_ID is restored from flash so a reboot does not look like a
+  # brand-new machine to the backend (which would enroll a duplicate host on
+  # enrollment-token installs).
+  if [ -f "$FLASH_DIR/$f" ]; then
+    (set -C && umask 077 && cat "$FLASH_DIR/$f" > "/etc/fivenines_agent/$f") \
+      && chown fivenines:fivenines "/etc/fivenines_agent/$f" \
+      && chmod 600 "/etc/fivenines_agent/$f"
+  fi
+done
 chown fivenines:fivenines /etc/fivenines_agent
 chmod 750 /etc/fivenines_agent
 
-cp /boot/config/custom/fivenines_agent/TOKEN /etc/fivenines_agent/TOKEN
-chown fivenines:fivenines /etc/fivenines_agent/TOKEN
-chmod 600 /etc/fivenines_agent/TOKEN
-
-# Restore the persisted machine identity from flash so a reboot does not look
-# like a brand-new machine to the backend (which would enroll a duplicate host
-# on enrollment-token installs).
-if [ -f /boot/config/custom/fivenines_agent/MACHINE_ID ]; then
-  cp /boot/config/custom/fivenines_agent/MACHINE_ID /etc/fivenines_agent/MACHINE_ID
-  chown fivenines:fivenines /etc/fivenines_agent/MACHINE_ID
-  chmod 600 /etc/fivenines_agent/MACHINE_ID
-fi
-
 # Run the agent from its directory (so it can find its bundled libraries)
-cd "$AGENT_DIR"
-su fivenines -s /bin/sh -c "./${BINARY_NAME}" > $LOG_FILE 2>&1 &
+cd "$AGENT_DIR" || exit 1
+as_agent "./${BINARY_NAME}" > $LOG_FILE 2>&1 &
 
 # Copy the agent's runtime identity back to flash so it survives a reboot
 # (/etc is wiped every boot). MACHINE_ID appears seconds after start, no
@@ -75,17 +96,29 @@ su fivenines -s /bin/sh -c "./${BINARY_NAME}" > $LOG_FILE 2>&1 &
 # for a per-host token. Bounded loop, not a daemon: with MACHINE_ID on flash,
 # even a TOKEN swap missed after the window only causes a re-enrollment that
 # the backend dedups onto the same host.
+#
+# The files are read AS the fivenines account, never by root: the directory
+# is the account's, so a name in it can be a link to any file root can read,
+# which root would copy to flash and, at the next boot, hand to the account.
+# Only a regular file, at most 4096 bytes (a token or a machine id is far
+# smaller), is copied.
 (
+  tmp=$(mktemp) || exit 0
   i=0
   while [ "$i" -lt 40 ]; do
     sleep 15
     i=$((i + 1))
     for f in MACHINE_ID TOKEN; do
       src="/etc/fivenines_agent/$f"
-      dst="/boot/config/custom/fivenines_agent/$f"
-      if [ -f "$src" ] && ! cmp -s "$src" "$dst" 2>/dev/null; then
-        cp "$src" "${dst}.tmp" && mv "${dst}.tmp" "$dst"
+      dst="$FLASH_DIR/$f"
+      : > "$tmp"
+      # $src is one of two fixed paths, written into the command as is.
+      if as_agent "[ -f $src ] && [ ! -L $src ] && head -c 4097 -- $src" > "$tmp" 2>/dev/null \
+        && [ -s "$tmp" ] && [ "$(wc -c < "$tmp")" -le 4096 ] \
+        && ! cmp -s "$tmp" "$dst" 2>/dev/null; then
+        cp "$tmp" "${dst}.tmp" && mv "${dst}.tmp" "$dst"
       fi
     done
   done
+  rm -f "$tmp"
 ) > /dev/null 2>&1 &

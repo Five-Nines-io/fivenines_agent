@@ -31,6 +31,16 @@ GITHUB_RELEASES_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/l
 
 INSTALL_DIR="${FIVENINES_INSTALL_DIR:-$HOME/.local/fivenines}"
 CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
+# Never inherited from the environment: the private directory of the run.
+WORK_DIR=""
+# Never inherited from the environment either: the run's signed manifest,
+# its version and mirror (load_release_manifest; an inherited RELEASE_MANIFEST
+# would skip the signature check), and the agent tarball's release
+# (verify_agent_tarball).
+RELEASE_MANIFEST=""
+RELEASE_VERSION=""
+MANIFEST_SOURCE=""
+AGENT_RELEASE_VERSION=""
 
 # Colors for output
 RED='\033[0;31m'
@@ -77,9 +87,22 @@ download_with_fallback() {
     r2_url="${R2_BASE_URL}/${filename}"
     github_url="${GITHUB_RELEASES_URL}/${filename}"
 
-    # Record which mirror served the file: the checksum has to be read from
-    # that same mirror (see download_sums).
+    # Record which mirror served the file: the signed manifest has to be read
+    # from that same mirror (see load_release_manifest).
     DOWNLOAD_SOURCE=""
+
+    # Once the run's manifest is loaded, every later file comes from the
+    # mirror that served it (load_release_manifest): the other one may serve
+    # another release for a while.
+    if [ -n "${MANIFEST_SOURCE:-}" ]; then
+        DOWNLOAD_SOURCE="$MANIFEST_SOURCE"
+        if download_release_file "$filename" "$output"; then
+            print_success "Downloaded from the mirror that served the release's manifest"
+            return 0
+        fi
+        DOWNLOAD_SOURCE=""
+        return 1
+    fi
 
     # Try R2 first (IPv6 compatible)
     if download_file "$r2_url" "$output" 2>/dev/null; then
@@ -249,10 +272,11 @@ verify_sums_signature() {
     return 1
 }
 
-# SHA256SUMS and its signature have to come from the SAME mirror that served
-# the tarball. The two mirrors are written by different steps of the release
-# job, so during a release they can briefly hold different versions, and a
-# manifest read from the other mirror would reject a perfectly good download.
+# SHA256SUMS, its signature and VERSION come from the SAME mirror that served
+# the first file the run checks (load_release_manifest), and every later file
+# of the run from that mirror too (download_with_fallback, MANIFEST_SOURCE).
+# During a release the two mirrors can briefly hold different releases, and a
+# file from one checked against the other's manifest would be refused.
 download_release_file() {
     remote="$1"
     output="$2"
@@ -305,9 +329,10 @@ verify_from_manifest() {
 # file, as earlier releases did, two files of one install could be checked
 # against two different, each genuinely signed, manifests: one release's
 # agent with another release's unit. The manifest comes from the mirror that
-# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
-# same signed manifest on both mirrors, so a later file from the other mirror
-# is checked against it too.
+# served the first file checked (DOWNLOAD_SOURCE), and every later file of the
+# run from that same mirror (MANIFEST_SOURCE, download_with_fallback): during
+# a release the two mirrors can briefly serve different releases, and a file
+# from the other one would be refused against this manifest.
 #
 # The manifest must also list VERSION, the release's version, which is
 # fetched and checked like any other file, then read into RELEASE_VERSION
@@ -317,14 +342,19 @@ verify_from_manifest() {
 # The copy lives in WORK_DIR (the private directory of the run; next to the
 # first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
 # that file's name on the mirror, for the messages. Sets
-# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
-# when the manifest cannot be trusted.
+# RELEASE_MANIFEST, RELEASE_VERSION and MANIFEST_SOURCE (the mirror it came
+# from: download_with_fallback fetches every later file of the run there);
+# returns non-zero, with all three empty, when the manifest cannot be
+# trusted. The three are set empty at the top of each script, never taken
+# from the environment: an inherited RELEASE_MANIFEST would skip the
+# signature.
 load_release_manifest() {
     if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
         return 0
     fi
     RELEASE_MANIFEST=""
     RELEASE_VERSION=""
+    MANIFEST_SOURCE=""
 
     lrm_dir="${WORK_DIR:-}"
     if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
@@ -403,6 +433,7 @@ load_release_manifest() {
 
     RELEASE_MANIFEST="$lrm_sums"
     RELEASE_VERSION="$lrm_version"
+    MANIFEST_SOURCE="$DOWNLOAD_SOURCE"
     print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
     return 0
 }
@@ -440,14 +471,17 @@ release_version_older() {
 # version is the one record_release_version wrote at the last install or
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
-# earlier releases the install directory was the agent account's). Nothing to compare
-# when no manifest was read this run (a pinned digest, a custom URL,
-# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
-# the operator's way back to an older release.
+# earlier releases the install directory was the agent account's). The
+# version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
+# verify_agent_tarball only when the tarball was checked against the signed
+# manifest), never merely the version of a manifest this run read for another
+# file: nothing to compare when the tarball was not checked against one (a
+# pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
@@ -462,28 +496,29 @@ refuse_older_release() {
     if ! is_release_version "$ror_installed"; then
         return 0
     fi
-    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+    if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
     fi
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
-        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over ${ror_installed}."
         return 0
     fi
-    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the installed ${ror_installed}."
     print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
     print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
     return 1
 }
 
 # Record the version just installed ($1: the record's path in the install
-# directory), for the next run's refuse_older_release; removed when this run
-# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+# directory), for the next run's refuse_older_release; removed when the
+# tarball was not checked against the signed manifest (a pinned digest, a
+# custom URL), whose version is unknown.
 record_release_version() {
     rm -f "$1" || return 1
-    if [ -z "${RELEASE_VERSION:-}" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
+    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -549,6 +584,10 @@ verification_preflight() {
 verify_agent_tarball() {
     tarball="$1"
     asset_name="$2"
+    # The tarball's release, for refuse_older_release and
+    # record_release_version: known only once the tarball itself verified
+    # against the signed manifest.
+    AGENT_RELEASE_VERSION=""
 
     if [ "${FIVENINES_SKIP_VERIFY:-}" = "1" ]; then
         print_warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED agent tarball."
@@ -574,7 +613,8 @@ verify_agent_tarball() {
         return 0
     fi
 
-    verify_from_manifest "$tarball" "$asset_name"
+    verify_from_manifest "$tarball" "$asset_name" || return 1
+    AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
 detect_libc() {
@@ -788,16 +828,6 @@ EOF
 # A plain call: under set -e a failed write ends the update before the stop.
 write_control_scripts
 
-# Stop the agent if running (skip in test mode)
-if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
-  echo "Stopping agent..."
-  "$INSTALL_DIR/stop.sh" 2>/dev/null || true
-  sleep 1
-  print_success "Agent stopped"
-else
-  print_warning "Skipping agent stop (test mode)"
-fi
-
 # Download new version
 echo "Downloading latest version..."
 TARBALL_NAME="${BINARY_NAME}.tar.gz"
@@ -825,16 +855,25 @@ else
     download_with_fallback "$TARBALL_NAME" "$TARBALL_PATH" || exit_with_error "Download failed"
 fi
 
-# Verify before the installed version is moved aside.
+# Verified, and compared with the installed release, while the agent still
+# runs: a refusal changes nothing and leaves the host monitored.
 if ! verify_agent_tarball "$TARBALL_PATH" "$TARBALL_NAME"; then
     rm -f "$TARBALL_PATH"
-    print_error "The previous agent is still installed and was not touched."
-    exit_with_error "Refusing to install an unverified agent tarball."
+    exit_with_error "Refusing to install an unverified agent tarball. Nothing was changed and the agent is still running."
 fi
 if ! refuse_older_release "$INSTALL_DIR/release_version"; then
     rm -f "$TARBALL_PATH"
-    print_error "The previous agent is still installed and was not touched."
-    exit_with_error "Refusing to replace the installed agent with an older release."
+    exit_with_error "Refusing to replace the installed agent with an older release. Nothing was changed and the agent is still running."
+fi
+
+# Stop the agent if running (skip in test mode)
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  echo "Stopping agent..."
+  "$INSTALL_DIR/stop.sh" 2>/dev/null || true
+  sleep 1
+  print_success "Agent stopped"
+else
+  print_warning "Skipping agent stop (test mode)"
 fi
 
 # Backup old version
@@ -843,8 +882,20 @@ if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
     mv "$INSTALL_DIR/$BINARY_NAME" "$INSTALL_DIR/${BINARY_NAME}.old"
 fi
 
-# Extract new version
-tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || exit_with_error "Extraction failed"
+# Extract new version. A tarball that does not unpack, or holds no agent,
+# puts the previous version back and starts it again: the agent was stopped.
+if ! tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || [ ! -f "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" ]; then
+    rm -f "$TARBALL_PATH" 2>/dev/null || true
+    if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
+        rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
+        mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
+        if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
+            "$INSTALL_DIR/start.sh" || true
+        fi
+        exit_with_error "Extraction failed: the previous agent was put back."
+    fi
+    exit_with_error "Extraction failed"
+fi
 rm -f "$TARBALL_PATH" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
 record_release_version "$INSTALL_DIR/release_version" \

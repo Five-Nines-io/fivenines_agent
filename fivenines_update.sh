@@ -65,9 +65,22 @@ download_with_fallback() {
 
   print_warning "Downloading ${filename}..."
 
-  # Record which mirror served the file: the checksum has to be read from
-  # that same mirror (see download_sums).
+  # Record which mirror served the file: the signed manifest has to be read
+  # from that same mirror (see load_release_manifest).
   DOWNLOAD_SOURCE=""
+
+  # Once the run's manifest is loaded, every later file comes from the
+  # mirror that served it (load_release_manifest): the other one may serve
+  # another release for a while.
+  if [ -n "${MANIFEST_SOURCE:-}" ]; then
+    DOWNLOAD_SOURCE="$MANIFEST_SOURCE"
+    if download_release_file "$filename" "$output"; then
+      print_success "Downloaded from the mirror that served the release's manifest"
+      return 0
+    fi
+    DOWNLOAD_SOURCE=""
+    return 1
+  fi
 
   # Try R2 first (IPv6 compatible)
   # Use -T (BusyBox-compatible) instead of --connect-timeout (GNU wget only)
@@ -238,10 +251,11 @@ verify_sums_signature() {
     return 1
 }
 
-# SHA256SUMS and its signature have to come from the SAME mirror that served
-# the tarball. The two mirrors are written by different steps of the release
-# job, so during a release they can briefly hold different versions, and a
-# manifest read from the other mirror would reject a perfectly good download.
+# SHA256SUMS, its signature and VERSION come from the SAME mirror that served
+# the first file the run checks (load_release_manifest), and every later file
+# of the run from that mirror too (download_with_fallback, MANIFEST_SOURCE).
+# During a release the two mirrors can briefly hold different releases, and a
+# file from one checked against the other's manifest would be refused.
 download_release_file() {
   remote="$1"
   output="$2"
@@ -294,9 +308,10 @@ verify_from_manifest() {
 # file, as earlier releases did, two files of one install could be checked
 # against two different, each genuinely signed, manifests: one release's
 # agent with another release's unit. The manifest comes from the mirror that
-# served the first file checked (DOWNLOAD_SOURCE); every release publishes the
-# same signed manifest on both mirrors, so a later file from the other mirror
-# is checked against it too.
+# served the first file checked (DOWNLOAD_SOURCE), and every later file of the
+# run from that same mirror (MANIFEST_SOURCE, download_with_fallback): during
+# a release the two mirrors can briefly serve different releases, and a file
+# from the other one would be refused against this manifest.
 #
 # The manifest must also list VERSION, the release's version, which is
 # fetched and checked like any other file, then read into RELEASE_VERSION
@@ -306,14 +321,19 @@ verify_from_manifest() {
 # The copy lives in WORK_DIR (the private directory of the run; next to the
 # first file checked, $1, when there is none) as release-SHA256SUMS; $2 is
 # that file's name on the mirror, for the messages. Sets
-# RELEASE_MANIFEST and RELEASE_VERSION; returns non-zero, with both empty,
-# when the manifest cannot be trusted.
+# RELEASE_MANIFEST, RELEASE_VERSION and MANIFEST_SOURCE (the mirror it came
+# from: download_with_fallback fetches every later file of the run there);
+# returns non-zero, with all three empty, when the manifest cannot be
+# trusted. The three are set empty at the top of each script, never taken
+# from the environment: an inherited RELEASE_MANIFEST would skip the
+# signature.
 load_release_manifest() {
     if [ -n "${RELEASE_MANIFEST:-}" ] && [ -s "$RELEASE_MANIFEST" ] && [ -n "${RELEASE_VERSION:-}" ]; then
         return 0
     fi
     RELEASE_MANIFEST=""
     RELEASE_VERSION=""
+    MANIFEST_SOURCE=""
 
     lrm_dir="${WORK_DIR:-}"
     if [ -z "$lrm_dir" ] || [ ! -d "$lrm_dir" ]; then
@@ -392,6 +412,7 @@ load_release_manifest() {
 
     RELEASE_MANIFEST="$lrm_sums"
     RELEASE_VERSION="$lrm_version"
+    MANIFEST_SOURCE="$DOWNLOAD_SOURCE"
     print_success "Release ${RELEASE_VERSION}: every file of this run is checked against its signed manifest."
     return 0
 }
@@ -429,14 +450,17 @@ release_version_older() {
 # version is the one record_release_version wrote at the last install or
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
-# earlier releases the install directory was the agent account's). Nothing to compare
-# when no manifest was read this run (a pinned digest, a custom URL,
-# FIVENINES_SKIP_VERIFY) or no record is there. FIVENINES_ALLOW_DOWNGRADE=1 is
-# the operator's way back to an older release.
+# earlier releases the install directory was the agent account's). The
+# version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
+# verify_agent_tarball only when the tarball was checked against the signed
+# manifest), never merely the version of a manifest this run read for another
+# file: nothing to compare when the tarball was not checked against one (a
+# pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
@@ -451,28 +475,29 @@ refuse_older_release() {
     if ! is_release_version "$ror_installed"; then
         return 0
     fi
-    if ! release_version_older "$RELEASE_VERSION" "$ror_installed"; then
+    if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
     fi
     if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
-        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${RELEASE_VERSION} over ${ror_installed}."
+        print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over ${ror_installed}."
         return 0
     fi
-    print_error "The mirror serves release ${RELEASE_VERSION}, older than the installed ${ror_installed}."
+    print_error "The mirror serves release ${AGENT_RELEASE_VERSION}, older than the installed ${ror_installed}."
     print_error "Nothing was changed. To go back to an older release deliberately, re-run with"
     print_error "FIVENINES_ALLOW_DOWNGRADE=1 (see the README)."
     return 1
 }
 
 # Record the version just installed ($1: the record's path in the install
-# directory), for the next run's refuse_older_release; removed when this run
-# read no manifest (a pinned digest, a custom URL), whose version is unknown.
+# directory), for the next run's refuse_older_release; removed when the
+# tarball was not checked against the signed manifest (a pinned digest, a
+# custom URL), whose version is unknown.
 record_release_version() {
     rm -f "$1" || return 1
-    if [ -z "${RELEASE_VERSION:-}" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$RELEASE_VERSION" > "$1")
+    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -538,6 +563,10 @@ verification_preflight() {
 verify_agent_tarball() {
     tarball="$1"
     asset_name="$2"
+    # The tarball's release, for refuse_older_release and
+    # record_release_version: known only once the tarball itself verified
+    # against the signed manifest.
+    AGENT_RELEASE_VERSION=""
 
     if [ "${FIVENINES_SKIP_VERIFY:-}" = "1" ]; then
         print_warning "FIVENINES_SKIP_VERIFY=1 - installing an UNVERIFIED agent tarball."
@@ -563,7 +592,8 @@ verify_agent_tarball() {
         return 0
     fi
 
-    verify_from_manifest "$tarball" "$asset_name"
+    verify_from_manifest "$tarball" "$asset_name" || return 1
+    AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
 # Download one of the release's startup definitions - the systemd unit, the
@@ -688,27 +718,147 @@ claim_install_dir() {
 }
 
 # Unpack a verified agent tarball into the install directory claim_install_dir
-# made root's: the previous tree, and whatever stands at the launcher's name
-# (a file, a link, a directory), are removed first, so nothing found there is
-# followed; the new tree is root's (tar run as root keeps the archive's
-# owners otherwise), every file 0755, and the launcher a new link to its
+# made root's, then swap it for the previous tree. The tarball is unpacked
+# into a new directory of root's alone (mktemp -d, 0700) inside the install
+# directory, with -o (no-same-owner, in GNU and BusyBox tar alike): run as
+# root, tar otherwise gives each file the archive's owner, a uid that may be
+# an account of this host, and that account could open a file of the new
+# tree before the chown below took it back. The tree is made root's and
+# 0755 there, unreachable by anyone else, and only then renamed into place.
+# The previous tree and whatever stands at the launcher's name (a file, a
+# link, a directory: earlier releases installed a single binary there) are
+# moved aside first, into a holder of root's, and removed by remove_as_owner
+# once the new tree is in place; the launcher is then a new link to the new
 # executable. Returns 1 when the tarball does not unpack, 2 when it holds no
-# executable at the expected path, 3 when the tree's owner, modes or link
-# cannot be set.
+# executable at the expected path, 3 when the new tree cannot be made root's
+# or moved into place -- each of these with the previous tree back where it
+# was -- and 4 when the launcher link cannot be made once the new tree is in
+# place (the agent cannot start until a re-run). What remove_as_owner could
+# not remove is left in a hidden .fivenines-old.* directory, said.
 install_agent_tree() {
     iat_tarball="$1"
     iat_dir="$2"
     iat_name="$3"
-    rm -rf "${iat_dir:?}/${iat_name:?}" "${iat_dir:?}/fivenines_agent" || return 3
-    tar -xzf "$iat_tarball" -C "$iat_dir" || return 1
-    if [ ! -f "${iat_dir}/${iat_name}/${iat_name}" ] || [ -L "${iat_dir}/${iat_name}" ]; then
+    iat_stage=$(mktemp -d "${iat_dir:?}/.fivenines-new.XXXXXX") || return 3
+    if ! tar -xzof "$iat_tarball" -C "$iat_stage"; then
+        rm -rf -- "$iat_stage"
+        return 1
+    fi
+    if [ -L "${iat_stage}/${iat_name}" ] || [ -L "${iat_stage}/${iat_name}/${iat_name}" ] \
+        || [ ! -f "${iat_stage}/${iat_name}/${iat_name}" ]; then
+        rm -rf -- "$iat_stage"
         return 2
     fi
-    if ! chown -R 0:0 "${iat_dir}/${iat_name}" || ! chmod -R 755 "${iat_dir}/${iat_name}" \
-        || ! ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent"; then
+    if ! chown -R 0:0 "${iat_stage}/${iat_name}" || ! chmod -R 755 "${iat_stage}/${iat_name}"; then
+        rm -rf -- "$iat_stage"
         return 3
     fi
-    return 0
+    iat_old=$(mktemp -d "${iat_dir}/.fivenines-old.XXXXXX") || { rm -rf -- "$iat_stage"; return 3; }
+    # 0711: the account owning a previous tree may reach it there, by its
+    # name, to delete it (remove_as_owner), but cannot list or change the
+    # holder.
+    chmod 711 "$iat_old" || { rm -rf -- "$iat_stage"; rmdir -- "$iat_old"; return 3; }
+    iat_moved=""
+    for iat_entry in tree launcher; do
+        if [ "$iat_entry" = "tree" ]; then
+            iat_path="${iat_dir}/${iat_name}"
+        else
+            iat_path="${iat_dir}/fivenines_agent"
+        fi
+        if [ -e "$iat_path" ] || [ -L "$iat_path" ]; then
+            if ! mv -- "$iat_path" "${iat_old}/${iat_entry}"; then
+                for iat_back in $iat_moved; do
+                    if [ "$iat_back" = "tree" ]; then
+                        mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+                    fi
+                done
+                rm -rf -- "$iat_stage"
+                rmdir -- "$iat_old" 2>/dev/null
+                return 3
+            fi
+            iat_moved="$iat_moved $iat_entry"
+        fi
+    done
+    if ! mv -- "${iat_stage}/${iat_name}" "${iat_dir}/${iat_name}"; then
+        for iat_back in $iat_moved; do
+            if [ "$iat_back" = "tree" ]; then
+                mv -- "${iat_old}/tree" "${iat_dir}/${iat_name}"
+            else
+                mv -- "${iat_old}/launcher" "${iat_dir}/fivenines_agent"
+            fi
+        done
+        rm -rf -- "$iat_stage"
+        rmdir -- "$iat_old" 2>/dev/null
+        return 3
+    fi
+    rmdir -- "$iat_stage"
+    iat_rc=0
+    ln -s "${iat_dir}/${iat_name}/${iat_name}" "${iat_dir}/fivenines_agent" || iat_rc=4
+    for iat_back in $iat_moved; do
+        remove_as_owner "${iat_old}/${iat_back}" \
+            || print_warning "Could not remove all of the previous agent: what is left is in ${iat_old}."
+    done
+    rmdir -- "$iat_old" 2>/dev/null
+    return "$iat_rc"
+}
+
+# Remove $1 -- a file, a link or a directory tree, in a directory of root's
+# alone -- without root ever walking a directory another account can change.
+# rm -r walks a tree by name, and BusyBox's (Alpine) looks at each name before
+# it opens it: in a directory the agent account owns (every release up to
+# 1.24.6 gave it the whole install directory, and /etc/fivenines_agent is
+# its), that account can swap a subdirectory for a link in between, and root
+# then deletes what the link names. So a directory another account owns is
+# emptied AS that account (it deletes only what it could delete anyway), and
+# root then removes it if it is empty; root deletes a directory itself only
+# when it is root's, writable by no one else (made so first), its entries
+# removed the same way, one by one (or at once when find shows every entry
+# below is root's and writable by no one else). Run as root. Returns non-zero,
+# leaving what could not be removed, when $1 is still there: an owner with
+# no name (no account to run as), no setsid, or entries its owner could not
+# delete.
+remove_as_owner() {
+    rao_path="$1"
+    if [ -L "$rao_path" ] || { [ -e "$rao_path" ] && [ ! -d "$rao_path" ]; }; then
+        rm -f -- "$rao_path"
+        return
+    fi
+    if [ ! -d "$rao_path" ]; then
+        return 0
+    fi
+    rao_owner=$(stat -c '%U' -- "$rao_path" 2>/dev/null || true)
+    case "$rao_owner" in
+        root)
+            chmod go-w -- "$rao_path" || return 1
+            if command -v find > /dev/null 2>&1 \
+                && rao_other=$(find "$rao_path" \( ! -user 0 -o -perm -0002 -o -perm -0020 \) -print 2>/dev/null) \
+                && [ -z "$rao_other" ]; then
+                rm -rf -- "$rao_path"
+                return
+            fi
+            rao_rc=0
+            for rao_entry in "$rao_path"/* "$rao_path"/.[!.]* "$rao_path"/..?*; do
+                if [ -e "$rao_entry" ] || [ -L "$rao_entry" ]; then
+                    (remove_as_owner "$rao_entry") || rao_rc=1
+                fi
+            done
+            rmdir -- "$rao_path" 2>/dev/null || rao_rc=1
+            return "$rao_rc"
+            ;;
+        "" | UNKNOWN)
+            return 1
+            ;;
+    esac
+    # Without a terminal of root's: a process of that account could otherwise
+    # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
+    # (a command of a non-interactive shell is no process group leader), so
+    # this waits for rm. No variable of root's environment but PATH reaches
+    # that process.
+    command -v setsid > /dev/null 2>&1 || return 1
+    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+        < /dev/null > /dev/null 2>&1
+    rmdir -- "$rao_path" 2>/dev/null
+    [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
 
 # --with-sudoers (fivenines_setup.sh, fivenines_update.sh): the README's "Full
@@ -1432,6 +1582,14 @@ agent_is_running() {
 # Never inherited from the environment: what cleanup_on_exit removes.
 WORK_DIR=""
 SETUP_LOCK=""
+# Never inherited from the environment either: the run's signed manifest,
+# its version and mirror (load_release_manifest; an inherited RELEASE_MANIFEST
+# would skip the signature check), and the agent tarball's release
+# (verify_agent_tarball).
+RELEASE_MANIFEST=""
+RELEASE_VERSION=""
+MANIFEST_SOURCE=""
+AGENT_RELEASE_VERSION=""
 
 # Any other argument is ignored, as every argument was before --with-sudoers
 # existed (a token passed out of habit must not stop an update), and said
@@ -1482,6 +1640,90 @@ verification_preflight "with-startup-files" || exit_with_error "Cannot verify a 
 
 acquire_setup_lock
 
+# BINARY_NAME was chosen by select_agent_binary, before anything else.
+INSTALL_DIR="/opt/fivenines"
+
+TARBALL_NAME="${BINARY_NAME}.tar.gz"
+
+# The CI harness pre-places a tarball at the old, predictable path; it is
+# copied into the private work directory rather than used in place, so the
+# verified-then-extracted file is one nothing else can swap underneath us.
+PREPLACED_TARBALL="/tmp/${TARBALL_NAME}"
+WORK_DIR=$(make_work_dir) || exit_with_error "Failed to create a private temporary directory"
+TARBALL_PATH="${WORK_DIR}/${TARBALL_NAME}"
+AGENT_DIR="${INSTALL_DIR}/${BINARY_NAME}"
+AGENT_EXECUTABLE="${AGENT_DIR}/${BINARY_NAME}"
+
+# Only download_with_fallback sets this; an empty value means the tarball did
+# not come from a mirror that publishes a checksum.
+DOWNLOAD_SOURCE=""
+
+# Everything the update installs is downloaded and checked while the agent
+# still runs: a refusal (a tarball or a service definition that does not
+# verify, an older release than the installed one) changes nothing and
+# leaves the host monitored.
+if [ "${FIVENINES_TEST_MODE:-}" = "1" ] && [ -f "$PREPLACED_TARBALL" ]; then
+    print_warning "Using pre-placed tarball at $PREPLACED_TARBALL (test mode)"
+    cp "$PREPLACED_TARBALL" "$TARBALL_PATH" || exit_with_error "Failed to stage the pre-placed tarball"
+elif [ -n "${FIVENINES_AGENT_URL:-}" ]; then
+    print_warning "Using custom agent URL: $FIVENINES_AGENT_URL"
+    wget -T 10 -q "$FIVENINES_AGENT_URL" -O "$TARBALL_PATH" || exit_with_error "Failed to download from custom URL"
+    print_success "Downloaded from custom URL"
+else
+    download_with_fallback "$TARBALL_NAME" "$TARBALL_PATH" "${GITHUB_RELEASES_URL}/${TARBALL_NAME}" || exit_with_error "Failed to download agent"
+fi
+
+if ! verify_agent_tarball "$TARBALL_PATH" "$TARBALL_NAME"; then
+    rm -f "$TARBALL_PATH"
+    exit_with_error "Refusing to install an unverified agent tarball. Nothing was changed and the agent is still running."
+fi
+# The installed release is recorded root's in the install directory
+# (record_release_version); an older release than that one is refused.
+if ! refuse_older_release "${INSTALL_DIR}/release_version" root; then
+    rm -f "$TARBALL_PATH"
+    exit_with_error "Refusing to replace the installed agent with an older release. Nothing was changed and the agent is still running."
+fi
+
+# The service definition, verified against the same signed manifest before
+# it replaces the one on disk (issue #154), also while the agent runs: a
+# definition replaced under a running service is read at the daemon-reload
+# below, and the previous one stays in place when this one does not verify.
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  print_warning "Updating the service file..."
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    install_verified_release_file "fivenines-agent.openrc" \
+      "/etc/init.d/fivenines-agent" 755 \
+      || exit_with_error "The service definition could not be verified. Nothing was changed and the agent is still running; re-run this update once the download mirror is healthy."
+  else
+    install_verified_release_file "fivenines-agent.service" \
+      "/etc/systemd/system/fivenines-agent.service" 644 \
+      || exit_with_error "The service definition could not be verified. Nothing was changed and the agent is still running; re-run this update once the download mirror is healthy."
+  fi
+fi
+
+# Start the agent again on what is installed, and stop with $1: a failure
+# after the stop below that left the previous agent in place must not leave
+# the host unmonitored.
+restart_agent_and_exit() {
+  if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+    print_warning "Starting the agent again..."
+    if [ "$SYSTEM_TYPE" = "openrc" ]; then
+      rc-service fivenines-agent start 2>/dev/null || true
+    else
+      systemctl daemon-reload 2>/dev/null || true
+      systemctl start fivenines-agent.service 2>/dev/null || true
+    fi
+    if agent_is_running; then
+      exit_with_error "$1
+The agent is running again."
+    fi
+    exit_with_error "$1
+The agent is STOPPED and could not be started again -- start it by hand:
+  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)"
+  fi
+  exit_with_error "$1"
+}
+
 # stop the agent (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   print_warning "Stopping fivenines-agent service..."
@@ -1500,81 +1742,27 @@ if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
         print_warning "Migrating fivenines.io's working directory from /home/fivenines to /opt/fivenines"
         # if /opt/fivenines exists, or /home/fivenines not exists, exit
         if [ -d /opt/fivenines ] || [ ! -d /home/fivenines ]; then
-                exit_with_error "/opt/fivenines already exists or /home/fivenines does not exist"
+                restart_agent_and_exit "/opt/fivenines already exists or /home/fivenines does not exist"
         fi
-        usermod -m -d /opt/fivenines fivenines
+        usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit "Could not move the fivenines account's home to /opt/fivenines."
         print_success "Working directory migrated to /opt/fivenines"
-fi
-
-# BINARY_NAME was chosen by select_agent_binary, before the agent was stopped.
-INSTALL_DIR="/opt/fivenines"
-
-TARBALL_NAME="${BINARY_NAME}.tar.gz"
-
-# The CI harness pre-places a tarball at the old, predictable path; it is
-# copied into the private work directory rather than used in place, so the
-# verified-then-extracted file is one nothing else can swap underneath us.
-PREPLACED_TARBALL="/tmp/${TARBALL_NAME}"
-WORK_DIR=$(make_work_dir) || exit_with_error "Failed to create a private temporary directory"
-TARBALL_PATH="${WORK_DIR}/${TARBALL_NAME}"
-AGENT_DIR="${INSTALL_DIR}/${BINARY_NAME}"
-AGENT_EXECUTABLE="${AGENT_DIR}/${BINARY_NAME}"
-
-# Only download_with_fallback sets this; an empty value means the tarball did
-# not come from a mirror that publishes a checksum.
-DOWNLOAD_SOURCE=""
-
-if [ "${FIVENINES_TEST_MODE:-}" = "1" ] && [ -f "$PREPLACED_TARBALL" ]; then
-    print_warning "Using pre-placed tarball at $PREPLACED_TARBALL (test mode)"
-    cp "$PREPLACED_TARBALL" "$TARBALL_PATH" || exit_with_error "Failed to stage the pre-placed tarball"
-elif [ -n "${FIVENINES_AGENT_URL:-}" ]; then
-    print_warning "Using custom agent URL: $FIVENINES_AGENT_URL"
-    wget -T 10 -q "$FIVENINES_AGENT_URL" -O "$TARBALL_PATH" || exit_with_error "Failed to download from custom URL"
-    print_success "Downloaded from custom URL"
-else
-    download_with_fallback "$TARBALL_NAME" "$TARBALL_PATH" "${GITHUB_RELEASES_URL}/${TARBALL_NAME}" || exit_with_error "Failed to download agent"
-fi
-
-# Verify before the running installation is removed. The service is already
-# stopped at this point, so an abort here has to tell the operator how to get
-# the agent they still have back up.
-if ! verify_agent_tarball "$TARBALL_PATH" "$TARBALL_NAME"; then
-    rm -f "$TARBALL_PATH"
-    print_error "The previous agent is still installed and was not touched."
-    if [ "$SYSTEM_TYPE" = "openrc" ]; then
-        print_error "Restart it with: rc-service fivenines-agent start"
-    else
-        print_error "Restart it with: systemctl start fivenines-agent"
-    fi
-    exit_with_error "Refusing to install an unverified agent tarball."
-fi
-# The installed release is recorded root's in the install directory
-# (record_release_version); an older release than that one is refused.
-if ! refuse_older_release "${INSTALL_DIR}/release_version" root; then
-    rm -f "$TARBALL_PATH"
-    print_error "The previous agent is still installed and was not touched."
-    if [ "$SYSTEM_TYPE" = "openrc" ]; then
-        print_error "Restart it with: rc-service fivenines-agent start"
-    else
-        print_error "Restart it with: systemctl start fivenines-agent"
-    fi
-    exit_with_error "Refusing to replace the installed agent with an older release."
 fi
 
 # The previous tree (and an old single-binary install at the launcher's
 # name) goes, the new one is root's, and the launcher at a fixed path for the
 # service is a new link, in an install directory root's alone
 # (claim_install_dir, install_agent_tree).
-claim_install_dir "$INSTALL_DIR" || exit_with_error "Could not prepare $INSTALL_DIR: nothing was replaced. Start the agent again (systemctl start fivenines-agent, or rc-service fivenines-agent start) and re-run this update."
+claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $INSTALL_DIR: nothing was replaced."
 print_warning "Extracting agent to $INSTALL_DIR..."
 tree_rc=0
 install_agent_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME" || tree_rc=$?
 rm -f "$TARBALL_PATH"
 case "$tree_rc" in
         0) ;;
-        1) exit_with_error "Failed to extract agent" ;;
-        2) exit_with_error "Agent executable not found after extraction at $AGENT_EXECUTABLE" ;;
-        *) exit_with_error "Could not set the owner, modes or launcher link of $AGENT_DIR" ;;
+        1) restart_agent_and_exit "Failed to extract the agent: the previous one was left in place." ;;
+        2) restart_agent_and_exit "No agent executable in the tarball at $AGENT_EXECUTABLE: the previous agent was left in place." ;;
+        3) restart_agent_and_exit "Could not set the owner or modes of the new agent, or move it into place: the previous one was left in place." ;;
+        *) exit_with_error "The new agent is in $AGENT_DIR, but its launcher link ${INSTALL_DIR}/fivenines_agent could not be made: the agent cannot start. Re-run this update." ;;
 esac
 
 # Remove old wrapper script if it exists
@@ -1604,9 +1792,12 @@ fi
 
 print_success "Agent updated successfully at $AGENT_DIR"
 
-# Restore SELinux file contexts after extraction (no-op if SELinux is not active)
+# Restore SELinux file contexts after extraction (no-op if SELinux is not
+# active): the new tree and the launcher only, never a tree of the install
+# directory that another account may still own.
 if command -v restorecon >/dev/null 2>&1; then
-  restorecon -Rv "$INSTALL_DIR" 2>/dev/null || true
+  restorecon -v "$INSTALL_DIR" "${INSTALL_DIR}/fivenines_agent" "${INSTALL_DIR}/release_version" 2>/dev/null || true
+  restorecon -Rv "$AGENT_DIR" 2>/dev/null || true
 fi
 
 # Before the restart, so the agent's first capability probe sees them. Not
@@ -1616,47 +1807,9 @@ if [ "$WITH_SUDOERS" = "1" ]; then
   write_sudoers_rules || SUDOERS_SKIPPED=1
 fi
 
-# Update service file and restart (skip in test mode)
+# Restart (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
-  print_warning "Updating the service file..."
-  # A refusal here means the mirror served a startup definition that does not
-  # match the signed manifest, so the update stops instead of restarting the
-  # agent against an unverified ExecStart (issue #154).
-  #
-  # The agent was already STOPPED above, so aborting outright would leave the
-  # host unmonitored -- which hands a mirror that can serve one unverifiable
-  # unit the power to silence a whole fleet at update time. The existing
-  # service definition on disk was never touched and is still the verified
-  # one, and the new binary already passed its own signature check, so the
-  # right recovery is to start the agent again on that existing definition
-  # and then stop with an accurate message.
-  unit_refused() {
-    print_error "The service definition could not be verified."
-    print_warning "Restarting the agent on the EXISTING service definition..."
-    if [ "$SYSTEM_TYPE" = "openrc" ]; then
-      rc-service fivenines-agent start 2>/dev/null || true
-    else
-      systemctl start fivenines-agent.service 2>/dev/null || true
-    fi
-    if agent_is_running; then
-      exit_with_error "Refusing to continue: the service definition could not be verified.
-The agent is running again on the PREVIOUS service definition, with the new
-binary. Re-run this update once the download mirror is healthy."
-    fi
-    exit_with_error "Refusing to continue: the service definition could not be verified.
-The agent is STOPPED and could not be restarted -- start it by hand:
-  systemctl start fivenines-agent    (or: rc-service fivenines-agent start)
-Then re-run this update once the download mirror is healthy."
-  }
-
-  if [ "$SYSTEM_TYPE" = "openrc" ]; then
-    install_verified_release_file "fivenines-agent.openrc" \
-      "/etc/init.d/fivenines-agent" 755 \
-      || unit_refused
-  else
-    install_verified_release_file "fivenines-agent.service" \
-      "/etc/systemd/system/fivenines-agent.service" 644 \
-      || unit_refused
+  if [ "$SYSTEM_TYPE" != "openrc" ]; then
     print_warning "Reloading the systemd daemon..."
     systemctl daemon-reload
   fi
@@ -1668,11 +1821,11 @@ Then re-run this update once the download mirror is healthy."
   else
     systemctl restart fivenines-agent.service
   fi
-  # Checked, for the same reason the refusal path above is: an update that
-  # ends in "Agent restarted" and exit 0 while the agent is down turns a
-  # visible failure (a bad unit, 216/GROUP on a stripped image,
-  # 226/NAMESPACE on an OpenVZ kernel) into a host that has simply stopped
-  # reporting, and automation that shells out to this script records success.
+  # Checked: an update that ends in "Agent restarted" and exit 0 while the
+  # agent is down turns a visible failure (a bad unit, 216/GROUP on a
+  # stripped image, 226/NAMESPACE on an OpenVZ kernel) into a host that has
+  # simply stopped reporting, and automation that shells out to this script
+  # records success.
   if ! agent_is_running; then
     exit_with_error "The agent was updated but did not come back up. Check:
   systemctl status fivenines-agent    (or: rc-service fivenines-agent status)
@@ -1680,7 +1833,7 @@ Then re-run this update once the download mirror is healthy."
   fi
   print_success "Agent restarted"
 else
-  print_warning "Skipping service file update and restart (test mode)"
+  print_warning "Skipping service restart (test mode)"
 fi
 
 echo ""

@@ -425,9 +425,15 @@ else
     echo "  launcher link or install dir owner not as expected"
     LINKS_OK=false
   fi
-  # The same for the update, over an install directory an earlier release left.
+  # The same for the update, over an install directory an earlier release
+  # left: the directory and the agent tree the account's, a launcher link,
+  # and a link inside the tree to a directory of root's holding a file. The
+  # previous tree is deleted as the account, so that file stays.
   chown fivenines:fivenines "$INSTALL_DIR"
-  su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent'" \
+  chown -R fivenines:fivenines "$INSTALL_DIR/$BINARY_NAME"
+  printf 'untouched' > "$LINK_DECOY_DIR/keep"
+  su -s /bin/sh fivenines -c "rm -f '$INSTALL_DIR/fivenines_agent' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/fivenines_agent' \
+      && mkdir -p '$INSTALL_DIR/$BINARY_NAME/sub' && ln -s '$LINK_DECOY_DIR' '$INSTALL_DIR/$BINARY_NAME/sub/decoy'" \
     > /dev/null 2>&1 || LINKS_OK=false
   make_tarball
   if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/relink_update_output" 2>&1; then
@@ -435,10 +441,22 @@ else
     cat "${OUTPUT_DIR}/relink_update_output" 2>/dev/null || true
     LINKS_OK=false
   fi
-  if [ -n "$(ls -A "$LINK_DECOY_DIR")" ] \
+  if [ "$(ls -A "$LINK_DECOY_DIR")" != "keep" ] \
     || [ "$(readlink "$INSTALL_DIR/fivenines_agent")" != "$INSTALLED_BINARY" ] \
     || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ]; then
-    echo "  the update followed the launcher link, or left the install dir to the account"
+    echo "  the update followed a link, or left the install dir to the account"
+    LINKS_OK=false
+  fi
+  # The new tree is root's throughout, and nothing of the previous one (or of
+  # the stage it was unpacked in) is left beside it.
+  for _left in "$INSTALL_DIR"/.fivenines-*; do
+    if [ -e "$_left" ]; then
+      echo "  left in the install directory: $_left"
+      LINKS_OK=false
+    fi
+  done
+  if command -v find > /dev/null 2>&1 && [ -n "$(find "$INSTALL_DIR/$BINARY_NAME" ! -user 0 2>/dev/null)" ]; then
+    echo "  the new agent tree holds files that are not root's"
     LINKS_OK=false
   fi
   if [ "$LINKS_OK" = true ]; then
@@ -491,10 +509,10 @@ printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
 if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.sh" > "${OUTPUT_DIR}/uninstall_output" 2>&1; then
   # Verify cleanup
-  if [ ! -e "/etc/fivenines_agent" ] && ! id fivenines > /dev/null 2>&1; then
+  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && ! id fivenines > /dev/null 2>&1; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
-    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent or the fivenines user left behind"
+    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines or the fivenines user left behind"
     echo "--- uninstall output ---"
     cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
     echo "--- end output ---"

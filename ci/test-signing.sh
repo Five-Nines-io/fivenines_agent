@@ -2285,7 +2285,10 @@ mkdir -p "$MOVE/uninstbin"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\n[ "$*" = "-u" ] && { echo 0; exit 0; }\n[ "$*" = "-u fivenines" ] && { [ -e "%s" ] && exit 1; echo 999; exit 0; }\nexit 1\n' \
   "$MOVE/fivenines-gone" > "$MOVE/uninstbin/id"
-printf '#!/bin/sh\nexit 1\n' > "$MOVE/uninstbin/su"
+# su runs the command it is given (as this test's user), recording the
+# account and the path: what the fivenines account owns is removed as it.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf "su %%s %%s\\n" "$5" "$7" >> "%s"\nexec /bin/sh -c "$4" "$6" "$7"\n' "$MOVE/uninst-su" > "$MOVE/uninstbin/su"
 printf '#!/bin/sh\necho sudo >> "%s"\necho "sudo: not found" >&2\nexit 127\n' "$MOVE/uninst-sudo" > "$MOVE/uninstbin/sudo"
 # userdel removes the account (a marker file) unless MOVE_USERDEL_FAILS is
 # set. With /etc/init.d and /etc/systemd/system rewritten below, the
@@ -2305,7 +2308,7 @@ chmod 755 "$MOVE/uninstbin/getenforce"
 # an installation it must never reach the real one), and prints its status,
 # the sudo calls it made, and its last line.
 system_uninstall() {
-  rm -f "$MOVE/fivenines-gone" "$MOVE/uninst-sudo"
+  rm -f "$MOVE/fivenines-gone" "$MOVE/uninst-sudo" "$MOVE/uninst-su"
   sed "s|/etc/fivenines_agent|$MOVE/u-etc|g;s|/etc/sudoers.d/fivenines|$MOVE/u-sudoers|g;s|/opt/fivenines|$MOVE/u-opt|g
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g" \
@@ -2316,8 +2319,9 @@ system_uninstall() {
     printf 'system path left: %s|' "$(head -n 1 "$MOVE/u-system-paths")"
     return
   fi
-  mkdir -p "$MOVE/u-etc"
+  mkdir -p "$MOVE/u-etc" "$MOVE/u-opt/fivenines-agent-linux-amd64"
   printf 'per-host-token-0001' > "$MOVE/u-etc/TOKEN"
+  : > "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
   (
     cd "$MOVE/run" || exit 99
     if [ "${1:-}" = fail ]; then MOVE_USERDEL_FAILS=1 && export MOVE_USERDEL_FAILS; fi
@@ -2330,8 +2334,12 @@ system_uninstall() {
 # Never as root: the uninstaller would then act on whatever its stubs and
 # rewritten paths do not cover.
 if [ "$(id -u)" != "0" ]; then
-  check "fivenines_uninstall.sh removes the configuration and the account as root, with no sudo" \
-    "$(system_uninstall)|$([ -e "$MOVE/u-etc" ] && echo kept)" "0||fivenines agent uninstallation complete.|"
+  check "fivenines_uninstall.sh removes the configuration, the install directory and the account as root, with no sudo" \
+    "$(system_uninstall)|$([ -e "$MOVE/u-etc" ] && echo kept)|$([ -e "$MOVE/u-opt" ] && echo kept)" \
+    "0||fivenines agent uninstallation complete.||"
+  check "fivenines_uninstall.sh removes what the account owns as that account" \
+    "$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')" \
+    "su $(id -un) u-etc su $(id -un) u-opt "
   check "fivenines_uninstall.sh exits 1, and says so, when the account cannot be removed" \
     "$(system_uninstall fail)|$(grep -c 'ERROR: could not remove the system user fivenines' "$MOVE/out")" \
     "1||fivenines agent uninstallation finished with errors (see above).|1"
@@ -3297,6 +3305,74 @@ two_files_one_run() {
 }
 check "a second file of the run is checked against the run's manifest, fetched once" \
   "$(two_files_one_run)" "1|1.24.7|SHA256SUMS SHA256SUMS.sig VERSION "
+# The agent tarball's release, the one refuse_older_release compares and
+# record_release_version writes: set only when the TARBALL verified against
+# the manifest, never by a manifest the run read for another file.
+agent_release() {
+  (
+    RELEASE_MANIFEST=""
+    RELEASE_VERSION=""
+    AGENT_RELEASE_VERSION=""
+    verify_from_manifest "$WORK/staged.service" "fivenines-agent.service" > /dev/null 2>&1 || exit 1
+    rc=0
+    if [ "$1" = "pinned" ]; then
+      FIVENINES_AGENT_SHA256=$(compute_sha256 "$WORK/staged.tgz") \
+        verify_agent_tarball "$WORK/staged.tgz" "fivenines-agent-linux-amd64.tar.gz" > /dev/null 2>&1 || rc=$?
+    else
+      verify_agent_tarball "$WORK/staged.tgz" "fivenines-agent-linux-amd64.tar.gz" > /dev/null 2>&1 || rc=$?
+    fi
+    printf '%s|%s|%s' "$rc" "$RELEASE_VERSION" "$AGENT_RELEASE_VERSION"
+  )
+}
+check "a tarball checked against the manifest carries the release's version" \
+  "$(agent_release manifest)" "0|1.24.7|1.24.7"
+check "a pinned tarball has no release version, whatever manifest the run read" \
+  "$(agent_release pinned)" "0|1.24.7|"
+# Every installer's download_with_fallback: once the run's manifest is loaded,
+# a later file comes from that manifest's mirror only, never from the other.
+# Value: protects=a later file of a run is fetched from the mirror whose manifest checks it;
+#   fails_when=download_with_fallback tries R2 first after the manifest came from GitHub (or the reverse);
+#   why_new=the second file of a run used to go through R2 then GitHub again; seam=wget and curl are shell functions logging the URL asked;
+#   no_claim=what each mirror serves
+fallback_after_manifest() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    wget() { for a in "$@"; do case "$a" in https://*) echo "$a" >> "$WORK/asked" ;; esac; done; return "${WGET_RC:-0}"; }
+    # shellcheck disable=SC2317,SC2329
+    curl() { wget "$@"; }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { :; }
+    R2_BASE_URL="https://r2.example/latest"
+    GITHUB_RELEASES_URL="https://gh.example/download"
+    DOWNLOADER=wget
+    sed -n '/^download_file()/,/^}/p;/^download_with_fallback()/,/^}/p;/^download_release_file()/,/^}/p' "$ROOT/$1" > "$WORK/dwf.sh"
+    # shellcheck source=/dev/null
+    . "$WORK/dwf.sh"
+    rm -f "$WORK/asked"
+    MANIFEST_SOURCE="$2"
+    rc=0
+    download_with_fallback "fivenines-agent.service" "$WORK/dl.out" "${GITHUB_RELEASES_URL}/fivenines-agent.service" || rc=$?
+    printf '%s|%s|%s' "$rc" "$DOWNLOAD_SOURCE" "$(tr '\n' ' ' < "$WORK/asked")"
+  )
+}
+for _script in fivenines_setup.sh fivenines_update.sh fivenines_setup_user.sh fivenines_update_user.sh; do
+  check "$_script: after a GitHub manifest, a later file comes from GitHub only" \
+    "$(fallback_after_manifest "$_script" github)" "0|github|https://gh.example/download/fivenines-agent.service "
+  check "$_script: after an R2 manifest, a later file that R2 does not serve is not taken from GitHub" \
+    "$(WGET_RC=1 fallback_after_manifest "$_script" r2)" "1||https://r2.example/latest/fivenines-agent.service "
+  check "$_script: before any manifest, R2 then GitHub" \
+    "$(WGET_RC=1 fallback_after_manifest "$_script" "")" "1||https://r2.example/latest/fivenines-agent.service https://gh.example/download/fivenines-agent.service "
+done
+# The run's manifest and versions are never taken from the environment.
+for _script in fivenines_setup.sh fivenines_update.sh fivenines_setup_user.sh fivenines_update_user.sh; do
+  for _var in RELEASE_MANIFEST RELEASE_VERSION MANIFEST_SOURCE AGENT_RELEASE_VERSION; do
+    _rc=1
+    grep -qx "${_var}=\"\"" "$ROOT/$_script" && _rc=0
+    check "$_script sets $_var empty at the top, never inherited" "$_rc" "0"
+  done
+done
 # A manifest that names no VERSION (an older release's), and one whose
 # VERSION is not the file it lists.
 publish_without_version() {
@@ -3335,7 +3411,7 @@ done
 # refuse_older_release: the record, its owner, the override.
 older_run() {
   (
-    RELEASE_VERSION="$1"
+    AGENT_RELEASE_VERSION="$1"
     rm -rf "$WORK/rec"
     mkdir -p "$WORK/rec"
     if [ -n "$2" ]; then
@@ -3355,7 +3431,7 @@ check "an older release than the recorded one is refused" "$(older_run 1.24.6 1.
 check "the recorded release itself is taken again" "$(older_run 1.24.7 1.24.7 root)" "0"
 check "a newer release is taken" "$(older_run 1.25.0 1.24.7 root)" "0"
 check "no record, nothing to compare" "$(older_run 1.24.6 "" root)" "0"
-check "no manifest read this run, nothing to compare" "$(older_run "" 1.24.7 root)" "0"
+check "a tarball not checked against the manifest, nothing to compare" "$(older_run "" 1.24.7 root)" "0"
 check "a record others can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 666)" "0"
 check "a record its group can write is ignored by the system installers" "$(older_run 1.24.6 1.24.7 root 664)" "0"
 check "a record that is not a version is ignored" "$(older_run 1.24.6 garbage root)" "0"
@@ -3364,15 +3440,15 @@ check "FIVENINES_ALLOW_DOWNGRADE=1 takes an older release" "$(older_run 1.24.6 1
 (
   # shellcheck disable=SC2317,SC2329
   stat() { echo "1000 644"; }
-  RELEASE_VERSION=1.24.6
+  AGENT_RELEASE_VERSION=1.24.6
   printf '1.24.7\n' > "$WORK/rec/release_version"
   refuse_older_release "$WORK/rec/release_version" root > /dev/null 2>&1
 )
 check "a record that is not root's is ignored by the system installers" "$?" "0"
 rm -rf "$WORK/rec" && mkdir -p "$WORK/rec"
-( RELEASE_VERSION=1.24.7; record_release_version "$WORK/rec/release_version" )
+( AGENT_RELEASE_VERSION=1.24.7; record_release_version "$WORK/rec/release_version" )
 check "the installed release is recorded" "$(cat "$WORK/rec/release_version")" "1.24.7"
-( RELEASE_VERSION=""; record_release_version "$WORK/rec/release_version" )
+( AGENT_RELEASE_VERSION=""; record_release_version "$WORK/rec/release_version" )
 check "an install of an unknown release removes the record" "$(ls -A "$WORK/rec")" ""
 
 # ---------------------------------------------------------------------------
@@ -3728,16 +3804,30 @@ publish_mirror
 # Where root writes by name in a directory of the agent account's: the
 # install directory (claim_install_dir, install_agent_tree) and the token
 # (write_system_token).
-# Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, and the install directory and the agent tree end up root's;
-#   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, or write_system_token writes through a TOKEN link or leaves the directory root's;
-#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown is a shell function recording its calls (not root), /etc/fivenines_agent is rewritten to the scratch directory;
-#   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour)
+# Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, the new tree is made root's before it is reachable, a previous tree the account owns is deleted as that account, and a failed unpack leaves the previous tree in place;
+#   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, unpacks into the install directory itself or keeping the archive's owners, deletes an account-owned tree as root, or removes the previous tree before the new one is ready; write_system_token writes through a TOKEN link or leaves the directory root's;
+#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown and stat are shell functions (not root; stat names the owner a test gives), su and setsid are scripts on PATH recording the account they run as, /etc/fivenines_agent is rewritten to the scratch directory;
+#   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour), or that the real su runs rm as the account
 ROOTDIRS="$WORK/rootdirs"
 rm -rf "$ROOTDIRS"
-mkdir -p "$ROOTDIRS"
-sed -n '/^claim_install_dir()/,/^}/p;/^install_agent_tree()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
+mkdir -p "$ROOTDIRS/bin"
+sed -n '/^claim_install_dir()/,/^}/p;/^install_agent_tree()/,/^}/p;/^remove_as_owner()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
 sed -n '/^write_system_token()/,/^}/p' "$ROOT/fivenines_setup.sh" \
   | sed "s|/etc/fivenines_agent|$ROOTDIRS/etc|g" > "$ROOTDIRS/token.sh"
+# su and setsid as remove_as_owner calls them, through env -i PATH="$PATH":
+# su records the account and the path, and runs the command (as this test's
+# user) unless SU_FAILS is set in the file it reads.
+cat > "$ROOTDIRS/bin/setsid" << 'EOS'
+#!/bin/sh
+exec "$@"
+EOS
+cat > "$ROOTDIRS/bin/su" << EOS
+#!/bin/sh
+printf 'su %s %s\n' "\$5" "\$7" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/su.log"
+[ -f "$ROOTDIRS/su.fails" ] && exit 1
+exec /bin/sh -c "\$4" "\$6" "\$7"
+EOS
+chmod +x "$ROOTDIRS/bin/setsid" "$ROOTDIRS/bin/su"
 mkdir -p "$ROOTDIRS/src/fivenines-agent-linux-amd64" "$ROOTDIRS/nox/fivenines-agent-linux-amd64"
 printf '#!/bin/sh\n' > "$ROOTDIRS/src/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
 : > "$ROOTDIRS/nox/fivenines-agent-linux-amd64/other"
@@ -3746,16 +3836,29 @@ printf '#!/bin/sh\n' > "$ROOTDIRS/src/fivenines-agent-linux-amd64/fivenines-agen
 printf 'not a tarball' > "$ROOTDIRS/bad.tar.gz"
 # Runs install_agent_tree into a fresh install directory whose launcher name
 # holds $1 (link-to-dir, dir, file or nothing) and whose agent tree holds a
-# file of the previous release; prints its status, what the directory the
-# link named holds, where the launcher points, whether the old file is gone,
-# and the chown calls made.
+# file of the previous release, the tree owned by $3 (root by default, as
+# stat reports it); prints its status, what the directory the link named
+# holds, where the launcher points, whether the old file is gone, the chown
+# calls made (the stage's random name as X), what is left of the stage and
+# holder directories, and the su calls made.
 tree_run() {
   (
     # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
-    rm -rf "${ROOTDIRS:?}/opt" "$ROOTDIRS/decoy" "$ROOTDIRS/chown.log"
-    mkdir -p "$ROOTDIRS/opt/fivenines-agent-linux-amd64" "$ROOTDIRS/decoy"
+    # shellcheck disable=SC2317,SC2329
+    stat() {
+      case "$*" in
+        *%U*opt/.fivenines-old.*/tree) echo "${TREE_OWNER:-root}" ;;
+        *%U*) echo root ;;
+        *) command stat "$@" ;;
+      esac
+    }
+    PATH="$ROOTDIRS/bin:$PATH"
+    TREE_OWNER="${3:-root}"
+    rm -rf "${ROOTDIRS:?}/opt" "$ROOTDIRS/decoy" "$ROOTDIRS/chown.log" "$ROOTDIRS/su.log"
+    mkdir -p "$ROOTDIRS/opt/fivenines-agent-linux-amd64/sub" "$ROOTDIRS/decoy"
     : > "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file"
+    : > "$ROOTDIRS/opt/fivenines-agent-linux-amd64/sub/nested"
     case "$1" in
       link-to-dir) ln -s "$ROOTDIRS/decoy" "$ROOTDIRS/opt/fivenines_agent" ;;
       dir) mkdir "$ROOTDIRS/opt/fivenines_agent" ;;
@@ -3767,22 +3870,66 @@ tree_run() {
     install_agent_tree "${2:-$ROOTDIRS/agent.tar.gz}" "$ROOTDIRS/opt" fivenines-agent-linux-amd64 > /dev/null 2>&1 || rc=$?
     old="kept"
     [ -e "$ROOTDIRS/opt/fivenines-agent-linux-amd64/old-release-file" ] || old="gone"
-    printf '%s|%s|%s|%s|%s' "$rc" "$(ls -A "$ROOTDIRS/decoy")" \
+    left=""
+    for _left in "$ROOTDIRS/opt"/.fivenines-*; do
+      [ -e "$_left" ] && left="$left$(basename "$_left" | sed 's/\.[A-Za-z0-9]*$/.X/') "
+    done
+    printf '%s|%s|%s|%s|%s|%s|%s' "$rc" "$(ls -A "$ROOTDIRS/decoy")" \
       "$(readlink "$ROOTDIRS/opt/fivenines_agent" | sed "s|$ROOTDIRS/||")" "$old" \
-      "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
+      "$(sed "s|$ROOTDIRS/||g; s|\.fivenines-new\.[A-Za-z0-9]*|.fivenines-new.X|g" "$ROOTDIRS/chown.log" 2>/dev/null)" \
+      "$left" "$(sed 's|\.fivenines-old\.[A-Za-z0-9]*|.fivenines-old.X|g' "$ROOTDIRS/su.log" 2>/dev/null | tr '\n' ' ')"
   )
 }
 LAUNCHER="opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+STAGED_CHOWN="chown -R 0:0 opt/.fivenines-new.X/fivenines-agent-linux-amd64 "
 check "the agent tree replaces a launcher link to a directory, never writing into it" \
-  "$(tree_run link-to-dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+  "$(tree_run link-to-dir)" "0||$LAUNCHER|gone|$STAGED_CHOWN||"
 check "the agent tree replaces a directory at the launcher's name" \
-  "$(tree_run dir)" "0||$LAUNCHER|gone|chown -R 0:0 opt/fivenines-agent-linux-amd64 "
+  "$(tree_run dir)" "0||$LAUNCHER|gone|$STAGED_CHOWN||"
 check "the agent tree replaces a file at the launcher's name (the old single-binary install)" \
-  "$(tree_run file | cut -d'|' -f1,3)" "0|$LAUNCHER"
-check "the agent tree is unpacked where nothing stood" "$(tree_run none | cut -d'|' -f1,3)" "0|$LAUNCHER"
-check "a tarball that does not unpack is status 1" "$(tree_run none "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1)" "1"
-check "a tarball without the executable is status 2, with no launcher link" \
-  "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3)" "2|"
+  "$(tree_run file | cut -d'|' -f1,3,6)" "0|$LAUNCHER|"
+check "the agent tree is unpacked where nothing stood" "$(tree_run none | cut -d'|' -f1,3,6)" "0|$LAUNCHER|"
+check "a previous tree the agent account owns is deleted as that account, never by root" \
+  "$(tree_run none "" fivenines | cut -d'|' -f1,4,6,7)" "0|gone||su fivenines opt/.fivenines-old.X/tree "
+check "what the account could not delete is left in a hidden holder, the new tree in place" \
+  "$(: > "$ROOTDIRS/su.fails"; tree_run none "" fivenines | cut -d'|' -f1,3,6; rm -f "$ROOTDIRS/su.fails")" \
+  "0|$LAUNCHER|.fivenines-old.X "
+check "a previous tree with an owner of no name is left in the holder, never deleted by root" \
+  "$(tree_run none "" UNKNOWN | cut -d'|' -f1,6,7)" "0|.fivenines-old.X |"
+check "a tarball that does not unpack is status 1, the previous tree and launcher in place" \
+  "$(tree_run link-to-dir "$ROOTDIRS/bad.tar.gz" | cut -d'|' -f1,3,4,6)" "1|decoy|kept|"
+check "a tarball without the executable is status 2, the previous tree in place" \
+  "$(tree_run none "$ROOTDIRS/noexec.tar.gz" | cut -d'|' -f1,3,4,6)" "2||kept|"
+_rc=1
+# shellcheck disable=SC2016
+sed -n '/^install_agent_tree()/,/^}/p' "$COMMON" | grep -q 'tar -xzof "$iat_tarball" -C "$iat_stage"' && _rc=0
+check "the tarball is unpacked into the stage without the archive's owners (tar -o)" "$_rc" "0"
+# remove_as_owner on a root tree holding a directory the account owns (the
+# uninstaller's /opt/fivenines after an update from an earlier release): the
+# root parts are removed by root, the account's directory as the account.
+rao_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    stat() { case "$*" in *%U*acct*) echo fivenines ;; *%U*) echo root ;; *) command stat "$@" ;; esac; }
+    PATH="$ROOTDIRS/bin:$PATH"
+    rm -rf "$ROOTDIRS/rao" "$ROOTDIRS/su.log"
+    mkdir -p "$ROOTDIRS/rao/tree/deep" "$ROOTDIRS/rao/.acct/x"
+    : > "$ROOTDIRS/rao/tree/deep/f"
+    : > "$ROOTDIRS/rao/.acct/x/f"
+    ln -s / "$ROOTDIRS/rao/.acct/root-link"
+    ln -s "$ROOTDIRS/decoy" "$ROOTDIRS/rao/launcher"
+    mkdir -p "$ROOTDIRS/decoy" && : > "$ROOTDIRS/decoy/keep"
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/tree.sh"
+    rc=0
+    remove_as_owner "$ROOTDIRS/rao" > /dev/null 2>&1 || rc=$?
+    gone="kept"
+    [ -e "$ROOTDIRS/rao" ] || gone="gone"
+    printf '%s|%s|%s|%s' "$rc" "$gone" "$(ls -A "$ROOTDIRS/decoy")" "$(tr '\n' ' ' < "$ROOTDIRS/su.log")"
+  )
+}
+check "a root tree is removed, its account-owned directory as the account, a link never followed" \
+  "$(rao_run)" "0|gone|keep|su fivenines rao/.acct "
 # claim_install_dir: prints its status and the chown calls made.
 claim_run() {
   (
