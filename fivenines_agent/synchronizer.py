@@ -265,6 +265,9 @@ class Synchronizer(Thread):
                         f"Sync time: {(time.monotonic() - start_time) * 1000} ms",
                         "debug",
                     )
+                    # The API answered: a body that decodes to null (None to
+                    # send_metrics) is an unusable answer, not a network one.
+                    self._conn_local.failure = SEND_ANSWER
                     return json.loads(body)
                 else:
                     raise _HTTPStatusError(f"HTTP {res.status}: {body}")
