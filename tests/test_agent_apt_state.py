@@ -13,7 +13,6 @@ sys.modules.setdefault("libvirt", MagicMock())
 import fivenines_agent.agent as agent_module  # noqa: E402
 from fivenines_agent.agent import _DRY_RUN_CONFIG, Agent  # noqa: E402
 from fivenines_agent.apt_state import AptStateWorker  # noqa: E402
-from fivenines_agent.package_state import PackageStateWorker  # noqa: E402
 from fivenines_agent.synchronizer import Synchronizer  # noqa: E402
 
 
@@ -159,8 +158,11 @@ def test_send_apt_state_posts_to_its_endpoint(mock_post):
 
 
 def test_worker_class_is_the_real_one():
-    assert agent_module.PackageStateWorker is PackageStateWorker
-    assert issubclass(PackageStateWorker, AptStateWorker)
+    # The agent's import loaded the module: no import of our own after the
+    # libvirt mock.
+    package_state = sys.modules["fivenines_agent.package_state"]
+    assert agent_module.PackageStateWorker is package_state.PackageStateWorker
+    assert issubclass(package_state.PackageStateWorker, AptStateWorker)
 
 
 def test_a_host_switched_off_turns_the_worker_off():
