@@ -30,7 +30,9 @@ TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL}"
 PASS=0
 FAIL=0
 # Steps 2-4 write /etc/pve, then remove it: never on a real Proxmox VE node.
-if [ -e /etc/pve ] || [ -L /etc/pve ]; then
+# The listing of /etc too: a pmxcfs mount that lost its daemon fails stat
+# (ENOTCONN), so -e alone would read it as absent.
+if [ -e /etc/pve ] || [ -L /etc/pve ] || [ -n "$(find /etc -maxdepth 1 -name pve 2> /dev/null)" ]; then
     echo "FAIL: /etc/pve exists: this test writes and removes it, so it runs only on a throwaway host without one"
     exit 1
 fi
@@ -239,7 +241,12 @@ pve_copy() {
 
 # Steps 2-4 need the installed agent (each waits minutes for it otherwise).
 if [ "$(live_version)" = 9.0.0 ]; then
-mkdir -p /etc/pve
+# Made here, never reused: nothing below writes or removes an /etc/pve this
+# run did not create.
+if ! mkdir /etc/pve; then
+    echo "FAIL: /etc/pve appeared during the run: steps 2-4 stopped"
+    exit 1
+fi
 # Inline, not the fixture: ci/test-selinux-vm.sh copies only ci/ into its VM.
 # shellcheck disable=SC2016 # ceph's own $cluster.$name
 printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10.10.10.11 10.10.10.12 10.10.10.13\n[client]\n\tkeyring = /etc/pve/priv/$cluster.$name.keyring\n' > /etc/pve/ceph.conf

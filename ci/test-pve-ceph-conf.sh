@@ -530,7 +530,7 @@ check "the updater carries fivenines_common.sh's write_pve_ceph_conf, unchanged"
 # a signal test reaches). Its arguments: the case directory, the init system,
 # the source. $STOP_FAILS, $START_FAILS, $RESTART_FAILS: those commands fail; $RC_STATUS: what
 # rc-service status returns; $SEND_TERM: chown of the copy sends TERM to the
-# updater's shell; $AGENT_UID: the account's uid. The directory's owner is
+# updater's shell; $AGENT_UID: the account's uid (4242). The directory's owner is
 # $CASE/owner (the account's unless the case wrote another), which chown of
 # the directory sets and stat reads: the tests run unprivileged.
 cat > "$WORK/updater_harness.sh" <<'HARNESS'
@@ -606,7 +606,9 @@ run_restart() {
     PATH="$WORK/svcstubs:$WORK/stubs:$PATH"
     PROBE_LOG="$CASE/probe.log"
     TMPDIR="$CASE/tmp"
-    AGENT_UID="${AGENT_UID:-$(id -u)}"
+    # Never 0, whoever runs the tests: as root, id -u would make the
+    # account's directory and root's read the same.
+    AGENT_UID=4242
     export PATH PROBE_LOG TMPDIR AGENT_UID CASE
     sh "$WORK/updater_harness.sh" "$CASE" "$2" "$3" "$WORK/updater_fn.sh" > "$CASE/out" 2>&1
     echo "$?" > "$CASE/exit"
@@ -722,13 +724,24 @@ check "updater, a give-back refused on a directory still the account's: status 0
 setup_case() { echo 0 > ../owner; }
 run_restart left_root systemd "$WORK/no-pve/ceph.conf"
 check "updater, a directory an earlier run left root's, no Ceph: given back, status 0" \
-  "$(cat "$CASE/rc")|$(cat "$CASE/owner")|$(grep -c 'was root.s: given back' "$CASE/out")|$(cat "$CASE/agent")" "0|$(id -u)|1|running"
+  "$(cat "$CASE/rc")|$(cat "$CASE/owner")|$(grep -c 'was root.s: given back' "$CASE/out")|$(cat "$CASE/agent")" "0|4242|1|running"
 CHOWN_FAILS='^fivenines:fivenines [^ ]*/u_left_root_stays/dir$'
 setup_case() { echo 0 > ../owner; }
 run_restart left_root_stays systemd "$WORK/no-pve/ceph.conf"
 CHOWN_FAILS=""
 check "updater, a directory left root's that cannot be given back: status 2, said" \
   "$(cat "$CASE/rc")|$(grep -c 'error: .*is not the fivenines account' "$CASE/out")|$(cat "$CASE/agent")" "2|1|running"
+# Value: protects=a config directory that is a link or is missing is never chowned by name nor read as the account's, and no switch fails over it (no release can change it);
+#   fails_when=the owner check follows the link (root would chown what it names) or a missing directory fails the switch;
+#   why_new=the pass 2 review of #410; seam=stat stubbed to read root's, so only the early return keeps the give-back away
+setup_case() { echo 0 > ../owner; mkdir ../real; cd .. && rm -rf dir && ln -s real dir; }
+run_restart dir_link systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, a config directory that is a link: status 0, never chowned, nothing written through it, started" \
+  "$(cat "$CASE/rc")|$(cat "$CASE/chown.log" 2> /dev/null | grep -c " $CASE/dir \[")|$(find "$CASE/real" -mindepth 1 | wc -l)|$(cat "$CASE/agent")" "0|0|0|running"
+setup_case() { echo 0 > ../owner; cd .. && rm -rf dir; }
+run_restart dir_missing systemd "$FIXTURES/pve8_ceph.conf"
+check "updater, no config directory: status 0, never chowned, started" \
+  "$(cat "$CASE/rc")|$(cat "$CASE/chown.log" 2> /dev/null | grep -c " $CASE/dir \[")|$([ -e "$CASE/dir" ] && echo made || echo absent)|$(cat "$CASE/agent")" "0|0|absent|running"
 START_FAILS=1
 export START_FAILS
 run_restart start_fails systemd "$FIXTURES/pve8_ceph.conf"
