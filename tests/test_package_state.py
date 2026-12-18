@@ -87,13 +87,14 @@ def worker(send=None):
     return package_state.PackageStateWorker(send or (lambda message: {}))
 
 
-def test_update_wakes_on_apt_or_dnf():
+def test_update_wakes_on_apt_or_dnf(host):
     w = worker()
     w.update({"dnf": True}, False)
     assert w._wake.is_set() and w._enabled
     w._wake.clear()
     w._next_run = 1e12
-    # The dnf key appearing beside apt wakes the worker at once.
+    # The dnf key appearing beside apt on a host dnf reads wakes the worker
+    # at once.
     w.update({"apt": True}, False)
     w.update({"apt": True, "dnf": True}, False)
     assert w._wake.is_set() and w._next_run == 0.0
@@ -102,6 +103,28 @@ def test_update_wakes_on_apt_or_dnf():
     assert not w._wake.is_set()
     w.update({}, False)
     assert not w._enabled
+
+
+def test_dnf_appearing_on_an_apt_host_moves_no_apt_read(host, monkeypatch):
+    # The DNF.4 rollout: a host apt reads gets `dnf` added to its config. No
+    # extra read, no extra POST: apt's schedule stays.
+    host.update(apt=True)
+    reads = []
+    monkeypatch.setattr(
+        apt_state.AptStateWorker,
+        "message",
+        lambda self, config, journal_readable: reads.append(config) or {"h": 1},
+    )
+    sent = []
+    w = package_state.PackageStateWorker(sent.append)
+    w.update({"apt": True}, False)
+    assert w._wake.is_set()
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"apt": True, "dnf": True}, False)
+    assert not w._wake.is_set()
+    assert w._next_run == 1e12
+    assert reads == [] and sent == []
 
 
 def test_message_apt_path_is_apt_states(host, monkeypatch):
@@ -191,6 +214,32 @@ def test_dnf_full_unchanged_and_error(dnf_reads, monkeypatch):
     # One RepositoryChecks per reader, kept between reads.
     assert len({id(checks) for checks, _version in calls}) == 1
     assert isinstance(calls[0][0], dnf_state.RepositoryChecks)
+
+
+def test_a_dnf_the_reader_cannot_read_is_unavailable_once_a_day(dnf_reads, monkeypatch):
+    """The reader answering unavailable (a dnf5 whose listing takes no
+    --json) is posted once a day, like a host with no manager to read, and a
+    full read after it posts at once."""
+    payloads, _ = dnf_reads
+    sent = []
+    w = worker(lambda message: sent.append(message) or {})
+    w.update({"dnf": True}, False)
+    unavailable = {"status": "unavailable", "manager": "dnf"}
+    payloads.extend([dict(unavailable), dict(unavailable)])
+    assert w.cycle({"dnf": True}, False)
+    assert w.cycle({"dnf": True}, False)
+    assert sent == [unavailable]
+    real = time.monotonic
+    monkeypatch.setattr(
+        time, "monotonic", lambda: real() + apt_state.UNAVAILABLE_INTERVAL
+    )
+    payloads.append(dict(unavailable))
+    assert w.cycle({"dnf": True}, False)
+    assert sent[1:] == [unavailable]
+    payloads.append(full())
+    assert w.cycle({"dnf": True}, False)
+    assert sent[2:] == [full()]
+    assert w._unavailable_sent_at is None
 
 
 def test_dnf_section_stored_under_another_hash_is_sent_whole(dnf_reads):

@@ -95,11 +95,16 @@ class PackageStateWorker(AptStateWorker):
         with self._lock:
             newly = dnf and not self._dnf
             self._dnf = dnf
-            if newly:
-                # A server that starts reading rpm payloads gets one at once.
-                self._next_run = 0.0
-        if newly:
-            self._wake.set()
+        if not newly:
+            return
+        choice = choose(config)
+        if choice is None or choice[0] == "apt":
+            # A host apt reads keeps apt's schedule (A2).
+            return
+        with self._lock:
+            # A server that starts reading rpm payloads gets one at once.
+            self._next_run = 0.0
+        self._wake.set()
 
     def message(self, config, journal_readable):
         choice = choose(config)
@@ -127,7 +132,6 @@ class PackageStateWorker(AptStateWorker):
         return message
 
     def _read(self, manager, version, config):
-        self._unavailable_sent_at = None
         reader = READERS[manager]
         checks = self._reader_checks.get(manager)
         if checks is None:
@@ -137,6 +141,11 @@ class PackageStateWorker(AptStateWorker):
             enabled = self._enabled
         if self._stop_event.is_set() or not enabled:
             return None
+        if payload["status"] == "unavailable":
+            # The reader cannot read this host's manager (a dnf5 without
+            # JSON): once a day, like a host with none.
+            return self._unavailable(payload)
+        self._unavailable_sent_at = None
         if payload["status"] != "ok":
             log(f"package_state: {manager} read failed: {payload['reason']}", "error")
             return payload

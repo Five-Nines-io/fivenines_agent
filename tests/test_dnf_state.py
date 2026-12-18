@@ -115,7 +115,13 @@ def test_read_os_release(root):
         ),
         ({"ID": "centos", "ID_LIKE": "rhel fedora", "VERSION_ID": "7"}, True, True),
         ({"ID": "rhel", "VERSION_ID": "8.10"}, True, False),
-        ({"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "7.9"}, True, False),
+        ({"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "7.9"}, True, True),
+        ({"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "9.7"}, True, False),
+        (
+            {"ID": "scientific", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "6.10"},
+            True,
+            True,
+        ),
         (
             {"ID": "amzn", "ID_LIKE": "centos rhel fedora", "VERSION_ID": "2"},
             True,
@@ -145,12 +151,27 @@ def test_detect(monkeypatch):
     assert dnf_state.detect() == ("dnf", 4)
     found.add("dnf5")
     assert dnf_state.detect() == ("dnf", 5)
-    # Amazon Linux 2: yum 3, whatever else is installed.
-    osr.update(ID="amzn", VERSION_ID="2")
-    assert dnf_state.detect() == ("yum", None)
     osr.clear()
     osr.update(ID="debian")
     assert dnf_state.detect() is None
+
+
+@pytest.mark.parametrize(
+    "osr",
+    [
+        {"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "7.9"},
+        {"ID": "centos", "ID_LIKE": "rhel fedora", "VERSION_ID": "7"},
+        {"ID": "rhel", "ID_LIKE": "fedora", "VERSION_ID": "7.9"},
+        {"ID": "scientific", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "7.9"},
+        {"ID": "amzn", "ID_LIKE": "centos rhel fedora", "VERSION_ID": "2"},
+    ],
+)
+@pytest.mark.parametrize("found", [set(), {"dnf"}, {"dnf", "dnf5", "yum"}])
+def test_a_yum_system_is_never_read_as_dnf(monkeypatch, osr, found):
+    # EPEL's dnf 0.6 on PATH (or nothing at all) changes nothing.
+    monkeypatch.setattr(dnf_state, "_which", lambda name: name in found)
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: osr)
+    assert dnf_state.detect() == ("yum", None)
 
 
 def test_which_uses_the_clean_path(monkeypatch):
@@ -1811,6 +1832,106 @@ def test_read_once_dnf5_reads_the_release_on_amazon_linux_only(monkeypatch):
     assert state.release == ("a", "b", "c")
 
 
+HELP5 = " ".join(dnf_state._dnf(5, *dnf_state.DNF5_HELP_ARGS))
+HELP_WITH_JSON = (
+    "Usage:\n  dnf5 [GLOBAL OPTIONS] repo info [OPTIONS] [ARGUMENTS] \n"
+    "Options:\n  --all                         Show all repositories.\n"
+    "  --json                        Request json output format\n"
+)
+HELP_WITHOUT_JSON = (
+    "Usage:\n  dnf5 [GLOBAL OPTIONS] repo info [OPTIONS] [ARGUMENTS] \n"
+    "Options:\n  --all                         Show all repositories.\n"
+    "  Shows --json nowhere as an option.\n"
+)
+
+
+def test_binary_identity(root, monkeypatch):
+    binary = put(root, "/bin/dnf5", b"x")
+    monkeypatch.setattr(dnf_state.shutil, "which", lambda name, path=None: binary)
+    st = os.stat(binary)
+    assert dnf_state._binary_identity("dnf5") == (
+        binary,
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+    )
+    os.unlink(binary)
+    assert dnf_state._binary_identity("dnf5") is None
+    monkeypatch.setattr(dnf_state.shutil, "which", lambda name, path=None: None)
+    assert dnf_state._binary_identity("dnf5") is None
+
+
+def test_dnf5_lists_json_reads_the_help_once_per_binary(monkeypatch):
+    """The ruling: --json only when `repo info --help` lists it, the answer
+    cached per binary (path and stat), asked again once the binary changed."""
+    monkeypatch.setattr(dnf_state, "_json_support", None)
+    identity = ["/usr/bin/dnf5", 1, 2, 3, 4]
+    monkeypatch.setattr(dnf_state, "_binary_identity", lambda name: tuple(identity))
+    reader = FakeReader({HELP5: (0, HELP_WITH_JSON, "")})
+    assert dnf_state.dnf5_lists_json(reader) is True
+    assert dnf_state.dnf5_lists_json(reader) is True
+    assert reader.calls == [HELP5]
+    # An upgraded dnf5 (another inode, size, mtime) is asked again.
+    identity[2] = 9
+    reader.answers[HELP5] = (0, HELP_WITHOUT_JSON, "")
+    assert dnf_state.dnf5_lists_json(reader) is False
+    assert dnf_state.dnf5_lists_json(reader) is False
+    assert reader.calls == [HELP5, HELP5]
+
+
+def test_dnf5_lists_json_without_a_binary_identity(monkeypatch):
+    """No path or stat to key on: asked every read, nothing cached."""
+    monkeypatch.setattr(dnf_state, "_json_support", None)
+    monkeypatch.setattr(dnf_state, "_binary_identity", lambda name: None)
+    reader = FakeReader({HELP5: (0, HELP_WITH_JSON, "")})
+    assert dnf_state.dnf5_lists_json(reader) is True
+    assert dnf_state.dnf5_lists_json(reader) is True
+    assert reader.calls == [HELP5, HELP5]
+    assert dnf_state._json_support is None
+
+
+@pytest.mark.parametrize(
+    "answer, reason",
+    [
+        ((1, "", "Unknown argument"), "dnf_failed"),
+        (dnf_state.DnfStateError("timeout"), "timeout"),
+        (dnf_state.DnfStateError("command_failed"), "command_failed"),
+    ],
+)
+def test_dnf5_help_failures_are_read_errors(monkeypatch, answer, reason):
+    """A help that fails is the read's error, and nothing is cached."""
+    monkeypatch.setattr(dnf_state, "_json_support", None)
+    monkeypatch.setattr(dnf_state, "_binary_identity", lambda name: ("p", 1))
+    with pytest.raises(dnf_state.DnfStateError) as e:
+        dnf_state.dnf5_lists_json(FakeReader({HELP5: answer}))
+    assert e.value.reason == reason
+    assert dnf_state._json_support is None
+
+
+def test_collect_a_dnf5_without_json_is_unavailable(monkeypatch):
+    """A dnf5 whose listing takes no --json: {status: unavailable, manager:
+    dnf}, and nothing past the help is run."""
+    monkeypatch.setattr(dnf_state, "_json_support", None)
+    monkeypatch.setattr(dnf_state, "_binary_identity", lambda name: None)
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: {"ID": "fedora"})
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=HELP_WITHOUT_JSON.encode(), stderr=b""
+        )
+
+    monkeypatch.setattr(dnf_state.subprocess, "run", run)
+    checks = dnf_state.RepositoryChecks()
+    assert dnf_state.collect(checks, 5, run_checks=True) == {
+        "status": "unavailable",
+        "manager": "dnf",
+    }
+    assert calls == [dnf_state._dnf(5, *dnf_state.DNF5_HELP_ARGS)]
+
+
 def test_collect_error_names_the_manager(monkeypatch):
     def fail(*args):
         raise dnf_state.DnfStateError("dnf_failed")
@@ -1825,6 +1946,7 @@ def test_collect_error_names_the_manager(monkeypatch):
         "dnf_version": 4,
     }
     monkeypatch.setattr(dnf_state, "_config_dnf5", fail)
+    monkeypatch.setattr(dnf_state, "dnf5_lists_json", lambda reader: True)
     assert dnf_state.collect(checks, 5, run_checks=False)["dnf_version"] == 5
     monkeypatch.setattr(apt_state, "checks_enabled", lambda: False)
     assert dnf_state.collect(checks, 5)["reason"] == "dnf_failed"

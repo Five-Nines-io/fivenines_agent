@@ -127,6 +127,8 @@ def replayed(name, root, seen=None):
         apt_state, "_fetch", fake_fetch(scenario_dir, inputs)
     ), mock.patch.object(
         dnf_state.time, "monotonic", return_value=1000.0
+    ), mock.patch.object(
+        dnf_state, "_json_support", None
     ):
         yield inputs
 

@@ -121,8 +121,10 @@ SYSTEM_CA_BUNDLES = (
 # The Red Hat family by /etc/os-release ID / ID_LIKE.
 RPM_FAMILY = ("rhel", "fedora", "centos", "amzn")
 # Releases whose package manager is yum 3 (premise 6, YUM.0-YUM.2 later):
-# Amazon Linux 2, and the EL family before 8.
+# Amazon Linux 2, and the EL family (by ID or ID_LIKE: Oracle Linux names
+# only fedora in ID_LIKE) before 8.
 YUM_AMZN = ("2",)
+EL_FAMILY = ("rhel", "centos", "ol", "scientific")
 YUM_EL_MAJOR_BEFORE = 8
 
 # needs-restarting's core packages (dnf-plugins-core, probe 11).
@@ -234,7 +236,8 @@ def _major(version_id):
 
 def yum_release(osr):
     """True on a release whose manager is yum 3 (Amazon Linux 2, EL 7 and
-    earlier), whatever else is installed: no dnf reading there."""
+    earlier), whatever else is installed (EPEL's dnf 0.6 included): no dnf
+    reading there."""
     words = [osr.get("ID", "")] + osr.get("ID_LIKE", "").split()
     words = [w.lower() for w in words]
     version = osr.get("VERSION_ID", "")
@@ -243,7 +246,7 @@ def yum_release(osr):
     if "fedora" == osr.get("ID", "").lower():
         return False
     major = _major(version)
-    if ("rhel" in words or "centos" in words) and major is not None:
+    if any(w in EL_FAMILY for w in words) and major is not None:
         return major < YUM_EL_MAJOR_BEFORE
     return False
 
@@ -260,11 +263,13 @@ def detect():
     osr = read_os_release()
     if not rpm_family(osr):
         return None
-    if not yum_release(osr):
-        if _which("dnf5"):
-            return ("dnf", 5)
-        if _which("dnf"):
-            return ("dnf", 4)
+    if yum_release(osr):
+        # A yum system, never read as dnf.
+        return ("yum", None)
+    if _which("dnf5"):
+        return ("dnf", 5)
+    if _which("dnf"):
+        return ("dnf", 4)
     if _which("yum"):
         return ("yum", None)
     return ("dnf", None)
@@ -765,6 +770,46 @@ def read_dnf4_listing(reader):
         repo.loaded = repo.has_metadata and repo_id not in skipped and not unknown
         repos.append(repo)
     return repos, unknown
+
+
+# dnf5's help for the listing: it lists --json where `repo info` takes it
+# (5.4.6.0 prints `  --json  Request json output format`; probed on Fedora 45).
+DNF5_HELP_ARGS = ("repo", "info", "--help")
+
+# The last dnf5 binary asked (path and stat) and whether its listing takes
+# --json: one help run per binary per process.
+_json_support = None
+
+
+def _binary_identity(name):
+    """(path, dev, inode, size, mtime_ns) of the binary name runs, or None."""
+    path = shutil.which(name, path=get_clean_env().get("PATH"))
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def dnf5_lists_json(reader):
+    """True when this dnf5's `repo info --help` lists --json, the only
+    listing the reader reads (no text parser). Cached per binary: an
+    upgraded dnf5 is asked again."""
+    global _json_support
+    identity = _binary_identity("dnf5")
+    if identity is not None and _json_support is not None:
+        cached_identity, supported = _json_support
+        if cached_identity == identity:
+            return supported
+    rc, stdout, _stderr = reader.run(_dnf(5, *DNF5_HELP_ARGS))
+    if rc != 0:
+        raise DnfStateError("dnf_failed")
+    supported = any(line.split()[:1] == ["--json"] for line in stdout.splitlines())
+    if identity is not None:
+        _json_support = (identity, supported)
+    return supported
 
 
 def read_dnf5_listing(reader):
@@ -1871,7 +1916,8 @@ def naming(version):
 
 def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
     """One read: the full payload or {status: error, reason}, each naming its
-    manager (E26)."""
+    manager (E26); {status: unavailable, manager} for a dnf5 whose listing
+    takes no --json."""
     named = naming(version)
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
@@ -1881,6 +1927,10 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
     try:
         config = None
         if version == 5:
+            if not dnf5_lists_json(reader):
+                # A dnf5 whose listing has no JSON: read once a day as an
+                # rpm system dnf cannot read.
+                return {"status": "unavailable", "manager": MANAGER}
             # dnf5's resolved configuration, and its cache directory, which
             # the snapshot reads.
             config = _config_dnf5(reader)
