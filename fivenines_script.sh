@@ -73,14 +73,20 @@ as_agent() {
 chown 0:0 /etc/fivenines_agent
 chmod 700 /etc/fivenines_agent
 for f in TOKEN MACHINE_ID; do
-  rm -f "/etc/fivenines_agent/$f"
   # MACHINE_ID is restored from flash so a reboot does not look like a
   # brand-new machine to the backend (which would enroll a duplicate host on
   # enrollment-token installs).
   if [ -f "$FLASH_DIR/$f" ]; then
+    rm -f "/etc/fivenines_agent/$f"
     (set -C && umask 077 && cat "$FLASH_DIR/$f" > "/etc/fivenines_agent/$f") \
       && chown fivenines:fivenines "/etc/fivenines_agent/$f" \
       && chmod 600 "/etc/fivenines_agent/$f"
+  elif [ -L "/etc/fivenines_agent/$f" ] \
+    || { [ -e "/etc/fivenines_agent/$f" ] && [ ! -f "/etc/fivenines_agent/$f" ]; }; then
+    # Nothing on flash yet (a re-run before the read-back below copied it):
+    # a regular file the agent wrote is its identity and stays; anything
+    # else at that name is removed, never followed.
+    rm -f "/etc/fivenines_agent/$f"
   fi
 done
 chown fivenines:fivenines /etc/fivenines_agent
