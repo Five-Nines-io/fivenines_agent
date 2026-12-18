@@ -1854,12 +1854,13 @@ STATE_FILE_MAX=16777216
 # installation's two directories, and all a move removes from them: a
 # directory FIVENINES_INSTALL_DIR or FIVENINES_CONFIG_DIR pointed at keeps
 # every other file. The agent directories (fivenines-agent-*, the update's
-# .old backup among them) and the agent's temporary sudo_refusals.* files are
-# found by name. ci/build-scripts.sh keeps both lines equal to
+# .old backup among them) and the agent's temporary files (sudo_refusals.*,
+# and .update_request, .progress and .acked followed by .fivenines-tmp. and
+# mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
-USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp"
+USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # The longest one as_user call may take, in seconds. The user controls the
 # scripts it runs (stop.sh), a read of /proc can hang on a process stuck on a
@@ -2657,7 +2658,8 @@ remove_user_installation() {
     for name in $4; do
       rm -f -- "${2:?}/${name:?}" || rc=1
     done
-    for name in "$2"/sudo_refusals.*; do
+    for name in "$2"/sudo_refusals.* "$2"/.update_request.fivenines-tmp.???????? \
+      "$2"/.progress.fivenines-tmp.???????? "$2"/.acked.fivenines-tmp.????????; do
       if [ -e "$name" ] || [ -L "$name" ]; then
         rm -f -- "$name" || rc=1
       fi

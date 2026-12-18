@@ -14,6 +14,7 @@ import io
 import os
 import re
 import runpy
+import signal
 import subprocess
 import sys
 from argparse import Namespace
@@ -27,11 +28,39 @@ import fivenines_agent.__main__ as main_module
 from fivenines_agent import cli
 
 
+@pytest.fixture(autouse=True)
+def _keep_the_sighup_handler():
+    """start() ignores SIGHUP while it waits for agent.lock: put the test
+    process's own handler back after each test that runs it."""
+    if not hasattr(signal, "SIGHUP"):
+        yield
+        return
+    handler = signal.getsignal(signal.SIGHUP)
+    yield
+    signal.signal(signal.SIGHUP, handler)
+
+
 def _argv(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", ["fivenines_agent", *args])
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _private_config_dir(monkeypatch, tmp_path):
+    """start() takes agent.lock in agent.CONFIG_DIR (read when the agent
+    module was imported): keep it in this test's directory, never the host's
+    /etc/fivenines_agent, and release it after the test, since a second flock
+    of the same file in this process would wait LOCK_WAIT."""
+    import fivenines_agent.agent as agent_module
+
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(agent_module, "CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(main_module, "_agent_lock", None)
+    yield
+    if isinstance(main_module._agent_lock, int):
+        os.close(main_module._agent_lock)
 
 
 # --- cli.parse_args / cli.get_args ----------------------------------------
@@ -504,8 +533,13 @@ def _run_main_module(monkeypatch, run_name):
     monkeypatch.delitem(sys.modules, "fivenines_agent.__main__", raising=False)
     calls = MagicMock()
     calls.parse_args.return_value = Namespace(dry_run=False, check_imports=None)
+    # runpy runs start() in globals of its own, where the fixture would never
+    # find (and close) a real lock descriptor: the lock is not taken here.
     with patch("fivenines_agent.cli.parse_args", calls.parse_args), patch(
         "fivenines_agent.agent.Agent", calls.Agent
+    ), patch(
+        "fivenines_agent.agent_update.acquire_agent_lock",
+        return_value=("held", None),
     ):
         runpy.run_module("fivenines_agent", run_name=run_name)
     return calls
@@ -519,3 +553,146 @@ def test_python_dash_m_runs_start(monkeypatch):
 def test_importing_the_entry_module_does_not_start_the_agent(monkeypatch):
     calls = _run_main_module(monkeypatch, "fivenines_agent.__main__")
     assert calls.mock_calls == []
+
+
+# --- agent.lock -------------------------------------------------------------
+
+
+def _start_with(monkeypatch, args, lock_state):
+    agent_cls = MagicMock()
+    monkeypatch.setattr(main_module, "parse_args", lambda: args)
+    monkeypatch.setattr(main_module, "escape_unencodable_output", lambda: None)
+    monkeypatch.setattr("fivenines_agent.agent.Agent", agent_cls)
+    acquire = MagicMock(return_value=lock_state)
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    return agent_cls, acquire
+
+
+# A stand-in for the lock descriptor (never an int the fixture would close).
+LOCK = object()
+
+
+def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
+    agent_cls, acquire = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
+    )
+
+    handlers = []
+    # Windows has no SIGHUP.
+    expected = [(signal.SIGHUP, signal.SIG_IGN)] if hasattr(signal, "SIGHUP") else []
+
+    def acquire_before_the_agent(*_args, **_kwargs):
+        agent_cls.assert_not_called()
+        # SIGHUP is ignored BEFORE the wait starts.
+        assert handlers == expected
+        return "held", LOCK
+
+    acquire.side_effect = acquire_before_the_agent
+    monkeypatch.setattr(
+        main_module.signal,
+        "signal",
+        lambda sig, handler: handlers.append((sig, handler)),
+    )
+    main_module.start()
+    # A SIGHUP during the wait must not end the waiting agent.
+    assert handlers == expected
+    from fivenines_agent.agent import CONFIG_DIR
+    from fivenines_agent.agent_update import LOCK_WAIT
+
+    # The directory the agent's other state files use, with a bounded wait.
+    acquire.assert_called_once_with(CONFIG_DIR, wait=LOCK_WAIT)
+    agent_cls.return_value.run.assert_called_once_with()
+    assert main_module._agent_lock is LOCK
+
+
+def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
+    agent_cls, _ = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("busy", None)
+    )
+    with pytest.raises(SystemExit) as exc:
+        main_module.start()
+    assert exc.value.code == 1
+    agent_cls.assert_not_called()
+    assert "Another agent of this installation is running" in capsys.readouterr().out
+
+
+def test_start_runs_without_the_lock_when_it_cannot_be_taken(monkeypatch):
+    agent_cls, _ = _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("error", None)
+    )
+    main_module.start()
+    agent_cls.return_value.run.assert_called_once_with()
+
+
+def test_dry_run_never_takes_the_lock(monkeypatch):
+    _argv(monkeypatch, "--dry-run")
+    agent_cls = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent.Agent", agent_cls)
+    acquire = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    main_module.start()
+    acquire.assert_not_called()
+    agent_cls.return_value.run.assert_called_once_with()
+
+
+def test_check_imports_never_takes_the_lock(monkeypatch, capsys):
+    _argv(monkeypatch, "--check-imports")
+    monkeypatch.setattr("fivenines_agent.agent.Agent", MagicMock())
+    acquire = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
+    main_module.start()
+    acquire.assert_not_called()
+
+
+def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
+    """Two real processes: the second finds agent.lock held, waits, and takes
+    it once the first exits, then builds and runs its Agent. The exit on a lock still held after the wait is
+    test_start_exits_when_another_agent_holds_the_lock's."""
+    hold = (
+        "import sys, time\n"
+        "from fivenines_agent.agent_update import acquire_agent_lock\n"
+        "print(acquire_agent_lock(sys.argv[1])[0], flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    import subprocess
+
+    # The real start(), with an Agent that only says it was built: a real one
+    # would probe the host's sudo, smartctl and journal on every test run.
+    start_with_a_stub_agent = (
+        "import sys\n"
+        "import fivenines_agent.agent as agent\n"
+        "class Built:\n"
+        "    def run(self):\n"
+        "        print('built', flush=True)\n"
+        "agent.Agent = Built\n"
+        "from fivenines_agent.__main__ import start\n"
+        "sys.argv = ['fivenines_agent']\n"
+        "start()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", hold, str(tmp_path)], stdout=subprocess.PIPE, text=True
+    )
+    second = None
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        second = subprocess.Popen(
+            [sys.executable, "-c", start_with_a_stub_agent],
+            env={**os.environ, "CONFIG_DIR": str(tmp_path), "PYTHONUNBUFFERED": "1"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert "is held; waiting up to 120s" in second.stdout.readline()
+        assert second.poll() is None
+        holder.kill()
+        holder.wait()
+        out, _ = second.communicate(timeout=60)
+    finally:
+        holder.kill()
+        holder.wait()
+        if second is not None and second.poll() is None:
+            second.kill()
+            second.wait()
+    assert second.returncode == 0
+    assert "Another agent of this installation is running" not in out
+    assert out.strip().endswith("built")

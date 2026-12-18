@@ -1,4 +1,5 @@
 import importlib
+import signal
 import sys
 
 from fivenines_agent.cli import VERSION, parse_args
@@ -73,8 +74,38 @@ def start():
         )
         return
 
+    from fivenines_agent.env import dry_run
+
+    if not dry_run():
+        # One agent per installation (I6 of the auto-update design): taken
+        # here, after --version and --check-imports returned (the updater
+        # runs --check-imports as the agent account while the old agent still
+        # runs) and never for --dry-run (an operator's dry run beside the
+        # service must not fail). Kept in a module global for the process's
+        # life: closing the descriptor would release it.
+        global _agent_lock
+        from fivenines_agent.agent import CONFIG_DIR
+        from fivenines_agent.agent_update import LOCK_WAIT, acquire_agent_lock
+        from fivenines_agent.debug import log
+
+        # The directory the agent's other state files use (agent.py read it
+        # before loading .env), and a bounded wait for a predecessor still
+        # exiting. A SIGHUP meanwhile (refresh.sh, a capability refresh) must
+        # not end the waiting agent: ignored until Agent() installs its
+        # handler.
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        state, _agent_lock = acquire_agent_lock(CONFIG_DIR, wait=LOCK_WAIT)
+        if state == "busy":
+            log("Another agent of this installation is running; exiting", "error")
+            sys.exit(1)
+
     agent = Agent()
     agent.run()
+
+
+# The agent.lock descriptor (see start()); None when not taken.
+_agent_lock = None
 
 
 if __name__ == "__main__":
