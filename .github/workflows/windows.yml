@@ -629,14 +629,14 @@ jobs:
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
           }
-          # The runner creates the file with a protected DACL of explicit
-          # ACEs, which the directory's change does not reach: /reset then
-          # gives it the directory's inherited ACE alone, while its own
-          # explicit ACEs still let Administrators open it.
-          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
+          # The runner may create the file with a protected DACL of explicit
+          # ACEs, which the directory's change would not reach: /reset makes
+          # it inherit first, while Administrators can still open it, so the
+          # directory's change then leaves it the account's ACE alone.
           $out = & icacls.exe $strippedFile /reset 2>&1
           if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
+          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
           # Neither can be read by the runner's elevated token any more: the
           # account owns both and nothing else is granted.
           foreach ($p in $strippedFile, $stripped) {
