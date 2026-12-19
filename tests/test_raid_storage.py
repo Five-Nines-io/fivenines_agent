@@ -920,3 +920,54 @@ def test_a_refusal_counts_in_its_own_collection_only(clock, monkeypatch):
     monkeypatch.setattr(raid_storage, "_has_node", lambda device: False)
     raid_storage._cache._entries.clear()
     assert raid_storage.raid_storage_health() == []
+
+
+def test_a_failed_collection_forgets_no_array(clock, monkeypatch):
+    """Value: protects=an array read before stays remembered across a
+    collection that fails (null: the server still holds it), even one whose
+    mdstat did not list it (reassembling), so its missing node later fails
+    the collection instead of leaving it out; a collection that ships
+    forgets an unlisted array's failure log state too, so a new array
+    reusing its name logs its refusal at error; fails_when=the read history
+    is pruned before the collection ships and the array is deleted, or a
+    newcomer's first refusal is logged at debug; why_new=the Codex
+    fix-check of #329; seam=open, run_privileged, _has_node; no_claim=none
+    beyond protects."""
+    mdstat = {"content": MDSTAT}
+    monkeypatch.setattr(
+        raid_storage, "open", lambda *a, **k: io.StringIO(mdstat["content"]),
+        raising=False,
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    log = MagicMock()
+    monkeypatch.setattr(raid_storage, "log", log)
+    timing_out = set()
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1] in timing_out:
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    assert len(raid_storage.raid_storage_health()) == 2
+
+    mdstat["content"] = MDSTAT_MD127
+    timing_out.add("/dev/md127")
+    raid_storage._cache._entries.clear()
+    with pytest.raises(subprocess.TimeoutExpired):
+        raid_storage.raid_storage_health()
+
+    mdstat["content"] = MDSTAT
+    timing_out.clear()
+    monkeypatch.setattr(raid_storage, "_has_node", lambda d: d != "/dev/md0")
+    raid_storage._cache._entries.clear()
+    with pytest.raises(FileNotFoundError):
+        raid_storage.raid_storage_health()
+
+    raid_storage._last_failure["/dev/md0"] = ("refused", "sudo: x")
+    mdstat["content"] = MDSTAT_MD127
+    raid_storage._cache._entries.clear()
+    assert len(raid_storage.raid_storage_health()) == 1
+    assert "/dev/md0" not in raid_storage._last_failure
+    assert "/dev/md0" not in raid_storage._read_arrays

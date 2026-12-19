@@ -392,10 +392,10 @@ def _compute_raid_storage_health():
     # duplicating the sudo probe the capability gate in collectors.py already
     # runs (raid_storage is gated on it).
     devices = list_raid_devices()
-    _read_arrays.intersection_update(devices)
     _refused_arrays.clear()
     if not devices:
         log("No RAID devices found", 'debug')
+        _forget_unlisted(devices)
         return []
 
     mdadm_version = get_mdadm_version()
@@ -410,4 +410,15 @@ def _compute_raid_storage_health():
         raise PermissionError("sudo refused every mdadm --detail")
     for raid_info in data:
         raid_info["mdadm_version"] = mdadm_version
+    _forget_unlisted(devices)
     return data
+
+
+def _forget_unlisted(devices):
+    """After a collection that ships, forget the arrays /proc/mdstat no
+    longer lists: the list shipped no longer names them, so the server
+    deletes them, and a new array reusing a name starts afresh. Never after
+    a failed collection (null), when the server still holds them."""
+    _read_arrays.intersection_update(devices)
+    for device in set(_last_failure) - set(devices):
+        del _last_failure[device]
