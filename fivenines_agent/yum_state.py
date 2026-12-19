@@ -316,7 +316,7 @@ def _repo_files(main):
             if not name.endswith(".repo") or name.startswith("."):
                 continue
             path = os.path.join(directory, name)
-            sections = dnf_state._ini(path)
+            sections = dnf_state._ini_or_none(path)
             st = apt_state._stat(_path(path))
             if sections is None or st is None:
                 cut = True
@@ -615,7 +615,7 @@ def _snapshot(watched):
 
 def _read_once(reader, provided):
     state = _State()
-    conf = dnf_state._ini(YUM_CONF)
+    conf = dnf_state._ini_or_none(YUM_CONF)
     state.conf_readable = conf is not None
     state.main = (conf or {}).get("main", {})
     st = apt_state._stat(_path(YUM_CONF))
@@ -732,7 +732,7 @@ def _consistent_read(reader):
     guessed = True
     moves = 0
     while True:
-        conf = dnf_state._ini(YUM_CONF)
+        conf = dnf_state._ini_or_none(YUM_CONF)
         main = (conf or {}).get("main", {})
         watched = _watched(main, _Expansion(main, provided))
         before = _snapshot(watched)

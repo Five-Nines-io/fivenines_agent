@@ -1910,3 +1910,44 @@ def test_at_most_max_disabled_repositories_are_disabled(root, monkeypatch):
     assert "--disablerepo=r512" not in call
     assert payload["status"] == "error"
     assert payload["reason"] == "yum_failed"
+
+
+# p3/outside-voice#5: an option with no value followed by an indented
+# continuation, which makes Python 3.11's RawConfigParser raise
+# AttributeError (#451).
+CRASHING_INI = "[x]\nfoo\n  bar\n"
+
+
+def test_a_repo_file_the_parser_raises_on_cuts_the_list(root, monkeypatch):
+    host(root, monkeypatch)
+    put(root, "/etc/yum.repos.d/bad.repo", CRASHING_INI)
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert [r["id"] for r in payload["repositories"]] == ["base"]
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_a_yum_conf_the_parser_raises_on_cuts_the_list(root, monkeypatch):
+    host(root, monkeypatch)
+    put(root, "/etc/yum.conf", "[main]\n" + CRASHING_INI, NOW - 9500)
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_a_plugin_conf_the_parser_raises_on_is_unknown(root, monkeypatch):
+    _rhel(root, monkeypatch)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n" + CRASHING_INI)
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is None
+
+
+def test_dnf_s_ini_reads_are_unchanged_by_yum_s_guard(root):
+    """dnf byte for byte: its own reads still raise on that file (#451
+    decides dnf's behavior; update this test with it)."""
+    put(root, "/etc/x.repo", CRASHING_INI)
+    with pytest.raises(AttributeError):
+        dnf_state._ini("/etc/x.repo")
+    with pytest.raises(AttributeError):
+        dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")
+    assert dnf_state._ini_or_none("/etc/x.repo") is None

@@ -625,6 +625,17 @@ def _ini(path):
     }
 
 
+def _ini_or_none(path):
+    """_ini for the yum reader: a file the parser raises on with anything
+    else than configparser.Error (Python 3.11's AttributeError on a valueless
+    option followed by an indented continuation, #451) reads as unreadable.
+    dnf's own reads keep _ini as it is."""
+    try:
+        return _ini(path)
+    except Exception:
+        return None
+
+
 def _patterns(value):
     return [p for p in re.split(r"[\s,]+", value or "") if p]
 
@@ -1856,7 +1867,7 @@ def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF, yum_rule=False):
         cert = "absent"
     except OSError:
         cert = "unknown"
-    conf = _ini(plugin_conf)
+    conf = _ini_or_none(plugin_conf) if yum_rule else _ini(plugin_conf)
     if yum_rule:
         if conf is None:
             plugin = False if _absent(_path(plugin_conf)) else None
