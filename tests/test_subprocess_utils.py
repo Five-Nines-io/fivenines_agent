@@ -530,6 +530,7 @@ def test_a_child_ending_inside_the_grace_after_a_refused_kill_times_out(
     # The command's own timeout, as subprocess.run reported it, and the child
     # was waited for (within the grace), not abandoned.
     assert exc_info.value.timeout == 0.2
+    # gstack-timing-ok: waited within the 2s abandon grace is the contract (not abandoned)
     assert time.monotonic() - started < 0.2 + 2
     assert exc_info.value.__suppress_context__
 

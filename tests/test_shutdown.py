@@ -45,6 +45,7 @@ def test_join_all_shares_one_deadline_between_the_threads():
         alive = shutdown.join_all(stuck, timeout=0.5)
         waited = time.monotonic() - started
         assert alive == stuck
+        # gstack-timing-ok: the shared deadline is the contract (0.5s for both, not 0.5s each)
         assert waited < 0.9
     finally:
         release.set()
@@ -135,8 +136,7 @@ def _run_fresh(script, tmp_path):
     (tmp_path / "TOKEN").write_text("token\n")
     env = {**os.environ, "CONFIG_DIR": str(tmp_path)}
     env.pop("DRY_RUN", None)
-    started = time.monotonic()
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
@@ -144,7 +144,6 @@ def _run_fresh(script, tmp_path):
         cwd=REPO_ROOT,
         env=env,
     )
-    return result, time.monotonic() - started
 
 
 # Value: protects=the process exits with its exit code even while a
@@ -161,10 +160,9 @@ def test_a_stuck_non_daemon_thread_cannot_hold_the_exit(tmp_path):
         "shutdown.arm_exit_deadline(1, timeout=0.5)\n"
         "sys.exit(1)\n"
     )
-    result, took = _run_fresh(script, tmp_path)
+    result = _run_fresh(script, tmp_path)
     assert result.returncode == 1, result.stderr
     assert "Shutdown not finished after 0.5s; exiting with code 1" in result.stdout
-    assert took < _SUBPROCESS_TIMEOUT
 
 
 # Value: protects=#284/#287 end to end: _cleanup returns the error path's
@@ -206,7 +204,7 @@ def test_cleanup_exits_while_the_workers_are_stuck(tmp_path):
         "assert in_send.wait(10) and in_build.wait(10)\n"
         "agent._cleanup(1)\n"
     )
-    result, took = _run_fresh(script, tmp_path)
+    result = _run_fresh(script, tmp_path)
     assert result.returncode == 1, result.stderr
     assert (
         "Still running at shutdown, abandoned: synchronizer, ImageInventoryUploader"
@@ -247,7 +245,7 @@ def test_an_error_in_agent_init_after_the_threads_start_exits_non_zero(tmp_path)
         "     patch.object(Synchronizer, '_fetch_config_once', fetch):\n"
         "    agent_module.Agent()\n"
     )
-    result, took = _run_fresh(script, tmp_path)
+    result = _run_fresh(script, tmp_path)
     assert result.returncode == 1
     assert "RuntimeError: worker setup failed" in result.stderr
 
