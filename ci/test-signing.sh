@@ -759,19 +759,19 @@ check "fivenines_update.sh verifies the tarball, its release and the service def
   "$(in_order "$ROOT/fivenines_update.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release "${INSTALL_DIR}/release_version" root' 'install_verified_release_file "fivenines-agent.service"' 'restart_agent_and_exit() {' 'Stopping fivenines-agent service')" "yes"
 # shellcheck disable=SC2016
 check "fivenines_update.sh starts the agent again on every failure after its stop that left the previous agent in place" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'restart_agent_and_exit "/opt/fivenines already exists' 'usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The new agent could not be put in place')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'if usermod -d /opt/fivenines fivenines; then' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '1) restart_agent_and_exit' '2) restart_agent_and_exit' '3) restart_agent_and_exit' '*) exit_with_error "The new agent could not be put in place')|$(sed -n '/Stopping fivenines-agent service/,$p' "$ROOT/fivenines_update.sh" | grep -c 'exit_with_error "Failed to extract\|exit_with_error "Agent executable not found\|claim_install_dir "$INSTALL_DIR" || exit_with_error')" "yes|0"
 # restart_agent_and_exit itself, outside test mode, with the service commands
 # recorded.
 # Value: protects=a failure after the update's stop starts the agent again (systemd: daemon-reload, since the unit was replaced before the stop, then start; OpenRC: rc-service start) and says whether it runs;
 #   fails_when=the restart is dropped, runs before the reload, uses the wrong init system, or reports the agent running when it is not;
 #   why_new=only the call sites were checked; seam=none (systemctl, rc-service and the message helpers are shell functions recording their calls);
 #   no_claim=a real systemd or OpenRC
-sed -n '/^put_back_previous_definition() {$/,/^}$/p;/^restart_agent_and_exit() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/restart_agent.sh"
+sed -n '/^put_back_previous_definition() {$/,/^}$/p;/^put_back_legacy_home() {$/,/^}$/p;/^restart_agent_and_exit() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/restart_agent.sh"
 sed -n '/^agent_is_running() {$/,/^}$/p' "$ROOT/fivenines_update.sh" >> "$WORK/restart_agent.sh"
 # $1 = systemd|openrc, $2 = 0 when the agent then runs; prints the commands
 # run and the message's last line.
 mkdir -p "$WORK/rabin"
-for cmd in systemctl rc-service; do
+for cmd in systemctl rc-service usermod; do
   cat > "$WORK/rabin/$cmd" << EOS
 #!/bin/sh
 printf '%s %s;' "$cmd" "\$*" >> "$WORK/rabin.log"
@@ -792,6 +792,7 @@ RUNS=\$2
 export RUNS
 PREVIOUS_DEFINITION=\${3:-}
 SERVICE_DEFINITION=\${4:-}
+LEGACY_HOME=\${LEGACY_HOME:-}
 . "$WORK/restart_agent.sh"
 # CLOSED_OUTPUT: the reader of stdout is gone by the time the handler runs
 # (a tee the Ctrl-C ended, a dropped ssh session).
@@ -838,6 +839,77 @@ check "with its output closed, the update's handler still starts the agent again
 check "a failed definition restore is said, after the start" \
   "$(rm -f "$WORK/rabin.log"; sh "$WORK/restart_agent_run.sh" systemd 0 "$WORK/missing-prev-unit" "$WORK/unit" 2>/dev/null | sed -n 1p)|$(cat "$WORK/rabin.log")" \
   "Could not put the previous service definition back: the previous agent was started under this release's.|systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;"
+# The account's home of the earliest releases (#404): an update whose new
+# agent is not put in place starts the previous one again from
+# /home/fivenines, never after moving it.
+# Value: protects=on a host whose fivenines account still has /home/fivenines, a failure after the update's stop puts the account's home back before the previous agent starts, the previous agent's files are never moved, and /home/fivenines is removed, as its owner, only once the new agent is in place and runs;
+#   fails_when=the update moves the home (usermod -m) before installing, refuses a host where /opt/fivenines already exists, starts the previous agent before putting the home back, removes /home/fivenines before the new agent runs or on a failure path, or keeps the earlier home's record once the new agent is in place;
+#   why_new=no test ran an update on the earlier layout (#404 was traced in review); seam=usermod, getent and remove_as_owner as shell functions or stubs recording their calls, the paths rewritten to the scratch directory;
+#   no_claim=a real usermod (its refusal of an account in use), or the previous pipx agent itself
+check "a failure past the stop puts the account's earlier home back before it starts the previous agent" \
+  "$(rm -f "$WORK/rabin.log"; LEGACY_HOME=/home/fivenines sh "$WORK/restart_agent_run.sh" systemd 0 > /dev/null; cat "$WORK/rabin.log")" \
+  "usermod -d /home/fivenines fivenines;systemctl daemon-reload;systemctl start fivenines-agent.service;systemctl is-active --quiet fivenines-agent.service;|The agent is running again.remove_previous_agent_tree;"
+LEGACY="$WORK/legacy"
+sed -n '/^put_back_legacy_home() {$/,/^}$/p;/^remove_legacy_home() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/legacy_fns.sh"
+# The $ are the script's own text.
+# shellcheck disable=SC2016
+sed -n '/^if \[ "$(getent passwd fivenines | cut -d: -f6)" = "\/home\/fivenines" \]; then$/,/^fi$/p' "$ROOT/fivenines_update.sh" \
+  | sed "s|/home/fivenines|$LEGACY/home|g;s|/opt/fivenines|$LEGACY/opt|g" > "$WORK/legacy_migrate.sh"
+# $1 = fail (a failure past the stop: restart_agent_and_exit's put-back),
+# in-place (the new agent in place and running), usermod-fails; prints the
+# account's home after, whether the previous agent's file is where its
+# definition names it, whether /home/fivenines is left, and the calls made.
+legacy_run() {
+  (
+    rm -rf "$LEGACY"
+    mkdir -p "$LEGACY/home/.local/bin"
+    : > "$LEGACY/home/.local/bin/fivenines_agent"
+    printf '%s' "$LEGACY/home" > "$LEGACY/passwd-home"
+    # shellcheck disable=SC2317,SC2329
+    getent() { printf 'fivenines:x:999:999::%s:/sbin/nologin\n' "$(cat "$LEGACY/passwd-home")"; }
+    # shellcheck disable=SC2317,SC2329
+    usermod() {
+      printf 'usermod %s;' "$*" | sed "s|$LEGACY/||g" >> "$LEGACY/calls"
+      [ "$_legacy_mode" = usermod-fails ] && return 1
+      [ "$1" = -d ] && printf '%s' "$2" > "$LEGACY/passwd-home"
+      [ "$1" = -m ] && return 9
+      return 0
+    }
+    # shellcheck disable=SC2317,SC2329
+    remove_as_owner() { printf 'remove_as_owner %s;' "$1" | sed "s|$LEGACY/||g" >> "$LEGACY/calls"; rm -rf "$1"; }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { printf 'warning;' >> "$LEGACY/calls"; }
+    _legacy_mode=$1
+    # shellcheck source=/dev/null
+    . "$WORK/legacy_fns.sh"
+    LEGACY_HOME=""
+    LEGACY_HOME_LEFT=""
+    # shellcheck source=/dev/null
+    . "$WORK/legacy_migrate.sh"
+    # in-place: what the update does once the new agent is in place.
+    if [ "$_legacy_mode" = in-place ]; then
+      LEGACY_HOME_LEFT="$LEGACY_HOME"
+      LEGACY_HOME=""
+    fi
+    put_back_legacy_home
+    remove_legacy_home
+    printf '%s|%s|%s|%s' "$(sed "s|$LEGACY/||" "$LEGACY/passwd-home")" \
+      "$([ -e "$LEGACY/home/.local/bin/fivenines_agent" ] && echo agent-in-place || echo agent-gone)" \
+      "$([ -e "$LEGACY/home" ] && echo home-kept || echo home-removed)" "$(cat "$LEGACY/calls" 2>/dev/null)"
+  )
+}
+check "an update that fails on the earlier layout leaves the previous agent where its definition names it, and the home back" \
+  "$(legacy_run fail)" "home|agent-in-place|home-kept|usermod -d opt fivenines;usermod -d home fivenines;"
+check "an update whose new agent runs on the earlier layout makes /opt/fivenines the home, then removes /home/fivenines as its owner" \
+  "$(legacy_run in-place)" "opt|agent-gone|home-removed|usermod -d opt fivenines;remove_as_owner home;"
+check "a home usermod cannot change is said and left, nothing removed" \
+  "$(legacy_run usermod-fails)" "home|agent-in-place|home-kept|usermod -d opt fivenines;warning;"
+# shellcheck disable=SC2016
+check "the update changes the earlier home before it claims /opt/fivenines, keeps it once the new agent is in place on both paths, removes it once the agent runs, and never moves it" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'print_success "Agent stopped"' 'if usermod -d /opt/fivenines fivenines; then' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '  UPDATER_OK=1' '  PREVIOUS_DEFINITION=""' '  LEGACY_HOME_LEFT="$LEGACY_HOME"' '    if ! agent_is_running; then' '  remove_legacy_home' '  exit 0' 'install_agent_tree "$TARBALL_PATH"' '  LEGACY_HOME_LEFT="$LEGACY_HOME"' 'print_success "Agent restarted"' 'remove_previous_agent_tree' 'remove_legacy_home')|$(grep -c 'usermod -m\|/opt/fivenines already exists' "$ROOT/fivenines_update.sh")|$(sed -n '/^updater_interrupted() {$/,/^}$/p' "$ROOT/fivenines_update.sh" | grep -c put_back_legacy_home)" \
+  "yes|0|1"
 # Value: protects=an update interrupted after the stop starts the agent again, a previous service definition it cannot keep stops the update before anything changed, and no signal cuts the tree swap short in the update or the setup;
 #   fails_when=the interrupt trap is armed after the stop or never, the release record is written once signals are live again, the definition copy failure is ignored, or the setup's install_agent_tree runs with signals live;
 #   why_new=the ordering checks above cover only the failure paths; seam=the scripts' text, in order;
@@ -872,7 +944,7 @@ check "the setup runs the updater with SIGPIPE at its default and the tarball's 
 #   fails_when=the handler puts the previous definition back under an open transaction, starts nothing, or prints before starting;
 #   why_new=the interrupt trap #398 arms would put the definition back under the updater; seam=systemctl/rc-service stubs as above;
 #   no_claim=a real init
-sed -n '/^updater_interrupted() {$/,/^}$/p;/^agent_is_running() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/updater_interrupted.sh"
+sed -n '/^updater_interrupted() {$/,/^}$/p;/^agent_is_running() {$/,/^}$/p;/^put_back_legacy_home() {$/,/^}$/p' "$ROOT/fivenines_update.sh" > "$WORK/updater_interrupted.sh"
 cat > "$WORK/updater_interrupted_run.sh" << EOS
 PATH="$WORK/rabin:\$PATH"
 start_updater_units() { printf 'start_updater_units;' >> "$WORK/rabin.log"; }
@@ -1827,6 +1899,14 @@ for _tool in userdel groupdel; do
   printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$_tool" "$MOVE/svc.log" > "$MOVE/acctbin/$_tool"
 done
 printf 'sed -i "/^fivenines:/d" "%s"\n' "$MOVE/rbgroup" >> "$MOVE/acctbin/groupdel"
+# setpriv and chroot as BusyBox's applets (neither offers the option
+# remove_as_owner needs): what the account owns is removed through the su
+# stub, never by the real setpriv, which this test's user cannot run.
+for _tool in setpriv chroot; do
+  printf '#!/bin/sh
+exit 0
+' > "$MOVE/acctbin/$_tool"
+done
 chmod 755 "$MOVE/acctbin/"*
 # Runs rollback_user_takeover outside test mode, signalled during the service
 # stop; $1 is how far the move went (imported: state files installed and the
@@ -2529,8 +2609,15 @@ check "fivenines_uninstall_user.sh removes only its own files from shared direct
 #   no_claim=the systemd and OpenRC branches (test mode skips them), or a real userdel
 mkdir -p "$MOVE/uninstbin"
 # shellcheck disable=SC2016
-printf '#!/bin/sh\n[ "$*" = "-u" ] && { echo 0; exit 0; }\n[ "$*" = "-u fivenines" ] && { [ -e "%s" ] && exit 1; echo 999; exit 0; }\nexit 1\n' \
+printf '#!/bin/sh\n[ "$*" = "-u" ] && { echo 0; exit 0; }\n[ "$*" = "-u fivenines" ] && { [ -e "%s" ] && exit 1; echo 999; exit 0; }\n[ "$1" = -g ] && [ -n "${MOVE_SETPRIV:-}" ] && { echo 999; exit 0; }\nexit 1\n' \
   "$MOVE/fivenines-gone" > "$MOVE/uninstbin/id"
+# setpriv offers --reuid only with MOVE_SETPRIV set (else it stands for
+# BusyBox's applet, and chroot for one without --userspec), and records the
+# path it removes in the su log.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ "$1" = --help ]; then [ -n "${MOVE_SETPRIV:-}" ] && echo " --reuid"; exit 0; fi\nprintf "setpriv %%s %%s\\n" "$1" "$9" >> "%s"\nshift 4\nexec "$@"\n' \
+  "$MOVE/uninst-su" > "$MOVE/uninstbin/setpriv"
+printf '#!/bin/sh\nexit 0\n' > "$MOVE/uninstbin/chroot"
 # su runs the command it is given (as this test's user), recording the
 # account and the path: what the fivenines account owns is removed as it.
 # shellcheck disable=SC2016
@@ -2575,6 +2662,11 @@ system_uninstall() {
     printf 'system path left: %s|' "$(head -n 1 "$MOVE/u-system-paths")"
     return
   fi
+  rm -rf "$MOVE/u-opt" "$MOVE/u-optvol"
+  if [ -n "${MOVE_OPT_LINK:-}" ]; then
+    mkdir -p "$MOVE/u-optvol"
+    ln -s "$MOVE/u-optvol" "$MOVE/u-opt"
+  fi
   mkdir -p "$MOVE/u-etc" "$MOVE/u-opt/fivenines-agent-linux-amd64"
   if [ -n "${MOVE_LEGACY_HOME:-}" ]; then
     mkdir -p "$MOVE/u-home/.cache"
@@ -2587,6 +2679,7 @@ system_uninstall() {
   (
     cd "$MOVE/run" || exit 99
     if [ "${1:-}" = fail ]; then MOVE_USERDEL_FAILS=1 && export MOVE_USERDEL_FAILS; fi
+    if [ -n "${MOVE_SETPRIV:-}" ]; then export MOVE_SETPRIV; fi
     # The stubs, for this run only.
     # shellcheck disable=SC2031
     FIVENINES_TEST_MODE=1 PATH="$MOVE/uninstbin:$PATH" sh ./fivenines_uninstall.sh > "$MOVE/out" 2>&1
@@ -2602,6 +2695,19 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh removes what the account owns as that account" \
     "$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')" \
     "su $(id -un) u-etc su $(id -un) u-opt "
+  # Value: protects=with util-linux's setpriv, the uninstaller removes what the account owns as its uid without su, so no PAM session (pam_systemd's user@<uid>.service) keeps the account busy for its userdel (#401);
+  #   fails_when=the uninstaller goes back to su where setpriv is there;
+  #   why_new=only su was tested; seam=setpriv and id stubbed; no_claim=a real logind session
+  check "fivenines_uninstall.sh removes what the account owns through setpriv, without su, where setpriv is there" \
+    "$(MOVE_SETPRIV=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')|$([ -e "$MOVE/u-etc" ] && echo kept)" \
+    "0|setpriv --reuid=$(id -u) u-etc setpriv --reuid=$(id -u) u-opt |"
+  # Value: protects=an /opt/fivenines that is a link root cannot follow safely (its directories not root's alone) goes alone, what it names left and said, never removed by root through it (#399);
+  #   fails_when=the uninstaller removes through such a link, or leaves the link;
+  #   why_new=a link at /opt/fivenines was never uninstalled here; seam=the scratch directories, which are not root's;
+  #   no_claim=the accepted case (claim_run's checks of linked_dir_target)
+  check "fivenines_uninstall.sh removes a link at /opt/fivenines it cannot follow safely, and leaves what it names" \
+    "$(MOVE_OPT_LINK=1 system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-opt" ] || [ -L "$MOVE/u-opt" ] && echo link-kept)|$(ls -A "$MOVE/u-optvol")|$(grep -c 'only the link is removed' "$MOVE/out")" \
+    "0||fivenines-agent-linux-amd64|1"
   check "fivenines_uninstall.sh exits 1, and says so, when the account cannot be removed" \
     "$(system_uninstall fail)|$(grep -c 'ERROR: could not remove the system user fivenines' "$MOVE/out")" \
     "1||fivenines agent uninstallation finished with errors (see above).|1"
@@ -3702,12 +3808,21 @@ older_run() {
       printf '%s\n' "$2" > "$WORK/rec/release_version"
       chmod "${4:-644}" "$WORK/rec/release_version"
     fi
+    # $7: empty (an empty record), dir (a directory at its name), linkdir
+    # (the record's directory reached through a link).
+    _rec_dir="$WORK/rec"
+    case "${7:-}" in
+      empty) : > "$WORK/rec/release_version" ;;
+      dir) mkdir "$WORK/rec/release_version" ;;
+      linkdir) rm -f "$WORK/rec-link" && ln -s "$WORK/rec" "$WORK/rec-link" && _rec_dir="$WORK/rec-link" ;;
+    esac
     # The system installers' owner check, with this test's own uid standing
     # for root's.
     # shellcheck disable=SC2317,SC2329
     stat() { command stat "$@" | sed "s/^$(id -u) /0 /"; }
     rc=0
-    FIVENINES_ALLOW_DOWNGRADE="${5:-}" refuse_older_release "$WORK/rec/release_version" "$3" > /dev/null 2>&1 || rc=$?
+    FIVENINES_ALLOW_DOWNGRADE="${5:-}" refuse_older_release "$_rec_dir/release_version" "$3" > /dev/null 2>&1 || rc=$?
+    chmod 644 "$WORK/rec/release_version" 2> /dev/null
     echo "$rc"
   )
 }
@@ -3724,7 +3839,20 @@ check "a record in a directory others can write is ignored by the system install
   "$(older_run 1.24.6 1.24.7 root 644 "" 757)" "0"
 check "the user installers take their own record in a directory its group can write" \
   "$(older_run 1.24.6 1.24.7 "" 644 "" 775)" "1"
-check "a record that is not a version is ignored" "$(older_run 1.24.6 garbage root)" "0"
+# Value: protects=a record that is there but cannot be read (no version in it, a read that fails, not a regular file) is refused like an older release, FIVENINES_ALLOW_DOWNGRADE=1 still installs over it, and the record's directory is asked through a link (an install directory moved to another volume, #399) (#403);
+#   fails_when=an unreadable or garbled record reads as no record again, the override no longer passes it, or a link at the install directory makes the system installers ignore the record;
+#   why_new=only a missing record and an untrusted one were tested; seam=stat as a shell function naming this test's uid root's, chmod 000 for a read that fails;
+#   no_claim=a root-owned 0600 record read by another account for real (--from-system)
+check "a record that is not a version is refused" "$(older_run 1.24.6 garbage root)" "1"
+check "an empty record is refused" "$(older_run 1.25.0 "" root 644 "" 755 empty)" "1"
+check "a record that is not a version, FIVENINES_ALLOW_DOWNGRADE=1: installed over" "$(older_run 1.24.6 garbage root 644 1)" "0"
+if [ "$(id -u)" != "0" ]; then
+  check "a record that cannot be read is refused, even for a newer release" "$(older_run 1.25.0 1.24.7 "" 000)" "1"
+  check "a record that cannot be read, FIVENINES_ALLOW_DOWNGRADE=1: installed over" "$(older_run 1.25.0 1.24.7 "" 000 1)" "0"
+fi
+check "a directory at the record's name is refused" "$(older_run 1.25.0 "" "" 644 "" 755 dir)" "1"
+check "a record in an install directory that is a link is read through it by the system installers" \
+  "$(older_run 1.24.6 1.24.7 root 644 "" 755 linkdir)" "1"
 check "the user installers take their own record" "$(older_run 1.24.6 1.24.7 "")" "1"
 check "FIVENINES_ALLOW_DOWNGRADE=1 takes an older release" "$(older_run 1.24.6 1.24.7 root 644 1)" "0"
 (
@@ -3740,6 +3868,25 @@ rm -rf "$WORK/rec" && mkdir -p "$WORK/rec"
 check "the installed release is recorded" "$(cat "$WORK/rec/release_version")" "1.24.7"
 ( AGENT_RELEASE_VERSION=""; record_release_version "$WORK/rec/release_version" )
 check "an install of an unknown release removes the record" "$(ls -A "$WORK/rec")" ""
+# Value: protects=a record write that fails (a full or read-only file system) leaves the previous record whole, never none or an empty one, and the write never goes through a link or into a directory at the names it uses (#403);
+#   fails_when=the record is removed or truncated before the new one is written, a failed write reads as success, a link left at the sibling's name is written through, or a directory at the record's name receives the new record;
+#   why_new=only successful writes were tested; seam=ulimit -f 0 (SIGXFSZ ignored) for a write that fails;
+#   no_claim=a real full file system
+printf '1.24.7\n' > "$WORK/rec/release_version"
+( ulimit -f 0; trap '' XFSZ; AGENT_RELEASE_VERSION=1.24.8; record_release_version "$WORK/rec/release_version" ) 2> /dev/null
+check "a record write that fails keeps the previous record, and fails" \
+  "$?|$(cat "$WORK/rec/release_version")|$(ls -A "$WORK/rec")" "1|1.24.7|release_version"
+printf 'untouched\n' > "$WORK/rec-victim"
+ln -s "$WORK/rec-victim" "$WORK/rec/release_version.fivenines-new"
+( AGENT_RELEASE_VERSION=1.24.8; record_release_version "$WORK/rec/release_version" )
+check "a link left at the sibling's name is replaced, never written through" \
+  "$?|$(cat "$WORK/rec/release_version")|$(cat "$WORK/rec-victim")|$(ls -A "$WORK/rec")" "0|1.24.8|untouched|release_version"
+rm -f "$WORK/rec/release_version"
+mkdir "$WORK/rec/release_version"
+( AGENT_RELEASE_VERSION=1.24.8; record_release_version "$WORK/rec/release_version" ) 2> /dev/null
+check "a directory at the record's name fails the write, and receives nothing" \
+  "$?|$(ls -A "$WORK/rec/release_version")|$(ls -A "$WORK/rec")" "1||release_version"
+rm -rf "$WORK/rec/release_version" "$WORK/rec-victim"
 
 # ---------------------------------------------------------------------------
 # verification_preflight: the check that has to fail BEFORE the updater stops
@@ -4101,7 +4248,7 @@ publish_mirror
 ROOTDIRS="$WORK/rootdirs"
 rm -rf "$ROOTDIRS"
 mkdir -p "$ROOTDIRS/bin"
-sed -n '/^claim_install_dir()/,/^}/p;/^install_agent_tree()/,/^}/p;/^remove_previous_agent_tree()/,/^}/p;/^remove_as_owner()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
+sed -n '/^claim_install_dir()/,/^}/p;/^linked_dir_target()/,/^}/p;/^root_only_path()/,/^}/p;/^root_only_chain()/,/^}/p;/^install_agent_tree()/,/^}/p;/^remove_previous_agent_tree()/,/^}/p;/^remove_as_owner()/,/^}/p' "$COMMON" > "$ROOTDIRS/tree.sh"
 sed -n '/^write_system_token()/,/^}/p' "$ROOT/fivenines_setup.sh" \
   | sed "s|/etc/fivenines_agent|$ROOTDIRS/etc|g" > "$ROOTDIRS/token.sh"
 # su and setsid as remove_as_owner calls them, through env -i PATH="$PATH":
@@ -4117,7 +4264,31 @@ printf 'su %s %s\n' "\$5" "\$7" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/su.log"
 [ -f "$ROOTDIRS/su.fails" ] && exit 1
 exec /bin/sh -c "\$4" "\$6" "\$7"
 EOS
-chmod +x "$ROOTDIRS/bin/setsid" "$ROOTDIRS/bin/su"
+# setpriv and chroot as remove_as_owner asks them: neither offers the option
+# it needs (BusyBox's applets) unless $ROOTDIRS/setpriv.on or chroot.on is
+# there, and each records the uid, the gid and the path, and runs the
+# command (as this test's user). id answers fivenines' group.
+cat > "$ROOTDIRS/bin/setpriv" << EOS
+#!/bin/sh
+if [ "\$1" = --help ]; then [ -f "$ROOTDIRS/setpriv.on" ] && echo ' --reuid <uid>'; exit 0; fi
+printf 'setpriv %s %s %s %s\n' "\$1" "\$2" "\$3" "\$9" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/su.log"
+shift 4
+exec "\$@"
+EOS
+cat > "$ROOTDIRS/bin/chroot" << EOS
+#!/bin/sh
+if [ "\$1" = --help ]; then [ -f "$ROOTDIRS/chroot.on" ] && echo ' --userspec=USER:GROUP'; exit 0; fi
+printf 'chroot %s %s %s\n' "\$1" "\$2" "\$8" | sed "s|$ROOTDIRS/||g" >> "$ROOTDIRS/su.log"
+shift 3
+exec "\$@"
+EOS
+REAL_ID=$(command -v id)
+cat > "$ROOTDIRS/bin/id" << EOS
+#!/bin/sh
+[ "\$*" = "-g fivenines" ] && { echo 999; exit 0; }
+exec "$REAL_ID" "\$@"
+EOS
+chmod +x "$ROOTDIRS/bin/setsid" "$ROOTDIRS/bin/su" "$ROOTDIRS/bin/setpriv" "$ROOTDIRS/bin/chroot" "$ROOTDIRS/bin/id"
 mkdir -p "$ROOTDIRS/src/fivenines-agent-linux-amd64" "$ROOTDIRS/nox/fivenines-agent-linux-amd64"
 printf '#!/bin/sh\n' > "$ROOTDIRS/src/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
 : > "$ROOTDIRS/nox/fivenines-agent-linux-amd64/other"
@@ -4259,20 +4430,49 @@ rao_run() {
 }
 check "a root tree is removed, its account-owned directory as the account, a link never followed" \
   "$(rao_run)" "0|gone|keep|su fivenines rao/.acct "
-# claim_install_dir: prints its status and the chown calls made.
+# Value: protects=the account's part is removed without a PAM session where util-linux's setpriv or coreutils' chroot --userspec is there (on a systemd host su's session can start user@<uid>.service, which then keeps the account busy for the uninstaller's userdel, #401), as the directory's own uid with the account's group alone, su left for BusyBox;
+#   fails_when=su is used although setpriv or chroot offers the option, the uid or gid is not the owner's, supplementary groups are kept, or the link is followed;
+#   why_new=only su was tested; seam=setpriv, chroot and id as scripts on PATH recording their arguments;
+#   no_claim=that a real su starts user@.service (it depends on PAM and systemd), or the real setpriv's behaviour
+check "with setpriv, the account's directory is removed as its uid, without su" \
+  "$(: > "$ROOTDIRS/setpriv.on"; rao_run; rm -f "$ROOTDIRS/setpriv.on")" \
+  "0|gone|keep|setpriv --reuid=$(id -u) --regid=999 --clear-groups rao/.acct "
+check "with chroot --userspec and no setpriv, the account's directory is removed as its uid, without su" \
+  "$(: > "$ROOTDIRS/chroot.on"; rao_run; rm -f "$ROOTDIRS/chroot.on")" \
+  "0|gone|keep|chroot --userspec=$(id -u):999 --groups=999 rao/.acct "
+# claim_install_dir: prints its status and the chown calls made. With
+# ROOT_ONLY (a list of the paths root_only_chain finds root's alone, standing
+# for root's own directories, none here being root's), root_only_chain is a
+# shell function answering from it.
 claim_run() {
   (
     # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
-    rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log"
-    mkdir -p "$ROOTDIRS/claimed"
+    rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log" "$ROOTDIRS/vol" "$ROOTDIRS/claimed-link"
+    mkdir -p "$ROOTDIRS/claimed" "$ROOTDIRS/vol/fivenines"
     case "$1" in
       link) ln -s "$ROOTDIRS/claimed" "$ROOTDIRS/claim" ;;
+      vol-link) ln -s "$ROOTDIRS/vol/fivenines" "$ROOTDIRS/claim" ;;
+      vol-link-slash) ln -s "$ROOTDIRS/vol/fivenines/" "$ROOTDIRS/claim" ;;
+      relative-link) ln -s vol/fivenines "$ROOTDIRS/claim" ;;
+      link-to-link) ln -s "$ROOTDIRS/claimed" "$ROOTDIRS/claimed-link" && ln -s "$ROOTDIRS/claimed-link" "$ROOTDIRS/claim" ;;
+      dangling-link) ln -s "$ROOTDIRS/nowhere" "$ROOTDIRS/claim" ;;
+      root-link) ln -s / "$ROOTDIRS/claim" ;;
       file) : > "$ROOTDIRS/claim" ;;
       dir) mkdir "$ROOTDIRS/claim" ;;
     esac
     # shellcheck source=/dev/null
     . "$ROOTDIRS/tree.sh"
+    if [ -n "${ROOT_ONLY+set}" ]; then
+      # shellcheck disable=SC2317,SC2329
+      root_only_chain() {
+        for _ro in $ROOT_ONLY; do
+          [ "$1" = "$_ro" ] && return 0
+        done
+        printf '%s ' "refused:$1" | sed "s|$ROOTDIRS|R|g" >> "$ROOTDIRS/chown.log"
+        return 1
+      }
+    fi
     rc=0
     claim_install_dir "$ROOTDIRS/claim" > /dev/null 2>&1 || rc=$?
     printf '%s|%s' "$rc" "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
@@ -4280,7 +4480,27 @@ claim_run() {
 }
 check "the install directory is taken back by root" "$(claim_run dir)" "0|chown 0:0 claim "
 check "a missing install directory is created root's" "$(claim_run none)" "0|chown 0:0 claim "
-check "a link at the install directory's path is refused, untouched" "$(claim_run link)" "1|"
+check "a link at the install directory's path, in directories that are not root's alone, is refused, untouched" "$(claim_run link)" "1|"
+# Value: protects=an install directory that is a link to another volume (/opt/fivenines -> /data/fivenines, as v1.24.6 accepted) is taken back when the link's directories and those above its target are root's alone (#399): the target made root's 0755, the link itself root's (chown -h), and refused, untouched, otherwise (a link to a link, a dangling link, a link to /, a directory chain another account can change);
+#   fails_when=claim_install_dir refuses every link again, takes one whose directory or target's parents are not root's alone, chowns before checking, follows a link to a link, or claims / ;
+#   why_new=the only link case was the refusal; seam=chown and root_only_chain as shell functions (ROOT_ONLY names the directories that stand for root's);
+#   no_claim=root_only_chain itself (its checks above and in test-sudo-mail), or a real volume
+check "a link whose directories and target's parents are root's alone is taken: the target and the link made root's" \
+  "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link)" \
+  "0|chown -h 0:0 claim chown 0:0 vol/fivenines "
+check "a link's trailing slash is dropped, and a relative link read from the link's directory" \
+  "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link-slash)|$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run relative-link)" \
+  "0|chown -h 0:0 claim chown 0:0 vol/fivenines |0|chown -h 0:0 claim chown 0:0 vol/fivenines "
+check "a link in a directory another account can change is refused before any chown" \
+  "$(ROOT_ONLY="$ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link)" "1|refused:R "
+check "a link whose target's parent another account can change is refused before any chown" \
+  "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/claim" claim_run vol-link)" "1|refused:R/vol "
+check "a link to a link, a dangling link and a link to / are refused, untouched" \
+  "$(ROOT_ONLY="/ $ROOTDIRS" claim_run link-to-link)|$(ROOT_ONLY="/ $ROOTDIRS" claim_run dangling-link)|$(ROOT_ONLY="/ $ROOTDIRS" claim_run root-link)" \
+  "1||1||1|"
+check "a target that is not root's alone after the claim fails it" \
+  "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol" claim_run vol-link)" \
+  "1|chown -h 0:0 claim chown 0:0 vol/fivenines refused:R/claim "
 check "a file at the install directory's path is refused" "$(claim_run file)" "1|"
 # write_system_token: prints its status, the token file's kind and content,
 # what the file a link there named holds, and the chown calls made.

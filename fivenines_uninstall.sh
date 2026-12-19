@@ -172,13 +172,96 @@ remove_as_owner() {
     # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
     # (a command of a non-interactive shell is no process group leader), so
     # this waits for rm. No variable of root's environment but PATH reaches
-    # that process.
+    # that process. util-linux's setpriv, else coreutils' chroot --userspec,
+    # drop to the account without a PAM session; su only where neither is
+    # there (BusyBox, whose su has no PAM): on a systemd host su's session
+    # (pam_systemd) can start user@<uid>.service for the account, which then
+    # outlives this call and makes the uninstaller's userdel refuse the
+    # account as in use (#401). The account's own groups only: it deletes no
+    # more than it owns.
     command -v setsid > /dev/null 2>&1 || return 1
+    rao_uid=$(stat -c '%u' -- "$rao_path" 2>/dev/null || true)
+    rao_gid=$(id -g "$rao_owner" 2>/dev/null || true)
+    case "${rao_uid}:${rao_gid}" in
+        *[!0-9:]* | :* | *:) rao_uid="" ;;
+    esac
     # shellcheck disable=SC2016
-    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
-        < /dev/null > /dev/null 2>&1
+    if [ -n "$rao_uid" ] && setpriv --help 2>&1 | grep -q -- --reuid; then
+        env -i PATH="$PATH" setsid setpriv --reuid="$rao_uid" --regid="$rao_gid" --clear-groups \
+            -- /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    elif [ -n "$rao_uid" ] && chroot --help 2>&1 | grep -q -- --userspec; then
+        env -i PATH="$PATH" setsid chroot --userspec="${rao_uid}:${rao_gid}" --groups="$rao_gid" \
+            / /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    else
+        env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+            < /dev/null > /dev/null 2>&1
+    fi
     rmdir -- "$rao_path" 2>/dev/null
     [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
+}
+
+# Owned by root and writable by nobody else?
+root_only_path() {
+    [ -n "$(find "$1" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]
+}
+
+# Can only root change what PATH resolves to? (fivenines_common.sh)
+root_only_chain() {
+    if [ "${2:-0}" -gt 40 ]; then
+        return 1
+    fi
+    chain_path="$1"
+    chain_steps=0
+    while :; do
+        chain_steps=$((chain_steps + 1))
+        if [ "$chain_steps" -gt 4096 ]; then
+            return 1
+        fi
+        if [ -L "$chain_path" ]; then
+            if [ -z "$(find "$chain_path" -prune -user 0 2>/dev/null)" ]; then
+                return 1
+            fi
+            chain_target=$(readlink "$chain_path") || return 1
+            case "$chain_target" in
+                /*) ;;
+                *)
+                    chain_dir=$(dirname "$chain_path")
+                    chain_target="${chain_dir%/}/${chain_target}"
+                    ;;
+            esac
+            ( root_only_chain "$chain_target" $((${2:-0} + 1)) ) || return 1
+        elif ! root_only_path "$chain_path"; then
+            return 1
+        fi
+        case "$chain_path" in
+            / | //) return 0 ;;
+        esac
+        chain_path=$(dirname "$chain_path")
+    done
+}
+
+# The directory a link names, when root may act through it
+# (fivenines_common.sh, claim_install_dir).
+linked_dir_target() {
+    ldt_link="$1"
+    ldt_target=$(readlink "$ldt_link") || return 1
+    while :; do
+        case "$ldt_target" in
+            */) ldt_target="${ldt_target%/}" ;;
+            *) break ;;
+        esac
+    done
+    case "$ldt_target" in
+        "") return 1 ;;
+        /*) ;;
+        *) ldt_target="$(dirname "$ldt_link")/${ldt_target}" ;;
+    esac
+    if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
+        return 1
+    fi
+    root_only_chain "$(dirname "$ldt_link")" || return 1
+    root_only_chain "$(dirname "$ldt_target")" || return 1
+    printf '%s\n' "$ldt_target"
 }
 
 # Test mode: skip service management for CI testing
@@ -359,7 +442,29 @@ fi
 # without -r / --remove-home: userdel -r and deluser --remove-home walk the
 # home as root by name, whoever owns it, so a home this could not remove
 # (or one of an earlier layout, still the account's) would be walked as root.
-if [ -d /opt/fivenines ] || [ -L /opt/fivenines ]; then
+# A link there (an installation moved to another volume, #399): what it
+# names is emptied, by the installers' rule (linked_dir_target), made root's
+# alone first so no other account can swap an entry while it is removed; the
+# directory itself, the operator's, is left. A link root cannot follow safely
+# goes alone, and what it names is left, said.
+if [ -L /opt/fivenines ]; then
+  if OPT_TARGET=$(linked_dir_target /opt/fivenines); then
+    echo "Removing what /opt/fivenines (a link to ${OPT_TARGET}) holds..."
+    if chown 0:0 "$OPT_TARGET" && chmod 755 "$OPT_TARGET"; then
+      for opt_entry in "$OPT_TARGET"/* "$OPT_TARGET"/.[!.]* "$OPT_TARGET"/..?*; do
+        if [ -e "$opt_entry" ] || [ -L "$opt_entry" ]; then
+          remove_as_owner "$opt_entry" || step_failed "could not remove all of ${opt_entry}."
+        fi
+      done
+      echo "${OPT_TARGET} itself is left in place (the link named it)."
+    else
+      step_failed "could not make ${OPT_TARGET} root's alone: it was left as it was."
+    fi
+  else
+    echo "/opt/fivenines is a link root cannot follow safely: only the link is removed, what it names is left."
+  fi
+  rm -f /opt/fivenines || step_failed "could not remove the link /opt/fivenines."
+elif [ -d /opt/fivenines ]; then
   echo "Removing /opt/fivenines directory..."
   remove_as_owner /opt/fivenines || step_failed "could not remove all of /opt/fivenines."
 fi

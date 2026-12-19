@@ -459,37 +459,58 @@ release_version_older() {
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
 # earlier releases the install directory was the agent account's). The
+# directory is asked through a link (stat -L): an install directory that is
+# a link to another volume is one claim_install_dir accepts (#399). The
 # version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
 # verify_agent_tarball only when the tarball was checked against the signed
 # manifest), never merely the version of a manifest this run read for another
 # file: nothing to compare when the tarball was not checked against one (a
 # pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
-# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
+# A record there that cannot be read (not a regular file, a read that fails,
+# no version in it) is refused like an older release (#403): no record means
+# never recorded, not one this run could not read.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release,
+# and past a record that cannot be read.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || { [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; }; then
         return 0
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
         # The directory too: in one another account can change (an install
         # directory an earlier release left to the agent account) the file
-        # checked may not be the file read.
+        # checked may not be the file read. A link at the record itself
+        # (stat without -L: mode 777) is not root's alone.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
-        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
+        case "$(stat -L -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
     fi
-    ror_installed=$(head -n 1 "$ror_record" 2>/dev/null | tr -d '\r')
+    ror_installed=""
+    if [ -f "$ror_record" ] && ror_installed=$(head -n 1 "$ror_record" 2>/dev/null); then
+        ror_installed=$(printf '%s' "$ror_installed" | tr -d '\r')
+    else
+        ror_installed=""
+    fi
     if ! is_release_version "$ror_installed"; then
-        return 0
+        if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+            print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over a release record that cannot be read (${ror_record})."
+            return 0
+        fi
+        print_error "The installed release is recorded in ${ror_record}, which cannot be read: its release"
+        print_error "cannot be compared with ${AGENT_RELEASE_VERSION}. Nothing was changed. Make it readable,"
+        print_error "or re-run with FIVENINES_ALLOW_DOWNGRADE=1 to install over it (see the README)."
+        return 1
     fi
     if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
@@ -507,13 +528,25 @@ refuse_older_release() {
 # Record the version just installed ($1: the record's path in the install
 # directory), for the next run's refuse_older_release; removed when the
 # tarball was not checked against the signed manifest (a pinned digest, a
-# custom URL), whose version is unknown.
+# custom URL), whose version is unknown. Written through a sibling renamed
+# into place (#403): a write that fails (a full or read-only file system)
+# leaves the previous record, never none or an empty one. The sibling is made
+# with noclobber, so nothing another process left at its name is written
+# through; mv -T refuses a directory at the record's name rather than moving
+# the new record into it.
 record_release_version() {
-    rm -f "$1" || return 1
+    rrv_tmp="${1}.fivenines-new"
+    rm -f "$rrv_tmp" || return 1
     if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
+        rm -f "$1"
+        return
+    fi
+    if (umask 022 && set -C && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$rrv_tmp") 2>/dev/null \
+        && mv -f -T "$rrv_tmp" "$1"; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
+    rm -f "$rrv_tmp"
+    return 1
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -718,11 +751,30 @@ install_verified_release_file() {
 # 0755, before any of it, and stays so: the agent only reads and runs what is
 # in it. Earlier releases gave it to the fivenines account, whose home
 # directory it is: an existing one is taken back here, and what that account
-# left in it stays, untouched. Refuses a link or anything but a directory at
-# the path itself.
+# left in it stays, untouched. A link at the path itself (an install
+# directory moved to another volume, #399) is taken only when
+# linked_dir_target accepts it: the directory it names is then taken back,
+# and the link itself (an earlier release's chown -R could leave it the
+# account's: chown -R changes a link given on its command line, not what it
+# names) made root's. Refuses any other link, and anything but a directory.
 claim_install_dir() {
     cid_dir="$1"
-    if [ -L "$cid_dir" ] || { [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; }; then
+    if [ -L "$cid_dir" ]; then
+        if ! cid_target=$(linked_dir_target "$cid_dir"); then
+            print_error "${cid_dir} is a symbolic link that root cannot follow safely: the link, the"
+            print_error "directories above it, and those above the directory it names must be root's"
+            print_error "alone (and find installed). Fix their owners and modes, or replace the link"
+            print_error "with a bind mount, then re-run (see the README)."
+            return 1
+        fi
+        if ! chown -h 0:0 "$cid_dir" || ! chown 0:0 "$cid_target" || ! chmod 755 "$cid_target" \
+            || ! root_only_chain "$cid_dir"; then
+            print_error "Could not make ${cid_target}, which ${cid_dir} links to, root's alone."
+            return 1
+        fi
+        return 0
+    fi
+    if [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; then
         print_error "${cid_dir} is not a directory."
         return 1
     fi
@@ -731,6 +783,39 @@ claim_install_dir() {
         return 1
     fi
     return 0
+}
+
+# The directory the link $1 names, printed when root may act through the
+# link: no other account can make the link name another directory, nor
+# replace that directory. So the directories above the link are root's alone
+# (root_only_chain, which follows and checks every link on the way), the
+# target is a directory and not itself a link, and the directories above it
+# are root's alone too. The link's own owner is not asked (no account can
+# change where a link points: it can only be replaced, by whoever may write
+# its directory), nor the target's: claim_install_dir takes it back. Returns
+# non-zero, printing nothing, otherwise (also without find, which
+# root_only_chain needs). A relative target is read from the link's
+# directory; trailing slashes are dropped, and a target that is / is refused.
+linked_dir_target() {
+    ldt_link="$1"
+    ldt_target=$(readlink "$ldt_link") || return 1
+    while :; do
+        case "$ldt_target" in
+            */) ldt_target="${ldt_target%/}" ;;
+            *) break ;;
+        esac
+    done
+    case "$ldt_target" in
+        "") return 1 ;;
+        /*) ;;
+        *) ldt_target="$(dirname "$ldt_link")/${ldt_target}" ;;
+    esac
+    if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
+        return 1
+    fi
+    root_only_chain "$(dirname "$ldt_link")" || return 1
+    root_only_chain "$(dirname "$ldt_target")" || return 1
+    printf '%s\n' "$ldt_target"
 }
 
 # Unpack a verified agent tarball into the install directory claim_install_dir
@@ -905,11 +990,30 @@ remove_as_owner() {
     # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
     # (a command of a non-interactive shell is no process group leader), so
     # this waits for rm. No variable of root's environment but PATH reaches
-    # that process.
+    # that process. util-linux's setpriv, else coreutils' chroot --userspec,
+    # drop to the account without a PAM session; su only where neither is
+    # there (BusyBox, whose su has no PAM): on a systemd host su's session
+    # (pam_systemd) can start user@<uid>.service for the account, which then
+    # outlives this call and makes the uninstaller's userdel refuse the
+    # account as in use (#401). The account's own groups only: it deletes no
+    # more than it owns.
     command -v setsid > /dev/null 2>&1 || return 1
+    rao_uid=$(stat -c '%u' -- "$rao_path" 2>/dev/null || true)
+    rao_gid=$(id -g "$rao_owner" 2>/dev/null || true)
+    case "${rao_uid}:${rao_gid}" in
+        *[!0-9:]* | :* | *:) rao_uid="" ;;
+    esac
     # shellcheck disable=SC2016
-    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
-        < /dev/null > /dev/null 2>&1
+    if [ -n "$rao_uid" ] && setpriv --help 2>&1 | grep -q -- --reuid; then
+        env -i PATH="$PATH" setsid setpriv --reuid="$rao_uid" --regid="$rao_gid" --clear-groups \
+            -- /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    elif [ -n "$rao_uid" ] && chroot --help 2>&1 | grep -q -- --userspec; then
+        env -i PATH="$PATH" setsid chroot --userspec="${rao_uid}:${rao_gid}" --groups="$rao_gid" \
+            / /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    else
+        env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+            < /dev/null > /dev/null 2>&1
+    fi
     rmdir -- "$rao_path" 2>/dev/null
     [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
@@ -2273,6 +2377,29 @@ put_back_previous_definition() {
   return 1
 }
 
+# The fivenines account's home of the earliest releases (LEGACY_HOME, set
+# when this run changed it to /opt/fivenines): put back while the previous
+# agent may still need it, every path that starts it again; once the new
+# agent is in place, kept in LEGACY_HOME_LEFT for remove_legacy_home.
+LEGACY_HOME=""
+LEGACY_HOME_LEFT=""
+put_back_legacy_home() {
+  if [ -n "$LEGACY_HOME" ]; then
+    usermod -d "$LEGACY_HOME" fivenines > /dev/null 2>&1 \
+      || print_warning "Could not put the fivenines account's home back to ${LEGACY_HOME}."
+    LEGACY_HOME=""
+  fi
+}
+
+# Once the new agent runs: the earlier home, as its owner (remove_as_owner).
+remove_legacy_home() {
+  if [ -n "$LEGACY_HOME_LEFT" ] && { [ -e "$LEGACY_HOME_LEFT" ] || [ -L "$LEGACY_HOME_LEFT" ]; }; then
+    remove_as_owner "$LEGACY_HOME_LEFT" \
+      || print_warning "Could not remove all of ${LEGACY_HOME_LEFT}, the fivenines account's earlier home: what is left can be removed by hand."
+  fi
+  LEGACY_HOME_LEFT=""
+}
+
 # Start the agent again on what is installed, and stop with $1: a failure
 # after the stop below that left the previous agent in place must not leave
 # the host unmonitored.
@@ -2281,6 +2408,8 @@ restart_agent_and_exit() {
   # agent before printing anything: a write to a closed output (a tee the
   # Ctrl-C ended, a dropped ssh session) must not stop it first.
   trap '' INT TERM HUP PIPE
+  # The account's earlier home back, when the previous agent runs from it.
+  put_back_legacy_home
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     # The previous definition back first.
     restart_definition_kept=1
@@ -2334,6 +2463,9 @@ undo_updater_handoff() {
 # service definition is the updater's to put back.
 updater_interrupted() {
   trap '' INT TERM HUP PIPE
+  # Safe whichever agent the updater leaves: the new one does not use its
+  # home, and /home/fivenines stays for the next update to remove.
+  put_back_legacy_home
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     start_updater_units > /dev/null 2>&1 || true
     if ! agent_is_running; then
@@ -2372,15 +2504,22 @@ else
   print_warning "Skipping service stop (test mode)"
 fi
 
-# if the home directory of user "fivenines" is /home/fivenines (which is the old location), migrate user's home directory to /opt/fivenines
+# The account's home of the earliest releases, /home/fivenines (#404): it
+# becomes /opt/fivenines, where this release installs, but nothing is moved
+# there. The previous agent runs from /home/fivenines, under a definition
+# naming it, and every failure below starts it again from there, the home
+# put back first (restart_agent_and_exit); /home/fivenines is removed, as
+# its owner, only once the new agent runs (remove_legacy_home). Moving the
+# home with its files (usermod's -m) before anything was installed left a
+# failed update starting the previous agent from files no longer where its
+# definition said. Not fatal: the agent does not use its home.
 if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
-        print_warning "Migrating fivenines.io's working directory from /home/fivenines to /opt/fivenines"
-        # if /opt/fivenines exists, or /home/fivenines not exists, exit
-        if [ -d /opt/fivenines ] || [ ! -d /home/fivenines ]; then
-                restart_agent_and_exit "/opt/fivenines already exists or /home/fivenines does not exist"
+        if usermod -d /opt/fivenines fivenines; then
+                LEGACY_HOME=/home/fivenines
+                print_success "The fivenines account's home is now /opt/fivenines (/home/fivenines is removed once the new agent runs)."
+        else
+                print_warning "Could not change the fivenines account's home: it stays /home/fivenines."
         fi
-        usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit "Could not move the fivenines account's home to /opt/fivenines."
-        print_success "Working directory migrated to /opt/fivenines"
 fi
 
 # The previous tree (and an old single-binary install at the launcher's
@@ -2396,7 +2535,7 @@ claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $I
 # restart it makes, never under --no-service (test mode). Its restart after a
 # real switch rewrites it again, which changes nothing.
 write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
-  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
+  || { put_back_legacy_home; exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."; }
 
 # The updater the release carries installs it (install_updater_files): 2 is
 # a release or a host without one, installed below as before.
@@ -2473,6 +2612,8 @@ if [ "$UPDATER_RC" = "0" ]; then
   fi
   # The new agent runs: an interrupt from here only starts it again.
   PREVIOUS_DEFINITION=""
+  LEGACY_HOME_LEFT="$LEGACY_HOME"
+  LEGACY_HOME=""
   trap 'restart_agent_and_exit "The update was interrupted: the new agent is in place."' INT TERM HUP
   rm -f "$TARBALL_PATH" "${INSTALL_DIR}/run_agent.sh"
   if [ -n "${IUF_LEGACY:-}" ]; then
@@ -2487,6 +2628,7 @@ if [ "$UPDATER_RC" = "0" ]; then
     fi
   fi
   trap - INT TERM HUP
+  remove_legacy_home
   echo ""
   printf '%b\n' "${BLUE}===============================================================${NC}"
   printf '%b\n' "${BLUE}  Update Complete!${NC}"
@@ -2522,8 +2664,10 @@ if [ "$tree_rc" = "0" ]; then
     restorecon -Rv "$AGENT_DIR" 2>/dev/null || true
   fi
   # The new agent is in place: an interrupt from here starts it under the
-  # new definition, the previous one no longer applies.
+  # new definition, the previous one no longer applies, nor the earlier home.
   PREVIOUS_DEFINITION=""
+  LEGACY_HOME_LEFT="$LEGACY_HOME"
+  LEGACY_HOME=""
   trap 'restart_agent_and_exit "The update was interrupted: the new agent is in place."' INT TERM HUP
 else
   trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
@@ -2606,8 +2750,10 @@ fi
 trap - INT TERM HUP
 # The previous tree only now, the agent running again: removed as its owner,
 # which can wait on a stalled file system (remove_as_owner); an interrupt
-# then leaves it in its holder, nothing else.
+# then leaves it in its holder, nothing else. The same for the account's
+# earlier home.
 remove_previous_agent_tree
+remove_legacy_home
 
 echo ""
 printf '%b\n' "${BLUE}===============================================================${NC}"

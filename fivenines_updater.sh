@@ -2162,11 +2162,30 @@ remove_as_owner() {
     # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
     # (a command of a non-interactive shell is no process group leader), so
     # this waits for rm. No variable of root's environment but PATH reaches
-    # that process.
+    # that process. util-linux's setpriv, else coreutils' chroot --userspec,
+    # drop to the account without a PAM session; su only where neither is
+    # there (BusyBox, whose su has no PAM): on a systemd host su's session
+    # (pam_systemd) can start user@<uid>.service for the account, which then
+    # outlives this call and makes the uninstaller's userdel refuse the
+    # account as in use (#401). The account's own groups only: it deletes no
+    # more than it owns.
     command -v setsid > /dev/null 2>&1 || return 1
+    rao_uid=$(stat -c '%u' -- "$rao_path" 2>/dev/null || true)
+    rao_gid=$(id -g "$rao_owner" 2>/dev/null || true)
+    case "${rao_uid}:${rao_gid}" in
+        *[!0-9:]* | :* | *:) rao_uid="" ;;
+    esac
     # shellcheck disable=SC2016
-    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
-        < /dev/null > /dev/null 2>&1
+    if [ -n "$rao_uid" ] && setpriv --help 2>&1 | grep -q -- --reuid; then
+        env -i PATH="$PATH" setsid setpriv --reuid="$rao_uid" --regid="$rao_gid" --clear-groups \
+            -- /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    elif [ -n "$rao_uid" ] && chroot --help 2>&1 | grep -q -- --userspec; then
+        env -i PATH="$PATH" setsid chroot --userspec="${rao_uid}:${rao_gid}" --groups="$rao_gid" \
+            / /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    else
+        env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+            < /dev/null > /dev/null 2>&1
+    fi
     rmdir -- "$rao_path" 2>/dev/null
     [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }

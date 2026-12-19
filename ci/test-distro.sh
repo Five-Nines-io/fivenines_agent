@@ -491,6 +491,85 @@ fi
 rm -rf "$LINK_DECOY_FILE" "$LINK_DECOY_DIR"
 
 # ---------------------------------------------------------------
+# Test 6c: An install directory moved to another volume (#399), and the
+# account's home of the earliest releases (#404)
+# ---------------------------------------------------------------
+# /opt/fivenines a link to a directory elsewhere, the link the account's as
+# an earlier release's chown -R left it: an update takes the directory and
+# the link back for root and installs through it. Then, with the account's
+# home set back to /home/fivenines, an update makes /opt/fivenines its home
+# and removes /home/fivenines once the new agent is in place.
+echo ""
+echo "=== Test 6c: Linked install directory and the earliest home ==="
+
+VOL_DIR="/srv/fivenines-vol"
+VOL_OK=true
+if [ -e "$VOL_DIR" ] || [ -L "$VOL_DIR" ]; then
+  record_result "linked-install-dir" "SKIP" "$VOL_DIR already exists: left alone"
+else
+  mkdir -p /srv
+  mv "$INSTALL_DIR" "$VOL_DIR"
+  ln -s "$VOL_DIR" "$INSTALL_DIR"
+  chown -h fivenines:fivenines "$INSTALL_DIR"
+  chown fivenines:fivenines "$VOL_DIR"
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_update_output" 2>&1; then
+    echo "  update over a linked install directory failed"
+    cat "${OUTPUT_DIR}/linked_update_output" 2>/dev/null || true
+    VOL_OK=false
+  fi
+  if [ ! -L "$INSTALL_DIR" ] || [ "$(readlink "$INSTALL_DIR")" != "$VOL_DIR" ] \
+    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ] \
+    || [ "$(stat -c '%u %a' "$VOL_DIR")" != "0 755" ] \
+    || ! launcher_target_ok || [ ! -f "$(readlink "$INSTALL_DIR/fivenines_agent")" ]; then
+    echo "  link $(stat -c '%u' "$INSTALL_DIR" 2>/dev/null) -> $(readlink "$INSTALL_DIR" 2>/dev/null), target $(stat -c '%u %a' "$VOL_DIR" 2>/dev/null), launcher $(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)"
+    VOL_OK=false
+  fi
+  # A link whose target's directory another account can change is refused,
+  # nothing changed.
+  chmod 777 /srv
+  make_tarball
+  if timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_refused_output" 2>&1 \
+    || ! grep -q 'is a symbolic link that root cannot follow safely' "${OUTPUT_DIR}/linked_refused_output"; then
+    echo "  a link under a directory others can write was not refused"
+    cat "${OUTPUT_DIR}/linked_refused_output" 2>/dev/null || true
+    VOL_OK=false
+  fi
+  chmod 755 /srv
+  rm -f "$INSTALL_DIR"
+  mv "$VOL_DIR" "$INSTALL_DIR"
+  if [ "$VOL_OK" = true ]; then
+    record_result "linked-install-dir" "PASS" "taken back and installed through"
+  else
+    record_result "linked-install-dir" "FAIL" "see the output above"
+  fi
+fi
+
+if ! command -v usermod > /dev/null 2>&1 || ! command -v getent > /dev/null 2>&1; then
+  record_result "earliest-home" "SKIP" "no usermod or getent in this image"
+elif [ -e /home/fivenines ] || [ -L /home/fivenines ]; then
+  record_result "earliest-home" "SKIP" "/home/fivenines already exists: left alone"
+else
+  mkdir -p /home/fivenines/.local/bin
+  : > /home/fivenines/.local/bin/fivenines_agent
+  chown -R fivenines:fivenines /home/fivenines
+  usermod -d /home/fivenines fivenines
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/legacy_home_output" 2>&1; then
+    record_result "earliest-home" "FAIL" "update failed"
+    cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
+  elif [ "$(getent passwd fivenines | cut -d: -f6)" != "$INSTALL_DIR" ] || [ -e /home/fivenines ] \
+    || ! launcher_target_ok; then
+    record_result "earliest-home" "FAIL" "home $(getent passwd fivenines | cut -d: -f6), /home/fivenines $([ -e /home/fivenines ] && echo left || echo removed)"
+    cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
+  else
+    record_result "earliest-home" "PASS" "home moved to $INSTALL_DIR, the earlier one removed"
+  fi
+  rm -rf /home/fivenines
+  usermod -d "$INSTALL_DIR" fivenines 2> /dev/null || true
+fi
+
+# ---------------------------------------------------------------
 # Test 7: Checksum mismatch aborts without touching the install
 # ---------------------------------------------------------------
 echo ""
