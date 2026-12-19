@@ -148,3 +148,17 @@ def test_get_machine_id_never_replaces_an_id_it_cannot_read(tmp_path):
         assert get_machine_id() is None
     assert path.read_text() == existing
     assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege")
+def test_get_machine_id_never_replaces_a_link_whose_target_is_missing(tmp_path):
+    # A MACHINE_ID that is a link to a file not there now (a volume not
+    # mounted yet) raises FileNotFoundError like a missing file, but the name
+    # exists: replacing it would drop the link and the id it leads to.
+    link = tmp_path / MACHINE_ID_FILENAME
+    link.symlink_to(tmp_path / "elsewhere" / "MACHINE_ID")
+    with patch("fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)):
+        assert get_machine_id() is None
+    assert link.is_symlink()
+    assert os.readlink(str(link)) == str(tmp_path / "elsewhere" / "MACHINE_ID")
+    assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
