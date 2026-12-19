@@ -89,6 +89,27 @@ def get_jail_list():
         return None
 
 
+# The counter lines of `fail2ban-client status <jail>`, and their keys.
+_COUNTER_LABELS = (
+    ("Currently failed:", "currently_failed"),
+    ("Total failed:", "total_failed"),
+    ("Currently banned:", "currently_banned"),
+    ("Total banned:", "total_banned"),
+)
+
+_COUNTER_RE = re.compile(r"[0-9]+")
+
+
+def _counter(text):
+    """A counter's value, or None when it is not a whole number.
+
+    Plain digits only: int() would also take "+3", "-3" or "1_000", which
+    fail2ban never prints for a count.
+    """
+    text = text.strip()
+    return int(text) if _COUNTER_RE.fullmatch(text) else None
+
+
 def get_jail_status(jail_name: str):
     """Get detailed status for a specific jail."""
     try:
@@ -103,13 +124,16 @@ def get_jail_status(jail_name: str):
             log(f"fail2ban-client status {jail_name} failed: {result.stderr}", 'error')
             return None
 
-        jail_info = {
+        # A counter or the IP list fail2ban-client did not print, or printed
+        # as something other than a whole number, is unknown: None, never 0,
+        # which reads as "nothing banned / nothing failed" (#235).
+        jail_info: dict = {
             "name": jail_name,
-            "currently_failed": 0,
-            "total_failed": 0,
-            "currently_banned": 0,
-            "total_banned": 0,
-            "banned_ips": []
+            "currently_failed": None,
+            "total_failed": None,
+            "currently_banned": None,
+            "total_banned": None,
+            "banned_ips": None,
         }
 
         # Parse output like:
@@ -124,30 +148,14 @@ def get_jail_status(jail_name: str):
         #    `- Banned IP list:   1.2.3.4 5.6.7.8
         for line in result.stdout.split('\n'):
             line = line.strip()
-            if 'Currently failed:' in line:
-                try:
-                    jail_info["currently_failed"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Total failed:' in line:
-                try:
-                    jail_info["total_failed"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Currently banned:' in line:
-                try:
-                    jail_info["currently_banned"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Total banned:' in line:
-                try:
-                    jail_info["total_banned"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Banned IP list:' in line:
-                ips_str = line.split(':', 1)[1].strip()
-                if ips_str:
-                    jail_info["banned_ips"] = ips_str.split()
+            for label, key in _COUNTER_LABELS:
+                if label in line:
+                    jail_info[key] = _counter(line.split(label, 1)[1])
+                    break
+            else:
+                if 'Banned IP list:' in line:
+                    ips_str = line.split(':', 1)[1].strip()
+                    jail_info["banned_ips"] = ips_str.split() if ips_str else []
 
         return jail_info
     except Exception as e:

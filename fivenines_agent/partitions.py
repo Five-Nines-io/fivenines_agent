@@ -1,5 +1,6 @@
 import psutil
 from fivenines_agent.debug import debug, log
+from fivenines_agent.scrub import log_safe
 
 # Filesystems we don't want to track. Includes pseudo / overlay filesystems
 # common on Linux containers (squashfs, overlay, tmpfs, ...) as well as
@@ -49,13 +50,20 @@ def partitions_usage():
     partitions_usage = {}
 
     for _, v in enumerate(psutil.disk_partitions(all=False)):
+        if _should_ignore(v.fstype, v.opts):
+            continue
         try:
-            if _should_ignore(v.fstype, v.opts):
-                continue
-
             partitions_usage[v.mountpoint] = psutil.disk_usage(v.mountpoint)._asdict()
-        except PermissionError as e:
-            log(f"Error getting disk usage for {v.mountpoint}: {e}")
+        except OSError as e:
+            # Only this mount is left out (#236). Besides a PermissionError
+            # (an autofs/FUSE mount of another user, a drive the service
+            # account may not open), statvfs fails with FileNotFoundError on
+            # a mount gone since disk_partitions() listed it (autofs expiry, a
+            # USB disk pulled, a container torn down) and with an OSError on
+            # a stale NFS handle (ESTALE); raising here nulled the whole
+            # payload, every other partition with it. Any local user can name
+            # a FUSE mount, so the line goes through log_safe.
+            log(log_safe(f"Error getting disk usage for {v.mountpoint}: {e}"))
             continue
 
     return partitions_usage

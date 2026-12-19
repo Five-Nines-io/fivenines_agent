@@ -8,6 +8,8 @@ without a separate availability probe (which used to run the exact same
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import fivenines_agent.fail2ban as fail2ban_module
 from fivenines_agent.fail2ban import (
     fail2ban_metrics,
@@ -186,13 +188,14 @@ def test_metrics_cached_within_ttl():
 # --- get_jail_status: malformed counters and a failed call -----------------
 
 
-def test_jail_status_unparseable_counters_keep_zero_and_parse_the_rest():
-    """A counter that is not an integer keeps its 0 default instead of
-    failing the jail: the other counters and the banned IPs still ship.
-
-    The 0 pins TODAY's behaviour, not the contract: an unparseable counter is
-    unknown, and 0 reads as "nothing banned" (#235). A fix that ships
-    None for it must change this test."""
+# Value: protects=an unparseable counter ships as unknown (null), never as 0,
+# which reads as "nothing banned / nothing failed" (#235); fails_when=the
+# counters start at 0 again, or int() takes a signed or underscored count;
+# why_new=this test pinned the 0 before the fix; seam=run_privileged;
+# no_claim=what a real fail2ban-client prints.
+def test_jail_status_unparseable_counters_are_unknown_and_the_rest_parse():
+    """A counter that is not a whole number is None instead of failing the
+    jail: the other fields and the banned IPs still ship."""
     garbled = (
         "Status for the jail: sshd\n"
         "|- Filter\n"
@@ -210,10 +213,10 @@ def test_jail_status_unparseable_counters_keep_zero_and_parse_the_rest():
         status = get_jail_status("sshd")
     assert status == {
         "name": "sshd",
-        "currently_failed": 0,
-        "total_failed": 0,
-        "currently_banned": 0,
-        "total_banned": 0,
+        "currently_failed": None,
+        "total_failed": None,
+        "currently_banned": None,
+        "total_banned": None,
         "banned_ips": ["203.0.113.7"],
     }
     # Non-interactive sudo, the jail name as its own argv element.
@@ -224,6 +227,31 @@ def test_jail_status_unparseable_counters_keep_zero_and_parse_the_rest():
         "status",
         "sshd",
     ]
+
+
+@pytest.mark.parametrize("value", ["+3", "-3", "1_000", "3.0", ""])
+def test_jail_status_counter_that_is_not_plain_digits_is_unknown(value):
+    out = JAIL_OUT.replace("Currently banned: 2", f"Currently banned: {value}")
+    with patch.object(fail2ban_module, "run_privileged", return_value=_proc(0, out)):
+        status = get_jail_status("sshd")
+    assert status["currently_banned"] is None
+    assert status["total_banned"] == 45
+
+
+def test_jail_status_fields_not_printed_are_unknown():
+    """A counter line or the IP list line fail2ban-client did not print is
+    None, never 0 or [] (an empty list reads as "no address banned")."""
+    out = "Status for the jail: sshd\n|- Filter\n|  |- Currently failed: 3\n"
+    with patch.object(fail2ban_module, "run_privileged", return_value=_proc(0, out)):
+        status = get_jail_status("sshd")
+    assert status == {
+        "name": "sshd",
+        "currently_failed": 3,
+        "total_failed": None,
+        "currently_banned": None,
+        "total_banned": None,
+        "banned_ips": None,
+    }
 
 
 def test_jail_status_empty_banned_list_stays_empty():

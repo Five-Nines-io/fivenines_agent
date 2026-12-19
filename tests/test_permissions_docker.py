@@ -9,7 +9,9 @@ actually tried.
 
 from unittest.mock import patch
 
+import docker
 import pytest
+from docker.errors import DockerException
 
 from fivenines_agent.permissions import PermissionProbe
 
@@ -32,11 +34,75 @@ def test_socket_from_unix_url_strips_scheme():
     ) == ("/run/user/1000/docker.sock", "src")
 
 
-def test_socket_from_bare_path():
-    assert PermissionProbe._docker_socket_from_url("/var/run/docker.sock", "s") == (
-        "/var/run/docker.sock",
-        "s",
+def test_socket_from_bare_path_is_refused_like_the_collector_refuses_it():
+    """docker-py's DockerClient refuses a bare path ('Invalid bind address
+    format'), so the collector cannot open it: the probe no longer reads it as
+    a socket the collector would use."""
+    with pytest.raises(DockerException):
+        PermissionProbe._docker_socket_from_url("/var/run/docker.sock", "s")
+    with pytest.raises(DockerException):
+        docker.DockerClient(base_url="/var/run/docker.sock")
+
+
+# Value: protects=a user install configured with the server's old two-slash
+# default reports docker available (#331); fails_when=the probe strips the
+# scheme by hand again and checks a path relative to the working directory;
+# why_new=no test fed the probe a unix:// URL without its third slash;
+# seam=docker-py's own parse (real, not mocked) and os.path.exists;
+# no_claim=a real Docker daemon on the socket.
+@pytest.mark.parametrize(
+    "url", ["unix://var/run/docker.sock", "http+unix://var/run/docker.sock"]
+)
+def test_two_slash_url_is_the_absolute_socket_docker_py_opens(
+    url, tmp_path, monkeypatch
+):
+    # The socket the collector's client would really dial: docker-py's adapter.
+    client = docker.DockerClient(base_url=url, version="1.41")
+    opened = client.api.get_adapter("http+docker://localhost/").socket_path
+    assert opened == "/var//run/docker.sock"
+
+    # A user install runs from its home: nothing there may decide the answer.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "var" / "run").mkdir(parents=True)
+    (tmp_path / "var" / "run" / "docker.sock").touch()
+    p = _probe()
+    p._docker_socket_url = url
+    checked = []
+
+    def exists(path):
+        checked.append(path)
+        return True
+
+    with patch("fivenines_agent.permissions.os.path.exists", side_effect=exists), patch(
+        "fivenines_agent.permissions.os.access", return_value=True
+    ):
+        assert p._can_access_docker() is True
+    assert checked == [opened]
+
+
+def test_two_slash_docker_host_is_read_the_same_way():
+    p = _probe()
+    with patch.dict("os.environ", {"DOCKER_HOST": "unix://run/user/1000/docker.sock"}):
+        assert p._resolve_docker_socket() == (
+            "/run//user/1000/docker.sock",
+            "DOCKER_HOST",
+        )
+
+
+def test_endpoint_docker_py_refuses_is_unavailable_without_echoing_it():
+    """A URL docker-py refuses (here: a password in a unix URL) is
+    unavailable, as the collector cannot open it either, and the shipped
+    reason does not quote it."""
+    p = _probe()
+    p._docker_socket_url = "unix://user:hunter2@var/run/docker.sock"
+    with patch("fivenines_agent.permissions.log") as mock_log:
+        assert p._can_access_docker() is False
+    assert p._current_reason == (
+        "Docker endpoint (from configured socket_url) is not one docker-py can open"
     )
+    lines = " ".join(c.args[0] for c in mock_log.call_args_list)
+    assert "hunter2" not in lines
+    assert "docker-py refuses the endpoint" in lines
 
 
 def test_socket_from_tcp_url_has_no_path():
@@ -120,7 +186,7 @@ def test_can_access_tcp_endpoint_assumed_reachable():
 
 def test_can_access_missing_socket_reports_path_and_source():
     p = _probe()
-    p._docker_socket_url = "/run/user/1000/docker.sock"
+    p._docker_socket_url = "unix:///run/user/1000/docker.sock"
     with patch("fivenines_agent.permissions.os.path.exists", return_value=False):
         assert p._can_access_docker() is False
     assert "/run/user/1000/docker.sock" in p._current_reason
@@ -129,7 +195,7 @@ def test_can_access_missing_socket_reports_path_and_source():
 
 def test_can_access_readable_writable_socket_is_available():
     p = _probe()
-    p._docker_socket_url = "/var/run/docker.sock"
+    p._docker_socket_url = "unix:///var/run/docker.sock"
     with patch("fivenines_agent.permissions.os.path.exists", return_value=True), patch(
         "fivenines_agent.permissions.os.access", return_value=True
     ):
@@ -138,7 +204,7 @@ def test_can_access_readable_writable_socket_is_available():
 
 def test_can_access_present_but_not_writable_reports_bits():
     p = _probe()
-    p._docker_socket_url = "/var/run/docker.sock"
+    p._docker_socket_url = "unix:///var/run/docker.sock"
 
     def _access(path, mode):
         import os
@@ -163,6 +229,26 @@ def test_unsupported_endpoint_scheme_is_refused():
     p._docker_socket_url = "htp:/typo.example:2375"
     assert p._can_access_docker() is False
     assert "unsupported Docker endpoint" in p._current_reason
+
+
+@pytest.mark.parametrize("endpoint", ["/var/run/docker.sock", "localhost:2375"])
+def test_endpoint_without_a_supported_scheme_is_refused(endpoint):
+    """A bare path, which docker-py refuses, and a bare host:port, which it
+    would dial as tcp, both stay refused: the probe never widens what a
+    server-pushed URL makes the collector reach."""
+    p = _probe()
+    p._docker_socket_url = endpoint
+    assert p._can_access_docker() is False
+    assert p._current_reason == (
+        f"unsupported Docker endpoint {endpoint!r} (from configured socket_url)"
+    )
+
+
+def test_unsupported_docker_host_scheme_names_docker_host():
+    p = _probe()
+    with patch.dict("os.environ", {"DOCKER_HOST": "fd://"}):
+        assert p._can_access_docker() is False
+    assert p._current_reason == "unsupported Docker endpoint 'fd://' (from DOCKER_HOST)"
 
 
 @pytest.mark.parametrize(
