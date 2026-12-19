@@ -43,6 +43,26 @@ REDACTION_VERSION = 1
 
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
+
+def _quoted_value(quote):
+    """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
+    included, up to its closing quote or the text's end.
+
+    Opened with a backslash-quote (JSON quoted inside a string, once or more),
+    it closes on the next backslash-quote, its own escapes being a doubled backslash and
+    what follows it; also on a bare quote (the enclosing string's end).
+    Opened with a bare quote, it closes on a bare quote, a backslash and any
+    character, a newline included, being an escape. Neither branch can fail
+    once opened (a dangling backslash ends at the text's end too), so the rule
+    never rescans and stays linear on the watchdog-bounded loop.
+    """
+    q = quote
+    return (
+        rf"\\+{q}(?:[^{q}\\]|\\[^{q}\\]|\\\\(?:[^\\]|\\[\s\S]))*(?:\\{q}|{q}|\\*\Z)"
+        rf"|{q}(?:[^{q}\\]|\\[\s\S])*(?:{q}|\\?\Z)"
+    )
+
+
 # Best-effort secret/PII redaction. Order matters: structured secrets before the
 # generic key=value rule. Documented as best-effort - it WILL miss novel formats.
 _REDACTIONS = [
@@ -69,17 +89,13 @@ _REDACTIONS = [
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     # generic secret assignment: key=value / key: value, the key also quoted
     # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
-    # inside a string). A quoted value goes WHOLE, spaces and escaped quotes
-    # included, up to its closing quote or the text's end (a dangling
-    # backslash too, so the branch never fails once opened and stays linear);
-    # a bare one up to a blank or a quote, as before.
+    # inside a string). A quoted value goes WHOLE (see _quoted_value), a bare
+    # one up to a blank or a quote, as before.
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\\?[\"']?\s*[=:]\s*"
-            r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
-            r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
-            r"|[^\s\"']+)"
+            r"access[_-]?key|authorization)\b\\*[\"']?\s*[=:]\s*"
+            r"(?:" + _quoted_value('"') + "|" + _quoted_value("'") + r"|[^\s\"']+)"
         ),
         r"\1=[REDACTED]",
     ),
@@ -89,7 +105,7 @@ _REDACTIONS = [
     # value (>=20 chars) -- the shape ceph writes in keyrings and quotes into
     # its own parse errors.
     (
-        re.compile(r"(?i)\bkey\b\\?[\"']?\s*[=:]\s*\\?[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
+        re.compile(r"(?i)\bkey\b\\*[\"']?\s*[=:]\s*\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
         "key=[REDACTED]",
     ),
     (

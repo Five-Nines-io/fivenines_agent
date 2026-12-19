@@ -495,6 +495,13 @@ def test_redact_blob_rule_runs_before_email_rule():
         ('{"authorization":"Wq4 zRt8', "zRt8"),
         ('{"passwd":"Ab1 Cd2\\', "Cd2"),
         ('{"key": "AQBzZXRlY3JldGtleWV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4"),
+        # A backslash before a newline is an escape like any other: the value
+        # goes on to its closing quote.
+        ('password="s3cr3t\\\nnext line', "s3cr3t"),
+        ("token='Zz9\\\nx", "Zz9"),
+        ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
+        # JSON quoted twice: the key and the value behind three backslashes.
+        (r'{"msg":"{\\\"pwd\\\":\\\"Zq9 xVb7\\\"}"}', "xVb7"),
     ],
 )
 def test_redact_masks_the_whole_value_of_a_quoted_key(text, value):
@@ -508,6 +515,41 @@ def test_redact_masks_the_whole_value_of_a_quoted_key(text, value):
 def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
     assert redact('{"password": "a b", "user": "alice"}') == (
         '{"password=[REDACTED], "user": "alice"}'
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            '{\\"password\\":\\"x y\\",\\"user\\":\\"bob\\"}',
+            '{\\"password=[REDACTED],\\"user\\":\\"bob\\"}',
+        ),
+        (
+            'password=\\"test\\" token="example"',
+            "password=[REDACTED] token=[REDACTED]",
+        ),
+        (
+            "password='a\\'b c' user=1",
+            "password=[REDACTED] user=1",
+        ),
+    ],
+)
+def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote(
+    text, expected
+):
+    """A value opened with a backslash-quote (JSON quoted inside a string)
+    ends at the next backslash-quote: read as an escape, it ran on and took
+    the members after it, a credential's label included."""
+    assert redact(text) == expected
+
+
+def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token():
+    from fivenines_agent.logs import fingerprint
+
+    template = '{\\"token\\": \\"x\\", \\"error\\": \\"%s\\"}'
+    assert fingerprint(template % "disk full") != fingerprint(
+        template % "permission denied"
     )
 
 
@@ -533,6 +575,10 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         "password='" * 15000 + "\\",
         '"token"' * 20000,
         'key"' * 30000,
+        "pwd" + "\\" * 100000,
+        ("token=" + "\\" * 30 + '"a ') * 3000,
+        ("key" + "\\" * 50 + ": " + "\\" * 50 + "x ") * 2000,
+        "token=" + '\\\\"' * 30000,
     ],
 )
 def test_redact_stays_linear_on_quoted_keys(text):
