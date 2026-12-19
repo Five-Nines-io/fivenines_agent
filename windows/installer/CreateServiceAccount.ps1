@@ -554,7 +554,8 @@ $agentDirectories = @(
 #     is refused: a local user who created the directory first keeps the
 #     owner's implicit right to rewrite its DACL, through a handle opened
 #     before the installer ran if need be, which taking the directory back
-#     cannot revoke;
+#     cannot revoke. So is a directory holding a .env such an owner owns:
+#     the service loads it into its environment;
 #   * a DACL that still inherits %ProgramData%'s permissions is protected
 #     (its inherited ACEs dropped, Administrators and SYSTEM kept), and the
 #     account's grant is added when it is missing; both through the checked
@@ -567,7 +568,10 @@ $agentDirectories = @(
 #     inheritable ACEs here instead, one by one, each opened relative to the
 #     directory's handle without following a link: a link, a subdirectory, a
 #     file with a DACL of its own (protected) or a file with more than one
-#     name (a hard link) is left as it is;
+#     name (a hard link) is left as it is, except that a file whose owner
+#     would be refused (another account, or the account an uninstall
+#     deleted, whose files a reinstall finds) is given to Administrators
+#     with the directory's ACEs alone, protected or not;
 #   * TOKEN is written into a new file of a random name created relative to
 #     the config directory's handle, with its protected DACL in the call,
 #     then renamed over TOKEN relative to that same handle: a rename
@@ -595,6 +599,7 @@ function Initialize-AgentDirectoryType {
         public bool Created, TookOwnership, Protected, Granted;
         public int FilesUpdated;
         public List<string> FilesSkipped = new List<string>();
+        public List<string> FilesTakenBack = new List<string>();
     }
 
     public static class FiveninesAgentDirectory {
@@ -802,7 +807,8 @@ function Initialize-AgentDirectoryType {
 
         // Opens the chain down to path, the last directory with leafAccess
         // added and shared as leafShare (never for deletion), created with
-        // createWith when it does not exist (null: a missing one is Missing). Refusal names a link or a non-directory
+        // createWith when it does not exist (null: a missing one, or a
+        // missing directory above it, is Missing). Refusal names a link or a non-directory
         // met on the way, or a final path that is not path's own.
         static Chain OpenChain(string path, string root, uint leafAccess, uint leafShare, byte[] createWith) {
             string full = Path.GetFullPath(path).TrimEnd('\\');
@@ -833,7 +839,7 @@ function Initialize-AgentDirectoryType {
                         chain.Refusal = current + " is not a directory";
                         return chain;
                     }
-                    if (status == STATUS_OBJECT_NAME_NOT_FOUND && leaf) {
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND && (leaf || createWith == null)) {
                         chain.Missing = true;
                         return chain;
                     }
@@ -1007,6 +1013,22 @@ function Initialize-AgentDirectoryType {
                 ", not by SYSTEM, Administrators, TrustedInstaller or the service account: another account created it before the installer did";
         }
 
+        // Why the .env in the directory makes the installer stop, or null:
+        // the service loads it into its environment, so one OwnerRefusal
+        // refuses (another account chose what it holds, and keeps the right
+        // to rewrite its DACL) is not used, whatever it links to. The other
+        // files such an owner left are taken back by UpdateFiles.
+        static string EnvRefusal(SafeFileHandle directory, string path, SecurityIdentifier account) {
+            SafeFileHandle file;
+            bool created;
+            int status = Open(directory, ".env", READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
+            if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
+            if (status < 0) { throw NtFailure("cannot open " + path + "\\.env", status); }
+            using (file) {
+                return OwnerRefusal(path + "\\.env", Read(file, OWNER_SECURITY_INFORMATION, ".env").Owner, account);
+            }
+        }
+
         // The names in the directory handle lists (not "." and "..").
         static List<string> Names(SafeFileHandle directory, string what) {
             List<string> names = new List<string>();
@@ -1045,12 +1067,12 @@ function Initialize-AgentDirectoryType {
         }
 
         // A file's DACL as Windows would compute it under the directory's:
-        // its explicit ACEs, then the directory's ACEs that files inherit,
-        // marked inherited (CREATOR OWNER and CREATOR GROUP replaced by the
-        // file's owner and group).
-        static RawAcl Inherit(RawSecurityDescriptor file, RawAcl directory) {
+        // its explicit ACEs (unless explicit is false), then the directory's
+        // ACEs that files inherit, marked inherited (CREATOR OWNER and
+        // CREATOR GROUP replaced by owner and the file's group).
+        static RawAcl Inherit(RawSecurityDescriptor file, RawAcl directory, SecurityIdentifier owner, bool explicitAces) {
             RawAcl acl = new RawAcl(GenericAcl.AclRevision, 4);
-            if (file.DiscretionaryAcl != null) {
+            if (explicitAces && file.DiscretionaryAcl != null) {
                 foreach (GenericAce ace in file.DiscretionaryAcl) {
                     if ((ace.AceFlags & AceFlags.Inherited) == 0) { acl.InsertAce(acl.Count, ace); }
                 }
@@ -1059,7 +1081,7 @@ function Initialize-AgentDirectoryType {
                 CommonAce common = ace as CommonAce;
                 if (common == null || common.IsCallback || (common.AceFlags & AceFlags.ObjectInherit) == 0) { continue; }
                 SecurityIdentifier who = common.SecurityIdentifier;
-                if (who == CreatorOwner) { who = file.Owner; } else if (who == CreatorGroup) { who = file.Group; }
+                if (who == CreatorOwner) { who = owner; } else if (who == CreatorGroup) { who = file.Group; }
                 if (who == null) { continue; }
                 acl.InsertAce(acl.Count, new CommonAce(AceFlags.Inherited, common.AceQualifier, MapGeneric(common.AccessMask), who, false, null));
             }
@@ -1068,13 +1090,16 @@ function Initialize-AgentDirectoryType {
 
         // Gives the files directly in the directory its inheritable ACEs,
         // each through a handle opened relative to it without following a
-        // link; a link, a subdirectory, a protected file or a file with
-        // more than one name is left as it is.
-        static void UpdateFiles(SafeFileHandle directory, RawAcl dacl, string what, FiveninesDirectoryOutcome outcome) {
+        // link; a link, a subdirectory or a file with more than one name is
+        // left as it is, and so is a protected file unless OwnerRefusal
+        // refuses its owner (an account deleted since, or another one): that
+        // file is given to Administrators, with the directory's ACEs alone.
+        static void UpdateFiles(SafeFileHandle directory, RawAcl dacl, string what, SecurityIdentifier account,
+                FiveninesDirectoryOutcome outcome) {
             foreach (string name in Names(directory, what)) {
                 SafeFileHandle file;
                 bool created;
-                int status = Open(directory, name, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null,
+                int status = Open(directory, name, READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null,
                     out file, out created);
                 if (status == STATUS_OBJECT_NAME_NOT_FOUND) { continue; }
                 if (status < 0) {
@@ -1093,8 +1118,18 @@ function Initialize-AgentDirectoryType {
                         continue;
                     }
                     RawSecurityDescriptor descriptor = Read(file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, name);
+                    if (OwnerRefusal(name, descriptor.Owner, account) != null) {
+                        Write(file, Administrators, Inherit(descriptor, dacl, Administrators, false), false, name);
+                        RawSecurityDescriptor written = Read(file, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, name);
+                        if (written.Owner != Administrators || (written.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) {
+                            throw new InvalidOperationException("the security written on " + name + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                        }
+                        outcome.FilesTakenBack.Add(name + " (" + (descriptor.Owner == null ? "no owner" : descriptor.Owner.Value) + ")");
+                        outcome.FilesUpdated++;
+                        continue;
+                    }
                     if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { continue; }
-                    RawAcl updated = Inherit(descriptor, dacl);
+                    RawAcl updated = Inherit(descriptor, dacl, descriptor.Owner, true);
                     if (Convert.ToBase64String(Binary(updated)) == Convert.ToBase64String(Binary(descriptor.DiscretionaryAcl))) { continue; }
                     Write(file, null, updated, false, name);
                     outcome.FilesUpdated++;
@@ -1120,7 +1155,7 @@ function Initialize-AgentDirectoryType {
                     outcome.Created = chain.Created;
                     SafeFileHandle leaf = chain.Leaf;
                     RawSecurityDescriptor descriptor = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-                    outcome.Refusal = OwnerRefusal(path, descriptor.Owner, account);
+                    outcome.Refusal = OwnerRefusal(path, descriptor.Owner, account) ?? EnvRefusal(leaf, path, account);
                     if (outcome.Refusal != null) { return outcome; }
                     RawAcl dacl = descriptor.DiscretionaryAcl;
                     SecurityIdentifier owner = null;
@@ -1152,7 +1187,7 @@ function Initialize-AgentDirectoryType {
                         OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
                         throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
                     }
-                    UpdateFiles(leaf, written.DiscretionaryAcl, path, outcome);
+                    UpdateFiles(leaf, written.DiscretionaryAcl, path, account, outcome);
                     return outcome;
                 }
             } finally {
@@ -1169,7 +1204,8 @@ function Initialize-AgentDirectoryType {
             try {
                 using (Chain chain = OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ, null)) {
                     if (chain.Refusal != null || chain.Missing) { return chain.Refusal; }
-                    return OwnerRefusal(path, Read(chain.Leaf, OWNER_SECURITY_INFORMATION, path).Owner, account);
+                    return OwnerRefusal(path, Read(chain.Leaf, OWNER_SECURITY_INFORMATION, path).Owner, account) ??
+                        EnvRefusal(chain.Leaf, path, account);
                 }
             } finally {
                 Restore(previous);
@@ -1461,6 +1497,9 @@ foreach ($d in $agentDirectories) {
         }
     }
     if ($outcome.FilesUpdated) { Write-Host ("Updated the permissions of {0} file(s) in {1}." -f $outcome.FilesUpdated, $d) }
+    foreach ($taken in $outcome.FilesTakenBack) {
+        Write-Host ("Took ownership of {0} in {1} back from another account: {2}" -f ($taken -replace ' \(.*$', ''), $d, $taken)
+    }
     foreach ($skipped in $outcome.FilesSkipped) {
         Write-Host ("Left the permissions of {0} in {1} as they are: {2}" -f ($skipped -replace ' \(.*$', ''), $d, $skipped)
     }

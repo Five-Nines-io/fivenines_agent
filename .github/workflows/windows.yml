@@ -537,7 +537,46 @@ jobs:
           if ([FiveninesAgentDirectory]::Refusal($foreign, $root, "S-1-5-20")) { throw "-PlanOnly refused a directory the account owns" }
           if ([FiveninesAgentDirectory]::Refusal((Join-Path $root "missing"), $root, $null)) { throw "-PlanOnly refused a missing directory" }
           if ([FiveninesAgentDirectory]::Refusal($agent, $root, $null)) { throw "-PlanOnly refused a directory the installer created" }
+          if ([FiveninesAgentDirectory]::Refusal((Join-Path $root "missing\logs"), $root, $null)) { throw "-PlanOnly refused a directory whose parent is missing" }
           Write-Host "Refused: $refusal"
+
+          # Value: protects=a directory an administrator made, holding a file another account created in it (a .env the service would load), is refused by the plan and the account step and left as is, while the same file owned by the account is accepted; fails_when=only the directory's owner is checked, or the check skips a file; why_new=every other refusal here is about the directory itself; seam=none
+          $planted = Join-Path $root "planted-file"
+          New-Item -ItemType Directory -Path $planted | Out-Null
+          $plantedEnv = Join-Path $planted ".env"
+          Set-Content -LiteralPath $plantedEnv -Value "API_URL=http://127.0.0.1:9/"
+          $out = & icacls.exe $plantedEnv /setowner "*S-1-5-20" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          $plantedSd = @{ $planted = (Get-Sd $planted); $plantedEnv = (Get-Sd $plantedEnv) }
+          $plan = [FiveninesAgentDirectory]::Refusal($planted, $root, $sid)
+          if ($plan -notmatch ("^" + [regex]::Escape($plantedEnv) + " is owned by S-1-5-20, ")) { throw "-PlanOnly did not refuse a directory holding another account's file: $plan" }
+          $refusal = Get-Refusal $planted $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($plantedEnv) + " is owned by S-1-5-20, ")) { throw "the account step did not refuse a directory holding another account's file: $refusal" }
+          foreach ($p in $planted, $plantedEnv) {
+            if ((Get-Sd $p) -ne $plantedSd[$p]) { throw "the refused $p was changed: $(Get-Sd $p)" }
+          }
+          if ([FiveninesAgentDirectory]::Refusal($planted, $root, "S-1-5-20")) { throw "-PlanOnly refused a .env the account owns" }
+          Write-Host "Refused: $refusal"
+
+          # Value: protects=any other file another account (or an account deleted since: a reinstall after the uninstall removed the account) owns is given to Administrators with the directory's ACEs alone, even protected, and the install goes on; fails_when=such a file keeps its owner or its explicit ACEs, or is refused (a reinstall after an uninstall fails); why_new=the files of every other case are owned by Administrators or the account; seam=none
+          $foreignFiles = Join-Path $root "foreign-files"
+          New-Item -ItemType Directory -Path $foreignFiles | Out-Null
+          $machineId = Join-Path $foreignFiles "MACHINE_ID"
+          Set-Content -LiteralPath $machineId -Value "id"
+          $out = & icacls.exe $machineId /inheritance:r /grant:r "*S-1-5-20:F" "*S-1-5-32-544:F" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed: $out" }
+          $out = & icacls.exe $machineId /setowner "*S-1-5-20" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          if ([FiveninesAgentDirectory]::Refusal($foreignFiles, $root, $sid)) { throw "-PlanOnly refused a directory holding another account's MACHINE_ID" }
+          $o = Get-Outcome $foreignFiles $root
+          if ($o.Refusal) { throw "refused: $($o.Refusal)" }
+          Assert-Secured $foreignFiles
+          $taken = $o.FilesTakenBack -join "; "
+          if ($taken -ne "MACHINE_ID (S-1-5-20)") { throw "MACHINE_ID was not reported taken back: $taken" }
+          $machineSd = Get-Sd $machineId
+          if ($machineSd -notmatch "^O:BA" -or $machineSd -match "D:P" -or $machineSd -match ";;;NS\)" -or $machineSd -notmatch "\(A;ID;FA;;;BA\)") { throw "MACHINE_ID was not taken back with the directory's ACEs alone: $machineSd" }
+          if ((Get-Content -LiteralPath $machineId -Raw).Trim() -ne "id") { throw "MACHINE_ID's content changed" }
+          Write-Host "Taken back: $taken -> $machineSd"
 
           # Value: protects=a directory an administrator created by hand (owned by a direct member of Administrators, not the group) is accepted; fails_when=the Administrators membership check breaks (the group looked up by an English name, a wrong offset in the member list) and such a directory is refused; why_new=an elevated runner token makes the group the owner, so no other test reaches that branch; seam=none; no_claim=nested group membership
           $admin = "fn-ci-admin"
@@ -2155,6 +2194,9 @@ jobs:
             $path = Join-Path $env:ProgramData $dir
             if (-not $log.Contains("Created $path for")) { Write-Error "install.log does not say the account step created $path"; exit 1 }
           }
+          # Neither was there before: the check before the account step
+          # found nothing to refuse, and could run.
+          if ($log.Contains("Could not check")) { Write-Error "install.log says a directory could not be checked on a fresh install"; exit 1 }
 
       # The privileges the agent needs, measured: the installed agent reports
       # to a mock API (ci/windows_mock_api.py, through API_URL in its .env)

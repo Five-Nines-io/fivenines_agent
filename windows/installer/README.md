@@ -104,7 +104,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
     taken back. Another owner is refused, before the account is created or
     changed: whoever created the directory first keeps the owner's right to
     rewrite its DACL, which taking it back cannot revoke from a handle
-    opened earlier. Remove the directory and install again;
+    opened earlier. Remove the directory and install again. So is a
+    directory holding a `.env` such an owner owns, since the service loads
+    it into its environment;
   - a DACL that still inherits is protected, and the account's grant added,
     through the checked handle with `SetKernelObjectSecurity`, which writes
     that one object: the propagation of `SetSecurityInfo`,
@@ -115,7 +117,10 @@ This directory builds the Windows MSI installer for the fivenines agent.
     created in it later gets explicit ACEs). The existing files then get the directory's inheritable ACEs one by one,
     each opened relative to the directory without following a link; a
     link, a subdirectory, a file with a DACL of its own or a file with more
-    than one name is left as it is (and named in the log);
+    than one name is left as it is (and named in the log), except that any
+    other file whose owner would be refused (another account, or the
+    account an uninstall deleted, whose files a reinstall finds) is given
+    to Administrators with the directory's ACEs alone;
   - TOKEN is written into a new file of a random name, created relative to
     the config directory's handle with its protected DACL in the call, then
     renamed over `TOKEN` relative to that handle, which replaces a hard link
