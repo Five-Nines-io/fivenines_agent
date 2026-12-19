@@ -866,7 +866,7 @@ def test_agent_directories_and_token_are_written_through_handles():
     assert empty < main.index('$computer.Create("user", $bareName)')
     # Kept, it is written again for the service's account like a given one
     # (an account the step created or changed could not read the old file).
-    kept = main.index("if ($keepToken) {\n    try {")
+    kept = main.rindex("if ($keepToken) {\n    try {")
     assert main.index("after sc.exe config, not as") < kept < token
     assert (
         "Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData"
