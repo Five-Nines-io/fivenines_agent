@@ -630,6 +630,15 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
         # is not known (it skips an undecodable file), the earlier one kept.
         (b"z" * 257, "8"),
         (b"\xff\n", "8"),
+        # dnf decodes its whole first chunk before it returns the line: a byte
+        # it cannot decode after the line skips the file too.
+        (b"9\n\xff", "8"),
+        # A sequence cut at the end of the file is an error, one the chunk
+        # cuts is not (dnf decodes it with the next chunk).
+        (b"9\n\xe2\x82", "8"),
+        (b"9\n" + b"x" * 8188 + b"\xe2\x82\xac", "9"),
+        # A first line that does not end in the first chunk.
+        (b"w" * 8192, "8"),
     ],
 )
 def test_config_dnf4_variable_files(root, content, value):
@@ -1973,6 +1982,10 @@ def test_read_whole():
     assert not dnf_state.read_whole("repomd", REPOMD[:-12])
     assert dnf_state.read_whole("metalink", METALINK)
     assert dnf_state.read_whole("metalink", "<metalink/>")
+    # No repomd.xml entry in a body cut before its end: it may be to come.
+    assert not dnf_state.read_whole("metalink", METALINK[:160], whole=False)
+    assert not dnf_state.read_whole("metalink", METALINK[:177], whole=False)
+    assert dnf_state.read_whole("metalink", "<metalink/>", whole=True)
     # Cut inside the alternates: the first alternate would read as current.
     cut = METALINK.partition("<mm0:timestamp>1797400000")[0]
     assert not dnf_state.read_whole("metalink", cut.replace("1797572565", "", 1))
@@ -2246,6 +2259,40 @@ def test_check_a_body_the_run_cut(
     )
     result = dnf_state.check_repository(target(), NOW, 1000.0 + run_left)
     assert (result["outcome"], result["reason"]) == (outcome, reason)
+
+
+@pytest.mark.parametrize(
+    "run_left,whole,outcome,reason",
+    [
+        # Cut before its repomd.xml entry: never the repository's no_date.
+        (5, False, "skipped", "budget"),
+        (30, False, "rejected", "truncated"),
+        # Read to its end without one: the metalink names no date.
+        (5, True, "rejected", "no_date"),
+    ],
+)
+def test_check_a_metalink_cut_before_its_entry(
+    fetches, monkeypatch, run_left, whole, outcome, reason
+):
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    answers["https://h/m"] = (200, {}, METALINK.encode()[:160], whole)
+    result = dnf_state.check_repository(
+        target(url="https://h/m", kind="metalink"), NOW, 1000.0 + run_left
+    )
+    assert (result["outcome"], result["reason"]) == (outcome, reason)
+
+
+def test_check_a_body_the_cap_cut(fetches, monkeypatch):
+    # Cut at the cap while the run's remainder is the check's deadline: the
+    # cap cut it, the repository's (rejected), never the run's time.
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    body = REPOMD.encode()[:-20]
+    monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", len(body))
+    answers, _ = fetches
+    answers["https://h/r/repodata/repomd.xml"] = (200, {}, body, False)
+    result = dnf_state.check_repository(target(), NOW, 1000.0 + 5)
+    assert (result["outcome"], result["reason"]) == ("rejected", "truncated")
 
 
 @pytest.mark.parametrize(

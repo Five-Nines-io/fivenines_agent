@@ -27,6 +27,7 @@ hash covers the absolute times the ages are measured from (E31).
 The contract is tests/fixtures/rpm_state_contract_payload.json.
 """
 
+import codecs
 import configparser
 import hashlib
 import json
@@ -706,25 +707,38 @@ def _dnf4_cache_dir(main):
     return cache
 
 
+# What dnf 4's first read of a variable file decodes: TextIOWrapper decodes
+# its whole first chunk before readline() returns the line.
+VARIABLE_CHUNK_BYTES = 8192
+
+
 def _read_variable(path):
     """A variable file as dnf 4's update_from_etc reads it: its first line in
     text mode (CR LF and a lone CR end a line as LF does), without its end,
     an empty one included, whatever follows it (#408). None, the file
-    skipped as dnf skips it, when it cannot be read or decoded; None too when
-    its first line runs past SMALL_FILE_MAX_BYTES (what dnf reads is not
-    known)."""
-    data = apt_state._read_file(path, SMALL_FILE_MAX_BYTES + 1)
+    skipped as dnf skips it, when it cannot be read, or when what dnf decodes
+    with it (its first VARIABLE_CHUNK_BYTES, to the end when the file is
+    shorter) is not UTF-8; None too when that first line runs past
+    SMALL_FILE_MAX_BYTES or past the chunk (what dnf reads is not known)."""
+    data = apt_state._read_file(path, VARIABLE_CHUNK_BYTES)
     if data is None:
         return None
-    ends = [i for i in (data.find(b"\r"), data.find(b"\n")) if i >= 0]
-    if ends:
-        data = data[: min(ends)]
-    elif len(data) > SMALL_FILE_MAX_BYTES:
-        return None
     try:
-        return data.decode("utf-8")
+        # A sequence the chunk cuts is decoded with the next one: an error
+        # only at the end of the file.
+        text = codecs.getincrementaldecoder("utf-8")().decode(
+            data, final=len(data) < VARIABLE_CHUNK_BYTES
+        )
     except UnicodeDecodeError:
         return None
+    ends = [i for i in (text.find("\r"), text.find("\n")) if i >= 0]
+    if ends:
+        text = text[: min(ends)]
+    elif len(data) >= VARIABLE_CHUNK_BYTES:
+        return None
+    if len(text.encode("utf-8")) > SMALL_FILE_MAX_BYTES:
+        return None
+    return text
 
 
 def _config_dnf4(repo_files):
@@ -1883,14 +1897,18 @@ _REPOMD_END = re.compile(r"</(?:\w+:)?repomd\s*>|<(?:\w+:)?repomd\b[^<>]*/>")
 _MM_ENTRY_END = re.compile(r"<(?:\w+:)?resources\b|</(?:\w+:)?file\s*>")
 
 
-def read_whole(kind, body):
+def read_whole(kind, body, whole=True):
     """False when the body was cut (the fetch reads at most CHECK_READ_BYTES,
     within its deadline) before what the check reads: a cut repomd.xml may
     lack its newest timestamp, a cut metalink entry reads an alternate as
-    the current one."""
+    the current one. whole: the fetch read the body to its end; a metalink
+    with no repomd.xml entry was read whole only then (cut before it, its
+    entry may be still to come)."""
     if kind == "metalink":
         match = _MM_FILE.search(body)
-        return match is None or bool(_MM_ENTRY_END.search(body, match.end()))
+        if match is None:
+            return whole
+        return bool(_MM_ENTRY_END.search(body, match.end()))
     return bool(_REPOMD_END.search(body))
 
 
@@ -2117,7 +2135,7 @@ def check_repository(target, now, run_deadline=None):
         if status != 200:
             return _check("http_error", status=status, compared=compared)
         text = body.decode("utf-8", "replace")
-        if not read_whole(target["kind"], text):
+        if not read_whole(target["kind"], text, whole):
             if (
                 not whole
                 and len(body) < apt_state.CHECK_READ_BYTES
