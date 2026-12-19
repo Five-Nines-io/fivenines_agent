@@ -249,6 +249,9 @@ loads the module but never exercises WireGuard, so neither the current rules
 nor a transition domain are verified against real AVCs. Do this together with
 an enforcing-mode WireGuard case in that VM job.
 
+Moot until the module confines the agent at all (#424): today the agent runs as
+`unconfined_service_t`, so neither rule applies.
+
 - **Effort:** M (human) / M (CC), needs an enforcing VM
 - **Files:** `selinux/fivenines_agent.te`, `ci/test-selinux-vm.sh`
 
