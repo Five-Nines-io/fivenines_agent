@@ -638,14 +638,19 @@ EOF
 timeout 120 sh "$SBX/holder2.sh" "$INST" "$MIRROR/r2/v1.45.3/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid" "$SBX/other.pid" "$SBX/stop.entered"
 ORPHAN=$(cat "$SBX/orphan.pid")
 OTHER=$(cat "$SBX/other.pid")
+# Gone, or a zombie: in a container the orphan is reparented to this
+# script, PID 1, which reaps nothing it did not start.
+run_gone() {
+    ! kill -0 "$1" 2> /dev/null || [ "$(sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -c1)" = Z ]
+}
 o_i=0
-while [ "$o_i" -lt 120 ] && kill -0 "$ORPHAN" 2> /dev/null; do
+while [ "$o_i" -lt 120 ] && ! run_gone "$ORPHAN"; do
     sleep 0.5
     o_i=$((o_i + 1))
 done
 cp "$SBX/stop.sh.saved" "$INST/stop.sh"
 cp "$SBX/orphan.log" "$SBX/last.log"
-check "the orphaned run ends without moving current or starting an agent" "! kill -0 '$ORPHAN' 2> /dev/null && grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
+check "the orphaned run ends without moving current or starting an agent" "run_gone '$ORPHAN' && grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
 check "the other run's lock is untouched" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$OTHER' ]"
 kill "$OTHER" 2> /dev/null
 rm -f "$INST/updater.lock"
