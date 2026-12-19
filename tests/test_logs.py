@@ -490,6 +490,7 @@ def test_redact_blob_rule_runs_before_email_rule():
         ("{'token': 'Rv8 Tw5Xy'}", "Tw5Xy"),
         ('"api_key" = "Hx7pQ2vL"', "Hx7pQ2vL"),
         ('{"Secret":918273645}', "918273645"),
+        ('{"token":-12.5e3}', "12"),
         ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
         ('{"access_key":"Kp3\\"Vz9q"}', "Vz9q"),
         # Cut before its closing quote, or after a backslash.
@@ -645,6 +646,24 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         ('{"token":null},error=EIO', '{"token":null},error=EBUSY'),
         ('"token":null|error=EIO', '"token":null|error=EBUSY'),
         ('Failed to parse "token": EIO', 'Failed to parse "token": EBUSY'),
+        # A JSON number is read alone; an opener is a letter, a digit or a
+        # backslash; after a bare key a value ends at the other quote.
+        (
+            '{"msg":"\\"token\\":123\\nerror=EIO"}',
+            '{"msg":"\\"token\\":123\\nerror=EBUSY"}',
+        ),
+        (
+            'msg="missing password:"-> error=EIO',
+            'msg="missing password:"-> error=EBUSY',
+        ),
+        (
+            '{"msg":"token=\'abc...","error":"EIO"}',
+            '{"msg":"token=\'abc...","error":"EBUSY"}',
+        ),
+        (
+            "{'msg': 'token=\"abc...', 'error': 'EIO'}",
+            "{'msg': 'token=\"abc...', 'error': 'EBUSY'}",
+        ),
         # A quote that `+` follows closes a string in source code.
         (
             'raise ValueError("Password:"+ reason)\nEIO',
@@ -725,7 +744,13 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
         # A key whose value opens with a quote that no value can follow is
         # the generic rule's, which masks it first.
         ('pwd="x password="+abc"', ["abc"]),
-        # Only a cephx key the cephx rule reads, after a blank, ends a value.
+        # A cephx key is read before the quoted value around it.
+        ('token="cut [key="AQBzZXRlY3JldGtleWV4YW1w"]', ["AQBzZXRl"]),
+        ('"token":123/key= AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRl"]),
+        # A value ended by the other quote stops before a key opening with it.
+        ('api_key=\'S3Q;=)token="Demo42\\\\""', ["Demo42"]),
+        # A number glued to an address is the email rule's.
+        ('{"token": 7@a.example.org}', ["example"]),
         ('pwd="key"=AQBzZXRlY3JldGtleWV4YW1w', ['key"']),
         ("api-key: '/x-key=AQBzZXRlY3JldGtleWV4YW1w\\ntail", ["tail"]),
     ],
@@ -812,7 +837,7 @@ def _previous_redact(text):
                 rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
             continue
         rules.append((pattern, replacement))
-    assert len(rules) == len(logs._REDACTIONS) - 2
+    assert len(rules) == len(logs._REDACTIONS) - 3
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text
