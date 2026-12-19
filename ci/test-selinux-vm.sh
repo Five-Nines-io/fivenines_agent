@@ -378,10 +378,11 @@ echo "=== Test 4: Check for AVC denials ==="
 # searched, which the callers fail on.
 cat > "$WORK_DIR/avc_search.sh" << 'AVCSEARCH'
 #!/bin/sh
-# As root in the VM: avc_search.sh PATTERN START... prints the AVC, USER_AVC
-# and SELINUX_ERR records since START (ausearch -ts words) that match the
-# extended regex PATTERN. Exit 0 (nothing printed: no such record), or 2 when
-# the audit log cannot be searched.
+# As root in the VM: avc_search.sh PATTERN START... prints each AVC, USER_AVC
+# or SELINUX_ERR event since START (ausearch -ts words) one of whose records
+# (its SYSCALL record included, which names pid and ppid) matches the
+# extended regex PATTERN. Exit 0 (nothing printed: no such event), or 2 when
+# the audit log cannot be searched or read.
 set -u
 pattern=$1
 shift
@@ -405,7 +406,14 @@ done
 rc=0
 ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts "$@" > "$work/out" 2> "$work/err" || rc=$?
 case $rc in
-  0) grep -E -- "$pattern" "$work/out" || true ;;
+  0)
+    # ausearch separates events with ---- lines.
+    awk -v pat="$pattern" '
+      /^----/ { if (hit) printf "%s", ev; ev = ""; hit = 0; next }
+      { ev = ev $0 "\n"; if ($0 ~ pat) hit = 1 }
+      END { if (hit) printf "%s", ev }
+    ' "$work/out" || exit 2
+    ;;
   1)
     if ! grep -q '<no matches>' "$work/err"; then
       cat "$work/err" >&2
@@ -467,12 +475,16 @@ run_pid=$!
 # The main process is init_t until it executes the agent: read its label
 # until it is the agent's, or the run ends.
 label=""
+agent_pid=""
 i=0
 while [ "$i" -lt 600 ] && kill -0 "$run_pid" 2> /dev/null; do
   pid=$(systemctl show -p MainPID --value "$unit" 2> /dev/null || true)
   if [ -n "$pid" ] && [ "$pid" != 0 ]; then
     seen=$(tr -d '\000' < "/proc/$pid/attr/current" 2> /dev/null || true)
-    [ -n "$seen" ] && label=$seen
+    if [ -n "$seen" ]; then
+      label=$seen
+      agent_pid=$pid
+    fi
     case "$label" in *:fivenines_agent_t:*) break ;; esac
   fi
   sleep 0.1
@@ -481,6 +493,7 @@ done
 status=0
 wait "$run_pid" || status=$?
 echo "domain=$label"
+echo "pid=$agent_pid"
 echo "exit=$status"
 CONFINED
 
@@ -490,12 +503,18 @@ part of it read through dnf, rpm or systemctl must be there."""
 import json
 import sys
 
-lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
-start = next(
-    i for i, line in enumerate(lines) if line.startswith("[DEBUG]") and line.endswith("] {")
-)
-end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
-data = json.loads("{" + "\n".join(lines[start + 1 : end + 1]))
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+offset = 0
+for line in text.splitlines(True):
+    if line.startswith("[DEBUG]") and line.rstrip("\n").endswith("] {"):
+        offset += len(line.rstrip("\n")) - 1
+        break
+    offset += len(line)
+else:
+    sys.exit("PROBLEM: no payload dump in the dry run's output")
+# raw_decode stops at the payload's closing brace, whatever a worker thread
+# printed right after it.
+data = json.JSONDecoder().raw_decode(text, offset)[0]
 state = data.get("apt_state")
 summary = dict(state or {})
 summary.pop("repositories", None)
@@ -513,7 +532,7 @@ print("repositories: " + json.dumps(
 if not repositories:
     problems.append("no repository (dnf repolist)")
 truncated = state.get("truncated") or {}
-for part in ("repositories", "repo_errors", "excluded"):
+for part in ("repositories", "repo_errors", "excluded", "reboot_pkgs"):
     if truncated.get(part) is not False:
         # dnf 4 leaves out, without a word, a .repo file it cannot read.
         problems.append("truncated.%s is not false" % part)
@@ -530,6 +549,8 @@ if not (kernel.get("owner") or {}).get("evr"):
     problems.append("no kernel owner (rpm -qf)")
 if not kernel.get("installed"):
     problems.append("no installed kernel (rpm -qa)")
+if kernel.get("installed_truncated") is not False:
+    problems.append("reboot.kernel.installed_truncated is not false")
 periodic = state.get("periodic") or {}
 if periodic.get("timer_unit_file_state") is None:
     problems.append("no dnf-makecache.timer state (systemctl show)")
@@ -590,9 +611,19 @@ else
   echo "[FAIL] The dnf state does not read whole under Enforcing"
   CONFINED_OK=false
 fi
-# Every AVC since the run started whose source is the agent's domain or names
-# the agent (a child it ran, a file of its own).
-if ! AVC_CONFINED=$(vm_sudo "sh /tmp/avc_search.sh 'fivenines|scontext=[^ ]*:${AGENT_DOMAIN:-fivenines_agent_t}:' $CONFINED_TS"); then
+# Every AVC event since the run started of the agent's process or a child
+# it ran (pid or ppid, from the event's SYSCALL record), naming the agent,
+# or in the agent's own domain. Not unconfined_service_t as such: other
+# services run in it too.
+AGENT_PID=$(echo "$CONFINED_RUN" | sed -n 's/^pid=\([0-9][0-9]*\)$/\1/p')
+AVC_PATTERN='fivenines|scontext=[^ ]*:fivenines_agent_t:'
+if [ -n "$AGENT_PID" ]; then
+  AVC_PATTERN="$AVC_PATTERN|(^| )p?pid=$AGENT_PID( |\$)"
+else
+  echo "[FAIL] The agent's pid was not read"
+  CONFINED_OK=false
+fi
+if ! AVC_CONFINED=$(vm_sudo "sh /tmp/avc_search.sh '$AVC_PATTERN' $CONFINED_TS"); then
   echo "[FAIL] The audit log could not be searched"
   CONFINED_OK=false
 elif [ -z "$AVC_CONFINED" ]; then
