@@ -224,6 +224,10 @@ class PackageStateWorker(AptStateWorker):
                 return None
             if not self._same_choice(choice, wakes):
                 return None
+            if not self._still_asked(_asked(detail)):
+                # Withdrawn, or the worker stopped, during the recheck (a
+                # withdrawal is no wake).
+                return None
             return self._unavailable(_unavailable_message(detail))
         if kind == "error":
             asked = (

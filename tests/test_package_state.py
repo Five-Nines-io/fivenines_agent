@@ -866,6 +866,30 @@ def test_an_unreadable_os_release_at_the_recheck_drops_the_unavailable(
     assert answers == []
 
 
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_withdrawal_during_the_recheck_drops_its_unavailable(host, monkeypatch, stop):
+    """fix-check/outside-voice#1: `yum` withdrawn (dnf kept), or the worker
+    stopped, during the recheck's own detection: a withdrawal is no wake,
+    so the key and the stop are checked again after it."""
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"dnf": True, "yum": True}, False)
+    calls = []
+
+    def detect(osr):
+        calls.append(1)
+        if len(calls) == 2:
+            if stop:
+                w._stop_event.set()
+            else:
+                w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True, "yum": True}, True) is None
+    assert len(calls) == 2
+
+
 def test_a_confirmed_not_found_is_posted(host, monkeypatch):
     w = worker()
     host.update(dnf=("yum", None), yum=NOT_FOUND)
