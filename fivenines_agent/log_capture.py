@@ -22,13 +22,12 @@ forward-plumbed into the job for the raw posture; V1 ships digest only, whose si
 is already bounded by the fingerprint/excerpt caps in logs.py.
 """
 
-import os
 import threading
 import time
 
 from fivenines_agent import journal_policy
 from fivenines_agent.debug import log
-from fivenines_agent.env import restrict_to_owner
+from fivenines_agent.state_file import replace_file
 
 
 class CaptureCoordinator:
@@ -45,7 +44,8 @@ class CaptureCoordinator:
 
     def _load(self):
         try:
-            with open(self.state_path, "r") as f:
+            # UTF-8 both ways (_persist), whatever the locale's codec.
+            with open(self.state_path, "r", encoding="utf-8", errors="replace") as f:
                 return f.read().strip() or None
         except FileNotFoundError:
             return None
@@ -55,15 +55,11 @@ class CaptureCoordinator:
 
     def _persist(self, capture_id):
         try:
-            # 0600 at creation (umask-independent), matching machine_id and the
-            # TOKEN swap: state files under the config dir default to
-            # owner-only rather than trusting the process umask.
-            fd = os.open(self.state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            # Heal a pre-existing file's mode too (os.open's mode applies only
-            # at creation).
-            restrict_to_owner(fd)
-            with os.fdopen(fd, "w") as f:
-                f.write(str(capture_id))
+            # Owner-only, through `.last_capture_id.fivenines-tmp.XXXXXXXX`
+            # then os.replace: a write cut short never leaves a partial id
+            # (one that no longer matches would replay the capture after a
+            # restart).
+            replace_file(self.state_path, str(capture_id).encode("utf-8"))
         except Exception as e:
             # Best-effort: a write failure must not break capture. The in-memory
             # _last_served still prevents replay within this process.

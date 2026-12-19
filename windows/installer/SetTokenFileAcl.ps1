@@ -3,9 +3,10 @@
 # Default %ProgramData% ACLs grant every local user read access (F1 from the
 # CEO review). This script breaks inheritance on the TOKEN file and grants
 # FullControl to only the service account, BUILTIN\Administrators, and
-# NT AUTHORITY\SYSTEM. The ACL must also survive _swap_token rotation
-# (synchronizer._swap_token uses open(...,'w') which truncates in place and
-# preserves the file ACL on NTFS - see the Section 2 / codex token-ACL note).
+# NT AUTHORITY\SYSTEM. The ACL must also survive _swap_token rotation:
+# synchronizer._swap_token writes a temp file and renames it onto TOKEN
+# (#394), and gives the temp file this file's DACL, protected, before it
+# writes the token (state_file.copy_windows_dacl).
 #
 # Invoked by the MSI as a deferred custom action with TOKEN passed as a
 # hidden MSI property (D21) so it doesn't leak into installer logs.

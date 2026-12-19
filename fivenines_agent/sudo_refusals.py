@@ -63,7 +63,6 @@ while fail2ban is stopped) is not a refusal and is retried as before: sudo
 mails nothing about it.
 """
 
-import contextlib
 import hashlib
 import json
 import os
@@ -71,12 +70,12 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 import threading
 import time
 
 from fivenines_agent.debug import log
-from fivenines_agent.env import config_dir, dry_run, restrict_to_owner
+from fivenines_agent.env import config_dir, dry_run
+from fivenines_agent.state_file import replace_file
 from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
 
 # Retry a refusal once a day anyway, for the rules no file here reflects.
@@ -267,20 +266,11 @@ def _save_state(entries):
             for key, (fingerprint, refused_at, detail) in entries.items()
         ]
     )
-    tmp_path = None
     try:
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=STATE_FILE + ".", dir=os.path.dirname(path)
-        )
-        restrict_to_owner(fd)
-        with os.fdopen(fd, "w") as f:
-            f.write(data)
-        os.replace(tmp_path, path)
+        # The temp file is `sudo_refusals.XXXXXXXX`, the uninstallers' glob.
+        replace_file(path, data.encode("utf-8"), temp_prefix=STATE_FILE + ".")
     except OSError as e:
         log(f"sudo_refusals: cannot save {path}: {e}", "debug")
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
 
 
 class SudoRefusals:

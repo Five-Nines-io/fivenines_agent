@@ -62,8 +62,8 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from fivenines_agent.debug import log
-from fivenines_agent.env import restrict_to_owner
 from fivenines_agent.scrub import scrub_str
+from fivenines_agent.state_file import replace_file
 
 CURSOR_FILE = "dpkg_log_cursor"
 # What the server answers once it stored the events: the only answer that
@@ -439,13 +439,13 @@ def load_cursor(path):
 
 
 def save_cursor(path, cursor):
-    """Owner-only, through a temp file then os.replace: no torn cursor."""
-    tmp_path = path + ".tmp"
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    restrict_to_owner(fd)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(cursor, sort_keys=True))
-    os.replace(tmp_path, path)
+    """Owner-only, through `dpkg_log_cursor.tmp` (the name the uninstallers
+    remove) then os.replace: no torn cursor. Raises OSError."""
+    replace_file(
+        path,
+        json.dumps(cursor, sort_keys=True).encode("ascii"),
+        temp_name=os.path.basename(path) + ".tmp",
+    )
 
 
 def _cursor(log_file, offset, prev, transaction):
