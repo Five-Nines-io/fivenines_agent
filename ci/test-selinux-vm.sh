@@ -388,7 +388,15 @@ cat > "$WORK_DIR/avc_search.sh" << 'AVCSEARCH'
 # types have no file_type (#424), so every restorecon the installers and the
 # updater run on the agent's files is refused (its stderr hidden); #424
 # removes the module or makes it confine, which ends them either way.
+# avc_search.sh --tree PID START... prints instead PID and every descendant
+# of it that the execve audit rule keyed fivenines-dry-run-tree recorded
+# since START, one per line (from each record's ppid and pid).
 set -u
+mode=search
+if [ "${1:-}" = --tree ]; then
+  mode=tree
+  shift
+fi
 pattern=$1
 shift
 export LC_ALL=C
@@ -408,6 +416,45 @@ until ausearch --input-logs -m USER -ts "$@" 2> /dev/null | grep -qF "$token"; d
   fi
   sleep 0.5
 done
+if [ "$mode" = tree ]; then
+  rc=0
+  ausearch --input-logs -k fivenines-dry-run-tree -ts "$@" > "$work/out" 2> "$work/err" || rc=$?
+  case $rc in
+    0) ;;
+    1)
+      if ! grep -q '<no matches>' "$work/err"; then
+        cat "$work/err" >&2
+        exit 2
+      fi
+      : > "$work/out"
+      ;;
+    *)
+      cat "$work/err" >&2
+      exit 2
+      ;;
+  esac
+  awk -v root="$pattern" '
+    {
+      pp = ""; p = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^ppid=[0-9]+$/) pp = substr($i, 6)
+        else if ($i ~ /^pid=[0-9]+$/) p = substr($i, 5)
+      }
+      if (pp != "" && p != "") { n++; parent[n] = pp; child[n] = p }
+    }
+    END {
+      tree[root] = 1
+      grown = 1
+      while (grown) {
+        grown = 0
+        for (k = 1; k <= n; k++)
+          if ((parent[k] in tree) && !(child[k] in tree)) { tree[child[k]] = 1; grown = 1 }
+      }
+      for (x in tree) print x
+    }
+  ' "$work/out" || exit 2
+  exit 0
+fi
 rc=0
 ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts "$@" > "$work/out" 2> "$work/err" || rc=$?
 case $rc in
@@ -416,18 +463,24 @@ case $rc in
     awk -v pat="$pattern" '
       function flush() {
         if (hit) {
-          if (avc > 0 && known == avc) ignored++
+          if (avc > 0 && known == avc && other == 0) ignored++
           else printf "%s", ev
         }
-        ev = ""; hit = 0; avc = 0; known = 0
+        ev = ""; hit = 0; avc = 0; known = 0; other = 0
       }
       /^----/ { flush(); next }
       {
         ev = ev $0 "\n"
         if ($0 ~ pat) hit = 1
-        if ($0 ~ /^type=AVC /) {
+        if ($0 ~ /^(node=[^ ]+ )?type=AVC /) {
           avc++
-          if ($0 ~ /avc: +denied +[{] relabelto [}] for .* comm="restorecon" .*tcontext=[^ ]*:object_r:fivenines_agent_[a-z_]*_t:/) known++
+          # Quoted values (a file name) can spell a field: matched with
+          # them blanked, a value holding a space being hex-encoded.
+          bare = $0
+          gsub(/"[^"]*"/, "\"\"", bare)
+          if ($0 ~ / comm="restorecon" / && bare ~ / avc: +denied +[{] relabelto [}] for / && bare ~ / tcontext=[^ :]*:object_r:fivenines_agent_(exec|config|log|updater_state)_t:[^ ]* /) known++
+        } else if ($0 ~ /^(node=[^ ]+ )?type=(USER_AVC|SELINUX_ERR) /) {
+          other++
         }
       }
       END {
@@ -486,6 +539,18 @@ unit=fivenines-confined-dry-run
 out=$1
 rm -f "$out"
 systemctl reset-failed "$unit" > /dev/null 2>&1 || true
+# Every execve during the run, so the AVC search can follow the agent's
+# descendants (avc_search.sh --tree), whatever domain they run in.
+rule="-F arch=b64 -S execve -S execveat -k fivenines-dry-run-tree"
+rule32="-F arch=b32 -S execve -S execveat -k fivenines-dry-run-tree"
+# shellcheck disable=SC2086
+if auditctl -a always,exit $rule > /dev/null && auditctl -a always,exit $rule32 > /dev/null; then
+  echo "tree_rule=ok"
+else
+  echo "tree_rule=failed"
+fi
+# shellcheck disable=SC2086
+trap 'auditctl -d always,exit $rule > /dev/null 2>&1; auditctl -d always,exit $rule32 > /dev/null 2>&1' EXIT
 systemd-run --unit="$unit" --wait --collect --quiet \
   -p User=fivenines -p Group=fivenines -p SupplementaryGroups=systemd-journal \
   -p PrivateTmp=true -p ProtectHome=read-only -p UMask=0077 \
@@ -633,17 +698,28 @@ else
   echo "[FAIL] The dnf state does not read whole under Enforcing"
   CONFINED_OK=false
 fi
-# Every AVC event since the run started of the agent's process or a child
-# it ran (pid or ppid, from the event's SYSCALL record), naming the agent,
-# or in the agent's own domain. Not unconfined_service_t as such: other
-# services run in it too.
+# Every AVC event since the run started of the agent's process or any of
+# its descendants (pid or ppid of any record; the tree from the execve
+# audit rule the run set), naming the agent, or in the agent's domain or
+# fivenines_agent_t. The domain also catches a userspace denial systemd
+# reports for the agent (USER_AVC, pid 1) and is the safe side: a denial
+# of another service in that domain during the run fails the test too,
+# never hides one of the agent's.
 AGENT_PID=$(echo "$CONFINED_RUN" | sed -n 's/^pid=\([0-9][0-9]*\)$/\1/p')
-AVC_PATTERN='fivenines|scontext=[^ ]*:fivenines_agent_t:'
-if [ -n "$AGENT_PID" ]; then
-  AVC_PATTERN="$AVC_PATTERN|(^| )p?pid=$AGENT_PID( |\$)"
-else
+AVC_PATTERN="fivenines|scontext=[^ ]*:(fivenines_agent_t|${AGENT_DOMAIN:-fivenines_agent_t}):"
+if ! echo "$CONFINED_RUN" | grep -q '^tree_rule=ok$'; then
+  echo "[FAIL] The execve audit rule could not be set"
+  CONFINED_OK=false
+elif [ -z "$AGENT_PID" ]; then
   echo "[FAIL] The agent's pid was not read"
   CONFINED_OK=false
+elif ! AGENT_TREE=$(vm_sudo "sh /tmp/avc_search.sh --tree $AGENT_PID $CONFINED_TS"); then
+  echo "[FAIL] The agent's process tree could not be read from the audit log"
+  CONFINED_OK=false
+else
+  AGENT_PIDS=$(echo "$AGENT_TREE" | grep -E '^[0-9]+$' | paste -sd '|' -)
+  echo "[INFO] The agent's process tree: $(echo "$AGENT_TREE" | grep -cE '^[0-9]+$') process(es)"
+  AVC_PATTERN="$AVC_PATTERN|(^| )p?pid=($AGENT_PIDS)( |\$)"
 fi
 if ! AVC_CONFINED=$(vm_sudo "sh /tmp/avc_search.sh '$AVC_PATTERN' $CONFINED_TS"); then
   echo "[FAIL] The audit log could not be searched"
@@ -729,11 +805,16 @@ else
   vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS" || true
   exit 1
 fi
-if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh fivenines $UPDATER_TS"); then
+# Every AVC since the updates started, not only those naming the agent: a
+# child of the updater or of an installer can be denied on a file of
+# another type, in another domain. The VM runs nothing else meanwhile (the
+# 1434 AVCs of that window, once it was read, were all the #424 denial the
+# helper counts).
+if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS"); then
   echo "[FAIL] The audit log could not be searched"
   exit 1
 elif [ -z "$AVC_UPDATER" ]; then
-  echo "[PASS] No AVC denials for the agent during the updates"
+  echo "[PASS] No AVC denial during the updates"
 else
   echo "[FAIL] AVC denials during the updates:"
   echo "$AVC_UPDATER"
