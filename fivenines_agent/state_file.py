@@ -22,22 +22,26 @@ update_request, progress, acked) goes through `replace_file`:
   passes on.
 
 The temp file's name is the caller's: `temp_name` for a fixed one
-(`image_inventory_done.tmp`, `dpkg_log_cursor.tmp`), else mkstemp's
-`<temp_prefix>XXXXXXXX`, by default `.<name>.fivenines-tmp.XXXXXXXX`. The
+(`image_inventory_done.tmp`, `dpkg_log_cursor.tmp`), else
+`<temp_prefix>XXXXXXXX` (8 random hex digits), by default `.<name>.fivenines-tmp.XXXXXXXX`. The
 uninstallers remove exactly those names (USER_CONFIG_FILES and the cleanup
 globs in fivenines_setup.sh and fivenines_uninstall_user.sh), so a new
 caller adds its name there too.
 """
 
 import contextlib
+import errno
 import os
-import tempfile
+import secrets
 
 from fivenines_agent.env import is_windows, restrict_to_owner
 
 # What names the default temp files: the agent's own namespace, which the
 # uninstallers' cleanup globs match and nothing another program writes.
 TEMP_TAG = "fivenines-tmp"
+
+# How many random temp file names are tried before a write fails.
+TEMP_ATTEMPTS = 16
 
 # advapi32 constants (winnt.h, accctrl.h).
 _SE_FILE_OBJECT = 1
@@ -64,7 +68,7 @@ def replace_file(
     """Replace `path` with `data` (bytes) through a temp file; raises OSError
     (the previous file left as it was, the temp file removed) when the write
     fails. See the module docstring."""
-    # Resolved: mkstemp makes its directory absolute lexically, so a `..`
+    # Resolved: a directory made absolute lexically would let a `..`
     # after a symbolic link would put the temp file elsewhere than the kernel
     # resolves `path`, and os.replace would fail (or cross file systems).
     directory = os.path.realpath(os.path.dirname(path) or ".")
@@ -98,9 +102,32 @@ def replace_file(
 
 def _create_temp(directory, path, temp_name, temp_prefix):
     """A new owner-only temp file in `directory`: (fd, path)."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     if temp_name is None:
-        return tempfile.mkstemp(
-            prefix=temp_prefix or default_temp_prefix(path), dir=directory
+        # Not tempfile.mkstemp: on Windows it retries a PermissionError while
+        # the directory exists, up to TMP_MAX (2**31 there), so an account
+        # that may not create files in its config directory spun the calling
+        # thread instead of failing the write. Only a name already taken is
+        # retried here, a bounded number of times; any other error, a
+        # PermissionError included, fails the write at once. 8 hex digits:
+        # the shape the uninstallers' `????????` globs remove.
+        prefix = temp_prefix or default_temp_prefix(path)
+        for _ in range(TEMP_ATTEMPTS):
+            tmp_path = os.path.join(directory, prefix + secrets.token_hex(4))
+            try:
+                return os.open(tmp_path, flags, 0o600), tmp_path
+            except FileExistsError:
+                continue
+        raise FileExistsError(
+            errno.EEXIST,
+            f"no free temp file name after {TEMP_ATTEMPTS} attempts",
+            os.path.join(directory, prefix),
         )
     # A fixed name: whatever an earlier write left there (a crash between
     # its create and its rename) is removed, so the file is always created
@@ -108,7 +135,6 @@ def _create_temp(directory, path, temp_name, temp_prefix):
     tmp_path = os.path.join(directory, temp_name)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(tmp_path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     return os.open(tmp_path, flags, 0o600), tmp_path
 
 

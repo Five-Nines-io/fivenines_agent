@@ -7,7 +7,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 import textwrap
 
 import pytest
@@ -193,9 +192,9 @@ def test_a_symlink_at_the_request_path_is_replaced_not_followed(tmp_path):
 def test_a_failed_write_is_retried_on_the_next_apply(tmp_path, monkeypatch, capsys):
     req = _request(tmp_path)
     monkeypatch.setattr(
-        tempfile,
-        "mkstemp",
-        lambda **kw: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
+        state_file,
+        "_create_temp",
+        lambda *a: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
     )
     req.apply(_config({"version": "1.25.0"}))
     assert "cannot write" in capsys.readouterr().out

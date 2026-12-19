@@ -542,3 +542,87 @@ def test_a_replaced_token_keeps_its_protected_acl_on_windows(tmp_path):
     assert _dacl(token) == before
     with open(token, "rb") as f:
         assert f.read() == b"new"
+
+
+# --- the temp file's creation is bounded -------------------------------------
+
+
+def _counting_open(error):
+    calls = []
+
+    def fake_open(path, flags, mode=0o777, *args, **kwargs):
+        calls.append(path)
+        raise error
+
+    return fake_open, calls
+
+
+# Value: protects=a write the directory refuses fails at once, on every OS;
+#   fails_when=the temp file goes back to tempfile.mkstemp, which on Windows
+#   retries a PermissionError while the directory exists up to TMP_MAX (2**31
+#   there): a TOKEN swap in a config directory the account may not create
+#   files in spun the synchronizer thread, the agent's only sender (the
+#   Windows CI of #427 hung on test_swap_token_permission_error);
+#   why_new=no test refused the temp file's creation; seam=os.open in
+#   state_file; no_claim=a real Windows ACL.
+@pytest.mark.parametrize("temp_name", [None, "fixed.tmp"])
+def test_a_refused_create_fails_the_write_at_once(tmp_path, temp_name):
+    fake_open, calls = _counting_open(PermissionError(errno.EACCES, "denied"))
+    target = tmp_path / "TOKEN"
+    target.write_bytes(b"old")
+    with patch.object(state_file.os, "open", fake_open), pytest.raises(PermissionError):
+        state_file.replace_file(str(target), b"new", temp_name=temp_name)
+    assert len(calls) == 1
+    assert target.read_bytes() == b"old"
+
+
+def test_taken_names_are_tried_a_bounded_number_of_times(tmp_path):
+    fake_open, calls = _counting_open(FileExistsError(errno.EEXIST, "exists"))
+    target = tmp_path / "TOKEN"
+    with patch.object(state_file.os, "open", fake_open), pytest.raises(
+        FileExistsError, match="no free temp file name"
+    ):
+        state_file.replace_file(str(target), b"new")
+    assert len(calls) == state_file.TEMP_ATTEMPTS
+    assert len(set(calls)) == state_file.TEMP_ATTEMPTS
+    assert not target.exists()
+
+
+def test_a_taken_name_is_followed_by_another(tmp_path):
+    real_open = os.open
+    calls = []
+
+    def once_taken(path, flags, mode=0o777, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileExistsError(errno.EEXIST, "exists")
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    target = tmp_path / "TOKEN"
+    with patch.object(state_file.os, "open", once_taken):
+        state_file.replace_file(str(target), b"new")
+    assert target.read_bytes() == b"new"
+    assert len(calls) == 2
+    assert os.listdir(tmp_path) == ["TOKEN"]
+
+
+# Value: protects=the reason the helper does not use tempfile.mkstemp, kept
+#   true on every runner; fails_when=CPython stops retrying a PermissionError
+#   on Windows (the comment in _create_temp would then be stale) or the helper
+#   goes back to mkstemp; why_new=the test above cannot show the loop off
+#   Windows; seam=os.name set to "nt" and TMP_MAX lowered for the call;
+#   no_claim=a real Windows directory.
+def test_mkstemp_would_retry_a_refused_create_on_windows(tmp_path):
+    import tempfile
+
+    fake_open, calls = _counting_open(PermissionError(errno.EACCES, "denied"))
+    with patch.object(os, "name", "nt"), patch.object(
+        tempfile, "TMP_MAX", 50
+    ), patch.object(os, "open", fake_open):
+        with pytest.raises(FileExistsError):
+            tempfile.mkstemp(prefix=".TOKEN.fivenines-tmp.", dir=str(tmp_path))
+        assert len(calls) == 50
+        del calls[:]
+        with pytest.raises(PermissionError):
+            state_file.replace_file(str(tmp_path / "TOKEN"), b"new")
+        assert len(calls) == 1
