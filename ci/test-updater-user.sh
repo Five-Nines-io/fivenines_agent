@@ -478,9 +478,25 @@ run_updater
 check "a dead holder's lock is taken over: the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ]"
 
 echo "=== a crash at each journal phase, reconciled by the next run ==="
+# A holder killed and not reaped yet (a zombie) holds nothing: its parent
+# here execs a sleep that never waits for it.
+# (A foreground command in that shell would reap it: the exec comes first.)
+sh -c 'sleep 1 & echo "$!" > "$1/zpid"; exec sleep 120' sh "$SBX" < /dev/null > /dev/null 2>&1 &
+ZPARENT=$!
+sleep 3
+ZPID=$(cat "$SBX/zpid")
+ZSTAT=$(sed 's/.*) //' "/proc/$ZPID/stat" 2> /dev/null)
+ln -s "$ZPID:$(printf '%s\n' "$ZSTAT" | cut -d' ' -f20)" "$INST/updater.lock"
 : > "$SBX/crash_at_staged"
 request 1.44.0
 run_updater
+check "a zombie's lock is taken over" "[ \"\${ZSTAT%% *}\" = Z ] && [ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" != '$ZPID' ]"
+kill "$ZPARENT" 2> /dev/null
+wait "$ZPARENT" 2> /dev/null
+# Left by a failed takeover, the zombie's lock would hold every check below.
+if [ "$(readlink "$INST/updater.lock" 2> /dev/null | cut -d: -f1)" = "$ZPID" ]; then
+    rm -f "$INST/updater.lock"
+fi
 check "crash at staged: the run died there, one agent on 1.32.0" "grep -q '^phase=staged' '$INST/updater/journal' && live_is 1.32.0"
 run_updater
 check "crash at staged: the next run installs it, taking the dead run's lock" "live_is 1.44.0 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L '$INST/updater.lock' ]"

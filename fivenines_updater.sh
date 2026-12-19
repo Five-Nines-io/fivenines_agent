@@ -1254,6 +1254,19 @@ keep_lock() {
     kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
     SETUP_LOCK="$kl_out"
     LOCK_HELD=0
+    # Free, the lock may have been another run's meanwhile (it took over the
+    # dead installer's, resumed the transaction, ended): the journal must
+    # still be the one this run wrote, or this run's view is stale.
+    kl_journal="${STATE_DIR}/journal"
+    if [ "$(kv "$kl_journal" phase)" != "$J_PHASE" ] || [ "$(kv "$kl_journal" target)" != "$J_TARGET" ] \
+        || [ "$(kv "$kl_journal" dir)" != "$J_DIR" ] || [ "$(kv "$kl_journal" finished)" != "$J_FINISHED" ] \
+        || [ "$(kv "$kl_journal" deadline_uptime)" != "$J_DEADLINE" ]; then
+        if [ "$(readlink "$kl_out" 2> /dev/null)" = "$LOCK_ME" ]; then
+            rm -f "$kl_out"
+        fi
+        SETUP_LOCK=""
+        return 1
+    fi
     log "the installer that held the installation's lock is gone: this run holds it now"
     return 0
 }
@@ -2988,8 +3001,8 @@ set_enabled() {
 # when there is work, so the next run could be far off). Only its enabled
 # line changes; last_run stays the last run's. A status that is not a
 # regular file of this installation's (in an updater/ the updater made, its
-# marker there) is left to the next run, and so is the status while the
-# installation's lock is there: the run holding it writes it (it reads the
+# marker there) is left to the next run, and so is the status while a live
+# process holds the installation's lock: that run writes it (it reads the
 # veto as it writes), and taking the lock here could make a --lock-held run
 # whose installer is gone take this for a run resuming its transaction and
 # end. A run starting between the check and the write is the window left.
@@ -3002,7 +3015,9 @@ refresh_status_enabled() {
     fi
     # Before prepare_user: the owner updater_enabled checks the file for.
     OWNER_UID=$(id -u) || return 0
-    if [ -L "${INSTALL_DIR}/updater.lock" ]; then
+    rse_holder=$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)
+    if [ -n "$rse_holder" ] \
+        && [ "${rse_holder%%:*}:$(proc_start "${rse_holder%%:*}")" = "$rse_holder" ]; then
         return 0
     fi
     rse_on=1
@@ -3061,7 +3076,12 @@ user_lock_script() {
     cat << 'USER_LOCK_EOF'
 lock_path="$1/updater.lock"
 lock_start() {
-    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in

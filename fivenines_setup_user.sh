@@ -1261,7 +1261,12 @@ user_lock_script() {
     cat << 'USER_LOCK_EOF'
 lock_path="$1/updater.lock"
 lock_start() {
-    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
@@ -1571,6 +1576,11 @@ updater_left_work() {
     fi
     # Not a regular file (a FIFO would hold grep), or unreadable: open.
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
+        return 0
+    fi
+    # A NUL, which the shell drops from what it reads and the agent keeps:
+    # damaged, counted as open.
+    if [ "$(tr -d '\000' < "$ulw_journal" | wc -c)" != "$(wc -c < "$ulw_journal")" ]; then
         return 0
     fi
     # sed, not grep: GNU grep reads a journal holding a NUL as binary and

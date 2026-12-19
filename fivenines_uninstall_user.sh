@@ -128,6 +128,93 @@ lock_holder() {
     printf '%s' "$lh_pid"
 }
 
+# The installation's lock (the user updater's and the installers'):
+# identical in fivenines_updater.sh and both user installers
+# (ci/build-scripts.sh). Taken once the updater holding it is ended, so no
+# installer starts on what this run removes.
+user_lock_script() {
+    cat << 'USER_LOCK_EOF'
+lock_path="$1/updater.lock"
+lock_start() {
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+}
+lock_me="$2:$(lock_start "$2")"
+case "$lock_me" in
+    *:)
+        printf 'unknown %s\n' "$lock_path"
+        exit 1
+        ;;
+esac
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_holder=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_holder" in
+        "")
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9:]* | :* | *: | *:*:*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] \
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
+                if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                    if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
+                        if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                            rm -f "$lock_path"
+                        fi
+                        rm -f "$lock_path.takeover"
+                    fi
+                    continue
+                fi
+            fi
+            ;;
+    esac
+    lock_pid=${lock_holder%%:*}
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+USER_LOCK_EOF
+}
+
+take_installation_lock() {
+    til_rc=0
+    til_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || til_rc=$?
+    til_out=$(printf '%s\n' "$til_out" | tail -n 1)
+    if [ "$til_rc" -ne 0 ]; then
+        case "$til_out" in
+            [0-9]*" /"*)
+                print_warning "Another fivenines installer, or the automatic updater, works on this installation (PID ${til_out%% *}): wait for it to end and re-run. If none runs, remove ${til_out#* } (and ${til_out#* }.takeover, if there is one)."
+                ;;
+            *)
+                print_warning "Could not take the installation's lock ${til_out##* }: something other than a lock is there. Remove it and re-run."
+                ;;
+        esac
+        exit 1
+    fi
+}
+
 # The user updater holding the lock is ended (its process group: the agent
 # starts it as a session of its own) before the agent is stopped, or it
 # would start the agent again; an installer holding it makes this run stop.
@@ -187,6 +274,8 @@ kill_installation_agents() {
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   stop_user_updater
+  # Removed with the installation's files (updater.lock).
+  take_installation_lock
   echo "Stopping agent..."
   if [ -f "$INSTALL_DIR/stop.sh" ]; then
       sh "$INSTALL_DIR/stop.sh" 2>/dev/null || true

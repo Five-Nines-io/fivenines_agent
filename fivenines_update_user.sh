@@ -991,7 +991,12 @@ user_lock_script() {
     cat << 'USER_LOCK_EOF'
 lock_path="$1/updater.lock"
 lock_start() {
-    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
@@ -1303,6 +1308,11 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
+    # A NUL, which the shell drops from what it reads and the agent keeps:
+    # damaged, counted as open.
+    if [ "$(tr -d '\000' < "$ulw_journal" | wc -c)" != "$(wc -c < "$ulw_journal")" ]; then
+        return 0
+    fi
     # sed, not grep: GNU grep reads a journal holding a NUL as binary and
     # prints no line, a match or not. A read that fails counts as open.
     ulw_values=$(LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null) \
@@ -1456,12 +1466,20 @@ if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
     exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Nothing was changed and the agent is still running."
 fi
 
-# start.sh, with the signals this window ignores put back: the agent never
-# inherits them ignored.
+# start.sh, with the signals this window ignores put back (the agent never
+# inherits them ignored), in a session of its own where setsid exists: a
+# signal to this run's process group can no longer end it before it has
+# started the agent.
 start_installation() {
+    if command -v setsid > /dev/null 2>&1; then
+        si_setsid=setsid
+    else
+        si_setsid=""
+    fi
     (
         trap - INT TERM HUP PIPE
-        exec sh "$INSTALL_DIR/start.sh"
+        # shellcheck disable=SC2086 # setsid, or nothing
+        exec $si_setsid sh "$INSTALL_DIR/start.sh"
     ) || return 1
 }
 
@@ -1481,7 +1499,11 @@ fallback_failed() {
 put_back_previous() {
     if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
-        mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
+        # A partial tree rm could not remove would take .old inside it.
+        if [ -e "$INSTALL_DIR/$BINARY_NAME" ] || [ -L "$INSTALL_DIR/$BINARY_NAME" ] \
+            || ! mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME"; then
+            exit_with_error "$1, and the previous agent could not be put back: it is in $INSTALL_DIR/${BINARY_NAME}.old. Remove $INSTALL_DIR/$BINARY_NAME, rename it back and run $INSTALL_DIR/start.sh."
+        fi
         if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
             start_installation || true
         fi

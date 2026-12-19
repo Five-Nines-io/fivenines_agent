@@ -198,6 +198,18 @@ for script in fivenines_setup_user.sh fivenines_update_user.sh; do
         echo "OK: user_lock_script() matches across fivenines_updater.sh / $script"
     fi
 done
+# The user uninstaller takes the same lock before it removes anything.
+A_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_updater.sh")
+B_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_uninstall_user.sh")
+if [ -z "$A_COPY" ] || [ -z "$B_COPY" ]; then
+    echo "MISSING: user_lock_script() in fivenines_updater.sh or fivenines_uninstall_user.sh"
+    ERRORS=$((ERRORS + 1))
+elif [ "$A_COPY" != "$B_COPY" ]; then
+    echo "WARNING: user_lock_script() differs between fivenines_updater.sh and fivenines_uninstall_user.sh"
+    ERRORS=$((ERRORS + 1))
+else
+    echo "OK: user_lock_script() matches across fivenines_updater.sh / fivenines_uninstall_user.sh"
+fi
 for func in stop_installation_agents acquire_user_lock release_user_lock write_start_script \
     point_current active_user_updater_version updater_made install_user_updater_files \
     restore_user_updater_files updater_left_work run_user_updater; do
