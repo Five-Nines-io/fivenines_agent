@@ -395,7 +395,9 @@ def user_install_dir(executable=None):
     """
     if is_windows() or (executable is None and not getattr(sys, "frozen", False)):
         return None
-    tree = os.path.dirname(os.path.dirname(os.path.realpath(executable or sys.executable)))
+    tree = os.path.dirname(
+        os.path.dirname(os.path.realpath(executable or sys.executable))
+    )
     candidates = [tree]
     if os.path.basename(os.path.dirname(tree)) == "releases":
         candidates.insert(0, os.path.dirname(os.path.dirname(tree)))

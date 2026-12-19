@@ -817,7 +817,9 @@ def _user_install(tmp_path, layout="releases"):
     (install / "fivenines_updater.sh").write_text("#!/bin/sh\n")
     (install / "start.sh").write_text("#!/bin/sh\n")
     if layout == "releases":
-        tree = install / "releases" / "1.30.0-0123456789ab" / "fivenines-agent-linux-amd64"
+        tree = (
+            install / "releases" / "1.30.0-0123456789ab" / "fivenines-agent-linux-amd64"
+        )
     else:
         tree = install / "fivenines-agent-linux-amd64"
     tree.mkdir(parents=True)
@@ -1011,19 +1013,25 @@ def test_user_updater_log_cannot_be_opened(tmp_path, monkeypatch):
 
 def test_user_updater_log_is_rotated(tmp_path, monkeypatch):
     updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
-    (tmp_path / "updater.log").write_bytes(b"x" * (agent_update.USER_UPDATER_LOG_MAX + 1))
+    (tmp_path / "updater.log").write_bytes(
+        b"x" * (agent_update.USER_UPDATER_LOG_MAX + 1)
+    )
     assert updater.poll(True) is True
-    assert (tmp_path / "updater.log.1").stat().st_size > agent_update.USER_UPDATER_LOG_MAX
+    assert (
+        tmp_path / "updater.log.1"
+    ).stat().st_size > agent_update.USER_UPDATER_LOG_MAX
     assert (tmp_path / "updater.log").stat().st_size == 0
 
 
 def test_status_path_of_a_user_installation(monkeypatch):
     monkeypatch.setattr(agent_update, "is_windows", lambda: False)
-    assert agent_update.status_path("/home/u/.config/fivenines_agent", "/home/u/inst") == (
-        os.path.join("/home/u/inst", "updater", "status")
-    )
+    assert agent_update.status_path(
+        "/home/u/.config/fivenines_agent", "/home/u/inst"
+    ) == (os.path.join("/home/u/inst", "updater", "status"))
     # The system installation's config directory reads the system updater's.
-    assert agent_update.status_path("/etc/fivenines_agent", "/home/u/inst") == LINUX_STATUS
+    assert (
+        agent_update.status_path("/etc/fivenines_agent", "/home/u/inst") == LINUX_STATUS
+    )
 
 
 def test_request_apply_says_when_it_wrote(tmp_path):
