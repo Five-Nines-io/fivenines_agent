@@ -54,23 +54,28 @@ _CREDENTIAL_LABELS = (
 )
 _BLANKS = r"(?:\s|\\+[tnr](?!\w))*"
 _LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
-# A value stops before the next credential label and its separator:
-# a quote that only looks like an opening one (`msg="missing password:"
-# token="..."`) must not take the next credential's label with it.
+# A bare value stops before the next credential label and its separator
+# (`password"=token: ...`), which keeps its own value masked.
 _NEXT_CREDENTIAL = r"(?=\b(?:" + _CREDENTIAL_LABELS + r")\b" + _LABEL_SEPARATOR + ")"
+_OPENS = r"(?![\s,;}\]]|\Z)"
 
 
 def _quoted_value(quote, run):
     """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
-    included, up to its closing quote, the next credential label
-    (`_NEXT_CREDENTIAL`) or the text's end.
+    included, up to its closing quote or the text's end. A quote that a
+    blank, `,`, `;`, `}`, `]` or the text's end follows opens no value
+    (`_OPENS`): it closes the string around the label (`msg="missing
+    password:" error=EIO`), and read as an opening quote it would take the
+    rest of the text with it.
 
     Opened with a bare quote, it closes on a bare quote that no backslash
-    precedes: a run of backslashes and the character after it, a quote or a
-    newline included, is read as one escape whatever the run's length, since
-    a value written twice with different escapes (a JSON document inside a
-    Python repr: `\\\\"`) cannot be told from a literal backslash; that
-    over-redaction is the safe side.
+    precedes, or on one after an even run of backslashes (a literal
+    backslash ending the value) when a blank, `,`, `;`, `}`, `]` or the
+    text's end follows (`literal`). Any other run of backslashes and the
+    character after it, a quote or a newline included, is one escape: a
+    value written twice with different escapes (a JSON document inside a
+    Python repr: `\\\\"` inside the value) cannot be told from a literal
+    backslash, and that over-redaction is the safe side.
 
     Opened with a run of N backslashes and a quote (JSON quoted inside a
     string: N = 1, quoted twice: N = 3, ...), it closes on a quote after a
@@ -86,13 +91,14 @@ def _quoted_value(quote, run):
     watchdog-bounded loop.
     """
     q = quote
-    stop = _NEXT_CREDENTIAL
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
+    literal = rf"(?:\\\\)+{q}(?=[\s,;}}\]]|\Z)"
     return (
-        rf"(?P<{run}>\\+){q}"
-        rf"(?:(?!{stop})[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
-        rf"(?:{closing}|{q}|{stop}|\\*\Z)"
-        rf"|{q}(?:(?!{stop})[^{q}\\]|\\+(?:[^\\]|\Z))*(?:{q}|{stop}|\Z)"
+        rf"(?P<{run}>\\+){q}{_OPENS}"
+        rf"(?:[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
+        rf"(?:{closing}|{q}|\\*\Z)"
+        rf"|{q}{_OPENS}(?:[^{q}\\]|(?!{literal})\\+(?:[^\\]|\Z))*"
+        rf"(?:{q}|{literal}|\Z)"
     )
 
 
@@ -122,20 +128,26 @@ _REDACTIONS = [
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     # generic secret assignment: key=value / key: value, the key also quoted
     # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
-    # inside a string). A quoted value goes WHOLE (see _quoted_value), a bare
-    # one up to a blank or a quote, as before; either stops before the next
-    # credential label and its separator (_NEXT_CREDENTIAL).
+    # inside a string). A quoted value goes WHOLE (see _quoted_value), with
+    # what is glued to its closing quote up to a blank, a quote or a field
+    # separator (`'pwd='S7Q`: that quote closed nothing), a bare one (after a
+    # quote that opens no value, as before) up to a blank or a quote; both
+    # stop before the next credential label and its separator
+    # (_NEXT_CREDENTIAL).
     (
         re.compile(
             r"(?i)\b("
             + _CREDENTIAL_LABELS
             + r")\b"
             + _LABEL_SEPARATOR
-            + r"(?:"
+            + r"(?:(?:"
             + _quoted_value('"', "dq")
             + "|"
             + _quoted_value("'", "sq")
-            + r"|(?:(?!"
+            + r")(?:(?!"
+            + _NEXT_CREDENTIAL
+            + r")[^\s\"',;}\]])*"
+            + r"|[\"']?(?:(?!"
             + _NEXT_CREDENTIAL
             + r")[^\s\"'])+)"
         ),

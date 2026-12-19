@@ -566,9 +566,12 @@ def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote
 @pytest.mark.parametrize(
     "text, value",
     [
-        # A quote that only looks like an opening one: the value stops before
-        # the next credential label, which keeps its own value masked.
+        # A quote that closes a string around the label opens no value: the
+        # next credential keeps its own value masked.
         ('msg="missing password:" token="Hq4Tz8Wp"', "Hq4Tz8Wp"),
+        # What is glued to a closing quote goes with the value: that quote
+        # closed nothing.
+        ("pwd\\t:'pwd='S7Qx msg", "S7Qx"),
         # A bare value does not take the next credential label either.
         ('password"=token: Vn3Kc7Rm', "Vn3Kc7Rm"),
         # The escaped tab of a nested JSON document stands between them.
@@ -600,6 +603,43 @@ def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token
 
     assert fingerprint(template % "disk full") != fingerprint(
         template % "permission denied"
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A quote followed by a blank, a separator or the end opens no value.
+        ('msg="missing password:" error=EIO', 'msg="missing password:" error=EIO'),
+        ('{"m": "bad token", "e": 1}', '{"m": "bad token", "e": 1}'),
+        # An escaped backslash before a closing quote is no escaped quote.
+        ('token="abc\\\\" error=EIO', "token=[REDACTED] error=EIO"),
+        # A label inside a quoted value is part of the value.
+        ('token="token:sample" error=expired', "token=[REDACTED] error=expired"),
+    ],
+)
+def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, other",
+    [
+        ('msg="missing password:" error=EIO', 'msg="missing password:" error=EBUSY'),
+        ('token="abc\\\\" error=EIO', 'token="abc\\\\" error=EBUSY'),
+    ],
+)
+def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
+    from fivenines_agent.logs import fingerprint
+
+    assert fingerprint(text) != fingerprint(other)
+
+
+def test_redact_gives_a_value_holding_a_label_one_fingerprint():
+    from fivenines_agent.logs import fingerprint
+
+    assert fingerprint('token="token:sample" error=expired') == fingerprint(
+        'token="sample" error=expired'
     )
 
 
@@ -637,6 +677,9 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         'token="' + "token " * 30000,
         'password="' + ("token" + " " * 50) * 3000,
         ("pwd" + "\\t" * 500 + " ") * 300,
+        ("pwd='a'") * 40000,
+        ('token:"' + "x" * 50 + '"y') * 3000,
+        'p="' + '\\"' * 100000,
     ],
 )
 def test_redact_stays_linear_on_quoted_keys(text):
