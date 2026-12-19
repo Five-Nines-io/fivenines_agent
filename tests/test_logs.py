@@ -771,6 +771,9 @@ def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
     # A bare key's closing quote stays, as on main, whatever the value
     # starts with.
     assert short == redact('login token="_abc" rejected')
+    # Also when the rest of the value is not read (a period after it).
+    assert redact('login failed token="ab12".') == redact('login failed token="_b12".')
+    assert redact('token="cut error=EIO') == "token=[REDACTED] error=EIO"
     assert short == 'login token=[REDACTED]" rejected'
 
 
@@ -823,6 +826,18 @@ def test_redact_reads_escaped_values_of_three_depths_in_linear_time():
     assert redact(text) == text
 
 
+def test_redact_reads_a_list_of_quoted_labels_in_linear_time():
+    """Quoted labels with no assignment after them (a JSON list of field
+    names) do not run the lookbehinds of a quoted key's context."""
+    import time as time_module
+
+    text = json.dumps({"fields": ["pwd", "token"] * 250000})
+    start = time_module.monotonic()
+    out = redact(text)
+    assert time_module.monotonic() - start < 2
+    assert out == text
+
+
 def test_redact_masks_the_first_word_of_a_quoted_value_not_closed():
     assert redact('{"authorization":"Wq4 zRt8') == '{"authorization=[REDACTED] zRt8'
     assert redact('{"pwd":"a b\\\nc"}') == '{"pwd=[REDACTED] b\\\nc"}'
@@ -837,7 +852,7 @@ def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
     Python repr)."""
     assert redact('token="abc\\\\" error="EIO"') == 'token=[REDACTED]" error="EIO"'
     assert redact('token="abc\\\\" error=EIO') == 'token=[REDACTED]" error=EIO'
-    assert redact("password='a\\'b c' user=1") == "password='[REDACTED]'b c' user=1"
+    assert redact("password='a\\'b c' user=1") == "password=[REDACTED]'b c' user=1"
     out = redact(repr({"msg": json.dumps({"password": 'left" right'})}))
     assert "right" not in out
 

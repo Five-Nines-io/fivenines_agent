@@ -70,10 +70,16 @@ _KEY_CONTEXT = (
     )
     + ")"
 )
-# The first lookbehind checks the two characters every shape ends with, so
-# the others run only where one of them can match.
+# The lookahead first checks that an assignment follows the label, then the
+# first lookbehind the two characters every shape ends with, so the others
+# run only where both can match (a JSON list of quoted labels, `["pwd",
+# "pwd", ...]`, otherwise cost every lookbehind at each of them).
 _QUOTED_KEY = (
-    r"(?<=[{,\s\\][\"'])"
+    r"(?=(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b\\*[\"']"
+    + _BLANKS
+    + r"[=:])(?<=[{,\s\\][\"'])"
     + _KEY_CONTEXT
     + r"(?:"
     + _CREDENTIAL_LABELS
@@ -217,7 +223,8 @@ _REDACTIONS = [
     #   (`password="[REDACTED] words"`), only when its closing quote comes
     #   before a backslash, the other quote (the value may sit in a string in
     #   that quote: `{"msg":"token='cut...","error":"EIO"}`) and the line's
-    #   end, so `token="cut error=EIO` reads as it always did;
+    #   end; else only the quote the generic rule kept is dropped, so
+    #   `token="cut error=EIO` reads as it always did;
     # - a value behind an escaped quote after a bare key
     #   (`{"msg":"password=\"two words\""}`), when a letter or a digit
     #   follows the quote;
@@ -235,9 +242,9 @@ _REDACTIONS = [
             + r")\b(?:=(?:\"\[REDACTED\]"
             + r"(?:"
             + _rest_of_value('"', "'", escapes=False)
-            + r")|'\[REDACTED\](?:"
+            + r")?|'\[REDACTED\](?:"
             + _rest_of_value("'", '"', escapes=False)
-            + r"))|\s*[=:]\s*(?:"
+            + r")?)|\s*[=:]\s*(?:"
             + _escaped_value('"', "bare_dq", "'")
             + "|"
             + _escaped_value("'", "bare_sq", '"')
