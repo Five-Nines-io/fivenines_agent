@@ -274,9 +274,16 @@ Consistency Policy : bitmap
 @pytest.fixture(autouse=True)
 def _arrays_have_nodes(monkeypatch):
     """Every array /proc/mdstat lists has its /dev node unless a test says
-    otherwise (the runner has no /dev/md*), and no failure is remembered."""
-    monkeypatch.setattr(raid_storage.os.path, "exists", lambda path: True)
+    otherwise (the runner has no /dev/md*), and no read or failure is
+    remembered."""
+    monkeypatch.setattr(raid_storage, "_has_node", lambda device: True)
     monkeypatch.setattr(raid_storage, "_last_failure", {})
+    monkeypatch.setattr(raid_storage, "_read_arrays", set())
+    monkeypatch.setattr(raid_storage, "_refused_arrays", set())
+
+
+# The real lookup, which the autouse fixture above replaces.
+HAS_NODE = raid_storage._has_node
 
 
 def _completed(stdout):
@@ -718,11 +725,11 @@ def test_an_array_without_a_device_node_is_not_read(clock, monkeypatch):
     running mdadm, as before #329, so a container ships [] rather than
     null; fails_when=mdadm runs on a node that is not there and the
     collection fails on every tick; why_new=lead decision on #329;
-    seam=os.path.exists; no_claim=a real container."""
+    seam=_has_node; no_claim=a real container."""
     monkeypatch.setattr(
         raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
     )
-    monkeypatch.setattr(raid_storage.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(raid_storage, "_has_node", lambda device: False)
     monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
     monkeypatch.setattr(raid_storage, "log", MagicMock())
     run = MagicMock()
@@ -733,16 +740,22 @@ def test_an_array_without_a_device_node_is_not_read(clock, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "content", ["", "md0 : active raid1 sda1[0] sdb1[1]\n"], ids=["empty", "cut"]
+    "content",
+    [
+        "",
+        "md0 : active raid1 sda1[0] sdb1[1]\n",
+        "Personalities : [raid1]\n",
+        MDSTAT.split("unused devices")[0],
+    ],
+    ids=["empty", "no header", "header only", "cut before its footer"],
 )
-def test_an_mdstat_without_its_header_fails_the_collection(
-    clock, monkeypatch, content
-):
-    """Value: protects=a /proc/mdstat read that does not start with the
-    Personalities line the md driver always writes first (empty, cut) fails
-    the collection; fails_when=it reads as the arrays it shows, [] when
-    empty, and the server deletes the arrays it does not name; why_new=the
-    Codex review of #329; seam=open; no_claim=a real cut read."""
+def test_an_incomplete_mdstat_fails_the_collection(clock, monkeypatch, content):
+    """Value: protects=a /proc/mdstat read without the Personalities line
+    the md driver always writes first or the unused devices line it always
+    writes last (empty, cut) fails the collection; fails_when=it reads as
+    the arrays it shows, [] when empty or header-only, and the server
+    deletes the arrays it does not name; why_new=the Codex reviews of #329;
+    seam=open; no_claim=a real cut read."""
     monkeypatch.setattr(
         raid_storage, "open", mock_open(read_data=content), raising=False
     )
@@ -750,3 +763,92 @@ def test_an_mdstat_without_its_header_fails_the_collection(
 
     with pytest.raises(ValueError):
         raid_storage.raid_storage_health()
+
+
+def test_has_node_tells_a_missing_node_from_an_unreadable_one(tmp_path):
+    """Value: protects=only a node that is not there reads as no node; any
+    other error (EACCES on /dev) raises, so the array is never left out on
+    a lookup that failed; fails_when=os.path.exists-style lookups read every
+    error as absent and the server deletes the array; why_new=the Codex
+    review of #329; seam=os.stat; no_claim=a real /dev."""
+    present = tmp_path / "md0"
+    present.write_text("")
+    assert HAS_NODE(str(present)) is True
+    assert HAS_NODE(str(tmp_path / "md1")) is False
+    with patch.object(raid_storage.os, "stat", side_effect=PermissionError):
+        with pytest.raises(PermissionError):
+            HAS_NODE(str(present))
+
+
+def test_an_array_read_before_is_never_left_out(clock, monkeypatch):
+    """Value: protects=an array this process has read (the server holds it)
+    fails the collection when sudo later refuses its read (a rule removed,
+    an sssd backend down) or its node goes, instead of being left out and
+    deleted; an array never read is still left out; fails_when=a refusal or
+    a missing node drops an array the server stores, and its raid_status
+    incident is resolved; why_new=the review of #329; seam=run_privileged,
+    _has_node; no_claim=none beyond protects."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    log = MagicMock()
+    monkeypatch.setattr(raid_storage, "log", log)
+    refused = set()
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1] in refused:
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    assert len(raid_storage.raid_storage_health()) == 2
+
+    refused.add("/dev/md127")
+    raid_storage._cache._entries.clear()
+    with pytest.raises(subprocess.CalledProcessError):
+        raid_storage.raid_storage_health()
+    assert "it was read before" in log.call_args.args[0]
+
+    refused.clear()
+    monkeypatch.setattr(raid_storage, "_has_node", lambda d: d != "/dev/md127")
+    raid_storage._cache._entries.clear()
+    with pytest.raises(FileNotFoundError):
+        raid_storage.raid_storage_health()
+    assert log.call_args.args[1] == "error"
+
+
+@pytest.mark.parametrize("node", [True, False], ids=["refused", "and no node"])
+def test_sudo_refusing_every_array_fails_the_collection(clock, monkeypatch, node):
+    """Value: protects=when sudo refuses every array it is asked to read
+    and none is read (a policy backend down after a restart), the
+    collection fails rather than ship [], which the server reads as no
+    array; an array without a node beside them changes nothing; a read that
+    works again forgets the refusal; fails_when=[] ships and every stored
+    array is deleted; why_new=the review of #329; seam=run_privileged;
+    no_claim=none beyond protects."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(
+        raid_storage, "_has_node", lambda d: node or d != "/dev/md0"
+    )
+    refusing = True
+
+    def fake_run(cmd, **kwargs):
+        if refusing:
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[1])
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    with pytest.raises(PermissionError):
+        raid_storage.raid_storage_health()
+
+    refusing = False
+    raid_storage._cache._entries.clear()
+    assert len(raid_storage.raid_storage_health()) == (2 if node else 1)
+    assert raid_storage._refused_arrays == set()

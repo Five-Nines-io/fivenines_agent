@@ -432,10 +432,11 @@ NVME_ATTRIBUTE_NAMES = {
 #   controller, "Smartctl open device: /dev/sdb failed: No such device");
 # - no_smart_data: smartctl ran and printed no SMART data section (a USB
 #   bridge it does not know, a device without SMART), or printed one but no
-#   verdict, because a SMART command failed (exit status bit 1 or 2), or
-#   smartctl's own "UNKNOWN!" ("SMART Status, Attributes and Thresholds
+#   verdict, because a SMART command failed (exit status bit 2) or smartctl
+#   printed its own "UNKNOWN!" ("SMART Status, Attributes and Thresholds
 #   cannot be read", ataprint.cpp): a dying disk's typical answers. Shipped
-#   as a verdict, UNKNOWN! would replace a stored FAILED.
+#   as a verdict, UNKNOWN! would replace a stored FAILED. Such a read with
+#   exit status bit 1 is open_failed, as above.
 # A read whose smartctl a signal ended (a negative exit status, the OOM
 # killer) is the agent's own failure, not the disk's: name alone.
 # A disk the pass deadline left unread, and a MegaRAID or PERC virtual disk
@@ -1111,11 +1112,13 @@ class _JbodPairs:
         twin = entry.get(self.pairs[sd], {"device": sd})
         # A path read this pass (not merely its name, or a read_error, #252):
         # the disk was read through the other path when only it was. Read
-        # through neither, the entry carries a path's read_error, if any.
+        # through neither, the entry carries a path's read_error, if any,
+        # that of a failed read which still printed data first.
         paths = (entry[sd], twin)
+        failed = [e for e in paths if "read_error" in e]
         base = next(
             (e for e in paths if len(e) > 1 and "read_error" not in e),
-            next((e for e in paths if "read_error" in e), entry[sd]),
+            next((e for e in failed if len(e) > 2), next(iter(failed), entry[sd])),
         )
         self.known.add(sd)
         merged = {**base, "device": sd}
@@ -1437,14 +1440,15 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
 
         if facts is not None:
             facts.update(read_facts)
-        if "smart_overall_health" not in results and found_section and (
+        if _verdict(results) is None and found_section and (
             unknown_verdict
             or proc_result.returncode
             & (SMARTCTL_OPEN_FAILED_BIT | SMARTCTL_COMMAND_FAILED_BIT)
         ):
-            # A data section with no verdict, smartctl saying a command
-            # failed or that it cannot read one: the read failed, whatever
-            # else it printed (kept).
+            # A data section with no verdict (none, or a blank one),
+            # smartctl saying a command failed or that it cannot read one:
+            # the read failed, whatever else it printed (kept).
+            results.pop("smart_overall_health", None)
             results["read_error"] = _read_failure(device, proc_result)
         else:
             _last_failed_read.pop(device.name, None)

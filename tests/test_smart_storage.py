@@ -4623,6 +4623,31 @@ def test_a_merged_disk_read_through_neither_path_carries_the_failed_read(
     }
 
 
+def test_a_merged_disk_both_of_whose_reads_failed_keeps_what_one_read(
+    monkeypatch,
+):
+    """Value: protects=a JBOD disk (#385) whose /dev/sdb read failed bare
+    and whose read through the controller failed too but still printed data
+    (UNKNOWN!, its temperature) ships that read: its read_error and its
+    temperature, beside the remembered verdict; fails_when=the first failed
+    path is taken whatever it holds and the temperature the controller read
+    is dropped; why_new=the Codex review of #252; seam=run_privileged;
+    no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    assert [name for name, _ in host.run()] == JBOD_NAMES
+
+    unknown = SATA_TWIN.replace(
+        "self-assessment test result: PASSED",
+        "self-assessment test result: UNKNOWN!",
+    )
+    host.run(_jbod_reads(sdb=READ_FAILED, m0=unknown))
+
+    assert host.entries[1]["device"] == "sdb"
+    assert host.entries[1]["read_error"] == "no_smart_data"
+    assert host.entries[1]["temperature_celsius"] == 27
+    assert host.entries[1]["smart_overall_health"] == "PASSED"
+
+
 # --- Failed reads that printed a data section, signals, log noise --------
 
 ATA_STATUS_FAILED = (
@@ -4672,20 +4697,37 @@ ATA_READ_DATA_FAILED = (
             },
         ),
         (
+            0x04,
+            ATA_READ_DATA_FAILED
+            + "SMART overall-health self-assessment test result:   \n",
+            {
+                "device": "sdb",
+                "device_type": "ata",
+                "temperature_celsius": 33,
+                "read_error": "no_smart_data",
+            },
+        ),
+        (
             0,
             ATA_READ_DATA_FAILED,
             {"device": "sdb", "device_type": "ata", "temperature_celsius": 33},
         ),
     ],
-    ids=["unknown verdict", "command failed", "open failed", "no verdict, exit 0"],
+    ids=[
+        "unknown verdict",
+        "command failed",
+        "open failed",
+        "blank verdict, command failed",
+        "no verdict, exit 0",
+    ],
 )
 def test_a_data_section_without_a_verdict_is_a_failed_read(
     monkeypatch, returncode, stdout, expected
 ):
     """Value: protects=a read that printed the SMART data section but no
-    verdict, smartctl saying a command failed (exit bit 1 or 2) or that it
-    cannot read one (UNKNOWN!), ships read_error beside what it did read,
-    never a verdict; one with no verdict and no failure bit ships as before;
+    verdict (none, or a blank one), smartctl saying a command failed (exit
+    bit 1, open_failed, or 2) or that it cannot read one (UNKNOWN!), ships
+    read_error beside what it did read, never a verdict; one with no verdict and no failure bit ships as before;
     fails_when=a dying disk whose SMART status no longer reads ships without
     read_error (the server keeps its PASSED), or UNKNOWN! ships as a verdict
     and replaces a stored FAILED; why_new=the Codex review of #252;
