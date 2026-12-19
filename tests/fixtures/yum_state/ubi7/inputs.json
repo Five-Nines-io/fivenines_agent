@@ -1,0 +1,217 @@
+{
+ "about": "Red Hat Universal Base Image 7 (ubi7/ubi, RHEL 7.9, subscription-manager installed, not registered), refreshed, with checks on: the five enabled ubi.repo repositories (no package owns ubi.repo), releasever 7Server, each checked at cdn-ubi.redhat.com. subscription carries the certificate's absence and yum's plugin configuration (/etc/yum/pluginconf.d). A container.",
+ "checks_enabled": true,
+ "commands": {
+  "rpm -q --provides redhat-release-server": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/redhat.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/ubi.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n /boot/vmlinuz-7.0.0-1020-azure": {
+   "rc": 1,
+   "stderr": "error: file /boot/vmlinuz-7.0.0-1020-azure: No such file or directory\n",
+   "stdout": ""
+  },
+  "yum -C -d 0 --setopt=usercache=0 --setopt=*.skip_if_unavailable=1 repolist -v enabled": {
+   "rc": 0,
+   "stderr": "ovl: Error while doing RPMdb copy-up:\n[Errno 13] Permission denied: '/var/lib/rpm/__db.003'\n",
+   "stdout_file": "cmd/001.out"
+  }
+ },
+ "ctimes": {
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/462751c11fd26f95a1453a37afb4db23b15d4b63e14ffcb3f0fbe79a6d3ba08f-updateinfo.xml.gz": 1797691748521104640,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/4fd1d98cc84b2d2bdcafdcb430367dd14b5ccd6bdb535867b62d9f0e5a05c860-primary.xml.gz": 1797691748530104320,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1797691748577103872,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/cachecookie": 1797691749874086144,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/gen/primary.xml": 1797691749475923968,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/gen/primary.xml.sqlite": 1797691749489337088,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/repomd.xml": 1797691749874086144,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/89ae174579069ac224a8cc0b1094c92f15e93f9aaa945ad8cbc2868054987775-updateinfo.xml.gz": 1797691748755101440,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1797691748842100224,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/b266a4114dbec58b06e8c76d335f9b4436f59f3f0f3d41047e22748ac9d3c110-primary.xml.gz": 1797691748787100928,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/cachecookie": 1797691749879086336,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/gen/primary.xml": 1797691749489815040,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/gen/primary.xml.sqlite": 1797691749502640640,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/repomd.xml": 1797691749879086336,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/462751c11fd26f95a1453a37afb4db23b15d4b63e14ffcb3f0fbe79a6d3ba08f-updateinfo.xml.gz": 1797691748956098560,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1797691749098096896,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/cachecookie": 1797691749884716288,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/d93e7dc516716ca214ef02d8eec5e031bc60da000340f16993cdead73db36d6f-primary.xml.gz": 1797691748964098560,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/gen/primary.xml": 1797691749503111936,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/gen/primary.xml.sqlite": 1797691749515551488,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/repomd.xml": 1797691749884716288,
+  "/var/cache/yum/x86_64/7Server/ubi-7/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1797691748698102272,
+  "/var/cache/yum/x86_64/7Server/ubi-7/a56a9ea07b0df9e236179829e42f832f997eb84b396aa09417818c3e1764835d-primary.xml.gz": 1797691748300107520,
+  "/var/cache/yum/x86_64/7Server/ubi-7/cachecookie": 1797691749870534400,
+  "/var/cache/yum/x86_64/7Server/ubi-7/dde087b5d6552bde55f55428dac54b11e174f49dc0390896d49c54846d2d6adf-updateinfo.xml.gz": 1797691748294024960,
+  "/var/cache/yum/x86_64/7Server/ubi-7/gen/primary.xml": 1797691749439092224,
+  "/var/cache/yum/x86_64/7Server/ubi-7/gen/primary.xml.sqlite": 1797691749475401216,
+  "/var/cache/yum/x86_64/7Server/ubi-7/repomd.xml": 1797691749870534400,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/0c6c22b8f8d46b60ca783bb6bbb4a4558ad18fb09c675adbc4e8978b872bebad-primary.xml.gz": 1797691749200670208,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1797691749432092160,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/cachecookie": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/d515984a92bcb32bd6a6b5da8563b3e3d0ea939da3e833f553518862b9d9209b-updateinfo.xml.gz": 1797691749192095488,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/gen/primary.xml": 1797691749516934656,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/gen/primary.xml.sqlite": 1797691749538429440,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/repomd.xml": 1797691749888086016
+ },
+ "dirs": {
+  "/etc/yum.repos.d": 1716952101000000000,
+  "/etc/yum/vars": 1587017816000000000,
+  "/var/cache/yum": 1797691746747498496,
+  "/var/cache/yum/x86_64": 1797691746747498496,
+  "/var/cache/yum/x86_64/7Server": 1797691747605116928,
+  "/var/cache/yum/x86_64/7Server/ubi-7": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/gen": 1797691749489337088,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/packages": 1797691747133985792,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/gen": 1797691749502640640,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/packages": 1797691747308190208,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/gen": 1797691749515551488,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/packages": 1797691747436893184,
+  "/var/cache/yum/x86_64/7Server/ubi-7/gen": 1797691749475401216,
+  "/var/cache/yum/x86_64/7Server/ubi-7/packages": 1797691746747600128,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/gen": 1797691749538429440,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/packages": 1797691747606788864
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/usr/bin/yum": 0,
+  "/usr/sbin/subscription-manager": 0,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/462751c11fd26f95a1453a37afb4db23b15d4b63e14ffcb3f0fbe79a6d3ba08f-updateinfo.xml.gz": 1787589914000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/4fd1d98cc84b2d2bdcafdcb430367dd14b5ccd6bdb535867b62d9f0e5a05c860-primary.xml.gz": 1787589914000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1695221154000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/cachecookie": 1797691749874086144,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/gen/primary.xml": 1787589914000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/gen/primary.xml.sqlite": 1797691749489337088,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/89ae174579069ac224a8cc0b1094c92f15e93f9aaa945ad8cbc2868054987775-updateinfo.xml.gz": 1787589919000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1695221154000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/b266a4114dbec58b06e8c76d335f9b4436f59f3f0f3d41047e22748ac9d3c110-primary.xml.gz": 1787589929000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/cachecookie": 1797691749879086336,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/gen/primary.xml": 1787589929000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/gen/primary.xml.sqlite": 1797691749502640640,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/462751c11fd26f95a1453a37afb4db23b15d4b63e14ffcb3f0fbe79a6d3ba08f-updateinfo.xml.gz": 1787589914000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1695221154000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/cachecookie": 1797691749884716288,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/d93e7dc516716ca214ef02d8eec5e031bc60da000340f16993cdead73db36d6f-primary.xml.gz": 1787589920000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/gen/primary.xml": 1787589920000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/gen/primary.xml.sqlite": 1797691749515551488,
+  "/var/cache/yum/x86_64/7Server/ubi-7/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1695221154000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7/a56a9ea07b0df9e236179829e42f832f997eb84b396aa09417818c3e1764835d-primary.xml.gz": 1787589989000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7/cachecookie": 1797691749870534400,
+  "/var/cache/yum/x86_64/7Server/ubi-7/dde087b5d6552bde55f55428dac54b11e174f49dc0390896d49c54846d2d6adf-updateinfo.xml.gz": 1787589955000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7/gen/primary.xml": 1787589989000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-7/gen/primary.xml.sqlite": 1797691749475401216,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/0c6c22b8f8d46b60ca783bb6bbb4a4558ad18fb09c675adbc4e8978b872bebad-primary.xml.gz": 1787589937000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/a27718cc28ec6d71432e0ef3e6da544b7f9d93f6bb7d0a55aacd592d03144b70-comps.xml": 1695221154000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/cachecookie": 1797691749888086016,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/d515984a92bcb32bd6a6b5da8563b3e3d0ea939da3e833f553518862b9d9209b-updateinfo.xml.gz": 1787589937000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/gen/primary.xml": 1787589937000000000,
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/gen/primary.xml.sqlite": 1797691749538429440,
+  "/var/lib/rpm/Packages": 1716951785000000000
+ },
+ "files": {
+  "/etc/os-release": {
+   "from": "files/etc/os-release",
+   "mtime_ns": 1701950981000000000
+  },
+  "/etc/yum.conf": {
+   "from": "files/etc/yum.conf",
+   "mtime_ns": 1716951787000000000
+  },
+  "/etc/yum.repos.d/redhat.repo": {
+   "from": "files/etc/yum.repos.d/redhat.repo",
+   "mtime_ns": 1716951785000000000
+  },
+  "/etc/yum.repos.d/ubi.repo": {
+   "from": "files/etc/yum.repos.d/ubi.repo",
+   "mtime_ns": 1716951787000000000
+  },
+  "/etc/yum/pluginconf.d/subscription-manager.conf": {
+   "from": "files/etc/yum/pluginconf.d/subscription-manager.conf",
+   "mtime_ns": 1707720506000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797691598\n",
+   "mtime_ns": 0
+  },
+  "/var/cache/yum/x86_64/7Server/ubi-7-rhah/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7Server/ubi-7-rhah/repomd.xml",
+   "mtime_ns": 1787589914000000000
+  },
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7Server/ubi-7-server-extras-rpms/repomd.xml",
+   "mtime_ns": 1787589929000000000
+  },
+  "/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7Server/ubi-7-server-optional-rpms/repomd.xml",
+   "mtime_ns": 1787589920000000000
+  },
+  "/var/cache/yum/x86_64/7Server/ubi-7/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7Server/ubi-7/repomd.xml",
+   "mtime_ns": 1787589990000000000
+  },
+  "/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7Server/ubi-server-rhscl-7-rpms/repomd.xml",
+   "mtime_ns": 1787589937000000000
+  },
+  "/var/lib/yum/uuid": {
+   "from": "files/var/lib/yum/uuid",
+   "mtime_ns": 1716951761000000000
+  }
+ },
+ "http": {
+  "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/atomic/7/7Server/x86_64/os/repodata/repomd.xml": {
+   "body_file": "http/02.body",
+   "status": 200
+  },
+  "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/extras/os/repodata/repomd.xml": {
+   "body_file": "http/03.body",
+   "status": 200
+  },
+  "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/optional/os/repodata/repomd.xml": {
+   "body_file": "http/04.body",
+   "status": 200
+  },
+  "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/os/repodata/repomd.xml": {
+   "body_file": "http/01.body",
+   "status": 200
+  },
+  "https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/rhscl/1/os/repodata/repomd.xml": {
+   "body_file": "http/05.body",
+   "status": 200
+  }
+ },
+ "machine": "x86_64",
+ "now": 1797691749,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 3
+}

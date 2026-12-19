@@ -9,6 +9,9 @@ read by `choose`:
   byte for byte as before (A2: the apt pick is unchanged);
 - else, under the top-level `dnf` key (E1), on a Red Hat-like system: the dnf
   reader (dnf_state), every message naming its manager (E26);
+- else, under the top-level `yum` key (Y2), on a yum release of the yum
+  reader's set (yum_state.runs_on, Y34): the yum reader (yum_state), or an
+  `unavailable` naming yum with its reason (`root`, `not_found`, Y20);
 - else an `unavailable` once a day, naming `dnf` or `yum` only under the
   `dnf` key (A1: without it, exactly 1.24.3's message).
 
@@ -19,37 +22,49 @@ offering `collect(checks, version)`, `naming(version)` and its
 
 import time
 
-from fivenines_agent import apt_state, dnf_state
+from fivenines_agent import apt_state, dnf_state, yum_state
 from fivenines_agent.apt_state import AptStateWorker, apt_requested
 from fivenines_agent.debug import log
 
-READERS = {dnf_state.MANAGER: dnf_state}
+READERS = {dnf_state.MANAGER: dnf_state, yum_state.MANAGER: yum_state}
 
 
 def requested(config):
     """Whether config asks for a package-state read at all (A3)."""
-    return apt_requested(config) or dnf_state.dnf_requested(config)
+    return (
+        apt_requested(config)
+        or dnf_state.dnf_requested(config)
+        or yum_state.yum_requested(config)
+    )
 
 
 def choose(config):
     """What this read is: ("apt", None) the apt reader; (manager, version) a
-    reader of READERS; ("unavailable", manager or None); ("error", version)
-    when the os-release file cannot be read; None when there is nothing to
-    post (only `dnf` asked of a host apt reads)."""
+    reader of READERS; ("unavailable", manager or None, or the yum reader's
+    {manager, reason}); ("error", version) when the os-release file cannot
+    be read; None when there is nothing to post (only `dnf` or `yum` asked
+    of a host apt reads). The order is Y43's: apt-get first, then
+    os-release; `yum` changes only a release of the yum reader's set."""
     apt = apt_requested(config)
     dnf = dnf_state.dnf_requested(config)
-    if not (apt or dnf):
+    yum = yum_state.yum_requested(config)
+    if not (apt or dnf or yum):
         return None
     if apt_state.apt_available():
         return ("apt", None) if apt else None
-    if dnf:
+    if dnf or yum:
         found = dnf_state.detect()
         if found is not None:
             manager, version = found
-            if manager == "error" or version is not None:
-                return (manager, version)
-            return ("unavailable", manager)
-    return ("unavailable", None)
+            if yum and manager == yum_state.MANAGER:
+                read = yum_state.choice()
+                if read is not None:
+                    return read
+            if dnf:
+                if manager == "error" or version is not None:
+                    return (manager, version)
+                return ("unavailable", manager)
+    return ("unavailable", None) if (apt or dnf) else None
 
 
 def _os_release_error(version):
@@ -58,11 +73,30 @@ def _os_release_error(version):
     return {"status": "error", "reason": "command_failed", **dnf_state.naming(version)}
 
 
-def _unavailable_message(manager):
+def _unavailable_message(detail):
     message = {"status": "unavailable"}
-    if manager is not None:
-        message["manager"] = manager
+    if isinstance(detail, dict):
+        message.update(detail)
+    elif detail is not None:
+        message["manager"] = detail
     return message
+
+
+def _asked(detail):
+    """What config key the unavailable `detail` answers."""
+    if isinstance(detail, dict):
+        return yum_state.yum_requested
+    if detail is None:
+        return requested
+    return dnf_state.dnf_requested
+
+
+def _reader_of(choice):
+    """The reader key whose appearance moves this choice's schedule."""
+    kind, detail = choice
+    if kind == yum_state.MANAGER or isinstance(detail, dict):
+        return "yum"
+    return "apt" if kind == "apt" else "dnf"
 
 
 def dry_run_payload(journal_readable, config=None):
@@ -94,6 +128,7 @@ class PackageStateWorker(AptStateWorker):
         self._reader_checks = {}
         self._apt = False
         self._dnf = False
+        self._yum = False
         self._unavailable_last = None
 
     def update(self, config, journal_readable):
@@ -102,6 +137,7 @@ class PackageStateWorker(AptStateWorker):
         enabled = requested(config)
         apt = apt_requested(config)
         dnf = dnf_state.dnf_requested(config)
+        yum = yum_state.yum_requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)
@@ -109,19 +145,19 @@ class PackageStateWorker(AptStateWorker):
             self._enabled = enabled
             newly_apt = apt and not self._apt
             newly_dnf = dnf and not self._dnf
-            self._apt, self._dnf = apt, dnf
+            newly_yum = yum and not self._yum
+            self._apt, self._dnf, self._yum = apt, dnf, yum
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
-        if not newly and (newly_apt or newly_dnf):
+        if not newly and (newly_apt or newly_dnf or newly_yum):
             choice = choose(config)
             if choice is None:
                 return
-            if choice[0] == "apt" and not newly_apt:
-                # A host apt reads keeps apt's schedule when only `dnf`
-                # appears (A2).
-                return
-            if choice[0] != "apt" and not newly_dnf:
+            # A host keeps its schedule when a key of another reader appears
+            # (A2: an apt host when only `dnf` appears).
+            appeared = {"apt": newly_apt, "dnf": newly_dnf, "yum": newly_yum}
+            if not appeared[_reader_of(choice)]:
                 return
             with self._lock:
                 # A server that starts reading rpm payloads gets one at once.
@@ -152,9 +188,9 @@ class PackageStateWorker(AptStateWorker):
         if kind == "unavailable":
             # Detection takes time: the key withdrawn, or the worker stopped,
             # meanwhile posts nothing (an unavailable clears what the server
-            # stored). A manager is named only under `dnf` (A1).
-            asked = requested if detail is None else dnf_state.dnf_requested
-            if not self._still_asked(asked):
+            # stored). A manager is named only under `dnf` (A1), or under
+            # `yum` with its reason (Y20).
+            if not self._still_asked(_asked(detail)):
                 return None
             return self._unavailable(_unavailable_message(detail))
         if kind == "error":
@@ -189,8 +225,8 @@ class PackageStateWorker(AptStateWorker):
             latest = self._config
         if self._stop_event.is_set() or not enabled:
             return None
-        if not dnf_state.dnf_requested(latest):
-            # `dnf` withdrawn during the read: post nothing.
+        if not reader.requested(latest):
+            # The reader's key withdrawn during the read: post nothing.
             return None
         if payload["status"] == "unavailable":
             # The reader cannot read this host's manager (a dnf5 without

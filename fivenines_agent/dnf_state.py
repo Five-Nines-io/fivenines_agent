@@ -349,6 +349,10 @@ def dnf_requested(config):
     return isinstance(config, dict) and bool(config.get("dnf"))
 
 
+# What package_state asks every reader of READERS.
+requested = dnf_requested
+
+
 # --- Commands -----------------------------------------------------------------
 
 # A command abandoned at its deadline and still running.
@@ -1831,10 +1835,11 @@ def _periodic(units, config, boot, now, identities):
 # --- subscription (E15), release (E5, E33), the system (E12) -----------------
 
 
-def _subscription(osr):
+def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF):
     """RHEL only: subscription-manager installed, the consumer certificate
     present / absent / unknown (a stat, never a read: any error but ENOENT is
-    unknown), its dnf plugin enabled."""
+    unknown), its package manager plugin (plugin_conf: dnf's, or yum's)
+    enabled."""
     if osr.get("ID", "").lower() != "rhel":
         return _ABSENT
     try:
@@ -1844,7 +1849,7 @@ def _subscription(osr):
         cert = "absent"
     except OSError:
         cert = "unknown"
-    conf = _ini(SUBMAN_PLUGIN_CONF)
+    conf = _ini(plugin_conf)
     return {
         "manager_installed": os.path.exists(_path(SUBSCRIPTION_MANAGER)),
         "consumer_certificate": cert,
