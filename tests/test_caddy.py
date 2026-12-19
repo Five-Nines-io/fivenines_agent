@@ -173,17 +173,19 @@ def test_no_upstreams_is_zero_of_zero():
 def test_upstream_row_fields_missing_or_of_another_type_are_unknown():
     """A counter Caddy did not send as an integer is unknown, never 0 nor
     a float such as 1e999, which would serialize as Infinity and make the
-    whole payload unreadable."""
+    whole payload unreadable; an address that is not a string is unknown."""
     rows = [
         {},
         {"address": 7, "num_requests": float("inf"), "fails": True},
+        {"address": None, "num_requests": 4, "fails": 0},
         {"address": "10.0.0.9:80", "num_requests": 1.5, "fails": "3"},
     ]
     out = _collect(_response({}), upstreams=_response(rows))
 
     assert out["upstreams"] == [
-        {"address": "unknown", "num_requests": None, "fails": None, "healthy": None},
-        {"address": "unknown", "num_requests": None, "fails": None, "healthy": None},
+        {"address": None, "num_requests": None, "fails": None, "healthy": None},
+        {"address": None, "num_requests": None, "fails": None, "healthy": None},
+        {"address": None, "num_requests": 4, "fails": 0, "healthy": None},
         {
             "address": "10.0.0.9:80",
             "num_requests": None,
@@ -191,7 +193,7 @@ def test_upstream_row_fields_missing_or_of_another_type_are_unknown():
             "healthy": None,
         },
     ]
-    assert out["upstreams_total"] == 3
+    assert out["upstreams_total"] == 4
 
 
 def test_custom_admin_url_is_used_for_every_endpoint():

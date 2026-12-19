@@ -123,10 +123,10 @@ def _replies(data):
 
     Each reply is ("+" or "-", line) for a simple string or an error, or
     ("$", text) for a bulk string read by its announced length and followed
-    by its CRLF. Anything else -- a reply cut before its end, a bulk string
-    whose CRLF is not where its length says (a wrong length would cut a
-    value short), bytes that start no reply (a listener that is not Redis)
-    -- makes the whole reply unreadable: a part of it would ship every key
+    by its CRLF. Anything else -- a reply cut before its end, a line holding
+    a bare LF, a bulk string whose CRLF is not where its length says (a
+    wrong length would cut a value short), bytes that start no reply (a
+    listener that is not Redis) -- makes the whole reply unreadable: a part of it would ship every key
     after the cut as missing.
     """
     replies = []
@@ -136,7 +136,7 @@ def _replies(data):
         if kind in ("+", "-"):
             line = pos + 1
             end = data.find(b"\r\n", line)
-            if end < 0:
+            if end < 0 or b"\n" in data[line:end]:
                 return None
             replies.append((kind, data[line:end]))
             pos = end + 2
@@ -155,15 +155,16 @@ def _replies(data):
     return replies
 
 
-def _info_text(data, info_index):
+def _info_text(data, info_index, sent):
     """The INFO text of a reply read to its end, b"" when Redis answered
     INFO with no text (an error such as -NOAUTH, or no answer at all), or
-    None when the reply is not whole RESP (see _replies).
+    None when the reply is not whole RESP (see _replies) or holds more
+    replies than the *sent* commands asked for.
 
     *info_index* is INFO's place among the commands sent (1 after AUTH).
     """
     replies = _replies(data)
-    if replies is None:
+    if replies is None or len(replies) > sent:
         return None
     if len(replies) <= info_index:
         return b""
@@ -248,7 +249,7 @@ def redis_metrics(port=6379, password=None):
         finally:
             s.close()
 
-        text = _info_text(bytes(data), info_index)
+        text = _info_text(bytes(data), info_index, len(commands))
         if text is None:
             log("Redis INFO reply was cut or malformed; discarded", "error")
             return None

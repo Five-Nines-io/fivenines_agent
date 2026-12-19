@@ -121,12 +121,18 @@ def test_connection_error_returns_none_and_logs_error():
         STUB_STATUS.rstrip("\n"),
         STUB_STATUS.replace("Active connections: 291", "Active connections: lots"),
         "<html>\n<body>\n</body>\n</html>\n",
+        STUB_STATUS.replace("Waiting: 106 \n", "Waiting: 1\n06 \n"),
+        STUB_STATUS.replace("server accepts", "client accepts"),
+        STUB_STATUS.replace(" 16630948 16630948", " 16630948 lots"),
     ],
     ids=[
         "cut-mid-number",
         "no-final-newline",
         "bad-active",
         "html",
+        "split-line",
+        "bad-header",
+        "bad-totals",
     ],
 )
 def test_page_that_is_not_whole_stub_status_returns_none(page):
@@ -138,3 +144,12 @@ def test_page_that_is_not_whole_stub_status_returns_none(page):
         assert nginx_metrics() is None
     message, level = mock_log.call_args.args
     assert level == "error"
+
+
+def test_tengine_style_totals_with_more_columns_are_read():
+    page = STUB_STATUS.replace(
+        "server accepts handled requests\n 16630948 16630948 31070465 \n",
+        "server accepts handled requests request_time\n 16630948 16630948 31070465 77 \n",
+    )
+    with patch("fivenines_agent.nginx.requests.get", return_value=_response(page)):
+        assert nginx_metrics()["waiting_connections"] == 106

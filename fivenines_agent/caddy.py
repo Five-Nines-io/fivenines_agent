@@ -75,7 +75,7 @@ def _upstreams(admin_api_url):
         healthy = row.get("healthy")
         upstreams.append(
             {
-                "address": address if isinstance(address, str) else "unknown",
+                "address": address if isinstance(address, str) else None,
                 "num_requests": _count(row.get("num_requests")),
                 "fails": _count(row.get("fails")),
                 "healthy": healthy if isinstance(healthy, bool) else None,

@@ -424,8 +424,11 @@ def _read(reply, password=None):
         b"$100\nrole:master\r\n",
         b"$10000000000\r\nrole:master\r\n",
         b"$-1\r\n+OK\r\n",
-        # A simple-string reply cut before its CRLF.
+        # A simple-string reply cut before its CRLF, or holding a bare LF.
         b"$13\r\nrole:master\r\n\r\n+O",
+        b"$13\r\nrole:master\r\n\r\n+OK\nconnected_clients:7\r\n",
+        # More replies than the two commands sent (INFO, QUIT) asked for.
+        b"$13\r\nrole:master\r\n\r\n$21\r\nconnected_clients:7\r\n\r\n+OK\r\n",
     ],
     ids=[
         "unframed",
@@ -435,6 +438,8 @@ def _read(reply, password=None):
         "huge-length",
         "nil",
         "cut-quit-reply",
+        "bare-lf-line",
+        "extra-reply",
     ],
 )
 def test_reply_that_is_not_whole_resp_is_discarded(reply):

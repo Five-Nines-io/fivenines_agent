@@ -22,10 +22,12 @@ from fivenines_agent.debug import debug, log
 #  5 5 5
 # Reading: 0 Writing: 1 Waiting: 0
 
-# The two lines read, as stub_status writes them (each ends with " \n"). A
-# line that does not match whole -- a page cut mid-number, another page --
+# The page's four lines, as stub_status writes them (each ends with " \n";
+# the totals header and row may carry more columns, as Tengine's do). A page
+# of another shape -- cut mid-number, a line split or added, another page --
 # is no reading: "Waiting: 1" of 106 would ship as 1.
 _ACTIVE = re.compile(r'Active connections: (\d+) ?')
+_TOTALS = re.compile(r' ?\d+( \d+)* ?')
 _STATES = re.compile(r'Reading: (\d+) Writing: (\d+) Waiting: (\d+) ?')
 
 
@@ -41,9 +43,13 @@ def nginx_metrics(status_page_url='http://127.0.0.1:8080/nginx_status'):
         # An empty page is not a stub_status page: nothing was read.
         return None
       results = text.splitlines()
+      if len(results) != 4 or not text.endswith('\n'):
+        raise ValueError('not a whole stub_status page')
       active = _ACTIVE.fullmatch(results[0])
-      states = _STATES.fullmatch(results[3]) if len(results) > 3 else None
-      if not text.endswith('\n') or active is None or states is None:
+      states = _STATES.fullmatch(results[3])
+      header = results[1].startswith('server accepts handled requests')
+      totals = _TOTALS.fullmatch(results[2])
+      if active is None or states is None or not header or totals is None:
         raise ValueError('not a whole stub_status page')
       # The version is informational: a page whose Server header was
       # stripped (server_tokens behind a proxy, another front end) still
