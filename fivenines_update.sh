@@ -1818,8 +1818,14 @@ write_pve_ceph_conf() {
     # not answered in 10 seconds (a lookup queued behind the deadlock sleeps
     # uninterruptibly, which no signal ends, so neither would a wait). It is
     # neither killed nor waited for then, and its directory stays: removed,
-    # another account could put a link where the probe writes as root.
-    if [ "$pcc_listed" = "1" ] && pcc_flag=$(mktemp -d 2> /dev/null); then
+    # another account could put a link where the probe writes as root. No
+    # directory for the probe (a full disk) is no answer either: a read
+    # without it could wait forever.
+    if [ "$pcc_listed" = "1" ]; then
+        if ! pcc_flag=$(mktemp -d 2> /dev/null); then
+            print_warning "No directory could be made to ask ${pcc_srcdir} in: the copy of the Proxmox VE Ceph configuration was left as it is."
+            return 0
+        fi
         sh -c 'ls -a "$1" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; if [ -f "$2" ]; then cat -- "$2" > /dev/null 2>&1; [ "$?" -lt 128 ] || exit 1; fi; : > "$3/done"' \
             sh "$pcc_srcdir" "$pcc_src" "$pcc_flag" > /dev/null 2>&1 &
         pcc_probe=$!
@@ -1930,9 +1936,10 @@ write_pve_ceph_conf() {
     fi
     # From here the directory is root's until it is given back: in a subshell
     # that ignores INT, TERM and HUP, so an interrupt (the installer's trap
-    # runs once the subshell has returned) never leaves it root-only.
+    # runs once the subshell has returned) never leaves it root-only, and
+    # PIPE, so a closed output does not either.
     (
-        trap '' INT TERM HUP
+        trap '' INT TERM HUP PIPE
         if ! chown 0:0 "$pcc_dir" || ! chmod 700 "$pcc_dir"; then
             print_warning "Could not make ${pcc_dir} root-only: no copy of the Proxmox VE Ceph configuration was written."
             if ! chown "${pcc_owner}:${pcc_owner}" "$pcc_dir" || ! chmod 750 "$pcc_dir"; then
@@ -2382,6 +2389,15 @@ fi
 # (claim_install_dir, install_agent_tree).
 claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $INSTALL_DIR: nothing was replaced."
 
+# Ceph on Proxmox VE: the copy of the cluster's client settings the agent
+# reads, rewritten so a change of monitors reaches it (write_pve_ceph_conf).
+# Written here, with the agent stopped, for both paths below: the updater's
+# path ends in its own exit 0, and the updater refreshes the copy only at a
+# restart it makes, never under --no-service (test mode). Its restart after a
+# real switch rewrites it again, which changes nothing.
+write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
+  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
+
 # The updater the release carries installs it (install_updater_files): 2 is
 # a release or a host without one, installed below as before.
 UPDATER_RC=0
@@ -2544,12 +2560,6 @@ if [ -f "/etc/cloudlinux-release" ]; then
 fi
 
 print_success "Agent updated successfully at $AGENT_DIR"
-
-# Ceph on Proxmox VE: the copy of the cluster's client settings the agent
-# reads, rewritten so a change of monitors reaches it (write_pve_ceph_conf;
-# nothing elsewhere).
-write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
-  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
 
 # Before the restart, so the agent's first capability probe sees them. Not
 # fatal: the agent runs without them, as it did before this update.

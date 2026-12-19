@@ -18,12 +18,24 @@
 #   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
 #      through the updater;
 #   5. fivenines_uninstall.sh removes everything, updater included.
+#
+# From step 2 the host is a Proxmox VE node with Ceph (a /etc/pve/ceph.conf
+# as pmxcfs serves it): each switch the updater makes, step 4's included,
+# rewrites the agent's copy of its client settings with the agent stopped
+# (#410).
 set -u
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL}"
 PASS=0
 FAIL=0
+# Steps 2-4 write /etc/pve, then remove it: never on a real Proxmox VE node.
+# The listing of /etc too: a pmxcfs mount that lost its daemon fails stat
+# (ENOTCONN), so -e alone would read it as absent.
+if [ -e /etc/pve ] || [ -L /etc/pve ] || [ -n "$(find /etc -maxdepth 1 -name pve 2> /dev/null)" ]; then
+    echo "FAIL: /etc/pve exists: this test writes and removes it, so it runs only on a throwaway host without one"
+    exit 1
+fi
 T=$(mktemp -d /var/tmp/fivenines-real.XXXXXX)
 chmod 755 "$T"
 MIRROR="$T/mirror"
@@ -222,8 +234,24 @@ check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0
 check "the updater writes its status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
 check "the agent reports the updater's status to the API" "wait_for 90 'grep -q \"\\\"updater\\\": \\\"$INIT\\\"\" \"$API/agent_update\"'"
 
+# The agent's copy of the Proxmox VE Ceph configuration: its monitors.
+pve_copy() {
+    sed -n 's/^[[:space:]]*mon_host = //p' /etc/fivenines_agent/pve_ceph.conf 2> /dev/null
+}
+
 # Steps 2-4 need the installed agent (each waits minutes for it otherwise).
 if [ "$(live_version)" = 9.0.0 ]; then
+# Made here, never reused: nothing below writes or removes an /etc/pve this
+# run did not create.
+if ! mkdir /etc/pve; then
+    echo "FAIL: /etc/pve appeared during the run: steps 2-4 stopped"
+    exit 1
+fi
+# Inline, not the fixture: ci/test-selinux-vm.sh copies only ci/ into its VM.
+# shellcheck disable=SC2016 # ceph's own $cluster.$name
+printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10.10.10.11 10.10.10.12 10.10.10.13\n[client]\n\tkeyring = /etc/pve/priv/$cluster.$name.keyring\n' > /etc/pve/ceph.conf
+: > /etc/pve/.version
+chmod 700 /etc/pve
 echo "=== 2. the server asks for 9.0.1 ==="
 printf '9.0.1\n' > "$API/target"
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request'"
@@ -233,6 +261,8 @@ check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"resu
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
 check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"
+check "the switch wrote the Proxmox VE Ceph copy, the account's" \
+    "[ \"\$(pve_copy)\" = '10.10.10.11 10.10.10.12 10.10.10.13' ] && [ \"\$(stat -c '%U %a' /etc/fivenines_agent/pve_ceph.conf)\" = 'fivenines 600' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
 
 echo "=== 3. the server asks for 9.0.2, then refuses it: rollback ==="
 printf '9.0.2\n' > "$API/refuse"
@@ -247,6 +277,7 @@ check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_w
 : > "$API/refuse"
 
 echo "=== 4. a manual update to 9.0.3, through the updater ==="
+sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
 make_release 9.0.3 latest
 cp "$T/scripts/fivenines_update.sh" "$T/run-update.sh"
 (cd "$T" && sh ./run-update.sh > "$T/update.log" 2>&1)
@@ -257,6 +288,9 @@ check "9.0.3 is live and committed" "[ \"\$(live_version)\" = 9.0.3 ] && [ \"\$(
 check "the agent reports 9.0.3" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.3 ]'"
 check "at most three releases are kept" "[ \"\$(ls /opt/fivenines/releases | wc -l)\" -le 3 ]"
 check "the release tree is root's alone" "[ -z \"\$(find /opt/fivenines/releases ! -user 0 -print | head -n 1)\" ]"
+check "the update's switch rewrote the copy with the new monitors" \
+    "[ \"\$(pve_copy)\" = '10.10.10.21 10.10.10.22' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
+rm -rf /etc/pve
 
 else
     echo "FAIL: steps 2-4 skipped, the install failed"

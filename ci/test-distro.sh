@@ -558,6 +558,7 @@ else
         cat "${OUTPUT_DIR}/pve_ceph_output" 2>/dev/null || true
       elif [ -e "$PVE_COPY" ]; then
         record_result "pve-ceph-conf" "FAIL" "copy left once /etc/pve/ceph.conf was gone"
+        cat "${OUTPUT_DIR}/pve_ceph_output" 2>/dev/null || true
       else
         record_result "pve-ceph-conf" "PASS" "written fivenines:fivenines 600, removed with the source"
       fi

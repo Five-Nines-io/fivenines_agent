@@ -63,3 +63,37 @@ def test_installer_copy_shell_checks():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "FAIL=0" in proc.stdout
     assert " FAIL " not in proc.stdout
+
+
+def _updater_path_constants():
+    # The constants block at the top of fivenines_updater.sh: every one whose
+    # value is an absolute path (or a PATH of them).
+    names = []
+    for line in _read(os.path.join(ROOT, "fivenines_updater.sh")).splitlines():
+        if line.startswith("PATH="):
+            break
+        name, sep, value = line.partition("=")
+        if sep and name.isupper() and value.lstrip('"').startswith("/"):
+            names.append(name)
+    return names
+
+
+def test_the_updater_sandbox_redirects_every_path_it_writes():
+    # ci/test-updater.sh runs the updater as root in a container on a copy
+    # whose path constants point into its sandbox: one left out (the
+    # /etc/pve/ceph.conf of the Ceph copy, #410) would act on the
+    # container's own /etc. A new path constant must be redirected too.
+    names = _updater_path_constants()
+    assert "PVE_CEPH_CONF" in names and "AGENT_CONFIG_DIR" in names
+    sandbox = _read(os.path.join(ROOT, "ci", "test-updater.sh"))
+    missing = [n for n in names if '-e "s|^%s=.*|' % n not in sandbox]
+    assert missing == []
+
+
+def test_the_real_updater_test_reads_only_what_the_selinux_vm_receives():
+    # ci/test-selinux-vm.sh copies ci/test-updater-real.sh into its VM with
+    # the installers and ci/mock_update_api.py alone: a fixture the test read
+    # from tests/ (the Proxmox VE ceph.conf, #410) would be missing there.
+    real = _read(os.path.join(ROOT, "ci", "test-updater-real.sh"))
+    assert "tests/" not in real
+    assert "/etc/pve/ceph.conf" in real
