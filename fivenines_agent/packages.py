@@ -22,6 +22,20 @@ PACKAGES_REFRESH_INTERVAL = 900
 
 _packages_cache = TTLCache()
 
+# The server's "scan packages now" directive: config["packages"]["refresh"], an
+# opaque token present while a scan request is pending for this host. A token
+# the agent has not completed yet makes it re-read the packages at once (past
+# the TTL above) and POST them with the token, even when the hash is the one
+# the server holds; once a POST carrying it got a 200 the token is completed
+# and the agent goes back to the cache + hash compare. Kept in memory only: a
+# restart answers a still-pending token once more, which the server ignores.
+REFRESH_TOKEN_MAX_CHARS = 64
+# "completed": the token the last successful POST carried. "read_for": the
+# token whose fresh read is the one in _packages_cache, so the retry of a
+# failed POST reuses that read (it postdates the request) instead of reading
+# the package database again on every tick until the server's request expires.
+_refresh = {"completed": None, "read_for": None}
+
 
 def packages_available():
     """Check if a supported package source is available.
@@ -769,6 +783,27 @@ def _packages_with_hash():
     return packages, get_packages_hash(packages)
 
 
+def _refresh_token(packages_config):
+    """The server's pending refresh token, or None.
+
+    Only the contract's shape is read: a non-empty ASCII str of at most
+    REFRESH_TOKEN_MAX_CHARS characters. Anything else (None, a number, a list,
+    "", an over-long or non-ASCII string) is no request, never an exception,
+    and is never echoed back to the server."""
+    token = packages_config.get("refresh")
+    if token is None:
+        return None
+    if (
+        not isinstance(token, str)
+        or not token
+        or len(token) > REFRESH_TOKEN_MAX_CHARS
+        or not token.isascii()
+    ):
+        log("Packages synchronization: refresh token ignored (malformed)", "debug")
+        return None
+    return token
+
+
 def packages_sync(config, send_packages_fn):
     """Sync installed packages if backend requests it via packages.scan."""
     packages_config = config.get("packages")
@@ -776,6 +811,14 @@ def packages_sync(config, send_packages_fn):
         return
     if not packages_config.get("scan"):
         return
+
+    token = _refresh_token(packages_config)
+    if token is not None and token == _refresh["completed"]:
+        token = None
+    # A pending token whose fresh read is not the cached one: read now.
+    force = token is not None and token != _refresh["read_for"]
+    if force:
+        log("Packages synchronization: the server asked for a fresh read", "info")
 
     distro = get_distro()
     packages, packages_hash = _packages_cache.get_or_compute(
@@ -786,11 +829,14 @@ def packages_sync(config, send_packages_fn):
         # re-reads for the whole TTL and delay recovery after a transient
         # package-manager error.
         store_if=lambda value: value[1] is not None,
+        force=force,
     )
     if not packages:
         log("Packages synchronization: no packages found", "debug")
         return
-    if packages_hash == packages_config.get("last_package_hash"):
+    if force:
+        _refresh["read_for"] = token
+    if token is None and packages_hash == packages_config.get("last_package_hash"):
         log("Packages synchronization: packages unchanged, skipping", "debug")
         return
 
@@ -799,6 +845,8 @@ def packages_sync(config, send_packages_fn):
         "packages_hash": packages_hash,
         "packages": packages,
     }
+    if token is not None:
+        packages_data["refresh"] = token
 
     if dry_run():
         log(
@@ -810,5 +858,7 @@ def packages_sync(config, send_packages_fn):
     response = send_packages_fn(packages_data)
     if response is not None:
         log("Packages synchronization sent successfully", "info")
+        if token is not None:
+            _refresh["completed"] = token
     else:
         log("Packages synchronization failed, will retry", "error")

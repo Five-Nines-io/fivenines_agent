@@ -128,3 +128,28 @@ def test_timestamp_is_taken_after_compute(monkeypatch):
     # Pre-compute stamp (1000) would be stale at 1017 (17 >= 10) and recompute;
     # post-compute stamp (1008) is fresh (9 < 10), so no recompute.
     assert calls == []
+
+
+def test_force_recomputes_a_young_entry_and_stores_it(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr(cache_mod, "time", clock)
+    cache = cache_mod.TTLCache()
+
+    assert cache.get_or_compute("k", 60, lambda: "v1") == "v1"
+    clock.t += 10  # still inside the TTL window
+    assert cache.get_or_compute("k", 60, lambda: "v2", force=True) == "v2"
+    clock.t += 10
+    # The forced value is the cached one now.
+    assert cache.get_or_compute("k", 60, lambda: "should-not-run") == "v2"
+
+
+def test_force_keeps_the_old_entry_when_store_if_refuses(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr(cache_mod, "time", clock)
+    cache = cache_mod.TTLCache()
+
+    assert cache.get_or_compute("k", 60, lambda: "v1") == "v1"
+    assert (
+        cache.get_or_compute("k", 60, lambda: None, store_if=bool, force=True) is None
+    )
+    assert cache.get_or_compute("k", 60, lambda: "should-not-run") == "v1"
