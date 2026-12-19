@@ -536,11 +536,13 @@ $agentDirectories = @($configDirectory, $logsDirectory)
 #     share mode only to a handle holding a data right such as listing: one
 #     holding only attribute or ACL rights would pin nothing), and no name
 #     is ever resolved again through a directory that was replaced. While
-#     they are secured they are shared for reading only (the service is
-#     stopped): one another process holds open for writing (adding a file)
-#     is refused, and none can be opened so meanwhile; the checks that run
-#     beside the service, and the TOKEN write, whose rename opens the
-#     directory for writing, share writing too;
+#     they are secured they are shared for reading only: one another process
+#     holds open for writing (adding a file) is refused, once it is still so
+#     after two seconds (the running service holds the config directory so
+#     for a moment while it replaces a state file, during the bootstraps'
+#     in-place account step), and none can be opened so meanwhile; the
+#     checks that run beside the service, and the TOKEN write, whose rename
+#     opens the directory for writing, share writing too;
 #   * each is refused when its handle shows a link (a junction or a symbolic
 #     link) or something that is not a directory (a hard link to a file),
 #     except a log directory that is a link whose target, as it resolves,
@@ -1137,6 +1139,44 @@ function Initialize-AgentDirectoryType {
             return acl;
         }
 
+        // An ACL's ACEs by kind, flags and trustee, their (mapped) rights
+        // joined: Windows stores a written ACL normalized (two ACEs of one
+        // trustee merged, the inherited ones reordered: measured on
+        // CREATOR OWNER mapped to an owner that also has its own ACE), so
+        // what was written cannot be compared byte for byte with what is
+        // read back. An ACE of another kind is kept whole.
+        static Dictionary<string, int> Effect(RawAcl acl) {
+            Dictionary<string, int> effect = new Dictionary<string, int>();
+            if (acl == null) { return effect; }
+            foreach (GenericAce ace in acl) {
+                CommonAce common = ace as CommonAce;
+                string key;
+                int mask = 0;
+                if (common == null || common.IsCallback) {
+                    byte[] raw = new byte[ace.BinaryLength];
+                    ace.GetBinaryForm(raw, 0);
+                    key = "ace|" + Convert.ToBase64String(raw);
+                } else {
+                    key = (int)common.AceQualifier + "|" + (int)common.AceFlags + "|" + common.SecurityIdentifier.Value;
+                    mask = MapGeneric(common.AccessMask);
+                }
+                int before;
+                effect[key] = effect.TryGetValue(key, out before) ? before | mask : mask;
+            }
+            return effect;
+        }
+
+        static bool SameEffect(RawAcl a, RawAcl b) {
+            if (a == null || b == null) { return a == null && b == null; }
+            Dictionary<string, int> left = Effect(a), right = Effect(b);
+            if (left.Count != right.Count) { return false; }
+            foreach (KeyValuePair<string, int> entry in left) {
+                int other;
+                if (!right.TryGetValue(entry.Key, out other) || other != entry.Value) { return false; }
+            }
+            return true;
+        }
+
         // Gives the files directly in the directory its inheritable ACEs,
         // each through a handle opened relative to it without following a
         // link; a link, a subdirectory or a file with more than one name is
@@ -1179,7 +1219,7 @@ function Initialize-AgentDirectoryType {
                     }
                     if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { continue; }
                     RawAcl updated = Inherit(descriptor, dacl, descriptor.Owner, true);
-                    if (Convert.ToBase64String(Binary(updated)) == Convert.ToBase64String(Binary(descriptor.DiscretionaryAcl))) { continue; }
+                    if (SameEffect(updated, descriptor.DiscretionaryAcl)) { continue; }
                     Write(file, null, updated, false, name);
                     outcome.FilesUpdated++;
                 }
@@ -1231,9 +1271,9 @@ function Initialize-AgentDirectoryType {
         // moved elsewhere and granted, as an earlier release's recursive
         // grant left it): it is left as it is
         // (LeftLinked), nothing written through it; any other link is
-        // refused. The chain is shared for reading only: the service is
-        // stopped, and a directory another process holds open for writing
-        // is refused rather than secured under it.
+        // refused. The chain is shared for reading only: a directory
+        // another process still holds open for writing after the open's
+        // retries is refused rather than secured under it.
         public static FiveninesDirectoryOutcome Secure(string path, string root, string sid, bool allowLinkedLeaf) {
             SecurityIdentifier account = new SecurityIdentifier(sid);
             FiveninesDirectoryOutcome outcome = new FiveninesDirectoryOutcome();

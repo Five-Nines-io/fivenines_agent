@@ -428,7 +428,7 @@ function Test-AgentToken {
 # Reads the config directory's TOKEN through handles: the directory, opened
 # without following a link at it and never shared for deletion (so it cannot
 # be renamed or replaced while the file is read; shared for writing, so the
-# running agent can still replace a file in it), must be a plain directory at
+# running agent can still replace its state files in it), must be a plain directory at
 # its own path under %ProgramData%, and TOKEN, opened without following a
 # link either, a plain file with one name, at most 4096 bytes, at its own
 # path in it. The service account can change anything in that directory, and
@@ -519,9 +519,10 @@ function Read-AgentTokenFile {
                             throw new InvalidOperationException(full + " sits under a junction or a symbolic link");
                         }
                         string path = full + "\\TOKEN";
-                        // Shared for deletion: the agent swapping its token
-                        // replaces TOKEN, and this handle reads the file it
-                        // checked whatever happens to the name.
+                        // Shared for deletion, never for writing (a token
+                        // half rewritten in place would be read): this
+                        // handle reads the file it checked whatever happens
+                        // to the name.
                         using (SafeFileHandle file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING,
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
                             if (file.IsInvalid) {

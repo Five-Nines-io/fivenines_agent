@@ -92,8 +92,8 @@ This directory builds the Windows MSI installer for the fivenines agent.
     and never shared for deletion, so none can be renamed, deleted or
     replaced meanwhile (Windows applies a share mode only to a handle
     holding a data right such as listing); while they are secured they are
-    shared for reading only, so a directory another process holds open for
-    writing is refused; a junction, a symbolic link or anything that is not
+    shared for reading only, so a directory another process still holds
+    open for writing after two seconds of retries is refused; a junction, a symbolic link or anything that is not
     a directory (a hard link to a file) is refused, and so is a target whose
     last handle's final path is not its own under `%ProgramData%`, except a
     `logs` that is a link whose target already grants the account
@@ -141,9 +141,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `-PlanOnly` refuses the same, before msiexec, and a directory it cannot
   read too (a check that cannot be compiled, Add-Type blocked, is left to
   the account step). `fivenines_update.ps1` reads TOKEN back the same way
-  (`Read-AgentTokenFile`, sharing writing and deletion so the running agent
-  is not refused a file it replaces): a plain file with one name in a plain
-  directory, else it changes nothing.
+  (`Read-AgentTokenFile`, the directory shared for writing so the running
+  agent can still replace its state files there): a plain file with one
+  name in a plain directory, else it changes nothing.
 - **Only the privileges the agent needs.** `ConfigureServicePrivileges`
   (`sc.exe privs`) gives the service a required-privileges list holding only
   `SeChangeNotifyPrivilege`, so its token drops the privileges its account
