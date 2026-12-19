@@ -639,6 +639,10 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         ('{"unexpected token": "identifier"}', '{"unexpected token": "operator"}'),
         ('Expected "token:". Got invalid signature', 'Expected "token:". Got timeout'),
         ('msg="expected token=" error=EIO', 'msg="expected token=" error=EBUSY'),
+        # An escaped newline after the quote ends the string around the label.
+        ('msg="expected token:"\\n error=EIO', 'msg="expected token:"\\n error=EBUSY'),
+        # The bare value of a quoted key ends at `,`, `}` or `]`.
+        ('{"token":null},error=EIO', '{"token":null},error=EBUSY'),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -697,9 +701,16 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
         # After a quoted key, a quote always opens the value.
         ('{"password":" sample value"}', ["sample", "value"]),
         ('{"password":", sample value"}', ["sample", "value"]),
-        # The cephx rule runs first: the value before it does not take its
-        # `key:` label along.
+        # The bare value of a quoted key stops before a cephx key, which the
+        # cephx rule then reads.
         ('"secret\\"=,key: AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRlY3JldGtleWV4YW1w"]),
+        # A quoted value stops before a key whose value could close it, and
+        # never takes a label the generic rule still has to read.
+        ('pwd="token: password="SAMPLE"', ["SAMPLE"]),
+        ("pwd='prefix token=\"'SAMPLE'\"'", ["SAMPLE"]),
+        # A cephx key in a quoted key's value, and a cephx run before a label.
+        ('{"key":"/production/service/key=AQabcdefghijklmnopqrsQ=="}', ["AQabcdef"]),
+        ('key=abcdefghijklmn/token="Demo42"', ["abcdefghijklmn", "Demo42"]),
     ],
 )
 def test_redact_masks_every_value_main_masked(text, values):
@@ -784,7 +795,7 @@ def _previous_redact(text):
                 rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
             continue
         rules.append((pattern, replacement))
-    assert len(rules) == len(logs._REDACTIONS) - 1
+    assert len(rules) == len(logs._REDACTIONS) - 2
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text
