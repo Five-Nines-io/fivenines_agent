@@ -1650,8 +1650,11 @@ def test_fetch_stops_reading_at_its_deadline(monkeypatch):
     [
         # Read to its end, under the cap.
         ([b"12345", b"67"], b"1234567", True),
-        # A read that reaches the cap stops there: cut, even at its exact size.
-        ([b"12345", b"67890"], b"1234567890", False),
+        # A body of exactly the cap that ends there is whole: the read past
+        # the cap finds nothing more.
+        ([b"12345", b"67890"], b"1234567890", True),
+        # One that goes on past it is cut, at the cap.
+        ([b"12345", b"67890", b"a", b"never"], b"1234567890", False),
         ([b"1234567890ab"], b"1234567890", False),
     ],
 )

@@ -633,10 +633,20 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
         # dnf decodes its whole first chunk before it returns the line: a byte
         # it cannot decode after the line skips the file too.
         (b"9\n\xff", "8"),
-        # A sequence cut at the end of the file is an error, one the chunk
-        # cuts is not (dnf decodes it with the next chunk).
-        (b"9\n\xe2\x82", "8"),
+        (b"9\n" + b"x" * 8189 + b"\xff", "8"),
+        # A byte past the first chunk is never decoded.
+        (b"9\n" + b"x" * 8190 + b"\xff", "9"),
+        # The first chunk is decoded without the end of the file: a sequence
+        # it leaves incomplete waits for a read that never comes once the
+        # line is found, so only a line the file ends first raises.
+        (b"9\n\xe2\x82", "9"),
+        (b"9\xe2\x82", "8"),
         (b"9\n" + b"x" * 8188 + b"\xe2\x82\xac", "9"),
+        # A CR ending the decoded text is held back (a LF may follow): the
+        # line ends at the next read, the end of the file here.
+        (b"9\r", "9"),
+        (b"9\r\xe2\x82", "8"),
+        (b"9", "9"),
         # A first line that does not end in the first chunk.
         (b"w" * 8192, "8"),
     ],
@@ -645,6 +655,34 @@ def test_config_dnf4_variable_files(root, content, value):
     put(root, "/etc/yum/vars/releasever", "8\n")
     put(root, "/etc/dnf/vars/releasever", content)
     assert dnf_state._config_dnf4({}).variables["releasever"] == value
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"9\n\xe2\x82",
+        b"9\xe2\x82",
+        b"9\r",
+        b"9\r\xe2\x82",
+        b"9\r\n\xff",
+        b"\xe2\x82\xac\r\n",
+        b"9\n\xff",
+        b"9\n" + b"x" * 8189 + b"\xff",
+        b"9\n" + b"x" * 8190 + b"\xff",
+        b"9\n" + b"x" * 8188 + b"\xe2\x82\xac",
+        b"",
+    ],
+)
+def test_read_variable_is_python_readline(tmp_path, content):
+    # The oracle is the text-mode readline dnf's update_from_etc calls.
+    path = tmp_path / "releasever"
+    path.write_bytes(content)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            expected = handle.readline().rstrip("\n")
+    except UnicodeDecodeError:
+        expected = None
+    assert dnf_state._read_variable(str(path)) == expected
 
 
 def test_config_dnf4_cachedir_with_a_variable(root):
@@ -2281,6 +2319,19 @@ def test_check_a_metalink_cut_before_its_entry(
         target(url="https://h/m", kind="metalink"), NOW, 1000.0 + run_left
     )
     assert (result["outcome"], result["reason"]) == (outcome, reason)
+
+
+def test_check_a_metalink_cut_after_its_entry(fetches, monkeypatch):
+    # Cut after the repomd.xml entry ends (in the mirror list that follows):
+    # what the check reads is whole, the cut does not matter.
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    cut = METALINK.encode()[: METALINK.index("</file>") + len("</file>") + 3]
+    answers["https://h/m"] = (200, {}, cut, False)
+    result = dnf_state.check_repository(
+        target(url="https://h/m", kind="metalink"), NOW, 1000.0 + 5
+    )
+    assert result["outcome"] == "answered"
 
 
 def test_check_a_body_the_cap_cut(fetches, monkeypatch):

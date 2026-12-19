@@ -1701,7 +1701,8 @@ def _fetch(url, headers, proxy, timeout, verify):
     """One GET without redirects: (status, lowercased headers, the first
     CHECK_READ_BYTES of the body read within timeout, whole: False when the
     body was cut, by that cap or that deadline, so it may end anywhere, a
-    line included). Raises CheckFailure."""
+    line included; a body of exactly CHECK_READ_BYTES is whole only when
+    the read past it found nothing more). Raises CheckFailure."""
     import requests
     from urllib3.exceptions import NameResolutionError
 
@@ -1740,7 +1741,9 @@ def _fetch(url, headers, proxy, timeout, verify):
             if response.status_code == 200:
                 for chunk in response.iter_content(chunk_size=8192):
                     body += chunk
-                    if len(body) >= CHECK_READ_BYTES or time.monotonic() > deadline:
+                    # Past the cap, not at it: one chunk more tells a body
+                    # that ends there from one that goes on.
+                    if len(body) > CHECK_READ_BYTES or time.monotonic() > deadline:
                         whole = False
                         break
         except requests.exceptions.Timeout:

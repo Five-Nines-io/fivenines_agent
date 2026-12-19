@@ -716,26 +716,34 @@ def _read_variable(path):
     """A variable file as dnf 4's update_from_etc reads it: its first line in
     text mode (CR LF and a lone CR end a line as LF does), without its end,
     an empty one included, whatever follows it (#408). None, the file
-    skipped as dnf skips it, when it cannot be read, or when what dnf decodes
-    with it (its first VARIABLE_CHUNK_BYTES, to the end when the file is
-    shorter) is not UTF-8; None too when that first line runs past
-    SMALL_FILE_MAX_BYTES or past the chunk (what dnf reads is not known)."""
+    skipped as dnf skips it, when it cannot be read or when dnf's readline
+    would raise: TextIOWrapper decodes its first VARIABLE_CHUNK_BYTES whole,
+    a sequence the chunk cuts held for the next read, and holds back a CR
+    ending the decoded text (a LF may follow), so a file that ends before
+    the line does is decoded to its end (an incomplete sequence there
+    raises). None too when that first line runs past SMALL_FILE_MAX_BYTES or
+    past the chunk (what dnf reads is not known)."""
     data = apt_state._read_file(path, VARIABLE_CHUNK_BYTES)
     if data is None:
         return None
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        # A sequence the chunk cuts is decoded with the next one: an error
-        # only at the end of the file.
-        text = codecs.getincrementaldecoder("utf-8")().decode(
-            data, final=len(data) < VARIABLE_CHUNK_BYTES
-        )
+        text = decoder.decode(data, final=False)
+        held_cr = text.endswith("\r")
+        if held_cr:
+            text = text[:-1]
+        ends = [i for i in (text.find("\r"), text.find("\n")) if i >= 0]
+        if not ends:
+            if len(data) >= VARIABLE_CHUNK_BYTES:
+                return None
+            # The next read is the end of the file: what was held is
+            # decoded, or raises.
+            text += decoder.decode(b"", final=True) + ("\r" if held_cr else "")
+            ends = [i for i in (text.find("\r"),) if i >= 0]
     except UnicodeDecodeError:
         return None
-    ends = [i for i in (text.find("\r"), text.find("\n")) if i >= 0]
     if ends:
         text = text[: min(ends)]
-    elif len(data) >= VARIABLE_CHUNK_BYTES:
-        return None
     if len(text.encode("utf-8")) > SMALL_FILE_MAX_BYTES:
         return None
     return text
