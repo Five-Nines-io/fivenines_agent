@@ -16,8 +16,9 @@
 # mixed manifests, a tampered tarball, a VERSION and a binary that do not
 # match, --check-imports, hostile requests (FIFO, symlink, hard link, another
 # owner, bad grammar), the local veto, a crash at each journal phase, the
-# setup lock, a failed download and its backoff, and the move from the
-# layout before the updater.
+# setup lock, a failed download and its backoff, the move from the layout
+# before the updater, and the copy of a Proxmox VE node's Ceph configuration
+# each switch and rollback rewrites with the agent stopped (#410).
 set -u
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -107,6 +108,8 @@ trap 'kill "$HTTP_PID" 2> /dev/null; stop_supervisor; rm -f /run/fivenines_setup
 sleep 1
 
 CFG="$SBX/etc/fivenines_agent"
+REAL_CHOWN=$(command -v chown)
+REAL_LS=$(command -v ls)
 INSTALL="$SBX/opt/fivenines"
 STATE="$SBX/var/lib/fivenines-updater"
 UPDATER="$SBX/updater.sh"
@@ -137,6 +140,7 @@ make_updater() {
         -e "s|^UPDATER_CONF=.*|UPDATER_CONF=$SBX/etc/fivenines_updater.conf|" \
         -e "s|^STATE_DIR=.*|STATE_DIR=$STATE|" \
         -e "s|^AGENT_CONFIG_DIR=.*|AGENT_CONFIG_DIR=$CFG|" \
+        -e "s|^PVE_CEPH_CONF=.*|PVE_CEPH_CONF=$SBX/etc/pve/ceph.conf|" \
         -e "s|^SYSTEMD_DIR=.*|SYSTEMD_DIR=$SBX/etc/systemd/system|" \
         -e "s|^OPENRC_DIR=.*|OPENRC_DIR=$SBX/etc/init.d|" \
         -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
@@ -164,13 +168,60 @@ EOF
 }
 
 # A systemctl that starts the fake agent as the agent account, and starts it
-# again whenever it exits (Restart=always).
+# again whenever it exits (Restart=always); its stop waits for the agent to
+# end, as systemd's does. A chown that records whether an agent process runs
+# when the Ceph configuration's copy lands ($SBX/pve_writes), and refuses to
+# give the config directory back while $SBX/chown_fails exists; an ls whose
+# listing of the Proxmox VE directory does not answer in time while
+# $SBX/pve_hangs exists (a deadlocked pmxcfs).
 make_stubs() {
     mkdir -p "$SBX/bin" "$SBX/run/systemd/system"
+    cat > "$SBX/bin/chown" << EOF
+#!/bin/sh
+case "\$*" in
+    "fivenines:fivenines $CFG/.pve_ceph.conf.new")
+        if pgrep -u fivenines > /dev/null 2>&1; then
+            echo running >> "$SBX/pve_writes"
+        else
+            echo stopped >> "$SBX/pve_writes"
+        fi
+        ;;
+    "fivenines:fivenines $CFG")
+        if [ -f "$SBX/chown_fails" ]; then
+            exit 1
+        fi
+        ;;
+esac
+exec "$REAL_CHOWN" "\$@"
+EOF
+    cat > "$SBX/bin/ls" << EOF
+#!/bin/sh
+case "\$*" in
+    *"$SBX/etc/pve"*)
+        if [ -f "$SBX/pve_hangs" ]; then
+            sleep 25
+        fi
+        ;;
+esac
+exec "$REAL_LS" "\$@"
+EOF
+    chmod 755 "$SBX/bin/chown" "$SBX/bin/ls"
     cat > "$SBX/bin/systemctl" << EOF
 #!/bin/sh
 echo "systemctl \$*" >> "$SBX/systemctl.log"
 case "\$*" in
+    "stop fivenines-agent.service")
+        if [ -f "$SUP" ]; then
+            kill "\$(cat "$SUP")" 2> /dev/null
+            rm -f "$SUP"
+        fi
+        pkill -KILL -u fivenines 2> /dev/null
+        st_i=0
+        while pgrep -u fivenines > /dev/null 2>&1 && [ "\$st_i" -lt 50 ]; do
+            sleep 0.1
+            st_i=\$((st_i + 1))
+        done
+        ;;
     "restart fivenines-agent.service"|"start fivenines-agent.service")
         if [ -f "$SUP" ]; then
             kill "\$(cat "$SUP")" 2> /dev/null
@@ -326,7 +377,8 @@ sh "$SBX/diag.sh" 2>&1 | sed 's/^/    /'
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 hang" \
     "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
-    "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly"; do
+    "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly" \
+    "1.46.0 healthy" "1.46.1 answer" "1.46.2 healthy" "1.46.3 healthy" "1.46.4 healthy" "1.46.5 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -619,6 +671,74 @@ check "installed, and no release record left" "live_is 1.45.4 && [ \"\$(status_o
 printf 'damaged\n' > "$SBX/etc/systemd/system/fivenines-agent.service"
 run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a re-install of the live build repairs its startup definition" "live_is 1.45.4 && grep -q '# release 1.45.4' '$SBX/etc/systemd/system/fivenines-agent.service'"
+
+echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
+# The node's configuration as pmxcfs serves it (.version beside it), read by
+# root only; the agent reads the copy the updater writes with the agent
+# stopped, before the new release starts (and again at a rollback).
+PVE="$SBX/etc/pve"
+PVE_MARKER="# fivenines agent: the Ceph client settings of /etc/pve/ceph.conf, rewritten by every install and update."
+pve_copy() { sed -n 's/^[[:space:]]*mon_host = //p' "$CFG/pve_ceph.conf" 2> /dev/null; }
+pve_writes() { tr '\n' ' ' < "$SBX/pve_writes" 2> /dev/null; }
+mkdir -p "$PVE"
+cp "$SRC/tests/fixtures/pve_ceph/pve8_ceph.conf" "$PVE/ceph.conf"
+: > "$PVE/.version"
+chmod 700 "$PVE"
+rm -f "$SBX/pve_writes"
+request 1.46.0
+run_updater
+check "a switch writes the copy with the agent stopped, then the new release runs" \
+    "live_is 1.46.0 && [ \"\$(pve_copy)\" = '10.10.10.11 10.10.10.12 10.10.10.13' ] && [ \"\$(pve_writes)\" = 'stopped ' ]"
+check "the copy is the account's, 0600, in its 0750 directory" \
+    "[ \"\$(stat -c '%U:%G %a' '$CFG/pve_ceph.conf')\" = 'fivenines:fivenines 600' ] && [ \"\$(stat -c '%U:%G %a' '$CFG')\" = 'fivenines:fivenines 750' ]"
+# A change of monitors, then a release the API refuses: the switch and the
+# rollback both rewrite the copy, each with the agent stopped.
+sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' "$PVE/ceph.conf"
+rm -f "$SBX/pve_writes"
+request 1.46.1
+run_updater
+check "a rollback rewrites it too, with the agent stopped" \
+    "live_is 1.46.0 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(pve_copy)\" = '10.10.10.21 10.10.10.22' ] && [ \"\$(pve_writes)\" = 'stopped stopped ' ]"
+# Ceph removed from the node (pmxcfs up, no ceph.conf): the copy goes.
+rm -f "$PVE/ceph.conf"
+request 1.46.2
+run_updater
+check "pmxcfs serves no ceph.conf: the switch removes the copy" \
+    "live_is 1.46.2 && [ ! -e '$CFG/pve_ceph.conf' ]"
+# No longer a Proxmox VE node, and no copy: nothing touched.
+rm -rf "$PVE"
+rm -f "$SBX/pve_writes"
+request 1.46.3
+run_updater
+check "a host without /etc/pve: nothing written, the directory untouched" \
+    "live_is 1.46.3 && [ ! -e '$CFG/pve_ceph.conf' ] && [ ! -e '$SBX/pve_writes' ] && [ \"\$(stat -c '%U:%G %a' '$CFG')\" = 'fivenines:fivenines 750' ] && ! grep -q 'Proxmox VE' '$SBX/last.log'"
+# A deadlocked pmxcfs: the switch goes on, the last copy stays.
+mkdir -p "$PVE"
+cp "$SRC/tests/fixtures/pve_ceph/pve8_ceph.conf" "$PVE/ceph.conf"
+: > "$PVE/.version"
+printf '%s\n\tmon_host = last\n' "$PVE_MARKER" > "$CFG/pve_ceph.conf"
+chown fivenines:fivenines "$CFG/pve_ceph.conf"
+: > "$SBX/pve_hangs"
+request 1.46.4
+run_updater
+rm -f "$SBX/pve_hangs"
+check "a probe of /etc/pve that never answers: the switch goes on, the copy left" \
+    "live_is 1.46.4 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(pve_copy)\" = last ] && grep -q 'did not answer in 10 seconds' '$SBX/last.log'"
+# The config directory not given back to the account: no release can run.
+# The switch fails and rolls back, and the rollback stays open (nothing new
+# starts) until a run gives the directory back; the release is not held
+# against.
+: > "$SBX/chown_fails"
+request 1.46.5
+run_updater
+check "a directory not given back: the switch fails, the rollback stays open" \
+    "[ \"\$(live_version)\" = 1.46.4 ] && grep -q '^phase=rolling_back' '$STATE/journal' && grep -q 'is not the fivenines account' '$SBX/last.log' && [ \"\$(stat -c '%U' '$CFG')\" = root ]"
+rm -f "$SBX/chown_fails"
+run_updater
+check "once given back, the next run closes it: failed (interrupted), 1.46.5 not held against" \
+    "live_is 1.46.4 && [ \"\$(status_of last_version)\" = 1.46.5 ] && [ \"\$(status_of last_result)\" = failed ] && [ \"\$(status_of last_reason)\" = interrupted ] && ! grep -q '^1.46.5 ' '$STATE/failed' && [ \"\$(stat -c '%U:%G %a' '$CFG')\" = 'fivenines:fivenines 750' ]"
+rm -rf "$PVE"
+rm -f "$CFG/update_request"
 
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do
