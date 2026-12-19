@@ -631,6 +631,8 @@ function Initialize-AgentDirectoryType {
         const int FILE_FULL_DIRECTORY_INFO = 14, FILE_FULL_DIRECTORY_RESTART_INFO = 15, ERROR_NO_MORE_FILES = 18;
         const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_NOT_A_DIRECTORY = unchecked((int)0xC0000103);
         const int STATUS_ACCESS_DENIED = unchecked((int)0xC0000022), STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043);
+        const int FILE_ATTRIBUTE_TAG_INFO = 9;
+        const uint IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003, IO_REPARSE_TAG_SYMLINK = 0xA000000C;
         const long FILE_CREATED = 2;
         const int FULL_CONTROL = 0x1F01FF, GENERIC_ALL = 0x10000000;
 
@@ -855,9 +857,18 @@ function Initialize-AgentDirectoryType {
                     bool create = leaf && createWith != null;
                     SafeFileHandle handle;
                     bool created;
-                    int status = Open(chain.Leaf, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | (leaf ? leafAccess : 0),
-                        share, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE, create ? createWith : null,
-                        out handle, out created);
+                    uint access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | (leaf ? leafAccess : 0);
+                    int status = Open(chain.Leaf, parts[i], access, share, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE,
+                        create ? createWith : null, out handle, out created);
+                    // A process replacing a file there holds the directory
+                    // open for writing for a moment (the running service's
+                    // state files during an in-place account step): tried
+                    // again for up to two seconds.
+                    for (int attempt = 1; attempt < 10 && status == STATUS_SHARING_VIOLATION; attempt++) {
+                        System.Threading.Thread.Sleep(200);
+                        status = Open(chain.Leaf, parts[i], access, share, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE,
+                            create ? createWith : null, out handle, out created);
+                    }
                     if (status == STATUS_NOT_A_DIRECTORY) {
                         chain.Refusal = current + " is not a directory";
                         return chain;
@@ -871,7 +882,7 @@ function Initialize-AgentDirectoryType {
                     chain.Created = created;
                     FileInformation info = Information(handle, current);
                     if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                        if (leaf && allowLinkedLeaf && !created) {
+                        if (leaf && allowLinkedLeaf && !created && JunctionOrSymbolicLink(handle, current)) {
                             chain.LinkedLeaf = true;
                             return chain;
                         }
@@ -1180,9 +1191,33 @@ function Initialize-AgentDirectoryType {
         // that cannot be opened has none.
         static bool TargetHasGrant(string path, SecurityIdentifier account) {
             if (account == null) { return false; }
-            SafeFileHandle handle = CreateFileW(path, READ_CONTROL, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            SafeFileHandle handle = CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
             if (handle.IsInvalid) { return false; }
-            using (handle) { return HasGrant(Read(handle, DACL_SECURITY_INFORMATION, path).DiscretionaryAcl, account); }
+            using (handle) {
+                if ((Information(handle, path).Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) { return false; }
+                return HasGrant(Read(handle, DACL_SECURITY_INFORMATION, path).DiscretionaryAcl, account);
+            }
+        }
+
+        // Whether the reparse point the handle (opened without following
+        // it) is open on is a junction or a symbolic link, not another kind
+        // (FILE_ATTRIBUTE_TAG_INFO: FileAttributes, ReparseTag).
+        static bool JunctionOrSymbolicLink(SafeFileHandle handle, string what) {
+            byte[] buffer = new byte[8];
+            if (!GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO, buffer, (uint)buffer.Length)) { throw Failure("cannot read the link " + what); }
+            uint tag = BitConverter.ToUInt32(buffer, 4);
+            return tag == IO_REPARSE_TAG_MOUNT_POINT || tag == IO_REPARSE_TAG_SYMLINK;
+        }
+
+        // Writes back the security the directory had before Secure
+        // protected it, and checks it took.
+        static void PutBack(SafeFileHandle leaf, RawSecurityDescriptor before, bool ownerChanged, string path) {
+            Write(leaf, ownerChanged ? before.Owner : null, before.DiscretionaryAcl, false, path);
+            RawSecurityDescriptor now = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+            if ((now.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || now.Owner != before.Owner) {
+                throw new InvalidOperationException("the security of " + path + " could not be put back: " + now.GetSddlForm(AccessControlSections.All));
+            }
         }
 
         public static FiveninesDirectoryOutcome Secure(string path, string root, string sid) { return Secure(path, root, sid, false); }
@@ -1229,6 +1264,7 @@ function Initialize-AgentDirectoryType {
                     // just created, or one an earlier tool wrote that way)
                     // is written again, unchanged, to set it.
                     bool autoInherit = (descriptor.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0;
+                    bool inheriting = dacl == null || (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0;
                     if (descriptor.Owner == account && !Trusted(account)) {
                         owner = Administrators;
                         dacl = Canonical(account);
@@ -1255,13 +1291,20 @@ function Initialize-AgentDirectoryType {
                             throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
                         }
                         // A .env created by another account between the check
-                        // above and the write: the directory goes back to the
-                        // DACL it had (so a later run refuses it again) and
-                        // is refused.
-                        if (outcome.Protected) {
-                            outcome.Refusal = EnvRefusal(leaf, descriptor, path, account);
-                            if (outcome.Refusal != null) {
-                                Write(leaf, null, descriptor.DiscretionaryAcl, false, path);
+                        // above and the write (or one the check cannot read
+                        // now): the directory goes back to the security it
+                        // had, so a later run checks it again, and is refused.
+                        if (inheriting) {
+                            string late;
+                            try {
+                                late = EnvRefusal(leaf, descriptor, path, account);
+                            } catch {
+                                PutBack(leaf, descriptor, owner != null, path);
+                                throw;
+                            }
+                            if (late != null) {
+                                PutBack(leaf, descriptor, owner != null, path);
+                                outcome.Refusal = late;
                                 return outcome;
                             }
                         }

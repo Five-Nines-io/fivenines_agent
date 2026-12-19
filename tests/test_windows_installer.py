@@ -808,11 +808,35 @@ def test_agent_directories_and_token_are_written_through_handles():
         " || autoInherit) {"
     )
     assert "!autoInherit) { return outcome; }" not in secure
-    assert secure.index("// Every run") > write
-    assert secure.index("UpdateFiles(leaf, written.DiscretionaryAcl") > write
-    # The TOKEN rename is retried while a reader holds the old file.
+    # UpdateFiles is called after the conditional write's block closes, not
+    # inside it.
+    depth, end = 0, None
+    for i in range(secure.index("{", write), len(secure)):
+        if secure[i] == "{":
+            depth += 1
+        elif secure[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    assert end is not None
+    assert "UpdateFiles(" not in secure[write:end]
+    assert "UpdateFiles(leaf, written.DiscretionaryAcl" in secure[end:]
+    # The link carve-out is asked for the log directory alone, at both call
+    # sites.
     assert (
-        "status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED" in helper
+        "[FiveninesAgentDirectory]::Refusal($d, $programData, $sidValue,"
+        " ($d -eq $logsDirectory))" in script
+    )
+    assert "JunctionOrSymbolicLink(handle, current)" in helper
+    # The TOKEN rename is retried while a reader holds the old file.
+    first = helper.index("static void Rename(")
+    last = helper.index("static void DeleteOnClose(")
+    rename = helper[first:last]
+    assert "for (int attempt = 1; attempt < 20" in rename
+    assert "Thread.Sleep(500)" in rename
+    assert (
+        "status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED" in rename
     )
     main = _main(CREATE_ACCOUNT)
     grant = main.index("Grant-AgentDirectory -Path $d")

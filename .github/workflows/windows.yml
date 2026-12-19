@@ -509,8 +509,13 @@ jobs:
           foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)")) {
             if ($o.FilesSkipped -notcontains $want) { throw "not reported as skipped: $want ($skipped)" }
           }
+          $firstSds = @{}
+          foreach ($p in $old, $plainFile, $protectedFile) { $firstSds[$p] = Get-Sd $p }
           $o = Get-Outcome $old $root
-          if ($o.Protected -or $o.Granted -or $o.FilesUpdated) { throw "a second run changed the directory again" }
+          if ($o.Protected -or $o.Granted -or $o.FilesUpdated) {
+            foreach ($p in $old, $plainFile, $protectedFile) { Write-Host "$p`n  after the first run:  $($firstSds[$p])`n  after the second run: $(Get-Sd $p)" }
+            throw "a second run changed the directory again (files updated: $($o.FilesUpdated))"
+          }
           Assert-VictimsUntouched
           Write-Host "An inheriting directory protected and granted, its files updated, every linked target untouched."
 
@@ -3048,6 +3053,7 @@ jobs:
             if (-not ($oldAgent.privileges -match "^SeImpersonatePrivilege")) { throw "v$v's agent was expected to hold SeImpersonatePrivilege" }
 
             $since = Get-Date
+            $tokenIdBefore = (& fsutil.exe file queryFileID (Join-Path $cfg "TOKEN") | Out-String).Trim()
             # One patch version above the branch's: see "Build MSI". From
             # v1.22.1 by msiexec with a new token; from v1.24.7 through
             # fivenines_update.ps1, which reads TOKEN back through handles
@@ -3097,6 +3103,12 @@ jobs:
             $tokenPath = Join-Path $cfg "TOKEN"
             if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not keep or write the token it was given" }
             if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the upgrade from v$v" }
+            # A new file renamed over TOKEN, not the one the earlier release
+            # wrote (whose content and protected ACL would pass the checks
+            # above even if the account step never wrote it).
+            $tokenIdAfter = (& fsutil.exe file queryFileID $tokenPath | Out-String).Trim()
+            Write-Host "TOKEN file id: $tokenIdBefore -> $tokenIdAfter"
+            if ($tokenIdAfter -notmatch "0x[0-9a-fA-F]+" -or $tokenIdAfter -eq $tokenIdBefore) { throw "the upgrade from v$v did not write a new TOKEN" }
             Wait-Running "the upgrade from v$v"
             # As after the fresh install: Running between SCM restarts is no
             # proof, so the upgraded agent must keep one process for 20s, with
