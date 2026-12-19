@@ -20,7 +20,6 @@ from fivenines_agent.env import api_url, config_dir
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.state_file import replace_file
 
-
 # gzip level for every POST body. The library default (9) is the slowest
 # setting for a ~2-5% size win on JSON; level 6 is the standard speed/ratio
 # trade and this code runs on every payload of every tick.
@@ -222,34 +221,53 @@ class QueuedPayload(NamedTuple):
 
 
 # How much of an error answer's body a log line quotes (#288): its first
-# ERROR_BODY_EXCERPT characters once whitespace runs are collapsed, read from
-# at most ERROR_BODY_SCAN bytes. Enough for a JSON error or an error page's
-# title; the length says how much more there was.
+# ERROR_BODY_EXCERPT characters once redacted, escaped and whitespace runs
+# collapsed, taken from its first ERROR_BODY_SCAN bytes. Enough for a JSON
+# error or an error page's title; the length says how much more there was.
 ERROR_BODY_EXCERPT = 200
 ERROR_BODY_SCAN = 4096
+# At most this much of an error answer is read: a longer one leaves the
+# connection undrained, so it is discarded instead of kept.
+ERROR_BODY_READ_MAX = 65536
 
 
-def _body_excerpt(body):
+def _body_excerpt(body, complete=True, secret=None):
     """A short, single-line, redacted excerpt of an HTTP error body (bytes).
 
     A proxy or CDN error page is KBs of HTML, and the body may echo anything
     sent to it: logged whole on every attempt of every send, it filled the
-    journal one physical line per line of HTML, unredacted (#288).
+    journal one physical line per line of HTML, unredacted (#288). Redacted
+    BEFORE it is cut, so a credential across the cut is still recognised;
+    quotes are dropped first so a JSON `"token": "..."` reads as the
+    `token: ...` redact() knows; *secret* (the agent's own token) is removed
+    whatever labels it. *complete* is False when only part of the body was
+    read.
     """
     text = body[:ERROR_BODY_SCAN].decode("utf-8", errors="replace")
-    excerpt = " ".join(text.split())
+    if secret:
+        text = text.replace(secret, "[REDACTED]")
+    text = text.replace('"', " ").replace("'", " ")
+    excerpt = " ".join(log_safe(text).split())
+    size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
+        if len(body) > ERROR_BODY_SCAN or not complete:
+            return f"(no text in its first {ERROR_BODY_SCAN} bytes, {size})"
         return "(empty body)"
-    if len(excerpt) > ERROR_BODY_EXCERPT or len(body) > ERROR_BODY_SCAN:
-        excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({len(body)} bytes)"
-    return log_safe(excerpt)
+    if len(excerpt) > ERROR_BODY_EXCERPT or len(body) > ERROR_BODY_SCAN or not complete:
+        excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({size})"
+    return excerpt
 
 
 class _HTTPStatusError(Exception):
     """Non-200 HTTP response. Distinct from transport errors so a reused
     connection's stale-socket rebuild (free, no retry consumed) never applies
     to a real server-side error -- that would double every request against an
-    erroring API. Its message is the status and _body_excerpt of the body."""
+    erroring API. Its message is the status and _body_excerpt of the body;
+    *drained* says whether the whole body was read (the connection reusable)."""
+
+    def __init__(self, message, drained=True):
+        super().__init__(message)
+        self.drained = drained
 
 
 class Synchronizer(Thread):
@@ -422,7 +440,11 @@ class Synchronizer(Thread):
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
                 status = res.status
-                body = res.read()
+                if res.status == 200:
+                    body = res.read()
+                else:
+                    # Bounded (#288): only its first bytes are ever logged.
+                    body = res.read(ERROR_BODY_READ_MAX + 1)
 
                 if res.status == 200:
                     log(
@@ -434,7 +456,12 @@ class Synchronizer(Thread):
                     self._conn_local.failure = SEND_ANSWER
                     return json.loads(body.decode("utf-8"))
                 else:
-                    raise _HTTPStatusError(f"HTTP {res.status}: {_body_excerpt(body)}")
+                    drained = res.isclosed()
+                    raise _HTTPStatusError(
+                        f"HTTP {res.status}: "
+                        f"{_body_excerpt(body, drained, self.token)}",
+                        drained,
+                    )
             except Exception as e:
                 if status is not None and status != 200:
                     # The API answered an error status, whatever then broke
@@ -442,7 +469,7 @@ class Synchronizer(Thread):
                     self._conn_local.failure = SEND_ANSWER
                 else:
                     self._conn_local.failure = _failure_class(e)
-                if isinstance(e, _HTTPStatusError):
+                if isinstance(e, _HTTPStatusError) and e.drained:
                     # The error body was fully drained (res.read() above), so
                     # the connection itself is healthy and reusable. Closing
                     # it here would make every retry against an ERRORING API
@@ -704,7 +731,7 @@ class Synchronizer(Thread):
                     conn.auto_open = 0
                     log(f"Connected via {record_type} ({api_ip})", "debug")
                     if address_failed:
-                        forget_after_connect_failure(hostname)
+                        forget_after_connect_failure(hostname, resolver.used)
                     return conn
                 except Exception as e:
                     if api_ip is not None:
@@ -721,7 +748,7 @@ class Synchronizer(Thread):
                     continue
 
             if address_failed:
-                forget_after_connect_failure(hostname)
+                forget_after_connect_failure(hostname, resolver.used)
             log(
                 f"Could not connect to API host: {hostname} (tried IPv4 and IPv6)",
                 "error",

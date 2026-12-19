@@ -47,7 +47,7 @@ def _forget_resolver():
     _resolver = None
 
 
-def forget_after_connect_failure(host):
+def forget_after_connect_failure(host, resolver=None):
     """Drop the resolver after a connect or TLS handshake failed on an address
     it gave for *host* (#283).
 
@@ -64,21 +64,35 @@ def forget_after_connect_failure(host):
     and never reaches here; one that accepts no connection already costs a
     connect timeout per attempt, beside which a lookup the system resolver
     answers from its own cache is nothing.
+
+    *resolver* is the one that gave the address (DNSResolver.used): a newer
+    one, built after another thread forgot it, is kept, so a late failure on
+    a stale answer never throws away the lookup that recovered. (Read then
+    cleared without a lock: at worst a resolver built in between is dropped,
+    one more lookup.)
     """
+    global _resolver
+    if resolver is not None and _resolver is not resolver:
+        return
     log(f"Forgetting the DNS answers for {host} after a failed connect", "debug")
-    _forget_resolver()
+    _resolver = None
 
 
 class DNSResolver:
     def __init__(self, host):
         self.host = host
+        # The module resolver the last successful resolve() went through,
+        # for forget_after_connect_failure.
+        self.used = None
 
     def resolve(self, record_type, timeout=5.0):
         try:
             # Inside the try: Resolver() raises NoResolverConfiguration (a
             # DNSException) when resolv.conf lists no server.
             resolver = _get_resolver()
-            return resolver.resolve(self.host, record_type, lifetime=timeout)
+            answers = resolver.resolve(self.host, record_type, lifetime=timeout)
+            self.used = resolver
+            return answers
         except dns.exception.DNSException as e:
             log(f"DNS error resolving {self.host} {record_type}: {e}")
             _forget_resolver()

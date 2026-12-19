@@ -1106,6 +1106,7 @@ def test_connect_forgets_the_resolver_after_an_address_failed(outcomes, forgotte
                 conn.connect()
         else:
             conn.connect()
+    used = resolver_cls.return_value.used
     assert [c.args for c in forget.call_args_list] == (
-        [("ip.fivenines.io",)] if forgotten else []
+        [("ip.fivenines.io", used)] if forgotten else []
     )

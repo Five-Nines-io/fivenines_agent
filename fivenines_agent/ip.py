@@ -12,7 +12,6 @@ import psutil
 from fivenines_agent.debug import debug, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 
-
 # Cache timestamps use CLOCK_BOOTTIME on Linux (counts suspended time) so
 # NTP rollback, suspend, and VM restore all advance the clock as expected.
 # Falls back to time.monotonic() on platforms without CLOCK_BOOTTIME, which
@@ -235,7 +234,7 @@ class CustomHTTPSConnection(http.client.HTTPSConnection):
                     self.sock, server_hostname=self.host
                 )
                 if address_failed:
-                    forget_after_connect_failure(self.host)
+                    forget_after_connect_failure(self.host, resolver.used)
                 return
             except OSError as e:
                 address_failed = True
@@ -246,7 +245,7 @@ class CustomHTTPSConnection(http.client.HTTPSConnection):
 
         # Every address failed (answers is never empty here): forget them
         # (#283), so the next window looks the name up again.
-        forget_after_connect_failure(self.host)
+        forget_after_connect_failure(self.host, resolver.used)
         raise ConnectionError(
             f"Could not connect to {self.host} on port {self.port} with family {'IPv6' if self.ipv6 else 'IPv4'}"
         )

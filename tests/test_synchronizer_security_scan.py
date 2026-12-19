@@ -146,25 +146,94 @@ def test_post_logs_a_short_redacted_excerpt_of_an_error_page(mock_get_conn):
     assert len(line) < len(prefix) + synchronizer_module.ERROR_BODY_EXCERPT + 40
 
 
+TOKEN = "12345678-1234-1234-1234-123456789abc"
+
+
 @pytest.mark.parametrize(
-    "body, shown",
+    "body, complete, shown",
     [
-        (b"", "HTTP 429: (empty body)"),
-        (b'  {"error":\n "rate limited"}\r\n', 'HTTP 429: {"error": "rate limited"}'),
+        (b"", True, "(empty body)"),
+        (b'  {"error":\n "rate limited"}\r\n', True, "{ error : rate limited }"),
         # Not UTF-8: still the status, never a UnicodeDecodeError in its place.
-        (b"\xff\xfeoops", "HTTP 429: \\ufffd\\ufffdoops"),
+        (b"\xff\xfeoops", True, "\\ufffd\\ufffdoops"),
         # Only the scan's first bytes are read; past them the length says so.
-        (b"ab " * 2000, f"HTTP 429: {'ab ' * 66}ab... (6000 bytes)"),
+        (b"ab " * 2000, True, f"{'ab ' * 66}ab... (6000 bytes)"),
         # Short once collapsed, but cut by the scan: the length still says so.
-        (b"ok" + b" " * 5000, "HTTP 429: ok... (5002 bytes)"),
+        (b"ok" + b" " * 5000, True, "ok... (5002 bytes)"),
+        # No text where it was scanned is not an empty body.
+        (
+            b" " * 5000 + b"Backend Unavailable",
+            True,
+            "(no text in its first 4096 bytes, 5019 bytes)",
+        ),
+        (b"\n", False, "(no text in its first 4096 bytes, over 1 bytes)"),
+        # Only part of the body was read: never presented as whole.
+        (b"short", False, "short... (over 5 bytes)"),
+        # Escaped BEFORE the cut: a long non-ASCII body keeps its suffix.
+        ("\u63a5".encode() * 3000, True, "\\u63a5" * 33 + "\\u... (9000 bytes)"),
+        # A JSON-quoted credential and the agent's own token, labelled or not.
+        (b'{"token":"s3cr3t-v4lue"}', True, "{ token=[REDACTED] }"),
+        (f"echo {TOKEN} back".encode(), True, "echo [REDACTED] back"),
+        # Redacted BEFORE the cut: a credential across it is still caught.
+        # (Cut first, it read postgres://user:hunt.)
+        (
+            b"x " * 90 + b"postgres://user:hunter2@db/x",
+            True,
+            "x " * 90 + "postgres://user:[RED... (208 bytes)",
+        ),
     ],
-    ids=["empty", "json", "not-utf8", "long", "cut-by-scan"],
+    ids=[
+        "empty",
+        "json",
+        "not-utf8",
+        "long",
+        "cut-by-scan",
+        "blank-scan",
+        "blank-partial",
+        "partial",
+        "non-ascii",
+        "json-key",
+        "own-token",
+        "across-the-cut",
+    ],
 )
-def test_error_body_excerpt_shapes(body, shown):
-    error = synchronizer_module._HTTPStatusError(
-        f"HTTP 429: {synchronizer_module._body_excerpt(body)}"
-    )
-    assert str(error) == shown
+def test_error_body_excerpt_shapes(body, complete, shown):
+    assert synchronizer_module._body_excerpt(body, complete, TOKEN) == shown
+
+
+@patch.object(Synchronizer, "get_conn")
+def test_an_error_body_is_read_bounded_and_an_undrained_connection_dropped(
+    mock_get_conn,
+):
+    """Only ERROR_BODY_READ_MAX + 1 bytes of an error answer are read; a
+    response that still holds more is not drained, so its connection cannot
+    serve the next attempt and is discarded."""
+    conns = []
+
+    def make():
+        conn = MagicMock()
+        response = MagicMock()
+        response.status = 502
+        response.read.return_value = b"x " * 40000
+        response.isclosed.return_value = False
+        conn.getresponse.return_value = response
+        conns.append(conn)
+        return conn
+
+    mock_get_conn.side_effect = make
+    sync = make_synchronizer()
+    sync.config["request_options"]["retry"] = 2
+    with patch.object(synchronizer_module, "log") as mock_log:
+        assert sync._post("/collect", {"data": 1}) is None
+
+    assert mock_get_conn.call_count == 2
+    for conn in conns:
+        conn.getresponse.return_value.read.assert_called_once_with(
+            synchronizer_module.ERROR_BODY_READ_MAX + 1
+        )
+        conn.close.assert_called_once_with()
+    assert _attempt_lines(mock_log)[0].endswith("... (over 80000 bytes)")
+    assert sync._conn_local.failure == "answer"
 
 
 @patch.object(Synchronizer, "get_conn")
@@ -1240,6 +1309,30 @@ def test_get_conn_forgets_after_a_failed_family_even_when_another_connects(
         "fivenines_agent.synchronizer._get_ssl_context"
     ):
         assert sync.get_conn() is not None
+    assert dns_resolver_module._resolver is None
+
+
+# Value: protects=the chosen policy for a connect that TIMES OUT on a
+# resolved address: forgotten like a refusal, since a captive portal or a
+# blackholing network times out rather than refuses (an API that answers, even
+# an error status, never reconnects); fails_when=a timeout keeps the cached
+# answer; why_new=review of #283 asked for the timeout case to be pinned;
+# seam=dnspython's Resolver and socket.socket; no_claim=none.
+@patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
+def test_get_conn_forgets_after_a_connect_timeout_too(mock_api_url):
+    sync = make_synchronizer()
+    resolver = MagicMock()
+    resolver.resolve.side_effect = lambda host, rtype, lifetime=None: (
+        [MagicMock(address="192.0.2.66")] if rtype == "A" else []
+    )
+    sock = MagicMock()
+    sock.connect.side_effect = TimeoutError("timed out")
+    with patch(
+        "fivenines_agent.dns_resolver.dns.resolver.Resolver", return_value=resolver
+    ), patch("fivenines_agent.synchronizer.socket.socket", return_value=sock), patch(
+        "fivenines_agent.synchronizer._get_ssl_context"
+    ):
+        assert sync.get_conn() is None
     assert dns_resolver_module._resolver is None
 
 
