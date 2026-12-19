@@ -1,0 +1,4 @@
+smartctl 7.1 2020-04-05 r5049 [x86_64-linux-4.18.0-394.el8.x86_64] (local build)
+Copyright (C) 2002-19, Bruce Allen, Christian Franke, www.smartmontools.org
+
+Smartctl open device: /dev/bus/0 [megaraid_disk_02] failed: INQUIRY failed

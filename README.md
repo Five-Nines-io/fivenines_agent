@@ -1215,10 +1215,14 @@ verdict above, a SATA drive the SATA one. The smartctl rule above covers
 it, and so does a `smartctl *` rule.
 The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
 of their own and are still listed with none. A drive the controller passes
-through to the system (JBOD, non-RAID, HBA mode) is reported twice for now,
-under its `/dev/sdX` name and behind the controller, each with the verdict
-its own read found
+through to the system (JBOD, non-RAID, HBA mode), which `smartctl --scan`
+lists twice, as `/dev/sdb` and behind the controller, is reported once,
+under its `/dev/sdX` name, with the worse of the two reads' verdicts
 ([#385](https://github.com/Five-Nines-io/fivenines_agent/issues/385)).
+It is reported under both names until the agent has proven them one drive
+(the same world wide name or serial number, with every drive on that
+controller read in the same collection), and again after a restart until it
+is proven anew.
 After listing the drives, the agent spends at most 30 seconds a collection
 reading them, whatever their number; a drive it had no time to read, or whose
 read failed, is reported without a verdict, so fivenines keeps the last one
