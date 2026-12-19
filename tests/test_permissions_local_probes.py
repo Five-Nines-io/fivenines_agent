@@ -270,19 +270,22 @@ def test_can_run_sudo_unexpected_exception_is_false_with_reason():
 # --- _can_access_hwmon (temperatures, fans) ---
 
 
-def _run_hwmon(tree, readable, errors=()):
+def _run_hwmon(tree, readable, errors=(), sensor="temp"):
     """Run the probe against a fake /sys/class/hwmon.
 
-    *tree* maps a directory path to its listing, *readable* is the set of
-    paths os.access reports readable, *errors* maps a directory to the
-    exception its listing raises. Paths are built with os.path.join, as the
-    probe builds them, so the fake matches on every OS.
+    *tree* maps a directory path to its listing (a path it does not hold
+    does not exist), *readable* is the set of paths os.access reports
+    readable, *errors* maps a directory to the exception its listing raises.
+    Paths are built with os.path.join, as the probe builds them, so the fake
+    matches on every OS.
     """
     errors = dict(errors)
 
     def listdir(path):
         if path in errors:
             raise errors[path]
+        if path not in tree:
+            raise FileNotFoundError(2, "No such file or directory", path)
         return list(tree[path])
 
     accessed = []
@@ -299,16 +302,27 @@ def _run_hwmon(tree, readable, errors=()):
     ), patch(
         "fivenines_agent.permissions.log"
     ) as mock_log:
-        result = p._can_access_hwmon()
+        result = p._can_access_hwmon(sensor)
     return p, result, accessed, mock_log
 
 
-def test_hwmon_missing_root_is_false_with_reason():
+def test_hwmon_specs_probe_each_sensor_through_its_own_inputs():
+    """temperatures reads temp*_input, fans reads fan*_input (#237): the fans
+    capability used to be probed through temperature inputs."""
+    specs = _probe()._linux_probe_specs()
+    assert specs["temperatures"][1] == ("temp",)
+    assert specs["fans"][1] == ("fan",)
+    assert specs["temperatures"][0].__func__ is PermissionProbe._can_access_hwmon
+    assert specs["fans"][0].__func__ is PermissionProbe._can_access_hwmon
+
+
+@pytest.mark.parametrize("sensor", ["temp", "fan"])
+def test_hwmon_missing_root_is_false_with_reason(sensor):
     p = _probe()
     with patch.object(permissions.os.path, "exists", return_value=False), patch.object(
         permissions.os, "listdir"
     ) as listdir:
-        assert p._can_access_hwmon() is False
+        assert p._can_access_hwmon(sensor) is False
     listdir.assert_not_called()
     assert p._current_reason == f"{HWMON} does not exist"
 
@@ -338,31 +352,102 @@ def test_hwmon_readable_temp_input_is_true():
         (good, os.R_OK),
     ]
     lines = _debug_lines(mock_log)
-    assert any("error reading hwmon0: PermissionError" in m for m in lines)
-    assert any("AVAILABLE (found readable sensor)" in m for m in lines)
+    assert any(f"cannot list {hwmon0}: PermissionError" in m for m in lines)
+    assert any("AVAILABLE (found readable temp sensor)" in m for m in lines)
 
 
-def test_hwmon_no_readable_sensor_is_false_with_reason():
+# Value: protects=a host whose hwmon exposes readable fans and no readable
+# temperature keeps its fans collector (#237); fails_when=the fans probe
+# looks at temp*_input again, or skips fan*_input; why_new=every hwmon test
+# probed temperature inputs only; seam=os.listdir/os.access; no_claim=what
+# psutil.sensors_fans reads from a real fan input.
+def test_hwmon_fans_only_device_makes_fans_available_not_temperatures():
     hwmon0 = os.path.join(HWMON, "hwmon0")
     hwmon1 = os.path.join(HWMON, "hwmon1")
+    fan = os.path.join(hwmon1, "fan1_input")
     tree = {
         HWMON: ["hwmon0", "hwmon1"],
         hwmon0: ["temp1_input"],
-        # A device with fans only offers no temperature input at all.
         hwmon1: ["fan1_input", "name"],
     }
-    p, result, accessed, _ = _run_hwmon(tree, readable=set())
+    readable = {fan}
 
+    p, result, accessed, _ = _run_hwmon(tree, readable=readable, sensor="fan")
+    assert result is True
+    assert accessed == [(fan, os.R_OK)]  # no temperature input asked
+
+    p, result, accessed, _ = _run_hwmon(tree, readable=readable, sensor="temp")
     assert result is False
     assert accessed == [(os.path.join(hwmon0, "temp1_input"), os.R_OK)]
-    assert p._current_reason == f"no readable sensors under {HWMON}"
+    assert p._current_reason == f"no readable temp*_input under {HWMON}"
+
+
+def test_hwmon_reads_the_intermediate_device_directory():
+    """CentOS kernels put the inputs under <device>/device/, where psutil
+    looks too (psutil issue 971)."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    nested = os.path.join(hwmon0, "device")
+    fan = os.path.join(nested, "fan2_input")
+    tree = {HWMON: ["hwmon0"], hwmon0: ["device", "name"], nested: ["fan2_input"]}
+
+    p, result, accessed, _ = _run_hwmon(tree, readable={fan}, sensor="fan")
+
+    assert result is True
+    assert accessed == [(fan, os.R_OK)]
+
+
+def test_hwmon_fans_skip_device_directory_when_a_top_level_fan_exists():
+    """psutil reads <device>/device/fan* only when no <device>/ lists a fan
+    file at all; an unreadable top-level fan with a readable nested one is
+    {} to the collector, so the probe says no too."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    hwmon1 = os.path.join(HWMON, "hwmon1")
+    nested = os.path.join(hwmon1, "device")
+    tree = {
+        HWMON: ["hwmon0", "hwmon1"],
+        hwmon0: ["fan1_input"],
+        hwmon1: ["device"],
+        nested: ["fan2_input"],
+    }
+    p, result, accessed, _ = _run_hwmon(
+        tree, readable={os.path.join(nested, "fan2_input")}, sensor="fan"
+    )
+    assert result is False
+    assert accessed == [(os.path.join(hwmon0, "fan1_input"), os.R_OK)]
+
+
+def test_hwmon_temperatures_read_the_device_directory_beside_top_level_ones():
+    """psutil reads both temperature layouts, so the probe does too."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    hwmon1 = os.path.join(HWMON, "hwmon1")
+    nested = os.path.join(hwmon1, "device")
+    good = os.path.join(nested, "temp2_input")
+    tree = {
+        HWMON: ["hwmon0", "hwmon1"],
+        hwmon0: ["temp1_input"],
+        hwmon1: ["device"],
+        nested: ["temp2_input"],
+    }
+    p, result, accessed, _ = _run_hwmon(tree, readable={good}, sensor="temp")
+    assert result is True
+    assert accessed[-1] == (good, os.R_OK)
+
+
+def test_hwmon_no_readable_fan_is_false_with_reason():
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    tree = {HWMON: ["hwmon0"], hwmon0: ["fan1_input", "temp1_input"]}
+    p, result, accessed, _ = _run_hwmon(tree, readable=set(), sensor="fan")
+
+    assert result is False
+    assert accessed == [(os.path.join(hwmon0, "fan1_input"), os.R_OK)]
+    assert p._current_reason == f"no readable fan*_input under {HWMON}"
 
 
 def test_hwmon_empty_root_is_false_with_reason():
     p, result, accessed, _ = _run_hwmon({HWMON: []}, readable=set())
     assert result is False
     assert accessed == []
-    assert p._current_reason == f"no readable sensors under {HWMON}"
+    assert p._current_reason == f"no readable temp*_input under {HWMON}"
 
 
 def test_hwmon_unlistable_root_is_false_with_reason():
