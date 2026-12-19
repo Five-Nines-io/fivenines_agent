@@ -506,7 +506,8 @@ function Write-StateText {
         $stream.Dispose()
     }
     if (Test-Path -LiteralPath $path) {
-        [System.IO.File]::Replace($temporary, $path, $null)
+        # No backup file: PowerShell would pass $null as "", an illegal path.
+        [System.IO.File]::Replace($temporary, $path, [NullString]::Value)
     } else {
         [System.IO.File]::Move($temporary, $path)
     }

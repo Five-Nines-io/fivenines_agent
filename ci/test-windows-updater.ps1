@@ -421,6 +421,14 @@ function New-TestMsi {
             [void](Invoke-Com $view "Close" $null)
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($view)
         }
+        # A summary information stream, as every real package has (template,
+        # package code, schema): Authenticode hashes the package's streams.
+        $summary = $database.GetType().InvokeMember("SummaryInformation", "GetProperty", $null, $database, @(20))
+        foreach ($pair in @(@(2, "fivenines updater test"), @(7, "x64;1033"), @(9, ("{" + [Guid]::NewGuid().ToString().ToUpperInvariant() + "}")), @(14, 200), @(15, 2))) {
+            [void]$summary.GetType().InvokeMember("Property", "SetProperty", $null, $summary, @($pair[0], $pair[1]))
+        }
+        [void](Invoke-Com $summary "Persist" $null)
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($summary)
         [void](Invoke-Com $database "Commit" $null)
     } finally {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($database)
@@ -565,6 +573,7 @@ Check "an MSI whose Authenticode signature is not Valid is refused" {
         param($msi)
         $s = Set-AuthenticodeSignature -LiteralPath $msi -Certificate $cert
         if (-not $s.SignerCertificate) { throw "the test MSI could not be signed: $($s.StatusMessage)" }
+        Write-Host ("  the test MSI signed: {0} ({1})" -f (Get-AuthenticodeSignature -LiteralPath $msi).Status, $s.StatusMessage)
     } | Out-Null
     Assert-Failure { Get-VerifiedRelease -Version "1.4.0" -Directory (New-Scratch) } "refused" "authenticode"
 }
@@ -730,6 +739,54 @@ Check "msiexec failing with the earlier release in place" {
     Assert-True ((Get-Backoffs)["1.2.6"].Until -gt (Get-Epoch)) "no backoff"
     Request-Version "1.2.6"
     Assert-Equal $script:Installs.Count 1 "retried during the backoff"
+}
+# Value: protects=a rollback whose msiexec fails stays open and is retried, nothing new starting; fails_when=the journal closes or a new request installs meanwhile; why_new=every other rollback succeeds; seam=none; no_claim=a real msiexec downgrade (scripted exit codes)
+Check "a rollback whose msiexec fails stays open, then is finished" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    Request-Version "1.2.5" "n1"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs"
+    Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+    Assert-Last "1.2.5" "failed" "msiexec"
+    Request-Version "1.2.6"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<" "something new started under an open rollback"
+    Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase after a second failure"
+    $script:InstallCodes.Remove("1.2.3")
+    Request-Version "1.2.5" "n1"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<,1.2.3<" "installs once the rollback works"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+    Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
+    Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
+}
+# Value: protects=a release no mirror serves backs off 5 min doubling to 6 h and is never held against the release; fails_when=the backoff does not double or cap, or the version enters the failed set; why_new=the no-mirror check asserts only the failure; seam=none; no_claim=real network timeouts (mirrors are local directories)
+Check "a download failure backs off, doubling, and is never held against the release" {
+    Reset-Machine
+    $expected = @(300, 600, 1200)
+    foreach ($seconds in $expected) {
+        $before = Get-Epoch
+        Request-Version "1.9.9"
+        Assert-Last "1.9.9" "failed" "download"
+        $backoff = (Get-Backoffs)["1.9.9"]
+        Assert-True ($backoff.Until -ge $before + $seconds -and $backoff.Until -le (Get-Epoch) + $seconds) "backoff $($backoff.Until - $before)s, expected $seconds"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.9.9")) "a download failure went into the failed set"
+        $fetches = $script:Downloads.Count
+        Request-Version "1.9.9"
+        Assert-Equal $script:Downloads.Count $fetches "fetched during the backoff"
+        Save-Backoffs @{ "1.9.9" = @{ Until = (Get-Epoch) - 1; Count = $backoff.Count } }
+    }
+    Save-Backoffs @{ "1.9.9" = @{ Until = (Get-Epoch) - 1; Count = 20 } }
+    $before = Get-Epoch
+    Request-Version "1.9.9"
+    Assert-True ((Get-Backoffs)["1.9.9"].Until -le (Get-Epoch) + 21600 -and (Get-Backoffs)["1.9.9"].Until -ge $before + 21600) "the backoff is not capped at 6 h"
+}
+# Value: protects=updater.log stays near 1 MB (rotated to updater.log.1); fails_when=the rotation never triggers; why_new=no test wrote past the cap; seam=none; no_claim=a full disk
+Check "updater.log is rotated past 1 MB" {
+    $log = Join-Path $StateDir "updater.log"
+    [System.IO.File]::WriteAllText($log, ("x" * ($LogCap + 1)), [System.Text.Encoding]::ASCII)
+    Write-UpdaterLog "after the cap"
+    Assert-Equal (Get-Item -LiteralPath (Join-Path $StateDir "updater.log.1")).Length ($LogCap + 1) "the rotated log"
+    Assert-True ((Get-Item -LiteralPath $log).Length -lt 100) "the new log is not small"
 }
 Check "a service account that needs its password is refused before anything changes" {
     Reset-Machine
