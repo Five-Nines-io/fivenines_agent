@@ -1697,29 +1697,13 @@ def _ca_bundle(settings):
     return certifi.where()
 
 
-def _length_is(headers, size):
-    """True when the response's headers say its body is exactly size bytes
-    as read: a Content-Length of size (repeated alike, as urllib3 accepts
-    it), no Transfer-Encoding (which overrides it) and no Content-Encoding
-    (requests decodes a compressed body, whose length the header does not
-    give). Compared as text: a length of any other spelling is unknown."""
-    if headers.get("Transfer-Encoding"):
-        return False
-    encoding = (headers.get("Content-Encoding") or "identity").strip().lower()
-    lengths = {
-        value.strip() for value in (headers.get("Content-Length") or "").split(",")
-    }
-    return encoding == "identity" and lengths == {str(size)}
-
-
 def _fetch(url, headers, proxy, timeout, verify):
     """One GET without redirects: (status, lowercased headers, the first
     CHECK_READ_BYTES of the body read within timeout, whole: False when the
     body was cut, by that cap or that deadline, so it may end anywhere, a
-    line included; a body of exactly CHECK_READ_BYTES is whole only when
-    its uncompressed Content-Length says so: nothing past the cap is read,
-    a read that could wait on a stalled server and lose what was read).
-    Raises CheckFailure."""
+    line included; nothing past the cap is read, a read that could wait on
+    a stalled server and lose what was read, so a body that reaches the cap
+    is cut, even one that ends there). Raises CheckFailure."""
     import requests
     from urllib3.exceptions import NameResolutionError
 
@@ -1758,12 +1742,7 @@ def _fetch(url, headers, proxy, timeout, verify):
             if response.status_code == 200:
                 for chunk in response.iter_content(chunk_size=8192):
                     body += chunk
-                    if len(body) >= CHECK_READ_BYTES:
-                        whole = len(body) == CHECK_READ_BYTES and _length_is(
-                            response.headers, CHECK_READ_BYTES
-                        )
-                        break
-                    if time.monotonic() > deadline:
+                    if len(body) >= CHECK_READ_BYTES or time.monotonic() > deadline:
                         whole = False
                         break
         except requests.exceptions.Timeout:

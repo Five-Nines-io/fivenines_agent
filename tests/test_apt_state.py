@@ -1646,59 +1646,26 @@ def test_fetch_stops_reading_at_its_deadline(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "chunks,headers,body,whole",
+    "chunks,body,whole",
     [
         # Read to its end, under the cap.
-        ([b"12345", b"67"], {}, b"1234567", True),
+        ([b"12345", b"67"], b"1234567", True),
         # A read that reaches the cap stops there, nothing past it read (the
-        # response raises if it is): cut, unless its uncompressed length is
-        # the cap.
-        ([b"12345", b"67890"], {}, b"1234567890", False),
-        ([b"12345", b"67890"], {"Content-Length": "10"}, b"1234567890", True),
-        ([b"12345", b"67890"], {"Content-Length": "11"}, b"1234567890", False),
-        (
-            [b"12345", b"67890"],
-            {"Content-Length": "10", "Content-Encoding": "gzip"},
-            b"1234567890",
-            False,
-        ),
-        (
-            [b"12345", b"67890"],
-            {"Content-Length": " 10 ", "Content-Encoding": "Identity"},
-            b"1234567890",
-            True,
-        ),
-        ([b"1234567890ab"], {"Content-Length": "12"}, b"1234567890", False),
-        # A length repeated alike is that length.
-        ([b"12345", b"67890"], {"Content-Length": "10, 10"}, b"1234567890", True),
-        ([b"12345", b"67890"], {"Content-Length": "10, 11"}, b"1234567890", False),
-        # A chunked body's Content-Length is overridden: unknown.
-        (
-            [b"12345", b"67890"],
-            {"Content-Length": "10", "Transfer-Encoding": "chunked"},
-            b"1234567890",
-            False,
-        ),
-        # A length of another spelling is unknown, never an error.
-        (
-            [b"12345", b"67890"],
-            {"Content-Length": "0" * 5000 + "10"},
-            b"1234567890",
-            False,
-        ),
-        ([b"12345", b"67890"], {"Content-Length": "1\u00b2"}, b"1234567890", False),
+        # response raises if it is): cut, even at its exact size, whatever
+        # its headers say.
+        ([b"12345", b"67890"], b"1234567890", False),
+        ([b"1234567890ab"], b"1234567890", False),
     ],
 )
-def test_fetch_says_whether_it_read_the_whole_body(
-    monkeypatch, chunks, headers, body, whole
-):
+def test_fetch_says_whether_it_read_the_whole_body(monkeypatch, chunks, body, whole):
     monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", 10)
     # A body that reaches the cap must not be read on: the response raises.
     past = AssertionError("read past the cap")
     reaches = sum(map(len, chunks)) >= 10
-    response = FakeResponse(200, chunks, headers, error=past if reaches else None)
-    lowered = {k.lower(): v for k, v in headers.items()}
-    assert fetch_with(monkeypatch, response) == (200, lowered, body, whole)
+    response = FakeResponse(
+        200, chunks, {"Content-Length": "10"}, error=past if reaches else None
+    )
+    assert fetch_with(monkeypatch, response)[2:] == (body, whole)
 
 
 @pytest.mark.parametrize(
