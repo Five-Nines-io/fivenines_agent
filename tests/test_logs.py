@@ -8,6 +8,8 @@ seam. No real journald is touched.
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fivenines_agent import logs
 from fivenines_agent.logs import (
     build_capture_bundle,
@@ -477,3 +479,68 @@ def test_redact_blob_rule_runs_before_email_rule():
     elapsed = time_module.monotonic() - start
     assert "[REDACTED_BLOB]" in out
     assert elapsed < 2  # quadratic behavior measured in tens of seconds
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ('{"password":"Qm7wXk2z"}', "Qm7wXk2z"),
+        ('{"password" : "Qm7 wXk2z", "n": 1}', "wXk2z"),
+        ("{'token': 'Rv8 Tw5Xy'}", "Tw5Xy"),
+        ('"api_key" = "Hx7pQ2vL"', "Hx7pQ2vL"),
+        ('{"Secret":918273645}', "918273645"),
+        ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
+        ('{"access_key":"Kp3\\"Vz9q"}', "Vz9q"),
+        # Cut before its closing quote, or after a backslash.
+        ('{"authorization":"Wq4 zRt8', "zRt8"),
+        ('{"passwd":"Ab1 Cd2\\', "Cd2"),
+        ('{"key": "AQBzZXRlY3JldGtleWV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4"),
+    ],
+)
+def test_redact_masks_the_whole_value_of_a_quoted_key(text, value):
+    """A quoted key (JSON, a Python dict) is a key too, and its quoted value
+    goes whole: spaces and escaped quotes do not end it."""
+    out = redact(text)
+    assert value not in out
+    assert "REDACTED" in out
+
+
+def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
+    assert redact('{"password": "a b", "user": "alice"}') == (
+        '{"password=[REDACTED], "user": "alice"}'
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"secret_name": "visible"}',
+        '{"tokens": 3, "keyword": "x"}',
+        "connection refused on socket",
+        "unit 'nginx.service' entered failed state",
+    ],
+)
+def test_redact_leaves_other_quoted_keys_alone(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'token="' * 20000,
+        'token=\\"' * 15000,
+        '"password":' * 10000 + '"x',
+        "password='" * 15000 + "\\",
+        '"token"' * 20000,
+        'key"' * 30000,
+    ],
+)
+def test_redact_stays_linear_on_quoted_keys(text):
+    """A quoted value is read up to its closing quote or the text's end and
+    never fails once opened, so no input makes the rule rescan: redact()
+    runs on the watchdog-bounded collection loop."""
+    import time as time_module
+
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2

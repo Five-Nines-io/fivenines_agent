@@ -67,20 +67,29 @@ _REDACTIONS = [
     # load-bearing: without it, `\w+://` re-tries the scheme match at every
     # offset of a long token (quadratic); with it, only at word starts.
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
-    # generic secret assignment: key=value / key: value
+    # generic secret assignment: key=value / key: value, the key also quoted
+    # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
+    # inside a string). A quoted value goes WHOLE, spaces and escaped quotes
+    # included, up to its closing quote or the text's end (a dangling
+    # backslash too, so the branch never fails once opened and stays linear);
+    # a bare one up to a blank or a quote, as before.
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\s*[=:]\s*\"?'?[^\s\"']+"
+            r"access[_-]?key|authorization)\b\\?[\"']?\s*[=:]\s*"
+            r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
+            r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
+            r"|[^\s\"']+)"
         ),
         r"\1=[REDACTED]",
     ),
-    # cephx keyring material: `key = AQ...` / `key: AQ...`. A bare "key" label
-    # is too common for the generic rule above, so this one additionally
-    # requires a base64-looking value (>=20 chars) -- the shape ceph writes in
-    # keyrings and quotes into its own parse errors.
+    # cephx keyring material: `key = AQ...` / `key: AQ...`, the key also
+    # quoted (`"key": "AQ..."`). A bare "key" label is too common for the
+    # generic rule above, so this one additionally requires a base64-looking
+    # value (>=20 chars) -- the shape ceph writes in keyrings and quotes into
+    # its own parse errors.
     (
-        re.compile(r"(?i)\bkey\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
+        re.compile(r"(?i)\bkey\b\\?[\"']?\s*[=:]\s*\\?[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
         "key=[REDACTED]",
     ),
     (
