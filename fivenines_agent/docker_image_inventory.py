@@ -40,7 +40,6 @@ import docker
 
 from fivenines_agent.debug import log
 from fivenines_agent.docker import get_docker_client, invalidate_docker_client
-from fivenines_agent.env import restrict_to_owner
 from fivenines_agent.packages import (
     _DPKG_STATUS_ABSENT,
     get_packages_hash,
@@ -48,6 +47,7 @@ from fivenines_agent.packages import (
     source_identity,
 )
 from fivenines_agent.queue_uploader import QueueUploader
+from fivenines_agent.state_file import replace_file
 
 # Paths inside the image. /etc/os-release is frequently a symlink to
 # /usr/lib/os-release; the archive GET does NOT follow it (see _read_container_file).
@@ -681,18 +681,14 @@ class ImageInventoryCoordinator:
         with self._persist_lock:
             with self._lock:
                 done = list(self._done)
-            tmp_path = self.state_path + ".tmp"
             try:
-                # 0600 at creation (umask-independent): os.replace preserves
-                # the temp file's mode, so this is what the state file ends up
-                # with. Same owner-only default as the other config-dir state.
-                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                # Heal a stale temp file's mode (os.open's mode applies only
-                # at creation; os.replace carries the temp's mode over).
-                restrict_to_owner(fd)
-                with os.fdopen(fd, "w") as f:
-                    f.write("\n".join(done))
-                os.replace(tmp_path, self.state_path)
+                # Owner-only, through `image_inventory_done.tmp` (the name the
+                # uninstallers remove) then os.replace.
+                replace_file(
+                    self.state_path,
+                    "\n".join(done).encode("utf-8"),
+                    temp_name=os.path.basename(self.state_path) + ".tmp",
+                )
             except Exception as e:
                 # Best-effort: a write failure must not break extraction. The
                 # in-memory done set still prevents re-extraction within this
