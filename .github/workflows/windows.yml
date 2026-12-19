@@ -652,13 +652,20 @@ jobs:
             $out = & icacls.exe $strippedFile /reset 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed again: $out" }
           }
-          # Neither can be read by the runner's elevated token any more: the
-          # account owns both and nothing else is granted.
-          foreach ($p in $strippedFile, $stripped) {
-            $readable = $true
-            try { $null = Get-Acl -LiteralPath $p -ErrorAction Stop } catch { $readable = $false }
-            if ($readable) { throw "the test DACL of $p still lets Administrators read it: $(Get-Sd $p)" }
+          # The file can no longer be read by the runner's elevated token: the
+          # account owns it and nothing else is granted. Get-Acl still reads
+          # the directory's security (measured; the runner token's backup and
+          # restore privileges are printed below), so its DACL is checked
+          # instead: the account's ACE alone, the account its owner.
+          $readable = $true
+          try { $null = Get-Acl -LiteralPath $strippedFile -ErrorAction Stop } catch { $readable = $false }
+          if ($readable) { throw "the test DACL of $strippedFile still lets Administrators read it: $(Get-Sd $strippedFile)" }
+          $dirAcl = Get-Acl -LiteralPath $stripped
+          $dirRules = @($dirAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+          if ($dirAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid -or $dirRules.Count -ne 1 -or $dirRules[0].IdentityReference.Value -ne $sid) {
+            throw "the test DACL of $stripped grants more than the account: $($dirAcl.Sddl)"
           }
+          Write-Host "Runner token: $((& whoami.exe /priv | Select-String 'SeBackupPrivilege|SeRestorePrivilege|SeTakeOwnershipPrivilege') -join '; ')"
           $o = Get-Outcome $stripped $root
           if (-not $o.TookOwnership) { throw "a directory only the account can open was not taken back: $($o.Refusal)" }
           Assert-Secured $stripped
