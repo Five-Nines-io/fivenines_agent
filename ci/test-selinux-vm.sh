@@ -78,6 +78,7 @@ bootcmd:
 packages:
   - policycoreutils-python-utils
   - selinux-policy-devel
+  - setools-console
   - wget
 
 # Signal that cloud-init is done
@@ -397,6 +398,17 @@ cat > "$WORK_DIR/confined_dry_run.sh" << 'CONFINED'
 set -u
 unit=fivenines-confined-dry-run
 out=$1
+# What decides the domain: the executable's label and init_t's transitions.
+bin=$(readlink -f /opt/fivenines/fivenines_agent)
+echo "binary: $(ls -Z "$bin")"
+echo "matchpathcon: $(matchpathcon "$bin" 2>&1)"
+bin_type=$(stat -c %C "$bin" | cut -d: -f3)
+if command -v sesearch > /dev/null 2>&1; then
+  echo "transitions of init_t on $bin_type:"
+  sesearch -T -s init_t -t "$bin_type" -c process 2>&1 | head -20
+  echo "transitions of init_t on fivenines_agent_exec_t:"
+  sesearch -T -s init_t -t fivenines_agent_exec_t -c process 2>&1 | head -20
+fi
 rm -f "$out"
 systemctl reset-failed "$unit" > /dev/null 2>&1 || true
 systemd-run --unit="$unit" --wait --collect --quiet \
