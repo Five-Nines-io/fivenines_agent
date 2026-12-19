@@ -36,6 +36,7 @@ _PROBE_METHODS = (
     "_can_query_wmi_storage",
     "_can_read_uninstall_registry",
     "_can_list_services",
+    "_can_read_windows_update",
 )
 
 _ALL_TRUE_CAPS = {
@@ -468,6 +469,7 @@ def test_build_windows_capabilities_has_windows_shape(mock_iw):
     assert "disk_health" in probe.capabilities
     assert "software_inventory" in probe.capabilities
     assert "windows_services" in probe.capabilities
+    assert "windows_update" in probe.capabilities
 
     # Core metrics are unconditionally True on Windows (psutil works).
     # load_average is intentionally absent on Windows - see comment in
@@ -612,6 +614,31 @@ def test_can_list_services_records_the_reason():
     set_reason.assert_called_once_with(
         "Service Control Manager unavailable: error: denied"
     )
+
+
+def test_can_read_windows_update_delegates_to_the_reader_probe():
+    probe = _new_probe_with({})
+    with patch(
+        "fivenines_agent.permissions.probe_windows_update_access",
+        return_value=(True, None),
+    ):
+        assert probe._can_read_windows_update() is True
+
+
+def test_can_read_windows_update_records_the_reason():
+    probe = _new_probe_with({})
+    with patch(
+        "fivenines_agent.permissions.probe_windows_update_access",
+        return_value=(False, "Windows Update did not answer within 10s"),
+    ), patch.object(probe, "_set_reason") as set_reason:
+        assert probe._can_read_windows_update() is False
+    set_reason.assert_called_once_with("Windows Update did not answer within 10s")
+
+
+def test_windows_update_is_not_a_linux_capability():
+    probe = _new_probe_with({})
+    assert "windows_update" not in probe._linux_probe_specs()
+    assert "windows_update" in probe._windows_probe_specs()
 
 
 def test_windows_services_is_not_a_linux_capability():
