@@ -1933,6 +1933,13 @@ def test_subscription(root, monkeypatch):
     assert dnf_state._subscription({"ID": "rhel"})["consumer_certificate"] == "unknown"
 
 
+def test_subscription_plugin_without_enabled_is_on_for_dnf(root):
+    """dnf's rule, unchanged by yum's: dnf loads a plugin whose
+    configuration sets no `enabled`, and a missing one is unknown."""
+    put(root, dnf_state.SUBMAN_PLUGIN_CONF, "[main]\n")
+    assert dnf_state._subscription({"ID": "rhel"})["plugin_enabled"] is True
+
+
 def test_basearch(monkeypatch):
     config = dnf_state._Config({}, {}, {"basearch": "aarch64"}, True)
     assert dnf_state._basearch(config, 5) == "aarch64"

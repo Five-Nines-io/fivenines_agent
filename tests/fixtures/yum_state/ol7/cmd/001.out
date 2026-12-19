@@ -1,0 +1,21 @@
+Not loading "rhnplugin" plugin, as it is disabled
+Loading "ulninfo" plugin
+Loading "ovl" plugin
+Config time: 0.011
+rpmdb time: 0.000
+Yum version: 3.4.3
+Setting up Package Sacks
+pkgsack time: 0.003
+Repo-id      : ol7_latest/x86_64
+Repo-name    : Oracle Linux 7Server Latest (x86_64)
+Repo-revision: 1768911566
+Repo-updated : Tue Jan 20 12:19:30 2026
+Repo-pkgs    : 22056
+Repo-size    : 52 G
+Repo-baseurl : https://yum.oracle.com/repo/OracleLinux/OL7/latest/x86_64/
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:18 2026)
+  Filter     : read-only:present
+Repo-excluded: 5373
+Repo-filename: /etc/yum.repos.d/oracle-linux-ol7.repo
+
+repolist: 22056
