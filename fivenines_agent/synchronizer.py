@@ -97,6 +97,22 @@ def _request_option(name, value):
 # The request_options of a config that carries none (sanitize_request_options).
 _ABSENT = object()
 
+# The longest number _shown quotes; a longer one is shown by its length.
+_SHOWN_NUMBER_CHARS = 32
+
+
+def _shown(value):
+    """How a refused or capped request_options value is logged: a number as
+    it is, anything else by its type only, so a log line never copies a
+    string or an object the server sent there (a credential pasted into the
+    wrong field)."""
+    if isinstance(value, (int, float)):
+        text = repr(value)
+        if len(text) <= _SHOWN_NUMBER_CHARS:
+            return text
+        return f"<{type(value).__name__} of {len(text)} digits>"
+    return f"<{type(value).__name__}>"
+
 
 def sanitize_request_options(received, current, problems=None):
     """The request_options to install from a config's *received* value
@@ -107,7 +123,7 @@ def sanitize_request_options(received, current, problems=None):
     value None when it is _ABSENT."""
     if not isinstance(received, dict):
         if problems is not None:
-            shown = None if received is _ABSENT else log_safe(repr(received))
+            shown = None if received is _ABSENT else _shown(received)
             problems.append((None, shown, None))
         return {
             name: current.get(name, default)
@@ -117,7 +133,7 @@ def sanitize_request_options(received, current, problems=None):
     for name, default in REQUEST_OPTIONS_DEFAULTS.items():
         if name in received:
             value, problem = _request_option(name, received[name])
-            shown = log_safe(repr(received[name]))
+            shown = _shown(received[name])
         else:
             value, problem, shown = None, "absent", None
         options[name] = current.get(name, default) if value is None else value
@@ -408,11 +424,15 @@ class Synchronizer(Thread):
                     continue
                 try_count += 1
                 log(f"Synchronizer Error: {e}", "error")
-                backoff = options["retry_interval"] * try_count
-                log(f"Retrying in {backoff} seconds", "error")
-                # Cut to what is left of the ladder's budget, read after the
-                # log lines (a blocked stdout must not stretch the ladder).
-                sleep_time = min(backoff, max(deadline - time.monotonic(), 0))
+                # Cut to what is left of the ladder's budget, read again
+                # after the log line (a blocked stdout must not stretch the
+                # ladder: the budget wins over the nominal backoff).
+                sleep_time = min(
+                    options["retry_interval"] * try_count,
+                    max(deadline - time.monotonic(), 0),
+                )
+                log(f"Retrying in {sleep_time} seconds", "error")
+                sleep_time = min(sleep_time, max(deadline - time.monotonic(), 0))
                 # Wait for either the stop event or the timeout
                 if self._stop_event.wait(timeout=sleep_time):
                     break

@@ -247,20 +247,81 @@ def test_each_field_of_one_answer_is_installed_on_its_own(monkeypatch):
 # installs meanwhile is never undone by a merge from the value before it;
 # fails_when=the merge reads self.config outside the lock; why_new=no test
 # checked the lock; seam=sanitize_request_options; no_claim=a real race.
+class _RecordingLock:
+    """config_lock, recording what each hold saw and left."""
+
+    def __init__(self, sync):
+        self.sync = sync
+        self.held = False
+        self.holds = []
+
+    def __enter__(self):
+        self.held = True
+        self.holds.append({"entered_with": self.sync.config})
+
+    def __exit__(self, *_exc):
+        self.holds[-1]["left_with"] = self.sync.config
+        self.held = False
+
+
 def test_the_merge_and_the_install_hold_one_lock(monkeypatch):
     sync = _sync()
-    held = []
+    before = sync.config
+    lock = _RecordingLock(sync)
+    sync.config_lock = lock
+    merged_under_lock = []
     real = synchronizer_module.sanitize_request_options
 
-    def sanitize(*args):
-        held.append(sync.config_lock.locked())
-        return real(*args)
+    def sanitize(received, current, problems=None):
+        merged_under_lock.append(lock.held)
+        # The current values are read inside the hold.
+        assert current is lock.holds[-1]["entered_with"]["request_options"]
+        return real(received, current, problems)
 
     monkeypatch.setattr(synchronizer_module, "sanitize_request_options", sanitize)
     monkeypatch.setattr(sync, "get_conn", lambda: _answer({"enabled": True}))
     with patch.object(synchronizer_module, "log"):
         sync.send_metrics({"get_config": True})
-    assert held == [True]
+    assert merged_under_lock == [True]
+    # One hold reads the current config and installs the new one.
+    assert len(lock.holds) == 1
+    assert lock.holds[0]["entered_with"] is before
+    assert lock.holds[0]["left_with"] is sync.config is not before
+
+
+# Value: protects=a refused value is logged by its type, never copied: the
+# server's config also carries credentials, and one pasted into the wrong
+# field must not reach the journal; a number is quoted, a huge one by its
+# length; fails_when=the line quotes repr() of what the server sent (a
+# dict with a password, a string); why_new=the log test uses numbers only;
+# seam=sanitize_request_options; no_claim=logs.redact.
+@pytest.mark.parametrize(
+    "value, shown",
+    [
+        ({"password": "hunter22"}, "<dict>"),
+        ("s3cret-token", "<str>"),
+        ([1, 2], "<list>"),
+        (None, "<NoneType>"),
+        (True, "True"),
+        (60, "60"),
+        (math.inf, "inf"),
+        (10**40, "<int of 41 digits>"),
+    ],
+)
+def test_a_refused_value_is_shown_without_its_content(value, shown):
+    problems = []
+    synchronizer_module.sanitize_request_options(
+        {"timeout": value, "retry": 3, "retry_interval": 1},
+        dict(REQUEST_OPTIONS_DEFAULTS),
+        problems,
+    )
+    assert problems[0][:2] == ("timeout", shown)
+    if not isinstance(value, dict):
+        problems = []
+        synchronizer_module.sanitize_request_options(
+            value, dict(REQUEST_OPTIONS_DEFAULTS), problems
+        )
+        assert problems == [(None, shown, None)]
 
 
 # --- the retry ladder ---
@@ -505,3 +566,37 @@ def test_a_slow_log_line_does_not_stretch_the_ladder(monkeypatch):
     # The ladder's last sleep ends at the budget; only the giving-up line
     # comes after it.
     assert clock.now - t0 <= SEND_LADDER_BUDGET + 0.5
+
+
+# Value: protects=the retry line says the wait the agent will make (cut to
+# the budget), not the nominal backoff; fails_when=the line quotes
+# retry_interval * try_count (a 20s retry announced, 15s waited);
+# why_new=the ladder tests silence log; seam=time, get_conn, log;
+# no_claim=the wording beyond the number.
+def test_the_retry_line_names_the_wait_made(monkeypatch):
+    clock = _Clock()
+    fake_time = MagicMock()
+    fake_time.monotonic = clock.monotonic
+    monkeypatch.setattr(synchronizer_module, "time", fake_time)
+    sync = _sync({"timeout": 10, "retry": 5, "retry_interval": 10})
+    waits = []
+
+    def get_conn():
+        clock.now += 10
+        return None
+
+    def wait(timeout=None):
+        waits.append(timeout)
+        clock.now += timeout
+        return False
+
+    monkeypatch.setattr(sync, "get_conn", get_conn)
+    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    with patch.object(synchronizer_module, "log") as mock_log:
+        assert sync._post("/collect", {"x": 1}) is None
+    said = [
+        c.args[0] for c in mock_log.call_args_list if c.args[0].startswith("Retrying")
+    ]
+    assert waits == [10, 15]
+    # The last wait is what was left of the budget (a float clock).
+    assert said == ["Retrying in 10 seconds", "Retrying in 15.0 seconds"]
