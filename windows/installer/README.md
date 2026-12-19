@@ -105,8 +105,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
     changed: whoever created the directory first keeps the owner's right to
     rewrite its DACL, which taking it back cannot revoke from a handle
     opened earlier. Remove the directory and install again. So is a
-    directory holding a `.env` such an owner owns, since the service loads
-    it into its environment;
+    directory that still inherits `%ProgramData%`'s permissions (any local
+    user may create files in it) holding a `.env` such an owner owns, since
+    the service loads it into its environment: remove that `.env`;
   - a DACL that still inherits is protected, and the account's grant added,
     through the checked handle with `SetKernelObjectSecurity`, which writes
     that one object: the propagation of `SetSecurityInfo`,

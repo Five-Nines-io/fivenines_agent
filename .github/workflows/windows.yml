@@ -578,6 +578,21 @@ jobs:
           if ((Get-Content -LiteralPath $machineId -Raw).Trim() -ne "id") { throw "MACHINE_ID's content changed" }
           Write-Host "Taken back: $taken -> $machineSd"
 
+          # Value: protects=a .env of another owner in a directory whose DACL is already protected (an upgrade's; an administrator through a nested group owns what they create on a client edition) is taken back, not refused; fails_when=the .env check runs on every directory and refuses such an upgrade; why_new=the refused .env above sits in a directory that still inherits; seam=none
+          $protectedEnvDir = Join-Path $root "protected-env"
+          New-Item -ItemType Directory -Path $protectedEnvDir | Out-Null
+          $out = & icacls.exe $protectedEnvDir /inheritance:d 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:d failed: $out" }
+          $protectedEnv = Join-Path $protectedEnvDir ".env"
+          Set-Content -LiteralPath $protectedEnv -Value "API_URL=http://127.0.0.1:9/"
+          $out = & icacls.exe $protectedEnv /setowner "*S-1-5-20" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          if ([FiveninesAgentDirectory]::Refusal($protectedEnvDir, $root, $sid)) { throw "-PlanOnly refused a .env in a protected directory" }
+          $o = Get-Outcome $protectedEnvDir $root
+          if ($o.Refusal) { throw "a .env in a protected directory was refused: $($o.Refusal)" }
+          if (($o.FilesTakenBack -join "; ") -ne ".env (S-1-5-20)" -or (Get-Sd $protectedEnv) -notmatch "^O:BA") { throw "the .env was not taken back: $($o.FilesTakenBack -join '; ') $(Get-Sd $protectedEnv)" }
+          Write-Host "A .env of another owner in a protected directory is taken back."
+
           # Value: protects=a directory an administrator created by hand (owned by a direct member of Administrators, not the group) is accepted; fails_when=the Administrators membership check breaks (the group looked up by an English name, a wrong offset in the member list) and such a directory is refused; why_new=an elevated runner token makes the group the owner, so no other test reaches that branch; seam=none; no_claim=nested group membership
           $admin = "fn-ci-admin"
           $adminUser = New-LocalUser -Name $admin -Password (ConvertTo-SecureString ("Ad-" + [guid]::NewGuid()) -AsPlainText -Force) -PasswordNeverExpires

@@ -554,8 +554,9 @@ $agentDirectories = @(
 #     is refused: a local user who created the directory first keeps the
 #     owner's implicit right to rewrite its DACL, through a handle opened
 #     before the installer ran if need be, which taking the directory back
-#     cannot revoke. So is a directory holding a .env such an owner owns:
-#     the service loads it into its environment;
+#     cannot revoke. So is a directory whose DACL still inherits
+#     %ProgramData%'s (any local user may create files in it) holding a
+#     .env such an owner owns: the service loads it into its environment;
 #   * a DACL that still inherits %ProgramData%'s permissions is protected
 #     (its inherited ACEs dropped, Administrators and SYSTEM kept), and the
 #     account's grant is added when it is missing; both through the checked
@@ -1016,9 +1017,16 @@ function Initialize-AgentDirectoryType {
         // Why the .env in the directory makes the installer stop, or null:
         // the service loads it into its environment, so one OwnerRefusal
         // refuses (another account chose what it holds, and keeps the right
-        // to rewrite its DACL) is not used, whatever it links to. The other
-        // files such an owner left are taken back by UpdateFiles.
-        static string EnvRefusal(SafeFileHandle directory, string path, SecurityIdentifier account) {
+        // to rewrite its DACL) is not used, whatever it links to. Asked only
+        // while the directory's DACL still inherits %ProgramData%'s, which
+        // lets any local user create files in it: a protected one (this
+        // installer's, or an earlier release's) let none but its grants do
+        // so, and an administrator whose rights come through a nested group
+        // (who owns what they create on a client edition) is not refused on
+        // an upgrade. The other files such an owner left are taken back by
+        // UpdateFiles.
+        static string EnvRefusal(SafeFileHandle directory, RawSecurityDescriptor descriptor, string path, SecurityIdentifier account) {
+            if (descriptor.DiscretionaryAcl != null && (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { return null; }
             SafeFileHandle file;
             bool created;
             int status = Open(directory, ".env", READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
@@ -1155,7 +1163,7 @@ function Initialize-AgentDirectoryType {
                     outcome.Created = chain.Created;
                     SafeFileHandle leaf = chain.Leaf;
                     RawSecurityDescriptor descriptor = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-                    outcome.Refusal = OwnerRefusal(path, descriptor.Owner, account) ?? EnvRefusal(leaf, path, account);
+                    outcome.Refusal = OwnerRefusal(path, descriptor.Owner, account) ?? EnvRefusal(leaf, descriptor, path, account);
                     if (outcome.Refusal != null) { return outcome; }
                     RawAcl dacl = descriptor.DiscretionaryAcl;
                     SecurityIdentifier owner = null;
@@ -1204,8 +1212,8 @@ function Initialize-AgentDirectoryType {
             try {
                 using (Chain chain = OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ, null)) {
                     if (chain.Refusal != null || chain.Missing) { return chain.Refusal; }
-                    return OwnerRefusal(path, Read(chain.Leaf, OWNER_SECURITY_INFORMATION, path).Owner, account) ??
-                        EnvRefusal(chain.Leaf, path, account);
+                    RawSecurityDescriptor descriptor = Read(chain.Leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+                    return OwnerRefusal(path, descriptor.Owner, account) ?? EnvRefusal(chain.Leaf, descriptor, path, account);
                 }
             } finally {
                 Restore(previous);
@@ -1323,7 +1331,7 @@ function Initialize-AgentDirectoryType {
 function Format-AgentDirectoryRefusal {
     param([string]$Reason)
 
-    return ("{0}, so the installer will not use it. Remove it (the installer creates the directory itself) and run the installer again." -f $Reason)
+    return ("{0}, so the installer will not use it. Remove it and run the installer again (the installer creates its directories itself)." -f $Reason)
 }
 
 # Creates or secures one of the agent's directories for the account, through
