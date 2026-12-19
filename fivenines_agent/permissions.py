@@ -10,7 +10,6 @@ import time
 from functools import partial
 
 import psutil
-from docker.errors import DockerException
 
 from fivenines_agent import sudo_refusals
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
@@ -715,11 +714,13 @@ class PermissionProbe:
         sensor is the file prefix the collector's psutil call reads: "temp"
         for temperatures (psutil.sensors_temperatures), "fan" for fans
         (psutil.sensors_fans). Both read <sensor>N_input under
-        /sys/class/hwmon/<device>/ or, on kernels with the intermediate
-        directory (CentOS, psutil issue 971), under <device>/device/. The
-        fans capability used to be probed through temperature inputs, so a
-        host with readable fans and no readable temperature lost its fans
-        collector (#237). os.access only: no sensor is read here.
+        /sys/class/hwmon/<device>/ and, on kernels with the intermediate
+        directory (CentOS, psutil issue 971), under <device>/device/:
+        temperatures always, fans only when no <device>/ lists a fan*_* file
+        at all, as psutil 7 does. The fans capability used to be probed
+        through temperature inputs, so a host with readable fans and no
+        readable temperature lost its fans collector (#237). os.access only:
+        no sensor is read here.
         """
         hwmon_path = "/sys/class/hwmon"
         log(f"_can_access_hwmon({sensor}): checking {hwmon_path}", "debug")
@@ -740,15 +741,25 @@ class PermissionProbe:
             "debug",
         )
 
-        for device in devices:
-            device_path = os.path.join(hwmon_path, device)
-            for directory in (device_path, os.path.join(device_path, "device")):
-                if self._hwmon_dir_has_readable(directory, sensor):
-                    log(
-                        f"_can_access_hwmon: -> AVAILABLE (found readable {sensor} sensor)",
-                        "debug",
-                    )
-                    return True
+        device_paths = [os.path.join(hwmon_path, d) for d in devices]
+        listed = [(p, self._hwmon_listing(p)) for p in device_paths]
+        top_level_any = any(
+            n.startswith(sensor) and "_" in n for _, names in listed for n in names
+        )
+        nested = []
+        if sensor == "temp" or not top_level_any:
+            nested = [
+                (n, self._hwmon_listing(n))
+                for n in (os.path.join(p, "device") for p in device_paths)
+            ]
+
+        for directory, names in listed + nested:
+            if self._hwmon_has_readable(directory, names, sensor):
+                log(
+                    f"_can_access_hwmon: -> AVAILABLE (found readable {sensor} sensor)",
+                    "debug",
+                )
+                return True
 
         log(
             f"_can_access_hwmon: -> UNAVAILABLE (no readable {sensor} sensor)",
@@ -758,17 +769,21 @@ class PermissionProbe:
         return False
 
     @staticmethod
-    def _hwmon_dir_has_readable(directory, sensor):
-        """True when directory lists a readable <sensor>N_input file."""
+    def _hwmon_listing(directory):
+        """The names in directory, or [] when it cannot be listed."""
         try:
-            names = os.listdir(directory)
+            return os.listdir(directory)
         except Exception as e:
             # A device with no device/ subdirectory lands here too.
             log(
                 f"_can_access_hwmon: cannot list {directory}: {type(e).__name__}: {e}",
                 "debug",
             )
-            return False
+            return []
+
+    @staticmethod
+    def _hwmon_has_readable(directory, names, sensor):
+        """True when names (directory's listing) hold a readable <sensor>N_input."""
         inputs = [n for n in names if n.startswith(sensor) and n.endswith("_input")]
         log(
             f"_can_access_hwmon: {directory} has {len(inputs)} {sensor} inputs",
@@ -935,21 +950,26 @@ class PermissionProbe:
             endpoint, source = self._docker_socket_url, "configured socket_url"
         else:
             endpoint, source = os.environ.get("DOCKER_HOST"), "DOCKER_HOST"
-        if endpoint and not endpoint.startswith(SUPPORTED_DOCKER_SCHEMES):
+        if endpoint and not str(endpoint).startswith(SUPPORTED_DOCKER_SCHEMES):
             log(
-                f"_can_access_docker: unsupported endpoint {endpoint!r}",
+                f"_can_access_docker: unsupported endpoint {log_safe(str(endpoint))!r}",
                 "debug",
             )
+            # log_safe: a local DOCKER_HOST typo can carry user:password.
             self._set_reason(
-                f"unsupported Docker endpoint {endpoint!r} (from {source})"
+                f"unsupported Docker endpoint {log_safe(str(endpoint))!r} (from {source})"
             )
             return False
         try:
             path, source = self._resolve_docker_socket()
-        except DockerException as e:
-            # The collector's DockerClient refuses it the same way. The URL
-            # and docker-py's message (which quotes it) stay out of the
-            # reason, which is shipped: a refused URL can carry a password.
+        except Exception as e:
+            # The collector's DockerClient refuses it the same way. Any
+            # exception: parse_host raises ValueError too (a port that is not
+            # a number, a broken IPv6 address), and nothing above a probe
+            # catches one, so escaping it would end the agent on every
+            # re-probe of a server-pushed URL. The URL and the message (which
+            # quotes it) stay out of the reason, which is shipped: a refused
+            # URL can carry a password.
             log(
                 f"_can_access_docker: docker-py refuses the endpoint: {log_safe(str(e))}",
                 "debug",
@@ -1332,7 +1352,7 @@ def print_capabilities_banner():
     """Print a banner showing available and unavailable capabilities.
 
     Every line goes through debug.write_line, which never raises (#285): the
-    banner runs in Agent.__init__, and a bare write_line() to a stdout that cannot
+    banner runs in Agent.__init__, and a bare print() to a stdout that cannot
     be written (OpenRC's output_log on a full disk, a nohup redirect to a
     full file) raised OSError there, so the agent could not start and its
     supervisor restarted it in a loop.

@@ -48,6 +48,7 @@ def partitions_metadata():
 @debug('partitions_usage')
 def partitions_usage():
     partitions_usage = {}
+    failed = 0
 
     for _, v in enumerate(psutil.disk_partitions(all=False)):
         if _should_ignore(v.fstype, v.opts):
@@ -56,14 +57,21 @@ def partitions_usage():
             partitions_usage[v.mountpoint] = psutil.disk_usage(v.mountpoint)._asdict()
         except OSError as e:
             # Only this mount is left out (#236). Besides a PermissionError
-            # (an autofs/FUSE mount of another user, a drive the service
-            # account may not open), statvfs fails with FileNotFoundError on
-            # a mount gone since disk_partitions() listed it (autofs expiry, a
-            # USB disk pulled, a container torn down) and with an OSError on
-            # a stale NFS handle (ESTALE); raising here nulled the whole
-            # payload, every other partition with it. Any local user can name
-            # a FUSE mount, so the line goes through log_safe.
+            # (a mount of another user, a drive the service account may not
+            # open), statvfs fails with FileNotFoundError on a mount gone
+            # since disk_partitions() listed it (a USB disk pulled, a
+            # container torn down) and with other OSErrors (EIO from a
+            # failing disk, a Windows drive that is not ready); raising here
+            # nulled the whole payload, every other partition with it. The
+            # server reads a mount it has metadata for and no usage as no
+            # point this tick, never as gone. A mount name is not the agent's
+            # to choose, so the line goes through log_safe.
             log(log_safe(f"Error getting disk usage for {v.mountpoint}: {e}"))
+            failed += 1
             continue
 
+    if failed and not partitions_usage:
+        # Every mount there was failed: unknown, never the {} of a host with
+        # no mount to report.
+        return None
     return partitions_usage

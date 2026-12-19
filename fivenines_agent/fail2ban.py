@@ -97,14 +97,15 @@ _COUNTER_LABELS = (
     ("Total banned:", "total_banned"),
 )
 
-_COUNTER_RE = re.compile(r"[0-9]+")
+_COUNTER_RE = re.compile(r"[0-9]{1,18}")
 
 
 def _counter(text):
     """A counter's value, or None when it is not a whole number.
 
     Plain digits only: int() would also take "+3", "-3" or "1_000", which
-    fail2ban never prints for a count.
+    fail2ban never prints for a count. At most 18 of them: int() raises past
+    4300 digits, which would cost the whole jail, and no count is that long.
     """
     text = text.strip()
     return int(text) if _COUNTER_RE.fullmatch(text) else None

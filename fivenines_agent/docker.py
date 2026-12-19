@@ -154,12 +154,17 @@ def unix_socket_path(endpoint):
     for a tcp/ssh/npipe endpoint, which has no socket file. Raises
     docker.errors.DockerException for an endpoint docker-py refuses (a bare
     path such as '/var/run/docker.sock' among them), which the collector then
-    cannot open either.
+    cannot open either, and for 'unix:///': parse_host makes it "http+unix:",
+    which docker-py's client does not read as a socket at all. parse_host also
+    raises ValueError (a port that is not a number or out of range, a broken
+    IPv6 address): the caller must catch every exception.
     """
     base_url = docker.utils.parse_host(endpoint, docker.constants.IS_WINDOWS_PLATFORM)
-    if not base_url.startswith("http+unix://"):
+    if not base_url.startswith("http+unix:"):
         return None
-    path = base_url[len("http+unix://") :]
+    if not base_url.startswith("http+unix://"):
+        raise docker.errors.DockerException("no socket path in a unix endpoint")
+    path = base_url.removeprefix("http+unix://")
     return path if path.startswith("/") else f"/{path}"
 
 

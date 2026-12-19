@@ -396,6 +396,43 @@ def test_hwmon_reads_the_intermediate_device_directory():
     assert accessed == [(fan, os.R_OK)]
 
 
+def test_hwmon_fans_skip_device_directory_when_a_top_level_fan_exists():
+    """psutil reads <device>/device/fan* only when no <device>/ lists a fan
+    file at all; an unreadable top-level fan with a readable nested one is
+    {} to the collector, so the probe says no too."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    hwmon1 = os.path.join(HWMON, "hwmon1")
+    nested = os.path.join(hwmon1, "device")
+    tree = {
+        HWMON: ["hwmon0", "hwmon1"],
+        hwmon0: ["fan1_input"],
+        hwmon1: ["device"],
+        nested: ["fan2_input"],
+    }
+    p, result, accessed, _ = _run_hwmon(
+        tree, readable={os.path.join(nested, "fan2_input")}, sensor="fan"
+    )
+    assert result is False
+    assert accessed == [(os.path.join(hwmon0, "fan1_input"), os.R_OK)]
+
+
+def test_hwmon_temperatures_read_the_device_directory_beside_top_level_ones():
+    """psutil reads both temperature layouts, so the probe does too."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    hwmon1 = os.path.join(HWMON, "hwmon1")
+    nested = os.path.join(hwmon1, "device")
+    good = os.path.join(nested, "temp2_input")
+    tree = {
+        HWMON: ["hwmon0", "hwmon1"],
+        hwmon0: ["temp1_input"],
+        hwmon1: ["device"],
+        nested: ["temp2_input"],
+    }
+    p, result, accessed, _ = _run_hwmon(tree, readable={good}, sensor="temp")
+    assert result is True
+    assert accessed[-1] == (good, os.R_OK)
+
+
 def test_hwmon_no_readable_fan_is_false_with_reason():
     hwmon0 = os.path.join(HWMON, "hwmon0")
     tree = {HWMON: ["hwmon0"], hwmon0: ["fan1_input", "temp1_input"]}

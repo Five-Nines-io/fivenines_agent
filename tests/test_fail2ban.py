@@ -229,7 +229,9 @@ def test_jail_status_unparseable_counters_are_unknown_and_the_rest_parse():
     ]
 
 
-@pytest.mark.parametrize("value", ["+3", "-3", "1_000", "3.0", ""])
+@pytest.mark.parametrize(
+    "value", ["+3", "-3", "1_000", "3.0", "", "1" * 19, "9" * 5000]
+)
 def test_jail_status_counter_that_is_not_plain_digits_is_unknown(value):
     out = JAIL_OUT.replace("Currently banned: 2", f"Currently banned: {value}")
     with patch.object(fail2ban_module, "run_privileged", return_value=_proc(0, out)):

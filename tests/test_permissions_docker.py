@@ -231,6 +231,59 @@ def test_unsupported_endpoint_scheme_is_refused():
     assert "unsupported Docker endpoint" in p._current_reason
 
 
+# Value: protects=a malformed server-pushed socket_url (or DOCKER_HOST)
+# probes False instead of raising out of the probe, where nothing catches it
+# and the agent exits on every re-probe; fails_when=the probe catches
+# DockerException alone again (parse_host raises ValueError for these), or
+# reads "http+unix:" as a remote endpoint; why_new=review of #331; seam=real
+# docker-py parse; no_claim=what a real daemon answers.
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "tcp://h:abc",
+        "tcp://localhost:65536",
+        "http://h:99999",
+        "unix://[x",
+        "tcp://[::1",
+        "npipe://[",
+        "unix:///",
+        "http+unix://",
+    ],
+)
+def test_malformed_endpoint_is_unavailable_never_raised(endpoint):
+    p = _probe()
+    p._docker_socket_url = endpoint
+    assert p._can_access_docker() is False
+    assert p._current_reason == (
+        "Docker endpoint (from configured socket_url) is not one docker-py can open"
+    )
+
+
+@pytest.mark.parametrize("endpoint", ["unix:///", "http+unix://"])
+def test_unix_endpoint_without_a_path_is_refused_like_the_collector(endpoint):
+    """parse_host turns these into "http+unix:", which docker-py's client
+    does not read as a socket: the collector cannot connect either."""
+    with pytest.raises(DockerException):
+        PermissionProbe._docker_socket_from_url(endpoint, "s")
+
+
+def test_unsupported_endpoint_reason_redacts_a_password():
+    p = _probe()
+    with patch.dict("os.environ", {"DOCKER_HOST": "htps://user:hunter2@host:2376"}):
+        assert p._can_access_docker() is False
+    assert "hunter2" not in p._current_reason
+    assert "(from DOCKER_HOST)" in p._current_reason
+
+
+def test_non_string_socket_url_is_refused_not_raised():
+    p = _probe()
+    p._docker_socket_url = 2375
+    assert p._can_access_docker() is False
+    assert p._current_reason == (
+        "unsupported Docker endpoint '2375' (from configured socket_url)"
+    )
+
+
 @pytest.mark.parametrize("endpoint", ["/var/run/docker.sock", "localhost:2375"])
 def test_endpoint_without_a_supported_scheme_is_refused(endpoint):
     """A bare path, which docker-py refuses, and a bare host:port, which it

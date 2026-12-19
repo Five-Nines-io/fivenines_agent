@@ -162,6 +162,33 @@ def test_partitions_usage_log_line_is_escaped():
         "fivenines_agent.partitions.psutil.disk_usage",
         side_effect=FileNotFoundError(2, "gone"),
     ):
-        assert partitions_usage() == {}
+        assert partitions_usage() is None
     (line,), _ = mock_log.call_args
     assert "\x1b" not in line
+
+
+def test_partitions_usage_is_unknown_when_every_mount_fails():
+    """{} would read as a host with no mount to report: when every eligible
+    mount failed, the usage is unknown (None)."""
+    fake = [
+        Partition(device="/dev/sda1", mountpoint="/", fstype="ext4", opts="rw"),
+        Partition(device="tmpfs", mountpoint="/run", fstype="tmpfs", opts="rw"),
+        Partition(device="/dev/sdb1", mountpoint="/data", fstype="xfs", opts="rw"),
+    ]
+    with patch("fivenines_agent.partitions.log"), patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch(
+        "fivenines_agent.partitions.psutil.disk_usage",
+        side_effect=OSError(5, "Input/output error"),
+    ) as usage:
+        assert partitions_usage() is None
+    assert usage.call_count == 2  # tmpfs ignored, never asked
+
+
+def test_partitions_usage_with_no_eligible_mount_is_empty():
+    fake = [Partition(device="tmpfs", mountpoint="/run", fstype="tmpfs", opts="rw")]
+    with patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch("fivenines_agent.partitions.psutil.disk_usage") as usage:
+        assert partitions_usage() == {}
+    usage.assert_not_called()
