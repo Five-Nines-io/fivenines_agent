@@ -4,6 +4,9 @@ import hashlib
 import os
 from unittest.mock import MagicMock, mock_open, patch
 
+import pytest
+
+import fivenines_agent.packages as packages_module
 from fivenines_agent.packages import get_packages_hash, packages_sync
 
 
@@ -413,3 +416,199 @@ def test_package_read_failure_not_cached(mock_distro, mock_pkgs, mock_dry):
     send_fn.assert_not_called()
     packages_sync(config, send_fn)  # retried immediately, not TTL-suppressed
     send_fn.assert_called_once()
+
+
+# --- the server's "scan packages now" directive (packages.refresh) ---
+
+_PKGS = [{"name": "openssl", "version": "3.0"}]
+_PKGS_HASH = get_packages_hash(_PKGS)
+
+
+def _refresh_config(refresh, scan=True, last_hash=_PKGS_HASH):
+    return {
+        "enabled": True,
+        "packages": {"scan": scan, "last_package_hash": last_hash, "refresh": refresh},
+    }
+
+
+# Value: protects=a pending token makes the agent read the package database
+#   again INSIDE the 15-minute TTL, POST it with the token although its hash
+#   is the one the server holds, and complete the token on the 200 only;
+#   fails_when=the cache is not bypassed (the server gets a read older than
+#   the user's upgrade), the equal hash skips the POST, the token is not
+#   echoed, or it is completed before the answer; why_new=the server's "Scan
+#   packages now" action; seam=get_installed_packages and the send function
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_reads_now_and_posts_despite_an_equal_hash(
+    mock_distro, mock_pkgs, mock_dry
+):
+    mock_pkgs.return_value = _PKGS
+    send_fn = MagicMock(return_value={"status": "queued"})
+
+    packages_sync(_refresh_config(None), send_fn)  # warms the cache
+    mock_pkgs.assert_called_once()
+    send_fn.assert_not_called()  # equal hash, no token: today's behaviour
+
+    completed_at_send = []
+    send_fn.side_effect = lambda data: (
+        completed_at_send.append(packages_module._refresh["completed"])
+        or {"status": "queued"}
+    )
+    packages_sync(_refresh_config("req-1"), send_fn)
+    assert completed_at_send == [None]  # not completed before the answer
+
+    assert mock_pkgs.call_count == 2  # read again inside the TTL
+    send_fn.assert_called_once_with(
+        {
+            "distro": "debian:12",
+            "packages_hash": _PKGS_HASH,
+            "packages": _PKGS,
+            "refresh": "req-1",
+        }
+    )
+    assert packages_module._refresh["completed"] == "req-1"
+
+
+# Value: protects=a token already answered changes nothing: no read past
+#   the cache, no POST while the hash is unchanged, no refresh key on a
+#   POST a changed hash makes; fails_when=every tick of the ~10 minutes the
+#   server keeps the request pending re-reads and re-posts; why_new=the
+#   directive is level-triggered; seam=get_installed_packages
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_already_completed_is_todays_behaviour(
+    mock_distro, mock_pkgs, mock_dry
+):
+    mock_pkgs.return_value = _PKGS
+    send_fn = MagicMock(return_value={"status": "queued"})
+
+    packages_sync(_refresh_config("req-1"), send_fn)
+    packages_sync(_refresh_config("req-1"), send_fn)
+    packages_sync(_refresh_config("req-1"), send_fn)
+
+    mock_pkgs.assert_called_once()
+    send_fn.assert_called_once()
+
+    packages_sync(_refresh_config("req-1", last_hash="older"), send_fn)
+    assert send_fn.call_count == 2
+    assert "refresh" not in send_fn.call_args[0][0]
+    mock_pkgs.assert_called_once()
+
+    # A new request is a new read.
+    packages_sync(_refresh_config("req-2"), send_fn)
+    assert mock_pkgs.call_count == 2
+    assert send_fn.call_args[0][0]["refresh"] == "req-2"
+    assert packages_module._refresh["completed"] == "req-2"
+
+
+# Value: protects=a failed POST leaves the token pending, so the next tick
+#   posts again with it, reusing the read made for that request rather than
+#   reading the database again; fails_when=the token is completed on a
+#   failed send (the server's request is never answered) or every retry
+#   tick re-reads; why_new=new directive; seam=the send function
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_failed_post_is_retried_next_tick(
+    mock_distro, mock_pkgs, mock_dry
+):
+    mock_pkgs.return_value = _PKGS
+    send_fn = MagicMock(side_effect=[None, {"status": "queued"}])
+
+    packages_sync(_refresh_config("req-1"), send_fn)
+    assert packages_module._refresh["completed"] is None
+
+    packages_sync(_refresh_config("req-1"), send_fn)
+    assert send_fn.call_count == 2
+    assert send_fn.call_args[0][0]["refresh"] == "req-1"
+    mock_pkgs.assert_called_once()
+    assert packages_module._refresh["completed"] == "req-1"
+
+    packages_sync(_refresh_config("req-1"), send_fn)
+    assert send_fn.call_count == 2
+
+
+# Value: protects=a failed or empty read is not an answer: nothing is
+#   posted, the token stays pending and the next tick reads again (past a
+#   cache warmed before the request); fails_when=the failure completes the
+#   token, or the next tick serves the older cached read; why_new=new
+#   directive; seam=get_installed_packages
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_failed_read_is_not_recorded(mock_distro, mock_pkgs, mock_dry):
+    old = [{"name": "openssl", "version": "1.1"}]
+    mock_pkgs.side_effect = [old, [], _PKGS]
+    send_fn = MagicMock(return_value={"status": "queued"})
+
+    packages_sync(_refresh_config(None, last_hash=get_packages_hash(old)), send_fn)
+    packages_sync(_refresh_config("req-1"), send_fn)
+    send_fn.assert_not_called()
+    assert packages_module._refresh == {"completed": None, "read_for": None}
+
+    packages_sync(_refresh_config("req-1"), send_fn)
+    assert mock_pkgs.call_count == 3
+    send_fn.assert_called_once()
+    assert send_fn.call_args[0][0]["packages"] == _PKGS
+    assert packages_module._refresh["completed"] == "req-1"
+
+
+# Value: protects=a refresh value outside the contract (not a str, empty,
+#   over 64 characters, non-ASCII) is no request and never an exception;
+#   fails_when=a garbage value raises (packages_sync dies every tick) or is
+#   echoed back; why_new=new directive; seam=none
+@pytest.mark.parametrize(
+    "refresh",
+    [None, 7, "", [], ["req-1"], {"id": "x"}, True, "x" * 65, "caf\u00e9"],
+)
+@patch("fivenines_agent.packages.dry_run", return_value=False)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_garbage_is_ignored(mock_distro, mock_pkgs, mock_dry, refresh):
+    mock_pkgs.return_value = _PKGS
+    send_fn = MagicMock(return_value={"status": "queued"})
+
+    packages_sync(_refresh_config(None), send_fn)
+    packages_sync(_refresh_config(refresh), send_fn)
+
+    mock_pkgs.assert_called_once()
+    send_fn.assert_not_called()
+    assert packages_module._refresh == {"completed": None, "read_for": None}
+
+
+def test_refresh_token_at_the_64_character_bound_is_read():
+    assert packages_module._refresh_token({"refresh": "x" * 64}) == "x" * 64
+
+
+# Value: protects=the token is read only under scan; fails_when=a token with
+#   scan off reads the database; why_new=new directive; seam=none
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro")
+def test_refresh_token_ignored_when_scan_is_off(mock_distro, mock_pkgs):
+    send_fn = MagicMock()
+
+    packages_sync(_refresh_config("req-1", scan=False), send_fn)
+
+    mock_pkgs.assert_not_called()
+    send_fn.assert_not_called()
+
+
+# Value: protects=--dry-run logs the payload, token included, posts nothing
+#   and completes nothing; fails_when=a dry run completes the token;
+#   why_new=new directive; seam=dry_run
+@patch("fivenines_agent.packages.dry_run", return_value=True)
+@patch("fivenines_agent.packages.get_installed_packages")
+@patch("fivenines_agent.packages.get_distro", return_value="debian:12")
+def test_refresh_token_dry_run_posts_nothing(mock_distro, mock_pkgs, mock_dry):
+    mock_pkgs.return_value = _PKGS
+    send_fn = MagicMock()
+
+    with patch("fivenines_agent.packages.log") as mock_log:
+        packages_sync(_refresh_config("req-1"), send_fn)
+
+    send_fn.assert_not_called()
+    assert packages_module._refresh["completed"] is None
+    assert any('"refresh": "req-1"' in c.args[0] for c in mock_log.call_args_list)
