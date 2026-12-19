@@ -1669,6 +1669,24 @@ def test_fetch_stops_reading_at_its_deadline(monkeypatch):
             True,
         ),
         ([b"1234567890ab"], {"Content-Length": "12"}, b"1234567890", False),
+        # A length repeated alike is that length.
+        ([b"12345", b"67890"], {"Content-Length": "10, 10"}, b"1234567890", True),
+        ([b"12345", b"67890"], {"Content-Length": "10, 11"}, b"1234567890", False),
+        # A chunked body's Content-Length is overridden: unknown.
+        (
+            [b"12345", b"67890"],
+            {"Content-Length": "10", "Transfer-Encoding": "chunked"},
+            b"1234567890",
+            False,
+        ),
+        # A length of another spelling is unknown, never an error.
+        (
+            [b"12345", b"67890"],
+            {"Content-Length": "0" * 5000 + "10"},
+            b"1234567890",
+            False,
+        ),
+        ([b"12345", b"67890"], {"Content-Length": "1\u00b2"}, b"1234567890", False),
     ],
 )
 def test_fetch_says_whether_it_read_the_whole_body(

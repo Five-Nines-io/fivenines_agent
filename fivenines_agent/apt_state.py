@@ -1699,11 +1699,17 @@ def _ca_bundle(settings):
 
 def _length_is(headers, size):
     """True when the response's headers say its body is exactly size bytes
-    as read: a Content-Length of size, and no Content-Encoding (requests
-    decodes a compressed body, whose length the header does not give)."""
+    as read: a Content-Length of size (repeated alike, as urllib3 accepts
+    it), no Transfer-Encoding (which overrides it) and no Content-Encoding
+    (requests decodes a compressed body, whose length the header does not
+    give). Compared as text: a length of any other spelling is unknown."""
+    if headers.get("Transfer-Encoding"):
+        return False
     encoding = (headers.get("Content-Encoding") or "identity").strip().lower()
-    length = (headers.get("Content-Length") or "").strip()
-    return encoding == "identity" and length.isdigit() and int(length) == size
+    lengths = {
+        value.strip() for value in (headers.get("Content-Length") or "").split(",")
+    }
+    return encoding == "identity" and lengths == {str(size)}
 
 
 def _fetch(url, headers, proxy, timeout, verify):
