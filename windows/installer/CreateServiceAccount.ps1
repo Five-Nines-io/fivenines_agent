@@ -1813,8 +1813,15 @@ Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualifie
 # TOKEN last, once the service runs as the account: a step that fails
 # before leaves the TOKEN it found.
 if ($keepToken) {
-    Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $keptToken
-    Write-Host ("Kept the TOKEN in {0}, written again for '{1}'." -f $configDirectory, $bareName)
+    # Written again so the service's account can read it; a TOKEN that
+    # cannot be replaced (a read-only file) is kept as it was, which the
+    # same account still reads: the install never fails here.
+    try {
+        Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $keptToken
+        Write-Host ("Kept the TOKEN in {0}, written again for '{1}'." -f $configDirectory, $bareName)
+    } catch {
+        Write-Host ("Warning: kept the TOKEN in {0} as it was (it could not be written again for '{1}': {2})." -f $configDirectory, $bareName, $_.Exception.GetBaseException().Message)
+    }
 } elseif ($PSBoundParameters.ContainsKey("Token")) {
     Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
     Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)

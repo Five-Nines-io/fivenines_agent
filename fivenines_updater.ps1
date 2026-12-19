@@ -1524,6 +1524,20 @@ function Invoke-Preflight {
 # ---------------------------------------------------------------------------
 # The health of the release just installed.
 
+# The installed agent's directory: the one of the service's executable (the
+# MSI installs it beside the agent's), which an upgrade may have moved (a
+# custom INSTALLFOLDER is not kept), else this script's own.
+function Get-AgentInstallDir {
+    try {
+        $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ImagePath -ErrorAction Stop).ImagePath
+        $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
+        $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        $dir = [System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))
+        if ($dir) { return $dir }
+    } catch { }
+    return $AgentInstallDir
+}
+
 # The start time (epoch) of process $ProcessId when it runs the installed
 # agent's executable, else $null.
 function Get-AgentProcessStart {
@@ -1532,7 +1546,7 @@ function Get-AgentProcessStart {
     if ($null -eq $ProcessId) { return $null }
     try {
         $process = Get-Process -Id $ProcessId -ErrorAction Stop
-        $expected = Join-Path $AgentInstallDir $AgentExeName
+        $expected = Join-Path (Get-AgentInstallDir) $AgentExeName
         if (-not [string]::Equals([string]$process.Path, $expected, [StringComparison]::OrdinalIgnoreCase)) { return $null }
         return ([DateTimeOffset]$process.StartTime.ToUniversalTime()).ToUnixTimeSeconds()
     } catch {
@@ -1638,7 +1652,12 @@ function Invoke-AgentInstall {
     if ($Older) { $arguments += "ALLOWDOWNGRADE=1" }
     $arguments += @("/l*v", "`"$log`"")
     Write-UpdaterLog ("msiexec /i {0} ({1})" -f $Version, $(if ($Older) { "replacing a newer release" } else { "upgrade" }))
-    $code = Invoke-Msiexec -Arguments $arguments -Quiet
+    # One attempt, never Invoke-Msiexec's retries: a busy Windows Installer
+    # (1601/1618) may be an operator's install, which a retry would then
+    # replace. The transaction ends failed/locked and a later run reads the
+    # installed release again.
+    $process = Start-Process "msiexec.exe" -ArgumentList (@($arguments) + @("/qn", "/norestart")) -Wait -PassThru
+    $code = $process.ExitCode
     Write-UpdaterLog ("msiexec exit {0}" -f $code)
     # The newest MSI logs only.
     @(Get-ChildItem -LiteralPath $StateDir -Filter "msi-*.log" -Force -File -ErrorAction SilentlyContinue |
@@ -1887,18 +1906,22 @@ function Resolve-FailedInstall {
 
     $target = $Journal["target"]
     $from = $Journal["from"]
+    # A busy Windows Installer ran nothing of this package: whatever is
+    # installed now (an operator's install that held it) is left as it is.
+    if ($Code -eq 1601 -or $Code -eq 1618) {
+        Wait-AgentService | Out-Null
+        Clear-Journal
+        Set-Backoff $target $DownloadBackoffMin
+        Set-LastOutcome $target $from "failed" "locked"
+        return
+    }
     $installed = Get-InstalledAgent
     if ($installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]) {
         Wait-AgentService | Out-Null
         Clear-Journal
-        if ($Code -eq 1601 -or $Code -eq 1618) {
-            Set-Backoff $target $DownloadBackoffMin
-            Set-LastOutcome $target $from "failed" "locked"
-        } else {
-            Add-Failed $target $Journal["nonce"]
-            Remove-FailedKeptMsi $target
-            Set-LastOutcome $target $from "failed" "msiexec"
-        }
+        Add-Failed $target $Journal["nonce"]
+        Remove-FailedKeptMsi $target
+        Set-LastOutcome $target $from "failed" "msiexec"
         return
     }
     Invoke-Rollback $Journal "msiexec"
@@ -2024,9 +2047,12 @@ function Invoke-Request {
     $floor = $installed.Version
     if ($highWater -and (Compare-ReleaseVersion $highWater $floor) -gt 0) { $floor = $highWater }
     $order = Compare-ReleaseVersion $Target $floor
+    # A release committed here before is installed from its kept MSI, at or
+    # above the floor too (an operator's install the mark never followed):
+    # downloaded again, it would be recorded uncommitted.
+    $kept = Get-VerifiedKeptMsi $Target
+    if ($kept -and -not $kept.Committed) { $kept = $null }
     if ($order -le 0) {
-        $kept = Get-VerifiedKeptMsi $Target
-        if ($kept -and -not $kept.Committed) { $kept = $null }
         if (-not $kept -and -not ($order -eq 0 -and (Compare-ReleaseVersion $Target $installed.Version) -gt 0)) {
             $last = Get-StateValues "last"
             if ($last["version"] -ne $Target -or $last["reason"] -ne "below_high_water") {
@@ -2178,6 +2204,8 @@ function Register-UpdaterTask {
     $unsafe = Get-UnsafeScriptPath $ScriptPath
     if ($unsafe) {
         Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM. Install the agent in a directory only administrators can change." -f $unsafe)
+        # Nor is one an earlier install registered left to run it.
+        Unregister-UpdaterTask
         return
     }
     $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue

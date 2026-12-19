@@ -105,7 +105,16 @@ def test_updater_never_passes_token_to_msiexec():
         assert "Read-Agent" not in line and "progress" not in line
     # The only msiexec calls: the pre-flight's /a and the install's /i.
     calls = re.findall(r"Invoke-Msiexec -Arguments (\S+)", code)
-    assert sorted(calls) == ["$arguments", '@("/a",'], calls
+    assert calls == ['@("/a",'], calls
+    # The install's /i: one attempt (a busy Windows Installer may be an
+    # operator's install, never retried over), its 1601/1618 never rolled
+    # back.
+    assert (
+        'Start-Process "msiexec.exe" -ArgumentList (@($arguments) + @("/qn", "/norestart")) -Wait -PassThru'
+        in install
+    )
+    failed = _function(UPDATER, "Resolve-FailedInstall")
+    assert failed.index("$Code -eq 1618") < failed.index("Get-InstalledAgent")
 
 
 # Value: protects=the trust chain of an unattended install: one signed manifest, its VERSION equal to the target, the MSI's digest in it, its ProductVersion equal to VERSION, Authenticode valid when present (D8), the unattended marker; fails_when=a check is dropped or the MSI is read by Windows Installer before its digest is checked, or a refusal falls through to the other mirror (two manifests mixed); why_new=new script; seam=none; no_claim=that the checks behave, which smoke-msi's refusals prove
@@ -496,7 +505,12 @@ def test_transaction_guards():
     assert "0x500D0156" in unsafe and "0x100D0040" in unsafe
     assert "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" in unsafe
     start = _function(UPDATER, "Get-AgentProcessStart")
-    assert "Join-Path $AgentInstallDir $AgentExeName" in start
+    assert "Join-Path (Get-AgentInstallDir) $AgentExeName" in start
+    assert "ImagePath" in _function(UPDATER, "Get-AgentInstallDir")
+    register = _function(UPDATER, "Register-UpdaterTask")
+    assert register.index("Unregister-UpdaterTask") < register.index(
+        "Get-ScheduledTask"
+    )
     assert _ps_constant("AgentInstallDir") == "$PSScriptRoot"
 
 
