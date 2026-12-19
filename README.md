@@ -97,7 +97,25 @@ and only then moved into place. Earlier releases gave that directory to the
 account; the next install or update takes it back (files the account created
 in it stay, untouched), and the previous agent, which the account owned, is
 deleted as that account, never by root. The system uninstaller removes
-`/opt/fivenines` the same way. Only the config
+`/opt/fivenines` the same way.
+
+`/opt/fivenines` may be a symbolic link to a directory on another volume
+(a small root file system), provided only root can change where it leads:
+the link, every directory above it, and every directory above the
+directory it names must be `root`'s and writable by no one else (`find`
+must be installed to check this), and that directory may not be `/`, the
+directory holding the link or one above it, nor a shared one such as `/tmp`
+(sticky or writable by everyone). The installer then makes that directory
+and the link `root`'s too. Any other link is refused, and nothing is
+changed; replace it with a bind mount (`mount --bind /data/fivenines
+/opt/fivenines`, with its `/etc/fstab` line) or move the installation. On an
+SELinux host the directory the link names needs the agent's file contexts:
+`semanage fcontext -a -e /opt/fivenines /data/fivenines`, then
+`restorecon -R /data/fivenines`. The uninstaller removes the agent's files
+from that directory (its releases, the launcher, the release record, and
+the files the `fivenines` account owns there) and the link, and leaves the
+directory itself and anything else you keep in it; it does the same for an
+`/opt/fivenines` that is a mount point. Only the config
 directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
 agent's to write. A file you place in the home directory for the agent, such
 as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode
@@ -700,8 +718,10 @@ definition, VERSION), so the files of one install always come from one
 release. They refuse a manifest that lists no `VERSION`, and a release older
 than the one installed (recorded in `release_version` in the install
 directory at each install or update, only for a tarball checked against the
-signed manifest; `FIVENINES_ALLOW_DOWNGRADE=1` goes back to an older release
-on purpose). Every later file of a run comes from the mirror that served its
+signed manifest, through a temporary file renamed into place, so a write
+that fails keeps the previous record; a record that is there but cannot be
+read is refused too; `FIVENINES_ALLOW_DOWNGRADE=1` goes back to an older
+release, or past such a record, on purpose). Every later file of a run comes from the mirror that served its
 manifest. The update scripts download and check everything they will install
 -- the tarball, its release, and for the system update the service definition
 -- while the agent still runs: a refusal changes nothing and leaves it
@@ -926,7 +946,7 @@ against the signed `SHA256SUMS` before running it as root.
 |----------|--------|
 | `FIVENINES_AGENT_SHA256` | Expected SHA-256 of the tarball. Overrides the published `SHA256SUMS`, and is the only way to verify a `FIVENINES_AGENT_URL` download. Covers the tarball only -- the startup definitions a system install writes still go through the signed manifest. |
 | `FIVENINES_ALLOW_UNSIGNED=1` | Install on a host with no `openssl`, with checksum-only verification. Without it, a missing `openssl` aborts the install (v1.18.1+). |
-| `FIVENINES_ALLOW_DOWNGRADE=1` | Install a release older than the installed one (the `release_version` record in the install directory). Without it, the scripts refuse to go back. |
+| `FIVENINES_ALLOW_DOWNGRADE=1` | Install a release older than the installed one (the `release_version` record in the install directory), or over a record that cannot be read. Without it, the scripts refuse to go back. |
 | `FIVENINES_REQUIRE_SIGNATURE=1` | Abort even when the installer embeds no public key at all (the rotation escape hatch). A signature that cannot be checked is already fatal by default. |
 | `FIVENINES_SKIP_VERIFY=1` | Install without verifying anything -- the agent tarball and the startup definitions alike. Unsupported; intended only for a host that has no `sha256sum`, `shasum` or `openssl` at all. |
 

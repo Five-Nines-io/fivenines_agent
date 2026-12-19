@@ -961,8 +961,12 @@ agent_read() {
 agent_process_of() {
     valid_uint "$1" || return 1
     [ "$(LC_ALL=C stat -c '%u' "/proc/$1" 2> /dev/null)" = "$AGENT_UID" ] || return 1
-    case "$(readlink "/proc/$1/exe" 2> /dev/null)" in
-        "${RELEASES_DIR}/${2}/"*) return 0 ;;
+    apo_exe=$(readlink "/proc/$1/exe" 2> /dev/null) || return 1
+    # The kernel writes the path resolved: through an install directory
+    # that is a link to another volume (#399), the release directory's own.
+    apo_dir=$(cd "${RELEASES_DIR}/${2}" 2> /dev/null && pwd -P) || return 1
+    case "$apo_exe" in
+        "${apo_dir}/"*) return 0 ;;
     esac
     return 1
 }
@@ -1964,18 +1968,8 @@ finish_commit() {
 " || return 1
         install_updater_units "$fc_rel" || return 1
     fi
-    # The installers' record of the release (refuse_older_release), only
-    # for a release checked against the signed manifest: a tarball an
-    # installer handed over without its version (a pinned digest, a custom
-    # URL) names its version itself, and the record is removed, as the
-    # installers' record_release_version does.
-    if [ "$J_SIGNED" = "0" ]; then
-        rm -f "${INSTALL_DIR}/release_version"
-    else
-        (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
-            && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
-            || true
-    fi
+    write_release_record \
+        || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
     # An installer's switch (--no-service) leaves the previous agent running
     # until the installer restarts the service: its tree stays until the
     # next commit.
@@ -2162,11 +2156,30 @@ remove_as_owner() {
     # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
     # (a command of a non-interactive shell is no process group leader), so
     # this waits for rm. No variable of root's environment but PATH reaches
-    # that process.
+    # that process. util-linux's setpriv, else coreutils' chroot --userspec,
+    # drop to the account without a PAM session; su only where neither is
+    # there (BusyBox, whose su has no PAM): on a systemd host su's session
+    # (pam_systemd) can start user@<uid>.service for the account, which then
+    # outlives this call and makes the uninstaller's userdel refuse the
+    # account as in use (#401). The account's own groups only: it deletes no
+    # more than it owns.
     command -v setsid > /dev/null 2>&1 || return 1
+    rao_uid=$(stat -c '%u' -- "$rao_path" 2>/dev/null || true)
+    rao_gid=$(id -g "$rao_owner" 2>/dev/null || true)
+    case "${rao_uid}:${rao_gid}" in
+        *[!0-9:]* | :* | *:) rao_uid="" ;;
+    esac
     # shellcheck disable=SC2016
-    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
-        < /dev/null > /dev/null 2>&1
+    if [ -n "$rao_uid" ] && setpriv --help 2>&1 | grep -q -- --reuid; then
+        env -i PATH="$PATH" setsid setpriv --reuid="$rao_uid" --regid="$rao_gid" --clear-groups \
+            -- /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    elif [ -n "$rao_uid" ] && chroot --help 2>&1 | grep -q -- --userspec; then
+        env -i PATH="$PATH" setsid chroot --userspec="${rao_uid}:${rao_gid}" --groups="$rao_gid" \
+            / /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    else
+        env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+            < /dev/null > /dev/null 2>&1
+    fi
     rmdir -- "$rao_path" 2>/dev/null
     [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
@@ -2823,6 +2836,9 @@ install_tarball() {
             write_status
             return 1
         fi
+        # The installers' record too: a re-run repairs a damaged one.
+        write_release_record \
+            || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
         close_install_journal
         write_status
         return 0
@@ -2841,6 +2857,30 @@ install_tarball() {
     fi
     write_status
     return "$it_rc"
+}
+
+# The installers' record of the release (refuse_older_release), written as
+# their record_release_version writes it, only for a release checked
+# against the signed manifest: a tarball an installer handed over without
+# its version (a pinned digest, a custom URL) names its version itself, and
+# the record is removed. A write that fails keeps the previous record; a
+# directory at its name is refused, never moved into.
+write_release_record() {
+    if [ "$J_SIGNED" = "0" ]; then
+        rm -f "${INSTALL_DIR}/release_version"
+        return
+    fi
+    wrr_tmp="${INSTALL_DIR}/release_version.fivenines-new"
+    rm -f "$wrr_tmp" || return 1
+    if [ -d "${INSTALL_DIR}/release_version" ]; then
+        return 1
+    fi
+    if (umask 022 && set -C && printf '%s\n' "$J_TARGET" > "$wrr_tmp") 2> /dev/null \
+        && mv -f "$wrr_tmp" "${INSTALL_DIR}/release_version"; then
+        return 0
+    fi
+    rm -f "$wrr_tmp"
+    return 1
 }
 
 # The installer's own journal entry, closed. fivenines_update.sh starts the
