@@ -1,7 +1,7 @@
 {
   "description": "Shared agent auto-update contract fixture between fivenines-agent and fivenines-server (design docs/designs/agent-auto-upgrade.md in the server repo, step 1). The agent is the SOURCE OF TRUTH: tests/test_agent_update_contract.py feeds each scenario's status_file (what the updater writes, key=value lines) through the real agent_update.updater_status() at now_epoch and must produce scenario['payload'], shipped as data['agent_update'] in every /collect payload. request_scenarios feed config['agent_update'] through UpdateRequest.content_for() and must produce update_request (the file the agent writes for the updater; null = no file). Keep the two copies byte-identical and change the shape only in lockstep.",
-  "agent_min_version": "1.25.0",
-  "_agent_min_version_note": "Not released yet: the first release carrying this block. An older agent never sends data['agent_update'] and ignores config['agent_update']; read absent like null (no updater, never targeted).",
+  "agent_min_version": "1.24.7",
+  "_agent_min_version_note": "1.24.7 is the first release carrying this block (the scenarios' version numbers are examples). An older agent never sends data['agent_update'] and ignores config['agent_update']; read absent like null (no updater, never targeted).",
   "now_epoch": 1765965600,
   "payload_contract": {
     "null": "No updater is installed. The server never targets the host.",
