@@ -1727,6 +1727,9 @@ def test_an_unlistable_vars_directory_and_the_default_cachedir_cut_the_list(
     monkeypatch.setattr(yum_state, "_variables", lambda: None)
     payload = read(FakeReader(answers()))
     assert payload["truncated"]["repositories"] is True
+    (base,) = payload["repositories"]
+    assert base["has_metadata"] is False
+    assert base["confirmed_age_s"] is None
 
 
 @pytest.mark.parametrize(
@@ -1750,6 +1753,13 @@ def test_an_unreadable_variable_the_cache_directory_names_cuts_the_list(
     payload = read(FakeReader(answers()))
     assert payload["status"] == "ok"
     assert payload["truncated"]["repositories"] is cut
+    # r51/outside-voice#4: the built-in basearch stands in for the vars file
+    # root's yum reads, so the expanded directory is a guess: no cache
+    # evidence from it.
+    (base,) = payload["repositories"]
+    assert base["has_metadata"] is not cut
+    assert (base["confirmed_age_s"] is None) is cut
+    assert (base["date"] is None) is cut
 
 
 def _refuse_reading(monkeypatch, suffix):

@@ -552,6 +552,15 @@ class _Expansion:
     def expand(self, raw):
         return expand(raw, self.values)
 
+    def uncertain(self, text):
+        """True when text names a variable the agent cannot read: any
+        variable when /etc/yum/vars cannot be listed (any name may be a file
+        yum reads, the built-ins too)."""
+        names = named_variables(text)
+        if not self.vars_readable:
+            return bool(names)
+        return bool(names & self.unreadable)
+
     def config_time(self, file_mtime, raw):
         """When the repository's configuration last changed (Y22): the newest
         mtime of its .repo file and of the variable files its source names;
@@ -577,6 +586,7 @@ class _State:
         self.cut = False
         self.configured = {}
         self.cache_dir = None
+        self.cache_known = True
         self.listed = {}
         self.unknown_stderr = False
         self.packages = None
@@ -638,6 +648,12 @@ def _read_once(reader, provided):
     state.configured = configured_repositories(
         state.files, state.expansion.values, state.main
     )
+    # The cache directory naming a variable the agent cannot read is a
+    # guess (a built-in stands in for a vars file root's yum reads): no
+    # cache evidence for any repository.
+    state.cache_known = not state.expansion.uncertain(
+        state.main.get("cachedir") or YUM_CACHEDIR
+    )
     # A variable yum reads and the agent cannot, named in a configuration
     # line, may hide or rename a repository (O4, and $arch without
     # /proc/cpuinfo): the list is cut.
@@ -650,7 +666,9 @@ def _read_once(reader, provided):
         raise YumStateError("command_failed")
     # P1's bound protects the argv, not the rows: every cacheless id of
     # yum's charset, at most MAX_DISABLED by id; one past them stays enabled
-    # (yum then fails: yum_failed, an error, never a short list).
+    # (yum then fails: yum_failed, an error, never a short list). The argv
+    # keeps the expanded directory even when it is a guess: only the cache
+    # evidence is withheld then (cache_known).
     disabled = [
         repo_id
         for repo_id in sorted(state.configured)
@@ -687,20 +705,12 @@ def _names_unreadable(state):
     configuration files names a variable the agent cannot read: any
     variable when /etc/yum/vars cannot be listed (any name may be a file
     yum reads, the built-ins too)."""
-    expansion = state.expansion
-
-    def unreadable(text):
-        names = named_variables(text)
-        if not expansion.vars_readable:
-            return bool(names)
-        return bool(names & expansion.unreadable)
-
-    if unreadable(state.main.get("cachedir") or YUM_CACHEDIR):
+    if not state.cache_known:
         return True
     for repo_file in state.files:
         for section, options in repo_file.sections.items():
             for text in [section, *options.values()]:
-                if unreadable(text):
+                if state.expansion.uncertain(text):
                     return True
     return False
 
@@ -844,7 +854,8 @@ def _repository(repo_id, state):
             # yum's own words for the name, wrapped lines joined.
             repo.name = listed.name
         repo.expire = listed.expire if listed.expire is not None else repo.expire
-    _read_cache(repo, state.cache_dir)
+    if state.cache_known:
+        _read_cache(repo, state.cache_dir)
     return repo
 
 
