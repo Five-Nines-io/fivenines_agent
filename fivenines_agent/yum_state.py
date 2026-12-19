@@ -583,6 +583,7 @@ class _State:
     def __init__(self):
         self.main = {}
         self.conf_readable = False
+        self.conf_absent = False
         self.conf_mtime = None
         self.expansion = None
         self.files = []
@@ -639,10 +640,11 @@ def _read_once(reader, provided):
     state.conf_mtime = None if st is None else st.st_mtime
     state.expansion = _Expansion(state.main, provided)
     state.files, state.cut = _repo_files(state.main)
-    if conf is None and not dnf_state._absent(_path(YUM_CONF)):
+    state.conf_absent = conf is None and dnf_state._absent(_path(YUM_CONF))
+    if conf is None and not state.conf_absent:
         # O6: yum.conf there but not read (unreadable, over its limit, not
-        # parsed): its own repositories and its reposdir are unknown. A
-        # missing one is yum's defaults.
+        # parsed): its own repositories, its reposdir and its cachedir are
+        # unknown. A missing one is yum's defaults.
         state.cut = True
     if conf is not None:
         # yum reads yum.conf's own repository sections before the reposdir
@@ -652,11 +654,12 @@ def _read_once(reader, provided):
         state.files, state.expansion.values, state.main
     )
     # The cache directory naming a variable the agent cannot read is a
-    # guess (a built-in stands in for a vars file root's yum reads): no
-    # cache evidence for any repository.
-    state.cache_known = not state.expansion.uncertain(
-        state.main.get("cachedir") or YUM_CACHEDIR
-    )
+    # guess (a built-in stands in for a vars file root's yum reads), and so
+    # is the default one when yum.conf is there but not read: no cache
+    # evidence for any repository.
+    state.cache_known = (
+        conf is not None or state.conf_absent
+    ) and not state.expansion.uncertain(state.main.get("cachedir") or YUM_CACHEDIR)
     # A variable yum reads and the agent cannot, named in a configuration
     # line, may hide or rename a repository (O4, and $arch without
     # /proc/cpuinfo): the list is cut.

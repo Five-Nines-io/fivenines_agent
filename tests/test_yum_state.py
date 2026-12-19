@@ -1919,6 +1919,11 @@ def test_a_yum_conf_that_cannot_be_read_cuts_the_list(root, monkeypatch):
     payload = read(FakeReader(answers()))
     assert payload["status"] == "ok"
     assert payload["truncated"]["repositories"] is True
+    # fix-check/outside-voice#2: its cachedir unknown too, the default
+    # directory a guess: no cache evidence from it.
+    base = rows(payload)["base"]
+    assert base["has_metadata"] is False
+    assert base["confirmed_age_s"] is None
 
 
 def test_a_missing_yum_conf_is_yum_s_defaults(root, monkeypatch):
@@ -2006,6 +2011,7 @@ def test_a_yum_conf_the_parser_raises_on_cuts_the_list(root, monkeypatch):
     payload = read(FakeReader(answers()))
     assert payload["status"] == "ok"
     assert payload["truncated"]["repositories"] is True
+    assert rows(payload)["base"]["has_metadata"] is False
 
 
 def test_a_plugin_conf_the_parser_raises_on_is_unknown(root, monkeypatch):
