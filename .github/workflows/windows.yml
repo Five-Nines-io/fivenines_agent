@@ -608,7 +608,7 @@ jobs:
             foreach ($p in @($probe, $probeDir)) {
               $n = @((Get-Acl -LiteralPath $p).GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq $sid -and (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) }).Count
-              if ($n -lt 1) { throw "the grant over an existing $partial ACE did not reach $p" }
+              if ($n -lt 1) { throw "the grant over an existing $partial ACE did not reach ${p}: $(Get-Sd $p) (under $(Get-Sd $dir))" }
             }
           }
           Write-Host "Read-only, container-only, object-only and inherit-only ACEs are no grant."
