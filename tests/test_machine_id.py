@@ -174,6 +174,9 @@ def test_get_machine_id_reads_a_name_it_cannot_check_as_unreadable(tmp_path):
             raise OSError(5, "Input/output error")
         return real_lstat(path, *args, **kwargs)
 
+    path = str(tmp_path / MACHINE_ID_FILENAME)
+    with patch("fivenines_agent.machine_id.os.lstat", side_effect=lstat):
+        assert _read_persisted_id(path) is UNREADABLE
     with patch(
         "fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)
     ), patch("fivenines_agent.machine_id.os.lstat", side_effect=lstat), patch(
