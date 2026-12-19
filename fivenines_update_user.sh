@@ -1406,7 +1406,7 @@ if ! tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || [ ! -f "$INSTALL_DIR/$BINARY_
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
         mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
         if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
-            "$INSTALL_DIR/start.sh" || true
+            sh "$INSTALL_DIR/start.sh" || true
         fi
         exit_with_error "Extraction failed: the previous agent was put back."
     fi
@@ -1429,7 +1429,7 @@ rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
 # Start the agent (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Starting agent..."
-  "$INSTALL_DIR/start.sh"
+  sh "$INSTALL_DIR/start.sh"
 else
   print_warning "Skipping agent start (test mode)"
 fi

@@ -1553,7 +1553,8 @@ start_agent() {
     fi
     echo "Starting agent..."
 
-    "$INSTALL_DIR/start.sh"
+    # Its content is POSIX: through sh, a host without bash (BusyBox) runs it.
+    sh "$INSTALL_DIR/start.sh"
 
     # Wait a moment and check if it's running
     sleep 2

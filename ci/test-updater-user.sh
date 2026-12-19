@@ -190,7 +190,7 @@ installer() {
 run_installer() {
     ri_script=$(installer "$1")
     shift
-    timeout 300 bash "$ri_script" "$@" > "$SBX/last.log" 2>&1 < /dev/null
+    timeout 300 sh "$ri_script" "$@" > "$SBX/last.log" 2>&1 < /dev/null
 }
 
 sha() {
@@ -519,7 +519,7 @@ check "--no-auto-update turns the updater off" "grep -qx 'enabled=0' '$INST/upda
 echo "=== the uninstaller ==="
 printf 'y\n' > "$SBX/yes"
 un=$(installer fivenines_uninstall_user.sh)
-timeout 120 bash "$un" < "$SBX/yes" > "$SBX/last.log" 2>&1
+timeout 120 sh "$un" < "$SBX/yes" > "$SBX/last.log" 2>&1
 check "the uninstaller stops the agent and removes the installation" "[ -z \"\$(agent_pids)\" ] && [ ! -e '$INST' ] && [ ! -e '$CFG' ]"
 
 echo "=== an existing user installation, moved to the releases layout ==="
@@ -558,7 +558,7 @@ rc=$?
 check "installed as before, current pointing at its tree, one agent" "[ $rc -eq 0 ] && [ \"\$(readlink '$INST/current')\" = '$INST/$BIN/$BIN' ] && [ \"\$(running_version)\" = 1.47.0 ]"
 
 echo "=== a first install with --no-auto-update ==="
-timeout 120 bash "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
+timeout 120 sh "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
 publish_latest 1.30.0
 run_installer fivenines_setup_user.sh --no-auto-update test-token-0123456789
 rc=$?
@@ -566,7 +566,7 @@ check "installed with automatic updates off" "[ $rc -eq 0 ] && live_is 1.30.0 &&
 request 1.30.1
 run_updater
 check "a request waits" "live_is 1.30.0"
-timeout 120 bash "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
+timeout 120 sh "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
 
 echo ""
 echo "passed: $PASS, failed: $FAIL"

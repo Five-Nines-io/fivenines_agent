@@ -149,7 +149,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   stop_user_updater
   echo "Stopping agent..."
   if [ -f "$INSTALL_DIR/stop.sh" ]; then
-      "$INSTALL_DIR/stop.sh" 2>/dev/null || true
+      sh "$INSTALL_DIR/stop.sh" 2>/dev/null || true
   fi
   # Only this installation's agent: the binary name alone also matched any
   # shell or tail -f naming it. Its path, before the user updater; current
