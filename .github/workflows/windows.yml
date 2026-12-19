@@ -674,12 +674,13 @@ jobs:
           if ($null -ne (Read-AgentTokenFile -Directory (Join-Path $root "nowhere") -WorkDir $work)) { throw "a missing directory was read" }
           [System.IO.File]::WriteAllText((Join-Path $readDir "TOKEN"), "read-me")
           if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne "read-me") { throw "a plain TOKEN was not read" }
-          foreach ($case in @(@("/H", "has 2 names"), @("", "is a symbolic link"))) {
+          # The victim already has other names: the hard links planted above.
+          foreach ($case in @(@("/H", "has [2-9] names \(a hard link\)"), @("", "is a symbolic link"))) {
             Remove-Item -LiteralPath (Join-Path $readDir "TOKEN") -Force
             New-Link $case[0] (Join-Path $readDir "TOKEN") $victimFile
             $raised = $null
             try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
-            if ($raised -notmatch [regex]::Escape($case[1])) { throw "a TOKEN link ($($case[0])) was read: $raised" }
+            if ($raised -notmatch $case[1]) { throw "a TOKEN link ($($case[0])) was read: $raised" }
           }
           $raised = $null
           try { Read-AgentTokenFile -Directory $junction -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
