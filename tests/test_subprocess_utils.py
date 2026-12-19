@@ -98,10 +98,12 @@ def _spawn_name(call):
 
 
 def _is_clean_env_call(node):
+    # clean_env_for(argv) is get_clean_env() with the locale subprocess_utils
+    # chooses for that program (#212).
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "get_clean_env"
+        and node.func.id in ("get_clean_env", "clean_env_for")
     )
 
 
@@ -462,6 +464,32 @@ def test_an_unkillable_child_is_abandoned_instead_of_blocking(monkeypatch):
         released.set()
 
 
+def test_the_abandon_line_names_a_bytes_argv_word(monkeypatch):
+    """fail2ban passes a jail name as bytes: the line naming an abandoned
+    command must not raise on it (a TypeError there would replace the
+    promised TimeoutExpired)."""
+    import fivenines_agent.subprocess_utils as subprocess_utils
+
+    released = threading.Event()
+
+    def wedged_run(cmd, **kwargs):
+        released.wait(30)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    logged = []
+    monkeypatch.setattr(subprocess, "run", wedged_run)
+    monkeypatch.setattr(subprocess_utils, "_ABANDON_GRACE", 0.05)
+    monkeypatch.setattr(subprocess_utils, "log", lambda *args: logged.append(args))
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_privileged(["sudo", "status", b"jail\xe9", b"x"], timeout=0.05)
+    finally:
+        released.set()
+    assert logged[0][0].startswith(
+        "run_privileged: abandoning 'sudo status jail\ufffd'"
+    )
+
+
 def test_a_command_finishing_just_past_its_own_timeout_is_not_abandoned(monkeypatch):
     """The caller waits the command's timeout PLUS the abandon grace: a
     killable child whose teardown runs a moment past its own timeout returns
@@ -501,3 +529,136 @@ def test_the_abandoned_worker_is_a_daemon(monkeypatch):
         assert captured["thread"].is_alive()
     finally:
         released.set()
+
+
+# Value: protects=a sudo command that outlives its timeout and then ends within
+# the abandon grace reaches the caller as the TimeoutExpired it was promised
+# (#420: smartctl's read_error timeout, mdadm's timeout handling);
+# fails_when=run_privileged lets the PermissionError of the failed kill out;
+# why_new=every other test replaces subprocess.run, so the kill CPython makes
+# after a timeout never ran; seam=Popen.kill raises EPERM as for a root-owned
+# sudo child, the real subprocess.run and a real child otherwise;
+# no_claim=that a real sudo child refuses the kill (that needs root).
+def test_a_child_ending_inside_the_grace_after_a_refused_kill_times_out(
+    monkeypatch,
+):
+    def refused_kill(self):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(subprocess.Popen, "kill", refused_kill)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+        run_privileged(
+            [sys.executable, "-c", "import time; time.sleep(1)"],
+            timeout=0.2,
+            stdout=subprocess.PIPE,
+        )
+    # The command's own timeout, as subprocess.run reported it, and the child
+    # was waited for (within the grace), not abandoned.
+    assert exc_info.value.timeout == 0.2
+    # gstack-timing-ok: waited within the 2s abandon grace is the contract (not abandoned)
+    assert time.monotonic() - started < 0.2 + 2
+    assert exc_info.value.__suppress_context__
+
+
+def test_a_permission_error_without_a_timeout_is_not_a_timeout(monkeypatch):
+    """Only the failed kill after a timeout is converted: sudo itself not
+    executable, say, stays the PermissionError it is."""
+
+    def fake_run(cmd, **kwargs):
+        raise PermissionError(13, "Permission denied: 'sudo'")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(PermissionError):
+        run_privileged(["sudo", "-n", "true"], timeout=1)
+
+
+def test_a_permission_error_raised_while_handling_another_error_stays(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        try:
+            raise ValueError("first")
+        except ValueError:
+            raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(PermissionError):
+        run_privileged(["sudo", "-n", "true"], timeout=1)
+
+
+# --- #212: the UTF-8 locale for the programs that need it -------------------
+
+
+@pytest.mark.parametrize(
+    "argv, locale",
+    [
+        (["sudo", "-n", "fail2ban-client", "status"], "C.UTF-8"),
+        (["/usr/bin/sudo", "-n", "/usr/bin/fail2ban-client", "status"], "C.UTF-8"),
+        (["fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "smartctl", "-i", "/dev/sda"], "C"),
+        (["sudo", "-n", "-l", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "-v"], "C"),
+        (["sudo"], "C"),
+        ([], "C"),
+        (["systemctl", "show"], "C"),
+        # An option's argument is not the program: `-u root` runs
+        # fail2ban-client, and `-u fail2ban-client` names a user.
+        (["sudo", "-n", "-u", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-nu", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-uroot", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-u", "fail2ban-client", "smartctl"], "C"),
+        (["sudo", "--user", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "--user=root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "--preserve-env", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "--", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "PYTHONUTF8=1", "fail2ban-client", "status"], "C.UTF-8"),
+        # sudo reads assignments among its options, and none after `--`.
+        (["sudo", "-n", "FOO=bar", "-u", "root", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "--", "FOO=bar", "fail2ban-client"], "C"),
+        (["sudo", "-a", "bsdauth", "fail2ban-client", "status"], "C.UTF-8"),
+        # -h takes the next plain word as its host, as sudo's parser does.
+        (["sudo", "-h", "fail2ban-client"], "C"),
+        (["sudo", "-n", "-h", "localhost", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-nh", "localhost", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "-h", "-n", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "-h", "LC_ALL=C", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "-h", b"host", "fail2ban-client"], "C"),
+        (["sudo", "-h"], "C"),
+        (["sudo", "-hhost", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "-n", "-u"], "C"),
+        (["sudo", "-n", b"fail2ban-client"], "C"),
+        ([b"sudo", "fail2ban-client"], "C"),
+        ([b"fail2ban-client"], "C"),
+    ],
+)
+def test_clean_env_for_picks_the_locale_by_program(monkeypatch, argv, locale):
+    from fivenines_agent.subprocess_utils import clean_env_for
+
+    monkeypatch.setenv("LANGUAGE", "fr")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/fivenines/_internal")
+    env = clean_env_for(argv)
+    assert env["LC_ALL"] == locale
+    assert "LANGUAGE" not in env
+    assert "LD_LIBRARY_PATH" not in env
+
+
+def test_run_privileged_defaults_to_the_programs_locale(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(kwargs["env"]["LC_ALL"])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    run_privileged(["sudo", "-n", "fail2ban-client", "status"], timeout=1)
+    run_privileged(["sudo", "-n", "mdadm", "--detail", "/dev/md0"], timeout=1)
+    assert seen == ["C.UTF-8", "C"]
+
+
+def test_only_the_listed_programs_get_the_utf8_locale():
+    """Every other child keeps C (#172: CentOS 7 has no C.UTF-8, and C is
+    what the parsers were measured against)."""
+    from fivenines_agent.subprocess_utils import UTF8_PROGRAMS
+
+    assert UTF8_PROGRAMS == frozenset({"fail2ban-client"})
+    assert get_clean_env()["LC_ALL"] == "C"
+    assert get_clean_env(utf8=True)["LC_ALL"] == "C.UTF-8"

@@ -1,6 +1,6 @@
 """Tests for --dry-run mode in Agent.
 
-In dry-run we skip the Synchronizer entirely (it's a non-daemon Thread that
+In dry-run we skip the Synchronizer entirely (it's a Thread that
 would otherwise block on API config-fetch retries with an invalid token,
 hanging the process after the main loop exits). Instead the agent uses a
 static permissive config (_DRY_RUN_CONFIG) so every collector runs.
