@@ -473,10 +473,14 @@ class _Listed:
 
 
 def read_listing(reader, disabled=()):
-    """({id: _Listed}, stderr unknown). Exit non-zero: yum_failed."""
+    """({id: _Listed}, stderr unknown). Exit non-zero: yum_failed; a
+    listing without its closing `repolist: N` line (cut short, never one
+    yum printed whole): parse_failed."""
     rc, stdout, stderr = reader.run(listing_argv(disabled))
     if rc != 0:
         raise YumStateError("yum_failed")
+    if not any(_TOTAL.match(line) for line in stdout.splitlines()):
+        raise YumStateError("parse_failed")
     listed = {}
     for block in parse_listing(stdout):
         repo = _Listed(block)

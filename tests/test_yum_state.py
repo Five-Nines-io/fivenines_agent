@@ -1951,3 +1951,26 @@ def test_dnf_s_ini_reads_are_unchanged_by_yum_s_guard(root):
     with pytest.raises(AttributeError):
         dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")
     assert dnf_state._ini_or_none("/etc/x.repo") is None
+
+
+def test_a_listing_without_its_total_is_parse_failed(root, monkeypatch):
+    """p3/outside-voice#6: exit 0 with the header alone (a listing cut
+    short) never reads as a host with no repository listed."""
+    host(root, monkeypatch)
+    cut = listing().replace("repolist: 0\n", "")
+    payload = read(FakeReader(answers(listed=cut)))
+    assert payload["status"] == "error"
+    assert payload["reason"] == "parse_failed"
+    whole_cut = listing(
+        block("base/7/x86_64", "CentOS-7 - Base", "https://vault.centos.org/")
+    ).replace("repolist: 0\n", "")
+    payload = read(FakeReader(answers(listed=whole_cut)))
+    assert payload["reason"] == "parse_failed"
+
+
+def test_a_genuine_empty_listing_is_read(root, monkeypatch):
+    host(root, monkeypatch)
+    payload = read(FakeReader(answers(listed="repolist: 0\n")))
+    assert payload["status"] == "ok"
+    assert payload["repositories"][0]["id"] == "base"
+    assert payload["repositories"][0]["has_metadata"] is False
