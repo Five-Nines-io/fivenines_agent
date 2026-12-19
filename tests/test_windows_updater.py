@@ -223,6 +223,21 @@ def test_rollback_uses_only_the_kept_msi():
     assert "$release.Code -ne $Installed.ProductCode" in target
 
 
+# Value: protects=every journal field the updater reads or writes surviving a save (Save-Journal writes only $JournalKeys); fails_when=a field is added to the journal without its key, so a resumed transaction loses it (the rollback's account, dropping every journal); why_new=account_name was lost that way; seam=none; no_claim=that the journal round-trips at runtime, which ci/test-windows-updater.ps1 checks
+def test_every_journal_field_is_saved():
+    code = _code(UPDATER)
+    keys = re.search(r"\$JournalKeys = @\(([^)]*)\)", code)
+    assert keys
+    saved = set(re.findall(r'"([a-z_]+)"', keys.group(1)))
+    used = set(re.findall(r'\$[Jj]ournal\["([a-z_]+)"\]', code))
+    transaction = _function(UPDATER, "Invoke-Transaction")
+    built = re.search(r"\$journal = @\{(.*?)\n    \}", transaction, re.S)
+    assert built
+    used |= set(re.findall(r"(?:^|[;{]|\s)([a-z_]+) = ", built.group(1)))
+    assert used
+    assert used <= saved, sorted(used - saved)
+
+
 # Value: protects=the request rules the Linux updater follows: the failed set retried only on a new nonce at most hourly, the backoff skipped under -UpdateNow only, nothing below the high-water mark that was not committed here; fails_when=a rule is dropped or reordered after the transaction starts; why_new=new script; seam=none; no_claim=that the rules are applied right at runtime
 def test_request_rules():
     body = _function(UPDATER, "Invoke-Request")
@@ -240,7 +255,16 @@ def test_request_rules():
     assert "$kept.Committed" in body
     # The floor is the higher of the mark and the installed release.
     assert "$floor = $installed.Version" in body
-    assert "(Compare-ReleaseVersion $Target $floor) -le 0" in body
+    assert "$order = Compare-ReleaseVersion $Target $floor" in body
+    assert "if ($order -le 0) {" in body
+    # The mark itself, above the installed release, is fetched again when
+    # its kept MSI is gone; a failed release's committed MSI is kept.
+    assert (
+        "-not ($order -eq 0 -and (Compare-ReleaseVersion $Target"
+        " $installed.Version) -gt 0)"
+    ) in body
+    assert "Remove-KeptMsi $Target" not in body
+    assert "Remove-FailedKeptMsi $Target" in body
 
 
 # Value: protects=the health judgement shared with the Linux updater (2 ticks within max(5 min, 3 intervals) capped at an hour, 3 answer failures or 3 new processes roll back); fails_when=one updater's numbers change without the other's; why_new=new script; seam=none; no_claim=that the judgement fits Windows' agents
@@ -433,6 +457,47 @@ def test_state_directory_and_lock():
     assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in state
     assert "AreAccessRulesProtected" in state
     assert "Is64BitProcess" in code
+
+
+# Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release and the service's account read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks
+def test_transaction_guards():
+    transaction = _function(UPDATER, "Invoke-Transaction")
+    assert (
+        transaction.index('"refused" "installed_changed"')
+        < transaction.index("$boot = Get-BootId")
+        < transaction.index("Save-Journal $journal")
+        < transaction.index("Invoke-AgentInstall")
+        < transaction.index('$journal["boot"] = $boot')
+    )
+    rollback = _function(UPDATER, "Invoke-Rollback")
+    assert (
+        rollback.index("$boot = Get-BootId")
+        < rollback.index("Invoke-AgentInstall")
+        < rollback.index('$Journal["boot"] = $boot')
+    )
+    boot = _function(UPDATER, "Get-BootId")
+    assert "[Microsoft.Win32.RegistryOptions]::Volatile" in boot
+    assert "LastBootUpTime" not in _code(UPDATER)
+    assert "throw" in boot
+    status = _function(UPDATER, "Write-UpdaterStatus")
+    assert "SetAccessRuleProtection($true, $false)" in status
+    assert "[System.Security.AccessControl.FileSystemRights]::Read," in status
+    security = _function(UPDATER, "New-StateDirectorySecurity")
+    agent = security.split("if ($AgentSid)", 1)[1]
+    assert "[System.Security.AccessControl.InheritanceFlags]::None" in agent
+    install = _function(UPDATER, "Invoke-AgentInstall")
+    assert "Select-Object -Skip $KeepMsiLogs" in install
+    assert _ps_constant("KeepMsiLogs") == "4"
+    register = _function(UPDATER, "Register-UpdaterTask")
+    assert register.index("Get-UnsafeScriptPath $ScriptPath") < register.index(
+        "Register-ScheduledTask"
+    )
+    unsafe = _function(UPDATER, "Get-UnsafeScriptPath")
+    assert "0x500D0156" in unsafe and "0x100D0040" in unsafe
+    assert "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" in unsafe
+    start = _function(UPDATER, "Get-AgentProcessStart")
+    assert "Join-Path $AgentInstallDir $AgentExeName" in start
+    assert _ps_constant("AgentInstallDir") == "$PSScriptRoot"
 
 
 # Value: protects=Windows PowerShell 5.1 reading the script alike on every install language; fails_when=a non-ASCII byte lands in it; why_new=new script (tests/test_windows_installer.py's check covers it through its glob too); seam=none; no_claim=none

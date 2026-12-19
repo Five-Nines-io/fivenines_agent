@@ -622,7 +622,7 @@ function Initialize-AgentDirectoryType {
     }
 
     public static class FiveninesAgentDirectory {
-        const uint FILE_LIST_DIRECTORY = 0x1, FILE_ADD_FILE = 0x2, FILE_TRAVERSE = 0x20, FILE_READ_ATTRIBUTES = 0x80;
+        const uint FILE_LIST_DIRECTORY = 0x1, FILE_READ_DATA = 0x1, FILE_ADD_FILE = 0x2, FILE_TRAVERSE = 0x20, FILE_READ_ATTRIBUTES = 0x80;
         const uint DELETE = 0x10000, READ_CONTROL = 0x20000, WRITE_DAC = 0x40000, WRITE_OWNER = 0x80000, SYNCHRONIZE = 0x100000;
         const uint GENERIC_WRITE = 0x40000000;
         const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_ALL = 7, OPEN_EXISTING = 3, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
@@ -1449,22 +1449,22 @@ function Initialize-AgentDirectoryType {
             }
         }
 
-        // Whether the directory path holds a TOKEN the agent can use: a
-        // plain file with one name, of 1 to 4096 bytes, opened relative to
-        // the directory's checked handle without following a link at it.
-        // False when the directory or TOKEN does not exist; throws on a
-        // refusal (a link, a directory, a hard link, an empty or oversized
-        // file). Changes nothing.
-        public static bool HasToken(string path, string root) {
+        // The TOKEN the directory path holds, as ASCII: a plain file with
+        // one name, of 1 to 4096 bytes, opened relative to the directory's
+        // checked handle without following a link at it. Null when the
+        // directory or TOKEN does not exist; throws on a refusal (a link, a
+        // directory, a hard link, an empty or oversized file). Changes
+        // nothing.
+        public static string ReadToken(string path, string root) {
             byte[] previous = Enable("SeBackupPrivilege");
             try {
                 using (Chain chain = OpenChain(path, root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
                     if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal); }
-                    if (chain.Missing) { return false; }
+                    if (chain.Missing) { return null; }
                     SafeFileHandle file;
                     bool created;
-                    int status = Open(chain.Leaf, "TOKEN", FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
-                    if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return false; }
+                    int status = Open(chain.Leaf, "TOKEN", FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE, null, out file, out created);
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
                     if (status < 0) { throw NtFailure("cannot open TOKEN in " + path, status); }
                     using (file) {
                         FileInformation info = Information(file, "TOKEN");
@@ -1474,7 +1474,16 @@ function Initialize-AgentDirectoryType {
                         if (info.SizeHigh != 0 || info.SizeLow == 0 || info.SizeLow > 4096) {
                             throw new InvalidOperationException("TOKEN in " + path + " is empty or larger than 4096 bytes");
                         }
-                        return true;
+                        byte[] data = new byte[info.SizeLow];
+                        int read = 0;
+                        using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileAccess.Read)) {
+                            while (read < data.Length) {
+                                int n = stream.Read(data, read, data.Length - read);
+                                if (n <= 0) { break; }
+                                read += n;
+                            }
+                        }
+                        return System.Text.Encoding.ASCII.GetString(data, 0, read);
                     }
                 }
             } finally {
@@ -1662,18 +1671,23 @@ if ($PlanOnly) {
     exit 0
 }
 
-# No TOKEN given: the config directory must already hold one, checked through
-# its handle (FiveninesAgentDirectory.HasToken), before the account is
-# created or its password rotated.
+# No TOKEN given: the config directory must already hold one, read through
+# its handle (FiveninesAgentDirectory.ReadToken), before the account is
+# created or its password rotated. It is written again at the end, as a
+# given TOKEN is, so the account the service runs as can read it.
 if ($keepToken) {
     try {
         Initialize-AgentDirectoryType
-        $hasToken = [FiveninesAgentDirectory]::HasToken($configDirectory, $programData)
+        $keptToken = [FiveninesAgentDirectory]::ReadToken($configDirectory, $programData)
     } catch {
         throw ("TOKEN is empty and the TOKEN in {0} cannot be checked: {1}" -f $configDirectory, $_.Exception.GetBaseException().Message)
     }
-    if (-not $hasToken) {
+    if ($null -eq $keptToken) {
         throw "TOKEN is empty: pass the agent token to msiexec as TOKEN=<value>."
+    }
+    $keptToken = $keptToken.Trim()
+    if ($keptToken -cnotmatch '^[A-Za-z0-9._-]{1,256}\z') {
+        throw ("TOKEN is empty and the TOKEN in {0} is not a token: pass the agent token to msiexec as TOKEN=<value>." -f $configDirectory)
     }
 }
 
@@ -1799,7 +1813,8 @@ Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualifie
 # TOKEN last, once the service runs as the account: a step that fails
 # before leaves the TOKEN it found.
 if ($keepToken) {
-    Write-Host ("Kept the TOKEN in {0}." -f $configDirectory)
+    Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $keptToken
+    Write-Host ("Kept the TOKEN in {0}, written again for '{1}'." -f $configDirectory, $bareName)
 } elseif ($PSBoundParameters.ContainsKey("Token")) {
     Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
     Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)

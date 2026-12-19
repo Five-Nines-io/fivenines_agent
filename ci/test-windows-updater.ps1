@@ -214,6 +214,9 @@ Check "the state directory is made with its ACL" {
     Assert-True $acl.AreAccessRulesProtected "the DACL is not protected"
     $sids = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     Assert-Equal ($sids -join ",") ((@("S-1-5-18", "S-1-5-32-544", $script:AgentSid) | Sort-Object) -join ",") "granted"
+    $inherited = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -eq $script:AgentSid -and [int]$_.InheritanceFlags -ne 0 })
+    Assert-Equal $inherited.Count 0 "agent rules its files inherit"
     Assert-True (Test-Path -LiteralPath $MsiDir -PathType Container) "no msi directory"
 }
 Check "a write grant to the agent is taken back" {
@@ -223,8 +226,23 @@ Check "a write grant to the agent is taken back" {
     Set-Acl -LiteralPath $StateDir -AclObject $acl
     Initialize-StateDirectory
     $writes = @((Get-Acl -LiteralPath $StateDir).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.IdentityReference.Value -eq $script:AgentSid -and ([int]$_.FileSystemRights -band 0x116) -ne 0 })
-    Assert-Equal $writes.Count 0 "write rules left to the agent"
+        Where-Object { $_.IdentityReference.Value -eq $script:AgentSid -and (([int]$_.FileSystemRights -band 0x500D0156) -ne 0 -or [int]$_.InheritanceFlags -ne 0) })
+    Assert-Equal $writes.Count 0 "write or inherited rules left to the agent"
+}
+# Value: protects=a pending reboot being told from a done one by an identity no clock change moves; fails_when=the id is read from the OS's boot time (a clock set moves it, a reboot the updater waits for reads done, or a done one pending), or a missing key reads as the same boot; why_new=the boot time moved with the clock; seam=a test key name; no_claim=that Windows drops the volatile key at a restart, which only a reboot shows
+Check "the boot identity holds within a boot and changes when its key goes" {
+    $savedKey = $BootKeyName
+    $BootKeyName = "fivenines-updater-boot-test"
+    try {
+        $first = Get-BootId
+        Assert-True ($first -cmatch '^[0-9a-f]{32}\z') ("boot id {0}" -f $first)
+        Assert-Equal (Get-BootId) $first "a second read"
+        [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName")
+        Assert-True ((Get-BootId) -ne $first) "a new boot read as the same one"
+    } finally {
+        [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName", $false)
+        $BootKeyName = $savedKey
+    }
 }
 Check "a state directory of another owner, or a junction, is refused" {
     $saved = $StateDir
@@ -286,6 +304,26 @@ Check "the state directory is removed without following a link in it, and only w
     Assert-True (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "what the junction named"
 }
 
+# Value: protects=the journal and the kept-MSI list reading back every field they were saved with (the account a rollback reinstalls under, a kept MSI's digest); fails_when=a field is left out of the journal's keys, or the list's parser drops a key name holding a digit (sha256), so every kept MSI reads as gone; why_new=both were lost on a save and found only through the transactions; seam=none; no_claim=none
+Check "the journal and the kept MSIs read back what was saved" {
+    Initialize-StateDirectory
+    $journal = @{}
+    foreach ($key in $JournalKeys) { $journal[$key] = "v-$key" }
+    $journal["target"] = "1.2.6"
+    $journal["from"] = "1.2.3"
+    Save-Journal $journal
+    $read = Get-Journal
+    foreach ($key in $JournalKeys) { Assert-Equal $read[$key] $journal[$key] "journal $key" }
+    Clear-Journal
+    $msi = Join-Path $root "kept-test.msi"
+    [System.IO.File]::WriteAllText($msi, "kept")
+    Add-KeptMsi -Version "1.2.9" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.9") -Signed $true -Committed $false
+    $entry = Get-VerifiedKeptMsi "1.2.9"
+    Assert-True $entry "a kept MSI just added reads as gone"
+    Assert-Equal "$($entry.Sha) $($entry.Code) $($entry.Signed) $($entry.Committed)" "$(Get-Sha256 $msi) $(Get-TestCode '1.2.9') True False" "kept MSI fields"
+    Remove-KeptMsi "1.2.9"
+}
+
 # --- The veto and the status file. ------------------------------------------
 
 $script:Installed = @{ ProductCode = "{11111111-1111-1111-1111-111111111123}"; Version = "1.2.3" }
@@ -306,6 +344,17 @@ Check "the veto and the status file" {
     Assert-Equal $status["updater"] "windows" "updater"
     Assert-Equal $status["enabled"] "0" "enabled"
     Assert-Equal $status["updater_version"] "1.2.3" "updater_version"
+    $statusAcl = Get-Acl -LiteralPath (Join-Path $StateDir "status")
+    Assert-True $statusAcl.AreAccessRulesProtected "the status file's DACL is not protected"
+    $agentRules = @($statusAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $script:AgentSid })
+    Assert-Equal $agentRules.Count 1 "the agent's rules on the status file"
+    Assert-Equal ([int]$agentRules[0].FileSystemRights -band 0x500D0156) 0 "the agent may change the status file"
+    Assert-True (([int]$agentRules[0].FileSystemRights -band 1) -ne 0) "the agent cannot read the status file"
+    Write-StateText "journal" "phase=installed`n"
+    $journalAgent = @((Get-Acl -LiteralPath (Join-Path $StateDir "journal")).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -eq $script:AgentSid })
+    Assert-Equal $journalAgent.Count 0 "the agent's rules on the journal"
+    Clear-Journal
     $keys = @(((Read-StateText "status") -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "=")[0] })
     Assert-Equal ($keys -join ",") "updater,updater_version,enabled,last_run,high_water,on_disk,last_version,last_from,last_result,last_reason,last_at" "keys"
     Set-UpdaterEnabled $true
@@ -625,6 +674,14 @@ Check "an MSI with a Valid Authenticode signature is recorded as signed" {
         $s.Close()
         $script:trusted += $store
     }
+    $status = (Get-AuthenticodeSignature -LiteralPath (Join-Path $MirrorRoot "mirror-one.test\releases\v1.4.0\$MsiName")).Status
+    if ("$status" -ne "Valid") {
+        # The test MSI (a bare database the Windows Installer COM object
+        # made) reads HashMismatch right after Set-AuthenticodeSignature on
+        # this runner: no Valid signature to record. Said, not hidden.
+        Write-Host ("SKIP a Valid signature recorded as signed: the test MSI's signature reads {0} once trusted" -f $status)
+        return
+    }
     $release = Get-VerifiedRelease -Version "1.4.0" -Directory (New-Scratch)
     Assert-True $release.Signed "a Valid signature read as unsigned"
 }
@@ -643,6 +700,7 @@ function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
     [void]$script:Preflights.Add($Version)
+    if ($script:PreflightHook) { & $script:PreflightHook }
     if ($script:PreflightFailure) { throw $script:PreflightFailure }
 }
 function Test-AgentTokenPresent { return $script:TokenPresent }
@@ -680,6 +738,7 @@ function Reset-Machine {
     $script:InstallCodes = @{}
     $script:Verdicts = @{}
     $script:PreflightFailure = $null
+    $script:PreflightHook = $null
     $script:TokenPresent = $true
     $script:Boot = "boot-1"
     Set-UpdaterEnabled $true
@@ -893,6 +952,39 @@ Check "a release committed here before is installed again from its kept MSI" {
     Assert-True (-not ($script:Downloads | Where-Object { $_ -like "*/v1.2.4/*" })) "the kept release was downloaded again"
     Assert-Last "1.2.4" "installed" ""
 }
+# Value: protects=a release committed here staying reachable after it failed once (its kept MSI, the only way back below the floor), and the high-water mark itself being fetched again when no kept MSI is left; fails_when=a rollback or a failed install deletes a committed release's MSI (refused for good, whatever the retry nonce), or a request for the mark above the installed release is refused as below it; why_new=both were refused that way; seam=the transaction's scripted msiexec and health; no_claim=none
+Check "a committed release that fails once stays reachable, and the mark is fetched again" {
+    Reset-Machine
+    Request-Version "1.2.4"
+    Request-Version "1.2.6"
+    Request-Version "1.2.4"
+    Assert-Equal $script:Installed.Version "1.2.4" "installed after the switch back"
+    $script:Verdicts["1.2.6"] = "answer"
+    Request-Version "1.2.6" "n1"
+    Assert-Last "1.2.6" "rolled_back" "api_error"
+    Assert-True ((Get-KeptMsis)["1.2.6"].Committed) "the committed MSI of a release that failed once is gone"
+    $script:Verdicts.Remove("1.2.6")
+    $script:Downloads.Clear()
+    Request-Version "1.2.6" "n2"
+    Assert-Last "1.2.6" "installed" ""
+    Assert-True (-not ($script:Downloads | Where-Object { $_ -like "*/v1.2.6/*" })) "the kept release was downloaded again"
+    Request-Version "1.2.4"
+    Remove-KeptMsi "1.2.6"
+    $script:Downloads.Clear()
+    Request-Version "1.2.6"
+    Assert-Last "1.2.6" "installed" ""
+    Assert-True ($script:Downloads | Where-Object { $_ -like "*/v1.2.6/*" }) "the mark was not fetched again"
+}
+# Value: protects=an install an operator makes while the updater downloads and checks a release (minutes) never being replaced, nor rolled back to what was there before; fails_when=the updater runs msiexec on the version and account it read before the pre-flight; why_new=nothing read them again; seam=the scripted pre-flight changes the installed release; no_claim=the window between the check and msiexec, which msiexec's own lock covers
+Check "an install made during the pre-flight is left as it is" {
+    Reset-Machine
+    $script:PreflightHook = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" } }
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "refused" "installed_changed"
+    Assert-Equal $script:Installs.Count 0 "msiexec ran"
+    Assert-True ($null -eq (Get-Journal)) "a journal was left"
+    Assert-Equal $script:Installed.Version "1.2.5" "installed"
+}
 Check "a kept MSI whose digest changed is never installed" {
     Reset-Machine
     Request-Version "1.2.4"
@@ -904,6 +996,10 @@ Check "a kept MSI whose digest changed is never installed" {
 }
 Check "the unsigned-MSI ratchet" {
     Reset-Machine -Installed "1.4.0"
+    # The installed release's MSI kept as signed (what a Valid signature
+    # records; this runner's MSI signing is not relied on here).
+    $signedMsi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.4.0\$MsiName"
+    Add-KeptMsi -Version "1.4.0" -Source $signedMsi -Sha (Get-Sha256 $signedMsi) -Code (Get-TestCode "1.4.0") -Signed $true -Committed $true
     Publish-TestRelease "mirror-one.test" "1.4.1" | Out-Null
     Request-Version "1.4.1"
     Assert-Last "1.4.1" "refused" "authenticode"
@@ -912,7 +1008,7 @@ Check "the unsigned-MSI ratchet" {
 }
 Check "a run that died before msiexec is not held against the release" {
     Reset-Machine
-    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300" }
+    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
     Invoke-UpdaterRun -Now $false -NowVersion ""
     Assert-Last "1.2.6" "failed" "interrupted"
     Assert-True (-not (Get-FailedSet).ContainsKey("1.2.6")) "held against the release"
@@ -1051,9 +1147,37 @@ Check "the task's definition" {
     Assert-Equal $xml.Task.Settings.MultipleInstancesPolicy "IgnoreNew" "instances"
     Assert-True ($xml.Task.Actions.Exec.Arguments -like '*-File "C:\Program Files\fivenines-agent\fivenines_updater.ps1" -Once') "arguments"
 }
-Check "the task registers as SYSTEM and goes away with its folder" {
+# Value: protects=the SYSTEM task never running a script an account other than SYSTEM, Administrators or TrustedInstaller can change (a custom install directory under a user-writable one); fails_when=the task is registered for such a script, or a directory only administrators can change is refused (the default %ProgramFiles%, the Users' AppendData on C:\ included); why_new=the task ran the script wherever the MSI put it; seam=the test's own copies of the script; no_claim=none
+Check "the task is not registered for a script others can change" {
     $scriptPath = Join-Path $root "fivenines_updater.ps1"
     Copy-Item -LiteralPath $updater -Destination $scriptPath
+    Assert-True (Get-UnsafeScriptPath $scriptPath) "a script under the runner's own directory read as safe"
+    Register-UpdaterTask $scriptPath 3>$null
+    Assert-True (-not (Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue)) "the task was registered"
+    $safeDir = Join-Path $env:ProgramFiles ("fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $safeDir | Out-Null
+    try {
+        Set-FileOwner $safeDir "S-1-5-32-544"
+        $safeScript = Join-Path $safeDir "fivenines_updater.ps1"
+        Copy-Item -LiteralPath $updater -Destination $safeScript
+        Set-FileOwner $safeScript "S-1-5-32-544"
+        Assert-Equal (Get-UnsafeScriptPath $safeScript) $null "a script under %ProgramFiles%"
+        $acl = Get-Acl -LiteralPath $safeDir
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "Modify", "None", "None", "Allow")))
+        Set-Acl -LiteralPath $safeDir -AclObject $acl
+        Assert-Equal (Get-UnsafeScriptPath $safeScript) $safeDir "a directory the Users may change"
+    } finally {
+        Remove-Item -LiteralPath $safeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Check "the task registers as SYSTEM and goes away with its folder" {
+    $scriptDir = Join-Path $env:ProgramFiles ("fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $scriptDir | Out-Null
+    Set-FileOwner $scriptDir "S-1-5-32-544"
+    $scriptPath = Join-Path $scriptDir "fivenines_updater.ps1"
+    Copy-Item -LiteralPath $updater -Destination $scriptPath
+    Set-FileOwner $scriptPath "S-1-5-32-544"
     Register-UpdaterTask $scriptPath
     $task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName
     Assert-True ($task.Principal.UserId -in @("SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM")) ("principal {0}" -f $task.Principal.UserId)
@@ -1066,6 +1190,7 @@ Check "the task registers as SYSTEM and goes away with its folder" {
     $left = $null
     try { $left = $scheduler.GetFolder($TaskFolder.TrimEnd('\')) } catch { }
     Assert-True (-not $left) "the task folder is still there"
+    Remove-Item -LiteralPath $scriptDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # --- Cleanup. ----------------------------------------------------------------

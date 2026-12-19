@@ -102,6 +102,13 @@ $ReleaseMirrors = @(
 # and checked like any other.
 $LatestVersionUrl = "https://releases.fivenines.io/latest/VERSION"
 $VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
+# The boot identity: a volatile key (Windows drops it at every restart)
+# under HKLM\SOFTWARE\Five-Nines.io.
+$BootKeyName = "fivenines-updater-boot"
+# The MSI logs kept in the state directory (msi-<version>.log), newest first.
+$KeepMsiLogs = 4
+# The installed agent's folder, the script's own (INSTALLFOLDER).
+$AgentInstallDir = $PSScriptRoot
 $VetoValue = "AutoUpdate"
 $TaskFolder = "\Fivenines\"
 $TaskName = "fivenines-agent-updater"
@@ -417,7 +424,7 @@ function New-StateDirectorySecurity {
         $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
             (New-Object System.Security.Principal.SecurityIdentifier($AgentSid)),
             [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
-            [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit",
+            [System.Security.AccessControl.InheritanceFlags]::None,
             [System.Security.AccessControl.PropagationFlags]::None,
             [System.Security.AccessControl.AccessControlType]::Allow)))
     }
@@ -459,7 +466,9 @@ function Initialize-StateDirectory {
     $granted = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     $agentWrites = @($rules | Where-Object {
         $_.IdentityReference.Value -eq $agentSid -and $_.AccessControlType -eq "Allow" -and
-        ([int]$_.FileSystemRights -band 0x116) -ne 0  # WriteData, AppendData, WriteExtendedAttributes, WriteAttributes
+        # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+        # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
+        (([int]$_.FileSystemRights -band 0x500D0156) -ne 0 -or [int]$_.InheritanceFlags -ne 0)
     }).Count -gt 0
     if (-not $acl.AreAccessRulesProtected -or $agentWrites -or
         ($granted -join ",") -ne ((@($expected) | Sort-Object -Unique) -join ",")) {
@@ -573,7 +582,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "mode", "started", "window_from", "window", "boot", "rollback_at", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "boot", "rollback_at", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -591,12 +600,28 @@ function Clear-Journal {
     Remove-StateFile "journal"
 }
 
-# The current boot, as an identity: the OS's last boot time.
+# The current boot, as an identity: a random id kept in a volatile registry
+# key, which Windows drops at every restart (the OS's boot time moves
+# whenever the clock is set). Throws when it cannot be read or made, so a
+# pending reboot is never taken for done.
 function Get-BootId {
+    $parent = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey("SOFTWARE\Five-Nines.io")
+    if (-not $parent) { throw "HKLM\SOFTWARE\Five-Nines.io cannot be opened" }
     try {
-        return [string](Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks
-    } catch {
-        return ""
+        $key = $parent.CreateSubKey($BootKeyName, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+    } finally {
+        $parent.Dispose()
+    }
+    if (-not $key) { throw "the boot identity key cannot be opened" }
+    try {
+        $id = [string]$key.GetValue("id")
+        if ($id -cnotmatch '^[0-9a-f]{32}\z') {
+            $id = [Guid]::NewGuid().ToString("N")
+            $key.SetValue("id", $id, [Microsoft.Win32.RegistryValueKind]::String)
+        }
+        return $id
+    } finally {
+        $key.Dispose()
     }
 }
 
@@ -614,7 +639,7 @@ function Get-KeptMsis {
     foreach ($line in ($text -split "`n")) {
         $fields = @{}
         foreach ($pair in ($line.Trim() -split ' ')) {
-            $m = [regex]::Match($pair, '^([a-z]+)=(.*)$')
+            $m = [regex]::Match($pair, '^([a-z0-9]+)=(.*)$')
             if ($m.Success) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value }
         }
         if ((Test-ReleaseVersion $fields["version"]) -and $fields["sha256"] -cmatch '^[0-9a-f]{64}\z' -and
@@ -693,6 +718,17 @@ function Remove-KeptMsi {
         Save-KeptMsis $kept
     }
     Remove-Item -LiteralPath (Get-KeptMsiPath $Version) -Force -ErrorAction SilentlyContinue
+}
+
+# A release that failed here: its MSI goes unless it was committed healthy
+# here before, the only copy a switch back to it below the floor can use
+# (the failed set already holds it until a new retry nonce).
+function Remove-FailedKeptMsi {
+    param([string]$Version)
+
+    $entry = (Get-KeptMsis)[$Version]
+    if ($entry -and $entry.Committed) { return }
+    Remove-KeptMsi $Version
 }
 
 # Keeps the installed release's MSI and the newest committed ones below
@@ -876,6 +912,26 @@ function Write-UpdaterStatus {
         last_at = $last["at"]
     }
     Write-StateText "status" (ConvertTo-KeyValue $values @($values.Keys))
+    # The one file the agent's account reads: the directory grants it no
+    # inherited right, so none of the updater's other files (its lock, its
+    # journal, the MSIs and their logs) is open to it.
+    $security = New-Object System.Security.AccessControl.FileSecurity
+    $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    $agentSid = Get-AgentServiceSid
+    if ($agentSid) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($agentSid)),
+            [System.Security.AccessControl.FileSystemRights]::Read,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    Set-Acl -LiteralPath (Join-Path $StateDir "status") -AclObject $security
 }
 
 # ---------------------------------------------------------------------------
@@ -1476,7 +1532,7 @@ function Get-AgentProcessStart {
     if ($null -eq $ProcessId) { return $null }
     try {
         $process = Get-Process -Id $ProcessId -ErrorAction Stop
-        $expected = Join-Path ${env:ProgramFiles} ("fivenines-agent\" + $AgentExeName)
+        $expected = Join-Path $AgentInstallDir $AgentExeName
         if (-not [string]::Equals([string]$process.Path, $expected, [StringComparison]::OrdinalIgnoreCase)) { return $null }
         return ([DateTimeOffset]$process.StartTime.ToUniversalTime()).ToUnixTimeSeconds()
     } catch {
@@ -1584,6 +1640,10 @@ function Invoke-AgentInstall {
     Write-UpdaterLog ("msiexec /i {0} ({1})" -f $Version, $(if ($Older) { "replacing a newer release" } else { "upgrade" }))
     $code = Invoke-Msiexec -Arguments $arguments -Quiet
     Write-UpdaterLog ("msiexec exit {0}" -f $code)
+    # The newest MSI logs only.
+    @(Get-ChildItem -LiteralPath $StateDir -Filter "msi-*.log" -Force -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $KeepMsiLogs) |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     return $code
 }
 
@@ -1671,11 +1731,14 @@ function Invoke-Rollback {
     # service's current one, which the failed release may have changed, or
     # left on a built-in account that no lookup would accept.
     $account = @{ Bare = $Journal["account_name"]; Sid = $Journal["account"] }
+    # The boot, read before msiexec: a failure to read it never follows a
+    # 3010 that could then go unrecorded.
+    $boot = Get-BootId
     $Journal["rollback_at"] = [string](Get-Epoch)
     Save-Journal $Journal
     $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from) -Version $from -Account $account -Older ((Compare-ReleaseVersion $from $target) -lt 0)
     if ($code -eq 3010) {
-        $Journal["boot"] = Get-BootId
+        $Journal["boot"] = $boot
         Save-Journal $Journal
         Write-UpdaterLog "the rollback needs a reboot: the run after it finishes the rollback"
         Set-LastOutcome $target $from "in_progress" "reboot_pending"
@@ -1708,7 +1771,7 @@ function Finish-Rollback {
         Write-UpdaterLog ("after the rollback {0}: {1}" -f $from, $verdict)
     }
     Add-Failed $target $Journal["nonce"]
-    Remove-KeptMsi $target
+    Remove-FailedKeptMsi $target
     $reason = if ($Journal["reason"] -cmatch '^[a-z][a-z_]{0,31}\z') { $Journal["reason"] } else { "health_timeout" }
     Set-LastOutcome $target $from "rolled_back" $reason
     Clear-Journal
@@ -1782,6 +1845,12 @@ function Invoke-Transaction {
     if (-not (Get-VerifiedKeptMsi $Target)) {
         throw (New-UpdaterFailure "failed" "download" "the kept copy of the release's MSI is gone")
     }
+    # The download and the pre-flight take minutes: an operator's own install
+    # meanwhile is never replaced, nor rolled back to what was there before.
+    $now = Get-InstalledAgent
+    if (-not $now -or $now.ProductCode -ne $Installed.ProductCode -or $now.Version -ne $Installed.Version -or (Get-AgentServiceSid) -ne $account.Sid) {
+        throw (New-UpdaterFailure "refused" "installed_changed" "the installed agent or its service account changed during the pre-flight")
+    }
 
     $progress = Read-Progress
     $journal = @{
@@ -1790,6 +1859,8 @@ function Invoke-Transaction {
         boot = ""; pid_before = $(if ($progress) { [string]$progress.Pid } else { "" }); reason = ""; nonce = $Nonce
         account = $account.Sid; account_name = $account.Bare
     }
+    # The boot, read before msiexec (see Invoke-Rollback).
+    $boot = Get-BootId
     Save-Journal $journal
     Set-LastOutcome $Target $Installed.Version "in_progress" ""
     $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $Target) -Version $Target -Account $account -Older ((Compare-ReleaseVersion $Target $Installed.Version) -lt 0)
@@ -1799,7 +1870,7 @@ function Invoke-Transaction {
     }
     if ($code -eq 3010) {
         $journal["phase"] = "reboot_pending"
-        $journal["boot"] = Get-BootId
+        $journal["boot"] = $boot
         Save-Journal $journal
         Write-UpdaterLog "the install needs a reboot: the run after it judges the release"
         Set-LastOutcome $Target $Installed.Version "in_progress" "reboot_pending"
@@ -1825,7 +1896,7 @@ function Resolve-FailedInstall {
             Set-LastOutcome $target $from "failed" "locked"
         } else {
             Add-Failed $target $Journal["nonce"]
-            Remove-KeptMsi $target
+            Remove-FailedKeptMsi $target
             Set-LastOutcome $target $from "failed" "msiexec"
         }
         return
@@ -1943,16 +2014,20 @@ function Invoke-Request {
         if ($backoff -and $backoff.Until -gt $now) { return }
     }
 
-    # At or below the highest version committed healthy here, or below the
+    # Below the highest version committed healthy here, or below the
     # installed one (an operator's own update leaves the mark behind it):
-    # only a release committed here before, from its kept MSI.
+    # only a release committed here before, from its kept MSI. The mark
+    # itself, above the installed release, is no older one: its kept MSI
+    # when committed, else fetched again like any release.
     $kept = $null
     $highWater = Get-HighWater
     $floor = $installed.Version
     if ($highWater -and (Compare-ReleaseVersion $highWater $floor) -gt 0) { $floor = $highWater }
-    if ((Compare-ReleaseVersion $Target $floor) -le 0) {
+    $order = Compare-ReleaseVersion $Target $floor
+    if ($order -le 0) {
         $kept = Get-VerifiedKeptMsi $Target
-        if (-not $kept -or -not $kept.Committed) {
+        if ($kept -and -not $kept.Committed) { $kept = $null }
+        if (-not $kept -and -not ($order -eq 0 -and (Compare-ReleaseVersion $Target $installed.Version) -gt 0)) {
             $last = Get-StateValues "last"
             if ($last["version"] -ne $Target -or $last["reason"] -ne "below_high_water") {
                 Write-UpdaterLog ("{0} is below the high-water mark {1} and was never committed here: refused" -f $Target, $floor)
@@ -1981,7 +2056,7 @@ function Invoke-Request {
             # another release's files, which is refused/version_mismatch).
             { $result -eq "failed" -and $_ -in @("check_imports", "version_mismatch", "msiexec") } {
                 Add-Failed $Target $Nonce
-                Remove-KeptMsi $Target
+                Remove-FailedKeptMsi $Target
             }
             default { Set-Backoff $Target $RefusalBackoff }
         }
@@ -2055,6 +2130,44 @@ function Get-UpdaterTaskXml {
 "@
 }
 
+# The first of the script and the directories above it that an account other
+# than SYSTEM, Administrators or TrustedInstaller owns or may change (a right
+# not limited to what a directory's children inherit), else $null:
+# the default %ProgramFiles% passes, a custom INSTALLFOLDER under a
+# directory users may write does not.
+function Get-UnsafeScriptPath {
+    param([string]$ScriptPath)
+
+    $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    $path = $ScriptPath
+    # The script itself: any write (WriteData, AppendData, WriteExtendedAttributes,
+    # DeleteSubdirectoriesAndFiles, WriteAttributes, Delete, ChangePermissions,
+    # TakeOwnership, GenericWrite, GenericAll).
+    $mask = 0x500D0156
+    while ($path) {
+        try {
+            $acl = Get-Acl -LiteralPath $path
+        } catch {
+            return $path
+        }
+        if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $path }
+        foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            if ($rule.AccessControlType -ne "Allow" -or $rule.IdentityReference.Value -in $trusted) { continue }
+            if (([int]$rule.PropagationFlags -band 2) -ne 0) { continue }
+            if (([int]$rule.FileSystemRights -band $mask) -ne 0) { return $path }
+        }
+        # Above the script, what replaces it: deleting or renaming an entry
+        # (DeleteSubdirectoriesAndFiles, Delete) or rewriting the DACL or the
+        # owner (ChangePermissions, TakeOwnership, GenericAll). Creating a
+        # new entry does not (the Users' AppendData on C:\).
+        $mask = 0x100D0040
+        $parent = Split-Path -Parent $path
+        if (-not $parent -or $parent -eq $path) { break }
+        $path = $parent
+    }
+    return $null
+}
+
 # Registers the task (as SYSTEM, from the MSI's custom action), unless one
 # that runs this very script already exists: a re-registration under a
 # running instance (the updater installing a release, whose MSI runs this)
@@ -2062,6 +2175,11 @@ function Get-UpdaterTaskXml {
 function Register-UpdaterTask {
     param([string]$ScriptPath)
 
+    $unsafe = Get-UnsafeScriptPath $ScriptPath
+    if ($unsafe) {
+        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM. Install the agent in a directory only administrators can change." -f $unsafe)
+        return
+    }
     $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($existing) {
         $action = @($existing.Actions)[0]
@@ -2168,6 +2286,7 @@ if ($UnregisterTask) {
     Unregister-UpdaterTask
     Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue
     Remove-UpdaterStateDirectory $StateDir | Out-Null
+    try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName", $false) } catch { }
     exit 0
 }
 

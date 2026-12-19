@@ -859,12 +859,20 @@ def test_agent_directories_and_token_are_written_through_handles():
     empty = main.index('throw "TOKEN is empty: pass the agent token')
     assert (
         main.index('"FIVENINES_PLAN "')
-        < main.index("[FiveninesAgentDirectory]::HasToken(")
+        < main.index("[FiveninesAgentDirectory]::ReadToken(")
         < empty
     )
     assert empty < main.index("$entry.SetPassword($Password)")
     assert empty < main.index('$computer.Create("user", $bareName)')
-    assert 'Write-Host ("Kept the TOKEN in {0}." -f $configDirectory)' in main
+    # Kept, it is written again for the service's account like a given one
+    # (an account the step created or changed could not read the old file).
+    kept = main.index("if ($keepToken) {\n    Write-AgentToken")
+    assert main.index("after sc.exe config, not as") < kept < token
+    assert (
+        "Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData"
+        " -Token $keptToken"
+    ) in main
+    assert "$keptToken -cnotmatch '^[A-Za-z0-9._-]{1,256}\\z'" in main
     # -PlanOnly refuses what the account step would refuse, before its exit.
     assert script.index("[FiveninesAgentDirectory]::Refusal(") < script.index(
         '"FIVENINES_PLAN "'
