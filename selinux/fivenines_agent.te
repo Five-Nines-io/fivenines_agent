@@ -85,9 +85,12 @@ allow fivenines_agent_t sudo_exec_t:file { getattr open read execute execute_no_
 # Config directory: /etc/fivenines_agent (TOKEN, .env)
 ########################################################################
 allow fivenines_agent_t fivenines_agent_config_t:dir { getattr search open read write add_name remove_name };
-# setattr: every state file is made owner-only with fchmod (env.restrict_to_owner:
-# the TOKEN swap, sudo_refusals, update_request, progress, acked, agent.lock);
-# without it each of those writes was denied under Enforcing. lock: agent.lock.
+# create, rename, unlink: every state file is written to a temp file in this
+# directory, then renamed onto its name (state_file.replace_file: TOKEN,
+# MACHINE_ID, sudo_refusals, update_request, progress, acked, ...).
+# setattr: each temp file, and agent.lock, is made owner-only with fchmod
+# (env.restrict_to_owner; a refusal is ignored since #389, the file is created
+# 0600 anyway). lock: agent.lock.
 allow fivenines_agent_t fivenines_agent_config_t:file { getattr setattr open read write create rename unlink append lock ioctl map };
 allow fivenines_agent_t fivenines_agent_config_t:lnk_file { getattr read };
 

@@ -15,10 +15,10 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # FIVENINES_CONFIG_DIR may name a directory that holds other files ($HOME/bin,
 # $HOME/.config), which rm -rf took with them (#313). The agent directories
 # (fivenines-agent-*, the update's .old backup among them, and the user
-# updater's releases/ and updater/) and the agent's
-# temporary files (sudo_refusals.*, and .update_request, .progress and
-# .acked followed by .fivenines-tmp. and mkstemp's 8 characters) are found by
-# name. ci/build-scripts.sh keeps
+# updater's releases/ and updater/) and the agent's temporary files
+# (sudo_refusals.*, and .update_request, .progress, .acked, .TOKEN,
+# .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
+# characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
@@ -194,7 +194,9 @@ for name in $USER_CONFIG_FILES .env .env.system; do
     rm -f -- "${CONFIG_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
 for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
-    "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.????????; do
+    "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.???????? \
+    "$CONFIG_DIR"/.TOKEN.fivenines-tmp.???????? "$CONFIG_DIR"/.MACHINE_ID.fivenines-tmp.???????? \
+    "$CONFIG_DIR"/.last_capture_id.fivenines-tmp.????????; do
     if [ -e "$name" ] || [ -L "$name" ]; then
         rm -f -- "$name" || REMOVE_FAILED=1
     fi
