@@ -94,15 +94,21 @@ def _request_option(name, value):
     return value, None
 
 
+# The request_options of a config that carries none (sanitize_request_options).
+_ABSENT = object()
+
+
 def sanitize_request_options(received, current, problems=None):
-    """The request_options to install from a config's *received* value:
-    each field the server's value when usable (capped), else *current*'s.
-    Each problem is appended to *problems* (a list) as (field, shown value,
-    what was done), or (None, shown value, None) when *received* is not an
-    object at all."""
+    """The request_options to install from a config's *received* value
+    (_ABSENT when the config has none): each field the server's value when
+    usable (capped), else *current*'s. Each problem is appended to
+    *problems* (a list) as (field, shown value, what was done), or (None,
+    shown value, None) when *received* is not an object at all, its shown
+    value None when it is _ABSENT."""
     if not isinstance(received, dict):
         if problems is not None:
-            problems.append((None, log_safe(repr(received)), None))
+            shown = None if received is _ABSENT else log_safe(repr(received))
+            problems.append((None, shown, None))
         return {
             name: current.get(name, default)
             for name, default in REQUEST_OPTIONS_DEFAULTS.items()
@@ -343,6 +349,12 @@ class Synchronizer(Thread):
                         "Failed to establish connection (DNS resolution or connection setup failed)"
                     )
 
+                # This ladder's timeout, also on a connection made under
+                # an earlier config: the budget check above counts on it.
+                conn.timeout = timeout
+                if getattr(conn, "sock", None) is not None:
+                    conn.sock.settimeout(timeout)
+
                 if waiting_since is not None:
                     # Taken after the connect, right before the request, so
                     # the connect and every earlier attempt count as waiting.
@@ -396,12 +408,11 @@ class Synchronizer(Thread):
                     continue
                 try_count += 1
                 log(f"Synchronizer Error: {e}", "error")
-                # Cut to what is left of the ladder's budget.
-                sleep_time = min(
-                    options["retry_interval"] * try_count,
-                    max(deadline - time.monotonic(), 0),
-                )
-                log(f"Retrying in {sleep_time} seconds", "error")
+                backoff = options["retry_interval"] * try_count
+                log(f"Retrying in {backoff} seconds", "error")
+                # Cut to what is left of the ladder's budget, read after the
+                # log lines (a blocked stdout must not stretch the ladder).
+                sleep_time = min(backoff, max(deadline - time.monotonic(), 0))
                 # Wait for either the stop event or the timeout
                 if self._stop_event.wait(timeout=sleep_time):
                     break
@@ -443,33 +454,47 @@ class Synchronizer(Thread):
             self._swap_token(response["token"])
         config = dict(response["config"])
         problems = []
-        config["request_options"] = sanitize_request_options(
-            config.get("request_options"),
-            self.config["request_options"],
-            problems,
-        )
-        self._log_request_options(problems)
+        # Merged and installed under one lock: the collection loop's own
+        # fetch (get_config) can install a config while a queued tick's
+        # answer is merged, and a field kept from a stale current value
+        # would undo the other's.
         with self.config_lock:
+            config["request_options"] = sanitize_request_options(
+                config.get("request_options", _ABSENT),
+                self.config["request_options"],
+                problems,
+            )
             self.config = config
+            log_now = self._request_options_changed(problems)
+        if log_now:
+            self._log_request_options(problems)
         # Only a queued tick (a QueuedPayload) is a METRICS payload: the
         # start-up get_config also comes through here, and the server answers
         # it before ingesting anything, so it proves nothing about a version.
         if waiting_since is not None:
             self._record_send(SEND_OK)
 
-    def _log_request_options(self, problems):
-        """Say what was refused or capped of the server's request_options,
-        once per change of it (#286): the config comes back on every send."""
+    def _request_options_changed(self, problems):
+        """Whether what was refused or capped of the server's request_options
+        changed since the last config (#286): the config comes back on every
+        send, and it is said once per change. Called under config_lock."""
         key = tuple(problems)
         if key == self._request_options_logged:
-            return
+            return False
         self._request_options_logged = key
-        if not problems:
-            return
+        return bool(problems)
+
+    def _log_request_options(self, problems):
+        """Say what was refused or capped of the server's request_options."""
         if problems[0][0] is None:
+            what = (
+                "has no request_options"
+                if problems[0][1] is None
+                else "request_options is not an object"
+            )
             log(
-                "Synchronizer Error: the server's request_options is not an "
-                "object; keeping the current timeout, retry and retry_interval",
+                f"Synchronizer Error: the server's config {what}; keeping the "
+                "current timeout, retry and retry_interval",
                 "error",
             )
             return

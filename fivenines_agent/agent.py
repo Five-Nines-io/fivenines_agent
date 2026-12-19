@@ -421,6 +421,11 @@ class Agent:
                     self._apply_config_driven_refresh(self.config)
                 else:
                     self.config = self.synchronizer.get_config()
+                    # The fetch can take a whole retry ladder (up to
+                    # SEND_LADDER_BUDGET, and its last attempt past it):
+                    # the collection after it gets a window of its own.
+                    if wd is not None:
+                        wd.notify()
                     # Run config-driven permission refresh in BOTH the enabled
                     # and the disabled branch so the on-demand recheck token and
                     # fast gap detection work for not-yet-enabled onboarding

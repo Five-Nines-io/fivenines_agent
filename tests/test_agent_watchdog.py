@@ -408,19 +408,25 @@ def test_the_sliced_wait_works_without_a_watchdog():
     assert slept == 100
 
 
-# Value: protects=the watchdog is fed between the two synchronous sends of a
-# tick (/packages, then /systemd_inventory), each a retry ladder of up to
-# SEND_LADDER_BUDGET during an outage; fails_when=one feed covers both
-# ladders and the collection (2 * 45s past WatchdogSec=90); why_new=the feed
-# count was only checked as "called"; seam=the two sync wrappers;
-# no_claim=a real outage.
+# Value: protects=the watchdog is fed after the config fetch and between the
+# two synchronous sends of a tick (/packages, then /systemd_inventory), each
+# a retry ladder of up to SEND_LADDER_BUDGET during an outage; fails_when=one
+# feed covers a fetch and the collection, or both ladders (2 * 45s past
+# WatchdogSec=90); why_new=the feed count was only checked as "called";
+# seam=get_config and the two sync wrappers; no_claim=a real outage.
 @patch("fivenines_agent.agent.dry_run", return_value=True)
 @patch("fivenines_agent.agent.collect_metrics")
 def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
     agent = make_agent()
-    agent.synchronizer.get_config.return_value = agent.config
+    config = agent.config
     wd = MagicMock()
     order = []
+
+    def get_config():
+        order.append("fetch")
+        return config
+
+    agent.synchronizer.get_config.side_effect = get_config
     wd.notify.side_effect = lambda: order.append("feed")
     agent._packages_sync_with_telemetry = lambda: order.append("packages")
     agent._systemd_inventory_sync_with_telemetry = lambda: order.append("inventory")
@@ -434,6 +440,14 @@ def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
             agent.run()
     finally:
         agent_module.systemd_watchdog = original
-    assert order == ["feed", "feed", "packages", "feed", "inventory"]
+    assert order == [
+        "feed",
+        "fetch",
+        "feed",
+        "feed",
+        "packages",
+        "feed",
+        "inventory",
+    ]
     # The sliced wait feeds the same watchdog run() made ready.
     assert agent._watchdog is wd

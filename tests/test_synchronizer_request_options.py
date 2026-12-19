@@ -187,10 +187,80 @@ def test_a_refused_or_capped_value_is_logged_once_per_change(monkeypatch):
     assert len(serve(dict(bad))) == 1
     lines = serve(None)
     assert lines == [
-        "Synchronizer Error: the server's request_options is not an object; "
-        "keeping the current timeout, retry and retry_interval"
+        "Synchronizer Error: the server's config request_options is not an "
+        "object; keeping the current timeout, retry and retry_interval"
     ]
     assert serve(None) == []
+
+
+def test_a_config_without_request_options_says_so():
+    sync = _sync()
+    sync._conn_local.conn = _answer({"enabled": True})
+    with patch.object(synchronizer_module, "log") as mock_log:
+        sync.send_metrics({"get_config": True})
+    assert [
+        c.args[0] for c in mock_log.call_args_list if "request_options" in c.args[0]
+    ] == [
+        "Synchronizer Error: the server's config has no request_options; "
+        "keeping the current timeout, retry and retry_interval"
+    ]
+
+
+# Value: protects=each field is installed on its own: a refused field keeps
+# its value while its siblings take the server's, and the next send runs
+# with them; fails_when=one refused field throws away every field of the
+# answer, or a capped one is installed uncapped; why_new=the field tests
+# change one field at a time and the integration tests refuse them all;
+# seam=get_conn; no_claim=the server's config builder.
+def test_each_field_of_one_answer_is_installed_on_its_own(monkeypatch):
+    sync = _sync({"timeout": 7, "retry": 2, "retry_interval": 1})
+    served = {
+        "enabled": True,
+        "request_options": {"timeout": 12, "retry": "3", "retry_interval": 0.5},
+    }
+    monkeypatch.setattr(sync, "get_conn", lambda: _answer(served))
+    with patch.object(synchronizer_module, "log"):
+        sync.send_metrics({"get_config": True})
+    assert sync.config["request_options"] == {
+        "timeout": 10,
+        "retry": 2,
+        "retry_interval": 0.5,
+    }
+    # The next send runs this ladder: 2 attempts, the socket at 10s.
+    failing = MagicMock()
+    failing.request.side_effect = OSError("down")
+    sync._discard_conn()
+    monkeypatch.setattr(sync, "get_conn", lambda: failing)
+    waits = []
+    monkeypatch.setattr(
+        sync._stop_event, "wait", lambda timeout=None: waits.append(timeout)
+    )
+    with patch.object(synchronizer_module, "log"):
+        assert sync._post("/collect", {"x": 1}) is None
+    assert failing.request.call_count == 2
+    assert waits == [0.5, 1.0]
+    failing.sock.settimeout.assert_called_with(10)
+
+
+# Value: protects=a config is merged with the current request_options and
+# installed under one hold of config_lock, so a config the collection loop
+# installs meanwhile is never undone by a merge from the value before it;
+# fails_when=the merge reads self.config outside the lock; why_new=no test
+# checked the lock; seam=sanitize_request_options; no_claim=a real race.
+def test_the_merge_and_the_install_hold_one_lock(monkeypatch):
+    sync = _sync()
+    held = []
+    real = synchronizer_module.sanitize_request_options
+
+    def sanitize(*args):
+        held.append(sync.config_lock.locked())
+        return real(*args)
+
+    monkeypatch.setattr(synchronizer_module, "sanitize_request_options", sanitize)
+    monkeypatch.setattr(sync, "get_conn", lambda: _answer({"enabled": True}))
+    with patch.object(synchronizer_module, "log"):
+        sync.send_metrics({"get_config": True})
+    assert held == [True]
 
 
 # --- the retry ladder ---
@@ -384,3 +454,54 @@ def test_a_stale_connection_rebuild_respects_the_budget(monkeypatch):
     # 50, past the budget: no second connect.
     assert connects == [1000.0]
     assert clock.now - 1000.0 == 40
+
+
+# Value: protects=a connection made under an earlier config's timeout runs
+# this ladder's attempt at this ladder's timeout, the one the budget check
+# counts on; fails_when=a cached socket keeps its 10s timeout after a config
+# lowered it to 1, so an attempt the budget admitted at 42s ends at 52s;
+# why_new=no ladder test reused a connection across configs; seam=the
+# cached connection; no_claim=a real socket.
+def test_a_reused_connection_takes_the_ladders_timeout():
+    sync = _sync({"timeout": 1, "retry": 1, "retry_interval": 0})
+    conn = _conn(200, b"{}")
+    conn.timeout = 10
+    sync._conn_local.conn = conn
+    with patch.object(synchronizer_module, "log"):
+        assert sync._post("/collect", {"x": 1}) == {}
+    assert conn.timeout == 1
+    conn.sock.settimeout.assert_called_once_with(1)
+
+
+# Value: protects=the backoff sleep is cut to what is left of the budget
+# AFTER the retry's log lines, so a stdout that blocks (journal or pipe
+# backpressure) cannot stretch the ladder past SEND_LADDER_BUDGET;
+# fails_when=the sleep is computed before the log line; why_new=the other
+# ladder tests silence log; seam=time, get_conn, log; no_claim=a real
+# blocked stdout.
+def test_a_slow_log_line_does_not_stretch_the_ladder(monkeypatch):
+    clock = _Clock()
+    fake_time = MagicMock()
+    fake_time.monotonic = clock.monotonic
+    monkeypatch.setattr(synchronizer_module, "time", fake_time)
+    sync = _sync({"timeout": 10, "retry": 5, "retry_interval": 10})
+
+    def get_conn():
+        clock.now += 10
+        return None
+
+    def wait(timeout=None):
+        clock.now += timeout
+        return False
+
+    def slow_log(*_args, **_kwargs):
+        clock.now += 0.5
+
+    monkeypatch.setattr(sync, "get_conn", get_conn)
+    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    monkeypatch.setattr(synchronizer_module, "log", slow_log)
+    t0 = clock.now
+    assert sync._post("/collect", {"x": 1}) is None
+    # The ladder's last sleep ends at the budget; only the giving-up line
+    # comes after it.
+    assert clock.now - t0 <= SEND_LADDER_BUDGET + 0.5
