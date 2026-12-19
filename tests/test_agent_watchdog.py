@@ -353,6 +353,8 @@ class _FakeExitEvent:
 def _wait_under_fake_clock(agent, running_time, stop_after=None):
     clock = [0.0]
     event = _FakeExitEvent(clock, stop_after)
+    if agent._watchdog is not None:
+        agent._watchdog.notify.side_effect = lambda: event.waits.append("feed")
     with patch.object(agent_module, "exit_event", event), patch.object(
         agent_module.time, "monotonic", lambda: clock[0]
     ):
@@ -371,30 +373,31 @@ def test_a_long_interval_is_slept_in_watchdog_fed_slices():
     agent = make_agent()
     agent.config = {"enabled": True, "interval": 300}
     agent._watchdog = MagicMock()
-    waits, slept = _wait_under_fake_clock(agent, 0.5)
+    events, slept = _wait_under_fake_clock(agent, 0.5)
     assert slept == pytest.approx(299.5)
+    waits = events[1::2]
     assert all(w <= agent_module.WATCHDOG_FEED_PERIOD for w in waits)
     assert agent_module.WATCHDOG_FEED_PERIOD * 3 <= 90
-    # One feed between two slices, none after the last.
-    assert agent._watchdog.notify.call_count == len(waits) - 1 == 9
+    # A feed before each slice, the first included: the tick's last send
+    # can run past its ladder's budget before the wait starts.
+    assert events[0::2] == ["feed"] * len(waits) == ["feed"] * 10
 
 
-def test_a_short_interval_is_one_wait_without_a_feed():
+def test_a_short_interval_is_one_wait_after_a_feed():
     agent = make_agent()
     agent.config = {"enabled": True, "interval": 5}
     agent._watchdog = MagicMock()
-    waits, _ = _wait_under_fake_clock(agent, 10.0)
-    assert waits == [0.1]
-    agent._watchdog.notify.assert_not_called()
+    events, _ = _wait_under_fake_clock(agent, 10.0)
+    assert events == ["feed", 0.1]
 
 
 def test_a_shutdown_ends_the_sliced_wait():
     agent = make_agent()
     agent.config = {"enabled": True, "interval": 3600}
     agent._watchdog = MagicMock()
-    waits, slept = _wait_under_fake_clock(agent, 0, stop_after=45)
-    assert waits == [30, 30]
-    assert agent._watchdog.notify.call_count == 1
+    events, slept = _wait_under_fake_clock(agent, 0, stop_after=45)
+    # No feed after the wait the shutdown ended.
+    assert events == ["feed", 30, "feed", 30]
 
 
 def test_the_sliced_wait_works_without_a_watchdog():

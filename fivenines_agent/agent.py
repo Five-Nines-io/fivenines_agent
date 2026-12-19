@@ -960,8 +960,10 @@ class Agent:
         """Sleep the rest of the interval, or until shutdown.
 
         In slices of at most WATCHDOG_FEED_PERIOD, feeding the systemd
-        watchdog between two (#392): the unit's WatchdogSec=90 killed an agent
-        whose interval left more than 90s to sleep, every tick.
+        watchdog before each (#392): the unit's WatchdogSec=90 killed an agent
+        whose interval left more than 90s to sleep, every tick. The feed
+        before the first slice also covers the tick's last synchronous send,
+        whose attempt can run past the ladder's budget.
         """
         log(f"Running time: {running_time:.3f}s", "debug")
         interval = self._collection_interval(self.config)
@@ -969,12 +971,14 @@ class Agent:
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
         deadline = time.monotonic() + sleep_time
         remaining = sleep_time
-        while not exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
+        while True:
+            if self._watchdog is not None:
+                self._watchdog.notify()
+            if exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
+                return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            if self._watchdog is not None:
-                self._watchdog.notify()
 
     def _cleanup(self, exit_code=0):
         log("fivenines agent shutting down. Please wait...")
