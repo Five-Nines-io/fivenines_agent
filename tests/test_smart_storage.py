@@ -4515,10 +4515,29 @@ def test_a_timeout_is_a_failed_read_only_with_15s_or_more(
     assert seen == [left]
 
 
-def test_a_dead_disk_ships_its_read_error_through_the_collector(monkeypatch):
+@pytest.mark.parametrize(
+    "sdb, expected",
+    [
+        (_proc(2, DISK_GONE), {"device": "sdb", "read_error": "open_failed"}),
+        (OSError(11, "Resource temporarily unavailable"), {"device": "sdb"}),
+    ],
+    ids=["disk gone", "error of the agent"],
+)
+def test_a_dead_disk_ships_its_read_error_through_the_collector(
+    monkeypatch, sdb, expected
+):
     """End to end through smart_storage_health: the disk smartctl can no
     longer open is listed with its read_error, the others with their reads,
-    in scan order."""
+    in scan order.
+
+    Value: protects=a read that failed on the agent's side (sudo could not
+    be spawned: a fork refused under a pids limit) lists the disk by name
+    alone, never with a read_error; fails_when=the agent's own exception is
+    reported as the disk's failed read (one fork failure would mark every
+    disk of the host unreadable on the server); why_new=the except Exception
+    path of get_storage_info was reached only by a Mock stderr that is not a
+    string; seam=run_privileged; no_claim=what the server does with an
+    entry carrying its name alone (no news, as before #252)."""
 
     def run(cmd, **_kwargs):
         if cmd[-1] == "--scan":
@@ -4528,7 +4547,9 @@ def test_a_dead_disk_ships_its_read_error_through_the_collector(monkeypatch):
                 b"/dev/sdb -d scsi # /dev/sdb, SCSI device\n",
             )
         if cmd[-1] == "/dev/sdb":
-            return _proc(2, DISK_GONE)
+            if isinstance(sdb, Exception):
+                raise sdb
+            return sdb
         return _proc(0, SMARTCTL_AH_SAMSUNG_SSD)
 
     monkeypatch.setattr(smart_storage, "run_privileged", run)
@@ -4538,24 +4559,57 @@ def test_a_dead_disk_ships_its_read_error_through_the_collector(monkeypatch):
 
     assert [e["device"] for e in health] == ["sda", "sdb"]
     assert health[0]["smart_overall_health"] == "PASSED"
-    assert health[1] == {"device": "sdb", "read_error": "open_failed"}
+    assert health[1] == expected
 
 
+@pytest.mark.parametrize(
+    "sdb_read",
+    [_timeout_error(), OSError(11, "Resource temporarily unavailable")],
+    ids=["sdb read failed", "sdb not read"],
+)
 def test_a_merged_disk_whose_sdx_read_failed_ships_the_controller_read(
-    monkeypatch,
+    monkeypatch, sdb_read
 ):
-    """Value: protects=a JBOD disk (#385) whose /dev/sdb read failed but whose
-    read through the controller worked ships that read's data, with no
-    read_error: the disk was read; fails_when=the merged entry takes the
-    failed /dev/sdb entry for a read (it has more than its name since
-    #252) and reports a readable disk unreadable, without its temperature;
-    why_new=#252; seam=run_privileged; no_claim=none beyond protects."""
+    """Value: protects=a JBOD disk (#385) whose /dev/sdb read failed, or was
+    not read at all (its entry is its name alone), but whose read through
+    the controller worked ships that read's data, with no read_error: the
+    disk was read; fails_when=the merged entry takes the failed /dev/sdb
+    entry for a read (it has more than its name since #252) and reports a
+    readable disk unreadable, without its temperature, or takes the bare
+    /dev/sdb name for a read (the base choice keeps only its read_error
+    test); why_new=#252 rewrote the base choice, and no other test reads
+    the controller's data under a /dev/sdb entry with its name alone;
+    seam=run_privileged; no_claim=none beyond protects."""
     host = _jbod_host(monkeypatch)
     assert [name for name, _ in host.run()] == JBOD_NAMES
 
-    host.run(_jbod_reads(sdb=_timeout_error()))
+    host.run(_jbod_reads(sdb=sdb_read))
 
     assert host.entries[1]["device"] == "sdb"
     assert host.entries[1]["temperature_celsius"] == 27
     assert host.entries[1]["smart_overall_health"] == "PASSED"
     assert "read_error" not in host.entries[1]
+
+
+def test_a_merged_disk_read_through_neither_path_carries_the_failed_read(
+    monkeypatch,
+):
+    """Value: protects=a JBOD disk (#385) whose /dev/sdb path was not read
+    (an error of the agent's own) and whose read through the controller
+    failed ships that failure's read_error under sdb, beside the remembered
+    verdict; fails_when=the merged entry keeps the bare /dev/sdb name, and
+    the server reads a disk no path could read as no news; why_new=#252,
+    found by the ship coverage audit; seam=run_privileged; no_claim=none
+    beyond protects."""
+    host = _jbod_host(monkeypatch)
+    assert [name for name, _ in host.run()] == JBOD_NAMES
+
+    host.run(
+        _jbod_reads(sdb=OSError(11, "Resource temporarily unavailable"), m0=READ_FAILED)
+    )
+
+    assert host.entries[1] == {
+        "device": "sdb",
+        "read_error": "no_smart_data",
+        "smart_overall_health": "PASSED",
+    }

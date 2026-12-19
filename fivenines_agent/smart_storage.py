@@ -1086,15 +1086,18 @@ class _JbodPairs:
 
     def _merged(self, sd, entry):
         """The merged entry, under the sdX name: the sdX read's data (else
-        its twin's, else nothing but the name), with the worst of the two
+        its twin's, else a failed read's read_error, else nothing but the
+        name), with the worst of the two
         paths' last verdicts, also when neither was read this pass (on the
         first merge the server holds the sdX path's verdict alone)."""
         twin = entry.get(self.pairs[sd], {"device": sd})
         # A path read this pass (not merely its name, or a read_error, #252):
-        # the disk was read through the other path when only it was.
+        # the disk was read through the other path when only it was. Read
+        # through neither, the entry carries a path's read_error, if any.
+        paths = (entry[sd], twin)
         base = next(
-            (e for e in (entry[sd], twin) if len(e) > 1 and "read_error" not in e),
-            entry[sd],
+            (e for e in paths if len(e) > 1 and "read_error" not in e),
+            next((e for e in paths if "read_error" in e), entry[sd]),
         )
         self.known.add(sd)
         merged = {**base, "device": sd}
