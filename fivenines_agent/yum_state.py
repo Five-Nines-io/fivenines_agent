@@ -53,6 +53,8 @@ MANAGER = "yum"
 
 MAX_REPOSITORIES = dnf_state.MAX_REPOSITORIES
 MAX_REBOOT_PKGS = dnf_state.MAX_REBOOT_PKGS
+# The listing's --disablerepo ids, one argv element each (P1).
+MAX_DISABLED = 512
 NAME_MAX = dnf_state.NAME_MAX
 CONFIG_MAX_BYTES = dnf_state.CONFIG_MAX_BYTES
 # A yum variable file: yum reads its first line whole; one longer than this
@@ -642,14 +644,14 @@ def _read_once(reader, provided):
         # agent's query failed: a literal $releasever would disable every
         # repository and change every key.
         raise YumStateError("command_failed")
-    # P1's bound: at most MAX_REPOSITORIES ids, the first by id as the rows;
-    # a cacheless one past them stays enabled (yum then fails: yum_failed,
-    # an error, never a short list).
+    # P1's bound protects the argv, not the rows: every cacheless id of
+    # yum's charset, at most MAX_DISABLED by id; one past them stays enabled
+    # (yum then fails: yum_failed, an error, never a short list).
     disabled = [
         repo_id
-        for repo_id in sorted(state.configured)[:MAX_REPOSITORIES]
+        for repo_id in sorted(state.configured)
         if _REPO_ID.fullmatch(repo_id) and _missing_cache(state.cache_dir, repo_id)
-    ]
+    ][:MAX_DISABLED]
     state.listed, state.unknown_stderr = read_listing(reader, disabled)
     stdout = reader.optional(["rpm", "-qa", "--qf", dnf_state.RPM_QA_QF])
     state.packages = None if stdout is None else dnf_state.parse_rpm_qa(stdout)

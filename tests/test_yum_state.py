@@ -1741,17 +1741,36 @@ def test_parse_seconds_past_a_float_is_rejected():
     assert yum_state.parse_seconds("1e300", 1) == int(1e300)
 
 
-def test_at_most_max_repositories_are_disabled(root, monkeypatch):
-    """P1's count bound: 65 cacheless repositories, the first 64 by id
-    disabled (one argv element each); the 65th stays enabled."""
+def test_every_cacheless_repository_is_disabled_past_the_row_cap(root, monkeypatch):
+    """P1's bound protects the argv, not the rows: 65 cacheless repositories
+    are all disabled (one argv element each), while the payload carries 64
+    rows and the list is cut."""
     many = "".join(f"[r{i:02d}]\nbaseurl=https://r{i}/\nenabled=1\n" for i in range(65))
     host(root, monkeypatch, REPO_FILE + many)
-    ids = sorted(["base"] + [f"r{i:02d}" for i in range(65)])
-    disabled = [i for i in ids[: yum_state.MAX_REPOSITORIES] if i != "base"]
-    reply = answers(disabled=disabled)
-    reader = FakeReader(reply)
-    read(reader)
+    disabled = [f"r{i:02d}" for i in range(65)]
+    reader = FakeReader(answers(disabled=disabled))
+    payload = read(reader)
     call = listing_call(reader)
     assert call == " ".join(yum_state.listing_argv(disabled))
-    assert call.count("--disablerepo=") == yum_state.MAX_REPOSITORIES - 1
-    assert "--disablerepo=r64" not in call
+    assert call.count("--disablerepo=") == 65
+    assert payload["status"] == "ok"
+    assert len(payload["repositories"]) == yum_state.MAX_REPOSITORIES == 64
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_at_most_max_disabled_repositories_are_disabled(root, monkeypatch):
+    """Past MAX_DISABLED (512) the cacheless ones stay enabled and yum
+    decides: its exit 1 is the error read, never a short list."""
+    many = "".join(
+        f"[r{i:03d}]\nbaseurl=https://r{i}/\nenabled=1\n" for i in range(513)
+    )
+    host(root, monkeypatch, REPO_FILE + many)
+    disabled = [f"r{i:03d}" for i in range(512)]
+    reader = FakeReader(answers(disabled=disabled, rc=1, listed=""))
+    payload = read(reader)
+    call = listing_call(reader)
+    assert call == " ".join(yum_state.listing_argv(disabled))
+    assert call.count("--disablerepo=") == yum_state.MAX_DISABLED == 512
+    assert "--disablerepo=r512" not in call
+    assert payload["status"] == "error"
+    assert payload["reason"] == "yum_failed"
