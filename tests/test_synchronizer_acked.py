@@ -46,7 +46,11 @@ def test_a_metrics_payload_answered_with_a_config_is_ok(monkeypatch):
     monkeypatch.setattr(sync, "get_conn", lambda: _conn(200, b'{"config": {"a": 1}}'))
     sync.send_metrics(METRICS)
     sync.health.metrics_sent.assert_called_once_with("ok")
-    assert sync.config["a"] == 1
+    # Installed with the current request_options: the answer carries none.
+    assert sync.config == {
+        "a": 1,
+        "request_options": {"timeout": 5, "retry": 1, "retry_interval": 0},
+    }
 
 
 def test_the_startup_config_fetch_never_counts(monkeypatch):

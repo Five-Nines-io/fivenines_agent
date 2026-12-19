@@ -309,7 +309,10 @@ def test_collect_response_without_token_keeps_the_token(mock_post, mock_swap):
     sync.send_metrics({"x": 1})
     mock_swap.assert_not_called()
     assert sync.token == "enroll"
-    assert sync.config["enabled"] is False
+    assert sync.config == {
+        "enabled": False,
+        "request_options": make_synchronizer().config["request_options"],
+    }
 
 
 # --- run(): the queue drain ---

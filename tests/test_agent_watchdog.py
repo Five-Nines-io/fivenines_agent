@@ -432,3 +432,5 @@ def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
     finally:
         agent_module.systemd_watchdog = original
     assert order == ["feed", "feed", "packages", "feed", "inventory"]
+    # The sliced wait feeds the same watchdog run() made ready.
+    assert agent._watchdog is wd

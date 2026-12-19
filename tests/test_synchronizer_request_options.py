@@ -327,3 +327,60 @@ def test_a_config_without_enabled_never_raises(monkeypatch):
     assert len(calls) == 1
     sync._fetch_config_once()
     assert len(calls) == 2
+
+
+# Value: protects=an attempt whose timeout ends exactly at the budget still
+# runs (the check is "ends past the budget", not "reaches it");
+# fails_when=the fits check becomes >=, cutting a third attempt at 35+10=45;
+# why_new=no other ladder lands on the boundary; seam=time, get_conn, wait;
+# no_claim=real sockets.
+def test_an_attempt_ending_exactly_at_the_budget_runs(monkeypatch):
+    started, waited = _ladder(
+        monkeypatch, {"timeout": 10, "retry": 5, "retry_interval": 5}, 10
+    )
+    assert started == [0, 15, 35]
+    assert waited == [5, 10, 0]
+
+
+# Value: protects=the free rebuild of a stale kept-alive connection is
+# budget-checked too (it consumes no retry); fails_when=the budget check sits
+# below the rebuild's continue, so a stale socket found late starts one more
+# attempt past the budget; why_new=no ladder test reused a connection;
+# seam=time, get_conn; no_claim=a real server closing the socket.
+def test_a_stale_connection_rebuild_respects_the_budget(monkeypatch):
+    clock = _Clock()
+    fake_time = MagicMock()
+    fake_time.monotonic = clock.monotonic
+    monkeypatch.setattr(synchronizer_module, "time", fake_time)
+    sync = _sync({"timeout": 10, "retry": 5, "retry_interval": 10})
+    erroring = _conn(500, b"busy")
+
+    def answer_500(*_args):
+        clock.now += 20
+        return erroring.getresponse.return_value
+
+    def stale(*_args):
+        clock.now += 10
+        raise ConnectionResetError("closed by the server")
+
+    erroring.getresponse.side_effect = answer_500
+    connects = []
+
+    def get_conn():
+        connects.append(clock.now)
+        return erroring
+
+    def wait(timeout=None):
+        clock.now += timeout
+        erroring.request.side_effect = stale
+        return False
+
+    monkeypatch.setattr(sync, "get_conn", get_conn)
+    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    with patch.object(synchronizer_module, "log"):
+        assert sync._post("/collect", {"x": 1}) is None
+    # 0: a 500 after 20s keeps the connection; sleep 10 -> 30: the reused
+    # socket fails stale at 40, before any status. A rebuild would end at
+    # 50, past the budget: no second connect.
+    assert connects == [1000.0]
+    assert clock.now - 1000.0 == 40
