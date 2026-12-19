@@ -629,19 +629,28 @@ jobs:
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
           }
-          # icacls changes the directory alone (measured: the file kept its
-          # inherited ACEs), and the runner may give the file a protected
-          # DACL of its own, so the file is /reset after the directory's
-          # change, while its old ACEs still let Administrators open it: it
-          # then inherits the account's ACE alone. Not when the change did
-          # reach it (Administrators could no longer open it).
+          # The runner gives the directory explicit inheritable ACEs
+          # (SYSTEM, Administrators, Users; measured: a file reset under it
+          # inherited them), which /inheritance:r keeps, and may give the
+          # file a protected DACL of its own, which no change of the
+          # directory reaches. So: the file inherits first (/reset), while
+          # Administrators can still open both; then the directory is granted
+          # to the account alone and the others removed by SID, the
+          # Administrators' ACE last of all, each change propagated to the
+          # file. If one was not, the file is reset again while its old ACEs
+          # still let Administrators open it.
+          $out = & icacls.exe $strippedFile /reset 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
           $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
           if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
+          $out = & icacls.exe $stripped /remove:g "*S-1-5-18" "*S-1-5-32-545" "*S-1-3-0" "*S-1-5-32-544" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /remove on the directory failed: $out" }
           $fileReadable = $true
           try { $null = Get-Acl -LiteralPath $strippedFile -ErrorAction Stop } catch { $fileReadable = $false }
           if ($fileReadable) {
+            Write-Host "The directory's change did not reach the file: $(Get-Sd $strippedFile)"
             $out = & icacls.exe $strippedFile /reset 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
+            if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed again: $out" }
           }
           # Neither can be read by the runner's elevated token any more: the
           # account owns both and nothing else is granted.
