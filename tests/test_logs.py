@@ -702,6 +702,16 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         ),
         # A comma in prose does not make the quoted word after it a key.
         ('Syntax error, "token": "identifier"', 'Syntax error, "token": "operator"'),
+        # A quote that a field's characters follow opens that field: it does
+        # not close the value before it.
+        (
+            'request={"password":"my-token="} error=EIO path="/tmp"',
+            'request={"password":"my-token="} error=EBUSY path="/tmp"',
+        ),
+        ('token="cut error=EIO path="/tmp"', 'token="cut error=EBUSY path="/tmp"'),
+        # A value behind an escaped quote that does not close goes up to its
+        # first blank only.
+        ('{"msg": "token=\\"cut error=EIO"}', '{"msg": "token=\\"cut error=EBUSY"}'),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -746,12 +756,12 @@ def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
     """After a bare key the generic rule reads a quoted value as it always
     did, up to a blank or a quote, backslashes included: the value ends at
     the first quote after them (`password='a\\'b c'` shows `b c`, as on
-    main), and the quoted rule only drops that quote. A quoted key's value,
-    read by the quoted rule alone, runs on to its closing quote whatever
-    the backslashes (a JSON document inside a Python repr)."""
+    main). A quoted key's value, read by the quoted rule alone, runs on to
+    its closing quote whatever the backslashes (a JSON document inside a
+    Python repr)."""
     assert redact('token="abc\\\\" error="EIO"') == 'token=[REDACTED] error="EIO"'
     assert redact('token="abc\\\\" error=EIO') == "token=[REDACTED] error=EIO"
-    assert redact("password='a\\'b c' user=1") == "password=[REDACTED]b c' user=1"
+    assert redact("password='a\\'b c' user=1") == "password='[REDACTED]'b c' user=1"
     out = redact(repr({"msg": json.dumps({"password": 'left" right'})}))
     assert "right" not in out
 
