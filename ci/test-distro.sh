@@ -491,6 +491,103 @@ fi
 rm -rf "$LINK_DECOY_FILE" "$LINK_DECOY_DIR"
 
 # ---------------------------------------------------------------
+# Test 6c: An install directory moved to another volume (#399), and the
+# account's home of the earliest releases (#404)
+# ---------------------------------------------------------------
+# /opt/fivenines a link to a directory elsewhere, the link the account's as
+# an earlier release's chown -R left it: an update takes the directory and
+# the link back for root and installs through it. Then, with the account's
+# home set back to /home/fivenines, an update installs and leaves that home,
+# and what the operator put in it, as they were.
+echo ""
+echo "=== Test 6c: Linked install directory and the earliest home ==="
+
+VOL_DIR="/srv/fivenines-vol"
+VOL_OK=true
+if [ -e "$VOL_DIR" ] || [ -L "$VOL_DIR" ]; then
+  record_result "linked-install-dir" "SKIP" "$VOL_DIR already exists: left alone"
+else
+  mkdir -p /srv
+  mv "$INSTALL_DIR" "$VOL_DIR"
+  ln -s "$VOL_DIR" "$INSTALL_DIR"
+  chown -h fivenines:fivenines "$INSTALL_DIR"
+  chown fivenines:fivenines "$VOL_DIR"
+  # Group-writable, as a volume made with the account's umask may be: the
+  # claim makes it 0755.
+  chmod 775 "$VOL_DIR"
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_update_output" 2>&1; then
+    echo "  update over a linked install directory failed"
+    cat "${OUTPUT_DIR}/linked_update_output" 2>/dev/null || true
+    VOL_OK=false
+  fi
+  if [ ! -L "$INSTALL_DIR" ] || [ "$(readlink "$INSTALL_DIR")" != "$VOL_DIR" ] \
+    || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ] \
+    || [ "$(stat -c '%u %a' "$VOL_DIR")" != "0 755" ] \
+    || ! launcher_target_ok || [ ! -f "$(readlink "$INSTALL_DIR/fivenines_agent")" ]; then
+    echo "  link $(stat -c '%u' "$INSTALL_DIR" 2>/dev/null) -> $(readlink "$INSTALL_DIR" 2>/dev/null), target $(stat -c '%u %a' "$VOL_DIR" 2>/dev/null), launcher $(readlink "$INSTALL_DIR/fivenines_agent" 2>/dev/null)"
+    VOL_OK=false
+  fi
+  # A link whose target's directory another account can change is refused,
+  # nothing changed.
+  chmod 777 /srv
+  VOL_RELEASE_BEFORE=$(cat "$VOL_DIR/release_version" 2>/dev/null || echo none)
+  VOL_LAUNCHER_BEFORE=$(readlink "$VOL_DIR/fivenines_agent" 2>/dev/null || echo none)
+  make_tarball
+  if timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_refused_output" 2>&1 \
+    || ! grep -q 'is a symbolic link that root cannot follow safely' "${OUTPUT_DIR}/linked_refused_output"; then
+    echo "  a link under a directory others can write was not refused"
+    cat "${OUTPUT_DIR}/linked_refused_output" 2>/dev/null || true
+    VOL_OK=false
+  fi
+  # Refused before anything changed: the link, its target and the
+  # installed release as they were.
+  if [ "$(readlink "$INSTALL_DIR")" != "$VOL_DIR" ] || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ] \
+    || [ "$(stat -c '%u %a' "$VOL_DIR")" != "0 755" ] \
+    || [ "$(cat "$VOL_DIR/release_version" 2>/dev/null || echo none)" != "$VOL_RELEASE_BEFORE" ] \
+    || [ "$(readlink "$VOL_DIR/fivenines_agent" 2>/dev/null || echo none)" != "$VOL_LAUNCHER_BEFORE" ]; then
+    echo "  the refused update changed the linked installation"
+    VOL_OK=false
+  fi
+  chmod 755 /srv
+  rm -f "$INSTALL_DIR"
+  mv "$VOL_DIR" "$INSTALL_DIR"
+  if [ "$VOL_OK" = true ]; then
+    record_result "linked-install-dir" "PASS" "taken back and installed through"
+  else
+    record_result "linked-install-dir" "FAIL" "see the output above"
+  fi
+fi
+
+if ! command -v usermod > /dev/null 2>&1 || ! command -v getent > /dev/null 2>&1; then
+  record_result "earliest-home" "SKIP" "no usermod or getent in this image"
+elif [ -e /home/fivenines ] || [ -L /home/fivenines ]; then
+  record_result "earliest-home" "SKIP" "/home/fivenines already exists: left alone"
+else
+  mkdir -p /home/fivenines/.local/bin
+  : > /home/fivenines/.local/bin/fivenines_agent
+  printf 'localhost:5432:*:fivenines:secret\n' > /home/fivenines/.pgpass
+  chmod 600 /home/fivenines/.pgpass
+  chown -R fivenines:fivenines /home/fivenines
+  usermod -d /home/fivenines fivenines
+  make_tarball
+  if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/legacy_home_output" 2>&1; then
+    record_result "earliest-home" "FAIL" "update failed"
+    cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
+  elif [ "$(getent passwd fivenines | cut -d: -f6)" != /home/fivenines ] \
+    || [ ! -f /home/fivenines/.pgpass ] || [ ! -e /home/fivenines/.local/bin/fivenines_agent ] \
+    || [ "$(stat -c '%U' /home/fivenines/.pgpass)" != fivenines ] \
+    || ! launcher_target_ok; then
+    record_result "earliest-home" "FAIL" "home $(getent passwd fivenines | cut -d: -f6), /home/fivenines $([ -e /home/fivenines ] && echo left || echo removed)"
+    cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
+  else
+    record_result "earliest-home" "PASS" "installed, the earlier home and its files left as they were"
+  fi
+  rm -rf /home/fivenines
+  usermod -d "$INSTALL_DIR" fivenines 2> /dev/null || true
+fi
+
+# ---------------------------------------------------------------
 # Test 7: Checksum mismatch aborts without touching the install
 # ---------------------------------------------------------------
 echo ""
@@ -576,15 +673,34 @@ echo "=== Test 8: System uninstall ==="
 # Run as root with no sudo, as on a minimal image (#302): a sudo that fails
 # comes first on PATH. The uninstaller runs as root and needs none, and must
 # remove the configuration (its TOKEN) and the account, or say it did not.
+# /opt/fivenines is a link to another volume here (#399), also holding a
+# dotfile of root's and a directory of the account's that are no part of the
+# installation: the installation's entries and the account's own files go,
+# root's dotfile and the directory are left, and the link removed.
 NO_SUDO_DIR=$(mktemp -d)
 printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
+UNINSTALL_VOL=""
+if [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ ! -e /srv/fivenines-uninstall-vol ]; then
+  UNINSTALL_VOL=/srv/fivenines-uninstall-vol
+  mkdir -p /srv
+  mv "$INSTALL_DIR" "$UNINSTALL_VOL"
+  ln -s "$UNINSTALL_VOL" "$INSTALL_DIR"
+  : > "$UNINSTALL_VOL/.hidden"
+  mkdir -p "$UNINSTALL_VOL/account-dir/sub"
+  : > "$UNINSTALL_VOL/account-dir/sub/file"
+  chown -R fivenines:fivenines "$UNINSTALL_VOL/account-dir"
+fi
 if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.sh" > "${OUTPUT_DIR}/uninstall_output" 2>&1; then
   # Verify cleanup
-  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && ! id fivenines > /dev/null 2>&1; then
+  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && [ ! -L "/opt/fivenines" ] \
+    && ! id fivenines > /dev/null 2>&1 \
+    && { [ -z "$UNINSTALL_VOL" ] || { [ -d "$UNINSTALL_VOL" ] \
+      && [ "$(find "$UNINSTALL_VOL" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort | tr '\n' ' ')" = ".hidden " ]; }; }; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
-    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines or the fivenines user left behind"
+    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines, the fivenines user or the installation in ${UNINSTALL_VOL:-the link} left behind, or the operator's files removed"
+    if [ -n "$UNINSTALL_VOL" ]; then ls -lA "$UNINSTALL_VOL" 2>/dev/null || true; fi
     echo "--- uninstall output ---"
     cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
     echo "--- end output ---"
@@ -595,6 +711,8 @@ else
   cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
   echo "--- end output ---"
 fi
+
+if [ -n "$UNINSTALL_VOL" ]; then rm -rf "$UNINSTALL_VOL"; fi
 
 # ---------------------------------------------------------------
 # Test 9: User-level install script
