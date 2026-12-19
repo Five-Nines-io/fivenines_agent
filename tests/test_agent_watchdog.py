@@ -270,6 +270,52 @@ def test_run_exits_non_zero_after_an_unexpected_error(mock_cm, mock_dr):
 
 @patch("fivenines_agent.agent.dry_run", return_value=False)
 @patch("fivenines_agent.agent.collect_metrics")
+def test_the_error_path_arms_the_exit_deadline_before_its_first_line(mock_cm, mock_dr):
+    """A stdout nobody reads must not hold the process in the Error line,
+    before _cleanup ran (#284): the deadline comes first, with code 1."""
+    agent = make_agent()
+    agent.synchronizer.get_config.return_value = agent.config
+    mock_cm.side_effect = RuntimeError("boom")
+    order = []
+    arm = agent_module.shutdown.arm_exit_deadline
+    arm.reset_mock()
+    arm.side_effect = lambda code: order.append(("arm", code))
+    original_log = agent_module.log
+    try:
+        agent_module.systemd_watchdog, saved = None, agent_module.systemd_watchdog
+        agent_module.exit_event.clear()
+        with patch.object(
+            agent_module, "log", side_effect=lambda *a: order.append(a[0])
+        ), pytest.raises(SystemExit):
+            agent.run()
+    finally:
+        agent_module.systemd_watchdog = saved
+        arm.side_effect = None
+    assert agent_module.log is original_log
+    first_error = order.index("Error: RuntimeError: boom")
+    assert ("arm", 1) in order[:first_error]
+
+
+def test_a_dry_run_arms_no_exit_deadline():
+    """A dry run starts no worker: a deadline there would only cut the end of
+    its output when the reader (a pager) pauses."""
+    agent = Agent.__new__(Agent)
+    agent.queue = MagicMock()
+    agent.synchronizer = None
+    agent.log_uploader = None
+    agent.image_inventory_uploader = None
+    agent.apt_state_worker = None
+    arm = agent_module.shutdown.arm_exit_deadline
+    arm.reset_mock()
+    with patch.object(agent_module, "dry_run", return_value=True), patch(
+        "fivenines_agent.agent.shutdown_mqtt"
+    ), pytest.raises(SystemExit):
+        agent._cleanup(0)
+    arm.assert_not_called()
+
+
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+@patch("fivenines_agent.agent.collect_metrics")
 def test_run_exits_non_zero_when_a_base_exception_ends_the_loop(mock_cm, mock_dr):
     """Not an Exception, still a crash: logged with its traceback (_cleanup's
     SystemExit replaces it, and Python prints nothing for a SystemExit), and

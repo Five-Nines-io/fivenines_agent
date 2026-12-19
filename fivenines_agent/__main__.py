@@ -1,6 +1,7 @@
 import importlib
 import signal
 import sys
+import traceback
 
 from fivenines_agent.cli import VERSION, parse_args
 
@@ -100,7 +101,18 @@ def start():
             log("Another agent of this installation is running; exiting", "error")
             sys.exit(1)
 
-    agent = Agent()
+    try:
+        agent = Agent()
+    except Exception:
+        # Agent() may have started its worker threads (daemons, #284) before
+        # it raised: the interpreter's exit beside one holding stdout's lock
+        # aborts (a SIGABRT, not the exit code 1), and nothing bounded it.
+        from fivenines_agent import shutdown
+
+        shutdown.arm_exit_deadline(1)
+        traceback.print_exc()
+        shutdown.exit_now(1)
+        raise  # reached only where exit_now is replaced (tests)
     agent.run()
 
 

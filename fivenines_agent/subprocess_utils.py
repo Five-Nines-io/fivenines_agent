@@ -102,10 +102,12 @@ def get_clean_env(utf8: bool = False) -> dict:
 
 
 # sudo's options that take an argument, short and long (sudo 1.8-1.9 and
-# sudo-rs): the word after one is its argument, never the program.
-_SUDO_SHORT_WITH_ARGUMENT = frozenset('CDRTUcghprtu')
+# sudo-rs): the word after one is its argument, never the program. -h is not
+# here: alone it is --help, its host argument only ever attached (-hhost).
+_SUDO_SHORT_WITH_ARGUMENT = frozenset('CDRTUacgprtu')
 _SUDO_LONG_WITH_ARGUMENT = frozenset(
     {
+        '--auth-type',
         '--chdir',
         '--chroot',
         '--close-from',
@@ -126,28 +128,33 @@ _ENV_ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
 def _program(argv) -> str:
     """The program argv runs, past a leading sudo, its options (with their
     arguments: `sudo -u root fail2ban-client`) and the VAR=value words sudo
-    reads before the command; '' when that word is not a str."""
+    reads among them (sudo's own parser takes both until `--` or the first
+    other word); '' when that word is not a str."""
     words = list(argv)
     if words and isinstance(words[0], str) and os.path.basename(words[0]) == 'sudo':
         i = 1
         while i < len(words) and isinstance(words[i], str):
             word = words[i]
+            if word == '--':
+                i += 1
+                break
+            if _ENV_ASSIGNMENT.match(word):
+                i += 1
+                continue
             if not word.startswith('-'):
                 break
             i += 1
-            if word == '--':
-                break
             if word.startswith('--'):
                 if word in _SUDO_LONG_WITH_ARGUMENT:
                     i += 1
                 continue
             for position, letter in enumerate(word[1:], 1):
+                if letter == 'h':
+                    break  # --help, or the attached host
                 if letter in _SUDO_SHORT_WITH_ARGUMENT:
                     if position == len(word) - 1:
                         i += 1  # the argument is the next word
                     break  # the rest of the word is the argument
-        while i < len(words) and isinstance(words[i], str) and _ENV_ASSIGNMENT.match(words[i]):
-            i += 1
         words = words[i:]
     first = words[0] if words else ''
     return os.path.basename(first) if isinstance(first, str) else ''

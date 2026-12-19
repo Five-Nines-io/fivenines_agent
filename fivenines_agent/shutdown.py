@@ -79,12 +79,21 @@ def join_all(threads, timeout=None):
     return alive
 
 
+# The deadline armed, if any: a process has one shutdown, so a second call
+# (Agent.run's error path arms it before its lines, then _cleanup) keeps it.
+_armed = None
+
+
 def arm_exit_deadline(exit_code, timeout=None):
     """Exit with exit_code in `timeout` seconds (EXIT_TIMEOUT unless given)
     unless the process has exited by then; return the timer, or None when no
     thread could be started for it (a pids limit, memory exhausted). The timer
     is a daemon thread: it keeps running while the rest of the shutdown waits,
-    and dies with the process on a normal exit."""
+    and dies with the process on a normal exit. Once armed, a later call
+    returns the same timer: the first call's code and time stand."""
+    global _armed
+    if _armed is not None:
+        return _armed
     if timeout is None:
         timeout = EXIT_TIMEOUT
     timer = threading.Timer(timeout, _deadline_passed, args=(exit_code, timeout))
@@ -95,6 +104,7 @@ def arm_exit_deadline(exit_code, timeout=None):
     except RuntimeError as e:
         log(f"Shutdown has no exit deadline: {e}", "error")
         return None
+    _armed = timer
     return timer
 
 

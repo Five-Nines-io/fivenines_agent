@@ -84,7 +84,11 @@ def get_jail_list():
             timeout=10,
         )
         if result.returncode != 0:
-            log(f"fail2ban-client status failed: {result.stderr}", 'error')
+            # Only the names keep their bytes: the line gets them replaced.
+            stderr = result.stderr.encode("utf-8", "surrogateescape").decode(
+                "utf-8", "replace"
+            )
+            log(f"fail2ban-client status failed: {stderr}", 'error')
             return None
 
         # Parse output like:

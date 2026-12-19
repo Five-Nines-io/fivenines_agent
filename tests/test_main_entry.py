@@ -146,6 +146,30 @@ def test_start_parses_args_before_building_and_running_the_agent(monkeypatch):
     ]
 
 
+def test_start_ends_through_exit_now_when_the_agent_cannot_be_built(
+    monkeypatch, capsys
+):
+    """An error in Agent() (worker threads may already run) exits 1 through
+    os._exit, bounded, with the traceback on stderr (#284)."""
+    from fivenines_agent import shutdown
+
+    monkeypatch.setattr(main_module, "escape_unencodable_output", MagicMock())
+    monkeypatch.setattr(
+        main_module,
+        "parse_args",
+        MagicMock(return_value=Namespace(dry_run=False, check_imports=None)),
+    )
+    monkeypatch.setattr(
+        "fivenines_agent.agent.Agent",
+        MagicMock(side_effect=RuntimeError("worker setup failed")),
+    )
+    with pytest.raises(RuntimeError):
+        main_module.start()
+    shutdown.arm_exit_deadline.assert_called_once_with(1)
+    shutdown.exit_now.assert_called_once_with(1)
+    assert "RuntimeError: worker setup failed" in capsys.readouterr().err
+
+
 def test_start_version_exits_before_the_agent_is_built(monkeypatch, capsys):
     """The real parser: --version must end the process before Agent()."""
     _argv(monkeypatch, "--version")

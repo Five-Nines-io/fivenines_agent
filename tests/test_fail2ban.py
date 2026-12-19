@@ -6,7 +6,10 @@ without a separate availability probe (which used to run the exact same
 `fail2ban-client status` command a second time every tick).
 """
 
+import os
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 import fivenines_agent.fail2ban as fail2ban_module
 from fivenines_agent.fail2ban import (
@@ -253,6 +256,19 @@ def test_jail_status_none_and_logged_when_call_raises():
     assert "sshd" in message
 
 
+def test_a_failed_jail_list_logs_its_stderr_with_bytes_replaced():
+    """The jail list keeps the bytes of the names (surrogateescape): its
+    stderr must not carry a lone surrogate into the log line."""
+    proc = _proc(1, "", "bad \udcff byte")
+    with patch.object(fail2ban_module, "run_privileged", return_value=proc), patch.object(
+        fail2ban_module, "log"
+    ) as log:
+        assert get_jail_list() is None
+    log.assert_called_once_with(
+        "fail2ban-client status failed: bad \ufffd byte", "error"
+    )
+
+
 # --- #212: the UTF-8 locale, and output read as UTF-8 ----------------------
 
 
@@ -333,11 +349,10 @@ fi
 # why_new=the other tests replace subprocess.run; seam=PATH (fake sudo and
 # fail2ban-client), behind the real run_privileged and subprocess.run;
 # no_claim=the real fail2ban-client.
+@pytest.mark.skipif(os.name != "posix", reason="sh scripts found through PATH")
 def test_a_jail_name_goes_back_to_fail2ban_as_the_bytes_it_printed(
     monkeypatch, tmp_path
 ):
-    import os
-
     for name, body in (("sudo", FAKE_SUDO), ("fail2ban-client", FAKE_CLIENT)):
         script = tmp_path / name
         script.write_text(body)

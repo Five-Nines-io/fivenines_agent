@@ -28,6 +28,18 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SUBPROCESS_TIMEOUT = 60
 
 
+@pytest.fixture(autouse=True)
+def _fresh_deadline(monkeypatch):
+    """Each test arms its own deadline; one left armed is cancelled before the
+    test's patches of shutdown.os are undone, so it can never reach the real
+    os._exit and end the test run."""
+    monkeypatch.setattr(shutdown, "_armed", None)
+    yield
+    if shutdown._armed is not None:
+        shutdown._armed.cancel()
+        shutdown._armed.join(5)
+
+
 def _blocked_thread(release, daemon=True):
     thread = threading.Thread(target=release.wait, daemon=daemon)
     thread.start()
@@ -156,22 +168,25 @@ def test_a_deadline_that_cannot_start_is_logged_and_the_shutdown_goes_on(
 def test_the_default_bounds_are_read_when_called(monkeypatch):
     """A changed JOIN_TIMEOUT / EXIT_TIMEOUT applies to the next call, so the
     fresh-interpreter tests can shorten them."""
-    release = threading.Event()
-    stuck = _blocked_thread(release)
+    worker = MagicMock()
+    worker.is_alive.return_value = False
     monkeypatch.setattr(shutdown, "JOIN_TIMEOUT", 0.05)
-    try:
-        assert shutdown.join_all([stuck]) == [stuck]
-    finally:
-        release.set()
-    exited = threading.Event()
-    monkeypatch.setattr(
-        shutdown, "os", types.SimpleNamespace(_exit=lambda code: exited.set())
-    )
-    monkeypatch.setattr(shutdown, "log", MagicMock())
-    monkeypatch.setattr(shutdown, "EXIT_TIMEOUT", 0.01)
-    timer = shutdown.arm_exit_deadline(0)
-    assert timer.interval == 0.01
-    assert exited.wait(5)
+    assert shutdown.join_all([worker]) == []
+    (waited,) = worker.join.call_args.args
+    assert 0 < waited <= 0.05
+    monkeypatch.setattr(shutdown, "os", types.SimpleNamespace(_exit=MagicMock()))
+    monkeypatch.setattr(shutdown, "EXIT_TIMEOUT", 600)
+    assert shutdown.arm_exit_deadline(0).interval == 600
+
+
+def test_a_second_arm_keeps_the_first_deadline(monkeypatch):
+    """Agent.run's error path arms it before its lines, _cleanup again: one
+    deadline, the first call's code and time."""
+    monkeypatch.setattr(shutdown, "os", types.SimpleNamespace(_exit=MagicMock()))
+    first = shutdown.arm_exit_deadline(1, timeout=600)
+    assert shutdown.arm_exit_deadline(0, timeout=1) is first
+    assert first.interval == 600
+    assert first.args == (1, 600)
 
 
 def test_exit_now_flushes_then_exits_with_the_code(monkeypatch):

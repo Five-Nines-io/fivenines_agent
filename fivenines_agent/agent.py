@@ -536,6 +536,9 @@ class Agent:
             # source line, never a runtime value): format_exc() would repeat
             # the message split at its newlines, and a secret split across
             # two lines escapes the redaction.
+            # Bounded before the first line: a stdout nobody reads would
+            # otherwise hold the process here (#284).
+            self._arm_exit_deadline(exit_code)
             log(f"Error: {type(e).__name__}: {log_safe(e)}", "error")
             log("Traceback (most recent call last):", "error")
             for frame in traceback.format_tb(e.__traceback__):
@@ -975,12 +978,19 @@ class Agent:
             if remaining <= 0:
                 return
 
+    @staticmethod
+    def _arm_exit_deadline(exit_code):
+        # Not for a dry run: it starts no worker, and an operator reading its
+        # output through a pager must not lose the end of it to the deadline.
+        if not dry_run():
+            shutdown.arm_exit_deadline(exit_code)
+
     def _cleanup(self, exit_code=0):
         # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
         # exits with exit_code (#284): a sender stuck in a response that
         # trickles in, MQTT's teardown, a write blocked on stdout (armed
         # before the first line for that reason).
-        shutdown.arm_exit_deadline(exit_code)
+        self._arm_exit_deadline(exit_code)
         log("fivenines agent shutting down. Please wait...")
         self.queue.clear()
         # Stop every worker first, then wait for them under one deadline.

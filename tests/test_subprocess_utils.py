@@ -611,6 +611,12 @@ def test_a_permission_error_raised_while_handling_another_error_stays(monkeypatc
         (["sudo", "--preserve-env", "fail2ban-client", "status"], "C.UTF-8"),
         (["sudo", "-n", "--", "fail2ban-client", "status"], "C.UTF-8"),
         (["sudo", "-n", "PYTHONUTF8=1", "fail2ban-client", "status"], "C.UTF-8"),
+        # sudo reads assignments among its options, and none after `--`.
+        (["sudo", "-n", "FOO=bar", "-u", "root", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "--", "FOO=bar", "fail2ban-client"], "C"),
+        (["sudo", "-a", "bsdauth", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-h", "fail2ban-client"], "C.UTF-8"),
+        (["sudo", "-hhost", "fail2ban-client"], "C.UTF-8"),
         (["sudo", "-n", "-u"], "C"),
         (["sudo", "-n", b"fail2ban-client"], "C"),
         ([b"sudo", "fail2ban-client"], "C"),
