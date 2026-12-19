@@ -1646,22 +1646,41 @@ def test_fetch_stops_reading_at_its_deadline(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "chunks,body,whole",
+    "chunks,headers,body,whole",
     [
         # Read to its end, under the cap.
-        ([b"12345", b"67"], b"1234567", True),
-        # A body of exactly the cap that ends there is whole: the read past
-        # the cap finds nothing more.
-        ([b"12345", b"67890"], b"1234567890", True),
-        # One that goes on past it is cut, at the cap.
-        ([b"12345", b"67890", b"a", b"never"], b"1234567890", False),
-        ([b"1234567890ab"], b"1234567890", False),
+        ([b"12345", b"67"], {}, b"1234567", True),
+        # A read that reaches the cap stops there, nothing past it read (the
+        # response raises if it is): cut, unless its uncompressed length is
+        # the cap.
+        ([b"12345", b"67890"], {}, b"1234567890", False),
+        ([b"12345", b"67890"], {"Content-Length": "10"}, b"1234567890", True),
+        ([b"12345", b"67890"], {"Content-Length": "11"}, b"1234567890", False),
+        (
+            [b"12345", b"67890"],
+            {"Content-Length": "10", "Content-Encoding": "gzip"},
+            b"1234567890",
+            False,
+        ),
+        (
+            [b"12345", b"67890"],
+            {"Content-Length": " 10 ", "Content-Encoding": "Identity"},
+            b"1234567890",
+            True,
+        ),
+        ([b"1234567890ab"], {"Content-Length": "12"}, b"1234567890", False),
     ],
 )
-def test_fetch_says_whether_it_read_the_whole_body(monkeypatch, chunks, body, whole):
+def test_fetch_says_whether_it_read_the_whole_body(
+    monkeypatch, chunks, headers, body, whole
+):
     monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", 10)
-    response = FakeResponse(200, chunks)
-    assert fetch_with(monkeypatch, response) == (200, {}, body, whole)
+    # A body that reaches the cap must not be read on: the response raises.
+    past = AssertionError("read past the cap")
+    reaches = sum(map(len, chunks)) >= 10
+    response = FakeResponse(200, chunks, headers, error=past if reaches else None)
+    lowered = {k.lower(): v for k, v in headers.items()}
+    assert fetch_with(monkeypatch, response) == (200, lowered, body, whole)
 
 
 @pytest.mark.parametrize(
