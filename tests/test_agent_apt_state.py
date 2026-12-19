@@ -184,7 +184,8 @@ def test_cleanup_stops_the_worker_with_a_bounded_join():
     with patch("fivenines_agent.agent.shutdown_mqtt"), pytest.raises(SystemExit):
         agent._cleanup(0)
     worker.stop.assert_called_once_with()
-    worker.join.assert_called_once_with(agent_module.APT_STATE_JOIN_TIMEOUT)
+    (timeout,) = worker.join.call_args.args
+    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT
 
 
 def test_cleanup_without_a_worker():

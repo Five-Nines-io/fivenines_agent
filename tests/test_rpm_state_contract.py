@@ -250,7 +250,7 @@ def test_messages(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: False)
     payload = dict(SCENARIOS["rocky9"]["payload"])
     monkeypatch.setattr(dnf_state, "collect", lambda checks, version: dict(payload))
-    monkeypatch.setattr(dnf_state, "detect", lambda: ("dnf", 4))
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: ("dnf", 4))
     worker = package_state.PackageStateWorker(lambda message: {})
     worker.update({"dnf": True}, False)
     assert worker.message({"dnf": True}, False) == payload
@@ -267,7 +267,7 @@ def test_messages(monkeypatch):
         (("yum", None), {"dnf": True}),
         (("dnf", None), {"dnf": True}),
     ):
-        monkeypatch.setattr(dnf_state, "detect", lambda found=found: found)
+        monkeypatch.setattr(dnf_state, "detect", lambda osr, found=found: found)
         fresh = package_state.PackageStateWorker(None)
         fresh.update(config, False)
         posted.append(fresh.message(config, False))

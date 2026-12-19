@@ -17,7 +17,7 @@ try:
 except ImportError:
     systemd_watchdog = None
 
-from fivenines_agent import journal_policy
+from fivenines_agent import journal_policy, shutdown
 from fivenines_agent.agent_update import (
     HealthRecords,
     UpdateRequest,
@@ -90,16 +90,6 @@ load_dotenv(dotenv_path=env_file())
 exit_event = Event()
 # Event to signal permission refresh needed
 refresh_permissions_event = Event()
-
-# Seconds to wait for the image-inventory uploader at shutdown before
-# abandoning it. Bounded so a wedged/slow Docker daemon cannot hold the agent
-# past systemd's stop timeout (which would escalate SIGTERM to SIGKILL).
-IMAGE_INVENTORY_JOIN_TIMEOUT = 10
-
-# Seconds to wait for the apt state worker at shutdown. Shorter than the
-# image-inventory bound: it is a daemon thread whose read in progress is
-# bounded by its own command timeouts, so shutdown need not wait for it.
-APT_STATE_JOIN_TIMEOUT = 5
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
 # observation (including a real token already set when the agent restarts)
@@ -236,6 +226,9 @@ _DRY_RUN_CONFIG = {
     # The dnf state (DNF.3): on a Red Hat-like host without apt-get, the same
     # read through the dnf reader, printed under the same key.
     "dnf": True,
+    # The yum state (YUM.1): on Amazon Linux 2 and the EL 7 family, the yum
+    # reader, printed under the same key.
+    "yum": True,
     # The Windows Update state (WIN.1): on Windows, the windows_update reader
     # in place of apt and dnf, printed under the same key.
     "windows_update": True,
@@ -318,7 +311,7 @@ class Agent:
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
-            # Skip the synchronizer entirely. The synchronizer is a non-daemon
+            # Skip the synchronizer entirely. The synchronizer is a
             # Thread that fetches config from the API at startup and would
             # otherwise block --dry-run on retries (especially with an invalid
             # token), preventing the main loop from ever reaching the
@@ -563,6 +556,9 @@ class Agent:
             # source line, never a runtime value): format_exc() would repeat
             # the message split at its newlines, and a secret split across
             # two lines escapes the redaction.
+            # Bounded before the first line: a stdout nobody reads would
+            # otherwise hold the process here (#284).
+            self._arm_exit_deadline(exit_code)
             log(f"Error: {type(e).__name__}: {log_safe(e)}", "error")
             log("Traceback (most recent call last):", "error")
             for frame in traceback.format_tb(e.__traceback__):
@@ -1005,37 +1001,56 @@ class Agent:
             if remaining <= 0:
                 return
 
+    @staticmethod
+    def _arm_exit_deadline(exit_code):
+        # Not for a dry run: it starts no worker, and an operator reading its
+        # output through a pager must not lose the end of it to the deadline.
+        if not dry_run():
+            shutdown.arm_exit_deadline(exit_code)
+
     def _cleanup(self, exit_code=0):
+        # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
+        # exits with exit_code (#284): a sender stuck in a response that
+        # trickles in, MQTT's teardown, a write blocked on stdout (armed
+        # before the first line for that reason).
+        self._arm_exit_deadline(exit_code)
         log("fivenines agent shutting down. Please wait...")
         self.queue.clear()
+        # Stop every worker first, then wait for them under one deadline.
+        # Each is a daemon thread (#287), so one still running is abandoned:
+        # its upload in flight is lost, retried by the next agent for the log
+        # bundles and image inventories (see shutdown.py).
         if self.synchronizer is not None:
             self.synchronizer.stop()
             self.queue.put(None)
-            self.synchronizer.join()
         if self.log_uploader is not None:
             self.log_uploader.stop()
             self.log_queue.put(None)
-            self.log_uploader.join()
         if self.image_inventory_uploader is not None:
             self.image_inventory_uploader.stop()
             self.image_inventory_queue.put(None)
-            # Bounded join: this thread can be parked inside container.get_archive
-            # streaming from the daemon (docker-py's default client timeout is 60s
-            # per request, and one extraction makes several calls). An unbounded
-            # join would let a degraded daemon hold shutdown past systemd's stop
-            # timeout and turn a clean SIGTERM into a SIGKILL.
-            self.image_inventory_uploader.join(IMAGE_INVENTORY_JOIN_TIMEOUT)
-            if self.image_inventory_uploader.is_alive():
-                log(
-                    "Image inventory uploader still running at shutdown; "
-                    "abandoning it (extraction will not resume)",
-                    "info",
-                )
         if self.apt_state_worker is not None:
             self.apt_state_worker.stop()
-            self.apt_state_worker.join(APT_STATE_JOIN_TIMEOUT)
+        alive = shutdown.join_all(
+            [
+                self.synchronizer,
+                self.log_uploader,
+                self.image_inventory_uploader,
+                self.apt_state_worker,
+            ]
+        )
+        if alive:
+            log(
+                "Still running at shutdown, abandoned: "
+                + ", ".join(str(thread.name) for thread in alive),
+                "info",
+            )
         # Tear down the persistent MQTT clients (loop_stop + disconnect) so no
         # paho network threads leak past shutdown. No-op when MQTT was never
         # configured (the manager singleton is still None).
         shutdown_mqtt()
-        sys.exit(exit_code)
+        # Never the interpreter's exit beside the daemon threads still
+        # running (an abandoned worker, a call_bounded worker, a driver's
+        # monitor thread): see shutdown.exit_now.
+        shutdown.exit_now(exit_code)
+        sys.exit(exit_code)  # reached only where exit_now is replaced (tests)

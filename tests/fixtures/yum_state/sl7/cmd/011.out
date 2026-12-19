@@ -1,0 +1,9 @@
+centos-release = 1:7.9-1.sl7
+config(sl-release) = 7.9-1.sl7
+config(slreleasever) = 7.9
+redhat-release = 7.9-1.sl7
+sl-release = 7.9-1.sl7
+sl-release(x86-64) = 7.9-1.sl7
+system-release = 7.9-1.sl7
+system-release(releasever) = 7
+system-release(releasever) = 7.9

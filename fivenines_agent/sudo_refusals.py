@@ -76,7 +76,11 @@ import time
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir, dry_run
 from fivenines_agent.state_file import replace_file
-from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
+from fivenines_agent.subprocess_utils import (
+    clean_env_for,
+    get_clean_env,
+    run_privileged,
+)
 
 # Retry a refusal once a day anyway, for the rules no file here reflects.
 REFUSAL_RETRY_INTERVAL = 24 * 3600
@@ -557,7 +561,9 @@ def run_checked(args, timeout, retry_interval=REFUSAL_RETRY_INTERVAL, stdout=Non
             timeout=timeout,
             stdout=subprocess.PIPE if stdout is None else stdout,
             stderr=subprocess.PIPE,
-            env=get_clean_env(),
+            # The UTF-8 locale for the programs that need it (#212), C for
+            # every other.
+            env=clean_env_for(args),
         )
         detail = refusal_line(result.returncode, _decode(result.stderr))
     if listing_due or detail is not None:

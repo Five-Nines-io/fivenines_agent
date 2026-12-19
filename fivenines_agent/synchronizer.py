@@ -236,7 +236,14 @@ class Synchronizer(Thread):
     _request_options_logged = ()
 
     def __init__(self, token, queue, static_data=None, health=None):
-        Thread.__init__(self)
+        # A daemon (#284): a send stuck in a response that trickles in (the
+        # socket timeout is per read) would otherwise hold the process at
+        # exit, which joins every non-daemon thread without a timeout, and an
+        # exception in Agent.__init__ after this thread started left a process
+        # that never exited. Agent._cleanup waits for it under
+        # shutdown.JOIN_TIMEOUT; the payload in flight is then lost, like the
+        # queued ones _cleanup clears.
+        Thread.__init__(self, name="synchronizer", daemon=True)
         # agent_update.HealthRecords: told how each METRICS payload fared
         # (the `acked` record the updater judges a new version by), or None.
         self.health = health
