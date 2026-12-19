@@ -237,10 +237,11 @@ NOT_WEAR_ATTRIBUTE_NAMES = frozenset({
     'SandForce_Internal', 'Total_LBAs_Written', 'Total_NAND_Writes_GiB',
 })
 
-# Standard SMART attribute names by ID: the generic names of smartmontools'
-# drive database (drivedb.h, its DEFAULT entry), lowercased. Up to 1.24.7 ids
-# 6-10 were shifted by one (power-on hours shipped as spin_retry_count, #229)
-# and 13 shared 201's key. smartctl itself gives 221 and 225 the names of 191
+# Standard SMART attribute names by ID. Ids 1-13 carry the generic names of
+# smartmontools' drive database (drivedb.h, its DEFAULT entry), lowercased;
+# the other ids keep the keys they always had (190's and the wear keys are
+# read by the server). Up to 1.24.7 ids 6-11 were shifted by one (power-on
+# hours shipped as spin_retry_count, #229) and 13 shared 201's key. smartctl itself gives 221 and 225 the names of 191
 # (G-Sense_Error_Rate) and 193 (Load_Cycle_Count): their keys carry the id, so
 # a drive reporting both ships both. The server reads none of these keys (it
 # stores the verdict, and reads the temperature and wear keys below).
@@ -255,7 +256,7 @@ SMART_ATTRIBUTE_NAMES = {
     '8': 'seek_time_performance',
     '9': 'power_on_hours',
     '10': 'spin_retry_count',
-    '11': 'recalibration_retries',
+    '11': 'calibration_retry_count',
     '12': 'power_cycle_count',
     '13': 'read_soft_error_rate',
     '177': 'wear_leveling_count',
@@ -430,7 +431,13 @@ NVME_ATTRIBUTE_NAMES = {
 #   its IDENTIFY (exit status bit 1: a disk pulled, dead, or gone from the
 #   controller, "Smartctl open device: /dev/sdb failed: No such device");
 # - no_smart_data: smartctl ran and printed no SMART data section (a USB
-#   bridge it does not know, a device without SMART).
+#   bridge it does not know, a device without SMART), or printed one but no
+#   verdict, because a SMART command failed (exit status bit 1 or 2), or
+#   smartctl's own "UNKNOWN!" ("SMART Status, Attributes and Thresholds
+#   cannot be read", ataprint.cpp): a dying disk's typical answers. Shipped
+#   as a verdict, UNKNOWN! would replace a stored FAILED.
+# A read whose smartctl a signal ended (a negative exit status, the OOM
+# killer) is the agent's own failure, not the disk's: name alone.
 # A disk the pass deadline left unread, and a MegaRAID or PERC virtual disk
 # smartctl refuses (MEGARAID_VOLUME_REFUSAL), still ship their name alone.
 READ_ERROR_TIMEOUT = "timeout"
@@ -447,9 +454,20 @@ TIMEOUT_READ_ERROR_SECONDS = 15
 # structure". Bits 3-7 report a failing disk or logged errors on a read that
 # still printed its data, which is parsed as any other.
 SMARTCTL_OPEN_FAILED_BIT = 0x02
+# Bit 2: "some SMART or other ATA command to the disk failed". Read only
+# when the data section holds no verdict: a read that found one is parsed.
+SMARTCTL_COMMAND_FAILED_BIT = 0x04
+# The verdict smartctl prints when neither the SMART status nor the
+# attributes could be read: no verdict (see READ_ERROR_NO_SMART_DATA).
+SMARTCTL_UNKNOWN_VERDICT = "UNKNOWN"
 # The banner smartctl prints first on every run ("smartctl 7.1 2020-04-05
 # r5049 [x86_64-linux-...] (local build)"): output without it is sudo's.
 _SMARTCTL_BANNER = re.compile(r"^smartctl [0-9]", re.MULTILINE)
+# The last failed read of each disk name, (read_error, exit status): a disk
+# whose read fails the same way on every pass is logged at error once, then
+# at debug while it does (the pbs and ip posture); a read that works, or a
+# failure of another kind, logs again.
+_last_failed_read: dict = {}
 
 # The NVMe controllers `smartctl --scan` lists (it looks for /dev/nvme[0-9] and
 # /dev/nvme[1-9][0-9]): the only devices nvme-cli is given, and the shape the
@@ -1273,6 +1291,13 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
             timeout=timeout,
             env=get_clean_env()
         )
+        if proc_result.returncode < 0:
+            log(
+                f"smartctl: reading {device.name} ended by signal"
+                f" {-proc_result.returncode}: not read this time",
+                'error',
+            )
+            return None
         storage_stats = proc_result.stdout.splitlines()
 
         identity = {}
@@ -1281,6 +1306,7 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
         scsi = False
         # Skip header lines until we find the SMART data section
         found_section = False
+        unknown_verdict = False
         current_section = None
         for stats in storage_stats:
             if MEGARAID_VOLUME_REFUSAL in stats:
@@ -1350,7 +1376,10 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
             if key in STORAGE_IDENTIFICATION_ATTRIBUTES:
                 results[STORAGE_IDENTIFICATION_ATTRIBUTES[key]] = value
             elif key == "SMART overall-health self-assessment test result":
-                results["smart_overall_health"] = value
+                if value.startswith(SMARTCTL_UNKNOWN_VERDICT):
+                    unknown_verdict = True
+                else:
+                    results["smart_overall_health"] = value
             elif key == "Critical Warning":
                 results["critical_warning"] = safe_int_conversion(value, 16)
             elif key == SCSI_HEALTH_STATUS:
@@ -1408,6 +1437,17 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
 
         if facts is not None:
             facts.update(read_facts)
+        if "smart_overall_health" not in results and found_section and (
+            unknown_verdict
+            or proc_result.returncode
+            & (SMARTCTL_OPEN_FAILED_BIT | SMARTCTL_COMMAND_FAILED_BIT)
+        ):
+            # A data section with no verdict, smartctl saying a command
+            # failed or that it cannot read one: the read failed, whatever
+            # else it printed (kept).
+            results["read_error"] = _read_failure(device, proc_result)
+        else:
+            _last_failed_read.pop(device.name, None)
         return results
 
     except subprocess.TimeoutExpired:
@@ -1418,7 +1458,11 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
                 'error',
             )
             return None
-        log(f"smartctl: {device.name} did not answer in {timeout:.0f}s: read failed", 'error')
+        _log_failed_read(
+            device.name,
+            (READ_ERROR_TIMEOUT, None),
+            f"smartctl: {device.name} did not answer in {timeout:.0f}s: read failed",
+        )
         return {"device": device.name, "read_error": READ_ERROR_TIMEOUT}
     except Exception as e:
         log(f"Error fetching storage info for device: {device.name}: {e}", 'error')
@@ -1428,6 +1472,12 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
 def _failed_read(device, proc_result):
     """The entry of a disk whose smartctl read printed no SMART data section
     (#252): its name and why (see READ_ERROR_TIMEOUT), logged."""
+    return {"device": device.name, "read_error": _read_failure(device, proc_result)}
+
+
+def _read_failure(device, proc_result):
+    """Why a smartctl read that answered failed (a READ_ERROR_* word),
+    logged."""
     if not _SMARTCTL_BANNER.search(proc_result.stdout):
         reason = READ_ERROR_REFUSED
     elif proc_result.returncode & SMARTCTL_OPEN_FAILED_BIT:
@@ -1435,12 +1485,21 @@ def _failed_read(device, proc_result):
     else:
         reason = READ_ERROR_NO_SMART_DATA
     said = (proc_result.stdout.strip() or proc_result.stderr.strip()).splitlines()
-    log(
+    _log_failed_read(
+        device.name,
+        (reason, proc_result.returncode),
         f"smartctl: no SMART data read from {device.name} ({reason}, exit status"
         f" {proc_result.returncode}): {log_safe(said[-1] if said else '')}",
-        'error',
     )
-    return {"device": device.name, "read_error": reason}
+    return reason
+
+
+def _log_failed_read(name, failure, message):
+    """Log a failed read at error the first time the disk fails that way,
+    at debug while it keeps failing the same way (see _last_failed_read)."""
+    repeated = _last_failed_read.get(name) == failure
+    _last_failed_read[name] = failure
+    log(message, 'debug' if repeated else 'error')
 
 
 def scsi_exception_verdict(asc, ascq):

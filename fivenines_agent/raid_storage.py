@@ -1,9 +1,12 @@
+import os
 import re
 import subprocess
 
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
+from fivenines_agent.scrub import log_safe
 from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
+from fivenines_agent.sudo_refusals import refusal_line
 
 
 _cache = TTLCache()
@@ -60,6 +63,11 @@ def list_raid_devices():
     except Exception as e:
         log(f"Error reading /proc/mdstat: {e}; failing collection", 'error')
         raise
+    if not content.startswith('Personalities'):
+        # The kernel's md driver writes this line first, always: anything
+        # else (an empty or cut read) is no list of arrays.
+        log("/proc/mdstat does not start with its Personalities line; failing collection", 'error')
+        raise ValueError("/proc/mdstat: no Personalities line")
 
     for line in content.split('\n'):
         if line.startswith('md'):
@@ -90,10 +98,32 @@ def _parse_timestamp(timestamp_str):
     except (ValueError, AttributeError):
         return None
 
+
+# The last failed read of each array, (kind, detail): an array whose read
+# fails the same way on every tick is logged at error once, then at debug
+# while it does; a read that works, or a failure of another kind, logs again.
+_last_failure: dict = {}
+
+
+def _log_failure(device, failure, message):
+    repeated = _last_failure.get(device) == failure
+    _last_failure[device] = failure
+    log(message, 'debug' if repeated else 'error')
+
+
 def get_raid_info(device):
     """Get comprehensive RAID device information using mdadm.
 
-    Raises when the read fails (#329): see the except clause below."""
+    None, the array left out of the list as before #329, when it is not this
+    host's to read: no /dev node (a container sees the host's /proc/mdstat,
+    not its devices), or sudo refused `mdadm --detail` on it (it never ran:
+    no sudoers rule names this array, e.g. one created after --with-sudoers
+    wrote exact entries under sudo-rs). Such an array was never read, so the
+    server holds nothing of it to delete; the others keep reporting. Raises
+    on any other failure (#329): see the except clause below."""
+    if not os.path.exists(device):
+        log(f"{device} is listed by /proc/mdstat but has no device node: not read", 'debug')
+        return None
     try:
         raid_info = {
             "device": device.split('/')[-1],
@@ -225,16 +255,31 @@ def get_raid_info(device):
         if device_table_lines:
             raid_info["component_devices"] = _parse_device_table(device_table_lines)
 
+        _last_failure.pop(device, None)
         return raid_info
 
     except subprocess.TimeoutExpired:
-        log(f"mdadm --detail timed out for {device}; failing collection", 'error')
+        _log_failure(
+            device, ("timeout",), f"mdadm --detail timed out for {device}; failing collection"
+        )
         raise
     except Exception as e:
+        stderr = getattr(e, "stderr", None) or ""
+        if isinstance(e, subprocess.CalledProcessError):
+            refused = refusal_line(e.returncode, stderr)
+            if refused is not None:
+                _log_failure(
+                    device,
+                    ("refused", refused),
+                    f"sudo refused mdadm --detail {device} ({log_safe(refused)}): not"
+                    " monitored; re-run the installer with --with-sudoers to write"
+                    " a rule for it",
+                )
+                return None
         # An array whose read fails -- a timeout (a member disk in
         # uninterruptible I/O, the state this collector exists to report),
-        # mdadm exiting non-zero, sudo refusing the argv, a count that does
-        # not parse -- fails the WHOLE collection rather than be left out of
+        # mdadm (run by sudo) exiting non-zero, a count that does not
+        # parse -- fails the WHOLE collection rather than be left out of
         # an otherwise-healthy list (#329): the server reads a list as every
         # array the host has, so the array left out would be deleted and its
         # raid_status incident resolved, exactly when its data matters (and
@@ -242,8 +287,15 @@ def get_raid_info(device):
         # propagates out of the cache compute (nothing is cached) and
         # surfaces as a collection failure (null payload), which the server
         # reads as "keep every array"; the next tick retries. Same honesty
-        # contract as docker's COLLECT_DEADLINE.
-        log(f"Error fetching RAID info for device {device}: {e}; failing collection", 'error')
+        # contract as docker's COLLECT_DEADLINE. The log line quotes mdadm's
+        # last stderr line, which CalledProcessError does not show.
+        said = stderr.strip().splitlines()
+        detail = f": {log_safe(said[-1])}" if said else ""
+        _log_failure(
+            device,
+            (type(e).__name__, str(e), detail),
+            f"Error fetching RAID info for device {device}: {e}{detail}; failing collection",
+        )
         raise
 
 def _parse_device_table(table_lines):
@@ -299,8 +351,10 @@ def _compute_raid_storage_health():
 
     mdadm_version = get_mdadm_version()
 
-    # Every array or none (#329): get_raid_info raises when a read fails.
-    data = [get_raid_info(dev) for dev in devices]
+    # Every array or none (#329): get_raid_info raises when a read fails, and
+    # is None only for an array that is not this host's to read (no device
+    # node, sudo refused the read).
+    data = [info for info in map(get_raid_info, devices) if info is not None]
     for raid_info in data:
         raid_info["mdadm_version"] = mdadm_version
     return data

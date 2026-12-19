@@ -35,6 +35,7 @@ def _reset_disk_state(monkeypatch):
     monkeypatch.setattr(smart_storage, "_last_identification", [[]])
     monkeypatch.setattr(smart_storage, "_jbod", smart_storage._JbodPairs())
     monkeypatch.setattr(smart_storage, "_stalled_sysfs", [None])
+    monkeypatch.setattr(smart_storage, "_last_failed_read", {})
     # sysfs names no SCSI host unless a test says so (_jbod_hosts): the
     # runner's own /sys/block must not decide a test.
     monkeypatch.setattr(smart_storage, "_scsi_host", lambda name: None)
@@ -4338,7 +4339,7 @@ def test_a_real_ata_read_ships_power_on_hours_under_its_name(monkeypatch):
 
 def test_attribute_names_follow_smartmontools_generic_names():
     """The ids 1-13 carry smartmontools' generic names (drivedb.h DEFAULT,
-    lowercased; 11 keeps the key it always had), and no two ids share a key:
+    lowercased), and no two ids share a key:
     a later row would overwrite an earlier one (13 and 201, 191 and 221, 193
     and 225 did)."""
     names = smart_storage.SMART_ATTRIBUTE_NAMES
@@ -4353,7 +4354,7 @@ def test_attribute_names_follow_smartmontools_generic_names():
         "seek_time_performance",
         "power_on_hours",
         "spin_retry_count",
-        "recalibration_retries",
+        "calibration_retry_count",
         "power_cycle_count",
         "read_soft_error_rate",
     ]
@@ -4564,8 +4565,15 @@ def test_a_dead_disk_ships_its_read_error_through_the_collector(
 
 @pytest.mark.parametrize(
     "sdb_read",
-    [_timeout_error(), OSError(11, "Resource temporarily unavailable")],
-    ids=["sdb read failed", "sdb not read"],
+    [
+        _timeout_error(),
+        OSError(11, "Resource temporarily unavailable"),
+        SATA_TWIN.replace(
+            "self-assessment test result: PASSED",
+            "self-assessment test result: UNKNOWN!",
+        ),
+    ],
+    ids=["sdb read failed", "sdb not read", "sdb verdict unknown"],
 )
 def test_a_merged_disk_whose_sdx_read_failed_ships_the_controller_read(
     monkeypatch, sdb_read
@@ -4613,3 +4621,129 @@ def test_a_merged_disk_read_through_neither_path_carries_the_failed_read(
         "read_error": "no_smart_data",
         "smart_overall_health": "PASSED",
     }
+
+
+# --- Failed reads that printed a data section, signals, log noise --------
+
+ATA_STATUS_FAILED = (
+    SMARTCTL_74_BANNER + "=== START OF INFORMATION SECTION ===\n"
+    "Device Model:     WDC WD40EFRX-68N32N0\n"
+    "Serial Number:    WD-WCC7K0000000\n"
+    "\n"
+    "=== START OF READ SMART DATA SECTION ===\n"
+    "SMART Status command failed: Input/output error\n"
+    "SMART overall-health self-assessment test result: UNKNOWN!\n"
+    "SMART Status, Attributes and Thresholds cannot be read.\n"
+)
+ATA_READ_DATA_FAILED = (
+    SMARTCTL_74_BANNER + "=== START OF READ SMART DATA SECTION ===\n"
+    "Read SMART Data failed: Input/output error\n"
+    "194 Temperature_Celsius     0x0022   114   100   000    Old_age   Always"
+    "       -       33\n"
+)
+
+
+@pytest.mark.parametrize(
+    "returncode, stdout, expected",
+    [
+        (
+            0x04 | 0x08,
+            ATA_STATUS_FAILED,
+            {"device": "sdb", "device_type": "ata", "read_error": "no_smart_data"},
+        ),
+        (
+            0x04,
+            ATA_READ_DATA_FAILED,
+            {
+                "device": "sdb",
+                "device_type": "ata",
+                "temperature_celsius": 33,
+                "read_error": "no_smart_data",
+            },
+        ),
+        (
+            0x02,
+            ATA_READ_DATA_FAILED,
+            {
+                "device": "sdb",
+                "device_type": "ata",
+                "temperature_celsius": 33,
+                "read_error": "open_failed",
+            },
+        ),
+        (
+            0,
+            ATA_READ_DATA_FAILED,
+            {"device": "sdb", "device_type": "ata", "temperature_celsius": 33},
+        ),
+    ],
+    ids=["unknown verdict", "command failed", "open failed", "no verdict, exit 0"],
+)
+def test_a_data_section_without_a_verdict_is_a_failed_read(
+    monkeypatch, returncode, stdout, expected
+):
+    """Value: protects=a read that printed the SMART data section but no
+    verdict, smartctl saying a command failed (exit bit 1 or 2) or that it
+    cannot read one (UNKNOWN!), ships read_error beside what it did read,
+    never a verdict; one with no verdict and no failure bit ships as before;
+    fails_when=a dying disk whose SMART status no longer reads ships without
+    read_error (the server keeps its PASSED), or UNKNOWN! ships as a verdict
+    and replaces a stored FAILED; why_new=the Codex review of #252;
+    seam=run_privileged; no_claim=a capture from a dying drive (the lines
+    are smartctl's ataprint.cpp strings)."""
+    monkeypatch.setattr(
+        smart_storage,
+        "run_privileged",
+        mock.Mock(return_value=_proc(returncode, stdout)),
+    )
+    monkeypatch.setattr(smart_storage, "log", mock.Mock())
+
+    assert smart_storage.get_storage_info(_dev("/dev/sdb")) == expected
+
+
+def test_a_read_a_signal_ended_is_not_a_failed_read(monkeypatch):
+    """Value: protects=a smartctl a signal ended (a negative exit status, the
+    OOM killer) ships the disk's name alone, an error of the agent's own;
+    fails_when=the exit status bit mask is read off -9 and the disk ships
+    open_failed or refused, blaming the disk or sudo; why_new=the Codex
+    review of #252; seam=run_privileged; no_claim=none beyond protects."""
+    monkeypatch.setattr(
+        smart_storage,
+        "run_privileged",
+        mock.Mock(return_value=_proc(-9, SMARTCTL_74_BANNER)),
+    )
+    log = mock.Mock()
+    monkeypatch.setattr(smart_storage, "log", log)
+
+    assert smart_storage.get_storage_info(_dev("/dev/sdb")) is None
+    assert "signal 9" in log.call_args.args[0]
+
+
+def test_a_disk_failing_the_same_way_is_logged_at_error_once(monkeypatch):
+    """Value: protects=a disk whose read fails the same way on every pass (a
+    USB bridge smartctl cannot read, a refused argv, a timeout) is logged at
+    error once, then at debug; a failure of another kind, or the next
+    failure after a read that worked, is an error again; read_error ships
+    on every pass; fails_when=such a disk writes an error line every pass
+    for the life of the process, or a new outage after a recovery is logged
+    at debug only; why_new=the specialist review of #252; seam=run_privileged;
+    no_claim=none beyond protects."""
+    answers = [
+        _proc(1, NO_DEVICE_TYPE),
+        _proc(1, NO_DEVICE_TYPE),
+        _timeout_error(),
+        _timeout_error(),
+        _proc(0, SATA_TWIN),
+        _proc(1, NO_DEVICE_TYPE),
+    ]
+    monkeypatch.setattr(smart_storage, "run_privileged", mock.Mock(side_effect=answers))
+    log = mock.Mock()
+    monkeypatch.setattr(smart_storage, "log", log)
+
+    levels = []
+    for _ in answers:
+        log.reset_mock()
+        smart_storage.get_storage_info(_dev("/dev/sdb"), deadline=None)
+        levels.append(log.call_args.args[1] if log.called else None)
+
+    assert levels == ["error", "debug", "error", "debug", None, "error"]

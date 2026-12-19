@@ -271,6 +271,14 @@ Consistency Policy : bitmap
 """
 
 
+@pytest.fixture(autouse=True)
+def _arrays_have_nodes(monkeypatch):
+    """Every array /proc/mdstat lists has its /dev node unless a test says
+    otherwise (the runner has no /dev/md*), and no failure is remembered."""
+    monkeypatch.setattr(raid_storage.os.path, "exists", lambda path: True)
+    monkeypatch.setattr(raid_storage, "_last_failure", {})
+
+
 def _completed(stdout):
     proc = MagicMock()
     proc.returncode = 0
@@ -604,3 +612,141 @@ def test_health_end_to_end_from_mdstat_and_mdadm(clock, monkeypatch):
         ["sudo", "-n", "mdadm", "--detail", "/dev/md127"],
         ["sudo", "-n", "mdadm", "--detail", "/dev/md0"],
     ]
+
+
+# --- arrays that are not this host's to read, mdstat sanity, log noise ----
+
+
+SUDO_REFUSED = (
+    "sudo: a password is required\n",
+    "sudo: interactive authentication is required\n",
+)
+
+
+@pytest.mark.parametrize("refusal", SUDO_REFUSED, ids=["sudo", "sudo-rs"])
+def test_an_array_sudo_refuses_is_left_out_and_the_others_report(
+    clock, monkeypatch, refusal
+):
+    """Value: protects=an array whose `mdadm --detail` sudo refuses (it
+    never ran: a rule naming only the arrays of install time, under sudo-rs)
+    is left out, as before #329, and the arrays sudo lets mdadm read still
+    report; the refusal is logged at error once with sudo's line and the
+    --with-sudoers hint, then at debug; fails_when=one refused array makes
+    the whole collection null, so a degrading md0 is never reported, or the
+    refusal logs an error every tick; why_new=lead decision on #329 (a sudo
+    refusal is "not monitored"); seam=run_privileged; no_claim=sudo's real
+    wording, taken from sudo_refusals.REFUSAL_MESSAGES."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    log = MagicMock()
+    monkeypatch.setattr(raid_storage, "log", log)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1] == "/dev/md127":
+            raise subprocess.CalledProcessError(1, cmd, "", refusal)
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    for tick in range(2):
+        raid_storage._cache._entries.clear()
+        result = raid_storage.raid_storage_health()
+        assert [r["device"] for r in result] == ["md0"]
+        refused = [c.args for c in log.call_args_list if "md127" in c.args[0]]
+        assert refused[-1][1] == ("error" if tick == 0 else "debug")
+        assert refusal.strip() in refused[-1][0]
+        assert "--with-sudoers" in refused[-1][0]
+
+
+def test_a_failure_of_mdadm_itself_still_fails_the_collection(clock, monkeypatch):
+    """Value: protects=a non-zero exit whose stderr is mdadm's, not sudo's
+    refusal (sudo ran it), still fails the whole collection (#329), and its
+    log line quotes mdadm's last stderr line, at error once, then debug;
+    fails_when=any non-zero exit is read as a refusal and the array left out
+    (the server deletes it), or the line hides mdadm's words; why_new=lead
+    decision on #329; seam=run_privileged; no_claim=none beyond protects."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    log = MagicMock()
+    monkeypatch.setattr(raid_storage, "log", log)
+    said = "mdadm: md127 does not appear to be active.\n"
+
+    def fake_run(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd, "", said)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    for level in ("error", "debug"):
+        with pytest.raises(subprocess.CalledProcessError):
+            raid_storage.raid_storage_health()
+        message, logged = log.call_args.args
+        assert logged == level
+        assert said.strip() in message
+
+
+def test_a_read_that_works_logs_the_next_failure_at_error(clock, monkeypatch):
+    """Value: protects=once an array reads again, its next failure is an
+    error line again; fails_when=the failure memory outlives a good read and
+    a new outage is logged at debug only; why_new=the log throttle of this
+    change; seam=run_privileged; no_claim=none beyond protects."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    run = MagicMock(
+        side_effect=[
+            subprocess.TimeoutExpired(["mdadm"], 30),
+            _completed(DETAIL_RAID1_REBUILDING),
+            subprocess.TimeoutExpired(["mdadm"], 30),
+        ]
+    )
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    levels = []
+    for _ in range(3):
+        try:
+            raid_storage.get_raid_info("/dev/md0")
+        except subprocess.TimeoutExpired:
+            levels.append(raid_storage.log.call_args.args[1])
+    assert levels == ["error", "error"]
+
+
+def test_an_array_without_a_device_node_is_not_read(clock, monkeypatch):
+    """Value: protects=an array /proc/mdstat lists without a /dev node (a
+    container sees the host's mdstat, not its devices) is left out without
+    running mdadm, as before #329, so a container ships [] rather than
+    null; fails_when=mdadm runs on a node that is not there and the
+    collection fails on every tick; why_new=lead decision on #329;
+    seam=os.path.exists; no_claim=a real container."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
+    )
+    monkeypatch.setattr(raid_storage.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    run = MagicMock()
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    assert raid_storage.raid_storage_health() == []
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "content", ["", "md0 : active raid1 sda1[0] sdb1[1]\n"], ids=["empty", "cut"]
+)
+def test_an_mdstat_without_its_header_fails_the_collection(
+    clock, monkeypatch, content
+):
+    """Value: protects=a /proc/mdstat read that does not start with the
+    Personalities line the md driver always writes first (empty, cut) fails
+    the collection; fails_when=it reads as the arrays it shows, [] when
+    empty, and the server deletes the arrays it does not name; why_new=the
+    Codex review of #329; seam=open; no_claim=a real cut read."""
+    monkeypatch.setattr(
+        raid_storage, "open", mock_open(read_data=content), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+
+    with pytest.raises(ValueError):
+        raid_storage.raid_storage_health()
