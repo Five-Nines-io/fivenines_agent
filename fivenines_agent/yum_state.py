@@ -896,10 +896,10 @@ def _read_cache(repo, cache_dir):
 
 def _plugins(state):
     """yum.conf [main] `plugins` (StartupConf, BoolOption(False)): yum loads
-    no plugin without it; None when yum.conf is there but not read. A
-    pluginconfpath other than the default is not followed (a stated
-    limit)."""
-    if not state.conf_readable and not dnf_state._absent(_path(YUM_CONF)):
+    no plugin without it; None when yum.conf is there but not read (as the
+    consistent read found it). A pluginconfpath other than the default is
+    not followed (a stated limit)."""
+    if not state.conf_readable and not state.conf_absent:
         return None
     return dnf_state._flag(state.main.get("plugins"), False)
 

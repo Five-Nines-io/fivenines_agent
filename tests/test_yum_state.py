@@ -1176,6 +1176,25 @@ def test_subscription_plugin_with_yum_conf_unreadable_is_unknown(root, monkeypat
     assert payload["subscription"]["plugin_enabled"] is None
 
 
+def test_subscription_plugin_reads_yum_conf_as_the_read_found_it(root, monkeypatch):
+    """fix-check/outside-voice#3: the plugins decision takes yum.conf's
+    absence from the consistent read, never from a later look: an
+    unreadable yum.conf removed after the read stays unknown."""
+    _rhel(root, monkeypatch)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n")
+    _refuse_reading(monkeypatch, "etc/yum.conf")
+    real = yum_state._consistent_read
+
+    def consistent_read(reader):
+        state = real(reader)
+        os.remove(os.path.join(str(root), "etc/yum.conf"))
+        return state
+
+    monkeypatch.setattr(yum_state, "_consistent_read", consistent_read)
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is None
+
+
 def test_subscription_plugin_conf_unreadable_is_unknown_on_yum(root, monkeypatch):
     _rhel(root, monkeypatch)
     put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n")
