@@ -368,7 +368,63 @@ fi
 echo ""
 echo "=== Test 4: Check for AVC denials ==="
 
-AVC_DENIALS=$(vm_sudo "ausearch -m AVC -ts recent 2>/dev/null | grep fivenines" || true)
+# Every AVC search of this test goes through this helper. ausearch reads its
+# stdin, not the audit log, when stdin is not a terminal (ssh without -t) and
+# --input-logs is not given, so a bare search found nothing whatever the log
+# held. The helper also writes a canary audit event and requires the search to
+# find it (an empty answer then means no record, never a log not read), takes
+# the start as a date and a time (a time alone is today's: a run crossing
+# midnight would search the future), and exits 2 when the log cannot be
+# searched, which the callers fail on.
+cat > "$WORK_DIR/avc_search.sh" << 'AVCSEARCH'
+#!/bin/sh
+# As root in the VM: avc_search.sh PATTERN START... prints the AVC, USER_AVC
+# and SELINUX_ERR records since START (ausearch -ts words) that match the
+# extended regex PATTERN. Exit 0 (nothing printed: no such record), or 2 when
+# the audit log cannot be searched.
+set -u
+pattern=$1
+shift
+export LC_ALL=C
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
+token="fivenines-avc-search-canary-$$-$(date +%s%N)"
+if ! auditctl -m "$token" > /dev/null 2>&1; then
+  echo "avc_search: auditctl -m failed" >&2
+  exit 2
+fi
+i=0
+until ausearch --input-logs -m USER -ts "$@" 2> /dev/null | grep -qF "$token"; do
+  i=$((i + 1))
+  if [ "$i" -ge 20 ]; then
+    echo "avc_search: the audit log does not show the canary event" >&2
+    exit 2
+  fi
+  sleep 0.5
+done
+rc=0
+ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts "$@" > "$work/out" 2> "$work/err" || rc=$?
+case $rc in
+  0) grep -E -- "$pattern" "$work/out" || true ;;
+  1)
+    if ! grep -q '<no matches>' "$work/err"; then
+      cat "$work/err" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    cat "$work/err" >&2
+    exit 2
+    ;;
+esac
+AVCSEARCH
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/avc_search.sh" testuser@127.0.0.1:/tmp/avc_search.sh
+
+if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines recent"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+fi
 if [ -z "$AVC_DENIALS" ]; then
   echo "[PASS] No AVC denials for fivenines"
 else
@@ -404,6 +460,7 @@ systemd-run --unit="$unit" --wait --collect --quiet \
   -p User=fivenines -p Group=fivenines -p SupplementaryGroups=systemd-journal \
   -p PrivateTmp=true -p ProtectHome=read-only -p UMask=0077 \
   -p Environment=LOG_LEVEL=debug -p Environment=PYTHONUNBUFFERED=1 \
+  -p RuntimeMaxSec=300 \
   -p StandardOutput=truncate:"$out" -p StandardError=journal \
   /opt/fivenines/fivenines_agent --dry-run &
 run_pid=$!
@@ -455,21 +512,35 @@ print("repositories: " + json.dumps(
      for r in repositories]))
 if not repositories:
     problems.append("no repository (dnf repolist)")
+truncated = state.get("truncated") or {}
+for part in ("repositories", "repo_errors", "excluded"):
+    if truncated.get(part) is not False:
+        # dnf 4 leaves out, without a word, a .repo file it cannot read.
+        problems.append("truncated.%s is not false" % part)
 for r in repositories:
     if r.get("loaded") is not True or r.get("has_metadata") is not True:
         problems.append("repository %s not loaded from the cache (dnf -C)" % r.get("id"))
     if not r.get("release_package"):
         problems.append("repository %s without its package (rpm -qf)" % r.get("id"))
+    if not r.get("releasever"):
+        problems.append(
+            "repository %s without its releasever (rpm -q --whatprovides)" % r.get("id"))
 kernel = (state.get("reboot") or {}).get("kernel") or {}
-if not kernel.get("owner"):
+if not (kernel.get("owner") or {}).get("evr"):
     problems.append("no kernel owner (rpm -qf)")
 if not kernel.get("installed"):
     problems.append("no installed kernel (rpm -qa)")
 periodic = state.get("periodic") or {}
 if periodic.get("timer_unit_file_state") is None:
     problems.append("no dnf-makecache.timer state (systemctl show)")
+if periodic.get("service_result") is None:
+    problems.append("no dnf-makecache.service result (systemctl show)")
+# boot_age_s has a /proc fallback, so it does not prove its systemctl show ran;
+# the timer and service reads above are the same command.
 if periodic.get("boot_age_s") is None:
-    problems.append("no boot time (systemctl show)")
+    problems.append("no boot time")
+if state.get("excluded") is None:
+    problems.append("excluded null (dnf.conf, versionlock)")
 if state.get("repo_errors") is None:
     problems.append("repo_errors null (/var/log/dnf.log)")
 for p in problems:
@@ -480,7 +551,8 @@ CHECKER
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/confined_dry_run.sh" "$WORK_DIR/check_dnf_state.py" testuser@127.0.0.1:/tmp/
 
-# An empty audit search proves nothing unless the audit daemon records.
+# An empty audit search proves nothing unless the audit daemon records (the
+# search helper also requires its canary event to be found in the log).
 if vm_sudo "getenforce" | grep -qx Enforcing; then
   echo "[PASS] SELinux is Enforcing"
 else
@@ -494,7 +566,7 @@ else
   exit 1
 fi
 
-CONFINED_TS=$(vm_sudo "date +%H:%M:%S")
+CONFINED_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 CONFINED_RUN=$(vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-confined.out" 2>&1 || true)
 echo "$CONFINED_RUN"
 CONFINED_OK=true
@@ -520,9 +592,10 @@ else
 fi
 # Every AVC since the run started whose source is the agent's domain or names
 # the agent (a child it ran, a file of its own).
-AVC_CONFINED=$(vm_sudo "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts $CONFINED_TS 2>/dev/null" \
-  | grep -E "fivenines|scontext=[^ ]*:${AGENT_DOMAIN:-fivenines_agent_t}:" || true)
-if [ -z "$AVC_CONFINED" ]; then
+if ! AVC_CONFINED=$(vm_sudo "sh /tmp/avc_search.sh 'fivenines|scontext=[^ ]*:${AGENT_DOMAIN:-fivenines_agent_t}:' $CONFINED_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  CONFINED_OK=false
+elif [ -z "$AVC_CONFINED" ]; then
   echo "[PASS] No AVC denial for the agent during the dry run"
 else
   echo "[FAIL] AVC denials for the agent during the dry run:"
@@ -580,8 +653,8 @@ fi
 # ---------------------------------------------------------------
 # ci/test-updater-real.sh in the VM: the full setup (policy module
 # included), an update A->B, a forced rollback, a manual update through the
-# updater and the uninstall, the agent confined as fivenines_agent_t, then no
-# AVC denial for the agent.
+# updater and the uninstall, then no AVC denial for the agent (which runs as
+# unconfined_service_t while the policy module does not confine it, #424).
 echo ""
 echo "=== Test 7: The updater under SELinux Enforcing ==="
 UPDATER_SRC="$WORK_DIR/updater-src"
@@ -595,16 +668,18 @@ tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/updater-src.tar.gz" testuser@127.0.0.1:/tmp/updater-src.tar.gz
 vm_sudo "sh -c 'rm -rf /tmp/updater-src && mkdir /tmp/updater-src && tar -xzf /tmp/updater-src.tar.gz -C /tmp/updater-src'"
-UPDATER_TS=$(vm_sudo "date +%H:%M:%S")
+UPDATER_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz"; then
   echo "[PASS] The updater under SELinux Enforcing"
 else
   echo "[FAIL] The updater under SELinux Enforcing"
-  vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null" || true
+  vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS" || true
   exit 1
 fi
-AVC_UPDATER=$(vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null | grep fivenines" || true)
-if [ -z "$AVC_UPDATER" ]; then
+if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh fivenines $UPDATER_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+elif [ -z "$AVC_UPDATER" ]; then
   echo "[PASS] No AVC denials for the agent during the updates"
 else
   echo "[FAIL] AVC denials during the updates:"

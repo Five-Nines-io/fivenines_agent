@@ -178,7 +178,8 @@ allow fivenines_agent_t self:netlink_route_socket { create bind getattr read wri
 ########################################################################
 # WireGuard netlink read (#144)
 ########################################################################
-# `sudo` changes the Unix credentials, not the SELinux domain. With the
+# What follows holds once the module confines the agent (it does not today,
+# #424). `sudo` changes the Unix credentials, not the SELinux domain. With the
 # execute_no_trans grants above, the `wg` child runs as root but stays confined
 # as fivenines_agent_t, so the kernel evaluates its CAP_NET_ADMIN check and its
 # GENERIC netlink socket against THIS domain. Without both rules the dump is
