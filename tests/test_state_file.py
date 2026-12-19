@@ -547,14 +547,25 @@ def test_a_replaced_token_keeps_its_protected_acl_on_windows(tmp_path):
 # --- the temp file's creation is bounded -------------------------------------
 
 
-def _counting_open(error):
+def _counting_open(error, limit=state_file.TEMP_ATTEMPTS):
+    """os.open that always raises `error`, and fails the test past `limit`
+    calls (a helper back on mkstemp would otherwise loop up to TMP_MAX on
+    Windows, as the CI of #427 did)."""
     calls = []
 
     def fake_open(path, flags, mode=0o777, *args, **kwargs):
         calls.append(path)
+        if len(calls) > limit:
+            raise AssertionError(f"os.open called more than {limit} times")
         raise error
 
     return fake_open, calls
+
+
+def _suffixes(*names):
+    """secrets.token_hex returning `names` in turn."""
+    it = iter(names)
+    return lambda n: next(it)
 
 
 # Value: protects=a write the directory refuses fails at once, on every OS;
@@ -578,32 +589,31 @@ def test_a_refused_create_fails_the_write_at_once(tmp_path, temp_name):
 
 def test_taken_names_are_tried_a_bounded_number_of_times(tmp_path):
     fake_open, calls = _counting_open(FileExistsError(errno.EEXIST, "exists"))
+    names = [f"{i:08x}" for i in range(state_file.TEMP_ATTEMPTS)]
     target = tmp_path / "TOKEN"
-    with patch.object(state_file.os, "open", fake_open), pytest.raises(
-        FileExistsError, match="no free temp file name"
-    ):
+    with patch.object(state_file.os, "open", fake_open), patch.object(
+        state_file.secrets, "token_hex", _suffixes(*names)
+    ), pytest.raises(FileExistsError, match="no free temp file name"):
         state_file.replace_file(str(target), b"new")
-    assert len(calls) == state_file.TEMP_ATTEMPTS
-    assert len(set(calls)) == state_file.TEMP_ATTEMPTS
+    assert [os.path.basename(c) for c in calls] == [
+        ".TOKEN.fivenines-tmp." + n for n in names
+    ]
     assert not target.exists()
 
 
 def test_a_taken_name_is_followed_by_another(tmp_path):
-    real_open = os.open
-    calls = []
-
-    def once_taken(path, flags, mode=0o777, *args, **kwargs):
-        calls.append(path)
-        if len(calls) == 1:
-            raise FileExistsError(errno.EEXIST, "exists")
-        return real_open(path, flags, mode, *args, **kwargs)
-
+    # A real file at the first name: O_EXCL refuses it, it stays as it was,
+    # and the next name is used.
+    taken = tmp_path / ".TOKEN.fivenines-tmp.aaaaaaaa"
+    taken.write_bytes(b"someone else's")
     target = tmp_path / "TOKEN"
-    with patch.object(state_file.os, "open", once_taken):
+    with patch.object(
+        state_file.secrets, "token_hex", _suffixes("aaaaaaaa", "bbbbbbbb")
+    ):
         state_file.replace_file(str(target), b"new")
     assert target.read_bytes() == b"new"
-    assert len(calls) == 2
-    assert os.listdir(tmp_path) == ["TOKEN"]
+    assert taken.read_bytes() == b"someone else's"
+    assert sorted(os.listdir(tmp_path)) == [taken.name, "TOKEN"]
 
 
 # Value: protects=the reason the helper does not use tempfile.mkstemp, kept
@@ -615,7 +625,7 @@ def test_a_taken_name_is_followed_by_another(tmp_path):
 def test_mkstemp_would_retry_a_refused_create_on_windows(tmp_path):
     import tempfile
 
-    fake_open, calls = _counting_open(PermissionError(errno.EACCES, "denied"))
+    fake_open, calls = _counting_open(PermissionError(errno.EACCES, "denied"), 50)
     with patch.object(os, "name", "nt"), patch.object(
         tempfile, "TMP_MAX", 50
     ), patch.object(os, "open", fake_open):
