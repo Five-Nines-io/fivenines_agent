@@ -54,8 +54,22 @@
 
     <SummaryInformation Description="Fivenines Monitoring Agent Installer" />
 
-    <!-- Major upgrade: same UpgradeCode auto-replaces older versions cleanly. -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Fivenines Agent is already installed." />
+    <!-- Major upgrade: same UpgradeCode auto-replaces older versions cleanly.
+         AllowDowngrades: this package also replaces a NEWER release. The
+         Windows updater (auto-update) rolls a broken release back by
+         reinstalling the previous release's MSI, and whether an MSI may
+         replace a newer product is decided by that older MSI's own Upgrade
+         table: a rollback can only ever go to a release built with this
+         attribute, so it ships one release before the updater relies on it.
+         It is a convenience guard, not a security boundary: an administrator
+         could always uninstall and install an older release.
+         fivenines_setup.ps1 and fivenines_update.ps1 still refuse to
+         downgrade unless FIVENINES_ALLOW_DOWNGRADE=1. A downgrade runs like
+         an upgrade (WIX_UPGRADE_DETECTED is set for every version found):
+         StopAgentServiceForUpgrade, then the newer release removed before
+         anything is installed (RemoveExistingProducts right after
+         InstallValidate), then the account step. -->
+    <MajorUpgrade AllowDowngrades="yes" />
 
     <!-- No Restart Manager (#293). At InstallValidate, the Restart Manager
          session of an install registers every file of the package that a

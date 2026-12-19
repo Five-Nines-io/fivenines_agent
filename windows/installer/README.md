@@ -186,10 +186,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `MAJOR.MINOR.PATCH`) to equal the MSI's ProductVersion (a missing fourth
   component read as 0), as `load_release_manifest` does on Linux: every
   earlier release's manifest is genuinely signed too. A ProductVersion that
-  cannot be read is refused on every path, an MSI older than the installed
-  agent too (the MSI's MajorUpgrade refuses it as well), and an installed
-  agent whose DisplayVersion is not a version number unless
-  `FIVENINES_ALLOW_DOWNGRADE=1`. `FIVENINES_AGENT_SHA256` (a pinned digest)
+  cannot be read is refused on every path, and an MSI older than the
+  installed agent, or an installed agent whose DisplayVersion is not a
+  version number, unless `FIVENINES_ALLOW_DOWNGRADE=1`. `FIVENINES_AGENT_SHA256` (a pinned digest)
   and `FIVENINES_SKIP_VERIFY=1` read no manifest and no VERSION.
 - **User rights through the LSA policy API.** `SeServiceLogonRight` is
   granted (`CreateServiceAccount.ps1`) and removed (`fivenines_uninstall.ps1`)
@@ -307,7 +306,13 @@ is CI-verified, not locally-verified). What's solid:
   once it runs as its own account), and
   the package does not use the Restart Manager (`MSIRESTARTMANAGERCONTROL`):
   its end-of-install exclusive open of the files it registered killed the
-  upgraded agent's first start (#293).
+  upgraded agent's first start (#293). From 1.24.8 it carries
+  `AllowDowngrades="yes"`: the package also replaces a newer release, the
+  same way (stop, removal, then the account step), which the Windows
+  updater's rollback needs. An older MSI decides with its own Upgrade
+  table, so only a release built with the attribute can be rolled back to;
+  the Windows E2E downgrades from the next version to this build, and checks
+  that v1.24.7's MSI still refuses to.
 
 What needs verification on the windows-latest runner (T14):
 

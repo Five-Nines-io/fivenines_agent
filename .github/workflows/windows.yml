@@ -1984,7 +1984,7 @@ jobs:
           Assert-Refused "an MSI the manifest does not list" "is not listed" {
             Invoke-Check (New-Release "unlisted-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @($msiName))
           }
-          Assert-Refused "an installed agent newer than the MSI" "refusing to downgrade" {
+          Assert-Refused "an installed agent newer than the MSI" "refusing to downgrade.*FIVENINES_ALLOW_DOWNGRADE=1" {
             Invoke-Check $genuine $true "99.0.0"
           }
           Assert-Refused "an installed agent whose version does not parse" "FIVENINES_ALLOW_DOWNGRADE=1" {
@@ -1993,9 +1993,7 @@ jobs:
           $env:FIVENINES_ALLOW_DOWNGRADE = "1"
           try {
             if ((Invoke-Check $genuine $true "not a version") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept an unparsable installed version" }
-            Assert-Refused "an installed agent newer than the MSI, FIVENINES_ALLOW_DOWNGRADE=1" "refusing to downgrade" {
-              Invoke-Check $genuine $true "99.0.0"
-            }
+            if ((Invoke-Check $genuine $true "99.0.0") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept a downgrade" }
           } finally {
             Remove-Item -LiteralPath Env:FIVENINES_ALLOW_DOWNGRADE
           }
@@ -3175,6 +3173,88 @@ jobs:
             Start-Process msiexec -ArgumentList "/x fivenines-agent-next.msi /qn /l*v uninstall-upgrade-$v.log" -Wait | Out-Null
           }
 
+      # AllowDowngrades: this build replaces the next version as it replaces
+      # an earlier one (the Windows updater's rollback reinstalls the
+      # previous release's MSI over the release it rolls back), by hand with
+      # msiexec, keeping the account, TOKEN and service configuration. An MSI
+      # decides that with its own Upgrade table: v1.24.7's, built with
+      # DowngradeErrorMessage, must still refuse to replace a newer release
+      # and leave it installed and running.
+      - name: Downgrade from the next version keeps the account, TOKEN and service configuration
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cfg = Join-Path $env:ProgramData "fivenines_agent"
+          if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
+          function Invoke-Msi($Arguments) {
+            return (Start-Process msiexec -ArgumentList $Arguments -Wait -PassThru).ExitCode
+          }
+          function Get-Products {
+            return @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+                     Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
+          }
+          function Wait-Running($Label) {
+            for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
+            if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the service did not reach Running after $Label" }
+          }
+          function Get-ServiceState {
+            $key = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent"
+            return "Start={0} Delayed={1} Privileges={2} ObjectName={3}" -f [int]$key.Start, [int]$key.DelayedAutostart, (@($key.RequiredPrivileges) -join ","), $key.ObjectName
+          }
+          $token = "ci-downgrade-$(Get-Random)"
+          $code = Invoke-Msi "/i fivenines-agent-next.msi TOKEN=$token /qn /l*v downgrade-next.log"
+          if ($code -ne 0) { throw "installing the next version failed: $code" }
+          Wait-Running "the next version's install"
+          $nextVersion = (Get-Products)[0].DisplayVersion
+          $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
+          $before = Get-ServiceState
+          Write-Host "next version $($nextVersion): $before"
+
+          # v1.24.7 (downloaded by the upgrade step above) refuses.
+          $code = Invoke-Msi "/i old-1.24.7.msi TOKEN=$token /qn /l*v downgrade-refused-1.24.7.log"
+          $products = Get-Products
+          Write-Host "v1.24.7 over $($nextVersion): exit $code, installed: $(($products | ForEach-Object { $_.DisplayVersion }) -join ', ')"
+          if ($code -eq 0 -or $products.Count -ne 1 -or $products[0].DisplayVersion -ne $nextVersion) {
+            throw "v1.24.7's MSI did not refuse to replace $nextVersion"
+          }
+          if (-not (Select-String -LiteralPath downgrade-refused-1.24.7.log -Pattern "A newer version of Fivenines Agent is already installed" -Quiet)) {
+            throw "v1.24.7's refusal is not its downgrade message (see downgrade-refused-1.24.7.log)"
+          }
+          Wait-Running "v1.24.7's refused downgrade"
+          if ((Get-ServiceState) -ne $before) { throw "v1.24.7's refused downgrade changed the service: $(Get-ServiceState)" }
+
+          # This build replaces it.
+          $since = Get-Date
+          $code = Invoke-Msi "/i fivenines-agent.msi TOKEN=$token /qn /l*v downgrade.log"
+          if ($code -ne 0) { throw "the downgrade from $nextVersion failed: $code (see downgrade.log)" }
+          $products = Get-Products
+          Invoke-Expression ([regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function Get-MsiProperty \{.*?^\}").Value)
+          $msiVersion = [string](Get-MsiProperty -MsiPath (Resolve-Path fivenines-agent.msi).Path -Name "ProductVersion")
+          if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $msiVersion) {
+            throw ("expected the downgrade to leave {0} alone installed, found: {1}" -f $msiVersion, (($products | ForEach-Object { $_.DisplayVersion }) -join ", "))
+          }
+          if (-not (Select-String -LiteralPath downgrade.log -Pattern "fivenines-agent: Stopped" -Quiet)) {
+            throw "the downgrade did not run StopAgentServiceForUpgrade (see downgrade.log)"
+          }
+          Wait-Running "the downgrade"
+          $after = Get-ServiceState
+          Write-Host "downgraded to $($msiVersion): $after"
+          if ($after -ne $before) { throw "the downgrade changed the service: $before -> $after" }
+          if ((Get-LocalUser -Name "fivenines-agent").SID.Value -ne $sid) { throw "the downgrade replaced the account" }
+          $tokenPath = Join-Path $cfg "TOKEN"
+          if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the downgrade did not keep TOKEN" }
+          if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the downgrade" }
+          $first = (Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId
+          Start-Sleep -Seconds 20
+          $stops = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = 7031, 7034; StartTime = $since } -ErrorAction SilentlyContinue |
+                     Where-Object { @("Fivenines Monitoring Agent", "fivenines-agent") -contains $_.Properties[0].Value })
+          if ((Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId -ne $first -or $stops.Count -ne 0) {
+            throw "the downgraded agent did not keep running on one process"
+          }
+          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-downgrade.log" -Wait | Out-Null
+          if ((Get-Products).Count -ne 0) { throw "the downgraded agent did not uninstall" }
+
       - name: Cleanup service account
         if: always()
         shell: pwsh
@@ -3201,6 +3281,8 @@ jobs:
             upgrade-old-*.log
             upgrade-*.log
             uninstall-upgrade-*.log
+            downgrade*.log
+            uninstall-downgrade.log
             ${{ runner.temp }}/mock-api/requests.jsonl
           retention-days: 7
           if-no-files-found: ignore
