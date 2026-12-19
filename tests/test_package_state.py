@@ -727,3 +727,67 @@ def test_os_release_is_read_once_for_dnf_and_yum(monkeypatch):
     monkeypatch.setattr(yum_state, "_which", lambda name: "/usr/bin/" + name)
     assert package_state.choose({"dnf": True, "yum": True}) == ("yum", 3)
     assert reads == [1]
+
+
+def test_yum_turned_on_during_a_dnf_asked_read_drops_its_unavailable(host, monkeypatch):
+    """p3/outside-voice#3: a read chosen under `dnf` alone on a yum host
+    decides the unavailable naming yum; the config turns `yum` on while it
+    runs (dnf kept, so the key check alone passes), and the latest config
+    now chooses the yum reader: the stale unavailable, which would clear
+    what the server stored, is dropped (the wake re-reads)."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    seen = []
+
+    def detect(osr):
+        if not seen:
+            seen.append(1)
+            w.update({"dnf": True, "yum": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    # The wake's read is the yum reader's.
+    assert package_state.choose(w._config) == ("yum", 3)
+
+
+def test_an_unavailable_posts_only_when_the_latest_config_chooses_its_reader(
+    host, monkeypatch
+):
+    """The same race without a wake (the yum key already on in the latest
+    config, its update before the read began): the latest config's choice is
+    checked too."""
+    w = worker()
+    w.update({"dnf": True, "yum": True}, False)
+    host.update(dnf=("yum", None))
+    assert w.message({"dnf": True}, True) is None
+    w.update({"dnf": True}, False)
+    assert w.message({"dnf": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }
+
+
+def test_a_read_during_which_a_wake_landed_drops_its_unavailable(host, monkeypatch):
+    """A config wake during the read (switched off and on again) drops the
+    unavailable even when the latest config chooses the same reader: the
+    wake reads again at once."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    seen = []
+
+    def detect(osr):
+        if not seen:
+            seen.append(1)
+            w.update({}, False)
+            w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    assert w.message({"dnf": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }

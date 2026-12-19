@@ -183,7 +183,21 @@ class PackageStateWorker(AptStateWorker):
             latest = self._config
         return not self._stop_event.is_set() and asked(latest)
 
+    def _same_reader(self, choice, wakes):
+        """False when a config wake landed during the read (the wake reads
+        again) or the latest config chooses another reader: a stale
+        unavailable would clear what the server stored."""
+        with self._lock:
+            latest = self._config
+            woken = self._wakes != wakes
+        if woken:
+            return False
+        now = choose(latest)
+        return now is not None and _reader_of(now) == _reader_of(choice)
+
     def message(self, config, journal_readable):
+        with self._lock:
+            wakes = self._wakes
         choice = choose(config)
         if choice is None:
             return None
@@ -200,6 +214,8 @@ class PackageStateWorker(AptStateWorker):
             # stored). A manager is named only under `dnf` (A1), or under
             # `yum` with its reason (Y20).
             if not self._still_asked(_asked(detail)):
+                return None
+            if not self._same_reader(choice, wakes):
                 return None
             return self._unavailable(_unavailable_message(detail))
         if kind == "error":
