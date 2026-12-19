@@ -2483,12 +2483,14 @@ STATE_FILE_MAX=16777216
 # installation's two directories, and all a move removes from them: a
 # directory FIVENINES_INSTALL_DIR or FIVENINES_CONFIG_DIR pointed at keeps
 # every other file. The agent directories (fivenines-agent-*, the update's
-# .old backup among them) and the agent's temporary files (sudo_refusals.*,
+# .old backup among them, and the user updater's releases/ and updater/:
+# its state belongs to the installation and never moves) and the agent's
+# temporary files (sudo_refusals.*,
 # and .update_request, .progress and .acked followed by .fivenines-tmp. and
 # mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # The longest one as_user call may take, in seconds. The user controls the
@@ -2635,15 +2637,22 @@ end_pending_as_user() {
 # shellcheck disable=SC2016
 OWN_AGENTS_FN='agent_exe() {
   readlink "$1/exe" 2> /dev/null && return 0
-  [ "$(cat "$1/comm" 2> /dev/null)" = "fivenines-agent" ] || return 1
+  case "$(cat "$1/comm" 2> /dev/null)" in
+    fivenines-agent | current) ;;
+    *) return 1 ;;
+  esac
   own_arg0=$(tr "\000" "\n" 2> /dev/null < "$1/cmdline" | head -n 1)
   case "$own_arg0" in
     /*/*) ;;
     *) return 1 ;;
   esac
   own_dir=$(cd "${own_arg0%/*}" 2> /dev/null && pwd -P) || return 1
+  own_path="$own_dir/${own_arg0##*/}"
+  if [ -L "$own_path" ]; then
+    own_path=$(readlink -f "$own_path" 2> /dev/null) || return 1
+  fi
   [ -O "$1" ] || return 1
-  printf "%s\n" "$own_dir/${own_arg0##*/}"
+  printf "%s\n" "$own_path"
 }
 own_agents() {
   own_home=$(cd "$1" 2> /dev/null && pwd -P) || return 0
@@ -2651,7 +2660,8 @@ own_agents() {
     [ -O "$own_proc" ] || continue
     own_exe=$(agent_exe "$own_proc") || continue
     case "$own_exe" in
-      "$own_home"/fivenines-agent-*/fivenines-agent-*) printf "%s\n" "${own_proc#/proc/}" ;;
+      "$own_home"/fivenines-agent-*/fivenines-agent-* | "$own_home"/releases/*/fivenines-agent-*/fivenines-agent-*)
+        printf "%s\n" "${own_proc#/proc/}" ;;
     esac
   done
 }
@@ -2726,6 +2736,11 @@ preflight_user_takeover() {
       && grep -qxF "export CONFIG_DIR=\"$1\"" "$2/start.sh"' "$USER_CONFIG_DIR" "$USER_INSTALL_DIR"; then
     exit_with_contact "No user-level installation of $FROM_USER_NAME found in $USER_INSTALL_DIR with its config in $USER_CONFIG_DIR (a TOKEN, and a start.sh naming that config directory). If it was installed with FIVENINES_INSTALL_DIR or FIVENINES_CONFIG_DIR, pass the same values: sudo FIVENINES_INSTALL_DIR=... FIVENINES_CONFIG_DIR=... bash fivenines_setup.sh --from-user"
   fi
+  # An update of the installation running (its updater, or an installer):
+  # it could start the agent again after the move stopped it.
+  if user_update_running; then
+    exit_with_contact "An update of the user-level installation of $FROM_USER_NAME is running ($USER_INSTALL_DIR/updater.lock): re-run once it ended (a few minutes). Nothing was changed."
+  fi
   # Another agent of this user with this config directory, run from anywhere
   # but this installation (a second user-level installation, made with
   # another FIVENINES_INSTALL_DIR): the move stops only this one, and that one
@@ -2754,7 +2769,7 @@ preflight_user_takeover() {
       esac
       if [ -n "$here" ]; then
         case "$exe" in
-          "$here"/fivenines-agent-*/fivenines-agent-*) continue ;;
+          "$here"/fivenines-agent-*/fivenines-agent-* | "$here"/releases/*/fivenines-agent-*/fivenines-agent-*) continue ;;
         esac
       fi
       if envs=$(tr "\0" "\n" 2> /dev/null < "$proc/environ"); then
@@ -2763,6 +2778,9 @@ preflight_user_takeover() {
         [ "$(cd "$cfg" 2> /dev/null && pwd -P)" = "$want" ] || continue
       else
         inst=${exe%/fivenines-agent-*/fivenines-agent-*}
+        case "$inst" in
+          */releases/*) inst=${inst%/releases/*} ;;
+        esac
         cfg=$(sed -n "s/^export CONFIG_DIR=\"\(.*\)\"\$/\1/p" "$inst/start.sh" 2> /dev/null | head -n 1)
         if [ -n "$cfg" ]; then
           [ "$(cd "$cfg" 2> /dev/null && pwd -P)" = "$want" ] || continue
@@ -2936,6 +2954,26 @@ start_spellings() {
         START_SPELLING_3="\$HOME/$start_rel/start.sh"
         START_SPELLING_4="\${HOME}/$start_rel/start.sh"
     fi
+}
+
+# The user updater's lock (<install>/updater.lock, a link naming its
+# holder's PID and start time): held by a live process, an update of the
+# installation runs (the updater its agent started, or an installer), which
+# could start the agent again after the move stopped it. Run as the user.
+# shellcheck disable=SC2016
+USER_LOCK_HELD_FN='user_lock_held() {
+  ulh=$(readlink "$1/updater.lock" 2> /dev/null) || return 1
+  ulh_pid=${ulh%%:*}
+  case "$ulh_pid" in
+    "" | *[!0-9]*) return 1 ;;
+  esac
+  [ "$(sed "s/.*) //" "/proc/$ulh_pid/stat" 2> /dev/null | cut -d" " -f20)" = "${ulh#*:}" ]
+}
+'
+
+user_update_running() {
+  # shellcheck disable=SC2016
+  as_user "$USER_LOCK_HELD_FN"'user_lock_held "$1"' "$USER_INSTALL_DIR" > /dev/null 2>&1
 }
 
 # stop.sh first (it kills the PID it recorded), then any agent still running
@@ -3316,7 +3354,7 @@ remove_user_installation() {
     for name in $3; do
       rm -f -- "${1:?}/${name:?}" || rc=1
     done
-    for agent_dir in "$1"/fivenines-agent-*; do
+    for agent_dir in "$1"/fivenines-agent-* "$1/releases" "$1/updater"; do
       if [ -d "$agent_dir" ] && [ ! -L "$agent_dir" ]; then
         rm -rf -- "${agent_dir:?}" || rc=1
       fi
@@ -3794,6 +3832,12 @@ if [ "$FROM_USER" = "1" ]; then
       # (#316).
       TAKEOVER_ROLLBACK=1
       exit_with_contact "Could not stop the user-level agent of $FROM_USER_NAME, so nothing was moved."
+    fi
+    # The agent may have started its updater just before it stopped: that
+    # one would start it again.
+    if user_update_running; then
+      TAKEOVER_ROLLBACK=1
+      exit_with_contact "An update of the user-level installation of $FROM_USER_NAME started meanwhile, so nothing was moved: re-run once it ended (a few minutes)."
     fi
   else
     print_warning "Skipping the user-level agent stop (test mode)"

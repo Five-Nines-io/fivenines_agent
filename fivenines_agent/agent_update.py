@@ -19,6 +19,14 @@ The agent decides nothing, downloads nothing and runs nothing for an update
   of one installation never run at once (I6), whatever started them.
 - The `agent_update` payload block, built each tick from the updater's
   status file (root-written), null when no updater is installed.
+- A user installation (fivenines_setup_user.sh) has no root updater: its
+  updater is `<install dir>/fivenines_updater.sh`, run as the user, and
+  nothing but the agent starts it (no timer, no path unit). The agent starts
+  it, detached in a session of its own, when it writes a new request, and
+  at its first loop pass, then hourly, while a request is there or the
+  updater's journal is open (a run killed mid-way is reconciled by the next
+  agent's start). The updater stops the agent with stop.sh and starts the
+  new one with start.sh; the agent itself still decides nothing.
 
 Every file the agent writes here goes through a temp file of its own and
 os.replace, owner-only (the config-dir state file pattern). Nothing here is
@@ -30,12 +38,15 @@ import errno
 import os
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir, is_windows, restrict_to_owner
+from fivenines_agent.subprocess_utils import get_clean_env
 
 # The release grammar the server sends and the updater accepts: X.Y.Z, each
 # part 0 or 1-4 digits without a leading zero. Never a pre-release.
@@ -64,9 +75,36 @@ MAX_STATUS_BYTES = 4096
 # Where each system updater keeps its status (design, "Files and ownership"
 # and "Windows updater"). Only an agent using the installation's default
 # config directory reads it: a user installation (its own CONFIG_DIR) has no
-# system updater of its own, and the Linux directory is root:fivenines 0750.
+# system updater of its own (it reads its user updater's, status_path), and
+# the Linux directory is root:fivenines 0750.
 LINUX_STATUS_PATH = "/var/lib/fivenines-updater/status"
 LINUX_DEFAULT_CONFIG_DIR = "/etc/fivenines_agent"
+
+# A user installation's updater: its script and start.sh beside the agent's
+# trees, its state (status, journal) in a directory of its own, its output
+# appended to a log the agent rotates.
+USER_UPDATER_SCRIPT = "fivenines_updater.sh"
+USER_START_SCRIPT = "start.sh"
+USER_STATE_DIR = "updater"
+USER_STATUS_FILE = "status"
+USER_JOURNAL_FILE = "journal"
+USER_UPDATER_LOG = "updater.log"
+USER_UPDATER_LOG_MAX = 1024 * 1024
+# The updater's journal is a few key=value lines.
+MAX_JOURNAL_BYTES = 4096
+# Journal phases of a transaction still open (the updater's reconcile
+# resumes or rolls it back); committed and rolled_back are open until their
+# records are written (finished=1).
+OPEN_PHASES = ("staged", "switching", "restarted", "rolling_back")
+FINISHING_PHASES = ("committed", "rolled_back")
+# How often the agent looks for work for the user updater (a request still
+# there, an open journal), and the least time between two starts of it.
+USER_UPDATER_RECHECK = 3600
+USER_UPDATER_GAP = 60
+# PyInstaller's own variables: inherited, they would make the new release's
+# bootloader treat itself as a child of this one (and look for this one's
+# files); dropped, and its environment reset asked for.
+_PYINSTALLER_PREFIXES = ("_PYI_", "_MEIPASS")
 
 UPDATER_KINDS = ("systemd", "openrc", "user", "windows")
 RESULTS = (
@@ -259,17 +297,17 @@ class UpdateRequest:
             return ""
 
     def apply(self, config):
-        """Write or remove the request for this config. A config the server
-        never sent (the agent's defaults before the first fetch) changes
-        nothing."""
+        """Write or remove the request for this config; True when a new
+        request was written. A config the server never sent (the agent's
+        defaults before the first fetch) changes nothing."""
         if not isinstance(config, dict) or config.get("enabled") is None:
-            return
+            return False
         wanted = self.content_for(config.get("agent_update"))
         if not self._known:
             self._current = self._read_current()
             self._known = True
         if wanted == self._current:
-            return
+            return False
         if wanted is None:
             done = _remove(self.path)
         else:
@@ -278,6 +316,7 @@ class UpdateRequest:
                 log(f"agent_update: requested {wanted.splitlines()[0]}", "info")
         if done:
             self._current = wanted
+        return done and wanted is not None
 
 
 class HealthRecords:
@@ -325,12 +364,160 @@ class HealthRecords:
             write_state_file(self.acked_path, "\n".join(lines) + "\n")
 
 
-def status_path(directory=None):
+def _owned(path, uid, kind):
+    """Is `path` itself (never followed) of type `kind` and `uid`'s?"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return kind(st.st_mode) and st.st_uid == uid
+
+
+def _is_user_install(directory):
+    """Is `directory` a user installation of this process's user: a
+    directory of theirs holding their fivenines_updater.sh and start.sh?"""
+    uid = os.getuid()
+    return _owned(directory, uid, stat.S_ISDIR) and all(
+        _owned(os.path.join(directory, name), uid, stat.S_ISREG)
+        for name in (USER_UPDATER_SCRIPT, USER_START_SCRIPT)
+    )
+
+
+def user_install_dir(executable=None):
+    """The user installation this agent runs from, or None.
+
+    Found from the binary itself (resolved: start.sh runs it through the
+    `current` link): `<install>/releases/<dir>/<binary>/<binary>`, or the
+    layout before the user updater, `<install>/<binary>/<binary>`. Never on
+    Windows nor from source (only a release binary runs from an
+    installation), and only a directory of this user's holding their
+    updater and start.sh: a system installation's are root's.
+    """
+    if is_windows() or (executable is None and not getattr(sys, "frozen", False)):
+        return None
+    tree = os.path.dirname(os.path.dirname(os.path.realpath(executable or sys.executable)))
+    candidates = [tree]
+    if os.path.basename(os.path.dirname(tree)) == "releases":
+        candidates.insert(0, os.path.dirname(os.path.dirname(tree)))
+    for candidate in candidates:
+        if _is_user_install(candidate):
+            return candidate
+    return None
+
+
+def user_journal_open(install):
+    """Is the user updater's journal in `install` open (a transaction its
+    reconcile must resume, roll back or finish)? An unreadable journal is
+    left to the updater, which reads it as its own."""
+    path = os.path.join(install, USER_STATE_DIR, USER_JOURNAL_FILE)
+    try:
+        values = _parse_lines(_read_bounded(path, MAX_JOURNAL_BYTES))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    phase = values.get("phase")
+    if phase in OPEN_PHASES:
+        return True
+    return phase in FINISHING_PHASES and values.get("finished") != "1"
+
+
+class UserUpdater:
+    """Starts a user installation's updater (`--once`), detached.
+
+    When asked (a new request written), and when the hourly look finds work
+    (a request still there, an open journal; the first look is at the
+    agent's first loop pass, so a run killed mid-way is reconciled at the
+    next start). Never while the one started last still runs, nor twice
+    within USER_UPDATER_GAP seconds. The updater takes its own lock and
+    decides everything; the agent only starts it.
+    """
+
+    def __init__(self, install, request_path, clock=time.monotonic):
+        self.install = install
+        self.request_path = request_path
+        self.script = os.path.join(install, USER_UPDATER_SCRIPT)
+        self.log_path = os.path.join(install, USER_UPDATER_LOG)
+        self._clock = clock
+        self._child = None
+        self._wanted = False
+        self._looked_at = None
+        self._started_at = None
+
+    def _has_work(self):
+        return os.path.lexists(self.request_path) or user_journal_open(self.install)
+
+    def poll(self, request_written=False):
+        """One look, each loop pass; True when the updater was started."""
+        now = self._clock()
+        if request_written:
+            self._wanted = True
+        if self._looked_at is None or now - self._looked_at >= USER_UPDATER_RECHECK:
+            self._looked_at = now
+            if self._has_work():
+                self._wanted = True
+        if not self._wanted:
+            return False
+        if self._child is not None:
+            if self._child.poll() is None:
+                return False
+            self._child = None
+        if self._started_at is not None and now - self._started_at < USER_UPDATER_GAP:
+            return False
+        self._started_at = now
+        if not self._start():
+            return False
+        self._wanted = False
+        return True
+
+    def _open_log(self):
+        """The updater's log, appended to (rotated once past its size)."""
+        with contextlib.suppress(OSError):
+            if os.lstat(self.log_path).st_size > USER_UPDATER_LOG_MAX:
+                os.replace(self.log_path, self.log_path + ".1")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        return os.open(self.log_path, flags, 0o600)
+
+    def _start(self):
+        env = get_clean_env()
+        for key in [k for k in env if k.startswith(_PYINSTALLER_PREFIXES)]:
+            del env[key]
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        try:
+            log_fd = self._open_log()
+        except OSError as e:
+            log(f"agent_update: cannot open {self.log_path}: {e}", "error")
+            return False
+        try:
+            # A session of its own: the updater stops this agent, and must
+            # outlive it. No terminal, no input.
+            self._child = subprocess.Popen(
+                ["/bin/sh", self.script, "--once"],
+                cwd=self.install,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fd,
+                stderr=log_fd,
+                close_fds=True,
+                start_new_session=True,
+            )
+        except OSError as e:
+            log(f"agent_update: cannot start the updater: {e}", "error")
+            return False
+        finally:
+            os.close(log_fd)
+        log("agent_update: started the updater", "info")
+        return True
+
+
+def status_path(directory=None, install=None):
     """The updater status file the agent of config directory `directory`
     (default: config_dir()) reads, or None (no updater can serve this
     installation). Both sides resolved (realpath), so a trailing slash, a
     `..` or a symbolic link never decides which installation the root
-    updater's status is reported for."""
+    updater's status is reported for. A user installation (`install`, see
+    user_install_dir) reads its own updater's."""
     directory = os.path.realpath(directory or config_dir())
     if is_windows():
         program_data = os.environ.get("ProgramData", r"C:\ProgramData")
@@ -338,9 +525,11 @@ def status_path(directory=None):
         if os.path.normcase(directory) != os.path.normcase(default):
             return None
         return os.path.join(program_data, "fivenines_updater", "status")
-    if directory != os.path.realpath(LINUX_DEFAULT_CONFIG_DIR):
-        return None
-    return LINUX_STATUS_PATH
+    if directory == os.path.realpath(LINUX_DEFAULT_CONFIG_DIR):
+        return LINUX_STATUS_PATH
+    if install is not None:
+        return os.path.join(install, USER_STATE_DIR, USER_STATUS_FILE)
+    return None
 
 
 def _version_or_none(value):
@@ -371,7 +560,7 @@ def _error_block(error):
     }
 
 
-def updater_status(path=None, now=None, directory=None):
+def updater_status(path=None, now=None, directory=None, install=None):
     """The `agent_update` payload block, from the updater's status file.
 
     None when no updater is installed (no status file): the server never
@@ -380,7 +569,7 @@ def updater_status(path=None, now=None, directory=None):
     too_large, malformed) and `enabled` false, so the server sends no target
     and can say why.
     """
-    path = path if path is not None else status_path(directory)
+    path = path if path is not None else status_path(directory, install)
     if path is None:
         return None
     now = time.time() if now is None else now

@@ -36,6 +36,24 @@
 #   fivenines_updater.sh --status         print the status the agent reports
 #   fivenines_updater.sh --install-tarball FILE [--version X] [--no-service] [--lock-held]
 #                                         install a tarball an installer verified
+#
+# User mode. The same script, installed by fivenines_setup_user.sh as
+# <install dir>/fivenines_updater.sh beside the installation's start.sh,
+# runs as the user who owns that installation (detect_user_mode: the
+# directory it runs from holds a start.sh, and is that user's). There is no
+# privilege boundary there (agent, files and updater are the user's), so
+# the rules that keep root away from the agent account's files have nothing
+# to guard; everything else is the same: one signed manifest, the
+# high-water mark, the failed set, the journal and its reconcile, the
+# health window and the rollback. Releases unpack to <install
+# dir>/releases/<X.Y.Z>-<sha12>/, <install dir>/current is the launcher
+# start.sh runs, the state is in <install dir>/updater (0700), the local
+# veto in <install dir>/updater.conf, the lock is <install
+# dir>/updater.lock. Nothing restarts a user agent and no timer starts this
+# script: the agent starts it (detached, in a session of its own) when the
+# server's request changes and at its start when a journal is open; the
+# agent is stopped with stop.sh, its processes waited for by /proc (then
+# killed), and started with start.sh. --loop does not run in user mode.
 
 # Constants. Nothing here is read from the environment: a test changes them
 # in a copy of this file, as it does the embedded key.
@@ -92,10 +110,21 @@ DOWNLOAD_BACKOFF_MAX=21600
 LOOP_SLEEP=60
 LOOP_PERIOD=3600
 SMOKE_TIMEOUT=120
+# User mode: how long a stopped agent may take to exit before it is killed,
+# and how long a health window waits once no agent of the installation runs
+# (nothing restarts one: it crashed).
+USER_STOP_WAIT=60
+USER_GONE_GRACE=20
 
+# The PATH the caller ran this with: in user mode, start.sh starts the agent
+# with it (the user's own tools: the agent finds docker, smartctl... as
+# before the update). Root's runs never use it.
+INHERITED_PATH="${PATH:-}"
 PATH="$SAFE_PATH"
 export PATH
 umask 022
+USER_MODE=0
+OWNER_UID=0
 
 # ---------------------------------------------------------------------------
 # Output. The shared helpers below print through print_*.
@@ -641,7 +670,7 @@ state_write() {
         rm -f "$sw_tmp"
         return 1
     fi
-    if [ "${4:-}" = "group" ]; then
+    if [ "${4:-}" = "group" ] && [ "$USER_MODE" != "1" ]; then
         chgrp "$AGENT_GID" "$sw_tmp" 2> /dev/null || true
     fi
     sync
@@ -747,7 +776,7 @@ committed_dir_of() {
     committed_dirs | while IFS= read -r cdo; do
         if [ "$(version_of_dir "$cdo")" = "$1" ] && [ -d "${RELEASES_DIR}/${cdo}" ] \
             && [ ! -L "${RELEASES_DIR}/${cdo}" ] \
-            && [ -z "$(find "${RELEASES_DIR}/${cdo}" ! -user 0 -print 2> /dev/null | head -n 1)" ]; then
+            && [ -z "$(find "${RELEASES_DIR}/${cdo}" ! -user "$OWNER_UID" -print 2> /dev/null | head -n 1)" ]; then
             printf '%s\n' "$cdo"
         fi
     done | tail -n 1
@@ -839,7 +868,7 @@ live_target() {
 # No launcher yet, but the installer moved the single binary of the oldest
 # releases aside (install_updater_files): there is something to roll back to.
 legacy_launcher() {
-    [ ! -e "$LAUNCHER" ] && [ ! -L "$LAUNCHER" ] \
+    [ "$USER_MODE" != "1" ] && [ ! -e "$LAUNCHER" ] && [ ! -L "$LAUNCHER" ] \
         && [ -f "$LEGACY_LAUNCHER" ] && [ ! -L "$LEGACY_LAUNCHER" ]
 }
 
@@ -866,11 +895,23 @@ live_version() {
         return 0
     fi
     lv_rec="${INSTALL_DIR}/release_version"
-    if [ -f "$lv_rec" ] && [ ! -L "$lv_rec" ] && root_only_path "$lv_rec"; then
+    if [ -f "$lv_rec" ] && [ ! -L "$lv_rec" ] && owner_only_path "$lv_rec"; then
         lv_v=$(head -n 1 "$lv_rec" 2> /dev/null | tr -d '\r')
         if valid_version "$lv_v"; then
             printf '%s' "$lv_v"
         fi
+    fi
+}
+
+# A file the installation's owner alone can change: root's alone (the
+# system), or in user mode the user's, writable by no other account (a
+# group write is the user's own group's on the distributions whose umask
+# makes it so, as it already is for the agent binary).
+owner_only_path() {
+    if [ "$USER_MODE" = "1" ]; then
+        [ -n "$(find "$1" -prune -user "$OWNER_UID" ! -perm -002 2> /dev/null)" ]
+    else
+        root_only_path "$1"
     fi
 }
 
@@ -898,6 +939,14 @@ as_agent() {
         "") pick_as_agent ;;
     esac
     case "$AS_AGENT_WITH" in
+        user)
+            # User mode: already the agent's account. The environment the
+            # agent's own checks need only (its config directory: the
+            # import check loads its .env).
+            # shellcheck disable=SC2086 # setsid, or nothing
+            env -i PATH="$SAFE_PATH" HOME="${HOME:-$INSTALL_DIR}" CONFIG_DIR="$AGENT_CONFIG_DIR" LC_ALL=C \
+                $AS_AGENT_SETSID "$@" < /dev/null
+            ;;
         setpriv)
             # shellcheck disable=SC2086 # setsid, or nothing
             env -i PATH="$SAFE_PATH" HOME="$INSTALL_DIR" LC_ALL=C $AS_AGENT_SETSID \
@@ -925,7 +974,9 @@ pick_as_agent() {
     if command -v setsid > /dev/null 2>&1; then
         AS_AGENT_SETSID=setsid
     fi
-    if setpriv --help 2>&1 | grep -q -- --reuid; then
+    if [ "$USER_MODE" = "1" ]; then
+        AS_AGENT_WITH=user
+    elif setpriv --help 2>&1 | grep -q -- --reuid; then
         AS_AGENT_WITH=setpriv
     elif chroot --help 2>&1 | grep -q -- --userspec; then
         AS_AGENT_WITH=chroot
@@ -1063,7 +1114,12 @@ read_request() {
 # The init system.
 
 detect_init() {
-    if [ -d /run/systemd/system ] && command -v systemctl > /dev/null 2>&1; then
+    if [ "$USER_MODE" = "1" ]; then
+        # start.sh and stop.sh, nothing else (no unit, no service).
+        INIT=user
+        AGENT_UNIT=""
+        RELEASE_UNIT=""
+    elif [ -d /run/systemd/system ] && command -v systemctl > /dev/null 2>&1; then
         INIT=systemd
         AGENT_UNIT="${SYSTEMD_DIR}/fivenines-agent.service"
         RELEASE_UNIT=fivenines-agent.service
@@ -1093,7 +1149,7 @@ detect_init() {
 restart_agent() {
     case "$INIT" in
         systemd) systemctl daemon-reload ;;
-        openrc) ;;
+        openrc | user) ;;
         *) return 0 ;;
     esac
     ra_rc=0
@@ -1102,10 +1158,18 @@ restart_agent() {
     # with the agent stopped.
     trap 'ra_signal=1' INT TERM HUP PIPE
     if stop_agent; then
-        refresh_pve_ceph_conf || ra_rc=2
+        if [ "$INIT" != "user" ]; then
+            refresh_pve_ceph_conf || ra_rc=2
+        fi
         if ! start_agent && [ "$ra_rc" = "0" ]; then
             ra_rc=1
         fi
+    elif [ "$INIT" = "user" ]; then
+        # Killed and still there (stuck in the kernel): started all the
+        # same, the new agent waits for its agent.lock (LOCK_WAIT) and runs
+        # once the old one is gone, never beside it.
+        log "the agent did not exit, even killed: started, it waits for the old one"
+        start_agent || ra_rc=1
     else
         log "the agent service did not stop: restarted, the copy of the Proxmox VE Ceph configuration left as it is"
         case "$INIT" in
@@ -1129,6 +1193,7 @@ restart_agent() {
 # its status (3) says so.
 stop_agent() {
     case "$INIT" in
+        user) stop_user_agent ;;
         systemd) systemctl stop fivenines-agent.service ;;
         openrc)
             rc-service fivenines-agent stop > /dev/null 2>&1 && return 0
@@ -1141,10 +1206,123 @@ stop_agent() {
 
 start_agent() {
     case "$INIT" in
+        user) start_user_agent ;;
         systemd) systemctl start fivenines-agent.service ;;
         openrc) rc-service fivenines-agent start > /dev/null 2>&1 ;;
         *) return 1 ;;
     esac
+}
+
+# The PIDs of this user's processes that run an agent binary of the
+# installation in $1: <install>/releases/<dir>/<binary>/<binary>, or the
+# layout before the user updater, <install>/<binary>/<binary> (an update's
+# <binary>.old included), each one directory deep, by /proc/PID/exe as the
+# kernel writes it (no link in it, " (deleted)" once replaced) under $1
+# resolved. Never by a command line, which any process can make look like
+# the agent's. A process started under another group (newgrp, sg) hides its
+# exe link from its own user: for one named like the agent (comm: the
+# binary's name, or current, the link start.sh runs) its command line's
+# first word stands in, resolved, its owner checked again after the read.
+# Identical in the user installers and the updater (ci/build-scripts.sh).
+# test -O: dash, bash and BusyBox ash all have it.
+# shellcheck disable=SC3067
+installation_agents() {
+    ia_home=$(cd "$1" 2> /dev/null && pwd -P) || return 0
+    for ia_proc in /proc/[0-9]*; do
+        [ -O "$ia_proc" ] || continue
+        if ! ia_exe=$(readlink "${ia_proc}/exe" 2> /dev/null); then
+            case "$(cat "${ia_proc}/comm" 2> /dev/null)" in
+                fivenines-agent | current) ;;
+                *) continue ;;
+            esac
+            ia_arg0=$(tr '\000' '\n' 2> /dev/null < "${ia_proc}/cmdline" | head -n 1)
+            case "$ia_arg0" in
+                /*/*) ;;
+                *) continue ;;
+            esac
+            ia_exe=$(readlink -f "$ia_arg0" 2> /dev/null) || continue
+            [ -O "$ia_proc" ] || continue
+        fi
+        is_installation_exe "$ia_home" "${ia_exe% (deleted)}" || continue
+        printf '%s\n' "${ia_proc#/proc/}"
+    done
+}
+
+# Whether $2, a binary's resolved path, is an agent binary of the
+# installation in $1 (resolved): <install>/releases/<dir>/<binary>/<binary>
+# or <install>/<binary>/<binary>, each one directory deep, so an
+# installation nested in this one, or a sibling sharing its prefix, is not.
+is_installation_exe() {
+    iie_rel=${2#"$1"/}
+    [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
+    case "$iie_rel" in
+        releases/*/*/*/*) return 1 ;;
+        releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
+        */*/*) return 1 ;;
+        fivenines-agent-*/fivenines-agent-*) return 0 ;;
+    esac
+    return 1
+}
+
+# User mode: the agent processes of this installation (installation_agents).
+own_agent_pids() {
+    installation_agents "$INSTALL_DIR"
+}
+
+# User mode: stop the installation's agent with its stop.sh (and a TERM to
+# each agent process found, should stop.sh not know the layout), wait for
+# every one to EXIT (USER_STOP_WAIT seconds: an agent holds agent.lock for
+# its whole life, and may first finish a synchronous send), then kill what
+# is left, as systemd does after its stop timeout. 0 once none runs.
+stop_user_agent() {
+    sua_pids=$(own_agent_pids | tr '\n' ' ')
+    if [ -f "${INSTALL_DIR}/stop.sh" ]; then
+        (cd "$INSTALL_DIR" && timeout 30 sh "${INSTALL_DIR}/stop.sh") < /dev/null > /dev/null 2>&1 || true
+    fi
+    for sua_pid in $sua_pids; do
+        kill -TERM "$sua_pid" 2> /dev/null || true
+    done
+    sua_i=0
+    while [ -n "$(own_agent_pids)" ] && [ "$sua_i" -lt "$USER_STOP_WAIT" ]; do
+        sleep 1
+        sua_i=$((sua_i + 1))
+    done
+    sua_left=$(own_agent_pids | tr '\n' ' ')
+    if [ -n "$sua_left" ]; then
+        log "the agent did not exit within ${USER_STOP_WAIT} seconds: killed"
+        for sua_pid in $sua_left; do
+            kill -KILL "$sua_pid" 2> /dev/null || true
+        done
+        sua_i=0
+        while [ -n "$(own_agent_pids)" ] && [ "$sua_i" -lt 10 ]; do
+            sleep 1
+            sua_i=$((sua_i + 1))
+        done
+    fi
+    [ -z "$(own_agent_pids)" ]
+}
+
+# User mode: start.sh, with the caller's PATH (the agent's own, when the
+# agent started this run), in no terminal of the caller's. 0 once an agent
+# of the installation runs.
+start_user_agent() {
+    [ -f "${INSTALL_DIR}/start.sh" ] || return 1
+    (
+        cd "$INSTALL_DIR" || exit 1
+        PATH="${INHERITED_PATH:-$SAFE_PATH}"
+        export PATH
+        # shellcheck disable=SC2086 # setsid, or nothing
+        exec $AS_AGENT_SETSID sh "${INSTALL_DIR}/start.sh"
+    ) < /dev/null > /dev/null 2>&1 || return 1
+    sua_i=0
+    while [ "$sua_i" -lt 5 ]; do
+        if [ -n "$(own_agent_pids)" ]; then
+            return 0
+        fi
+        sleep 1
+        sua_i=$((sua_i + 1))
+    done
+    return 1
 }
 
 # The copy of the Proxmox VE Ceph client settings (write_pve_ceph_conf),
@@ -1197,11 +1375,12 @@ place_file() {
     fi
     pf_tmp="${2}.fivenines-new"
     rm -f "$pf_tmp"
-    if ! cp "$1" "$pf_tmp" || ! chown 0:0 "$pf_tmp" || ! chmod "$3" "$pf_tmp"; then
+    if ! cp "$1" "$pf_tmp" || ! chmod "$3" "$pf_tmp" \
+        || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$pf_tmp"; }; then
         rm -f "$pf_tmp"
         return 1
     fi
-    if command -v restorecon > /dev/null 2>&1; then
+    if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
         restorecon "$pf_tmp" > /dev/null 2>&1 || true
     fi
     if ! mv -f "$pf_tmp" "$2"; then
@@ -1217,7 +1396,7 @@ swap_launcher() {
     if ! ln -s "$1" "$sl_tmp"; then
         return 1
     fi
-    if command -v restorecon > /dev/null 2>&1; then
+    if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
         restorecon "$sl_tmp" > /dev/null 2>&1 || true
     fi
     if mv -T "$sl_tmp" "$LAUNCHER" 2> /dev/null; then
@@ -1417,14 +1596,15 @@ stage_tarball() {
         FAIL_REASON="hash"
         return 1
     fi
-    if ! chown -R 0:0 "$st_staging" || ! chmod -R u+rwX,go+rX,go-w "$st_staging" \
+    if { [ "$USER_MODE" != "1" ] && ! chown -R 0:0 "$st_staging"; } \
+        || ! chmod -R u+rwX,go+rX,go-w "$st_staging" \
         || ! chmod 755 "$st_staging" "$st_bin"; then
         rm -rf "${st_staging:?}"
         FAIL_RESULT=failed
         FAIL_REASON=disk_space
         return 1
     fi
-    if command -v restorecon > /dev/null 2>&1; then
+    if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
         restorecon -R "$st_staging" > /dev/null 2>&1 || true
     fi
     # The version the binary itself prints, as the agent account: it binds
@@ -1548,6 +1728,10 @@ stage_tarball() {
 # rebuilt. A build or a load that fails is logged and the switch goes on:
 # the health check judges the release as it runs.
 load_release_policy() {
+    # A user installation loads no policy module (root's alone).
+    if [ "$USER_MODE" = "1" ]; then
+        return 0
+    fi
     lrp_src="${RELEASES_DIR}/${1}/${BINARY_NAME}/selinux"
     if [ ! -f "${lrp_src}/fivenines_agent.te" ] || [ ! -f /usr/share/selinux/devel/Makefile ] \
         || ! command -v semodule > /dev/null 2>&1 \
@@ -1640,7 +1824,13 @@ run_migration_hook() {
     if [ ! -f "$rmh" ]; then
         return 0
     fi
-    if ! timeout 600 sh "$rmh" --migrate "${2:-}" > /dev/null 2>&1; then
+    # The installation's kind third (user or system): a later release's
+    # hook may migrate the two differently.
+    rmh_kind=system
+    if [ "$USER_MODE" = "1" ]; then
+        rmh_kind=user
+    fi
+    if ! timeout 600 sh "$rmh" --migrate "${2:-}" "$rmh_kind" > /dev/null 2>&1; then
         log "the release's migration hook failed"
         return 1
     fi
@@ -1680,11 +1870,25 @@ await_health() {
     AH_TICKS=0
     AH_IDLE=0
     AH_INTERVAL=60
+    ah_gone=""
     while :; do
         if await_health_once "$@"; then
             return 0
         fi
         ah_up=$(uptime_s)
+        if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
+            # Nothing restarts a user agent: once none of the installation
+            # has run for USER_GONE_GRACE seconds, the one started crashed.
+            if [ -n "$(own_agent_pids)" ]; then
+                ah_gone=""
+            elif [ -z "$ah_gone" ]; then
+                ah_gone=$ah_up
+            elif [ "$((ah_up - ah_gone))" -ge "$USER_GONE_GRACE" ]; then
+                log "no agent of the installation runs any more: it exited"
+                H_VERDICT=crash_loop
+                return 0
+            fi
+        fi
         if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
             break
         fi
@@ -1813,7 +2017,8 @@ start_health_window() {
 }
 
 # Switch the live installation to release directory J_DIR: journal first.
-# 2: it failed before anything live changed; 1: after.
+# 2: it failed before anything live changed; 1: after; 3 (user mode): the
+# running agent did not stop, so nothing was switched.
 switch_to_target() {
     # The interval the running agent reports sizes the health window.
     read_progress || true
@@ -1833,6 +2038,15 @@ switch_to_target() {
     fi
     J_PHASE=switching
     journal_save || return 2
+    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
+        # Nothing restarts a user agent: the running one is stopped (and
+        # waited for) before the launcher moves, so the version started
+        # below is the only one. One that cannot be stopped leaves the
+        # switch undone (3): nothing live changed.
+        if ! stop_user_agent; then
+            return 3
+        fi
+    fi
     if ! swap_launcher "${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/${BINARY_NAME}"; then
         return 1
     fi
@@ -1843,7 +2057,9 @@ switch_to_target() {
             openrc) place_file "$sw_unit" "$AGENT_UNIT" 755 || return 1 ;;
         esac
     fi
-    if [ "$J_MODE" != "no-service" ]; then
+    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
+        start_user_agent || log "the agent did not start"
+    elif [ "$J_MODE" != "no-service" ]; then
         sw_rc=0
         restart_agent || sw_rc=$?
         if [ "$sw_rc" = "2" ]; then
@@ -2070,7 +2286,7 @@ recover_replaced() {
 # gave /opt/fivenines to the agent account) is never read.
 replaced_name() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
-    [ "$(LC_ALL=C stat -c '%u %a' "$1" 2> /dev/null)" = "0 700" ] || return 1
+    [ "$(LC_ALL=C stat -c '%u %a' "$1" 2> /dev/null)" = "${OWNER_UID} 700" ] || return 1
     [ -f "${1}/name" ] && [ ! -L "${1}/name" ] || return 1
     rn=$(head -c 64 "${1}/name" 2> /dev/null | head -n 1)
     valid_release_dir "$rn" || return 1
@@ -2102,6 +2318,14 @@ remove_leftover_trees() {
 # above all, could be led elsewhere), and what another account owns goes AS
 # that account, which can then only remove its own files.
 remove_tree() {
+    if [ "$USER_MODE" = "1" ]; then
+        # The user's own files, in the user's own directory.
+        rm -rf -- "$1" 2> /dev/null
+        if [ -e "$1" ] || [ -L "$1" ]; then
+            log "leaving ${1}: not empty"
+        fi
+        return 0
+    fi
     remove_as_owner "$1" > /dev/null 2>&1 || log "leaving ${1}: not empty"
 }
 
@@ -2376,6 +2600,19 @@ run_switch() {
         journal_save || true
         return 1
     fi
+    if [ "$rs_rc" -eq 3 ]; then
+        # User mode: the running agent would not exit, even killed (stuck in
+        # the kernel). Nothing moved: the same version is started again
+        # (it waits for agent.lock), the release not held against.
+        log "switching to ${J_TARGET} failed: the running agent did not exit"
+        start_user_agent || log "the agent did not start"
+        discard_staged
+        last_record "$J_TARGET" "$J_FROM" failed interrupted
+        switch_back_off
+        J_PHASE=closed
+        journal_save || true
+        return 1
+    fi
     if [ "$rs_rc" -ne 0 ]; then
         # Not the release's fault, nor retried at every run: a switch that
         # keeps failing (an immutable unit, a full /etc) would download and
@@ -2553,10 +2790,15 @@ last_at=$(kv "$lf" at)
 # The local veto (I5): enabled=0 in a configuration only root can change.
 # A configuration others could change is not one the operator wrote: off.
 updater_enabled() {
-    if [ ! -e "$UPDATER_CONF" ]; then
+    if [ ! -e "$UPDATER_CONF" ] && [ ! -L "$UPDATER_CONF" ]; then
         return 0
     fi
-    if [ -L "$UPDATER_CONF" ] || ! root_only_chain "$UPDATER_CONF"; then
+    if [ "$USER_MODE" = "1" ]; then
+        # The user's own file, which no other account can change.
+        if [ -L "$UPDATER_CONF" ] || [ ! -f "$UPDATER_CONF" ] || ! owner_only_path "$UPDATER_CONF"; then
+            return 1
+        fi
+    elif [ -L "$UPDATER_CONF" ] || ! root_only_chain "$UPDATER_CONF"; then
         return 1
     fi
     [ "$(kv "$UPDATER_CONF" enabled)" != "0" ]
@@ -2570,7 +2812,8 @@ set_enabled() {
     se_tmp="${UPDATER_CONF}.fivenines-new"
     rm -f "$se_tmp"
     if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" > "$se_tmp" \
-        || ! chown 0:0 "$se_tmp" || ! chmod 644 "$se_tmp" || ! mv -f "$se_tmp" "$UPDATER_CONF"; then
+        || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$se_tmp"; } \
+        || ! chmod 644 "$se_tmp" || ! mv -f "$se_tmp" "$UPDATER_CONF"; then
         rm -f "$se_tmp"
         return 1
     fi
@@ -2580,7 +2823,177 @@ set_enabled() {
 # Preconditions: the paths this script runs from and writes to are root's
 # alone, up to /.
 
+# User mode, when this script runs from a directory holding a start.sh (a
+# user installation, fivenines_setup_user.sh): every path is that
+# directory's. A system copy runs from directories of root's alone, where
+# no start.sh is.
+detect_user_mode() {
+    case "$0" in
+        */*) dum_dir=${0%/*} ;;
+        *) dum_dir=. ;;
+    esac
+    dum_dir=$(cd "$dum_dir" 2> /dev/null && pwd -P) || return 0
+    if [ ! -f "${dum_dir}/start.sh" ] || [ -L "${dum_dir}/start.sh" ]; then
+        return 0
+    fi
+    USER_MODE=1
+    INSTALL_DIR=$dum_dir
+    RELEASES_DIR="${dum_dir}/releases"
+    LAUNCHER="${dum_dir}/current"
+    LEGACY_LAUNCHER=""
+    ACTIVE_DIR=$dum_dir
+    ACTIVE_UPDATER="${dum_dir}/fivenines_updater.sh"
+    UPDATER_CONF="${dum_dir}/updater.conf"
+    STATE_DIR="${dum_dir}/updater"
+    AGENT_CONFIG_DIR=""
+    AGENT_USER=""
+}
+
+# The start time of process $1 (clock ticks since boot, /proc/PID/stat's
+# 22nd field, read after the command name, which may hold spaces): with its
+# PID, what names a lock's holder (a PID alone is reused).
+proc_start() {
+    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+}
+
+# The lock a user installation's updater and its installers share: a link
+# at $1/updater.lock whose target is the holder's PID and start time, made
+# in one step by ln. One whose holder is gone (another process, or none,
+# has that PID now) is taken over once, under a second link made the same
+# way (.takeover), only while the lock still names that holder. Prints the
+# lock's path (exit 0), or its holder's PID and the path (exit 1). Identical
+# in the updater and the user installers (ci/build-scripts.sh).
+user_lock_script() {
+    cat << 'USER_LOCK_EOF'
+lock_path="$1/updater.lock"
+lock_start() {
+    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+}
+lock_me="$2:$(lock_start "$2")"
+case "$lock_me" in
+    *:)
+        printf 'unknown %s\n' "$lock_path"
+        exit 1
+        ;;
+esac
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_holder=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_holder" in
+        "")
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9:]* | :* | *: | *:*:*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] \
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ] \
+                && ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                    rm -f "$lock_path"
+                fi
+                rm -f "$lock_path.takeover"
+                continue
+            fi
+            ;;
+    esac
+    lock_pid=${lock_holder%%:*}
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+USER_LOCK_EOF
+}
+
+# User mode: the installation is this user's, its config directory the one
+# its start.sh exports (what the agent runs with).
+prepare_user() {
+    for pp_tool in timeout sed grep awk tar gzip find stat readlink cut; do
+        if ! command -v "$pp_tool" > /dev/null 2>&1; then
+            print_error "The updater needs ${pp_tool}."
+            return 1
+        fi
+    done
+    AGENT_UID=$(id -u) && AGENT_GID=$(id -g) || return 1
+    OWNER_UID=$AGENT_UID
+    AGENT_USER=$(id -un 2> /dev/null) || AGENT_USER=$AGENT_UID
+    if [ "$(LC_ALL=C stat -c '%u' "$INSTALL_DIR" 2> /dev/null)" != "$OWNER_UID" ] \
+        || ! owner_only_path "$INSTALL_DIR"; then
+        print_error "${INSTALL_DIR} is not this user's alone: refusing to act there."
+        return 1
+    fi
+    AGENT_CONFIG_DIR=$(sed -n 's/^export CONFIG_DIR="\(.*\)"$/\1/p' "${INSTALL_DIR}/start.sh" 2> /dev/null | head -n 1)
+    case "$AGENT_CONFIG_DIR" in
+        "")
+            print_error "${INSTALL_DIR}/start.sh exports no CONFIG_DIR."
+            return 1
+            ;;
+        /*) ;;
+        *) AGENT_CONFIG_DIR="${INSTALL_DIR}/${AGENT_CONFIG_DIR}" ;;
+    esac
+    if [ ! -d "$AGENT_CONFIG_DIR" ]; then
+        print_error "The agent's config directory (${AGENT_CONFIG_DIR}) is not a directory."
+        return 1
+    fi
+    if [ -L "$STATE_DIR" ] || { [ -e "$STATE_DIR" ] && [ ! -d "$STATE_DIR" ]; }; then
+        print_error "${STATE_DIR} is not a directory."
+        return 1
+    fi
+    if [ ! -d "$STATE_DIR" ]; then
+        mkdir "$STATE_DIR" || return 1
+    fi
+    chmod 700 "$STATE_DIR" || return 1
+    TMPDIR="$STATE_DIR"
+    export TMPDIR
+    find "$STATE_DIR" -maxdepth 1 -type d -name 'tmp.*' -mmin +120 -exec rm -rf {} \; 2> /dev/null || true
+    if [ -L "$RELEASES_DIR" ] || { [ -e "$RELEASES_DIR" ] && [ ! -d "$RELEASES_DIR" ]; }; then
+        print_error "${RELEASES_DIR} is not a directory."
+        return 1
+    fi
+    if [ ! -d "$RELEASES_DIR" ]; then
+        mkdir "$RELEASES_DIR" || return 1
+    fi
+    chmod 755 "$RELEASES_DIR" && chmod g-s "$RELEASES_DIR" || return 1
+    if [ ! -L "$LAUNCHER" ] && [ -e "$LAUNCHER" ]; then
+        print_error "${LAUNCHER} is not a link."
+        return 1
+    fi
+    detect_init
+    pick_as_agent
+    prepare_binary_name
+}
+
+# The agent binary's name: the live one's, else this host's.
+prepare_binary_name() {
+    BINARY_NAME=""
+    pp_live=$(live_target)
+    case "$pp_live" in
+        */fivenines-agent-linux-amd64 | */fivenines-agent-linux-arm64 | \
+            */fivenines-agent-alpine-amd64 | */fivenines-agent-alpine-arm64)
+            BINARY_NAME=$(basename "$pp_live")
+            ;;
+    esac
+    if [ -z "$BINARY_NAME" ]; then
+        select_agent_binary > /dev/null || return 1
+    fi
+    return 0
+}
+
 prepare() {
+    if [ "$USER_MODE" = "1" ]; then
+        prepare_user
+        return
+    fi
     if [ "$(id -u)" -ne 0 ]; then
         print_error "The updater runs as root."
         return 1
@@ -2647,24 +3060,31 @@ prepare() {
         return 1
     fi
     detect_init
-    BINARY_NAME=""
-    pp_live=$(live_target)
-    case "$pp_live" in
-        */fivenines-agent-linux-amd64 | */fivenines-agent-linux-arm64 | \
-            */fivenines-agent-alpine-amd64 | */fivenines-agent-alpine-arm64)
-            BINARY_NAME=$(basename "$pp_live")
-            ;;
-    esac
-    if [ -z "$BINARY_NAME" ]; then
-        select_agent_binary > /dev/null || return 1
-    fi
-    return 0
+    prepare_binary_name
 }
 
 # The lock the installers share (setup_lock_script): a manual update and an
 # automatic one never overlap. --lock-held: an installer that holds it runs
 # this script itself, which is checked, not believed.
 take_lock() {
+    if [ "$USER_MODE" = "1" ]; then
+        if [ "${LOCK_HELD:-0}" = "1" ]; then
+            if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "${PPID}:$(proc_start "$PPID")" ]; then
+                SETUP_LOCK=""
+                return 0
+            fi
+            print_error "--lock-held, but the installation's lock is not held by the caller."
+            return 1
+        fi
+        LOCK_ME="$$:$(proc_start "$$")"
+        tl_rc=0
+        tl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || tl_rc=$?
+        if [ "$tl_rc" -ne 0 ]; then
+            return 1
+        fi
+        SETUP_LOCK="$tl_out"
+        return 0
+    fi
     if [ "${LOCK_HELD:-0}" = "1" ]; then
         for tl_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
             if [ "$(readlink "$tl_path" 2> /dev/null)" = "$PPID" ]; then
@@ -2685,8 +3105,11 @@ take_lock() {
 }
 
 release_lock() {
-    if [ -n "${SETUP_LOCK:-}" ] && [ "$(readlink "$SETUP_LOCK" 2> /dev/null)" = "$$" ]; then
-        rm -f "$SETUP_LOCK"
+    if [ -n "${SETUP_LOCK:-}" ]; then
+        rl_holder=$(readlink "$SETUP_LOCK" 2> /dev/null)
+        if [ "$rl_holder" = "$$" ] || { [ "$USER_MODE" = "1" ] && [ "$rl_holder" = "${LOCK_ME:-}" ]; }; then
+            rm -f "$SETUP_LOCK"
+        fi
     fi
     if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
         rm -rf "$WORK"
@@ -2904,6 +3327,8 @@ start_left_stopped() {
 }
 
 updater_main() {
+    detect_user_mode
+    LOCK_ME=""
     MODE=auto
     UPDATE_TO=""
     LOCK_HELD=0
@@ -2923,6 +3348,10 @@ updater_main() {
     case "${1:-}" in
         "" | --once) ;;
         --loop)
+            if [ "$USER_MODE" = "1" ]; then
+                print_error "--loop is for OpenRC: a user installation's agent starts this script itself."
+                return 1
+            fi
             # OpenRC's supervised loop (D7), the systemd path and timer in
             # one: a run when the request's stat changes, and every hour.
             # Each run is the ACTIVE updater started afresh, so a committed
@@ -2966,7 +3395,7 @@ updater_main() {
             return 0
             ;;
         --enable | --disable)
-            if [ "$(id -u)" -ne 0 ]; then
+            if [ "$USER_MODE" != "1" ] && [ "$(id -u)" -ne 0 ]; then
                 print_error "Run as root."
                 return 1
             fi
@@ -3023,6 +3452,7 @@ updater_main() {
     esac
     prepare || return 1
     if [ "$INIT" = "none" ] && [ "$NO_SERVICE" != "1" ]; then
+        # (A user installation's INIT is user.)
         print_error "Neither systemd nor OpenRC runs this host: nothing to update."
         return 1
     fi

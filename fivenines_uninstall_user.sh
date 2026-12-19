@@ -13,12 +13,13 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # .env.system --from-system leaves: FIVENINES_INSTALL_DIR or
 # FIVENINES_CONFIG_DIR may name a directory that holds other files ($HOME/bin,
 # $HOME/.config), which rm -rf took with them (#313). The agent directories
-# (fivenines-agent-*, the update's .old backup among them) and the agent's
+# (fivenines-agent-*, the update's .old backup among them, and the user
+# updater's releases/ and updater/) and the agent's
 # temporary files (sudo_refusals.*, and .update_request, .progress and
 # .acked followed by .fivenines-tmp. and mkstemp's 8 characters) are found by
 # name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # Colors for output
@@ -42,8 +43,11 @@ print_warning() {
 # agent's own path (start.sh runs it by that path), so neither another user's
 # agent nor a shell or a tail -f that merely names a file in that directory
 # ever matches, with the regex characters a path may hold (/home/a+b) escaped.
+# $2, what follows the directory: the agent tree of the layout before the
+# user updater (the default), current$ (the link start.sh runs since), or
+# releases/ (a release run by its own path).
 agent_pattern() {
-    printf '^%s/fivenines-agent-' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    printf '^%s/%s' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')" "${2:-fivenines-agent-}"
 }
 
 # How a crontab line can name INSTALL_DIR's start.sh: the absolute path the
@@ -105,15 +109,54 @@ fi
 
 echo ""
 
+# The live holder of the installation's lock (<install>/updater.lock, a
+# link naming its PID and start time), if any: the user updater the agent
+# started, or an installer.
+lock_holder() {
+    lh=$(readlink "$INSTALL_DIR/updater.lock" 2> /dev/null) || return 1
+    lh_pid=${lh%%:*}
+    case "$lh_pid" in
+        "" | *[!0-9]*) return 1 ;;
+    esac
+    [ "$(sed 's/.*) //' "/proc/$lh_pid/stat" 2> /dev/null | cut -d' ' -f20)" = "${lh#*:}" ] || return 1
+    printf '%s' "$lh_pid"
+}
+
+# The user updater holding the lock is ended (its process group: the agent
+# starts it as a session of its own) before the agent is stopped, or it
+# would start the agent again; an installer holding it makes this run stop.
+stop_user_updater() {
+    suu_pid=$(lock_holder) || return 0
+    if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -q '/fivenines_updater\.sh$'; then
+        print_warning "An installer works on this installation (PID $suu_pid): wait for it to end and re-run."
+        exit 1
+    fi
+    echo "Stopping the automatic updater (PID $suu_pid)..."
+    kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+    suu_waited=0
+    while lock_holder > /dev/null && [ "$suu_waited" -lt 30 ]; do
+        sleep 1
+        suu_waited=$((suu_waited + 1))
+    done
+    if lock_holder > /dev/null; then
+        kill -KILL "-$suu_pid" 2> /dev/null || kill -KILL "$suu_pid" 2> /dev/null || true
+        sleep 1
+    fi
+}
+
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  stop_user_updater
   echo "Stopping agent..."
   if [ -f "$INSTALL_DIR/stop.sh" ]; then
       "$INSTALL_DIR/stop.sh" 2>/dev/null || true
   fi
   # Only this installation's agent: the binary name alone also matched any
-  # shell or tail -f naming it.
+  # shell or tail -f naming it. Its path, before the user updater; current
+  # (the link start.sh runs) or a release's, since.
   pkill -f "$(agent_pattern "$INSTALL_DIR")" 2>/dev/null || true
+  pkill -f "$(agent_pattern "$INSTALL_DIR" 'current$')" 2>/dev/null || true
+  pkill -f "$(agent_pattern "$INSTALL_DIR" releases/)" 2>/dev/null || true
   sleep 1
   print_success "Agent stopped"
 else
@@ -141,7 +184,7 @@ REMOVE_FAILED=0
 for name in $USER_INSTALL_FILES; do
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
-for agent_dir in "$INSTALL_DIR"/fivenines-agent-*; do
+for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
     if [ -d "$agent_dir" ] && [ ! -L "$agent_dir" ]; then
         rm -rf -- "${agent_dir:?}" || REMOVE_FAILED=1
     fi

@@ -785,12 +785,12 @@ fi
 
 if [ "$(id -u)" = "0" ] && id testuser > /dev/null 2>&1 && [ -d "$USER_INSTALL_DIR" ]; then
   # An installation made before the control scripts found the agent by its
-  # path: the update must rewrite them, and never start.sh, which carries the
-  # config directory the installation was made with.
-  # Value: protects=the user update rewrites stop/status/refresh with the anchored pattern and leaves start.sh byte-identical;
-  #   fails_when=the update stops calling write_control_scripts, or rewrites start.sh; seam=none;
+  # path: the update must rewrite them, and start.sh to run current (the
+  # link the user updater moves), keeping the config directory the
+  # installation was made with.
+  # Value: protects=the user update rewrites stop/status/refresh with the anchored pattern and start.sh to run current with its config directory;
+  #   fails_when=the update stops calling write_control_scripts, or start.sh loses its config directory or runs anything but current; seam=none;
   #   why_new=this test checked only the exit code and the TOKEN; no_claim=that the rewritten stop.sh stops an agent (test mode starts none)
-  START_SUM_BEFORE=$(cksum < "$USER_INSTALL_DIR/start.sh" 2>/dev/null)
   printf '#!/bin/bash\n# an older status.sh\npgrep -f fivenines-agent | head -1\n' > "$USER_INSTALL_DIR/status.sh"
   if timeout 120 su -s /bin/sh testuser -c "
     export FIVENINES_TEST_MODE=1
@@ -810,17 +810,20 @@ if [ "$(id -u)" = "0" ] && id testuser > /dev/null 2>&1 && [ -d "$USER_INSTALL_D
     else
       record_result "user-update" "FAIL" "TOKEN file missing after update"
     fi
-    if [ -n "$START_SUM_BEFORE" ] \
-      && [ "$(cksum < "$USER_INSTALL_DIR/start.sh" 2>/dev/null)" = "$START_SUM_BEFORE" ] \
+    if grep -qxF "export CONFIG_DIR=\"$USER_CONFIG_DIR\"" "$USER_INSTALL_DIR/start.sh" \
+      && grep -qF "nohup \"$USER_INSTALL_DIR/current\"" "$USER_INSTALL_DIR/start.sh" \
+      && [ -x "$USER_INSTALL_DIR/current" ] \
       && grep -qF "pgrep -f '^" "$USER_INSTALL_DIR/status.sh" \
       && grep -qF "pgrep -f '^" "$USER_INSTALL_DIR/stop.sh" \
       && grep -qF "pgrep -f '^" "$USER_INSTALL_DIR/refresh.sh"; then
-      record_result "user-update-control-scripts" "PASS" "control scripts rewritten, start.sh unchanged"
+      record_result "user-update-control-scripts" "PASS" "control scripts rewritten, start.sh runs current"
     else
       record_result "user-update-control-scripts" "FAIL" "see the output below"
       echo "--- status.sh after the update ---"
       cat "$USER_INSTALL_DIR/status.sh" 2>&1 || true
-      echo "--- start.sh checksum: before '$START_SUM_BEFORE', after '$(cksum < "$USER_INSTALL_DIR/start.sh" 2>&1)' ---"
+      echo "--- start.sh after the update ---"
+      cat "$USER_INSTALL_DIR/start.sh" 2>&1 || true
+      ls -la "$USER_INSTALL_DIR" 2>&1 || true
     fi
   else
     record_result "user-update" "FAIL" "exit code $?"
