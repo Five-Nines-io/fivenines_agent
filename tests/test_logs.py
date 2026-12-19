@@ -564,6 +564,29 @@ def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote
 
 
 @pytest.mark.parametrize(
+    "text, value",
+    [
+        # A quote that only looks like an opening one: the value stops before
+        # the next credential label, which keeps its own value masked.
+        ('msg="missing password:" token="Hq4Tz8Wp"', "Hq4Tz8Wp"),
+        # A bare value does not take the next credential label either.
+        ('password"=token: Vn3Kc7Rm', "Vn3Kc7Rm"),
+        # The escaped tab of a nested JSON document stands between them.
+        ('{"msg": "{\\"password\\":\\t\\"Pz6Lw2Dy\\"}"}', "Pz6Lw2Dy"),
+        # A JSON document inside a Python repr: its escaped quote is `\\\\"`.
+        (
+            repr({"msg": json.dumps({"password": 'left"Jb5Xs9Qe'})}),
+            "Jb5Xs9Qe",
+        ),
+    ],
+)
+def test_redact_keeps_masking_the_credential_after_a_quoted_or_escaped_value(
+    text, value
+):
+    assert value not in redact(text)
+
+
+@pytest.mark.parametrize(
     "template",
     [
         '{\\"token\\": \\"x\\", \\"error\\": \\"%s\\"}',
@@ -610,6 +633,10 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         'pwd=\\\\\\"' + "a\\\\\\\\" * 40000,
         ('token=\\"' + "\\" * 40 + '" ') * 3000,
         'token=\\\\\\"' + ("\\" * 7 + "x") * 30000,
+        "pwd=" + "token=" * 30000,
+        'token="' + "token " * 30000,
+        'password="' + ("token" + " " * 50) * 3000,
+        ("pwd" + "\\t" * 500 + " ") * 300,
     ],
 )
 def test_redact_stays_linear_on_quoted_keys(text):

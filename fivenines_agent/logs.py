@@ -44,12 +44,33 @@ REDACTION_VERSION = 1
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
+# The labels of the generic secret assignment, and what may stand between a
+# label and its value: the label's closing quote behind any backslashes,
+# blanks (also the escaped \t \n \r of a nested JSON document, when no
+# letter follows), then `=` or `:`.
+_CREDENTIAL_LABELS = (
+    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
+    r"authorization"
+)
+_BLANKS = r"(?:\s|\\+[tnr](?!\w))*"
+_LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
+# A value stops before the next credential label and its separator:
+# a quote that only looks like an opening one (`msg="missing password:"
+# token="..."`) must not take the next credential's label with it.
+_NEXT_CREDENTIAL = r"(?=\b(?:" + _CREDENTIAL_LABELS + r")\b" + _LABEL_SEPARATOR + ")"
+
+
 def _quoted_value(quote, run):
     """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
-    included, up to its closing quote or the text's end.
+    included, up to its closing quote, the next credential label
+    (`_NEXT_CREDENTIAL`) or the text's end.
 
-    Opened with a bare quote, it closes on a bare quote, a backslash and any
-    character, a newline included, being an escape.
+    Opened with a bare quote, it closes on a bare quote that no backslash
+    precedes: a run of backslashes and the character after it, a quote or a
+    newline included, is read as one escape whatever the run's length, since
+    a value written twice with different escapes (a JSON document inside a
+    Python repr: `\\\\"`) cannot be told from a literal backslash; that
+    over-redaction is the safe side.
 
     Opened with a run of N backslashes and a quote (JSON quoted inside a
     string: N = 1, quoted twice: N = 3, ...), it closes on a quote after a
@@ -65,11 +86,13 @@ def _quoted_value(quote, run):
     watchdog-bounded loop.
     """
     q = quote
+    stop = _NEXT_CREDENTIAL
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     return (
-        rf"(?P<{run}>\\+){q}(?:[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
-        rf"(?:{closing}|{q}|\\*\Z)"
-        rf"|{q}(?:[^{q}\\]|\\[\s\S])*(?:{q}|\\?\Z)"
+        rf"(?P<{run}>\\+){q}"
+        rf"(?:(?!{stop})[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
+        rf"(?:{closing}|{q}|{stop}|\\*\Z)"
+        rf"|{q}(?:(?!{stop})[^{q}\\]|\\+(?:[^\\]|\Z))*(?:{q}|{stop}|\Z)"
     )
 
 
@@ -100,16 +123,21 @@ _REDACTIONS = [
     # generic secret assignment: key=value / key: value, the key also quoted
     # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
     # inside a string). A quoted value goes WHOLE (see _quoted_value), a bare
-    # one up to a blank or a quote, as before.
+    # one up to a blank or a quote, as before; either stops before the next
+    # credential label and its separator (_NEXT_CREDENTIAL).
     (
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\\*[\"']?\s*[=:]\s*"
-            r"(?:"
+            r"(?i)\b("
+            + _CREDENTIAL_LABELS
+            + r")\b"
+            + _LABEL_SEPARATOR
+            + r"(?:"
             + _quoted_value('"', "dq")
             + "|"
             + _quoted_value("'", "sq")
-            + r"|[^\s\"']+)"
+            + r"|(?:(?!"
+            + _NEXT_CREDENTIAL
+            + r")[^\s\"'])+)"
         ),
         r"\1=[REDACTED]",
     ),
@@ -119,7 +147,9 @@ _REDACTIONS = [
     # value (>=20 chars) -- the shape ceph writes in keyrings and quotes into
     # its own parse errors.
     (
-        re.compile(r"(?i)\bkey\b\\*[\"']?\s*[=:]\s*\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
+        re.compile(
+            r"(?i)\bkey\b" + _LABEL_SEPARATOR + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
+        ),
         "key=[REDACTED]",
     ),
     (
