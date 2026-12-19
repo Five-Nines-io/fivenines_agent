@@ -643,6 +643,13 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         ('msg="expected token:"\\n error=EIO', 'msg="expected token:"\\n error=EBUSY'),
         # The bare value of a quoted key ends at `,`, `}` or `]`.
         ('{"token":null},error=EIO', '{"token":null},error=EBUSY'),
+        ('"token":null|error=EIO', '"token":null|error=EBUSY'),
+        ('Failed to parse "token": EIO', 'Failed to parse "token": EBUSY'),
+        # A quote that `+` follows closes a string in source code.
+        (
+            'raise ValueError("Password:"+ reason)\nEIO',
+            'raise ValueError("Password:"+ reason)\nEBUSY',
+        ),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -711,6 +718,16 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
         # A cephx key in a quoted key's value, and a cephx run before a label.
         ('{"key":"/production/service/key=AQabcdefghijklmnopqrsQ=="}', ["AQabcdef"]),
         ('key=abcdefghijklmn/token="Demo42"', ["abcdefghijklmn", "Demo42"]),
+        # A quoted value stops before a cephx key; an email in a quoted
+        # `key` is the email rule's.
+        ('token="incomplete\n  key="AQBzZXRlY3JldGtleWV4YW1w"', ["AQBzZXRl"]),
+        ('{"key":"serviceaccountlongname@private.example.org"}', ["private"]),
+        # A key whose value opens with a quote that no value can follow is
+        # the generic rule's, which masks it first.
+        ('pwd="x password="+abc"', ["abc"]),
+        # Only a cephx key the cephx rule reads, after a blank, ends a value.
+        ('pwd="key"=AQBzZXRlY3JldGtleWV4YW1w', ['key"']),
+        ("api-key: '/x-key=AQBzZXRlY3JldGtleWV4YW1w\\ntail", ["tail"]),
     ],
 )
 def test_redact_masks_every_value_main_masked(text, values):
@@ -840,6 +857,9 @@ def test_redact_never_shows_a_word_the_previous_rules_masked():
         "[REDACTED]",
         "/",
         "/a/b/c/",
+        "+",
+        "@a.example.org",
+        "7",
     ]
 
     def spell(word):

@@ -59,41 +59,38 @@ _QUOTED_KEY = r"(?<=[\"'])(?:" + _CREDENTIAL_LABELS + r")\b\\*[\"']"
 _BARE_KEY = r"(?:" + _CREDENTIAL_LABELS + r")\b"
 _ANY_KEY = r"\b(?:" + _QUOTED_KEY + "|" + _BARE_KEY + ")" + _BLANKS + "[=:]" + _BLANKS
 _LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
-# A quote that a blank (also an escaped one), punctuation, a field separator
-# or the text's end follows opens no value after a bare key: it closes a
-# string around the label (`msg="missing password:" error=EIO`,
-# `input("Password:")`, `Expected "token:". Got ...`), and read as an opening
-# quote it would take the rest of the text with it. After a quoted key a
-# quote always opens one.
-_OPENS = r"(?![\s.,;:!?})\]|]|\\[tnr]|\Z)"
+# After a bare key, a quote opens a value only when a letter, a digit, a
+# backslash (not an escaped \t \n \r) or one of `_-/$#@~^=` follows it.
+# Any other quote may close a string around the label
+# (`msg="missing password:" error=EIO`, `input("Password:")`,
+# `Expected "token:". Got ...`, `ValueError("Password:"+ reason)`), and read
+# as an opening quote it would take the rest of the text with it; the
+# generic rule reads it as before. After a quoted key a quote always opens
+# one.
+_OPENS = r"(?!\\[tnr])(?=[A-Za-z0-9_\-/$#@~^=\\])"
 # An opening quote after a bare key, behind any backslashes: the generic
 # rule leaves such a value to the quoted rule, which reads it whole.
 _OPENER = r"\\*[\"']" + _OPENS
+# A key the cephx rule, which runs after the quoted rule, reads: exactly its
+# shape, and after a blank, where the previous rules' value had ended.
+_CEPHX_KEY = r"(?<=\s)key\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20}"
 # Every value stops before a key whose value the quoted rule reads, so no rule
 # takes a label another still has to read. A quoted value stops only before
 # one whose value can close it: opening with its own quote (or, in single
-# quotes, with `"'`, which the generic rule reads as one opening).
+# quotes, with `"'`, which the generic rule reads as one opening), and before
+# a cephx key (`token="cut\n key="AQ..."`).
 _NEXT_CREDENTIAL = "(?=" + _ANY_KEY + _OPENER + ")"
 _NEXT_IN_QUOTES = {
-    '"': "(?=" + _ANY_KEY + r'\\*"' + _OPENS + ")",
-    "'": "(?=" + _ANY_KEY + r"\\*\"?'" + _OPENS + ")",
+    '"': "(?=" + _ANY_KEY + r'\\*"' + _OPENS + "|" + _CEPHX_KEY + ")",
+    "'": "(?=" + _ANY_KEY + r"\\*\"?'" + _OPENS + "|" + _CEPHX_KEY + ")",
 }
-# A bare value of a quoted key also stops before a key of the cephx rules,
-# which run after the quoted rule (`"secret\"=,key: AQ...`).
-_NEXT_IN_BARE = (
-    "(?="
-    + _ANY_KEY
-    + _OPENER
-    + r"|\bkey\b"
-    + _LABEL_SEPARATOR
-    + r"\\*[\"']?[A-Za-z0-9+/]{20})"
-)
 
 
 def _quoted_value(quote, run, opens=""):
     """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
     included, up to its closing quote, the next key whose value opens with
-    a quote that can close it (`_NEXT_IN_QUOTES`) or the text's end. `opens` is what must follow the opening quote.
+    a quote that can close it or a cephx key (`_NEXT_IN_QUOTES`), or the
+    text's end. `opens` is what must follow the opening quote.
 
     Opened with a bare quote, it closes on a bare quote that no backslash
     precedes: a run of backslashes and the character after it, a quote or a
@@ -175,8 +172,10 @@ _REDACTIONS = [
     # and a bare key with a value that opens with a quote (_OPENER). The label
     # is group 1, captured by a lookahead. A quoted value goes WHOLE (see
     # _quoted_value) and stops before a key whose value could close it
-    # (_NEXT_IN_QUOTES); a bare one up to a blank, a quote, `,`, `}` or `]`
-    # and before such a key or a cephx key (_NEXT_IN_BARE).
+    # (_NEXT_IN_QUOTES); a bare one only when it starts with a digit (a JSON
+    # number: `{"token":null}` and `Failed to parse "token": EIO` keep what
+    # follows), up to a blank, a quote or punctuation that ends a field, and
+    # before such a key (_NEXT_CREDENTIAL).
     (
         re.compile(
             r"(?i)\b(?=("
@@ -190,9 +189,9 @@ _REDACTIONS = [
             + _quoted_value('"', "dq")
             + "|"
             + _quoted_value("'", "sq")
-            + r"|(?:(?!"
-            + _NEXT_IN_BARE
-            + r")[^\s\"',}\]])+)|"
+            + r"|\d(?:(?!"
+            + _NEXT_CREDENTIAL
+            + r")[^\s\"',;|&(){}\[\]<>])*)|"
             + _BARE_KEY
             + _BLANKS
             + "[=:]"
@@ -214,8 +213,12 @@ _REDACTIONS = [
         re.compile(r"(?i)\bkey\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
         "key=[REDACTED]",
     ),
-    # The same key in quotes (`"key": "AQ..."`), after the rule above, so a
-    # bare cephx key inside its value is read first.
+    (
+        re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+        "[REDACTED_EMAIL]",
+    ),
+    # The same key in quotes (`"key": "AQ..."`), last: a bare cephx key
+    # inside its value, and an email (`{"key":"name@host"}`), are read first.
     (
         re.compile(
             r"(?i)(?<=[\"'])key\b\\*[\"']"
@@ -225,10 +228,6 @@ _REDACTIONS = [
             + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
         ),
         "key=[REDACTED]",
-    ),
-    (
-        re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
-        "[REDACTED_EMAIL]",
     ),
 ]
 
