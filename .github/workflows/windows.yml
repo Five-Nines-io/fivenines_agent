@@ -618,14 +618,21 @@ jobs:
           New-Item -ItemType Directory -Path $stripped | Out-Null
           $strippedFile = Join-Path $stripped "agent.log"
           Set-Content -LiteralPath $strippedFile -Value "log"
-          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed: $out" }
-          # Checked while Administrators still owns both (an owner can read
-          # the DACL; once the account owns them, nothing else can).
-          if ((Get-GrantCount $stripped "S-1-5-32-544") -ne 0 -or (Get-Sd $strippedFile) -match ";;;(BA|SY)\)") { throw "the test DACL still grants SYSTEM or Administrators: $(Get-Sd $stripped) / $(Get-Sd $strippedFile)" }
+          # The owner first, while Administrators can still open both (icacls
+          # enables no privilege), then the DACL, which the directory's
+          # change propagates to the file.
           foreach ($p in $strippedFile, $stripped) {
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          }
+          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed: $out" }
+          # Neither can be read by the runner's elevated token any more: the
+          # account owns both and nothing else is granted.
+          foreach ($p in $strippedFile, $stripped) {
+            $readable = $true
+            try { $null = Get-Acl -LiteralPath $p -ErrorAction Stop } catch { $readable = $false }
+            if ($readable) { throw "the test DACL of $p still lets Administrators read it: $(Get-Sd $p)" }
           }
           $o = Get-Outcome $stripped $root
           if (-not $o.TookOwnership) { throw "a directory only the account can open was not taken back: $($o.Refusal)" }
