@@ -1661,6 +1661,69 @@ AL2_REPO = (
 )
 
 
+LITERAL_REPO = (
+    "[base]\nname=CentOS 7 Base\n"
+    "baseurl=https://vault.centos.org/centos/7/os/x86_64/\nenabled=1\n"
+)
+
+
+def _literal_cachedir(root):
+    put(root, "/etc/yum.conf", f"[main]\ncachedir={CACHE}\n", NOW - 9500)
+
+
+def test_an_unlistable_vars_directory_cuts_a_list_naming_a_variable(root, monkeypatch):
+    """red-team#1: /etc/yum/vars there but not listable, so any variable a
+    configuration line names may be a file yum reads (O4's rule)."""
+    host(root, monkeypatch, LITERAL_REPO.replace("vault.centos.org", "$awsregion.h"))
+    _literal_cachedir(root)
+    monkeypatch.setattr(yum_state, "_variables", lambda: None)
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_an_unlistable_vars_directory_cuts_nothing_naming_none(root, monkeypatch):
+    host(root, monkeypatch, LITERAL_REPO)
+    _literal_cachedir(root)
+    monkeypatch.setattr(yum_state, "_variables", lambda: None)
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is False
+
+
+def test_an_unlistable_vars_directory_and_the_default_cachedir_cut_the_list(
+    root, monkeypatch
+):
+    """The default cache directory names $basearch and $releasever."""
+    host(root, monkeypatch, LITERAL_REPO)
+    put(root, "/etc/yum.conf", "[main]\n", NOW - 9500)
+    monkeypatch.setattr(yum_state, "_variables", lambda: None)
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is True
+
+
+@pytest.mark.parametrize(
+    "conf, cut",
+    [
+        ("[main]\n", True),
+        ("[main]\ncachedir=/var/cache/yum/$basearch/$releasever\n", True),
+        (f"[main]\ncachedir={CACHE}\n", False),
+    ],
+)
+def test_an_unreadable_variable_the_cache_directory_names_cuts_the_list(
+    root, monkeypatch, conf, cut
+):
+    """host-core#1: the effective cache directory (yum.conf's cachedir, else
+    the default) naming an unreadable variable cuts the list, as a source
+    naming one does (O4)."""
+    host(root, monkeypatch, LITERAL_REPO)
+    put(root, "/etc/yum.conf", conf, NOW - 9500)
+    put(root, "/etc/yum/vars/basearch", "x86_64\n")
+    _refuse_reading(monkeypatch, "vars/basearch")
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert payload["truncated"]["repositories"] is cut
+
+
 def _refuse_reading(monkeypatch, suffix):
     read_file = apt_state._read_file
     monkeypatch.setattr(

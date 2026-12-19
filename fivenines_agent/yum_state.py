@@ -679,15 +679,24 @@ def _read_once(reader, provided):
 
 
 def _names_unreadable(state):
-    """True when a section name or a value of yum's configuration files names
-    a variable the agent cannot read."""
-    unreadable = state.expansion.unreadable
-    if not unreadable:
-        return False
+    """True when the cache directory, a section name or a value of yum's
+    configuration files names a variable the agent cannot read: any
+    variable when /etc/yum/vars cannot be listed (any name may be a file
+    yum reads, the built-ins too)."""
+    expansion = state.expansion
+
+    def unreadable(text):
+        names = named_variables(text)
+        if not expansion.vars_readable:
+            return bool(names)
+        return bool(names & expansion.unreadable)
+
+    if unreadable(state.main.get("cachedir") or YUM_CACHEDIR):
+        return True
     for repo_file in state.files:
         for section, options in repo_file.sections.items():
             for text in [section, *options.values()]:
-                if named_variables(text) & unreadable:
+                if unreadable(text):
                     return True
     return False
 
