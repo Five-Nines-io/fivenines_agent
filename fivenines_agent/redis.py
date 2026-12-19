@@ -124,22 +124,25 @@ def _info_text(data):
     """The INFO text of a reply read to its end, or None when it was cut.
 
     A reply carrying the INFO bulk string yields that string, and None when
-    the connection closed before its announced length arrived: Redis stopped
-    mid-reply, and every key after the cut would read as missing. A reply
-    without one (an error reply such as -NOAUTH, or a listener that is not
-    Redis) is kept up to its last newline, so a line that lost its end is
-    never parsed as a shorter value.
+    the connection closed before its announced length and the CRLF that
+    ends it arrived (Redis stopped mid-reply, and every key after the cut
+    would read as missing), or when that CRLF is not where the length says
+    (a length that does not match its string would cut a value short). A
+    reply without one (an error reply such as -NOAUTH, or a listener that is
+    not Redis) is read only when it ends with a newline, so a line that lost
+    its end is never parsed as a shorter value, nor the lines before it
+    shipped as a whole read.
     """
     match = _BULK_HEADER.search(data)
     if match is None:
-        return data[: data.rfind(b"\n") + 1]
-    length = int(match.group(1))
+        if data and not data.endswith(b"\n"):
+            return None
+        return data
     start = match.end()
-    end = start + length
-    text = data[start:end]
-    if len(text) < length:
+    end = start + int(match.group(1))
+    if not data.startswith(b"\r\n", end):
         return None
-    return text
+    return data[start:end]
 
 
 def _parse_info(text):
@@ -196,10 +199,19 @@ def redis_metrics(port=6379, password=None):
         deadline = time.monotonic() + _READ_DEADLINE_S
         try:
             while True:
-                if time.monotonic() > deadline:
+                # Each recv waits at most what is left of the deadline, so a
+                # read started just before it cannot outlast it by a whole
+                # socket timeout.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     log("Redis INFO read exceeded deadline; discarded", "error")
                     return None
-                chunk = s.recv(4096)
+                s.settimeout(remaining)
+                try:
+                    chunk = s.recv(4096)
+                except socket.timeout:
+                    log("Redis INFO read exceeded deadline; discarded", "error")
+                    return None
                 if not chunk:
                     break
                 data += chunk
@@ -211,7 +223,7 @@ def redis_metrics(port=6379, password=None):
 
         text = _info_text(bytes(data))
         if text is None:
-            log("Redis INFO reply ended before its announced length", "error")
+            log("Redis INFO reply was cut or malformed; discarded", "error")
             return None
 
         # A denied/unparseable reply (-WRONGPASS, -NOAUTH) or an empty response

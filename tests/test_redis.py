@@ -370,14 +370,76 @@ def test_bulk_reply_shorter_than_announced_is_discarded():
     ), patch("fivenines_agent.redis.log") as mock_log:
         assert redis.redis_metrics(port=6379) is None
     mock_log.assert_called_once_with(
-        "Redis INFO reply ended before its announced length", "error"
+        "Redis INFO reply was cut or malformed; discarded", "error"
     )
 
 
-def test_unframed_reply_never_parses_a_line_without_its_end():
+def test_bulk_reply_whose_length_does_not_match_is_discarded():
+    """An announced length that ends inside the text (no CRLF where it says
+    the string ends) would cut "connected_clients:1234" to 12: the reply is
+    malformed and the read reports None."""
+    text = b"connected_clients:1234\r\n"
+    reply = b"$20\r\n" + text + b"\r\n+OK\r\n"
+    sock = _fake_socket(reply)
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.log") as mock_log:
+        assert redis.redis_metrics(port=6379) is None
+    mock_log.assert_called_once_with(
+        "Redis INFO reply was cut or malformed; discarded", "error"
+    )
+
+
+def test_bulk_reply_cut_before_its_closing_crlf_is_discarded():
+    text = b"connected_clients:1234\r\n"
+    sock = _fake_socket(b"$%d\r\n" % len(text) + text)
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.log"):
+        assert redis.redis_metrics(port=6379) is None
+
+
+def test_unframed_reply_cut_mid_line_is_discarded_whole():
     """A reply that carries no bulk string (a listener that is not Redis)
-    is kept up to its last newline: the last line lost its end, and
-    "connected_clients:12" is not a reading of 1234."""
+    and lost the end of its last line is not read at all: neither
+    "connected_clients:12" for 1234 nor the lines before it as a whole read."""
     sock = _fake_socket(b"role:master\r\nconnected_clients:12")
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.log") as mock_log:
+        assert redis.redis_metrics(port=6379) is None
+    mock_log.assert_called_once_with(
+        "Redis INFO reply was cut or malformed; discarded", "error"
+    )
+
+
+def test_unframed_reply_ending_with_a_newline_is_parsed():
+    sock = _fake_socket(b"role:master\r\nconnected_clients:12\r\n")
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
-        assert redis.redis_metrics(port=6379) == {"role": "master"}
+        assert redis.redis_metrics(port=6379) == {
+            "role": "master",
+            "connected_clients": 12.0,
+        }
+
+
+def test_each_recv_waits_only_what_is_left_of_the_deadline():
+    """A recv started just before the deadline cannot outlast it by a whole
+    socket timeout: its timeout is what is left, and a recv that times out
+    reports the deadline."""
+    clock = MagicMock()
+    clock.monotonic.side_effect = [100.0, 100.0, 104.5]
+    sock = MagicMock()
+    sock.recv.side_effect = [b"# Clients\r\n", TimeoutError("timed out")]
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.time", clock), patch(
+        "fivenines_agent.redis.log"
+    ) as mock_log:
+        assert redis.redis_metrics(port=6379) is None
+
+    timeouts = [c.args[0] for c in sock.settimeout.call_args_list]
+    assert timeouts == [redis._READ_DEADLINE_S, redis._READ_DEADLINE_S - 4.5]
+    sock.close.assert_called_once()
+    mock_log.assert_called_once_with(
+        "Redis INFO read exceeded deadline; discarded", "error"
+    )

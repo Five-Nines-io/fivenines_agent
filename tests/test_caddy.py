@@ -299,10 +299,24 @@ def test_null_tls_policies_count_as_zero():
 
 
 @pytest.mark.parametrize(
-    "config", [["apps"], {"apps": ["http"]}], ids=["config", "apps"]
+    "config", [["apps"], "unavailable", 0], ids=["list", "string", "number"]
 )
-def test_unknown_config_or_apps_shape_nulls_the_app_counts(config):
-    out = _collect(_response(config))
+def test_config_that_is_not_an_object_returns_none(config):
+    """Caddy answers /config/ with an object, or null with no config loaded:
+    JSON of any other shape is not a Caddy admin API, so nothing is read."""
+    with patch(
+        "fivenines_agent.caddy.requests.get",
+        side_effect=_route(config=_response(config)),
+    ) as fake_get, patch("fivenines_agent.caddy.log") as mock_log:
+        assert caddy_metrics() is None
+    assert fake_get.call_count == 1
+    mock_log.assert_called_once_with(
+        "Caddy admin API answered /config/ with no config object", "debug"
+    )
+
+
+def test_unknown_apps_shape_nulls_the_app_counts():
+    out = _collect(_response({"apps": ["http"]}))
 
     assert out["apps_configured"] is None
     assert out["http_servers_count"] is None

@@ -3,7 +3,6 @@ import requests
 from fivenines_agent.debug import debug, log
 from fivenines_agent.scrub import log_safe
 
-
 # Caddy Admin API metrics collector
 # Caddy exposes an admin API (default: localhost:2019) that provides:
 # - Server configuration
@@ -126,8 +125,6 @@ def _app_counts(config):
         config = {}
     counts: dict = {}
     try:
-        if not isinstance(config, dict):
-            raise _Unknown("config")
         apps = _member(config, "apps")
     except _Unknown:
         return dict.fromkeys(
@@ -166,9 +163,9 @@ def caddy_metrics(admin_api_url="http://localhost:2019"):
         admin API is down, or answers something that is not Caddy's JSON)
     """
     try:
-        # /config/ decides reachability: Caddy always answers it with JSON
-        # (null when no config is loaded), so an empty or non-JSON body is
-        # not a Caddy admin API.
+        # /config/ decides reachability: Caddy always answers it with a JSON
+        # object, or null when no config is loaded, so an empty or non-JSON
+        # body, or JSON of another shape, is not a Caddy admin API.
         config_response = requests.get(f"{admin_api_url}/config/", timeout=5)
         if config_response.status_code != 200:
             log(
@@ -177,6 +174,9 @@ def caddy_metrics(admin_api_url="http://localhost:2019"):
             )
             return None
         config = config_response.json()
+        if config is not None and not isinstance(config, dict):
+            log("Caddy admin API answered /config/ with no config object", "debug")
+            return None
 
         metrics = {"config_loaded": config is not None}
         metrics.update(_upstreams(admin_api_url))

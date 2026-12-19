@@ -64,9 +64,11 @@ def test_non_200_returns_none():
         assert nginx_metrics() is None
 
 
-def test_empty_body_reports_version_only():
+def test_empty_body_returns_none():
+    """An empty 200 is not a stub_status page: nothing was read, so the
+    read reports None rather than a block with a version alone."""
     with patch("fivenines_agent.nginx.requests.get", return_value=_response("")):
-        assert nginx_metrics() == {"nginx_version": "nginx/1.24.0"}
+        assert nginx_metrics() is None
 
 
 def test_truncated_page_returns_none_and_logs_error():
