@@ -1635,13 +1635,18 @@ jobs:
             return "$line".Substring("FIVENINES_PLAN ".Length) | ConvertFrom-Json
           }
           $script:failed = 0
-          function Check($Label, $Plan, $Action, $Sid, [bool]$Checked, $Mentions) {
+          # needs_password (read by the Windows updater) is true only for a
+          # refusal a password the operator supplies would lift: here the
+          # existing account given none.
+          function Check($Label, $Plan, $Action, $Sid, [bool]$Checked, $Mentions, [bool]$NeedsPassword = $false) {
             $keys = (@($Plan.PSObject.Properties.Name) | Sort-Object) -join ","
             $problem = $null
-            if ($keys -ne "action,checked,message,sid") {
+            if ($keys -ne "action,checked,message,needs_password,sid") {
               $problem = "keys $keys"
             } elseif (-not ($Plan.checked -is [bool])) {
               $problem = "checked is not a boolean: '$($Plan.checked)'"
+            } elseif (-not ($Plan.needs_password -is [bool]) -or $Plan.needs_password -ne $NeedsPassword) {
+              $problem = "needs_password '$($Plan.needs_password)', expected $NeedsPassword"
             } elseif ($Plan.action -ne $Action -or "$($Plan.sid)" -ne "$Sid" -or $Plan.checked -ne $Checked) {
               $problem = "$($Plan.action) sid=$($Plan.sid) checked=$($Plan.checked), expected $Action sid=$Sid checked=$Checked"
             } elseif ($Mentions -and -not "$($Plan.message)".Contains($Mentions)) {
@@ -1662,7 +1667,7 @@ jobs:
             Check "absent account" (Get-Plan ".\fn-plan-absent") "Create" $null $false $null
 
             $sid = New-TestUser "fn-plan-a" $password
-            Check "no password"    (Get-Plan "$env:COMPUTERNAME\fn-plan-a") "Refuse" $sid $false "SERVICEACCOUNTPASSWORD"
+            Check "no password"    (Get-Plan "$env:COMPUTERNAME\fn-plan-a") "Refuse" $sid $false "SERVICEACCOUNTPASSWORD" $true
             Check "right password" (Get-Plan ".\fn-plan-a" $password) "UseProvided" $sid $true $null
             Check "wrong password" (Get-Plan ".\fn-plan-a" "Wrong-$password") "Refuse" $sid $true "wrong password"
 
