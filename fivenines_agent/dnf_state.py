@@ -97,8 +97,10 @@ DNF4_CONF = "/etc/dnf/dnf.conf"
 # dnf 4's default reposdir; dnf5 adds its own.
 DNF4_REPOSDIRS = ("/etc/yum.repos.d", "/etc/yum/repos.d", "/etc/distro.repos.d")
 DNF5_REPOSDIR = "/usr/share/dnf5/repos.d"
-# The variables dnf 4 reads; dnf5 names its own (varsdir).
-DNF4_VARSDIRS = ("/etc/dnf/vars", "/etc/yum/vars")
+# Where dnf 4 reads its variables without a varsdir= (libdnf's VARS_DIRS),
+# in its order: a later directory's file overrides an earlier one's. dnf5
+# names its own (varsdir).
+DNF4_VARSDIRS = ("/etc/yum/vars", "/etc/dnf/vars")
 # dnf5's main configuration drop-ins.
 DNF5_CONF_DIRS = ("/etc/dnf/libdnf5.conf.d", "/usr/share/dnf5/libdnf.conf.d")
 # What dnf5 5.4 dumps by default (measured on Fedora 45): the directories the
@@ -124,7 +126,6 @@ VERSIONLOCK_TOML = "/etc/dnf/versionlock.toml"
 SUBMAN_PLUGIN_CONF = "/etc/dnf/plugins/subscription-manager.conf"
 CONSUMER_CERT = "/etc/pki/consumer/cert.pem"
 SUBSCRIPTION_MANAGER = "/usr/sbin/subscription-manager"
-RELEASEVER_VARS = ("/etc/dnf/vars/releasever", "/etc/yum/vars/releasever")
 PROC_UPTIME = "/proc/uptime"
 PROC_STAT = "/proc/stat"
 PROC_1 = "/proc/1"
@@ -687,7 +688,16 @@ class _Config:
     def cache_dir(self, version):
         if version == 5:
             return self.main.get("system_cachedir") or DNF5_CACHE
-        return DNF4_CACHE
+        return _dnf4_cache_dir(self.main)
+
+
+def _dnf4_cache_dir(main):
+    """The cache dnf 4 reads under -C: -C points cachedir at the system cache
+    before dnf.conf is read, so dnf.conf's cachedir= wins (#408); its
+    system_cachedir= comes too late to matter. A relative cachedir= names no
+    directory the agent can find: the default."""
+    cache = main.get("cachedir", "")
+    return cache if cache.startswith("/") else DNF4_CACHE
 
 
 def _config_dnf4(repo_files):
@@ -707,14 +717,14 @@ def _config_dnf4(repo_files):
         if sections is not None and repo_id in sections:
             repos[repo_id] = sections[repo_id]
     variables = {}
-    for name in ("releasever", "basearch"):
-        for directory in DNF4_VARSDIRS:
+    for directory in _varsdirs(main):
+        for name in ("releasever", "basearch"):
             data = _read_file(_path(f"{directory}/{name}"), SMALL_FILE_MAX_BYTES)
             if data is not None:
-                value = data.decode("utf-8", "replace").strip()
-                if value:
-                    variables[name] = value
-                    break
+                # As dnf's update_from_etc: the first line without its
+                # newline, an empty one included, a later directory's
+                # overriding an earlier one's (#408).
+                variables[name] = data.decode("utf-8", "replace").partition("\n")[0]
     return _Config(main, repos, variables, conf is not None)
 
 
@@ -1110,6 +1120,8 @@ def _reposdirs(main, version):
 
 
 def _varsdirs(main):
+    """dnf's varsdir: the configuration's (comma or space separated), else
+    dnf 4's default, in dnf's order."""
     raw = main.get("varsdir")
     if raw:
         return [d for d in re.split(r"[\s,]+", raw) if d]
@@ -1124,7 +1136,7 @@ def _watched(version, main):
         return main.get("system_cachedir") or DNF5_CACHE, tuple(
             dirs + _varsdirs(main) + list(DNF5_CONF_DIRS)
         )
-    return DNF4_CACHE, tuple(dirs + list(DNF4_VARSDIRS))
+    return _dnf4_cache_dir(main), tuple(dirs + _varsdirs(main))
 
 
 def _file_identity(path):
@@ -2042,7 +2054,8 @@ def check_repository(target, now, run_deadline=None):
                 return _check("skipped", compared=compared, reason="budget")
             return _check("error", compared=compared, reason="timeout")
         try:
-            status, response_headers, body = apt_state._bounded_fetch(
+            # A cut body is told by its content (read_whole), not the flag.
+            status, response_headers, body, _whole = apt_state._bounded_fetch(
                 url,
                 headers,
                 target["proxy"],

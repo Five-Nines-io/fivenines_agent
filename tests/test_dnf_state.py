@@ -569,9 +569,51 @@ def test_config_dnf4(root):
     assert config.readable is True
     assert config.main == {"exclude": "a*"}
     assert config.repos == {"r": {"sslclientcert": "/x"}, "s": {"proxy": "_none_"}}
-    assert config.variables == {"releasever": "8", "basearch": "x86_64"}
+    # /etc/dnf/vars comes after /etc/yum/vars: its empty basearch wins, as
+    # in dnf (_basearch then falls back to the machine).
+    assert config.variables == {"releasever": "8", "basearch": ""}
     assert config.cache_dir(4) == dnf_state.DNF4_CACHE
     assert dnf_state._config_dnf4({}).readable is True
+
+
+def test_config_dnf4_takes_its_directories_from_dnf_conf(root):
+    # #408: dnf 4 honours cachedir= and varsdir= in dnf.conf's [main], and a
+    # variable a later varsdir directory sets overrides an earlier one's.
+    put(
+        root,
+        "/etc/dnf/dnf.conf",
+        "[main]\ncachedir=/srv/dnf-cache\nvarsdir=/srv/vars-a, /srv/vars-b\n",
+    )
+    put(root, "/etc/dnf/vars/releasever", "7\n")
+    put(root, "/srv/vars-a/releasever", "8\n")
+    put(root, "/srv/vars-b/releasever", "9\n")
+    put(root, "/srv/vars-a/basearch", "aarch64\n")
+    config = dnf_state._config_dnf4({})
+    assert config.cache_dir(4) == "/srv/dnf-cache"
+    assert config.variables == {"releasever": "9", "basearch": "aarch64"}
+    cache, dirs = dnf_state._watched(4, config.main)
+    assert cache == "/srv/dnf-cache"
+    assert dirs == tuple(dnf_state.DNF4_REPOSDIRS) + ("/srv/vars-a", "/srv/vars-b")
+
+
+def test_config_dnf4_reads_a_variable_as_dnf_does(root):
+    # Without varsdir=, /etc/yum/vars then /etc/dnf/vars, the later winning;
+    # a value is the file's first line without its newline (an empty one
+    # included: dnf sets the variable to ''), and a relative cachedir= is
+    # not a cache directory the agent can name.
+    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=cache\n")
+    put(root, "/etc/yum/vars/releasever", "8\n")
+    put(root, "/etc/dnf/vars/releasever", "9 \nignored\n")
+    put(root, "/etc/yum/vars/basearch", "x86_64\n")
+    put(root, "/etc/dnf/vars/basearch", "\n")
+    os.makedirs(root / "etc/dnf/vars/stream")
+    config = dnf_state._config_dnf4({})
+    assert config.variables == {"releasever": "9 ", "basearch": ""}
+    assert config.cache_dir(4) == dnf_state.DNF4_CACHE
+    assert dnf_state._watched(4, config.main) == (
+        dnf_state.DNF4_CACHE,
+        tuple(dnf_state.DNF4_REPOSDIRS) + ("/etc/yum/vars", "/etc/dnf/vars"),
+    )
 
 
 def test_config_dnf4_unreadable(root):
@@ -2112,7 +2154,8 @@ def fetches(monkeypatch):
             answer = answer.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        # (status, headers, body) reads as a body the fetch read whole.
+        return answer if len(answer) == 4 else (*answer, True)
 
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
     return answers, seen
