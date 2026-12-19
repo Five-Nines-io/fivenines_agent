@@ -2590,7 +2590,7 @@ jobs:
           if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
           $squatter = "fn-squatter"
           $password = ConvertTo-SecureString ("Sq-" + [guid]::NewGuid()) -AsPlainText -Force
-          $user = New-LocalUser -Name $squatter -Password $password -NoPasswordExpiration
+          $user = New-LocalUser -Name $squatter -Password $password -PasswordNeverExpires
           try {
             New-Item -ItemType Directory -Path $cfg | Out-Null
             $out = & icacls.exe $cfg /grant "*$($user.SID.Value):(OI)(CI)F" 2>&1
