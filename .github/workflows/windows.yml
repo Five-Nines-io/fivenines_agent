@@ -629,14 +629,20 @@ jobs:
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
           }
-          # The runner may create the file with a protected DACL of explicit
-          # ACEs, which the directory's change would not reach: /reset makes
-          # it inherit first, while Administrators can still open it, so the
-          # directory's change then leaves it the account's ACE alone.
-          $out = & icacls.exe $strippedFile /reset 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
+          # icacls changes the directory alone (measured: the file kept its
+          # inherited ACEs), and the runner may give the file a protected
+          # DACL of its own, so the file is /reset after the directory's
+          # change, while its old ACEs still let Administrators open it: it
+          # then inherits the account's ACE alone. Not when the change did
+          # reach it (Administrators could no longer open it).
           $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
           if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
+          $fileReadable = $true
+          try { $null = Get-Acl -LiteralPath $strippedFile -ErrorAction Stop } catch { $fileReadable = $false }
+          if ($fileReadable) {
+            $out = & icacls.exe $strippedFile /reset 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
+          }
           # Neither can be read by the runner's elevated token any more: the
           # account owns both and nothing else is granted.
           foreach ($p in $strippedFile, $stripped) {
