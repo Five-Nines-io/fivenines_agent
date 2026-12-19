@@ -805,6 +805,78 @@ def test_a_read_during_which_a_wake_landed_drops_its_unavailable(host, monkeypat
     }
 
 
+NOT_FOUND = ("unavailable", {"manager": "yum", "reason": "not_found"})
+
+
+def test_a_wake_during_the_recheck_drops_its_unavailable(host, monkeypatch):
+    """r51/outside-voice#1: the wake lands during the recheck's own
+    detection, after the read's: the unavailable is dropped (the wake reads
+    again)."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    calls = []
+
+    def detect(osr):
+        calls.append(1)
+        if len(calls) == 2:
+            w.update({}, False)
+            w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "recheck",
+    [
+        # yum installed between the read and its recheck: a read follows.
+        ("yum", 3),
+        # the same reader, another reason.
+        ROOT,
+    ],
+)
+def test_an_unavailable_the_recheck_does_not_confirm_is_dropped(
+    host, monkeypatch, recheck
+):
+    """r51/outside-voice#2: the recheck must choose the read's own
+    unavailable, not only the same reader."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"yum": True}, False)
+    answers = [NOT_FOUND, recheck]
+    monkeypatch.setattr(yum_state, "choice", lambda osr: answers.pop(0))
+    assert w.message({"yum": True}, True) is None
+    assert answers == []
+
+
+def test_an_unreadable_os_release_at_the_recheck_drops_the_unavailable(
+    host, monkeypatch
+):
+    """r51/outside-voice#2: the recheck reads the error naming yum, never a
+    confirmation of the read's not_found."""
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"yum": True}, False)
+    answers = [("yum", None), ("error", None)]
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: answers.pop(0))
+    assert w.message({"yum": True}, True) is None
+    assert answers == []
+
+
+def test_a_confirmed_not_found_is_posted(host, monkeypatch):
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"yum": True}, False)
+    assert w.message({"yum": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+        "reason": "not_found",
+    }
+
+
 def test_an_unreadable_os_release_under_yum_is_an_error_naming_yum(host, monkeypatch):
     """p3/outside-voice#2: `apt` and `yum` asked, no apt-get, an os-release
     the agent cannot read: the error read (it keeps the stored yum state),
