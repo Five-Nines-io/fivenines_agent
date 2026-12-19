@@ -22,6 +22,7 @@ import uuid
 
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir
+from fivenines_agent.state_file import replace_file
 
 MACHINE_ID_FILENAME = "MACHINE_ID"
 
@@ -54,11 +55,14 @@ def _read_persisted_id(path):
 
 
 def _persist_id(path, value):
-    """Write value to path with owner-only permissions. True on success."""
+    """Write value to path with owner-only permissions. True on success.
+
+    Through `.MACHINE_ID.fivenines-tmp.XXXXXXXX`, fsynced, then os.replace:
+    0600 from creation (never readable under the umask for a moment), and a
+    write cut short leaves no partial id behind.
+    """
     try:
-        with open(path, "w") as f:
-            f.write(value)
-        os.chmod(path, 0o600)
+        replace_file(path, value.encode("ascii"), durable=True)
         return True
     except OSError as e:
         log(
