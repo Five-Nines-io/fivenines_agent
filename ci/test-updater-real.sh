@@ -158,6 +158,15 @@ patch_script() {
 }
 
 mkdir -p "$T/scripts"
+# A script missing from SRC (a copy that left it out) would be patched into
+# an empty file, which sh runs as a success.
+for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
+    fivenines_setup_user.sh fivenines_uninstall_user.sh; do
+    if [ ! -s "$SRC/$s" ]; then
+        echo "FAIL: $SRC/$s is missing"
+        exit 1
+    fi
+done
 for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
     fivenines_setup_user.sh fivenines_uninstall_user.sh; do
     patch_script "$SRC/$s" "$T/scripts/$s"
@@ -385,7 +394,7 @@ chown -R "$UUSER" "$UT" "$UHOME/.config"
 as_user "cd '$UT' && sh ./run-setup-user.sh test-token-user > '$UT/setup.log' 2>&1"
 rc=$?
 ucheck "fivenines_setup_user.sh succeeds" "[ $rc -eq 0 ]"
-[ "$rc" -eq 0 ] || sed 's/^/    | /' "$UT/setup.log"
+[ "$rc" -eq 0 ] && [ -L "$UINST/current" ] || sed 's/^/    | /' "$UT/setup.log"
 ucheck "current points into releases/9.1.0-*" "[ \"\$(user_live_version)\" = 9.1.0 ]"
 ucheck "the user updater is installed, the account's, on" \
     "[ \"\$(stat -c %u '$UINST/fivenines_updater.sh')\" = '$UUID' ] && grep -qx 'enabled=1' '$UINST/updater.conf'"
@@ -408,7 +417,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-as_user "cd '$UT' && sh ./run-uninstall-user.sh > '$UT/uninstall.log' 2>&1"
+as_user "cd '$UT' && printf 'y\\n' | sh ./run-uninstall-user.sh > '$UT/uninstall.log' 2>&1"
 rc=$?
 ucheck "fivenines_uninstall_user.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$UT/uninstall.log"
