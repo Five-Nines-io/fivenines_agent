@@ -614,10 +614,7 @@ def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token
         ('msg="missing password:" error=EIO', 'msg="missing password:" error=EIO'),
         ('{"m": "bad token", "e": 1}', '{"m": "bad token", "e": 1}'),
         # A key inside a quoted value ends it, and is read with its own value.
-        (
-            'token="token:sample" error=expired',
-            'token=[REDACTED]token=[REDACTED]" error=expired',
-        ),
+        ('token="token:sample" error=expired', 'token=[REDACTED]" error=expired'),
         # `)` and `|` end a field too.
         (
             '    input("Password:")\nEOFError',
@@ -640,6 +637,7 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         ('input("Password:")\nEOFError', 'input("Password:")\nKeyboardInterrupt'),
         ('level=error|token="x"|error=EIO', 'level=error|token="x"|error=EBUSY'),
         ('{"unexpected token": "identifier"}', '{"unexpected token": "operator"}'),
+        ('Expected "token:". Got invalid signature', 'Expected "token:". Got timeout'),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -663,7 +661,13 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
         # The next key's opening quote does not close the value before it.
         ('token="abc\\\\"|password="alpha,beta"', ["alpha", "beta"]),
         ('pwd="a \\password="Sv4Lp9Wd', ["Sv4Lp9Wd"]),
-        # After a quoted key, a quote always opens the value.
+        # A value shaped like a label is masked as before.
+        ("password=Token=", ["Token"]),
+        ('password="Secret:"', ["Secret"]),
+        # The `key` of `api-key` is the generic rule's, which takes it whole.
+        ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
+        # After a quoted key, or an `=`, a quote always opens the value.
+        ('password=" leading space" user=alice', ["leading", "space"]),
         ('{"password":" sample value"}', ["sample", "value"]),
         ('{"password":", sample value"}', ["sample", "value"]),
         # The cephx rule runs first: the value before it does not take its
@@ -748,26 +752,26 @@ _PREVIOUS_CEPHX = (
 def _previous_redact(text):
     rules = []
     for pattern, replacement in logs._REDACTIONS:
-        if pattern.pattern.startswith(r"(?i)\bkey\b"):
-            continue
-        if replacement == r"\1=[REDACTED]":
-            rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
+        if replacement in (r"\1=[REDACTED]", "key=[REDACTED]"):
+            if _PREVIOUS_GENERIC not in rules:
+                rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
             continue
         rules.append((pattern, replacement))
-    assert len(rules) == len(logs._REDACTIONS)
+    assert len(rules) == len(logs._REDACTIONS) - 1
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text
 
 
 def test_redact_never_shows_a_word_the_previous_rules_masked():
-    """Seeded differential test: random texts of labels (bare and quoted),
-    quotes, backslash runs, separators and marker words; every marker the
-    previous rules masked stays masked."""
+    """Seeded differential test: random texts of labels (bare and quoted, in
+    random case), quotes, backslash runs, separators and marker words; every
+    word the previous rules masked stays masked (a label may stay, as the
+    label of its own masked value)."""
     import random
 
     rng = random.Random(11)
-    labels = ["password", "token", "pwd", "secret", "Token", "api_key", "key"]
+    labels = ["password", "token", "pwd", "secret", "api_key", "api-key", "key"]
     quotes = ['"', "'", '\\"', '\\\\\\"']
     frags = [
         "=",
@@ -793,24 +797,35 @@ def test_redact_never_shows_a_word_the_previous_rules_masked():
         "[",
         "]",
         ";",
+        ".",
+        "-",
+        "[REDACTED]",
     ]
+
+    def spell(word):
+        return "".join(c.upper() if rng.random() < 0.5 else c for c in word)
+
     for _ in range(20000):
         parts = []
         for k in range(rng.randint(3, 22)):
             r = rng.random()
-            if r < 0.22:
+            if r < 0.2:
                 parts.append("S%dQ" % k)
-            elif r < 0.25:
+            elif r < 0.23:
                 parts.append("AQ%dBzZXRlY3JldGtleWV4" % k)
             elif r < 0.42:
-                parts.append(rng.choice(labels))
+                parts.append(spell(rng.choice(labels)))
             elif r < 0.48:
                 parts.append(
-                    rng.choice(quotes) + rng.choice(labels) + rng.choice(quotes)
+                    rng.choice(quotes) + spell(rng.choice(labels)) + rng.choice(quotes)
                 )
             else:
                 parts.append(rng.choice(frags))
         text = "".join(parts)
         before, after = _previous_redact(text), redact(text)
-        for word in re.findall(r"S\d+Q|AQ\d+BzZXRlY3JldGtleWV4", text):
-            assert word in before or word not in after, text
+        for word in re.findall(
+            r"S\d+Q|AQ\d+BzZXRlY3JldGtleWV4|[A-Za-z]+-?[A-Za-z_]*", text
+        ):
+            if text.count(word) != 1 or word in before or word.lower() in ("x", "msg"):
+                continue
+            assert word not in after.replace(word + "=[REDACTED]", ""), text

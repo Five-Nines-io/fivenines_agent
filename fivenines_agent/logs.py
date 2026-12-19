@@ -62,12 +62,13 @@ _LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
 # the rule would read is read (a value that took it could close on the
 # label's own opening quote and show its value), and keeps its value masked.
 _NEXT_CREDENTIAL = r"(?=\b(?:" + _QUOTED_KEY + "|" + _BARE_KEY + ")" + _BLANKS + "[=:])"
-# After a bare key, a quote that a blank, a field separator or the text's end
-# follows opens no value: it closes a string around the label (`msg="missing
-# password:" error=EIO`, `input("Password:")`), and read as an opening quote
-# it would take the rest of the text with it. It is then read as before, as
-# the start of a bare value. After a quoted key a quote always opens one.
-_OPENS = r"(?![\s,;})\]|]|\Z)"
+# After a bare key and a `:`, a quote that a blank, punctuation, a field
+# separator or the text's end follows opens no value: it closes a string
+# around the label (`msg="missing password:" error=EIO`, `input("Password:")`,
+# `Expected "token:". Got ...`), and read as an opening quote it would take
+# the rest of the text with it. It is then read as before, as the start of a
+# bare value. After a quoted key, or an `=`, a quote always opens one.
+_OPENS = r"(?![\s.,;:!?})\]|]|\Z)"
 
 
 def _quoted_value(quote, run, opens=""):
@@ -151,10 +152,13 @@ _REDACTIONS = [
     # generic rule below, so this one additionally requires a base64-looking
     # value (>=20 chars) -- the shape ceph writes in keyrings and quotes into
     # its own parse errors. Before the generic rule, whose value would
-    # otherwise take its `key:` label along (`"secret\"=,key: AQ...`).
+    # otherwise take its `key:` label along (`"secret\"=,key: AQ...`); never
+    # the `key` of `api-key` or `access-key`, which the generic rule reads.
     (
         re.compile(
-            r"(?i)\bkey\b" + _LABEL_SEPARATOR + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
+            r"(?i)(?<!\bapi-)(?<!\baccess-)\bkey\b"
+            + _LABEL_SEPARATOR
+            + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
         ),
         "key=[REDACTED]",
     ),
@@ -176,10 +180,30 @@ _REDACTIONS = [
             + "|"
             + _BARE_KEY
             + _BLANKS
-            + "[=:]"
+            + "="
+            + _BLANKS
+            + _value("", "_equals")
+            + "|"
+            + _BARE_KEY
+            + _BLANKS
+            + ":"
             + _BLANKS
             + _value(_OPENS, "")
             + ")"
+        ),
+        r"\1=[REDACTED]",
+    ),
+    # The generic rule as it was before quoted keys were read, run on what
+    # the rule above left, so no value it masked is shown: a value the rule
+    # above cut before a label (`password="Secret:"`, `password=Token=`) is
+    # masked on. A value that starts with a redaction marker not followed by
+    # a word character is the rule above's own and is left as it is (the
+    # `,` after a JSON member is kept).
+    (
+        re.compile(
+            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+            r"access[_-]?key|authorization)\b\s*[=:]\s*(?!\[REDACTED\](?!\w))"
+            r"\"?'?[^\s\"']+"
         ),
         r"\1=[REDACTED]",
     ),
