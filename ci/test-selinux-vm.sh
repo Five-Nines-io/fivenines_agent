@@ -427,7 +427,9 @@ case $rc in
       {
         ev = ev $0 "\n"
         if ($0 ~ pat) hit = 1
-        if ($0 ~ /^(node=[^ ]+ )?type=SELINUX_ERR / || ($0 ~ /^(node=[^ ]+ )?type=(USER_)?AVC / && $0 !~ /avc: +granted /)) denial = 1
+        # The decision is the first avc: of the record (the cmdline of a
+        # USER_AVC, after it, can spell anything).
+        if ($0 ~ /^(node=[^ ]+ )?type=SELINUX_ERR / || ($0 ~ /^(node=[^ ]+ )?type=(USER_)?AVC / && substr($0, index($0, "avc:")) !~ /^avc: +granted /)) denial = 1
         if ($0 ~ /^(node=[^ ]+ )?type=AVC /) {
           avc++
           # Quoted values (a file name) can spell a field: matched with
