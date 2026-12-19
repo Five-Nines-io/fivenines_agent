@@ -36,17 +36,28 @@ def test_put_past_the_bound_drops_the_oldest_payload():
         for i in range(6):
             queue.put(i)
 
-    # The check runs before each insert and drops only once the queue holds
-    # MORE than maxsize, so the backlog settles at maxsize + 1 entries: the
-    # newest ones, oldest first. One more than the bound: today's behaviour
-    # (#238), which a fix must change here.
-    assert queue.qsize() == 3
+    # The bound is the constructor's: the backlog holds maxsize entries, the
+    # newest ones, oldest first. Before #238 the check dropped only once the
+    # queue held MORE than maxsize, so it settled at maxsize + 1 ([3, 4, 5]).
+    assert queue.qsize() == 2
+    assert queue.full()
     # Every drop also retires the dropped payload's task, so join() still
     # waits only for what is actually queued.
-    assert queue.unfinished_tasks == 3
-    assert _drain(queue) == [3, 4, 5]
-    assert mock_log.call_count == 3
-    assert mock_log.call_args.args == ("Queue size too big: 3. Dropping oldest data",)
+    assert queue.unfinished_tasks == 2
+    assert _drain(queue) == [4, 5]
+    assert mock_log.call_count == 4
+    assert mock_log.call_args.args == ("Queue size too big: 2. Dropping oldest data",)
+
+
+def test_a_zero_maxsize_queue_is_unbounded_like_queue_queue():
+    """maxsize <= 0 is Queue's "no bound" (full() never true): put() must not
+    drop from it, nor pop an empty deque on its first payload."""
+    queue = SynchronizationQueue(maxsize=0)
+    with patch("fivenines_agent.synchronization_queue.log") as mock_log:
+        for i in range(3):
+            queue.put(i)
+    mock_log.assert_not_called()
+    assert _drain(queue) == [0, 1, 2]
 
 
 def test_put_wakes_a_consumer_already_blocked_in_get():

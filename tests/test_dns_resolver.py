@@ -140,3 +140,14 @@ def test_resolve_survives_a_server_list_that_cannot_be_read():
     ):
         assert DNSResolver("api.example.org").resolve("A") is None
     assert dns_resolver_module._resolver is None
+
+
+def test_forget_after_connect_failure_drops_the_resolver_and_says_so():
+    dns_resolver_module._resolver = MagicMock()
+    with patch.object(dns_resolver_module, "log") as log:
+        dns_resolver_module.forget_after_connect_failure("api.fivenines.io")
+    assert dns_resolver_module._resolver is None
+    log.assert_called_once_with(
+        "Forgetting the DNS answers for api.fivenines.io after a failed connect",
+        "debug",
+    )

@@ -264,3 +264,72 @@ def test_log_drops_a_line_its_stdout_cannot_write(monkeypatch, unencodable):
     # The ASCII retry happens only after an encoding failure.
     assert len(stream.attempts) == (2 if unencodable else 1)
     assert captured == ["Synchronizer Error: \u63a5\u7d9a"]
+
+
+# --- the LOG_LEVEL the operator wrote (#239) ---
+
+
+@pytest.fixture
+def no_level_reported(monkeypatch):
+    monkeypatch.setattr(debug_module, "_reported_unknown_level", None)
+
+
+def _lines(capsys):
+    return capsys.readouterr().out.splitlines()
+
+
+# Value: protects=LOG_LEVEL in another case or Python's spelling still sets
+# the threshold; fails_when=log() indexes LOG_LEVELS with the raw value and
+# raises KeyError on `DEBUG`, `Error ` or `warning`; why_new=nothing set
+# LOG_LEVEL to anything but a lowercase key; seam=none; no_claim=none.
+@pytest.mark.parametrize(
+    "configured, shown, hidden",
+    [
+        ("DEBUG", "debug", None),
+        (" Error\n", "error", "warn"),
+        ("WARNING", "warn", "info"),
+        ("warn", "warn", "info"),
+    ],
+)
+def test_log_level_is_read_whatever_its_case(
+    monkeypatch, capsys, no_level_reported, configured, shown, hidden
+):
+    monkeypatch.setenv("LOG_LEVEL", configured)
+    debug_module.log("shown", shown)
+    if hidden:
+        debug_module.log("hidden", hidden)
+    lines = _lines(capsys)
+    assert len(lines) == 1 and lines[0].endswith("] shown")
+    assert debug_module._reported_unknown_level is None
+    assert debug_module.debug_enabled() is (shown == "debug")
+
+
+# Value: protects=an unknown LOG_LEVEL never makes log() raise -- the calls in
+# except blocks included, where a KeyError ended the thread -- logs at the
+# default level, and says so once per value (not once per line); fails_when=
+# log() raises, the fallback hides errors or shows debug lines, the notice
+# repeats on every call or is never written again for a new value, or it
+# quotes the value raw (a newline in it would forge a line); why_new=no test
+# set an unknown level; seam=none; no_claim=none.
+def test_an_unknown_log_level_logs_at_info_and_says_so_once(
+    monkeypatch, capsys, no_level_reported
+):
+    monkeypatch.setenv("LOG_LEVEL", "verbose\n[ERROR] forged \u00e9")
+    debug_module.log("an error", "error")
+    debug_module.log("an info", "info")
+    debug_module.log("a debug line", "debug")
+    assert debug_module.debug_enabled() is False
+    lines = _lines(capsys)
+    assert len(lines) == 3
+    assert re.fullmatch(
+        r"\[ERROR\]\[thread#\d+\] LOG_LEVEL 'verbose\\n\[ERROR\] forged \\xe9' "
+        r"is not one of debug, info, warn, error, critical; logging at info",
+        lines[0],
+    )
+    assert lines[1].endswith("] an error") and lines[2].endswith("] an info")
+
+    monkeypatch.setenv("LOG_LEVEL", "x" * 100)
+    debug_module.log("again", "info")
+    lines = _lines(capsys)
+    assert len(lines) == 2
+    assert f"LOG_LEVEL '{'x' * 64}' is not one of" in lines[0]

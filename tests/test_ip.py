@@ -1069,3 +1069,43 @@ def test_connect_survives_a_socket_that_was_never_created():
         with pytest.raises(ConnectionError, match="Could not connect to"):
             conn.connect()
     assert conn.sock is None
+
+
+# --- CustomHTTPSConnection.connect: a failed address is looked up again (#283)
+
+
+@pytest.mark.parametrize(
+    "outcomes, forgotten",
+    [
+        ([None], False),
+        ([OSError("refused"), None], True),
+        ([ssl.SSLCertVerificationError("wrong host"), OSError("refused")], True),
+    ],
+    ids=["first-works", "second-works", "none-works"],
+)
+def test_connect_forgets_the_resolver_after_an_address_failed(outcomes, forgotten):
+    """Value: protects=an ip.fivenines.io address that refuses the connection
+    or TLS is not reused from the cache until its TTL ends; fails_when=connect
+    leaves the resolver after a failed address, or drops it when the first
+    one works; seam=DNSResolver, socket.socket and the TLS context."""
+    conn = _connection()
+    answers = [MagicMock(address=f"2001:db8::{i}") for i in range(len(outcomes))]
+    sockets = []
+    for outcome in outcomes:
+        sock = MagicMock()
+        sock.connect.side_effect = outcome
+        sockets.append(sock)
+    with patch("fivenines_agent.ip.DNSResolver") as resolver_cls, patch(
+        "fivenines_agent.ip.socket.socket", side_effect=sockets
+    ), patch("fivenines_agent.ip.log"), patch(
+        "fivenines_agent.ip.forget_after_connect_failure"
+    ) as forget:
+        resolver_cls.return_value.resolve.return_value = answers
+        if isinstance(outcomes[-1], Exception):
+            with pytest.raises(ConnectionError):
+                conn.connect()
+        else:
+            conn.connect()
+    assert [c.args for c in forget.call_args_list] == (
+        [("ip.fivenines.io",)] if forgotten else []
+    )

@@ -10,7 +10,8 @@ import certifi
 import psutil
 
 from fivenines_agent.debug import debug, log
-from fivenines_agent.dns_resolver import DNSResolver
+from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
+
 
 # Cache timestamps use CLOCK_BOOTTIME on Linux (counts suspended time) so
 # NTP rollback, suspend, and VM restore all advance the clock as expected.
@@ -222,6 +223,7 @@ class CustomHTTPSConnection(http.client.HTTPSConnection):
         except Exception as e:
             raise ConnectionError(f"DNS resolution failed for {self.host}: {e}")
 
+        address_failed = False
         for rdata in answers:
             ip = rdata.address
             af = socket.AF_INET6 if self.ipv6 else socket.AF_INET
@@ -232,13 +234,19 @@ class CustomHTTPSConnection(http.client.HTTPSConnection):
                 self.sock = self._context.wrap_socket(
                     self.sock, server_hostname=self.host
                 )
+                if address_failed:
+                    forget_after_connect_failure(self.host)
                 return
             except OSError as e:
+                address_failed = True
                 if self.sock:
                     self.sock.close()
                 log(f"Could not connect to {ip}: {e}", self.error_level)
                 continue  # Try next IP
 
+        # Every address failed (answers is never empty here): forget them
+        # (#283), so the next window looks the name up again.
+        forget_after_connect_failure(self.host)
         raise ConnectionError(
             f"Could not connect to {self.host} on port {self.port} with family {'IPv6' if self.ipv6 else 'IPv4'}"
         )

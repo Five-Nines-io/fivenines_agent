@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import state_file
 from fivenines_agent.synchronizer import Synchronizer, serialize_payload, valid_token
@@ -91,6 +92,91 @@ def test_post_http_error_retries(mock_get_conn):
     # healthy connection cached instead of paying a reconnect per retry.
     assert mock_conn.request.call_count == 3
     assert mock_get_conn.call_count == 1
+
+
+def _error_conn(status, body):
+    conn = MagicMock()
+    response = MagicMock()
+    response.status = status
+    response.read.return_value = body
+    conn.getresponse.return_value = response
+    return conn
+
+
+def _attempt_lines(mock_log):
+    return [
+        c.args[0]
+        for c in mock_log.call_args_list
+        if c.args[0].startswith("Synchronizer Error: attempt")
+    ]
+
+
+# Value: protects=an error answer's body is logged as one short redacted line
+# per attempt, with its status, the endpoint and the attempt count (#288);
+# fails_when=the line quotes the whole body (KBs of a proxy's HTML page on
+# every retry of every tick), keeps its newlines (one journal line per HTML
+# line, or a forged one), echoes a credential, or reads like _isolated's
+# dropped-payload line; why_new=no test looked at the attempt line;
+# seam=the connection answers a 502 page; no_claim=what real proxies send.
+@patch.object(Synchronizer, "get_conn")
+def test_post_logs_a_short_redacted_excerpt_of_an_error_page(mock_get_conn):
+    page = (
+        "<html>\n  <head><title>502 Bad Gateway</title></head>\n"
+        "  <body>\n    password=hunter2secret\n"
+        + "    <p>filler</p>\n" * 400
+        + "  </body>\n</html>\n"
+    ).encode("utf-8")
+    mock_get_conn.return_value = _error_conn(502, page)
+    sync = make_synchronizer()
+    sync.config["request_options"]["retry"] = 2
+
+    with patch.object(synchronizer_module, "log") as mock_log:
+        assert sync._post("/collect", {"data": 1}) is None
+
+    lines = _attempt_lines(mock_log)
+    prefix = "Synchronizer Error: attempt {} of 2 on /collect failed: HTTP 502: "
+    assert len(lines) == 2
+    assert lines[0].startswith(prefix.format(1))
+    assert lines[1].startswith(prefix.format(2))
+    line = lines[0]
+    assert "<title>502 Bad Gateway</title>" in line
+    assert "hunter2secret" not in line and "[REDACTED]" in line
+    assert "\n" not in line and "  " not in line
+    assert line.endswith(f"... ({len(page)} bytes)")
+    assert len(line) < len(prefix) + synchronizer_module.ERROR_BODY_EXCERPT + 40
+
+
+@pytest.mark.parametrize(
+    "body, shown",
+    [
+        (b"", "HTTP 429: (empty body)"),
+        (b'  {"error":\n "rate limited"}\r\n', 'HTTP 429: {"error": "rate limited"}'),
+        # Not UTF-8: still the status, never a UnicodeDecodeError in its place.
+        (b"\xff\xfeoops", "HTTP 429: \\ufffd\\ufffdoops"),
+        # Only the scan's first bytes are read; past them the length says so.
+        (b"ab " * 2000, f"HTTP 429: {'ab ' * 66}ab... (6000 bytes)"),
+        # Short once collapsed, but cut by the scan: the length still says so.
+        (b"ok" + b" " * 5000, "HTTP 429: ok... (5002 bytes)"),
+    ],
+    ids=["empty", "json", "not-utf8", "long", "cut-by-scan"],
+)
+def test_error_body_excerpt_shapes(body, shown):
+    error = synchronizer_module._HTTPStatusError(
+        f"HTTP 429: {synchronizer_module._body_excerpt(body)}"
+    )
+    assert str(error) == shown
+
+
+@patch.object(Synchronizer, "get_conn")
+def test_a_non_utf8_error_body_keeps_the_healthy_connection(mock_get_conn):
+    """The body was drained whatever its bytes: an HTTP error status, so the
+    cached connection is kept rather than one reconnect per retry."""
+    mock_get_conn.return_value = _error_conn(503, b"\xff")
+    sync = make_synchronizer()
+    with patch.object(synchronizer_module, "log"):
+        assert sync._post("/collect", {"data": 1}) is None
+    assert mock_get_conn.call_count == 1
+    assert sync._conn_local.failure == "answer"
 
 
 @patch.object(Synchronizer, "get_conn", return_value=None)
@@ -377,8 +463,15 @@ def test_run_outlives_a_send_that_raises(mock_send, mock_fetch):
     assert mock_send.call_args_list == [call(first), call(second)]
     assert sync.queue.task_done.call_count == 2
     assert mock_log.call_args_list == [
-        call("Synchronizer Error: KeyError: 'request_options'", "error"),
-        call("Synchronizer Error: RuntimeError: boom \\u63a5 forged", "error"),
+        call(
+            "Synchronizer Error: startup config fetch failed (the collection "
+            "loop fetches again): KeyError: 'request_options'",
+            "error",
+        ),
+        call(
+            "Synchronizer Error: payload dropped: RuntimeError: boom \\u63a5 forged",
+            "error",
+        ),
     ]
 
 
@@ -403,9 +496,11 @@ def test_send_with_a_localized_os_error_on_a_strict_stdout(monkeypatch):
         assert sync.send_metrics(serialize_payload({"tick": 1})) is None
 
     stream.flush()
-    assert b"Synchronizer Error: [WinError 10060] \\u63a5\\u7d9a" in (
-        stream.buffer.getvalue()
-    )
+    # log_safe already escapes the message (#288); log() would otherwise.
+    assert (
+        b"Synchronizer Error: attempt 1 of 1 on /collect failed: "
+        b"[WinError 10060] \\u63a5\\u7d9a"
+    ) in (stream.buffer.getvalue())
 
 
 # Value: protects=the sender outlives a failed send whose error line cannot be
@@ -1063,6 +1158,103 @@ def test_get_conn_swallows_socket_close_errors(
     with patch("fivenines_agent.synchronizer._get_ssl_context"):
         assert sync.get_conn() is None  # must not raise
     assert sock.close.call_count == 2  # attempted per address family
+
+
+def _resolvers_answering(*addresses):
+    """Patch dnspython's Resolver: each Resolver() built answers A with the
+    next address (a cache hit on the SAME resolver answers the same one) and
+    AAAA with nothing. Returns the list of resolvers built."""
+    built = []
+    queue = list(addresses)
+
+    def make(*args, **kwargs):
+        resolver = MagicMock()
+        address = queue.pop(0)
+        resolver.resolve.side_effect = lambda host, rtype, lifetime=None: (
+            [MagicMock(address=address)] if rtype == "A" else []
+        )
+        built.append(resolver)
+        return resolver
+
+    return built, patch(
+        "fivenines_agent.dns_resolver.dns.resolver.Resolver", side_effect=make
+    )
+
+
+def _sockets_refusing(*refused):
+    """socket.socket() whose connect refuses the given addresses."""
+
+    def make(*args, **kwargs):
+        sock = MagicMock()
+
+        def connect(address):
+            if address[0] in refused:
+                raise ConnectionRefusedError(111, "Connection refused")
+
+        sock.connect.side_effect = connect
+        return sock
+
+    return patch("fivenines_agent.synchronizer.socket.socket", side_effect=make)
+
+
+# Value: protects=an API address that refuses the connection or TLS is
+# looked up again on the next connect instead of being reused until its TTL
+# ends (#283: a captive portal's answer at boot kept the agent offline, every
+# retry a cache hit), while a connect that works keeps the cached answer (no
+# lookup per reconnect); fails_when=get_conn leaves the resolver after a
+# failed connect, or drops it after a successful one; why_new=no test followed
+# the resolver across two get_conn calls; seam=dnspython's Resolver and
+# socket.socket; no_claim=real DNS, and dnspython's own TTL handling.
+@patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
+def test_get_conn_forgets_the_answer_of_an_address_that_refused(mock_api_url):
+    sync = make_synchronizer()
+    built, resolvers = _resolvers_answering("192.0.2.66", "198.51.100.7")
+    with resolvers, _sockets_refusing("192.0.2.66"), patch(
+        "fivenines_agent.synchronizer._get_ssl_context"
+    ):
+        assert sync.get_conn() is None
+        assert dns_resolver_module._resolver is None
+        conn = sync.get_conn()
+        assert conn is not None
+        # The fresh resolver is kept once its address connected.
+        assert dns_resolver_module._resolver is built[1]
+        assert sync.get_conn() is not None
+    assert len(built) == 2
+    assert conn.sock is not None
+
+
+@patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
+def test_get_conn_forgets_after_a_failed_family_even_when_another_connects(
+    mock_api_url,
+):
+    """IPv4 refused, IPv6 connects: the agent is online, but the cached A
+    answer would cost a failed connect before every later reconnect."""
+    sync = make_synchronizer()
+    resolver = MagicMock()
+    resolver.resolve.side_effect = lambda host, rtype, lifetime=None: [
+        MagicMock(address="192.0.2.66" if rtype == "A" else "2001:db8::7")
+    ]
+    with patch(
+        "fivenines_agent.dns_resolver.dns.resolver.Resolver", return_value=resolver
+    ), _sockets_refusing("192.0.2.66"), patch(
+        "fivenines_agent.synchronizer._get_ssl_context"
+    ):
+        assert sync.get_conn() is not None
+    assert dns_resolver_module._resolver is None
+
+
+@patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
+def test_get_conn_keeps_the_resolver_when_nothing_resolved(mock_api_url):
+    """No answer at all is the resolver's own failure path (DNSResolver
+    forgets on a DNSException); an empty answer connects to nothing."""
+    sync = make_synchronizer()
+    resolver = MagicMock()
+    resolver.resolve.return_value = []
+    with patch(
+        "fivenines_agent.dns_resolver.dns.resolver.Resolver", return_value=resolver
+    ), patch("fivenines_agent.synchronizer._get_ssl_context"):
+        assert sync.get_conn() is None
+    assert dns_resolver_module._resolver is resolver
 
 
 def test_acquire_conn_is_per_thread():

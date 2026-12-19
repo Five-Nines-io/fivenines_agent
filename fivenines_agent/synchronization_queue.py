@@ -7,7 +7,9 @@ class SynchronizationQueue(Queue):
 
     def put(self, data):
         with self.mutex:
-            if self._qsize() > self.maxsize:
+            # Before the insert, so the backlog holds at most maxsize
+            # payloads (#238: `>` let it settle at maxsize + 1).
+            if 0 < self.maxsize <= self._qsize():
                 log(f'Queue size too big: {self._qsize()}. Dropping oldest data')
                 super()._get()
                 self.unfinished_tasks -= 1

@@ -14,6 +14,15 @@ LOG_LEVELS = {
     'critical': 4,
 }
 
+# The threshold an unknown LOG_LEVEL falls back to: the default (#239).
+DEFAULT_LOG_LEVEL = 'info'
+
+# Spellings of a level LOG_LEVELS names otherwise.
+_LEVEL_ALIASES = {'warning': 'warn'}
+
+# The unknown LOG_LEVEL last reported, so it is said once, not on every line.
+_reported_unknown_level = None
+
 
 class debug(ContextDecorator):
     def __init__(self, name: str):
@@ -27,8 +36,7 @@ class debug(ContextDecorator):
     def __exit__(self, _exc_type, _exc, _tb):
         if dry_run():
             end = time.monotonic()
-            res = getattr(self, '_wrapped_result',
-                          getattr(self, 'result', None))
+            res = getattr(self, 'result', None)
             log(f"{self.name} ({(end - self.start)*1000:.0f} ms): {res!r}", 'debug')
         return False
 
@@ -92,34 +100,69 @@ def debug_enabled():
     dict) must gate on this first or they pay the serialization cost on every
     call even when the message is discarded.
     """
-    return LOG_LEVELS[log_level()] <= LOG_LEVELS['debug']
+    return _threshold() <= LOG_LEVELS['debug']
+
+
+def _threshold():
+    """The rank of the configured LOG_LEVEL, whatever it holds (#239).
+
+    LOG_LEVEL comes from the environment or `.env`, in any case: `DEBUG` or
+    `warning` (the Python logging spellings) and a typo made every log() call
+    raise KeyError, the ones in except blocks included, so a handled error
+    ended its thread. Case and surrounding blanks are ignored, `warning`
+    reads as `warn`, and anything else reads as DEFAULT_LOG_LEVEL, said once
+    per value at error level (a level that would hide it is unknown anyway).
+    """
+    global _reported_unknown_level
+    configured = log_level()
+    level = str(configured).strip().lower()
+    level = _LEVEL_ALIASES.get(level, level)
+    rank = LOG_LEVELS.get(level)
+    if rank is not None:
+        return rank
+    if configured != _reported_unknown_level:
+        _reported_unknown_level = configured
+        # repr, ASCII, capped: the value is the operator's, and the line must
+        # not forge others nor fail to encode. Written directly: log() would
+        # come back here.
+        shown = ascii(str(configured)[:64])
+        _write(
+            f"[ERROR][thread#{threading.get_native_id()}] LOG_LEVEL {shown} is "
+            f"not one of {', '.join(LOG_LEVELS)}; logging at "
+            f"{DEFAULT_LOG_LEVEL}"
+        )
+    return LOG_LEVELS[DEFAULT_LOG_LEVEL]
+
+
+def _write(line):
+    """Print one log line; never raise.
+
+    log() runs inside the except blocks of every thread, so writing the line
+    must never raise (#273): raising there ended the synchronizer thread, or
+    skipped _cleanup's stop of the worker threads, leaving a live process
+    that never exits. A line is best effort.
+    """
+    try:
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            # A Windows service's stdout encodes in the ANSI code page with
+            # errors="strict", and a localized OS error message can hold a
+            # character that code page lacks. start() already makes stdout
+            # escape what it cannot encode; this holds wherever start() did
+            # not run, and on a surrogateescape stdout. print() encodes the
+            # whole line before writing it, so nothing was written.
+            print(line.encode("ascii", "backslashreplace").decode("ascii"))
+    except Exception:
+        # Any other write failure (ENOSPC on OpenRC's log file, a closed pipe
+        # or stream) loses the line, never the agent: on a full disk it must
+        # keep reporting, since that is the alert.
+        pass  # nosec B110  # a log line that cannot be written is dropped; there is nowhere to report it
 
 
 def log(message, level='info'):
-    if LOG_LEVELS[log_level()] <= LOG_LEVELS[level]:
-        line = f"[{level.upper()}][thread#{threading.get_native_id()}] {message}"
-        # log() runs inside the except blocks of every thread, so writing
-        # the line must never raise (#273): raising there ended the
-        # synchronizer thread, or skipped _cleanup's stop of the worker
-        # threads, leaving a live process that never exits. A line is best
-        # effort. (An unknown LOG_LEVEL still raises above: #239.)
-        try:
-            try:
-                print(line)
-            except UnicodeEncodeError:
-                # A Windows service's stdout encodes in the ANSI code page
-                # with errors="strict", and a localized OS error message can
-                # hold a character that code page lacks. start() already
-                # makes stdout escape what it cannot encode; this holds
-                # wherever start() did not run, and on a surrogateescape
-                # stdout. print() encodes the whole line before writing it,
-                # so nothing was written.
-                print(line.encode("ascii", "backslashreplace").decode("ascii"))
-        except Exception:
-            # Any other write failure (ENOSPC on OpenRC's log file, a closed
-            # pipe or stream) loses the line, never the agent: on a full
-            # disk it must keep reporting, since that is the alert.
-            pass  # nosec B110  # a log line that cannot be written is dropped; there is nowhere to report it
+    if _threshold() <= LOG_LEVELS[level]:
+        _write(f"[{level.upper()}][thread#{threading.get_native_id()}] {message}")
     # Buffer error messages when capture is active (thread-local).
     # Intentionally outside the log-level check: errors are always
     # captured for backend telemetry regardless of configured log level.

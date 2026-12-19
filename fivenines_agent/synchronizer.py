@@ -15,10 +15,11 @@ import certifi
 
 from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
-from fivenines_agent.dns_resolver import DNSResolver
+from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.state_file import replace_file
+
 
 # gzip level for every POST body. The library default (9) is the slowest
 # setting for a ~2-5% size win on JSON; level 6 is the standard speed/ratio
@@ -220,11 +221,35 @@ class QueuedPayload(NamedTuple):
     waiting_since: float
 
 
+# How much of an error answer's body a log line quotes (#288): its first
+# ERROR_BODY_EXCERPT characters once whitespace runs are collapsed, read from
+# at most ERROR_BODY_SCAN bytes. Enough for a JSON error or an error page's
+# title; the length says how much more there was.
+ERROR_BODY_EXCERPT = 200
+ERROR_BODY_SCAN = 4096
+
+
+def _body_excerpt(body):
+    """A short, single-line, redacted excerpt of an HTTP error body (bytes).
+
+    A proxy or CDN error page is KBs of HTML, and the body may echo anything
+    sent to it: logged whole on every attempt of every send, it filled the
+    journal one physical line per line of HTML, unredacted (#288).
+    """
+    text = body[:ERROR_BODY_SCAN].decode("utf-8", errors="replace")
+    excerpt = " ".join(text.split())
+    if not excerpt:
+        return "(empty body)"
+    if len(excerpt) > ERROR_BODY_EXCERPT or len(body) > ERROR_BODY_SCAN:
+        excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({len(body)} bytes)"
+    return log_safe(excerpt)
+
+
 class _HTTPStatusError(Exception):
     """Non-200 HTTP response. Distinct from transport errors so a reused
     connection's stale-socket rebuild (free, no retry consumed) never applies
     to a real server-side error -- that would double every request against an
-    erroring API."""
+    erroring API. Its message is the status and _body_excerpt of the body."""
 
 
 class Synchronizer(Thread):
@@ -261,15 +286,18 @@ class Synchronizer(Thread):
 
     def run(self):
         # We fetch the config from the server before starting to collect metrics
-        self._isolated(self._fetch_config_once)
+        self._isolated(
+            "startup config fetch failed (the collection loop fetches again)",
+            self._fetch_config_once,
+        )
 
         while not self._stop_event.is_set():
             data = self.queue.get()
             if data is not None:
-                self._isolated(self.send_metrics, data)
+                self._isolated("payload dropped", self.send_metrics, data)
                 self.queue.task_done()
 
-    def _isolated(self, fn, *args):
+    def _isolated(self, outcome, fn, *args):
         """Run fn, logging what it raises instead of letting it end run().
 
         This thread is the agent's only sender. An exception escaping run()
@@ -282,7 +310,11 @@ class Synchronizer(Thread):
         try:
             fn(*args)
         except Exception as e:
-            log(f"Synchronizer Error: {type(e).__name__}: {log_safe(e)}", "error")
+            # *outcome* words it apart from _post's per-attempt line (#288).
+            log(
+                f"Synchronizer Error: {outcome}: {type(e).__name__}: {log_safe(e)}",
+                "error",
+            )
 
     def stop(self):
         self._stop_event.set()
@@ -390,7 +422,7 @@ class Synchronizer(Thread):
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
                 status = res.status
-                body = res.read().decode("utf-8")
+                body = res.read()
 
                 if res.status == 200:
                     log(
@@ -400,9 +432,9 @@ class Synchronizer(Thread):
                     # The API answered: a body that decodes to null (None to
                     # send_metrics) is an unusable answer, not a network one.
                     self._conn_local.failure = SEND_ANSWER
-                    return json.loads(body)
+                    return json.loads(body.decode("utf-8"))
                 else:
-                    raise _HTTPStatusError(f"HTTP {res.status}: {body}")
+                    raise _HTTPStatusError(f"HTTP {res.status}: {_body_excerpt(body)}")
             except Exception as e:
                 if status is not None and status != 200:
                     # The API answered an error status, whatever then broke
@@ -433,7 +465,13 @@ class Synchronizer(Thread):
                     log(f"Reconnecting after stale connection: {e}", "debug")
                     continue
                 try_count += 1
-                log(f"Synchronizer Error: {e}", "error")
+                # log_safe: a transport error can quote what the network
+                # sent too. Worded apart from _isolated's dropped-payload line.
+                log(
+                    f"Synchronizer Error: attempt {try_count} of "
+                    f"{options['retry']} on {endpoint} failed: {log_safe(e)}",
+                    "error",
+                )
                 # Cut to what is left of the ladder's budget, read again
                 # after the log line (a blocked stdout must not stretch the
                 # ladder: the budget wins over the nominal backoff).
@@ -628,9 +666,13 @@ class Synchronizer(Thread):
             resolver = DNSResolver(hostname)
             ssl_context = _get_ssl_context()
 
+            # Whether an address the resolver gave failed to connect or
+            # complete TLS: its answers are then forgotten (#283).
+            address_failed = False
             # Try IPv4 first, then fallback to IPv6
             for record_type, af in [("A", socket.AF_INET), ("AAAA", socket.AF_INET6)]:
                 sock = None
+                api_ip = None
                 try:
                     answers = resolver.resolve(record_type)
                     if not answers:
@@ -661,8 +703,12 @@ class Synchronizer(Thread):
                     # rebuild through this function's intended path.
                     conn.auto_open = 0
                     log(f"Connected via {record_type} ({api_ip})", "debug")
+                    if address_failed:
+                        forget_after_connect_failure(hostname)
                     return conn
                 except Exception as e:
+                    if api_ip is not None:
+                        address_failed = True
                     # Close the half-open socket rather than leaving the fd to
                     # the GC: a failed connect/wrap per attempt per retry adds
                     # up during a long API outage.
@@ -674,6 +720,8 @@ class Synchronizer(Thread):
                     log(f"Failed to connect via {record_type}: {e}", "debug")
                     continue
 
+            if address_failed:
+                forget_after_connect_failure(hostname)
             log(
                 f"Could not connect to API host: {hostname} (tried IPv4 and IPv6)",
                 "error",

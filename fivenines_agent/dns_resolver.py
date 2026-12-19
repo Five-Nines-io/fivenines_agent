@@ -47,6 +47,28 @@ def _forget_resolver():
     _resolver = None
 
 
+def forget_after_connect_failure(host):
+    """Drop the resolver after a connect or TLS handshake failed on an address
+    it gave for *host* (#283).
+
+    A lookup that succeeds is cached for its TTL, which dnspython does not
+    cap: a well-formed but wrong answer (a captive portal or guest network at
+    boot, a hijacking or split-horizon resolver, an address change seen late)
+    was reused on every reconnect until it expired, every connect or handshake
+    failing the same way, and only a restart got the agent out sooner. The
+    snapshot of the system's DNS servers goes too (_forget_resolver): the
+    servers that gave the wrong answer may be the boot network's.
+
+    Cost: one fresh lookup on the next connect, and only after a connect
+    failed. An API that answers, even an error status, keeps its connection
+    and never reaches here; one that accepts no connection already costs a
+    connect timeout per attempt, beside which a lookup the system resolver
+    answers from its own cache is nothing.
+    """
+    log(f"Forgetting the DNS answers for {host} after a failed connect", "debug")
+    _forget_resolver()
+
+
 class DNSResolver:
     def __init__(self, host):
         self.host = host
