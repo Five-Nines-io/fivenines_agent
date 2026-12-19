@@ -243,23 +243,21 @@ def test_runs_on_the_server_s_set(osr, reads):
 
 def test_choice(root, monkeypatch):
     """Y3, Y15, Y20: never as root, a reason on every unavailable."""
-    monkeypatch.setattr(
-        dnf_state, "read_os_release", lambda: {"ID": "rhel", "VERSION_ID": "8"}
-    )
-    assert yum_state.choice() is None
-    monkeypatch.setattr(
-        dnf_state, "read_os_release", lambda: {"ID": "rhel", "VERSION_ID": "7.9"}
-    )
+    assert yum_state.choice({"ID": "rhel", "VERSION_ID": "8"}) is None
+    el7 = {"ID": "rhel", "VERSION_ID": "7.9"}
     monkeypatch.setattr(dnf_state, "_euid", lambda: 0)
-    assert yum_state.choice() == ("unavailable", {"manager": "yum", "reason": "root"})
+    assert yum_state.choice(el7) == (
+        "unavailable",
+        {"manager": "yum", "reason": "root"},
+    )
     monkeypatch.setattr(dnf_state, "_euid", lambda: 1000)
     monkeypatch.setattr(yum_state, "_which", lambda name: None)
-    assert yum_state.choice() == (
+    assert yum_state.choice(el7) == (
         "unavailable",
         {"manager": "yum", "reason": "not_found"},
     )
     monkeypatch.setattr(yum_state, "_which", lambda name: "/usr/bin/yum")
-    assert yum_state.choice() == ("yum", 3)
+    assert yum_state.choice(el7) == ("yum", 3)
 
 
 def test_which_uses_the_clean_path(monkeypatch):
@@ -292,12 +290,21 @@ def test_read_variable(root):
     assert (
         yum_state._read_variable(os.path.join(str(root), "etc/yum/vars/link")) is None
     )
-    assert yum_state._read_variable(os.path.join(str(root), "nope")) is None
+    # yum skips a directory too (open raises EISDIR).
+    mkdir(root, "/etc/yum/vars/sub")
+    assert yum_state._read_variable(os.path.join(str(root), "etc/yum/vars/sub")) is None
+    # Gone between the listing and the lstat: unknown, never skipped.
+    nope = os.path.join(str(root), "nope")
+    assert yum_state._read_variable(nope) is yum_state._UNREADABLE
     long = "x" * (yum_state.VARIABLE_MAX_BYTES + 1)
-    assert yum_state._read_variable(put(root, "/etc/yum/vars/long", long)) is None
+    assert (
+        yum_state._read_variable(put(root, "/etc/yum/vars/long", long))
+        is yum_state._UNREADABLE
+    )
     # A first line longer than the limit is unknown; one at the limit is read.
     assert (
-        yum_state._read_variable(put(root, "/etc/yum/vars/line", long + "\n")) is None
+        yum_state._read_variable(put(root, "/etc/yum/vars/line", long + "\n"))
+        is yum_state._UNREADABLE
     )
     at = long[:-1]
     assert yum_state._read_variable(put(root, "/etc/yum/vars/at", at + "\nmore")) == at
@@ -306,16 +313,25 @@ def test_read_variable(root):
 def test_read_variable_unreadable(root, monkeypatch):
     path = put(root, "/etc/yum/vars/x", "v\n")
     monkeypatch.setattr(apt_state, "_read_file", lambda path, limit: None)
-    assert yum_state._read_variable(path) is None
+    assert yum_state._read_variable(path) is yum_state._UNREADABLE
 
 
-def test_variables(root):
-    assert yum_state._variables() == {}
+def test_variables(root, monkeypatch):
+    assert yum_state._variables() == ({}, set())
     put(root, "/etc/yum/vars/b", "2\n")
     put(root, "/etc/yum/vars/a", "1")
-    assert yum_state._variables() == {"a": "1", "b": "2"}
+    assert yum_state._variables() == ({"a": "1", "b": "2"}, set())
     os.symlink("/nowhere", os.path.join(str(root), "etc/yum/vars/c"))
-    assert yum_state._variables() == {"a": "1", "b": "2"}
+    assert yum_state._variables() == ({"a": "1", "b": "2"}, set())
+    put(root, "/etc/yum/vars/Region", "x\n")
+    read_file = apt_state._read_file
+    monkeypatch.setattr(
+        apt_state,
+        "_read_file",
+        lambda path, limit: None if path.endswith("Region") else read_file(path, limit),
+    )
+    # The name as written: yum looks a variable up by its lowercased name.
+    assert yum_state._variables() == ({"a": "1", "b": "2"}, {"Region"})
 
 
 def test_variables_unlistable_is_unknown(root, monkeypatch):
@@ -1107,6 +1123,27 @@ def test_a_moved_cache_directory_costs_one_read_not_the_retry(root, monkeypatch)
     assert reader.calls.count(LISTING) == 2
 
 
+def test_the_cache_is_read_between_the_two_snapshots(root, monkeypatch):
+    """O3: the cache evidence (cookie, repomd.xml) is read before the second
+    snapshot, so a yum run meanwhile is a move, never a mixed row."""
+    host(root, monkeypatch)
+    events = []
+    snapshot, read_cache = yum_state._snapshot, yum_state._read_cache
+
+    def snap(watched):
+        events.append("snapshot")
+        return snapshot(watched)
+
+    def cache(repo, cache_dir):
+        events.append("cache")
+        return read_cache(repo, cache_dir)
+
+    monkeypatch.setattr(yum_state, "_snapshot", snap)
+    monkeypatch.setattr(yum_state, "_read_cache", cache)
+    assert read(FakeReader(answers()))["status"] == "ok"
+    assert events == ["snapshot", "cache", "snapshot"]
+
+
 def test_snapshot_watches_yum_conf(root, monkeypatch):
     put(root, "/etc/yum.conf", "[main]\n", 100)
     watched = (CACHE, ("/etc/yum.repos.d",))
@@ -1327,6 +1364,14 @@ def test_first_mirror():
     )
     # A cut body's last line may be cut: not read.
     assert yum_state._first_mirror("http://a/\nhttps://cut", False, variables) is None
+    # A whole body's last line is read with or without its newline.
+    assert yum_state._first_mirror("http://a/\nhttps://b/", True, variables) == (
+        "https://b/repodata/repomd.xml"
+    )
+    # O9: unless the newline after it was read.
+    assert yum_state._first_mirror("http://a/\nhttps://b/\n", False, variables) == (
+        "https://b/repodata/repomd.xml"
+    )
     assert yum_state._first_mirror("", False, variables) is None
     # Added by the /gstack-ship coverage audit (YUM.1).
     # Value: protects=a mirror list line is read stripped (indented comment
@@ -1344,10 +1389,11 @@ def test_check_repository_a_mirror_list(monkeypatch):
         {"https://m.example.com/list": (200, {}, b"https://a.example.com/\n", True)}
     )
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
+    monkeypatch.setattr(yum_state.time, "monotonic", lambda: 100.0)
     seen = {}
 
-    def dnf_check(t, now, run_deadline=None):
-        seen.update(t)
+    def dnf_check(t, now, run_deadline=None, check_deadline=None):
+        seen.update(t, check_deadline=check_deadline)
         return "checked"
 
     monkeypatch.setattr(dnf_state, "check_repository", dnf_check)
@@ -1356,7 +1402,22 @@ def test_check_repository_a_mirror_list(monkeypatch):
         "https://a.example.com/repodata/repomd.xml",
         "repomd",
     )
+    # O8: the mirror's repomd.xml within the list's own per-check deadline.
+    assert seen["check_deadline"] == 100.0 + dnf_state.CHECK_TIMEOUT
     assert yum_state.check_repository(target(kind="repomd"), NOW) == "checked"
+    assert seen["check_deadline"] is None
+
+
+def test_dnf_s_check_honours_a_caller_s_check_deadline(monkeypatch):
+    """O8: past the given check deadline nothing is fetched; dnf's own
+    calls pass none (CHECK_TIMEOUT from now, as before)."""
+    fetch, calls = fetcher({})
+    monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 100.0)
+    repomd = {**target(kind="repomd"), "url": "https://a.example.com/repomd.xml"}
+    result = dnf_state.check_repository(repomd, NOW, None, 99.0)
+    assert (result["outcome"], result["reason"]) == ("error", "timeout")
+    assert calls == []
 
 
 def test_check_repository_a_list_without_an_https_mirror(monkeypatch):
@@ -1480,3 +1541,202 @@ def test_payload_is_json(root, monkeypatch):
 def test_module_is_inert_without_its_key():
     """The worker asks `requested` of every reader; a namespace stand-in."""
     assert yum_state.requested(types.SimpleNamespace()) is False
+
+
+def test_an_unknown_releasever_is_an_error_read(root, monkeypatch):
+    """O2: the agent's rpm query for system-release(releasever) failed and
+    no vars file sets it: the read is an error, never every repository
+    disabled under a literal $releasever with new keys."""
+    host(root, monkeypatch)
+    failed = answers()
+    failed[WHATPROVIDES] = (1, "", "error: rpmdb open failed\n")
+    # What the listing would answer with every repository disabled.
+    failed[" ".join(yum_state.listing_argv(["base"]))] = failed[LISTING]
+    reader = FakeReader(failed)
+    payload = read(reader)
+    assert payload == {"status": "error", "reason": "command_failed", "manager": "yum"}
+    assert not [c for c in reader.calls if c.startswith("yum ")]
+    # Set by a vars file: read as before.
+    put(root, "/etc/yum/vars/releasever", "7\n")
+    assert read(FakeReader(failed))["status"] == "ok"
+
+
+def test_an_unknown_releasever_nothing_names_is_read(root, monkeypatch):
+    """O2: neither the cache directory nor a source names $releasever."""
+    host(
+        root,
+        monkeypatch,
+        "[base]\nname=Base\nbaseurl=https://vault.centos.org/centos/7/os/x86_64/\n",
+    )
+    put(
+        root,
+        "/etc/yum.conf",
+        "[main]\ncachedir=/var/cache/yum/$basearch/7\n",
+        NOW - 9500,
+    )
+    failed = answers()
+    failed[WHATPROVIDES] = (1, "", "error\n")
+    assert read(FakeReader(failed))["status"] == "ok"
+
+
+def test_an_unknown_releasever_a_source_names_is_an_error_read(root, monkeypatch):
+    """O2: a cache directory without $releasever, a source naming it."""
+    host(root, monkeypatch)
+    put(
+        root,
+        "/etc/yum.conf",
+        "[main]\ncachedir=/var/cache/yum/$basearch/7\n",
+        NOW - 9500,
+    )
+    failed = answers()
+    failed[WHATPROVIDES] = (1, "", "error\n")
+    assert read(FakeReader(failed))["reason"] == "command_failed"
+
+
+def test_an_unknown_releasever_the_cache_directory_names_is_an_error_read(
+    root, monkeypatch
+):
+    """O2: no source names $releasever, yum's default cache directory does."""
+    host(
+        root,
+        monkeypatch,
+        "[base]\nname=Base\nbaseurl=https://vault.centos.org/centos/7/os/x86_64/\n",
+    )
+    put(root, "/etc/yum.conf", "[main]\n", NOW - 9500)
+    failed = answers()
+    failed[WHATPROVIDES] = (1, "", "error\n")
+    failed[" ".join(yum_state.listing_argv(["base"]))] = failed[LISTING]
+    assert read(FakeReader(failed))["reason"] == "command_failed"
+
+
+AL2_REPO = (
+    "[amzn2-core]\nname=Amazon Linux 2 core repository\n"
+    "mirrorlist=https://amazonlinux.$awsregion.$awsdomain/$releasever/core/"
+    "latest/$basearch/mirror.list\nenabled=1\n"
+)
+
+
+def _refuse_reading(monkeypatch, suffix):
+    read_file = apt_state._read_file
+    monkeypatch.setattr(
+        apt_state,
+        "_read_file",
+        lambda path, limit: None if path.endswith(suffix) else read_file(path, limit),
+    )
+
+
+def test_an_unreadable_variable_a_source_names_cuts_the_list(root, monkeypatch):
+    """O4: yum (root) reads /etc/yum/vars/awsregion, the agent cannot: the
+    repository naming it counts no cache and the list is cut."""
+    host(root, monkeypatch, REPO_FILE.replace("vault.centos.org", "$awsregion.example"))
+    put(root, "/etc/yum/vars/awsregion", "us-east-1\n")
+    put(root, "/etc/yum/vars/other", "x\n")
+    _refuse_reading(monkeypatch, "awsregion")
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is True
+    base = rows(payload)["base"]
+    assert base["has_metadata"] is False and base["confirmed_age_s"] is None
+
+
+def test_an_unreadable_variable_nothing_names_cuts_nothing(root, monkeypatch):
+    host(root, monkeypatch)
+    put(root, "/etc/yum/vars/other", "x\n")
+    _refuse_reading(monkeypatch, "other")
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is False
+    assert rows(payload)["base"]["has_metadata"] is True
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["[$hidden]\nbaseurl=https://h/\nenabled=1\n", "[x]\nenabled=$hidden\n"],
+)
+def test_an_unreadable_variable_in_any_line_cuts_the_list(root, monkeypatch, where):
+    """O4: a section name or an option naming it may hide a repository."""
+    host(root, monkeypatch, REPO_FILE + where)
+    put(root, "/etc/yum/vars/hidden", "v\n")
+    _refuse_reading(monkeypatch, "hidden")
+    reply = answers()
+    # The new section has no cache: yum is asked without it.
+    for disabled in (["x"], ["$hidden"]):
+        reply[" ".join(yum_state.listing_argv(disabled))] = reply[LISTING]
+    assert read(FakeReader(reply))["truncated"]["repositories"] is True
+
+
+@pytest.mark.parametrize(
+    "machine,cpuinfo,arch",
+    [
+        ("x86_64", "processor\t: 0\nvendor_id\t: GenuineIntel\n", "ia32e"),
+        # The first vendor_id line decides.
+        ("x86_64", "vendor_id\t: GenuineIntel\nvendor_id\t: AuthenticAMD\n", "ia32e"),
+        ("x86_64", "processor\t: 0\nvendor_id\t: AuthenticAMD\n", "amd64"),
+        ("x86_64", "vendor_id\t: Authentic AMD\n", "amd64"),
+        ("x86_64", "vendor_id\t: HygonGenuine\n", "x86_64"),
+        ("x86_64", "vendor_id\t: HygonGenuine\nvendor_id\t: AuthenticAMD\n", "x86_64"),
+        # A vendor_id line without its colon names no vendor.
+        ("x86_64", "vendor_id GenuineIntel\n", "x86_64"),
+        ("x86_64", "vendor_id\n", "x86_64"),
+        ("x86_64", "processor\t: 0\n", "x86_64"),
+        ("aarch64", None, "aarch64"),
+    ],
+)
+def test_arch_is_yum_s_canonical_arch(root, monkeypatch, machine, cpuinfo, arch):
+    """native#3: yum's $arch is rpmUtils' getCanonArch, by the cpuinfo
+    vendor on x86_64 (the first vendor_id line)."""
+    monkeypatch.setattr(dnf_state, "_machine", lambda: machine)
+    if cpuinfo is not None:
+        put(root, yum_state.PROC_CPUINFO, cpuinfo)
+    assert yum_state._canon_arch() == arch
+
+
+def test_an_unreadable_cpuinfo_is_an_unreadable_arch(root, monkeypatch):
+    """native#3 as O4: no /proc/cpuinfo, $arch unknown; a repository naming
+    it counts no cache and cuts the list; a vars file named arch wins."""
+    monkeypatch.setattr(dnf_state, "_machine", lambda: "x86_64")
+    assert yum_state._canon_arch() is yum_state._UNREADABLE
+    host(root, monkeypatch, REPO_FILE.replace("$basearch/", "$arch/"))
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is True
+    assert rows(payload)["base"]["has_metadata"] is False
+    put(root, "/etc/yum/vars/arch", "x86_64\n")
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is False
+    assert rows(payload)["base"]["has_metadata"] is True
+
+
+def test_a_yum_conf_that_cannot_be_read_cuts_the_list(root, monkeypatch):
+    """O6: its repositories and reposdir unknown; a missing one is yum's
+    defaults, read whole."""
+    host(root, monkeypatch)
+    _refuse_reading(monkeypatch, "/etc/yum.conf")
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_a_missing_yum_conf_is_yum_s_defaults(root, monkeypatch):
+    host(root, monkeypatch)
+    os.unlink(os.path.join(str(root), "etc/yum.conf"))
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert payload["truncated"]["repositories"] is False
+    assert rows(payload)["base"]["has_metadata"] is True
+
+
+def test_a_hidden_repo_file_is_not_read(root, monkeypatch):
+    """native#2: yum's glob('*.repo') skips a hidden name."""
+    host(root, monkeypatch)
+    put(
+        root,
+        "/etc/yum.repos.d/.hidden.repo",
+        "[hidden]\nbaseurl=https://h/\nenabled=1\n",
+    )
+    payload = read(FakeReader(answers()))
+    assert "hidden" not in rows(payload)
+
+
+def test_parse_seconds_past_a_float_is_rejected():
+    """native#5: finite before the unit, infinite after it."""
+    assert yum_state.parse_seconds("1e308d", 1) is None
+    assert yum_state.parse_seconds("1e300", 1) == int(1e300)
+

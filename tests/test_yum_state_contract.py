@@ -270,8 +270,8 @@ def test_messages(monkeypatch):
     monkeypatch.setattr(apt_state, "apt_available", lambda: False)
     payload = dict(SCENARIOS["centos7_vault"]["payload"])
     monkeypatch.setattr(yum_state, "collect", lambda checks, version: dict(payload))
-    monkeypatch.setattr(dnf_state, "detect", lambda: ("yum", None))
-    monkeypatch.setattr(yum_state, "choice", lambda: ("yum", 3))
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: ("yum", None))
+    monkeypatch.setattr(yum_state, "choice", lambda osr: ("yum", 3))
     worker = package_state.PackageStateWorker(lambda message: {})
     worker.update({"yum": True}, False)
     assert worker.message({"yum": True}, False) == payload
@@ -288,7 +288,7 @@ def test_messages(monkeypatch):
     posted = []
     for reason in ("root", "not_found"):
         found = ("unavailable", {"manager": "yum", "reason": reason})
-        monkeypatch.setattr(yum_state, "choice", lambda found=found: found)
+        monkeypatch.setattr(yum_state, "choice", lambda osr, found=found: found)
         fresh = package_state.PackageStateWorker(None)
         fresh.update({"yum": True, "dnf": True}, False)
         posted.append(fresh.message({"yum": True, "dnf": True}, False))

@@ -58,6 +58,9 @@ CONFIG_MAX_BYTES = dnf_state.CONFIG_MAX_BYTES
 # A yum variable file: yum reads its first line whole; one longer than this
 # is not read (its value is unknown).
 VARIABLE_MAX_BYTES = 4096
+# The first processor's vendor_id is in the first lines of /proc/cpuinfo.
+CPUINFO_READ_BYTES = 64 * 1024
+PROC_CPUINFO = "/proc/cpuinfo"
 REPOMD_READ_BYTES = 64 * 1024
 
 # --- Host paths (through dnf_state._path, so tests can root them elsewhere) ---
@@ -139,11 +142,11 @@ def _which(name):
     return shutil.which(name, path=get_clean_env().get("PATH"))
 
 
-def choice():
-    """What package_state does on a yum release under `yum`: None off the
-    reader's set; ("unavailable", {manager, reason}) as root or without yum
-    (Y20); ("yum", 3) to read."""
-    osr = dnf_state.read_os_release()
+def choice(osr):
+    """What package_state does on a yum release under `yum`, from the
+    os-release detection read (one read for both): None off the reader's
+    set; ("unavailable", {manager, reason}) as root or without yum (Y20);
+    ("yum", 3) to read."""
     if not runs_on(osr):
         return None
     if dnf_state._euid() == 0:
@@ -162,40 +165,70 @@ def naming(_version=None):
 # --- yum's configuration ------------------------------------------------------
 
 
+# A variable file yum (as root) reads and the agent cannot.
+_UNREADABLE = object()
+
+
 def _read_variable(path):
     """A yum variable file as yum 3 reads it (config._read_yumvars): its
-    first line without its newline, a link skipped. None when it is skipped
-    or cannot be read whole."""
+    first line without its newline; None when yum skips it (a link, a
+    directory); _UNREADABLE when the agent cannot read its first line."""
     try:
-        if stat.S_ISLNK(os.lstat(path).st_mode):
-            return None
+        mode = os.lstat(path).st_mode
     except OSError:
+        return _UNREADABLE
+    if stat.S_ISLNK(mode) or stat.S_ISDIR(mode):
         return None
     data = apt_state._read_file(path, VARIABLE_MAX_BYTES + 1)
     if data is None:
-        return None
+        return _UNREADABLE
     line, newline, _rest = data.partition(b"\n")
     if not newline and len(data) > VARIABLE_MAX_BYTES:
-        return None
+        return _UNREADABLE
     return line.decode("utf-8", "replace")
 
 
 def _variables():
-    """{name: value} of /etc/yum/vars, None when the directory exists but
-    cannot be listed (every value is then unknown)."""
+    """({name: value} of /etc/yum/vars, the names the agent cannot read);
+    None when the directory exists but cannot be listed (every value is then
+    unknown)."""
     directory = _path(YUM_VARSDIR)
     try:
         names = sorted(os.listdir(directory))
     except FileNotFoundError:
-        return {}
+        return {}, set()
     except OSError:
         return None
     values = {}
+    unreadable = set()
     for name in names:
         value = _read_variable(os.path.join(directory, name))
-        if value is not None:
+        if value is _UNREADABLE:
+            unreadable.add(name)
+        elif value is not None:
             values[name] = value
-    return values
+    return values, unreadable
+
+
+def _canon_arch():
+    """yum's $arch (rpmUtils.arch.getCanonArch): on x86_64, ia32e for a
+    GenuineIntel and amd64 for an AMD vendor_id in /proc/cpuinfo, else the
+    machine; _UNREADABLE when /proc/cpuinfo cannot be read."""
+    machine = dnf_state._machine()
+    if machine != "x86_64":
+        return machine
+    data = apt_state._read_file(_path(PROC_CPUINFO), CPUINFO_READ_BYTES)
+    if data is None:
+        return _UNREADABLE
+    for line in data.decode("ascii", "replace").splitlines():
+        if line.startswith("vendor_id"):
+            vendor = line.partition(":")[2]
+            if "Authentic AMD" in vendor or "AuthenticAMD" in vendor:
+                return "amd64"
+            if "GenuineIntel" in vendor:
+                return "ia32e"
+            return machine
+    return machine
 
 
 _VARIABLE = re.compile(r"\$(\w+)")
@@ -234,10 +267,12 @@ def parse_seconds(raw, default):
         value = float(text)
     except ValueError:
         return None
-    # yum raises on a negative one, and int() of `inf`/`nan` (`infs`).
-    if not math.isfinite(value) or value < 0:
+    # yum raises on a negative one, and int() of `inf`/`nan` (`infs`), or
+    # of a product past a float (`1e308d`).
+    seconds = value * mult
+    if not math.isfinite(seconds) or value < 0:
         return None
-    return int(value * mult)
+    return int(seconds)
 
 
 def _urls(raw):
@@ -275,7 +310,8 @@ def _repo_files(main):
             cut = True
             continue
         for name in names:
-            if not name.endswith(".repo"):
+            # yum's glob('*.repo') skips a hidden name.
+            if not name.endswith(".repo") or name.startswith("."):
                 continue
             path = os.path.join(directory, name)
             sections = dnf_state._ini(path)
@@ -475,7 +511,10 @@ class _Expansion:
     def __init__(self, main, provided):
         variables = _variables()
         self.vars_readable = variables is not None
-        self.files = dict(variables or {})
+        files, unreadable = variables or ({}, set())
+        self.files = dict(files)
+        # The names whose value yum knows and the agent cannot read (O4).
+        self.unreadable = set(unreadable)
         self.mtimes = {}
         for name in self.files:
             st = apt_state._stat(_path(os.path.join(YUM_VARSDIR, name)))
@@ -484,12 +523,15 @@ class _Expansion:
         values = dict(self.files)
         builtins = {
             "basearch": _machine_basearch(),
-            "arch": dnf_state._machine(),
+            "arch": _canon_arch(),
             "releasever": provided,
             "uuid": _read_uuid(main),
         }
         for name, value in builtins.items():
-            if value is not None:
+            if value is _UNREADABLE:
+                if name not in values:
+                    self.unreadable.add(name)
+            elif value is not None:
                 values.setdefault(name, value)
         self.values = values
 
@@ -510,7 +552,7 @@ class _Expansion:
         None when a variable it names may be a file the agent cannot see."""
         times = [file_mtime]
         for name in named_variables(raw):
-            if not self.vars_readable:
+            if not self.vars_readable or name in self.unreadable:
                 return None
             if name in self.mtimes:
                 times.append(self.mtimes[name])
@@ -536,6 +578,7 @@ class _State:
         self.container = None
         self.kernel_release = None
         self.kernel_owner = None
+        self.repos = []
 
 
 def _missing_cache(cache_dir, repo_id):
@@ -577,6 +620,11 @@ def _read_once(reader, provided):
     state.conf_mtime = None if st is None else st.st_mtime
     state.expansion = _Expansion(state.main, provided)
     state.files, state.cut = _repo_files(state.main)
+    if conf is None and not dnf_state._absent(_path(YUM_CONF)):
+        # O6: yum.conf there but not read (unreadable, over its limit, not
+        # parsed): its own repositories and its reposdir are unknown. A
+        # missing one is yum's defaults.
+        state.cut = True
     if conf is not None:
         # yum reads yum.conf's own repository sections before the reposdir
         # (getReposFromConfig): its definition of an id wins.
@@ -584,7 +632,16 @@ def _read_once(reader, provided):
     state.configured = configured_repositories(
         state.files, state.expansion.values, state.main
     )
+    # A variable yum reads and the agent cannot, named in a configuration
+    # line, may hide or rename a repository (O4, and $arch without
+    # /proc/cpuinfo): the list is cut.
+    state.cut = state.cut or _names_unreadable(state)
     state.cache_dir, _dirs = _watched(state.main, state.expansion)
+    if state.expansion.releasever is None and _names_releasever(state):
+        # yum, as root, reads system-release(releasever) from rpm; the
+        # agent's query failed: a literal $releasever would disable every
+        # repository and change every key.
+        raise YumStateError("command_failed")
     disabled = [
         repo_id
         for repo_id in sorted(state.configured)
@@ -610,7 +667,33 @@ def _read_once(reader, provided):
         state.kernel_owner = dnf_state._owner(
             reader, f"{BOOT_KERNEL_PREFIX}{state.kernel_release}"
         )
+    # The cache evidence too, before the second snapshot: a yum run between
+    # the listing and the cache reads moves it.
+    state.repos = [_repository(i, state) for i in _shown_ids(state)]
     return state
+
+
+def _names_unreadable(state):
+    """True when a section name or a value of yum's configuration files names
+    a variable the agent cannot read."""
+    unreadable = state.expansion.unreadable
+    if not unreadable:
+        return False
+    for repo_file in state.files:
+        for section, options in repo_file.sections.items():
+            for text in [section, *options.values()]:
+                if named_variables(text) & unreadable:
+                    return True
+    return False
+
+
+def _names_releasever(state):
+    """True when the cache directory or an enabled repository's source
+    names $releasever."""
+    raws = [state.main.get("cachedir") or YUM_CACHEDIR] + [
+        _source_of(c.raw)[3] for c in state.configured.values()
+    ]
+    return any("releasever" in named_variables(raw) for raw in raws)
 
 
 def _all_ids(state):
@@ -976,7 +1059,7 @@ def _first_mirror(text, whole, variables):
     variables expanded), None without one. A cut body's last line may be
     cut: it is not read."""
     lines = text.splitlines()
-    if not whole and lines:
+    if not whole and lines and not text.endswith("\n"):
         lines = lines[:-1]
     for line in lines:
         line = line.strip()
@@ -1023,8 +1106,9 @@ def check_repository(target, now, run_deadline=None):
             reason="not_checkable",
             detail="no_mirror",
         )
+    # The list's per-check deadline covers its first mirror's repomd.xml too.
     return dnf_state.check_repository(
-        {**target, "url": url, "kind": "repomd"}, now, run_deadline
+        {**target, "url": url, "kind": "repomd"}, now, run_deadline, deadline
     )
 
 
@@ -1091,8 +1175,7 @@ def _collect(reader, checks, run_checks, check_budget):
         {},
         state.conf_readable,
     )
-    ids = _shown_ids(state)
-    repos = [_repository(i, state) for i in ids]
+    repos = state.repos
     boot = _boot_time()
 
     if run_checks:

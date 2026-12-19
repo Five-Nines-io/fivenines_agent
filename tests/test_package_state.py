@@ -16,8 +16,9 @@ def host(monkeypatch):
     what yum_state.choice() decides on a yum release."""
     state = {"apt": False, "dnf": ("dnf", 4), "yum": ("yum", 3)}
     monkeypatch.setattr(apt_state, "apt_available", lambda: state["apt"])
-    monkeypatch.setattr(dnf_state, "detect", lambda: state["dnf"])
-    monkeypatch.setattr(yum_state, "choice", lambda: state["yum"])
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: {"ID": "host"})
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: state["dnf"])
+    monkeypatch.setattr(yum_state, "choice", lambda osr: state["yum"])
     return state
 
 
@@ -203,14 +204,14 @@ def test_dnf_withdrawn_while_detecting_names_no_manager(host, monkeypatch):
     w = worker()
     w.update({"apt": True, "dnf": True}, False)
 
-    def detect():
+    def detect(osr):
         w.update({"apt": True}, False)
         return ("yum", None)
 
     monkeypatch.setattr(dnf_state, "detect", detect)
     assert w.message({"apt": True, "dnf": True}, True) is None
     # Without the withdrawal, the manager is named.
-    monkeypatch.setattr(dnf_state, "detect", lambda: ("yum", None))
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: ("yum", None))
     w.update({"apt": True, "dnf": True}, False)
     assert w.message({"apt": True, "dnf": True}, True) == {
         "status": "unavailable",
@@ -225,13 +226,13 @@ def test_an_unavailable_rechecks_the_latest_config_and_the_stop(host, monkeypatc
     w = worker()
     w.update({"dnf": True}, False)
 
-    def detect():
+    def detect(osr):
         w.update({}, False)
         return None
 
     monkeypatch.setattr(dnf_state, "detect", detect)
     assert w.message({"dnf": True}, True) is None
-    monkeypatch.setattr(dnf_state, "detect", lambda: None)
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: None)
     w.update({"dnf": True}, False)
     w._stop_event.set()
     assert w.message({"dnf": True}, True) is None
@@ -256,7 +257,7 @@ def test_an_unreadable_os_release_is_an_error_never_unavailable(host, monkeypatc
     # Hourly like any error, never throttled to once a day.
     assert w.message({"dnf": True}, True) == error
 
-    def detect():
+    def detect(osr):
         w.update({}, False)
         return ("error", 4)
 
@@ -594,7 +595,7 @@ def test_yum_unavailable_carries_its_reason_and_rechecks_the_key(host, monkeypat
         "reason": "root",
     }
 
-    def choice():
+    def choice(osr):
         w.update({"dnf": True}, False)
         return ROOT
 
@@ -690,4 +691,39 @@ def test_reader_of_and_asked():
     assert package_state._reader_of(("apt", None)) == "apt"
     assert package_state._asked(ROOT[1]) is yum_state.yum_requested
     assert package_state._asked("yum") is dnf_state.dnf_requested
-    assert package_state._asked(None) is package_state.requested
+    asked = package_state._asked(None)
+    assert asked({"apt": True}) and asked({"dnf": True})
+    assert not asked({"yum": True}) and not asked({})
+
+
+def test_a_reasonless_unavailable_posts_nothing_once_only_yum_is_asked(
+    host, monkeypatch
+):
+    """O5: 1.24.3's reasonless unavailable, decided under `dnf`, is not
+    posted when the latest config asks `yum` alone (a yum read follows)."""
+    w = worker()
+    w.update({"dnf": True}, False)
+
+    def detect(osr):
+        w.update({"yum": True}, False)
+        return None
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+
+
+def test_os_release_is_read_once_for_dnf_and_yum(monkeypatch):
+    """O1: one os-release read feeds dnf's detection and yum's choice; a
+    second read failing never turns a yum host into an unavailable."""
+    reads = []
+
+    def read_os_release():
+        reads.append(1)
+        return {"ID": "centos", "VERSION_ID": "7"} if len(reads) == 1 else None
+
+    monkeypatch.setattr(apt_state, "apt_available", lambda: False)
+    monkeypatch.setattr(dnf_state, "read_os_release", read_os_release)
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 1000)
+    monkeypatch.setattr(yum_state, "_which", lambda name: "/usr/bin/" + name)
+    assert package_state.choose({"dnf": True, "yum": True}) == ("yum", 3)
+    assert reads == [1]

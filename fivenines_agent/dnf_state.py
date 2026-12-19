@@ -312,14 +312,19 @@ def _euid():
     return geteuid() if geteuid is not None else None
 
 
-def detect():
+_UNREAD = object()
+
+
+def detect(osr=_UNREAD):
     """What this host's package manager is, for the dnf reader:
     ("dnf", 5) or ("dnf", 4) to read; ("yum", None) or ("dnf", None) for an
     rpm system dnf cannot read (an `unavailable` naming it); None for a host
     outside the Red Hat family (an `unavailable` naming none); ("error",
     version) when the os-release file cannot be read: an error, never an
-    `unavailable`, which clears what the server stored."""
-    osr = read_os_release()
+    `unavailable`, which clears what the server stored. osr: the
+    os-release read_os_release gave (read here when not given)."""
+    if osr is _UNREAD:
+        osr = read_os_release()
     if osr is None:
         dnf = _which("dnf")
         if dnf:
@@ -2092,13 +2097,17 @@ def check_targets(repos, rows, config, cache_dir):
     return targets
 
 
-def check_repository(target, now, run_deadline=None):
+def check_repository(target, now, run_deadline=None, check_deadline=None):
     """One repository's check: an unconditional GET of its metalink or
-    repomd.xml (E11), within CHECK_TIMEOUT and what is left of the run,
-    redirects followed only on the same host over HTTPS, their query never
-    extended (E32)."""
+    repomd.xml (E11), within CHECK_TIMEOUT (from now, or the caller's
+    check_deadline: yum's mirror-list check spends one across its two
+    requests) and what is left of the run, redirects followed only on the
+    same host over HTTPS, their query never extended (E32)."""
     compared = target["compared"]
-    deadline = time.monotonic() + CHECK_TIMEOUT
+    if check_deadline is None:
+        deadline = time.monotonic() + CHECK_TIMEOUT
+    else:
+        deadline = check_deadline
     if run_deadline is not None:
         deadline = min(deadline, run_deadline)
     headers = {"User-Agent": f"fivenines-agent/{VERSION} (dnf repository check)"}

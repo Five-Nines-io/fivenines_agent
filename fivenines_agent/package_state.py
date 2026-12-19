@@ -53,11 +53,14 @@ def choose(config):
     if apt_state.apt_available():
         return ("apt", None) if apt else None
     if dnf or yum:
-        found = dnf_state.detect()
+        # One os-release read for dnf's detection and yum's choice: a second
+        # read failing could turn a yum host into an unavailable.
+        osr = dnf_state.read_os_release()
+        found = dnf_state.detect(osr)
         if found is not None:
             manager, version = found
             if yum and manager == yum_state.MANAGER:
-                read = yum_state.choice()
+                read = yum_state.choice(osr)
                 if read is not None:
                     return read
             if dnf:
@@ -87,8 +90,14 @@ def _asked(detail):
     if isinstance(detail, dict):
         return yum_state.yum_requested
     if detail is None:
-        return requested
+        # 1.24.3's reasonless unavailable answers `apt` or `dnf`, never
+        # `yum` alone.
+        return _apt_or_dnf
     return dnf_state.dnf_requested
+
+
+def _apt_or_dnf(config):
+    return apt_requested(config) or dnf_state.dnf_requested(config)
 
 
 def _reader_of(choice):
