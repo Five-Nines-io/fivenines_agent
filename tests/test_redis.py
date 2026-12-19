@@ -67,7 +67,9 @@ def test_password_sends_auth_before_info():
     # line break), and AUTH is issued before INFO/QUIT.
     auth_frame = b"*2\r\n$4\r\nAUTH\r\n$6\r\ns3cr3t\r\n"
     assert auth_frame in wire
-    assert wire.index(auth_frame) < wire.index(b"$4\r\nINFO") < wire.index(b"$4\r\nQUIT")
+    assert (
+        wire.index(auth_frame) < wire.index(b"$4\r\nINFO") < wire.index(b"$4\r\nQUIT")
+    )
 
 
 def test_socket_error_returns_none():
@@ -267,10 +269,7 @@ def test_crlf_in_password_cannot_inject_commands():
 
 def test_resp_command_frames_arguments():
     assert redis._resp_command("INFO") == b"*1\r\n$4\r\nINFO\r\n"
-    assert (
-        redis._resp_command("AUTH", "p w")
-        == b"*2\r\n$4\r\nAUTH\r\n$3\r\np w\r\n"
-    )
+    assert redis._resp_command("AUTH", "p w") == b"*2\r\n$4\r\nAUTH\r\n$3\r\np w\r\n"
 
 
 def test_resp_command_uses_byte_length_for_multibyte_arguments():
@@ -287,15 +286,15 @@ def test_resp_command_uses_byte_length_for_multibyte_arguments():
 # --- read bounds (server-pushed port: the listener may not be Redis) -------
 
 
-def test_trickling_reply_is_cut_at_the_read_deadline():
+def test_trickling_reply_cut_at_the_read_deadline_is_discarded():
     """A listener that keeps trickling bytes never trips the per-recv socket
-    timeout, so the read stops at the wall-clock deadline and parses what
-    arrived so far -- it never waits for the rest. Parsing a prefix pins
-    TODAY's behaviour: a cut mid-line ships a truncated value (#240)."""
+    timeout, so the read stops at the wall-clock deadline -- it never waits
+    for the rest -- and reports None: the cut landed mid-line, and a prefix
+    would ship connected_clients 12 for 1234 (#240)."""
     clock = MagicMock()
     clock.monotonic.side_effect = [100.0, 100.0, 100.0 + redis._READ_DEADLINE_S + 1]
     sock = MagicMock()
-    sock.recv.side_effect = [b"# Server\r\nrole:master\r\n", b"never read"]
+    sock.recv.side_effect = [b"# Clients\r\nconnected_clients:12", b"34\r\n"]
     with patch(
         "fivenines_agent.redis.socket.create_connection", return_value=sock
     ), patch("fivenines_agent.redis.time", clock), patch(
@@ -303,18 +302,17 @@ def test_trickling_reply_is_cut_at_the_read_deadline():
     ) as mock_log:
         out = redis.redis_metrics(port=6379)
 
-    assert out == {"role": "master"}
+    assert out is None
     assert sock.recv.call_count == 1
     sock.close.assert_called_once()
     mock_log.assert_called_once_with(
-        "Redis INFO read exceeded deadline; truncating", "error"
+        "Redis INFO read exceeded deadline; discarded", "error"
     )
 
 
-def test_oversized_reply_is_cut_at_the_size_cap(monkeypatch):
+def test_oversized_reply_cut_at_the_size_cap_is_discarded(monkeypatch):
     """A listener that streams without end is cut once the reply passes the
-    byte cap; the prefix read so far is still parsed (today's behaviour,
-    #240)."""
+    byte cap, and the read reports None rather than the prefix (#240)."""
     monkeypatch.setattr(redis, "_MAX_REPLY_BYTES", 32)
     first = b"# Server\r\nrole:master\r\nconnected_clients:7\r\n"
     assert len(first) > 32
@@ -325,9 +323,61 @@ def test_oversized_reply_is_cut_at_the_size_cap(monkeypatch):
     ), patch("fivenines_agent.redis.log") as mock_log:
         out = redis.redis_metrics(port=6379)
 
-    assert out == {"role": "master", "connected_clients": 7.0}
+    assert out is None
     assert sock.recv.call_count == 1
     sock.close.assert_called_once()
     mock_log.assert_called_once_with(
-        "Redis INFO reply exceeded size cap; truncating", "error"
+        "Redis INFO reply exceeded size cap; discarded", "error"
     )
+
+
+def test_socket_closed_while_reading_is_still_closed():
+    """A recv that fails mid-read still closes the socket (and the read
+    reports None through the except path)."""
+    sock = MagicMock()
+    sock.recv.side_effect = [b"# Server\r\n", ConnectionResetError("reset")]
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.log"):
+        assert redis.redis_metrics(port=6379) is None
+    sock.close.assert_called_once()
+
+
+def _info_reply(text, prefix=b""):
+    """A real Redis reply: the AUTH reply (if any), the INFO bulk string, then
+    QUIT's +OK."""
+    return prefix + b"$%d\r\n" % len(text) + text + b"\r\n+OK\r\n"
+
+
+def test_bulk_reply_is_parsed_whole_after_the_auth_reply():
+    text = b"# Server\r\nrole:master\r\n# Clients\r\nconnected_clients:1234\r\n"
+    sock = _fake_socket(_info_reply(text, prefix=b"+OK\r\n"))
+    with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
+        out = redis.redis_metrics(port=6379, password="s3cr3t")
+    assert out == {"role": "master", "connected_clients": 1234.0}
+
+
+def test_bulk_reply_shorter_than_announced_is_discarded():
+    """Redis closed the connection before the INFO text it announced had
+    arrived: every key after the cut would read as missing, so the read
+    reports None."""
+    text = b"# Server\r\nrole:master\r\n# Clients\r\nconnected_clients:1234\r\n"
+    whole = _info_reply(text)
+    cut = whole[: whole.index(b"34\r\n")]
+    sock = _fake_socket(cut)
+    with patch(
+        "fivenines_agent.redis.socket.create_connection", return_value=sock
+    ), patch("fivenines_agent.redis.log") as mock_log:
+        assert redis.redis_metrics(port=6379) is None
+    mock_log.assert_called_once_with(
+        "Redis INFO reply ended before its announced length", "error"
+    )
+
+
+def test_unframed_reply_never_parses_a_line_without_its_end():
+    """A reply that carries no bulk string (a listener that is not Redis)
+    is kept up to its last newline: the last line lost its end, and
+    "connected_clients:12" is not a reading of 1234."""
+    sock = _fake_socket(b"role:master\r\nconnected_clients:12")
+    with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
+        assert redis.redis_metrics(port=6379) == {"role": "master"}

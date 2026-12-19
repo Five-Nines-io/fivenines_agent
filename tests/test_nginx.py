@@ -82,16 +82,24 @@ def test_truncated_page_returns_none_and_logs_error():
     assert message.startswith("Error collecting NGINX metrics:")
 
 
-def test_missing_server_header_returns_none():
-    """The version comes from the Server header, read with [] -- a response
-    without one (stripped by a proxy) fails the collection. This pins TODAY's
-    behaviour, not the contract (#233)."""
+def test_missing_server_header_keeps_the_counts():
+    """A response without a Server header (stripped by a proxy, or
+    server_tokens off behind another front end) is still a stub_status page:
+    the version is null and the counts ship (#233)."""
     with patch(
         "fivenines_agent.nginx.requests.get",
         return_value=_response(STUB_STATUS, server=None),
     ), patch("fivenines_agent.nginx.log") as mock_log:
-        assert nginx_metrics() is None
-    assert mock_log.call_args.args[1] == "error"
+        out = nginx_metrics()
+
+    assert out == {
+        "nginx_version": None,
+        "active_connections": 291,
+        "reading_connections": 6,
+        "writing_connections": 179,
+        "waiting_connections": 106,
+    }
+    mock_log.assert_not_called()
 
 
 def test_connection_error_returns_none_and_logs_error():

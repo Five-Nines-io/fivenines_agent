@@ -29,7 +29,11 @@ def nginx_metrics(status_page_url='http://127.0.0.1:8080/nginx_status'):
         return None
 
       results = response.text.splitlines()
-      version = response.headers['Server']
+      # The version is informational: a page whose Server header was
+      # stripped (server_tokens behind a proxy, another front end) still
+      # carries the connection counts, so a missing header is a null
+      # version, never a failed read (#233).
+      version = response.headers.get('Server')
 
       metrics = { 'nginx_version': version }
 

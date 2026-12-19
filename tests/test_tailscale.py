@@ -74,6 +74,64 @@ def test_off_path_install_is_found(monkeypatch):
     assert tailscale._tailscale_binary() == bundled
 
 
+# --- output decoding (#214) ------------------------------------------------
+
+
+def _run_real_child(monkeypatch, payload):
+    """Run a real child that writes *payload* (bytes) on stdout, through
+    subprocess.run with the collector's own keyword arguments, under a locale
+    codec forced to cp1252 (a Windows agent's ANSI code page)."""
+    import sys
+
+    real_run = subprocess.run
+    seen = {}
+    script = "import sys; sys.stdout.buffer.write(%r)" % payload
+
+    def run_child(_argv, **kwargs):
+        seen.update(kwargs)
+        return real_run([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(tailscale.shutil, "which", lambda _: "/usr/bin/tailscale")
+    monkeypatch.setattr(tailscale.subprocess, "run", run_child)
+    # subprocess picks the locale codec through _text_encoding() when no
+    # encoding is passed (Python 3.11+); force it to what Windows would use.
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252", raising=False)
+    return seen
+
+
+def test_status_is_decoded_as_utf8_whatever_the_locale(monkeypatch):
+    """\u00c1 is C3 81 in UTF-8, and cp1252 maps no character to 0x81: decoded
+    with the locale codec, the read raised UnicodeDecodeError on every tick
+    (and any other non-ASCII host name came out garbled)."""
+    name = "\u00c1rv\u00edzt\u0171r\u0151-\u0441\u0435\u0440\u0432\u0435\u0440"
+    seen = _run_real_child(
+        monkeypatch,
+        json.dumps(_status(Self={"HostName": name}), ensure_ascii=False).encode(
+            "utf-8"
+        ),
+    )
+
+    out = tailscale_metrics()
+
+    assert seen["encoding"] == "utf-8"
+    assert seen["errors"] == "replace"
+    assert "text" not in seen
+    assert out["self"]["hostname"] == name
+
+
+def test_status_with_invalid_utf8_is_still_read(monkeypatch):
+    """A byte that is not UTF-8 is replaced, never fatal: the read keeps its
+    backend state and rollups."""
+    document = json.dumps(_status(Self={"HostName": "edge-XX"})).encode("ascii")
+    _run_real_child(monkeypatch, document.replace(b"XX", b"\xff"))
+
+    out = tailscale_metrics()
+
+    assert out["backend_state"] == "Running"
+    assert out["self"]["hostname"] == "edge-\ufffd"
+    assert out["peers_total"] == 2
+
+
 # --- collection failure ----------------------------------------------------
 
 

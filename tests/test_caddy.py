@@ -5,9 +5,9 @@ Only requests.get is mocked: each case routes the three admin API endpoints
 the real collector builds the payload from them.
 """
 
-import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from fivenines_agent.caddy import caddy_metrics
@@ -26,12 +26,27 @@ CONFIG = {
     }
 }
 
-# Caddy's real /reverse_proxy/upstreams rows carry address, num_requests and
-# fails only; the collector reads a missing "healthy" as healthy.
+# What a current Caddy (2.5.2+) answers /reverse_proxy/upstreams with:
+# address, num_requests and fails only, no health flag.
 UPSTREAMS = [
     {"address": "10.0.0.1:8080", "num_requests": 4, "fails": 0},
-    {"address": "10.0.0.2:8080", "num_requests": 1, "fails": 3, "healthy": False},
+    {"address": "10.0.0.2:8080", "num_requests": 1, "fails": 3},
 ]
+
+# What Caddy up to 2.5.1 answered: each row carried `healthy`.
+UPSTREAMS_WITH_HEALTH = [
+    {"address": "10.0.0.1:8080", "healthy": True, "num_requests": 4, "fails": 0},
+    {"address": "10.0.0.2:8080", "healthy": False, "num_requests": 1, "fails": 3},
+]
+
+NULL_UPSTREAMS = {
+    "upstreams": None,
+    "upstreams_total": None,
+    "upstreams_healthy": None,
+    "upstreams_unhealthy": None,
+}
+
+NULL_PKI = {"pki_enabled": None, "pki_root_cn": None, "pki_intermediate_cn": None}
 
 PKI = {
     "id": "local",
@@ -40,13 +55,15 @@ PKI = {
 }
 
 
-def _response(body=None, status=200, text=None):
-    """A stand-in requests.Response. *body* is what .json() returns; *text*
-    defaults to its JSON encoding (the collector checks .text before parsing)."""
+def _response(body=None, status=200, raises=None):
+    """A stand-in requests.Response whose .json() returns *body* (or raises
+    *raises*, as a body that is not JSON does)."""
     resp = MagicMock()
     resp.status_code = status
-    resp.text = json.dumps(body) if text is None else text
-    resp.json.return_value = body
+    if raises is not None:
+        resp.json.side_effect = raises
+    else:
+        resp.json.return_value = body
     return resp
 
 
@@ -69,7 +86,19 @@ def _route(config=None, upstreams=None, pki=None):
     return fake_get
 
 
-def test_full_payload_from_all_three_endpoints():
+def _collect(config, upstreams=None, pki=None):
+    fake_get = _route(
+        config=config,
+        upstreams=_response(UPSTREAMS) if upstreams is None else upstreams,
+        pki=_response(PKI) if pki is None else pki,
+    )
+    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
+        return caddy_metrics()
+
+
+def test_full_payload_from_a_current_caddy():
+    """A current Caddy sends no health flag: each row's `healthy` and the two
+    rollups are null (unknown), the counts are kept (#234)."""
     fake_get = _route(
         config=_response(CONFIG), upstreams=_response(UPSTREAMS), pki=_response(PKI)
     )
@@ -83,18 +112,18 @@ def test_full_payload_from_all_three_endpoints():
                 "address": "10.0.0.1:8080",
                 "num_requests": 4,
                 "fails": 0,
-                "healthy": True,
+                "healthy": None,
             },
             {
                 "address": "10.0.0.2:8080",
                 "num_requests": 1,
                 "fails": 3,
-                "healthy": False,
+                "healthy": None,
             },
         ],
         "upstreams_total": 2,
-        "upstreams_healthy": 1,
-        "upstreams_unhealthy": 1,
+        "upstreams_healthy": None,
+        "upstreams_unhealthy": None,
         "pki_enabled": True,
         "pki_root_cn": "Caddy Local Authority - 2026 ECC Root",
         "pki_intermediate_cn": "Caddy Local Authority - ECC Intermediate",
@@ -103,6 +132,50 @@ def test_full_payload_from_all_three_endpoints():
         "tls_automation_policies": 1,
     }
     assert get.call_count == 3
+
+
+def test_health_flags_of_an_older_caddy_are_counted():
+    """Caddy up to 2.5.1 sent `healthy` on every row: the rollups count it."""
+    out = _collect(_response(CONFIG), upstreams=_response(UPSTREAMS_WITH_HEALTH))
+
+    assert [u["healthy"] for u in out["upstreams"]] == [True, False]
+    assert out["upstreams_total"] == 2
+    assert out["upstreams_healthy"] == 1
+    assert out["upstreams_unhealthy"] == 1
+
+
+def test_rollups_are_null_unless_every_row_carries_a_boolean_flag():
+    """One row without a usable flag (absent, or not a boolean) makes the
+    healthy/unhealthy counts unknown; the rows keep the flags they had."""
+    rows = [
+        {"address": "a:1", "healthy": False},
+        {"address": "b:1", "healthy": "false"},
+        {"address": "c:1"},
+    ]
+    out = _collect(_response(CONFIG), upstreams=_response(rows))
+
+    assert [u["healthy"] for u in out["upstreams"]] == [False, None, None]
+    assert out["upstreams_total"] == 3
+    assert out["upstreams_healthy"] is None
+    assert out["upstreams_unhealthy"] is None
+
+
+def test_no_upstreams_is_zero_of_zero():
+    """Caddy with no reverse proxy answers []: that is a reading, 0 of 0."""
+    out = _collect(_response(CONFIG), upstreams=_response([]))
+
+    assert out["upstreams"] == []
+    assert out["upstreams_total"] == 0
+    assert out["upstreams_healthy"] == 0
+    assert out["upstreams_unhealthy"] == 0
+
+
+def test_upstream_row_defaults_when_fields_are_missing():
+    out = _collect(_response({}), upstreams=_response([{}]))
+
+    assert out["upstreams"] == [
+        {"address": "unknown", "num_requests": 0, "fails": 0, "healthy": None}
+    ]
 
 
 def test_custom_admin_url_is_used_for_every_endpoint():
@@ -126,107 +199,143 @@ def test_non_200_config_returns_none():
     get.assert_called_once()
 
 
-def test_empty_config_body_has_no_app_counts():
-    """An empty /config/ body is parsed as {} (no .json() call): the API is
-    reachable, but there is nothing to count apps from. Upstreams and PKI
-    answering non-200 leave no upstream keys and pki_enabled False."""
-    config = _response(None, text="")
-    fake_get = _route(
-        config=config,
-        upstreams=_response(None, status=404),
-        pki=_response(None, status=404),
+@pytest.mark.parametrize(
+    "upstreams",
+    [
+        requests.exceptions.ConnectionError("reset"),
+        requests.exceptions.Timeout("slow"),
+        _response(None, status=404),
+        _response(None, status=500),
+        _response(raises=ValueError("Expecting value")),
+        _response(None),
+        _response({"address": "a:1"}),
+        _response([{"address": "a:1"}, "b:1"]),
+    ],
+    ids=[
+        "reset",
+        "timeout",
+        "404",
+        "500",
+        "not-json",
+        "null",
+        "object",
+        "row-not-object",
+    ],
+)
+def test_failed_upstreams_read_is_null_in_one_shape(upstreams):
+    """Whatever made the upstreams read fail, its four keys are null: never 0
+    unhealthy upstreams (a false all-clear), never a missing key on one
+    failure and a number on another (#234). The rest still ships."""
+    with patch("fivenines_agent.caddy.log") as mock_log:
+        out = _collect(_response(CONFIG), upstreams=upstreams)
+
+    assert {k: out[k] for k in NULL_UPSTREAMS} == NULL_UPSTREAMS
+    assert out["config_loaded"] is True
+    assert out["pki_enabled"] is True
+    assert out["http_servers_count"] == 2
+    message, level = mock_log.call_args.args
+    assert message.startswith("Could not fetch Caddy upstreams: ")
+    assert level == "debug"
+
+
+@pytest.mark.parametrize(
+    "pki",
+    [
+        requests.exceptions.Timeout("slow"),
+        _response(None, status=404),
+        _response(raises=ValueError("Expecting value")),
+        _response(None),
+        _response(["local"]),
+    ],
+    ids=["timeout", "404", "not-json", "null", "list"],
+)
+def test_failed_pki_read_is_null_in_one_shape(pki):
+    """Caddy answers the default CA id even without a PKI app, so a failed
+    read is unknown, not "PKI disabled"."""
+    with patch("fivenines_agent.caddy.log") as mock_log:
+        out = _collect(_response(CONFIG), pki=pki)
+
+    assert {k: out[k] for k in NULL_PKI} == NULL_PKI
+    assert out["upstreams_total"] == 2
+    message, level = mock_log.call_args.args
+    assert message.startswith("Could not fetch Caddy PKI: ")
+    assert level == "debug"
+
+
+def test_pki_names_default_to_empty():
+    out = _collect(_response(CONFIG), pki=_response({"id": "local"}))
+    assert out["pki_enabled"] is True
+    assert out["pki_root_cn"] == ""
+    assert out["pki_intermediate_cn"] == ""
+
+
+@pytest.mark.parametrize(
+    "config",
+    [None, {}, {"apps": None}, {"apps": {"http": None, "tls": None}}],
+    ids=["null-config", "empty", "null-apps", "null-app-members"],
+)
+def test_no_apps_counts_zero(config):
+    """No config, no apps, or an app written as null (#234: {"apps": null}
+    used to fail the whole collector) is a config without them: the counts
+    are 0, not unknown."""
+    out = _collect(_response(config))
+
+    assert out["config_loaded"] is (config is not None)
+    assert out["apps_configured"] == (
+        ["http", "tls"] if config and config.get("apps") else []
     )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
-        out = caddy_metrics()
-
-    assert out == {"config_loaded": True, "pki_enabled": False}
-    config.json.assert_not_called()
-
-
-def test_null_config_reads_as_not_loaded():
-    """Caddy answers /config/ with JSON null when no config is loaded."""
-    fake_get = _route(
-        config=_response(None),
-        upstreams=_response(None),
-        pki=_response(None),
-    )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
-        out = caddy_metrics()
-
-    # A null upstream list and a null PKI document fall back to empty values.
-    assert out == {
-        "config_loaded": False,
-        "upstreams": [],
-        "upstreams_total": 0,
-        "upstreams_healthy": 0,
-        "upstreams_unhealthy": 0,
-        "pki_enabled": True,
-        "pki_root_cn": "",
-        "pki_intermediate_cn": "",
-    }
-
-
-def test_upstream_row_defaults_when_fields_are_missing():
-    fake_get = _route(
-        config=_response({}),
-        upstreams=_response([{}]),
-        pki=_response(None, status=404),
-    )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
-        out = caddy_metrics()
-
-    assert out["upstreams"] == [
-        {"address": "unknown", "num_requests": 0, "fails": 0, "healthy": True}
-    ]
-    assert out["upstreams_healthy"] == 1
-    assert out["upstreams_unhealthy"] == 0
-
-
-def test_upstreams_and_pki_failures_do_not_fail_the_collection():
-    """No reverse proxy configured (or a transport error on the side
-    endpoints) reports zero upstreams and PKI disabled, never None.
-
-    This pins TODAY's behaviour, not the contract: a transport error is
-    unknown, and shipping 0 upstreams_unhealthy for it reads as a false
-    all-clear (#234). A fix that ships None there must change this test."""
-    fake_get = _route(
-        config=_response({"apps": {}}),
-        upstreams=requests.exceptions.ConnectionError("reset"),
-        pki=requests.exceptions.Timeout("slow"),
-    )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
-        "fivenines_agent.caddy.log"
-    ) as mock_log:
-        out = caddy_metrics()
-
-    assert out == {
-        "config_loaded": True,
-        "upstreams_total": 0,
-        "upstreams_healthy": 0,
-        "upstreams_unhealthy": 0,
-        "pki_enabled": False,
-        "apps_configured": [],
-        "http_servers_count": 0,
-        "tls_automation_policies": 0,
-    }
-    mock_log.assert_called_once()
-    assert "Could not fetch Caddy upstreams" in mock_log.call_args.args[0]
-    assert mock_log.call_args.args[1] == "debug"
+    assert out["http_servers_count"] == 0
+    assert out["tls_automation_policies"] == 0
+    assert out["upstreams_total"] == 2
 
 
 def test_null_tls_policies_count_as_zero():
     config = {"apps": {"tls": {"automation": {"policies": None}}}}
-    fake_get = _route(
-        config=_response(config),
-        upstreams=_response(None, status=404),
-        pki=_response(None, status=404),
-    )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
-        out = caddy_metrics()
+    out = _collect(_response(config))
 
     assert out["apps_configured"] == ["tls"]
     assert out["http_servers_count"] == 0
     assert out["tls_automation_policies"] == 0
+
+
+@pytest.mark.parametrize(
+    "config", [["apps"], {"apps": ["http"]}], ids=["config", "apps"]
+)
+def test_unknown_config_or_apps_shape_nulls_the_app_counts(config):
+    out = _collect(_response(config))
+
+    assert out["apps_configured"] is None
+    assert out["http_servers_count"] is None
+    assert out["tls_automation_policies"] is None
+    assert out["upstreams_total"] == 2
+
+
+def test_unknown_member_shape_nulls_only_its_own_count():
+    config = {
+        "apps": {
+            "http": {"servers": ["srv0"]},
+            "tls": {"automation": {"policies": [{}, {}]}},
+        }
+    }
+    out = _collect(_response(config))
+    assert out["apps_configured"] == ["http", "tls"]
+    assert out["http_servers_count"] is None
+    assert out["tls_automation_policies"] == 2
+
+    config = {
+        "apps": {
+            "http": {"servers": {"srv0": {}}},
+            "tls": {"automation": {"policies": {"subjects": []}}},
+        }
+    }
+    out = _collect(_response(config))
+    assert out["http_servers_count"] == 1
+    assert out["tls_automation_policies"] is None
+
+    config = {"apps": {"http": "on", "tls": {"automation": 1}}}
+    out = _collect(_response(config))
+    assert out["http_servers_count"] is None
+    assert out["tls_automation_policies"] is None
 
 
 def test_connection_refused_returns_none_logged_at_debug():
@@ -239,13 +348,15 @@ def test_connection_refused_returns_none_logged_at_debug():
 
 
 def test_unparseable_config_returns_none_logged_at_error():
-    config = _response(None, text="<html>not json</html>")
-    config.json.side_effect = ValueError("Expecting value")
-    fake_get = _route(config=config)
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
-        "fivenines_agent.caddy.log"
-    ) as mock_log:
-        assert caddy_metrics() is None
-    message, level = mock_log.call_args.args
-    assert level == "error"
-    assert "Error collecting Caddy metrics: Expecting value" == message
+    """Caddy always answers /config/ with JSON (null with no config loaded):
+    an HTML page, or an empty body, is not Caddy's admin API."""
+    for body in ("Expecting value", "Expecting value: line 1 column 1 (char 0)"):
+        config = _response(raises=ValueError(body))
+        fake_get = _route(config=config)
+        with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
+            "fivenines_agent.caddy.log"
+        ) as mock_log:
+            assert caddy_metrics() is None
+        mock_log.assert_called_once_with(
+            f"Error collecting Caddy metrics: {body}", "error"
+        )

@@ -8,9 +8,16 @@ from fivenines_agent.debug import debug, log
 # is server-pushed config, so a local listener that streams forever (RSS) or
 # trickles bytes (the 5s socket timeout is per-recv inactivity, so a trickle
 # never trips it and would stall the watchdog-bounded loop) must be cut off.
-# Same posture as http_body.read_capped_body for the HTTP collectors.
+# Same posture as http_body.read_capped_body for the HTTP collectors: a read
+# either bound cuts is a failed read, never a prefix (#240).
 _MAX_REPLY_BYTES = 1024 * 1024
 _READ_DEADLINE_S = 5
+
+# The INFO reply is one RESP bulk string, "$<length>\r\n<text>\r\n", after
+# the AUTH reply when a password is set. INFO text never starts a line with
+# "$" (its lines are "key:value", "# Section" or blank), nor does a
+# simple-string or error reply.
+_BULK_HEADER = re.compile(rb"^\$(\d{1,10})\r\n", re.MULTILINE)
 
 
 def _resp_command(*args):
@@ -113,6 +120,28 @@ def _parse_nested(value):
     return result
 
 
+def _info_text(data):
+    """The INFO text of a reply read to its end, or None when it was cut.
+
+    A reply carrying the INFO bulk string yields that string, and None when
+    the connection closed before its announced length arrived: Redis stopped
+    mid-reply, and every key after the cut would read as missing. A reply
+    without one (an error reply such as -NOAUTH, or a listener that is not
+    Redis) is kept up to its last newline, so a line that lost its end is
+    never parsed as a shorter value.
+    """
+    match = _BULK_HEADER.search(data)
+    if match is None:
+        return data[: data.rfind(b"\n") + 1]
+    length = int(match.group(1))
+    start = match.end()
+    end = start + length
+    text = data[start:end]
+    if len(text) < length:
+        return None
+    return text
+
+
 def _parse_info(text):
     """Parse a raw INFO reply into the outgoing metrics dict.
 
@@ -159,26 +188,37 @@ def redis_metrics(port=6379, password=None):
         # RESP array framing, never the inline protocol: see _resp_command.
         s.sendall(b"".join(commands))
 
+        # A read either bound cuts is a failed read (None), never the prefix
+        # that arrived: a cut can land mid-line ("connected_clients:12" of
+        # 1234) and drops every key after it, and the server writes
+        # connected_clients 0 for a block that lacks it (#240).
         data = bytearray()
         deadline = time.monotonic() + _READ_DEADLINE_S
-        while True:
-            if time.monotonic() > deadline:
-                log("Redis INFO read exceeded deadline; truncating", "error")
-                break
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > _MAX_REPLY_BYTES:
-                log("Redis INFO reply exceeded size cap; truncating", "error")
-                break
-        s.close()
+        try:
+            while True:
+                if time.monotonic() > deadline:
+                    log("Redis INFO read exceeded deadline; discarded", "error")
+                    return None
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > _MAX_REPLY_BYTES:
+                    log("Redis INFO reply exceeded size cap; discarded", "error")
+                    return None
+        finally:
+            s.close()
+
+        text = _info_text(bytes(data))
+        if text is None:
+            log("Redis INFO reply ended before its announced length", "error")
+            return None
 
         # A denied/unparseable reply (-WRONGPASS, -NOAUTH) or an empty response
         # yields {} here (no exact key matched); the server's presence gate
         # skips an empty block. A socket/connection error raises and returns
         # None via the except path below.
-        return _parse_info(bytes(data).decode("utf-8", errors="ignore"))
+        return _parse_info(text.decode("utf-8", errors="ignore"))
 
     except Exception as e:
         log(f"Error collecting Redis metrics: {e}", "error")

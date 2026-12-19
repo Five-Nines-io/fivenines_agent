@@ -2928,10 +2928,15 @@ fields.
 ### Caddy
 
 Collects metrics from Caddy's admin API (default: `http://localhost:2019`):
-- Upstream health status
+- Reverse proxy upstreams: requests and failures per upstream, and their
+  health where Caddy reports it. Caddy 2.5.2 and later no longer report an
+  upstream's health on the admin API, so it reads unknown there.
 - HTTP server configuration
 - TLS automation policies
-- Process metrics (CPU, memory, goroutines)
+- The local certificate authority's names (PKI)
+
+A part the agent cannot read (the endpoint fails or answers something else)
+is reported as unknown, never as zero.
 
 Caddy's admin API is enabled by default. No additional configuration required.
 
@@ -2940,6 +2945,8 @@ Caddy's admin API is enabled by default. No additional configuration required.
 Collects metrics from Nginx's stub status module:
 - Active connections
 - Reading/writing/waiting connections
+- The Nginx version, from the `Server` header (unknown when a proxy in front
+  removes the header; the connection counts are still collected)
 
 Requires the `stub_status` module enabled in Nginx config:
 ```nginx
