@@ -624,14 +624,19 @@ jobs:
           $strippedFile = Join-Path $stripped "agent.log"
           Set-Content -LiteralPath $strippedFile -Value "log"
           # The owner first, while Administrators can still open both (icacls
-          # enables no privilege), then the DACL, which the directory's
-          # change propagates to the file.
+          # enables no privilege), then the DACLs.
           foreach ($p in $strippedFile, $stripped) {
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
           }
+          # The runner creates the file with a protected DACL of explicit
+          # ACEs, which the directory's change does not reach: /reset then
+          # gives it the directory's inherited ACE alone, while its own
+          # explicit ACEs still let Administrators open it.
           $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed: $out" }
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
+          $out = & icacls.exe $strippedFile /reset 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
           # Neither can be read by the runner's elevated token any more: the
           # account owns both and nothing else is granted.
           foreach ($p in $strippedFile, $stripped) {
@@ -3018,6 +3023,14 @@ jobs:
             if ($processes.Count -lt 2 -or @($processes | Where-Object { $_.error }).Count) { throw "could not read the tokens of the service's processes" }
             return $processes
           }
+          # TOKEN's NTFS file id, from fsutil, checked.
+          function Get-TokenFileId {
+            $text = (& fsutil.exe file queryFileID (Join-Path $cfg "TOKEN") | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "fsutil file queryFileID failed ($LASTEXITCODE): $text" }
+            $ids = @([regex]::Matches($text, "0x[0-9a-fA-F]+") | ForEach-Object { $_.Value })
+            if ($ids.Count -ne 1) { throw "fsutil printed no single file id: $text" }
+            return $ids[0]
+          }
           function Show-Directories($Label) {
             foreach ($d in $cfg, (Join-Path $cfg "logs"), (Join-Path $cfg "TOKEN")) {
               Write-Host "[$Label] $d : $((Get-Acl -LiteralPath $d).Sddl)"
@@ -3053,7 +3066,7 @@ jobs:
             if (-not ($oldAgent.privileges -match "^SeImpersonatePrivilege")) { throw "v$v's agent was expected to hold SeImpersonatePrivilege" }
 
             $since = Get-Date
-            $tokenIdBefore = (& fsutil.exe file queryFileID (Join-Path $cfg "TOKEN") | Out-String).Trim()
+            $tokenIdBefore = Get-TokenFileId
             # One patch version above the branch's: see "Build MSI". From
             # v1.22.1 by msiexec with a new token; from v1.24.7 through
             # fivenines_update.ps1, which reads TOKEN back through handles
@@ -3106,9 +3119,9 @@ jobs:
             # A new file renamed over TOKEN, not the one the earlier release
             # wrote (whose content and protected ACL would pass the checks
             # above even if the account step never wrote it).
-            $tokenIdAfter = (& fsutil.exe file queryFileID $tokenPath | Out-String).Trim()
+            $tokenIdAfter = Get-TokenFileId
             Write-Host "TOKEN file id: $tokenIdBefore -> $tokenIdAfter"
-            if ($tokenIdAfter -notmatch "0x[0-9a-fA-F]+" -or $tokenIdAfter -eq $tokenIdBefore) { throw "the upgrade from v$v did not write a new TOKEN" }
+            if ($tokenIdAfter -eq $tokenIdBefore) { throw "the upgrade from v$v did not write a new TOKEN" }
             Wait-Running "the upgrade from v$v"
             # As after the fresh install: Running between SCM restarts is no
             # proof, so the upgraded agent must keep one process for 20s, with

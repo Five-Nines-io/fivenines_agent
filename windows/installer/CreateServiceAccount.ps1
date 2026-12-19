@@ -1166,13 +1166,24 @@ function Initialize-AgentDirectoryType {
             return effect;
         }
 
+        // Unordered only for ACLs of plain allow ACEs, where order changes
+        // nothing; any other ACL is compared ACE by ACE, in order.
         static bool SameEffect(RawAcl a, RawAcl b) {
             if (a == null || b == null) { return a == null && b == null; }
+            if (!AllowOnly(a) || !AllowOnly(b)) { return Convert.ToBase64String(Binary(a)) == Convert.ToBase64String(Binary(b)); }
             Dictionary<string, int> left = Effect(a), right = Effect(b);
             if (left.Count != right.Count) { return false; }
             foreach (KeyValuePair<string, int> entry in left) {
                 int other;
                 if (!right.TryGetValue(entry.Key, out other) || other != entry.Value) { return false; }
+            }
+            return true;
+        }
+
+        static bool AllowOnly(RawAcl acl) {
+            foreach (GenericAce ace in acl) {
+                CommonAce common = ace as CommonAce;
+                if (common == null || common.IsCallback || common.AceQualifier != AceQualifier.AccessAllowed) { return false; }
             }
             return true;
         }
@@ -1253,9 +1264,11 @@ function Initialize-AgentDirectoryType {
         // Writes back the security the directory had before Secure
         // protected it, and checks it took.
         static void PutBack(SafeFileHandle leaf, RawSecurityDescriptor before, bool ownerChanged, string path) {
-            Write(leaf, ownerChanged ? before.Owner : null, before.DiscretionaryAcl, false, path);
+            bool wasProtected = (before.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
+            Write(leaf, ownerChanged ? before.Owner : null, before.DiscretionaryAcl, wasProtected, path);
             RawSecurityDescriptor now = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-            if ((now.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || now.Owner != before.Owner) {
+            if (((now.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) != wasProtected || now.Owner != before.Owner ||
+                (now.DiscretionaryAcl == null) != (before.DiscretionaryAcl == null) || !SameEffect(now.DiscretionaryAcl, before.DiscretionaryAcl)) {
                 throw new InvalidOperationException("the security of " + path + " could not be put back: " + now.GetSddlForm(AccessControlSections.All));
             }
         }
@@ -1324,29 +1337,29 @@ function Initialize-AgentDirectoryType {
                     RawSecurityDescriptor written = descriptor;
                     if (outcome.TookOwnership || outcome.Protected || outcome.Granted || autoInherit) {
                         Write(leaf, owner, dacl, true, path);
-                        written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-                        if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 ||
-                            (written.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
-                            OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
-                            throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                        // From here on, a directory that was inheriting goes
+                        // back to the security it had when anything fails, or
+                        // when a .env another account created between the
+                        // check above and the write (or one the check cannot
+                        // read now) is refused: a later run then checks it
+                        // again.
+                        string late = null;
+                        try {
+                            written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+                            if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 ||
+                                (written.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
+                                OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
+                                throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                            }
+                            if (inheriting) { late = EnvRefusal(leaf, descriptor, path, account); }
+                        } catch {
+                            if (inheriting) { PutBack(leaf, descriptor, owner != null, path); }
+                            throw;
                         }
-                        // A .env created by another account between the check
-                        // above and the write (or one the check cannot read
-                        // now): the directory goes back to the security it
-                        // had, so a later run checks it again, and is refused.
-                        if (inheriting) {
-                            string late;
-                            try {
-                                late = EnvRefusal(leaf, descriptor, path, account);
-                            } catch {
-                                PutBack(leaf, descriptor, owner != null, path);
-                                throw;
-                            }
-                            if (late != null) {
-                                PutBack(leaf, descriptor, owner != null, path);
-                                outcome.Refusal = late;
-                                return outcome;
-                            }
+                        if (late != null) {
+                            PutBack(leaf, descriptor, owner != null, path);
+                            outcome.Refusal = late;
+                            return outcome;
                         }
                     }
                     // Every run, so one cut short before its files were
