@@ -1648,8 +1648,9 @@ def test_fetch_stops_reading_at_its_deadline(monkeypatch):
 @pytest.mark.parametrize(
     "chunks,body,whole",
     [
-        # Read to its end, the cap's exact size included.
+        # Read to its end, under the cap.
         ([b"12345", b"67"], b"1234567", True),
+        # A read that reaches the cap stops there: cut, even at its exact size.
         ([b"12345", b"67890"], b"1234567890", False),
         ([b"1234567890ab"], b"1234567890", False),
     ],
@@ -1753,39 +1754,71 @@ def test_check_suite_modified_and_rejected(monkeypatch):
 
 class SlowHead(FakeResponse):
     """A release file whose head arrives slowly: each chunk after the first
-    comes `pause` seconds after the one before it."""
+    comes `pause` seconds (on the fake clock) after the one before it."""
 
-    def __init__(self, chunks, pause):
+    def __init__(self, chunks, pause, clock):
         super().__init__(200, chunks)
         self.pause = pause
+        self.clock = clock
 
     def iter_content(self, chunk_size):
         for i, chunk in enumerate(self.chunks):
             if i:
-                time.sleep(self.pause)
+                self.clock[0] += self.pause
             yield chunk
 
 
 @pytest.mark.parametrize(
-    "cut,check_timeout,outcome,reason",
+    "head,cut,run_left,outcome,reason",
     [
         # The check's own 10 s ran out inside the Date line (#407): the date it
         # holds is another one (10:42:17 read as 10:04:00).
-        (b"Date: Fri, 18 Dec 2026 10:4", 0.3, "rejected", "truncated"),
-        (b"Date: Fri, 18 Dec 2026 10:42:1", 0.3, "rejected", "truncated"),
-        (b"Date: Fri, 18 Dec 2026 10:42:17 +01", 0.3, "rejected", "truncated"),
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:4",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:42:1",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:42:17 +01",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        # No whole line at all: nothing is read.
+        (b"", b"Date: Fri, 18 Dec 2026 10:4", None, "rejected", "truncated"),
         # The run's remainder cut it: the run's time, not the repository's.
-        (b"Date: Fri, 18 Dec 2026 10:4", 30, "skipped", "budget"),
+        (b"Origin: Debian\n", b"Date: Fri, 18 Dec 2026 10:4", 5, "skipped", "budget"),
+        # A run deadline later than the check's own: the repository's.
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:4",
+            30,
+            "rejected",
+            "truncated",
+        ),
+        # A whole Date line that does not parse is no Date, cut or not.
+        (b"Origin: Debian\n", b"Date: bad\nLabel: De", None, "rejected", "no_date"),
     ],
 )
 def test_check_suite_never_reads_a_date_its_deadline_cut(
-    monkeypatch, cut, check_timeout, outcome, reason
+    monkeypatch, head, cut, run_left, outcome, reason
 ):
-    monkeypatch.setattr(apt_state, "CHECK_TIMEOUT", check_timeout)
+    clock = [1000.0]
+    monkeypatch.setattr(apt_state.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
-    response = SlowHead([b"Origin: Debian\n", cut, b"2:17 UTC\nLabel: x\n"], 0.5)
+    response = SlowHead([head, cut, b"2:17 UTC\nLabel: x\n"], 11, clock)
     monkeypatch.setattr(requests, "Session", lambda: FakeSession(response))
-    run_deadline = None if check_timeout < 1 else time.monotonic() + 0.3
+    run_deadline = None if run_left is None else clock[0] + run_left
     result = apt_state.check_suite(URL, 1000, {}, NOW + 20 * 86400, run_deadline)
     assert (result["outcome"], result["reason"], result["remote_date"]) == (
         outcome,

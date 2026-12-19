@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -570,7 +571,7 @@ def test_config_dnf4(root):
     assert config.main == {"exclude": "a*"}
     assert config.repos == {"r": {"sslclientcert": "/x"}, "s": {"proxy": "_none_"}}
     # /etc/dnf/vars comes after /etc/yum/vars: its empty basearch wins, as
-    # in dnf (_basearch then falls back to the machine).
+    # in dnf (and _basearch keeps it).
     assert config.variables == {"releasever": "8", "basearch": ""}
     assert config.cache_dir(4) == dnf_state.DNF4_CACHE
     assert dnf_state._config_dnf4({}).readable is True
@@ -606,7 +607,6 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
     put(root, "/etc/dnf/vars/releasever", "9 \nignored\n")
     put(root, "/etc/yum/vars/basearch", "x86_64\n")
     put(root, "/etc/dnf/vars/basearch", "\n")
-    os.makedirs(root / "etc/dnf/vars/stream")
     config = dnf_state._config_dnf4({})
     assert config.variables == {"releasever": "9 ", "basearch": ""}
     assert config.cache_dir(4) == dnf_state.DNF4_CACHE
@@ -614,6 +614,42 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
         dnf_state.DNF4_CACHE,
         tuple(dnf_state.DNF4_REPOSDIRS) + ("/etc/yum/vars", "/etc/dnf/vars"),
     )
+
+
+@pytest.mark.parametrize(
+    "content,value",
+    [
+        # dnf reads the file in text mode: CR LF and a lone CR end the line.
+        (b"9\r\n", "9"),
+        (b"9\rmore\n", "9"),
+        (b"", ""),
+        # The first line counts whatever follows it.
+        (b"9\n" + b"x" * 300, "9"),
+        (b"y" * 256 + b"\n", "y" * 256),
+        # A first line past the limit, or one dnf cannot decode: dnf's value
+        # is not known (it skips an undecodable file), the earlier one kept.
+        (b"z" * 257, "8"),
+        (b"\xff\n", "8"),
+    ],
+)
+def test_config_dnf4_variable_files(root, content, value):
+    put(root, "/etc/yum/vars/releasever", "8\n")
+    put(root, "/etc/dnf/vars/releasever", content)
+    assert dnf_state._config_dnf4({}).variables["releasever"] == value
+
+
+def test_config_dnf4_cachedir_with_a_variable(root):
+    # dnf substitutes $basearch in cachedir=: a path the agent cannot spell.
+    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=/var/cache/yum/$basearch\n")
+    assert dnf_state._config_dnf4({}).cache_dir(4) == dnf_state.DNF4_CACHE
+
+
+def test_releasever_keeps_an_empty_variable():
+    state = types.SimpleNamespace(release=("rocky-release", "x86_64", "9.5"))
+    config = dnf_state._Config({}, {}, {"releasever": ""}, True)
+    assert dnf_state._releasever(config, state) == ""
+    config = dnf_state._Config({}, {}, {}, True)
+    assert dnf_state._releasever(config, state) == "9.5"
 
 
 def test_config_dnf4_unreadable(root):
@@ -1858,6 +1894,10 @@ def test_basearch(monkeypatch):
     assert dnf_state._basearch(empty, 4) == "x86_64"
     monkeypatch.setattr(dnf_state, "_machine", lambda: "i686")
     assert dnf_state._basearch(empty, 4) is None
+    # An empty variable is dnf's value, never the machine's: shipped null,
+    # as every empty string.
+    blank = dnf_state._Config({}, {}, {"basearch": ""}, True)
+    assert dnf_state._basearch(blank, 4) is None
 
 
 def test_machine():
@@ -2180,6 +2220,32 @@ def test_check_answers(fetches):
     answers["https://h/m"] = (200, {}, METALINK.encode())
     result = dnf_state.check_repository(target(url="https://h/m", kind="metalink"), NOW)
     assert result["alternate_dates"] == ["2026-12-17T09:33:20Z", "2026-12-16T05:46:40Z"]
+
+
+@pytest.mark.parametrize(
+    "run_left,whole,outcome,reason",
+    [
+        # The run's remainder cut the body: the run's time, not the
+        # repository's (as apt).
+        (5, False, "skipped", "budget"),
+        # The check's own 10 s cut it, or it ended there: the repository's.
+        (30, False, "rejected", "truncated"),
+        (5, True, "rejected", "truncated"),
+    ],
+)
+def test_check_a_body_the_run_cut(
+    fetches, monkeypatch, run_left, whole, outcome, reason
+):
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    answers["https://h/r/repodata/repomd.xml"] = (
+        200,
+        {},
+        REPOMD.encode()[:-20],
+        whole,
+    )
+    result = dnf_state.check_repository(target(), NOW, 1000.0 + run_left)
+    assert (result["outcome"], result["reason"]) == (outcome, reason)
 
 
 @pytest.mark.parametrize(

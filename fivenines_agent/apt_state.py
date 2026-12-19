@@ -1878,9 +1878,10 @@ def check_suite(url, mtime, settings, now, run_deadline=None, key=None):
             text = text[: text.rfind("\n") + 1]
         fields, _listed = parse_release(text)
         remote = _iso_date(fields.get("date"))
-        if remote is None and not whole and len(body) < CHECK_READ_BYTES:
+        if "date" not in fields and not whole and len(body) < CHECK_READ_BYTES:
             # The deadline cut it before the end of its Date line (the cap
-            # cannot: the Date is in the header, far inside it).
+            # cannot: the Date is in the header, far inside it). A whole Date
+            # line that does not parse is no_date, cut or not.
             if run_deadline is not None and run_deadline <= deadline:
                 # The run's remainder cut it, not the repository.
                 return _check_result("skipped", final, reason="budget")
