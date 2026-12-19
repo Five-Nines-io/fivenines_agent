@@ -425,6 +425,142 @@ function Test-AgentToken {
     return [bool]($Token -cmatch '^[A-Za-z0-9._-]{1,256}\z')
 }
 
+# Reads the config directory's TOKEN through handles: the directory, opened
+# without following a link at it and shared for reading only (so it cannot be
+# renamed or replaced while the file is read), must be a plain directory at
+# its own path under %ProgramData%, and TOKEN, opened without following a
+# link either, a plain file with one name, at most 4096 bytes, at its own
+# path in it. The service account can change anything in that directory, and
+# a read by name would follow whatever it put at TOKEN. Returns $null when
+# either is missing; throws a refusal otherwise. Compiled with TEMP and TMP
+# pointed at $WorkDir, as the account step is (Invoke-AccountPreflight).
+function Read-AgentTokenFile {
+    param([string]$Directory, [string]$WorkDir)
+
+    if (-not ("FiveninesTokenFile" -as [type])) {
+        $savedTemp = $env:TEMP
+        $savedTmp = $env:TMP
+        $env:TEMP = $WorkDir
+        $env:TMP = $WorkDir
+        try {
+            Add-Type -TypeDefinition @"
+            using System;
+            using System.ComponentModel;
+            using System.IO;
+            using System.Runtime.InteropServices;
+            using System.Text;
+            using Microsoft.Win32.SafeHandles;
+
+            public static class FiveninesTokenFile {
+                const uint GENERIC_READ = 0x80000000, FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80;
+                const uint FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
+                const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+                const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+                const int MAX_BYTES = 4096;
+
+                [StructLayout(LayoutKind.Sequential)]
+                struct FileInformation {
+                    public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+                    public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+                }
+
+                [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+                [DllImport("kernel32.dll", SetLastError = true)]
+                static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+                [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+                [DllImport("kernel32.dll", SetLastError = true)]
+                static extern bool ReadFile(SafeFileHandle handle, byte[] buffer, uint count, out uint read, IntPtr overlapped);
+
+                static Win32Exception Failure(string what, int code) {
+                    return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+                }
+
+                static string FinalPath(SafeFileHandle handle, string what) {
+                    StringBuilder path = new StringBuilder(1024);
+                    uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+                    if (length == 0 || length >= path.Capacity) { throw Failure("cannot resolve " + what, Marshal.GetLastWin32Error()); }
+                    return path.ToString(0, (int)length).TrimEnd('\\');
+                }
+
+                static FileInformation Information(SafeFileHandle handle, string what) {
+                    FileInformation info;
+                    if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + what, Marshal.GetLastWin32Error()); }
+                    return info;
+                }
+
+                // TOKEN's text, or null when the directory or TOKEN does
+                // not exist. Throws InvalidOperationException naming why
+                // TOKEN is not read.
+                public static string Read(string root, string directory) {
+                    string rootFull = Path.GetFullPath(root).TrimEnd('\\');
+                    string full = Path.GetFullPath(directory).TrimEnd('\\');
+                    if (!full.StartsWith(rootFull + "\\", StringComparison.OrdinalIgnoreCase)) {
+                        throw new ArgumentException(full + " is not below " + rootFull);
+                    }
+                    string expected;
+                    using (SafeFileHandle top = CreateFileW(rootFull, FILE_READ_ATTRIBUTES, 7, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)) {
+                        if (top.IsInvalid) { throw Failure("cannot open " + rootFull, Marshal.GetLastWin32Error()); }
+                        expected = FinalPath(top, rootFull) + full.Substring(rootFull.Length);
+                    }
+                    using (SafeFileHandle dir = CreateFileW(full, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, IntPtr.Zero,
+                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+                        if (dir.IsInvalid) {
+                            int code = Marshal.GetLastWin32Error();
+                            if (code == 2 || code == 3) { return null; }
+                            throw Failure("cannot open " + full, code);
+                        }
+                        FileInformation dirInfo = Information(dir, full);
+                        if ((dirInfo.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException(full + " is a junction or a symbolic link"); }
+                        if ((dirInfo.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) { throw new InvalidOperationException(full + " is not a directory"); }
+                        if (!string.Equals(FinalPath(dir, full), expected, StringComparison.OrdinalIgnoreCase)) {
+                            throw new InvalidOperationException(full + " sits under a junction or a symbolic link");
+                        }
+                        string path = full + "\\TOKEN";
+                        using (SafeFileHandle file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+                            if (file.IsInvalid) {
+                                int code = Marshal.GetLastWin32Error();
+                                if (code == 2 || code == 3) { return null; }
+                                throw Failure("cannot open " + path, code);
+                            }
+                            FileInformation info = Information(file, path);
+                            if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException(path + " is a symbolic link"); }
+                            if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { throw new InvalidOperationException(path + " is not a file"); }
+                            if (info.Links != 1) { throw new InvalidOperationException(path + " has " + info.Links + " names (a hard link)"); }
+                            if (info.SizeHigh != 0 || info.SizeLow > MAX_BYTES) { throw new InvalidOperationException(path + " is larger than " + MAX_BYTES + " bytes"); }
+                            if (!string.Equals(FinalPath(file, path), expected + "\\TOKEN", StringComparison.OrdinalIgnoreCase)) {
+                                throw new InvalidOperationException(path + " is not a file of " + full);
+                            }
+                            byte[] buffer = new byte[MAX_BYTES + 1];
+                            int total = 0;
+                            byte[] chunk = new byte[buffer.Length];
+                            while (total < buffer.Length) {
+                                uint read;
+                                if (!ReadFile(file, chunk, (uint)(buffer.Length - total), out read, IntPtr.Zero)) {
+                                    throw Failure("cannot read " + path, Marshal.GetLastWin32Error());
+                                }
+                                if (read == 0) { break; }
+                                Array.Copy(chunk, 0, buffer, total, (int)read);
+                                total += (int)read;
+                            }
+                            if (total > MAX_BYTES) { throw new InvalidOperationException(path + " is larger than " + MAX_BYTES + " bytes"); }
+                            return new UTF8Encoding(false).GetString(buffer, 0, total).TrimStart('\uFEFF');
+                        }
+                    }
+                }
+            }
+"@
+        } finally {
+            $env:TEMP = $savedTemp
+            $env:TMP = $savedTmp
+        }
+    }
+    $root = if ($env:ProgramData) { $env:ProgramData } else { Join-Path $env:SystemDrive "ProgramData" }
+    return [FiveninesTokenFile]::Read($root, $Directory)
+}
+
 # The release signing public key: release_signing_pubkey in
 # fivenines_common.sh embeds the same one (tests/test_windows_installer.py
 # keeps them equal). ECDSA P-256, SHA-256.
@@ -665,7 +801,7 @@ function Confirm-ReleaseMsi {
 # not how the domain names it, while a bare name is looked up in the
 # machine's own account database on every role (the local SAM on a member
 # server, the domain on a DC).
-# Kept identical in SetTokenFileAcl.ps1, DelegateWmiStorageNamespace.ps1,
+# Kept identical in CreateServiceAccount.ps1, DelegateWmiStorageNamespace.ps1,
 # fivenines_setup.ps1 and fivenines_update.ps1 (windows.yml checks it).
 function Resolve-ServiceAccountSid {
     param([Parameter(Mandatory=$true)][string]$Account)
@@ -899,11 +1035,17 @@ Write-Host ("Currently installed: {0} {1}" -f $installed.DisplayName, $installed
 # the TOKEN MSI property - which we don't have here. So we read the
 # existing TOKEN and feed it back into msiexec.
 $tokenPath = Join-Path $env:ProgramData "fivenines_agent\TOKEN"
-if (-not (Test-Path $tokenPath)) {
+try {
+    $token = Read-AgentTokenFile -Directory (Join-Path $env:ProgramData "fivenines_agent") -WorkDir $WorkDir
+} catch {
+    Write-Error ("Cannot read {0}: {1} Nothing was changed: reinstall with fivenines_setup.ps1 -Token <token>." -f $tokenPath, $_.Exception.GetBaseException().Message) -ErrorAction Continue
+    exit 1
+}
+if ($null -eq $token) {
     Write-Error ("Expected TOKEN file at {0} is missing. Did a previous uninstall leave the config dir behind? Run fivenines_setup.ps1 -Token <token> to install cleanly." -f $tokenPath)
     exit 1
 }
-$token = (Get-Content $tokenPath -Raw).Trim()
+$token = $token.Trim()
 if ([string]::IsNullOrWhiteSpace($token)) {
     Write-Error "TOKEN file is empty."
     exit 1

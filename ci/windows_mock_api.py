@@ -1,0 +1,92 @@
+#!/usr/bin/env python
+"""Mock fivenines API for the Windows E2E (smoke-msi in windows.yml).
+
+The installed agent reaches it through API_URL=localhost:PORT in its .env
+(plain HTTP, synchronizer.get_conn). Every POST is answered with a config
+that turns on the collectors a Windows agent runs, at a 10s interval, and,
+while the request does not carry it yet, the per-host token SWAP_TOKEN (the
+agent writes it to its TOKEN file and uses it from then on).
+
+Each request is appended to STATE_DIR/requests.jsonl as one JSON object:
+path, the bearer token, whether it is a config fetch, its top-level keys
+(each with whether its value is non-null), its capabilities and, for
+/apt_state, its status and manager. Nothing else of the payload is kept.
+
+Usage: windows_mock_api.py PORT STATE_DIR SWAP_TOKEN
+"""
+
+import gzip
+import io
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+STATE_DIR = sys.argv[2]
+SWAP_TOKEN = sys.argv[3]
+LOCK = threading.Lock()
+
+CONFIG = {
+    "enabled": True,
+    "interval": 10,
+    "request_options": {"timeout": 5, "retry": 3, "retry_interval": 2},
+    "cpu": True,
+    "memory": True,
+    "load_average": True,
+    "network": True,
+    "partitions": True,
+    "io": True,
+    "processes": True,
+    "ports": True,
+    "temperatures": True,
+    "fans": True,
+    "disk_health": True,
+    "windows_services": True,
+    "windows_update": True,
+    "packages": {"scan": True},
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        auth = self.headers.get("Authorization", "")
+        token = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else None
+        record = {"t": time.time(), "path": self.path, "token": token}
+        try:
+            if self.headers.get("Content-Encoding") == "gzip":
+                body = gzip.GzipFile(fileobj=io.BytesIO(body)).read()
+            parsed = json.loads(body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                record["get_config"] = bool(parsed.get("get_config"))
+                record["keys"] = {k: v is not None for k, v in parsed.items()}
+                record["capabilities"] = parsed.get("capabilities")
+                if self.path == "/apt_state":
+                    record["status"] = parsed.get("status")
+                    record["manager"] = parsed.get("manager")
+                    record["unchanged"] = parsed.get("unchanged")
+        except (ValueError, OSError) as e:
+            record["error"] = str(e)
+        with LOCK:
+            with open(os.path.join(STATE_DIR, "requests.jsonl"), "a") as f:
+                f.write(json.dumps(record, sort_keys=True) + "\n")
+        answer = {"config": CONFIG}
+        if token != SWAP_TOKEN:
+            answer["token"] = SWAP_TOKEN
+        payload = json.dumps(answer).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format, *args):
+        pass
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1])
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

@@ -3,26 +3,29 @@
 This directory builds the Windows MSI installer for the fivenines agent.
 
 - Install location: `%ProgramFiles%\fivenines-agent\` (admin-write-only).
-- Config dir: `%ProgramData%\fivenines_agent\` with a restrictive ACL.
+- Config dir: `%ProgramData%\fivenines_agent\` with a restrictive ACL, created
+  (or secured) by the account step, not by Windows Installer.
 - Service: registered as `fivenines-agent` (Automatic Delayed Start, restarted
   after a failure 10s, 30s then 60s later, the count reset after an hour) running
   as a dedicated low-privilege local account (a domain account on a domain
   controller, see "Domain controllers" below) in the Performance Monitor Users
   group (D12). WMI Storage-namespace read access is delegated to that account
-  by `DelegateWmiStorageNamespace.ps1` (D19) so disk-health works.
+  by `DelegateWmiStorageNamespace.ps1` (D19) so disk-health works. The
+  service keeps only `SeChangeNotifyPrivilege` (its required-privileges list,
+  `ConfigureServicePrivileges`).
 - Token: passed via the **hidden** `TOKEN` MSI property (D21). Written to
-  `%ProgramData%\fivenines_agent\TOKEN` with `SetTokenFileAcl.ps1` so only
-  the service account, Administrators, and SYSTEM have access (F1).
+  `%ProgramData%\fivenines_agent\TOKEN` by `CreateServiceAccount.ps1`, through
+  the config directory's handle, so only the service account, Administrators,
+  and SYSTEM have access (F1).
 
 ## Files
 
 - `Product.wxs` - WiX 4 source. Components, service registration, ACL
   components, and the security custom-action hookups.
 - `CreateServiceAccount.ps1` - deferred custom action: creates (or rotates)
-  the service account, joins its groups, grants SeServiceLogonRight and the
-  config-dir ACL, and flips the service to it.
-- `SetTokenFileAcl.ps1` - deferred custom action: writes TOKEN with a
-  restrictive ACL, inheritance broken.
+  the service account, joins its groups, grants SeServiceLogonRight, creates
+  or secures the config and log directories, writes TOKEN with a restrictive
+  ACL, and flips the service to the account.
 - `DelegateWmiStorageNamespace.ps1` - deferred custom action: grants the
   service account read access to `root\Microsoft\Windows\Storage` so the
   disk-health collector can query `MSFT_PhysicalDisk` without admin.
@@ -33,9 +36,8 @@ This directory builds the Windows MSI installer for the fivenines agent.
   with the OS install language, so `Performance Monitor Users`, `Users`,
   `BUILTIN\Administrators` and `NT AUTHORITY\SYSTEM` are looked up by their
   well-known SID (S-1-5-32-558, -545, -544, S-1-5-18), errors are matched by
-  HRESULT rather than message, and WiX's `util:PermissionEx` uses the names it
-  maps to a SID itself (`Administrators`, `LocalSystem`). A lookup by English
-  name fails on a non-English Windows.
+  HRESULT rather than message. A lookup by English name fails on a
+  non-English Windows.
 - **No LocalAccounts cmdlets for the account.** `Get-LocalUser`,
   `Get-LocalGroup`, `Set-LocalUser` and `Add-LocalGroupMember` enumerate SAM one
   entry at a time and drop any reply carrying more than one, which is what a
@@ -46,10 +48,10 @@ This directory builds the Windows MSI installer for the fivenines agent.
   the NetUser*/NetLocalGroup* APIs), which is the local SAM on a member server
   and the domain on a DC.
 - **No secret in the log.** TOKEN and SERVICEACCOUNTPASSWORD are hidden
-  properties, and so are the CreateServiceAccount and WriteTokenAcl
-  properties the SetProperty actions copy them into, with `HideTarget` on
-  both custom actions: otherwise the verbose log (which the bootstrap scripts
-  always write) printed them three times each. The E2E and the DC runs search
+  properties, and so is the CreateServiceAccount property the SetProperty
+  action copies them into, with `HideTarget` on the custom action: otherwise
+  the verbose log (which the bootstrap scripts always write) printed them
+  three times each. The E2E and the DC runs search
   every log for the values.
 - **Decide before msiexec.** `CreateServiceAccount.ps1 -PlanOnly` reads the
   account, checks a supplied password and prints the plan without changing
@@ -79,25 +81,54 @@ This directory builds the Windows MSI installer for the fivenines agent.
   private work directory: it compiles C# with Add-Type, which writes the
   source and the assembly it then loads in `%TEMP%`, and an administrator's
   own `%TEMP%` is writable by their unelevated processes.
-- **The agent directories through handles.** The account step gives the
-  account FullControl on `%ProgramData%\fivenines_agent` and its `logs`
-  (`Grant-AgentDirectory`, through the `FiveninesAgentDirectory` type it
-  compiles with Add-Type), as SYSTEM, in directories the account can write
-  to. A grant already there is kept (read by path: a directory moved behind
-  a junction that already has it is left as it is; a read that fails counts
-  as no grant). Otherwise every directory from the one below `%ProgramData%`
-  down to the target is opened without following a link at it, with the
-  right to list it, and shared for reading only, so none can be renamed,
-  deleted or replaced meanwhile (Windows applies a share mode only to a
-  handle holding a data right such as listing); a junction, a symbolic link
-  or anything that is not a directory (a hard link to a file) is refused, and
-  so is a target whose last handle's final path is not its own under
-  `%ProgramData%` as that resolves (a share mode does not keep a directory
-  from being turned into a junction). `-PlanOnly` refuses the same, before
-  msiexec (a check it cannot run, Add-Type blocked, is left to the account
-  step); the ACE is written through the last handle. No `/T` and no walk of
-  its own: Windows propagates the inheritable ACE to the existing children
-  that inherit it.
+- **The agent directories and TOKEN through handles.** The account step
+  runs as SYSTEM in directories the service account can change (it has
+  FullControl there), so it never writes, sets an ACL or resolves a name by
+  path in them (`Grant-AgentDirectory` and `Write-AgentToken`, through the
+  `FiveninesAgentDirectory` type it compiles with Add-Type):
+  - every directory from the one below `%ProgramData%` down to the target is
+    opened relative to its parent's handle (`NtCreateFile` with a root
+    directory), without following a link at it, with the right to list it,
+    and shared for reading only, so none can be renamed, deleted or replaced
+    meanwhile (Windows applies a share mode only to a handle holding a data
+    right such as listing); a junction, a symbolic link or anything that is
+    not a directory (a hard link to a file) is refused, and so is a target
+    whose last handle's final path is not its own under `%ProgramData%`;
+  - Windows Installer creates neither directory (no `CreateFolder`, no
+    `util:PermissionEx`): a missing one is created by that same open, owned
+    by Administrators with its protected DACL (Administrators, SYSTEM and
+    the account, FullControl, inherited by files and subdirectories) in the
+    call, so it never exists with `%ProgramData%`'s permissions;
+  - an existing one must be owned by SYSTEM, Administrators (or one of its
+    direct members), TrustedInstaller, or the account, whose ownership is
+    taken back. Another owner is refused, before the account is created or
+    changed: whoever created the directory first keeps the owner's right to
+    rewrite its DACL, which taking it back cannot revoke from a handle
+    opened earlier. Remove the directory and install again;
+  - a DACL that still inherits is protected, and the account's grant added,
+    through the checked handle with `SetKernelObjectSecurity`, which writes
+    that one object: the propagation of `SetSecurityInfo`,
+    `SetNamedSecurityInfo` and icacls rewrites every inheriting child, and a
+    hard link shares its security descriptor with the file it names. The
+    existing files then get the directory's inheritable ACEs one by one,
+    each opened relative to the directory without following a link; a
+    link, a subdirectory, a file with a DACL of its own or a file with more
+    than one name is left as it is (and named in the log);
+  - TOKEN is written into a new file of a random name, created relative to
+    the config directory's handle with its protected DACL in the call, then
+    renamed over `TOKEN` relative to that handle, which replaces a hard link
+    or a symbolic link there without writing through it.
+  `-PlanOnly` refuses the same, before msiexec (a check it cannot run,
+  Add-Type blocked, is left to the account step). `fivenines_update.ps1`
+  reads TOKEN back the same way (`Read-AgentTokenFile`): a plain file with
+  one name in a plain directory, else it changes nothing.
+- **Only the privileges the agent needs.** `ConfigureServicePrivileges`
+  (`sc.exe privs`) gives the service a required-privileges list holding only
+  `SeChangeNotifyPrivilege`, so its token drops the privileges its account
+  holds and the ones Windows gives every service (`SeImpersonatePrivilege`,
+  `SeCreateGlobalPrivilege`). The Windows E2E runs every Windows collector
+  with and without the list against a mock API and compares what they
+  report; it prints the token of the service's processes in both runs.
 - **Never an automatic LocalSystem service.** `ServiceInstall` registers the
   service demand-start with the LocalSystem placeholder (WiX sets no account
   there); `CreateServiceAccount.ps1` switches it to the service account with
@@ -265,9 +296,6 @@ What needs verification on the windows-latest runner (T14):
   `SERVICEACCOUNT` already exists; the e2e smoke job should add a step
   that creates it via `net user` + adds to `Performance Monitor Users` if
   not present, then passes credentials to the MSI).
-- That `util:PermissionEx` actually breaks the parent inheritance on the
-  config dir as written (some WiX versions need a separate
-  `RemovePermissionEx` first).
 - WinSW v2.12.0 SHA256 pin in the build script.
 
 These are not blockers for landing the scaffold - they're the verification

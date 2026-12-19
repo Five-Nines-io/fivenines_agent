@@ -379,105 +379,187 @@ jobs:
             Remove-LocalUser -Name "fn-wmi-d" -ErrorAction SilentlyContinue
           }
 
-      # The agent-directory grant, for real on this runner: it lands once and
-      # is then left alone, and a directory that is a junction, sits under
-      # one, or is not a directory at all (a hard link to a file) is refused
-      # without touching what it points at, while a link that already
-      # reaches the grant is left as it is. The check stops at Root without
-      # looking at Root itself, even when Root is a junction or is written
-      # with a trailing backslash. A junction inside a granted directory keeps
-      # its target untouched (the inheritance Windows propagates must not
-      # follow it), an ACE that is not the whole grant is no grant, and a
-      # failure of the grant is raised with the function's own message, the
-      # ACL left as it was.
-      # Value: protects=one grant, inherited by existing files and never re-applied, and no grant through a junction at or below the path down to Root; fails_when=the link check goes, or the existing-grant check stops returning $false; why_new=only the static pytest sees the call site; seam=none; no_claim=symbolic links (same attribute bit, not exercised)
-      # Value: protects=a hard link to a file put where a directory is expected is refused and its target keeps its ACL; fails_when=the check tests only the link attribute, not that it is a directory; why_new=a hard link carries no reparse bit; seam=none; no_claim=a hard link swapped in after the check, which the open handles rule out
-      # Value: protects=the open handles' share mode applies, so a directory in the chain cannot be renamed or replaced between the check and the write; fails_when=the handles hold no data right (Windows then ignores their share mode) or share deleting; why_new=only a handle held open for deleting shows it; seam=none; no_claim=a rename attempted while the grant runs, which needs a hook between two calls
-      # Value: protects=a junction that already reaches the account's grant is left as it is, not refused; fails_when=the link check runs before the existing-grant check; why_new=a logs dir an operator moved behind a junction, granted by icacls /T, was refused on every upgrade; seam=none; no_claim=a junction reaching no grant, which is refused
-      # Value: protects=a dangling junction is refused by the handle check, in the account step and the plan alike; fails_when=a failed read of the existing grant escapes as an error (the plan then lets msiexec remove the agent before the step fails); why_new=every other junction case has a live target; seam=none; no_claim=a target that exists but cannot be opened
-      # Value: protects=the check stops at Root and never inspects Root itself, even a Root that is a junction or written with a trailing backslash; fails_when=the check starts at Root, or Root's trailing backslash is no longer trimmed; why_new=nothing at or above the step's root is a link, so a check running past Root passed; seam=none; no_claim=a drive-root Root
-      # Value: protects=a junction the account plants inside its directory never carries the SYSTEM-applied grant to its target; fails_when=/T comes back, or Windows' propagation follows a junction child; why_new=the step only links the granted dir itself or a parent; seam=none; no_claim=hard links inside, which share their target's ACL
-      # Value: protects=a read-only, container-only, object-only or inherit-only ACE is no grant: the full one lands, on the dir, new files and new subdirs; fails_when=the existing-grant check drops its rights test, either inheritance half or its IO test; why_new=only a real full grant is re-checked; seam=none; no_claim=deny ACEs
-      # Value: protects=a failure of the grant (an unparseable SID) fails the account step (the install's 1603) with the function's message, the ACL unchanged; fails_when=the failure is swallowed and reported as a grant, or the message loses the path; why_new=nothing else makes the grant fail; seam=none; no_claim=which Win32 errors the handle calls raise
-      - name: Verify the agent directory grant
+      # The agent directories and TOKEN, for real on this runner, through the
+      # type the account step runs (FiveninesAgentDirectory): a missing
+      # directory is created with its owner and protected DACL in the call;
+      # an existing one is protected from its parent's permissions, granted,
+      # and its files updated one by one, never through a hard link, a link
+      # or a file with a DACL of its own; one owned by the account is taken
+      # back, one owned by another account refused; a directory that is a
+      # junction, sits under one, or is not a directory (a hard link to a
+      # file) is refused without touching what it points at; the check stops
+      # at Root without looking at Root itself. TOKEN is written into a new
+      # file renamed over the old name, which replaces a hard link or a
+      # symbolic link there without writing through it. And the update
+      # bootstrap's TOKEN read refuses what it would follow.
+      # Value: protects=a directory the installer creates never exists with its parent's permissions: owner Administrators, protected DACL with the account, Administrators and SYSTEM, inherited by files and subdirectories; fails_when=the create drops its security descriptor, or the outcome no longer reports it; why_new=the MSI no longer creates the directories; seam=none; no_claim=a directory created by another process between the open and the create, which FILE_OPEN_IF makes one call
+      # Value: protects=an existing directory is protected, granted, its files updated, and then left alone; fails_when=the protection or the grant is dropped, or a second run writes again; why_new=upgrades from releases whose directory still inherits; seam=none; no_claim=deny ACEs
+      # Value: protects=no grant written as SYSTEM reaches a file the account linked in: a hard link, a junction, a file symbolic link and a protected file inside keep what they point at untouched; fails_when=the write goes back to an API that propagates (SetSecurityInfo, ObjectSecurity.Persist), or the walk stops checking link counts or reparse points; why_new=the previous step only linked the granted directory itself; seam=none; no_claim=a link planted while the walk runs, which the relative, link-refusing opens leave to the next run
+      # Value: protects=a directory owned by the account is taken back, one owned by another account refused, by the account step and -PlanOnly alike; fails_when=the owner check goes, or takes back what it should refuse; why_new=nothing else sets an owner; seam=none; no_claim=an owner that is a member of Administrators through a nested group, which is refused
+      # Value: protects=a junction, a directory under one, a dangling one, a hard link to a file, a directory open for deleting, a Root that is a junction, partial ACEs and an unparseable SID behave as before; fails_when=the relative opens stop refusing a link or stop pinning the chain; why_new=the opens moved to NtCreateFile relative to their parent; seam=none; no_claim=symbolic links to directories (same attribute bit as a junction)
+      # Value: protects=TOKEN written through a handle: a hard link or a file symbolic link at TOKEN is replaced, never written through, no temporary file left, the file protected with one name; fails_when=TOKEN is written by name again, or the rename stops replacing; why_new=SetTokenFileAcl.ps1 wrote by name; seam=none; no_claim=a TOKEN held open by another process without sharing, which fails the install
+      # Value: protects=the update bootstrap reads TOKEN only from a plain file with one name in a plain directory; fails_when=the reader follows a link or reads a hard link; why_new=the bootstrap read TOKEN with Get-Content; seam=none; no_claim=the PowerShell 7 run, which uses the same type
+      - name: Verify the agent directories and TOKEN are written through handles
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content windows/installer/CreateServiceAccount.ps1 -Raw
-          foreach ($fn in 'Initialize-AgentDirectoryType', 'Test-AgentDirectoryGrant', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory') {
+          foreach ($fn in 'Initialize-AgentDirectoryType', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory', 'Write-AgentToken') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in CreateServiceAccount.ps1" }
             Invoke-Expression $m.Value
           }
+          Initialize-AgentDirectoryType
           $sid = "S-1-5-19"  # LOCAL SERVICE: any principal the test can grant
+          function Get-Sd($Path) {
+            return (Get-Acl -LiteralPath $Path).Sddl
+          }
           function Get-GrantCount($Path) {
             return @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
-              Where-Object { $_.IdentityReference.Value -eq $sid }).Count
+              Where-Object { $_.IdentityReference.Value -eq $sid -and "$($_.AccessControlType)" -eq "Allow" -and
+                (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) -and ([int]$_.InheritanceFlags -eq 3) -and (([int]$_.PropagationFlags -band 2) -eq 0) }).Count
+          }
+          function Assert-Secured($Path) {
+            $acl = Get-Acl -LiteralPath $Path
+            if (-not $acl.AreAccessRulesProtected) { throw "$Path still inherits: $($acl.Sddl)" }
+            if ((Get-GrantCount $Path) -lt 1) { throw "$Path lacks the grant: $($acl.Sddl)" }
+          }
+          function Get-Outcome($Path, $Root) {
+            return [FiveninesAgentDirectory]::Secure($Path, $Root, $sid)
           }
           # The message of the refusal Grant-AgentDirectory throws for Path,
           # or $null when it did not throw; any other error fails the step.
           function Get-Refusal($Path, $Root) {
             try { Grant-AgentDirectory -Path $Path -Sid $sid -Root $Root | Out-Null } catch {
-              if ($_.Exception.Message -match "so the installer will not grant the service account access through it") { return $_.Exception.Message }
+              if ($_.Exception.Message -match "so the installer will not use it") { return $_.Exception.Message }
               throw
             }
             return $null
           }
+          # mklink /H (hard link), /J (junction), or "" (file symbolic link).
+          function New-Link($Kind, $Link, $Target) {
+            if ($Kind) { $out = cmd /c mklink $Kind "$Link" "$Target" 2>&1 } else { $out = cmd /c mklink "$Link" "$Target" 2>&1 }
+            if ($LASTEXITCODE -ne 0) { throw "mklink $Kind failed: $out" }
+          }
 
           $root = Join-Path $env:RUNNER_TEMP ("fn-grant-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $victims = Join-Path $root "victims"
+          New-Item -ItemType Directory -Path $victims | Out-Null
+          $victimFile = Join-Path $victims "a.txt"
+          $victimDir = Join-Path $victims "dir"
+          Set-Content -LiteralPath $victimFile -Value "victim"
+          New-Item -ItemType Directory -Path $victimDir | Out-Null
+          $victimSd = @{ $victimFile = (Get-Sd $victimFile); $victimDir = (Get-Sd $victimDir) }
+          function Assert-VictimsUntouched {
+            foreach ($p in @($victimFile, $victimDir)) {
+              if ((Get-Sd $p) -ne $victimSd[$p]) { throw "the security of $p changed: $(Get-Sd $p)" }
+            }
+            if ((Get-Content -LiteralPath $victimFile -Raw).Trim() -ne "victim") { throw "$victimFile was written" }
+          }
+
+          # Created: owner, protection and grant in the call; then its logs.
           $agent = Join-Path $root "fivenines_agent"
           $logs = Join-Path $agent "logs"
-          $target = Join-Path $root "elsewhere"
-          New-Item -ItemType Directory -Path $logs, $target | Out-Null
-          Set-Content -LiteralPath (Join-Path $logs "agent.log") -Value "x"
+          $o = Get-Outcome $agent $root
+          if (-not $o.Created -or $o.Refusal) { throw "the directory was not created: $($o.Refusal)" }
+          $sd = Get-Sd $agent
+          if ($sd -notmatch "^O:BA" -or $sd -notmatch "D:P") { throw "created with the wrong owner or an unprotected DACL: $sd" }
+          if ((Get-GrantCount $agent) -ne 1) { throw "created without the grant: $sd" }
+          $o = Get-Outcome $logs $root
+          if (-not $o.Created) { throw "logs was not created" }
+          Assert-Secured $logs
+          $o = Get-Outcome $agent $root
+          if ($o.Created -or $o.Protected -or $o.Granted -or $o.TookOwnership -or $o.FilesUpdated) { throw "a second run changed the directory" }
+          if ((Get-Sd $agent) -ne $sd) { throw "a second run rewrote the security of the directory" }
+          Write-Host "Created with its owner and protected DACL, then left alone: $sd"
 
-          if (-not (Grant-AgentDirectory -Path $agent -Sid $sid -Root $root)) { throw "the first grant reported an existing one" }
-          if ((Get-GrantCount $agent) -ne 1) { throw "the grant did not land" }
-          $inherited = @((Get-Acl -LiteralPath (Join-Path $logs "agent.log")).GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier]) |
+          # An existing directory that still inherits: protected, granted,
+          # its files updated, nothing reached through what is linked in.
+          $old = Join-Path $root "old"
+          New-Item -ItemType Directory -Path $old | Out-Null
+          $plainFile = Join-Path $old "agent.log"
+          Set-Content -LiteralPath $plainFile -Value "x"
+          $protectedFile = Join-Path $old "protected.txt"
+          Set-Content -LiteralPath $protectedFile -Value "x"
+          $out = & icacls.exe $protectedFile /inheritance:d 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:d failed: $out" }
+          $protectedSd = Get-Sd $protectedFile
+          New-Link "/H" (Join-Path $old "planted-hard") $victimFile
+          New-Link "/J" (Join-Path $old "planted-junction") $victimDir
+          New-Link "" (Join-Path $old "planted-symlink") $victimFile
+          $o = Get-Outcome $old $root
+          if ($o.Refusal) { throw "refused: $($o.Refusal)" }
+          if (-not $o.Protected -or -not $o.Granted) { throw "an inheriting directory was not protected and granted" }
+          Assert-Secured $old
+          if ($o.FilesUpdated -lt 1) { throw "no existing file was updated" }
+          $inherited = @((Get-Acl -LiteralPath $plainFile).GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier]) |
             Where-Object { $_.IdentityReference.Value -eq $sid }).Count
-          if ($inherited -lt 1) { throw "an existing file did not inherit the grant" }
-          if (Grant-AgentDirectory -Path $agent -Sid $sid -Root $root) { throw "a second grant was applied again" }
-          Write-Host "Granted once, inherited by an existing file, then left alone."
+          if ($inherited -lt 1) { throw "an existing file did not get the grant: $(Get-Sd $plainFile)" }
+          if ((Get-Sd $protectedFile) -ne $protectedSd) { throw "a file with a DACL of its own was rewritten" }
+          Assert-VictimsUntouched
+          $skipped = $o.FilesSkipped -join "; "
+          Write-Host "Skipped: $skipped"
+          foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)")) {
+            if ($o.FilesSkipped -notcontains $want) { throw "not reported as skipped: $want ($skipped)" }
+          }
+          $o = Get-Outcome $old $root
+          if ($o.Protected -or $o.Granted -or $o.FilesUpdated) { throw "a second run changed the directory again" }
+          Assert-VictimsUntouched
+          Write-Host "An inheriting directory protected and granted, its files updated, every linked target untouched."
 
-          Remove-Item -LiteralPath $logs -Recurse -Force
-          cmd /c mklink /J "$logs" "$target" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
-          $refusal = Get-Refusal $logs $root
-          if ($refusal -notmatch ("^" + [regex]::Escape($logs) + " is a junction or a symbolic link")) { throw "a junction was not refused: $refusal" }
+          # Owned by the account: taken back. Owned by another account:
+          # refused, by the account step and the plan alike, and left as is.
+          $mine = Join-Path $root "account-owned"
+          New-Item -ItemType Directory -Path $mine | Out-Null
+          $out = & icacls.exe $mine /setowner "*$sid" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          $o = Get-Outcome $mine $root
+          if (-not $o.TookOwnership) { throw "an account-owned directory was not taken back" }
+          if ((Get-Sd $mine) -notmatch "^O:BA") { throw "taken back without changing its owner: $(Get-Sd $mine)" }
+          Assert-Secured $mine
+          $foreign = Join-Path $root "foreign-owned"
+          New-Item -ItemType Directory -Path $foreign | Out-Null
+          $out = & icacls.exe $foreign /setowner "*S-1-5-20" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          $foreignSd = Get-Sd $foreign
+          $refusal = Get-Refusal $foreign $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($foreign) + " is owned by S-1-5-20, ")) { throw "a directory owned by another account was not refused: $refusal" }
+          if ((Get-Sd $foreign) -ne $foreignSd) { throw "the refused directory was changed" }
+          $plan = [FiveninesAgentDirectory]::Refusal($foreign, $root, $sid)
+          if ($plan -notmatch " is owned by S-1-5-20, ") { throw "-PlanOnly's check did not refuse it: $plan" }
+          if ([FiveninesAgentDirectory]::Refusal($foreign, $root, "S-1-5-20")) { throw "-PlanOnly refused a directory the account owns" }
+          if ([FiveninesAgentDirectory]::Refusal((Join-Path $root "missing"), $root, $null)) { throw "-PlanOnly refused a missing directory" }
+          if ([FiveninesAgentDirectory]::Refusal($agent, $root, $null)) { throw "-PlanOnly refused a directory the installer created" }
           Write-Host "Refused: $refusal"
-          if ((Get-GrantCount $target) -ne 0) { throw "the junction's target was granted" }
 
+          # Links where a directory is expected, as before.
           $real = Join-Path $root "real"
           New-Item -ItemType Directory -Path (Join-Path $real "logs") | Out-Null
-          $link = Join-Path $root "link"
-          cmd /c mklink /J "$link" "$real" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
-          $refusal = Get-Refusal (Join-Path $link "logs") $root
-          if ($refusal -notmatch ("^" + [regex]::Escape($link) + " is a junction or a symbolic link")) { throw "a directory under a junction was not refused: $refusal" }
-          if ((Get-GrantCount (Join-Path $real "logs")) -ne 0) { throw "the directory under the junction was granted" }
-          Write-Host "Refused a junction and a directory under one, their targets untouched."
-          cmd /c rmdir "$logs" "$link" | Out-Null
+          $junction = Join-Path $root "junction"
+          New-Link "/J" $junction $real
+          $realSd = Get-Sd $real
+          $refusal = Get-Refusal $junction $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($junction) + " is a junction or a symbolic link")) { throw "a junction was not refused: $refusal" }
+          $refusal = Get-Refusal (Join-Path $junction "logs") $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($junction) + " is a junction or a symbolic link")) { throw "a directory under a junction was not refused: $refusal" }
+          if ((Get-Sd $real) -ne $realSd -or (Get-GrantCount (Join-Path $real "logs")) -ne 0) { throw "the junction's target was changed" }
+          $hardDir = Join-Path $root "hard-dir"
+          New-Link "/H" $hardDir $victimFile
+          $refusal = Get-Refusal $hardDir $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($hardDir) + " is not a directory")) { throw "a hard link to a file was not refused: $refusal" }
+          Assert-VictimsUntouched
+          $goneTarget = Join-Path $root "gone-target"
+          $dangling = Join-Path $root "dangling"
+          New-Item -ItemType Directory -Path $goneTarget | Out-Null
+          New-Link "/J" $dangling $goneTarget
+          Remove-Item -LiteralPath $goneTarget -Force
+          $refusal = Get-Refusal $dangling $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($dangling) + " is a junction or a symbolic link")) { throw "a dangling junction was not refused: $refusal" }
+          Write-Host "Refused a junction, a directory under one, a hard link to a file and a dangling junction."
 
-          # A hard link to a file where a directory is expected: no link
-          # attribute, so only the directory check refuses it, and the file
-          # it shares its ACL with keeps that ACL.
-          $plain = Join-Path $root "plain.txt"
-          Set-Content -LiteralPath $plain -Value "x"
-          $hardLink = Join-Path $agent "hard-linked"
-          cmd /c mklink /H "$hardLink" "$plain" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /H failed" }
-          $sddl = (Get-Acl -LiteralPath $plain).Sddl
-          $refusal = Get-Refusal $hardLink $root
-          if ($refusal -notmatch ("^" + [regex]::Escape($hardLink) + " is not a directory")) { throw "a hard link to a file was not refused: $refusal" }
-          if ((Get-Acl -LiteralPath $plain).Sddl -ne $sddl) { throw "the grant reached the file a hard link shares its ACL with" }
-          Remove-Item -LiteralPath $hardLink -Force
-          Write-Host "Refused a hard link to a file, the file's ACL untouched."
-
-          # The handles pin the directories only because they hold a data
-          # right (listing): Windows applies their share mode, which refuses
-          # any other handle that could rename or delete them, and applies it
-          # both ways, so a directory already open for deleting is not
-          # granted (a sharing violation, error 32) and keeps its ACL.
+          # A directory already open for deleting: the open's share mode
+          # refuses it (error 32), and it keeps its ACL.
           Add-Type -TypeDefinition @"
             using System;
             using System.Runtime.InteropServices;
@@ -489,124 +571,119 @@ jobs:
           "@
           $held = Join-Path $root "held"
           New-Item -ItemType Directory -Path $held | Out-Null
-          # DELETE, shared for everything, as a rename holds it; directories
-          # open only with FILE_FLAG_BACKUP_SEMANTICS.
+          $heldSd = Get-Sd $held
           $deleting = [FnCiHandle]::CreateFileW($held, 0x10000, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
           if ($deleting.IsInvalid) { throw "could not open $held for deleting" }
           $raised = $null
           try { Grant-AgentDirectory -Path $held -Sid $sid -Root $root | Out-Null } catch { $raised = $_.Exception.Message } finally { $deleting.Dispose() }
-          if ($raised -notmatch "\(error 32\)") { throw "a directory open for deleting was granted, or failed otherwise: $raised" }
-          if ((Get-GrantCount $held) -ne 0) { throw "the directory open for deleting was granted" }
-          Write-Host "A directory open for deleting is not granted: $raised"
+          if ($raised -notmatch "\(error 32\)") { throw "a directory open for deleting was changed, or failed otherwise: $raised" }
+          if ((Get-Sd $held) -ne $heldSd) { throw "the directory open for deleting was changed" }
+          Write-Host "A directory open for deleting is left alone: $raised"
 
-          # A junction that already reaches the grant (a directory an
-          # operator moved behind a junction, which icacls /T granted) is
-          # left as it is: nothing would be written through it.
-          $grantedReal = Join-Path $root "granted-real"
-          $grantedLink = Join-Path $root "granted-link"
-          New-Item -ItemType Directory -Path $grantedReal | Out-Null
-          if (-not (Grant-AgentDirectory -Path $grantedReal -Sid $sid -Root $root)) { throw "the grant on a plain directory reported an existing one" }
-          cmd /c mklink /J "$grantedLink" "$grantedReal" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
-          $again = $null
-          try { $again = Grant-AgentDirectory -Path $grantedLink -Sid $sid -Root $root } catch { throw "a junction reaching the grant was refused: $_" }
-          if ($again) { throw "a junction reaching the grant was granted again" }
-          cmd /c rmdir "$grantedLink" | Out-Null
-          Write-Host "A junction that already reaches the grant is left as it is."
-
-          # A junction whose target is gone: reading its grant fails, which
-          # is no grant, and the handle check refuses the junction itself
-          # (not an unnamed error).
-          $goneTarget = Join-Path $root "gone-target"
-          $dangling = Join-Path $root "dangling"
-          New-Item -ItemType Directory -Path $goneTarget | Out-Null
-          cmd /c mklink /J "$dangling" "$goneTarget" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
-          Remove-Item -LiteralPath $goneTarget -Force
-          $refusal = Get-Refusal $dangling $root
-          if ($refusal -notmatch ("^" + [regex]::Escape($dangling) + " is a junction or a symbolic link")) { throw "a dangling junction was not refused: $refusal" }
-          cmd /c rmdir "$dangling" | Out-Null
-          Write-Host "A dangling junction is refused."
-
-          # The check stops at Root without looking at Root itself: a plain
-          # directory under a Root that is a junction is granted (on the
-          # junction's target, which the path reaches), and so is it with Root
-          # written with a trailing backslash. A check starting at Root, or
-          # comparing it untrimmed, reaches the junction and refuses.
+          # The check stops at Root without looking at Root itself, with or
+          # without a trailing backslash.
           $rootReal = Join-Path $root "root-real"
           $rootLink = Join-Path $root "root-link"
           New-Item -ItemType Directory -Path (Join-Path $rootReal "child") | Out-Null
-          cmd /c mklink /J "$rootLink" "$rootReal" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
+          New-Link "/J" $rootLink $rootReal
           $child = Join-Path $rootLink "child"
-          $granted = $null
-          try { $granted = Grant-AgentDirectory -Path $child -Sid $sid -Root $rootLink } catch { throw "the check went past a Root that is a junction: $_" }
-          if (-not $granted) { throw "the grant under a junction Root reported an existing one" }
-          if ((Get-GrantCount (Join-Path $rootReal "child")) -ne 1) { throw "the grant under a junction Root did not land" }
-          $again = $null
-          try { $again = Grant-AgentDirectory -Path $child -Sid $sid -Root ($rootLink + "\") } catch { throw "the check went past a Root written with a trailing backslash: $_" }
-          if ($again) { throw "the grant under a Root written with a trailing backslash was applied again" }
-          cmd /c rmdir "$rootLink" | Out-Null
+          $o = Grant-AgentDirectory -Path $child -Sid $sid -Root $rootLink
+          if (-not $o.Granted) { throw "the grant under a junction Root did not land" }
+          $o = Grant-AgentDirectory -Path $child -Sid $sid -Root ($rootLink + "\")
+          if ($o.Granted -or $o.Protected) { throw "the grant under a Root written with a trailing backslash was applied again" }
           Write-Host "The check stops at Root, a junction itself, with or without a trailing backslash."
 
-          # A junction inside the granted directory, as the account could
-          # plant one: the grant lands on the directory, and the junction's
-          # target (a directory and a file in it) keeps its ACL as it was.
-          $fresh = Join-Path $root "fresh"
-          $victim = Join-Path $root "victim"
-          $victimFile = Join-Path $victim "file.txt"
-          $planted = Join-Path $fresh "planted"
-          New-Item -ItemType Directory -Path $fresh, $victim | Out-Null
-          Set-Content -LiteralPath $victimFile -Value "x"
-          cmd /c mklink /J "$planted" "$victim" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mklink /J failed" }
-          $before = @{}
-          foreach ($p in @($victim, $victimFile)) { $before[$p] = (Get-Acl -LiteralPath $p).Sddl }
-          if (-not (Grant-AgentDirectory -Path $fresh -Sid $sid -Root $root)) { throw "the grant over a planted junction reported an existing one" }
-          if ((Get-GrantCount $fresh) -ne 1) { throw "the grant did not land on a directory holding a junction" }
-          foreach ($p in @($victim, $victimFile)) {
-            if ((Get-Acl -LiteralPath $p).Sddl -ne $before[$p]) { throw "the grant reached $p through a junction inside the granted directory" }
-          }
-          cmd /c rmdir "$planted" | Out-Null
-          Write-Host "A junction inside a granted directory: its target untouched."
-
-          # An ACE that is not the whole grant is no grant: the full one lands
-          # over it, on the directory and on a file and a subdirectory created
-          # in it afterwards (an object-only ACE already reaches the file and
-          # the directory itself, so only the subdirectory tells it apart).
-          function Test-FullControl($Path, [bool]$Inherited) {
-            return @((Get-Acl -LiteralPath $Path).GetAccessRules((-not $Inherited), $Inherited, [System.Security.Principal.SecurityIdentifier]) |
-              Where-Object { $_.IdentityReference.Value -eq $sid -and "$($_.AccessControlType)" -eq "Allow" -and
-                (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) -and (([int]$_.PropagationFlags -band 2) -eq 0) }).Count -gt 0
-          }
+          # An ACE that is not the whole grant is no grant.
           foreach ($partial in @("(OI)(CI)R", "(CI)F", "(OI)F", "(OI)(CI)(IO)F")) {
             $dir = Join-Path $root ("partial-" + [guid]::NewGuid())
             New-Item -ItemType Directory -Path $dir | Out-Null
             $out = & icacls.exe $dir /grant "*$($sid):$partial" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls $partial failed: $out" }
-            if (-not (Grant-AgentDirectory -Path $dir -Sid $sid -Root $root)) { throw "an existing $partial ACE was taken for the grant" }
+            $o = Grant-AgentDirectory -Path $dir -Sid $sid -Root $root
+            if (-not $o.Granted) { throw "an existing $partial ACE was taken for the grant" }
             $probe = Join-Path $dir "probe.txt"
             $probeDir = Join-Path $dir "probe-dir"
             Set-Content -LiteralPath $probe -Value "x"
             New-Item -ItemType Directory -Path $probeDir | Out-Null
-            if (-not (Test-FullControl $dir $false) -or -not (Test-FullControl $probe $true) -or -not (Test-FullControl $probeDir $true)) {
-              throw "the grant over an existing $partial ACE did not land on the directory, a new file and a new subdirectory"
+            foreach ($p in @($probe, $probeDir)) {
+              $n = @((Get-Acl -LiteralPath $p).GetAccessRules($false, $true, [System.Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.IdentityReference.Value -eq $sid -and (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) }).Count
+              if ($n -lt 1) { throw "the grant over an existing $partial ACE did not reach $p" }
             }
           }
-          Write-Host "Read-only, container-only, object-only and inherit-only ACEs are no grant: the full one lands over each."
+          Write-Host "Read-only, container-only, object-only and inherit-only ACEs are no grant."
 
-          # A failure of the grant (a SID it cannot parse) is raised with the
-          # function's own message, never reported as a grant, and changes
-          # nothing.
-          $sddl = (Get-Acl -LiteralPath $fresh).Sddl
+          # A failure (a SID it cannot parse) is raised with the function's
+          # message and changes nothing.
+          $sd = Get-Sd $old
           $raised = $null
-          try { Grant-AgentDirectory -Path $fresh -Sid "S-1-5-21-0-bogus" -Root $root | Out-Null } catch { $raised = $_.Exception.Message }
-          if ($null -eq $raised) { throw "a failed grant was reported as a grant" }
+          try { Grant-AgentDirectory -Path $old -Sid "S-1-5-21-0-bogus" -Root $root | Out-Null } catch { $raised = $_.Exception.Message }
+          if ($raised -notmatch ("^Could not grant the service account access to " + [regex]::Escape($old) + ": \S")) { throw "the failed grant was not raised with the function's message: $raised" }
+          if ((Get-Sd $old) -ne $sd) { throw "the failed grant changed the ACL" }
           Write-Host "Failed grant raised: $raised"
-          if ($raised -notmatch ("^Could not grant the service account access to " + [regex]::Escape($fresh) + ": \S")) {
-            throw "the failed grant was not raised with the function's message: $raised"
+
+          # TOKEN: a new file renamed over the name, through the directory's
+          # handle.
+          $token = Join-Path $agent "TOKEN"
+          function Assert-Token($Value) {
+            $raw = [System.IO.File]::ReadAllBytes($token)
+            if ([System.Text.Encoding]::UTF8.GetString($raw) -cne $Value) { throw "TOKEN holds the wrong value" }
+            $item = Get-Item -LiteralPath $token -Force
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "TOKEN is a link" }
+            $names = (& fsutil.exe hardlink list $token | Measure-Object).Count
+            if ($names -ne 1) { throw "TOKEN has $names names" }
+            $acl = Get-Acl -LiteralPath $token
+            if (-not $acl.AreAccessRulesProtected) { throw "TOKEN inherits: $($acl.Sddl)" }
+            $who = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+            if (($who -join ",") -ne (@("S-1-5-18", "S-1-5-19", "S-1-5-32-544") -join ",")) { throw "TOKEN grants $($who -join ', ')" }
+            $left = @(Get-ChildItem -LiteralPath $agent -Force -Filter ".TOKEN.fivenines-tmp.*")
+            if ($left.Count) { throw "temporary files left: $($left.Name -join ', ')" }
           }
-          if ((Get-Acl -LiteralPath $fresh).Sddl -ne $sddl) { throw "the failed grant changed the ACL of $fresh" }
+          Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "first-token"
+          Assert-Token "first-token"
+          Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "second-token"
+          Assert-Token "second-token"
+          Remove-Item -LiteralPath $token -Force
+          New-Link "/H" $token $victimFile
+          Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "over-a-hard-link"
+          Assert-Token "over-a-hard-link"
+          Assert-VictimsUntouched
+          Remove-Item -LiteralPath $token -Force
+          New-Link "" $token $victimFile
+          Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "over-a-symlink"
+          Assert-Token "over-a-symlink"
+          Assert-VictimsUntouched
+          $raised = $null
+          try { Write-AgentToken -Directory $junction -Sid $sid -Root $root -Token "through-a-junction" } catch { $raised = $_.Exception.Message }
+          if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was written through a junction: $raised" }
+          if (Test-Path -LiteralPath (Join-Path $real "TOKEN")) { throw "TOKEN landed in the junction's target" }
+          Write-Host "TOKEN written through a handle, over a hard link and a symbolic link, never through them."
+
+          # The update bootstrap's TOKEN read.
+          $update = Get-Content fivenines_update.ps1 -Raw
+          $m = [regex]::Match($update, "(?ms)^function Read-AgentTokenFile \{.*?^\}")
+          if (-not $m.Success) { throw "Read-AgentTokenFile not found" }
+          Invoke-Expression $m.Value
+          $work = Join-Path $root "work"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $env:ProgramData = $root
+          $readDir = Join-Path $root "read"
+          New-Item -ItemType Directory -Path $readDir | Out-Null
+          if ($null -ne (Read-AgentTokenFile -Directory $readDir -WorkDir $work)) { throw "a missing TOKEN was read" }
+          if ($null -ne (Read-AgentTokenFile -Directory (Join-Path $root "nowhere") -WorkDir $work)) { throw "a missing directory was read" }
+          [System.IO.File]::WriteAllText((Join-Path $readDir "TOKEN"), "read-me")
+          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne "read-me") { throw "a plain TOKEN was not read" }
+          foreach ($case in @(@("/H", "has 2 names"), @("", "is a symbolic link"))) {
+            Remove-Item -LiteralPath (Join-Path $readDir "TOKEN") -Force
+            New-Link $case[0] (Join-Path $readDir "TOKEN") $victimFile
+            $raised = $null
+            try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
+            if ($raised -notmatch [regex]::Escape($case[1])) { throw "a TOKEN link ($($case[0])) was read: $raised" }
+          }
+          $raised = $null
+          try { Read-AgentTokenFile -Directory $junction -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
+          if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was read through a junction: $raised" }
+          Write-Host "The update bootstrap reads TOKEN only from a plain file with one name."
 
       # The bootstraps' work directory: under %SystemRoot%\Temp, owned by
       # Administrators, protected from inheritance, writable by SYSTEM and
@@ -1053,9 +1130,9 @@ jobs:
             return $m.Value
           }
           $pairs = @(
-            @('Resolve-ServiceAccountSid', 'windows/installer/SetTokenFileAcl.ps1', 'windows/installer/DelegateWmiStorageNamespace.ps1'),
-            @('Resolve-ServiceAccountSid', 'windows/installer/SetTokenFileAcl.ps1', 'fivenines_setup.ps1'),
-            @('Resolve-ServiceAccountSid', 'windows/installer/SetTokenFileAcl.ps1', 'fivenines_update.ps1'),
+            @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'windows/installer/DelegateWmiStorageNamespace.ps1'),
+            @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_setup.ps1'),
+            @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_update.ps1'),
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1798,7 +1875,7 @@ jobs:
           Write-Host "Get-WinNTUser: finds fivenines-agent, returns null for a missing account."
 
           $u = Get-LocalUser -Name "fivenines-agent"
-          $m = [regex]::Match((Get-Content windows/installer/SetTokenFileAcl.ps1 -Raw), "(?ms)^function Resolve-ServiceAccountSid \{.*?^\}")
+          $m = [regex]::Match((Get-Content windows/installer/CreateServiceAccount.ps1 -Raw), "(?ms)^function Resolve-ServiceAccountSid \{.*?^\}")
           Invoke-Expression $m.Value
           # The service's StartName too, as the bootstraps resolve it before
           # applying a password in place (sc.exe got the name the SID
@@ -1949,12 +2026,23 @@ jobs:
               exit 1
             }
           }
+          # Written by the account step through the config directory's handle:
+          # a new file with one name, its DACL protected (the account,
+          # Administrators and SYSTEM only), owned by Administrators.
+          if (-not $acl.AreAccessRulesProtected) { Write-Error "TOKEN inherits: $($acl.Sddl)"; exit 1 }
+          if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") { Write-Error "TOKEN is not owned by Administrators: $($acl.Sddl)"; exit 1 }
+          if (@($sids | Sort-Object -Unique).Count -ne 3) { Write-Error "TOKEN grants more than three principals: $($sids -join ', ')"; exit 1 }
+          $names = (& fsutil.exe hardlink list $tokenPath | Measure-Object).Count
+          if ($names -ne 1) { Write-Error "TOKEN has $names names"; exit 1 }
+          if (@(Get-ChildItem -LiteralPath (Split-Path $tokenPath) -Force -Filter ".TOKEN.fivenines-tmp.*").Count) { Write-Error "a temporary TOKEN file was left"; exit 1 }
 
-      # The account step's grant on the agent's two directories, as the MSI
-      # leaves it: an explicit allow ACE giving the account FullControl,
-      # inherited by files and subdirectories (the config dir's state files,
-      # WinSW's logs). The service reaching Running shows only the log dir's.
-      # Value: protects=after a real install the config and log dirs both grant the account inheritable FullControl; fails_when=the account step skips or misgrants one of them; why_new=the static test reads the call site, and the service running proves only logs; seam=none; no_claim=upgrades
+      # The agent's two directories, as the MSI leaves them: created by the
+      # account step (Windows Installer creates neither), owned by
+      # Administrators, their DACL protected from %ProgramData%'s, with an
+      # explicit allow ACE giving the account FullControl, inherited by files
+      # and subdirectories (the config dir's state files, WinSW's logs). The
+      # service reaching Running shows only the log dir's grant.
+      # Value: protects=after a real install the config and log dirs are created by the account step, protected, owned by Administrators and grant the account inheritable FullControl; fails_when=the account step skips or misgrants one of them, or Windows Installer creates them first; why_new=the static test reads the call site, and the service running proves only logs; seam=none; no_claim=upgrades, which the upgrade step checks
       - name: Verify the agent directories grant the account FullControl
         shell: pwsh
         run: |
@@ -1969,8 +2057,176 @@ jobs:
               Write-Error "$path does not grant fivenines-agent ($sid) inheritable FullControl"
               exit 1
             }
-            Write-Host "OK: $path grants $sid FullControl, inherited below it."
+            $acl = Get-Acl -LiteralPath $path
+            if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") {
+              Write-Error "$path is not protected and owned by Administrators: $($acl.Sddl)"
+              exit 1
+            }
+            Write-Host "OK: $path grants $sid FullControl, inherited below it: $($acl.Sddl)"
           }
+          # Created by the account step, never by Windows Installer.
+          $log = [System.IO.File]::ReadAllText((Resolve-Path install.log))
+          foreach ($dir in @("fivenines_agent", "fivenines_agent\logs")) {
+            $path = Join-Path $env:ProgramData $dir
+            if (-not $log.Contains("Created $path for")) { Write-Error "install.log does not say the account step created $path"; exit 1 }
+          }
+
+      # The privileges the agent needs, measured: the installed agent reports
+      # to a mock API (ci/windows_mock_api.py, through API_URL in its .env)
+      # with every collector a Windows agent runs turned on, once with the
+      # service's required-privileges list cleared (the token every release
+      # before this one ran with) and once with the list the MSI writes.
+      # Both runs must report the same collectors (non-null), the same
+      # capabilities, a Windows Update state and a package list, swap the
+      # token the API hands out (the TOKEN write) and write WinSW's logs; the
+      # tokens of the service's processes are printed from SYSTEM
+      # (ci/windows-token-privileges.ps1), and only the first holds
+      # SeImpersonatePrivilege.
+      # Value: protects=the service's required-privileges list keeps every collector the agent runs on Windows working while dropping the privileges the SERVICE group gives every service; fails_when=a collector (perf counters, WMI, the SCM, the Windows Update reader, the package list, the TOKEN swap) needs a privilege the list drops, or the MSI stops writing the list; why_new=no other job runs the installed agent against an API; seam=ci/windows_mock_api.py; no_claim=collectors this runner cannot exercise (no Docker, no NVIDIA GPU, no SNMP device), which read the same with or without the list
+      - name: Setup Python (mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Measure the privileges the agent needs (with and without the required-privileges list)
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          $service = "fivenines-agent"
+          $config = Join-Path $env:ProgramData "fivenines_agent"
+          $logs = Join-Path $config "logs"
+          $state = Join-Path $env:RUNNER_TEMP "mock-api"
+          New-Item -ItemType Directory -Path $state -Force | Out-Null
+          $port = 18765
+          $swap = "ci-swapped-token-" + (Get-Random)
+          $mock = Start-Process -FilePath python -ArgumentList @("ci/windows_mock_api.py", $port, "`"$state`"", $swap) -PassThru -NoNewWindow
+          $originalToken = [System.IO.File]::ReadAllText((Join-Path $config "TOKEN"))
+          Set-Content -LiteralPath (Join-Path $config ".env") -Value "API_URL=localhost:$port" -Encoding ASCII
+          $keyPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$service"
+          $msiList = @((Get-ItemProperty -LiteralPath $keyPath).RequiredPrivileges)
+          Write-Host "RequiredPrivileges the MSI wrote: $($msiList -join ', ')"
+          if (($msiList -join ",") -ne "SeChangeNotifyPrivilege") { throw "the MSI did not write the required-privileges list" }
+
+          Add-Type -TypeDefinition @"
+            using System;
+            using System.ComponentModel;
+            using System.Runtime.InteropServices;
+            public static class FnCiServicePrivileges {
+                [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+                [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+                [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                static extern bool ChangeServiceConfig2W(IntPtr service, uint level, ref IntPtr info);
+                [DllImport("advapi32.dll")]
+                static extern bool CloseServiceHandle(IntPtr handle);
+                // SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO with an empty list:
+                // the service keeps every privilege of its account's token.
+                public static void Clear(string name) {
+                    IntPtr manager = OpenSCManagerW(null, null, 0x1);
+                    if (manager == IntPtr.Zero) { throw new Win32Exception(); }
+                    try {
+                        IntPtr service = OpenServiceW(manager, name, 0x2);  // SERVICE_CHANGE_CONFIG
+                        if (service == IntPtr.Zero) { throw new Win32Exception(); }
+                        IntPtr empty = Marshal.StringToHGlobalUni("\0");
+                        try {
+                            if (!ChangeServiceConfig2W(service, 6, ref empty)) { throw new Win32Exception(); }
+                        } finally {
+                            Marshal.FreeHGlobal(empty);
+                            CloseServiceHandle(service);
+                        }
+                    } finally {
+                        CloseServiceHandle(manager);
+                    }
+                }
+            }
+          "@
+
+          function Get-Requests {
+            $file = Join-Path $state "requests.jsonl"
+            if (-not (Test-Path -LiteralPath $file)) { return @() }
+            return @(Get-Content -LiteralPath $file | ForEach-Object { $_ | ConvertFrom-Json })
+          }
+          # The tokens of the service's processes, read as SYSTEM.
+          function Get-ServicePrivileges($Label) {
+            $processes = @(& ./ci/windows-token-privileges.ps1 | ConvertFrom-Json | ForEach-Object { $_ })
+            foreach ($p in $processes) {
+              Write-Host ("[{0}] {1} (PID {2}): {3}{4}" -f $Label, $p.name, $p.pid, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
+            }
+            if ($processes.Count -lt 2 -or @($processes | Where-Object { $_.error }).Count) { throw "could not read the tokens of the service's processes" }
+            return $processes
+          }
+          # One run: restart the service, then wait for metric payloads, the
+          # Windows Update state and the package list, with the token swapped.
+          function Invoke-Run($Label) {
+            Stop-Service -Name $service
+            [System.IO.File]::WriteAllText((Join-Path $config "TOKEN"), $originalToken)
+            $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+            $logStart = Get-Date
+            Start-Service -Name $service
+            $deadline = (Get-Date).AddMinutes(4)
+            do {
+              Start-Sleep -Seconds 5
+              $mine = @(Get-Requests | Where-Object { $_.t -ge $since })
+              $metrics = @($mine | Where-Object { $_.path -eq "/collect" -and -not $_.get_config -and $_.token -eq $swap })
+              $apt = @($mine | Where-Object { $_.path -eq "/apt_state" })
+              $packages = @($mine | Where-Object { $_.path -eq "/packages" })
+            } until (($metrics.Count -ge 3 -and $apt.Count -ge 1 -and $packages.Count -ge 1) -or (Get-Date) -gt $deadline)
+            $privileges = Get-ServicePrivileges $Label
+            $nonNull = @($metrics | ForEach-Object { $_.keys.PSObject.Properties } | Where-Object { $_.Value } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+            $capabilities = if ($metrics.Count) { $metrics[-1].capabilities | ConvertTo-Json -Compress -Depth 4 } else { $null }
+            $tokens = @($mine | Where-Object { $_.path -eq "/collect" } | ForEach-Object { $_.token } | Select-Object -Unique)
+            $written = @(Get-ChildItem -LiteralPath $logs -File | Where-Object { $_.LastWriteTime -ge $logStart })
+            Write-Host ("[{0}] {1} metric payloads, {2} Windows Update state(s) ({3}), {4} package list(s); tokens sent: {5}; logs written: {6}" -f $Label,
+              $metrics.Count, $apt.Count, (($apt | ForEach-Object { "$($_.manager)/$($_.status)/unchanged=$($_.unchanged)" }) -join " "), $packages.Count,
+              ($tokens -join ", "), (($written | ForEach-Object { $_.Name }) -join ", "))
+            Write-Host "[$Label] non-null keys: $($nonNull -join ', ')"
+            Write-Host "[$Label] capabilities: $capabilities"
+            if ($metrics.Count -lt 3) { throw "[$Label] the agent sent fewer than three metric payloads with the swapped token" }
+            if ($apt.Count -lt 1 -or $apt[0].manager -ne "windows_update" -or $apt[0].status -eq "error") { throw "[$Label] no Windows Update state was read" }
+            if ($packages.Count -lt 1) { throw "[$Label] no package list was sent" }
+            if ($tokens[0] -ne $originalToken.Trim() -or $tokens -notcontains $swap) { throw "[$Label] the token was not swapped" }
+            if ([System.IO.File]::ReadAllText((Join-Path $config "TOKEN")) -ne $swap) { throw "[$Label] the agent did not write the swapped token" }
+            if ($written.Count -lt 1) { throw "[$Label] WinSW wrote no log" }
+            foreach ($key in @("cpu", "memory", "network", "partitions_usage", "io", "handle_count", "windows_services", "disk_health")) {
+              if ($nonNull -notcontains $key) { throw "[$Label] $key is missing or null" }
+            }
+            return @{ NonNull = $nonNull; Capabilities = $capabilities; Privileges = $privileges; AptStatus = $apt[0].status }
+          }
+
+          try {
+            [FnCiServicePrivileges]::Clear($service)
+            $cleared = (Get-ItemProperty -LiteralPath $keyPath).RequiredPrivileges
+            Write-Host "RequiredPrivileges cleared: '$($cleared -join ', ')'"
+            $before = Invoke-Run "without the list"
+            $out = & sc.exe privs $service ($msiList -join "/") 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "sc.exe privs failed: $out" }
+            $after = Invoke-Run "with the list"
+          } finally {
+            Stop-Service -Name $service -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $config ".env") -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
+            & sc.exe privs $service ($msiList -join "/") | Out-Null
+            Start-Service -Name $service
+          }
+
+          $agentBefore = @($before.Privileges | Where-Object { $_.name -like "fivenines-agent-windows*" })[0].privileges
+          $agentAfter = @($after.Privileges | Where-Object { $_.name -like "fivenines-agent-windows*" })[0].privileges
+          if (-not ($agentBefore -match "^SeImpersonatePrivilege")) { throw "the agent's token without the list holds no SeImpersonatePrivilege: the measurement proves nothing" }
+          foreach ($p in $after.Privileges) {
+            if (($p.privileges -join ",") -ne "SeChangeNotifyPrivilege (enabled)") { throw "$($p.name) runs with $($p.privileges -join ', ')" }
+          }
+          $lost = @($before.NonNull | Where-Object { $after.NonNull -notcontains $_ })
+          if ($lost.Count) { throw "collectors that report only without the list: $($lost -join ', ')" }
+          if ($before.Capabilities -ne $after.Capabilities) { throw "the capabilities differ: without the list $($before.Capabilities), with it $($after.Capabilities)" }
+          if ($before.AptStatus -ne $after.AptStatus) { throw "the Windows Update state differs: $($before.AptStatus) vs $($after.AptStatus)" }
+          Write-Host "Without the list the agent held: $($agentBefore -join ', ')"
+          Write-Host "With the list it holds: $($agentAfter -join ', '); every collector reports the same."
+          # The later steps read TOKEN as the MSI wrote it.
+          Stop-Service -Name $service
+          [System.IO.File]::WriteAllText((Join-Path $config "TOKEN"), $originalToken)
+          Start-Service -Name $service
 
       # fivenines_update.ps1 -ServiceAccountPassword on the version already
       # installed: the MSI alone would run in maintenance mode, never reach
@@ -2214,6 +2470,88 @@ jobs:
           if ($after -ne $before) { throw "the refused repair changed the service: $after" }
           Write-Host "The repair is refused by the launch condition; the service is untouched."
 
+      # A reinstall over what the service account can leave in its own
+      # directories: a hard link to a file elsewhere, a junction and a file
+      # symbolic link in each directory, TOKEN replaced by a hard link to a
+      # file elsewhere, and the log directory owned by the account. The
+      # account's grant is removed first, so the reinstall writes both
+      # directories' security again and walks their files. Every target must
+      # keep its contents and its security descriptor, TOKEN must be a new
+      # file with one name, and the log directory owned by Administrators.
+      # Value: protects=no grant or file the installer writes as SYSTEM reaches a file the service account linked into its directories; fails_when=the account step writes a DACL with propagation again (Windows then rewrites every inheriting child, a hard link's target included), writes TOKEN by name, or stops taking back a directory the account owns; why_new=the unit step runs the type in a scratch directory, never through msiexec; seam=none; no_claim=links created while the install runs
+      - name: Reinstall over links the service account could plant in its directories
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cfg = Join-Path $env:ProgramData "fivenines_agent"
+          $logs = Join-Path $cfg "logs"
+          $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
+          $victims = "C:\fn-victims"
+          New-Item -ItemType Directory -Path (Join-Path $victims "dir") -Force | Out-Null
+          foreach ($name in "a.txt", "b.txt", "token-target.txt") { Set-Content -LiteralPath (Join-Path $victims $name) -Value "victim $name" }
+          # The account's grant removed first, before any link exists:
+          # icacls rewrites the children it propagates to.
+          foreach ($d in $cfg, $logs) {
+            $out = & icacls.exe $d /remove:g "*$sid" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /remove failed: $out" }
+          }
+          $out = & icacls.exe $logs /setowner "*$sid" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          function New-Link($Kind, $Link, $Target) {
+            if ($Kind) { $out = cmd /c mklink $Kind "$Link" "$Target" 2>&1 } else { $out = cmd /c mklink "$Link" "$Target" 2>&1 }
+            if ($LASTEXITCODE -ne 0) { throw "mklink $Kind failed: $out" }
+          }
+          New-Link "/H" (Join-Path $cfg "planted-hard") (Join-Path $victims "a.txt")
+          New-Link "/H" (Join-Path $logs "planted-hard.log") (Join-Path $victims "b.txt")
+          New-Link "/J" (Join-Path $cfg "planted-junction") (Join-Path $victims "dir")
+          New-Link "" (Join-Path $logs "planted-symlink.log") (Join-Path $victims "a.txt")
+          $tokenPath = Join-Path $cfg "TOKEN"
+          Remove-Item -LiteralPath $tokenPath -Force
+          New-Link "/H" $tokenPath (Join-Path $victims "token-target.txt")
+          $before = @{}
+          foreach ($p in @(Get-ChildItem -LiteralPath $victims -Force) + (Get-Item -LiteralPath $victims)) {
+            $before[$p.FullName] = @((Get-Acl -LiteralPath $p.FullName).Sddl, $(if ($p.PSIsContainer) { "" } else { [System.IO.File]::ReadAllText($p.FullName) }))
+          }
+
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-planted.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x failed: $($p.ExitCode)" }
+          $token = "ci-planted-$(Get-Random)"
+          $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi TOKEN=$token /qn /l*v install-planted.log" -Wait -PassThru
+          $log = [System.IO.File]::ReadAllText((Resolve-Path install-planted.log))
+          $log -split "`r?`n" | Where-Object { $_ -match "WixQuietExec" -and $_ -notmatch "powershell\.exe" } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+          if ($p.ExitCode -ne 0) { throw "msiexec /i failed: $($p.ExitCode)" }
+
+          foreach ($path in $before.Keys) {
+            $item = Get-Item -LiteralPath $path -Force
+            $now = @((Get-Acl -LiteralPath $path).Sddl, $(if ($item.PSIsContainer) { "" } else { [System.IO.File]::ReadAllText($path) }))
+            if ($now[0] -ne $before[$path][0]) { throw "the security of $path changed: $($before[$path][0]) -> $($now[0])" }
+            if ($now[1] -ne $before[$path][1]) { throw "$path was written" }
+          }
+          if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "TOKEN does not hold the new token" }
+          $names = (& fsutil.exe hardlink list $tokenPath | Measure-Object).Count
+          if ($names -ne 1) { throw "TOKEN has $names names" }
+          $tokenAcl = Get-Acl -LiteralPath $tokenPath
+          if (-not $tokenAcl.AreAccessRulesProtected) { throw "TOKEN inherits: $($tokenAcl.Sddl)" }
+          $newSid = (Get-LocalUser -Name "fivenines-agent").SID.Value
+          foreach ($d in $cfg, $logs) {
+            $acl = Get-Acl -LiteralPath $d
+            $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            $grant = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+              $_.IdentityReference.Value -eq $newSid -and (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) -and ([int]$_.InheritanceFlags -eq 3) }).Count
+            Write-Host "$d : $($acl.Sddl)"
+            if (-not $acl.AreAccessRulesProtected -or $grant -lt 1) { throw "$d is not protected and granted" }
+            if ($owner -notin @("S-1-5-32-544", "S-1-5-18")) { throw "$d is owned by $owner" }
+          }
+          foreach ($want in "Took ownership of $logs", "planted-hard (2 names: a hard link)", "planted-symlink.log (a link)") {
+            if (-not $log.Contains($want)) { throw "install-planted.log does not say: $want" }
+          }
+          for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
+          if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the service did not reach Running" }
+          Remove-Item -LiteralPath (Join-Path $cfg "planted-hard"), (Join-Path $logs "planted-hard.log"), (Join-Path $logs "planted-symlink.log") -Force
+          cmd /c rmdir (Join-Path $cfg "planted-junction")
+          Write-Host "Reinstalled over planted links: every target untouched, TOKEN a new file, the log directory taken back."
+
       - name: Uninstall MSI silently
         shell: pwsh
         run: |
@@ -2231,6 +2569,49 @@ jobs:
           if (Test-Path $configDir) {
             Write-Warning "Config dir survived uninstall: $configDir"
             Get-ChildItem $configDir -Recurse | Out-String
+          }
+
+      # A config directory another local account created before the first
+      # install, and still owns: the account step's plan refuses it, and so
+      # does the install, before it creates or changes the account.
+      # Value: protects=the installer never uses a directory another local account owns, which could rewrite its DACL whatever the installer writes there; fails_when=the owner check goes, or the install creates or rotates the account before it refuses; why_new=nothing else creates the directory first; seam=none; no_claim=an owner that is a member of Administrators, which is accepted
+      - name: An agent directory another account created first is refused
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cfg = Join-Path $env:ProgramData "fivenines_agent"
+          if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
+          $squatter = "fn-squatter"
+          $password = ConvertTo-SecureString ("Sq-" + [guid]::NewGuid()) -AsPlainText -Force
+          $user = New-LocalUser -Name $squatter -Password $password -NoPasswordExpiration
+          try {
+            New-Item -ItemType Directory -Path $cfg | Out-Null
+            $out = & icacls.exe $cfg /grant "*$($user.SID.Value):(OI)(CI)F" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /grant failed: $out" }
+            $out = & icacls.exe $cfg /setowner "*$($user.SID.Value)" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+            $sd = (Get-Acl -LiteralPath $cfg).Sddl
+            $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/installer/CreateServiceAccount.ps1 -ServiceAccount "$env:COMPUTERNAME\fivenines-agent" -PlanOnly
+            $line = @($plan | Where-Object { $_ -like "FIVENINES_PLAN *" })[0]
+            Write-Host $line
+            $decision = $line.Substring("FIVENINES_PLAN ".Length) | ConvertFrom-Json
+            if ($decision.action -ne "Refuse" -or $decision.message -notmatch ("^" + [regex]::Escape($cfg) + " is owned by " + $user.SID.Value + ", ")) {
+              throw "the plan did not refuse a directory another account owns"
+            }
+            $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi TOKEN=ci-squatted /qn /l*v install-squatted.log" -Wait -PassThru
+            if ($p.ExitCode -eq 0) { throw "the install went through over a directory another account owns" }
+            $log = [System.IO.File]::ReadAllText((Resolve-Path install-squatted.log))
+            if (-not $log.Contains("is owned by " + $user.SID.Value)) { throw "install-squatted.log does not name the owner" }
+            if ((Get-Acl -LiteralPath $cfg).Sddl -ne $sd) { throw "the refused directory was changed" }
+            if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "the failed install left the service registered" }
+            Write-Host "Refused by the plan and the install (msiexec $($p.ExitCode)), the directory left as it was."
+          } finally {
+            if (Test-Path -LiteralPath $cfg) {
+              & takeown.exe /F $cfg /A | Out-Null
+              Remove-Item -LiteralPath $cfg -Recurse -Force
+            }
+            Remove-LocalUser -Name $squatter
           }
 
       # Three installs over what earlier ones left, then the uninstall script:
@@ -2310,25 +2691,25 @@ jobs:
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
           Write-Host "fivenines_uninstall.ps1 deleted the account and its WMI grant."
 
-      # An existing install gets the delayed start and the restart on failure
-      # through an upgrade: v1.22.1's MSI registered the service plain
-      # Automatic with no failure actions (checksum from that release's
-      # SHA256SUMS), and this MSI, a major upgrade over it, must leave the
-      # service Automatic (Delayed Start), restarted after a failure.
-      - name: Upgrade from v1.22.1 sets the delayed start and the restart on failure
+      # An existing install upgraded by this MSI, from v1.22.1 (whose MSI
+      # registered the service plain Automatic with no failure actions) and
+      # from v1.24.7 (the last release before the required-privileges list
+      # and the directories the account step creates), each from a config
+      # directory that release created itself (checksums from each release's
+      # SHA256SUMS). The upgrade must leave the service Automatic (Delayed
+      # Start), restarted after a failure, running as the same account with
+      # only SeChangeNotifyPrivilege (the earlier release's token holds
+      # SeImpersonatePrivilege), its directories protected, granted and owned
+      # by SYSTEM or Administrators, and TOKEN the token it was given.
+      # Value: protects=upgrades from releases whose service, directories and TOKEN the earlier installers set up; fails_when=the account step refuses or mishandles a directory an earlier MSI created (its owner, a DACL that still inherits), the upgrade loses the account, the token or the start and recovery settings, or the required-privileges list is not applied to an upgraded service; why_new=the fresh install starts from no directory; seam=none; no_claim=upgrades from releases older than v1.22.1
+      - name: Upgrade from v1.22.1 and v1.24.7 keeps the account, TOKEN and service configuration
         shell: powershell
-        timeout-minutes: 15
-        env:
-          OLD_MSI_URL: https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.22.1/fivenines-agent-windows-amd64.msi
-          OLD_MSI_SHA256: 537e913d5f5149ec1d01a52c573b81a0fde97626c627861fda3772fbe62bdf36
+        timeout-minutes: 25
         run: |
           $ErrorActionPreference = "Stop"
-          & curl.exe -fsSL --retry 3 -o old.msi $env:OLD_MSI_URL
-          if ($LASTEXITCODE -ne 0) { throw "downloading v1.22.1's MSI failed: $LASTEXITCODE" }
-          $hash = (Get-FileHash old.msi -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne $env:OLD_MSI_SHA256) { throw "old.msi has SHA-256 $hash, expected $env:OLD_MSI_SHA256" }
-          function Install-Msi($Msi, $Log) {
-            $p = Start-Process msiexec -ArgumentList "/i $Msi TOKEN=ci-upgrade-$(Get-Random) /qn /l*v $Log" -Wait -PassThru
+          $cfg = Join-Path $env:ProgramData "fivenines_agent"
+          function Install-Msi($Msi, $Log, $Token) {
+            $p = Start-Process msiexec -ArgumentList "/i $Msi TOKEN=$Token /qn /l*v $Log" -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "msiexec /i $Msi ($Log) failed: $($p.ExitCode)" }
           }
           function Get-StartType {
@@ -2340,7 +2721,8 @@ jobs:
                 ForEach-Object { "{0}/{1}" -f [BitConverter]::ToUInt32($bin, 20 + 8 * $_), [BitConverter]::ToUInt32($bin, 24 + 8 * $_) }) -join " ")
             }
             # [int]$null is 0: a service never set delayed has no such value.
-            return [pscustomobject]@{ Start = [int]$key.Start; Delayed = [int]$key.DelayedAutostart; Failure = $actions }
+            return [pscustomobject]@{ Start = [int]$key.Start; Delayed = [int]$key.DelayedAutostart; Failure = $actions;
+              Privileges = (@($key.RequiredPrivileges) -join ",") }
           }
           # The upgrade removes the older product first: a service still
           # starting then can hang its stop, as an uninstall a second after an
@@ -2349,54 +2731,106 @@ jobs:
             for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
             if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the service did not reach Running after $Label" }
           }
-
-          Install-Msi old.msi upgrade-old.log
-          Wait-Running "v1.22.1's install"
-          $before = Get-StartType
-          Write-Host "v1.22.1: Start=$($before.Start) DelayedAutostart=$($before.Delayed) FailureActions: $($before.Failure)"
-          # Without this precondition the step would pass whatever the upgrade did.
-          if ($before.Start -ne 2 -or $before.Delayed -ne 0 -or $before.Failure -ne "none") {
-            throw "v1.22.1 was expected to register the service plain Automatic, with no failure actions"
-          }
-
-          $since = Get-Date
-          Install-Msi fivenines-agent.msi upgrade.log
-          $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-                        Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
-          if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq "1.22.1") {
-            throw ("expected the upgrade to replace v1.22.1, installed: {0}" -f (($products | ForEach-Object { $_.DisplayVersion }) -join ", "))
-          }
-          $after = Get-StartType
-          Write-Host "after the upgrade to $($products[0].DisplayVersion): Start=$($after.Start) DelayedAutostart=$($after.Delayed) FailureActions: $($after.Failure)"
-          if ($after.Start -ne 2 -or $after.Delayed -ne 1) { throw "the upgrade left the service without the delayed start" }
-          if ($after.Failure -ne "reset=3600 1/10000 1/30000 1/60000") { throw "the upgrade left the service without its restart on failure" }
-          Wait-Running "the upgrade"
-          # As after the fresh install: Running between SCM restarts is no
-          # proof, so the upgraded agent must keep one process for 20s, with
-          # no unexpected termination of the service since the upgrade began.
-          $first = (Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId
-          Start-Sleep -Seconds 20
-          $stops = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = 7031, 7034; StartTime = $since } -ErrorAction SilentlyContinue |
-                     Where-Object { @("Fivenines Monitoring Agent", "fivenines-agent") -contains $_.Properties[0].Value })
-          # Every SCM event about the service since the upgrade began, passing
-          # or not: which service instance stopped, and when, is what tells an
-          # old v1.22.1 agent dying during the upgrade from the new one
-          # crashing after it (this check failed intermittently, unexplained).
-          Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; StartTime = $since } -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match "Fivenines Monitoring Agent|fivenines-agent" } | Sort-Object TimeCreated |
-            ForEach-Object { Write-Host ("{0:HH:mm:ss.fff} {1} {2}" -f $_.TimeCreated, $_.Id, ($_.Message -replace "\s+", " ")) }
-          $svc = Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'"
-          if ($svc.ProcessId -ne $first -or $stops.Count -ne 0) {
-            Write-Host "service: State=$($svc.State) WinSW PID $first -> $($svc.ProcessId); unexpected stops: $($stops.Count)"
-            # WinSW's own log and the agent's captured stdout/stderr: v1.22.1's
-            # lines first, then the upgraded agent's (the files are appended).
-            Get-ChildItem "$env:ProgramData\fivenines_agent\logs" -File -ErrorAction SilentlyContinue | ForEach-Object {
-              Write-Host "===== $($_.Name) (last 60 lines)"
-              Get-Content $_.FullName -Tail 60 | ForEach-Object { Write-Host $_ }
+          function Get-AgentPrivileges($Label) {
+            $processes = @(& ./ci/windows-token-privileges.ps1 | ConvertFrom-Json | ForEach-Object { $_ })
+            foreach ($p in $processes) {
+              Write-Host ("[{0}] {1} (PID {2}): {3}{4}" -f $Label, $p.name, $p.pid, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
             }
-            throw "the upgraded agent did not keep running on one process: it crashed and the SCM restarted it?"
+            if ($processes.Count -lt 2 -or @($processes | Where-Object { $_.error }).Count) { throw "could not read the tokens of the service's processes" }
+            return $processes
           }
-          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-upgrade.log" -Wait | Out-Null
+          function Show-Directories($Label) {
+            foreach ($d in $cfg, (Join-Path $cfg "logs"), (Join-Path $cfg "TOKEN")) {
+              Write-Host "[$Label] $d : $((Get-Acl -LiteralPath $d).Sddl)"
+            }
+          }
+
+          foreach ($old in @(
+              @{ Version = "1.22.1"; Sha = "537e913d5f5149ec1d01a52c573b81a0fde97626c627861fda3772fbe62bdf36"; Plain = $true },
+              @{ Version = "1.24.7"; Sha = "64a210e8c008b4ae43af9da60ca46ea82942264ee3dfcab5741bf92fc82a00ec"; Plain = $false })) {
+            $v = $old.Version
+            $msi = "old-$v.msi"
+            & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v$v/fivenines-agent-windows-amd64.msi"
+            if ($LASTEXITCODE -ne 0) { throw "downloading v$v's MSI failed: $LASTEXITCODE" }
+            $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $old.Sha) { throw "$msi has SHA-256 $hash, expected $($old.Sha)" }
+            # The config directory as that release creates it.
+            if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
+
+            Install-Msi $msi "upgrade-old-$v.log" "ci-old-$(Get-Random)"
+            Wait-Running "v$v's install"
+            $before = Get-StartType
+            $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
+            Write-Host "v$($v): Start=$($before.Start) DelayedAutostart=$($before.Delayed) FailureActions: $($before.Failure) RequiredPrivileges: '$($before.Privileges)'"
+            Show-Directories "v$v"
+            $oldTokens = Get-AgentPrivileges "v$v"
+            # Without these preconditions the step would pass whatever the upgrade did.
+            if ($old.Plain -and ($before.Start -ne 2 -or $before.Delayed -ne 0 -or $before.Failure -ne "none")) {
+              throw "v$v was expected to register the service plain Automatic, with no failure actions"
+            }
+            if ($before.Privileges -ne "") { throw "v$v was expected to register no required-privileges list" }
+            $oldAgent = @($oldTokens | Where-Object { $_.name -like "fivenines-agent-windows*" })[0]
+            if (-not ($oldAgent.privileges -match "^SeImpersonatePrivilege")) { throw "v$v's agent was expected to hold SeImpersonatePrivilege" }
+
+            $since = Get-Date
+            $token = "ci-upgrade-$(Get-Random)"
+            Install-Msi fivenines-agent.msi "upgrade-$v.log" $token
+            $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+                          Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
+            if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq $v) {
+              throw ("expected the upgrade to replace v$v, installed: {0}" -f (($products | ForEach-Object { $_.DisplayVersion }) -join ", "))
+            }
+            $after = Get-StartType
+            Write-Host "after the upgrade from v$v to $($products[0].DisplayVersion): Start=$($after.Start) DelayedAutostart=$($after.Delayed) FailureActions: $($after.Failure) RequiredPrivileges: '$($after.Privileges)'"
+            Show-Directories "upgraded from v$v"
+            if ($after.Start -ne 2 -or $after.Delayed -ne 1) { throw "the upgrade left the service without the delayed start" }
+            if ($after.Failure -ne "reset=3600 1/10000 1/30000 1/60000") { throw "the upgrade left the service without its restart on failure" }
+            if ($after.Privileges -ne "SeChangeNotifyPrivilege") { throw "the upgrade left the service without its required-privileges list" }
+            if ((Get-LocalUser -Name "fivenines-agent").SID.Value -ne $sid) { throw "the upgrade replaced the account" }
+            foreach ($d in $cfg, (Join-Path $cfg "logs")) {
+              $acl = Get-Acl -LiteralPath $d
+              $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+              $grant = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+                $_.IdentityReference.Value -eq $sid -and (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) -and ([int]$_.InheritanceFlags -eq 3) }).Count
+              if (-not $acl.AreAccessRulesProtected -or $grant -lt 1 -or $owner -notin @("S-1-5-32-544", "S-1-5-18")) {
+                throw "after the upgrade from v$v, $d is not protected, granted and owned by SYSTEM or Administrators"
+              }
+            }
+            $tokenPath = Join-Path $cfg "TOKEN"
+            if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not write the token it was given" }
+            if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the upgrade from v$v" }
+            Wait-Running "the upgrade from v$v"
+            # As after the fresh install: Running between SCM restarts is no
+            # proof, so the upgraded agent must keep one process for 20s, with
+            # no unexpected termination of the service since the upgrade began.
+            $first = (Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId
+            Start-Sleep -Seconds 20
+            $stops = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = 7031, 7034; StartTime = $since } -ErrorAction SilentlyContinue |
+                       Where-Object { @("Fivenines Monitoring Agent", "fivenines-agent") -contains $_.Properties[0].Value })
+            # Every SCM event about the service since the upgrade began, passing
+            # or not: which service instance stopped, and when, is what tells an
+            # old agent dying during the upgrade from the new one crashing
+            # after it (this check failed intermittently, unexplained).
+            Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; StartTime = $since } -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match "Fivenines Monitoring Agent|fivenines-agent" } | Sort-Object TimeCreated |
+              ForEach-Object { Write-Host ("{0:HH:mm:ss.fff} {1} {2}" -f $_.TimeCreated, $_.Id, ($_.Message -replace "\s+", " ")) }
+            $svc = Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'"
+            if ($svc.ProcessId -ne $first -or $stops.Count -ne 0) {
+              Write-Host "service: State=$($svc.State) WinSW PID $first -> $($svc.ProcessId); unexpected stops: $($stops.Count)"
+              # WinSW's own log and the agent's captured stdout/stderr: the old
+              # release's lines first, then the upgraded agent's (appended).
+              Get-ChildItem "$cfg\logs" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Host "===== $($_.Name) (last 60 lines)"
+                Get-Content $_.FullName -Tail 60 | ForEach-Object { Write-Host $_ }
+              }
+              throw "the agent upgraded from v$v did not keep running on one process: it crashed and the SCM restarted it?"
+            }
+            $newTokens = Get-AgentPrivileges "upgraded from v$v"
+            foreach ($p in $newTokens) {
+              if (($p.privileges -join ",") -ne "SeChangeNotifyPrivilege (enabled)") { throw "after the upgrade from v$v, $($p.name) runs with $($p.privileges -join ', ')" }
+            }
+            Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-upgrade-$v.log" -Wait | Out-Null
+          }
 
       - name: Cleanup service account
         if: always()
@@ -2417,9 +2851,13 @@ jobs:
             uninstall-rotate.log
             reinstall.log
             uninstall2.log
-            upgrade-old.log
-            upgrade.log
-            uninstall-upgrade.log
+            install-planted.log
+            uninstall-planted.log
+            install-squatted.log
+            upgrade-old-*.log
+            upgrade-*.log
+            uninstall-upgrade-*.log
+            ${{ runner.temp }}/mock-api/requests.jsonl
           retention-days: 7
           if-no-files-found: ignore
 

@@ -2,9 +2,12 @@
 # Windows service to run as it.
 #
 # Invoked by the MSI as a deferred custom action AFTER InstallServices and
-# BEFORE WriteTokenAcl/DelegateWmi (which both look up the account's SID).
-# When InstallServices runs, the service is registered with LocalSystem as a
-# placeholder; this script switches it to the dedicated low-priv account.
+# BEFORE ConfigureServicePrivileges/DelegateWmi (DelegateWmi looks up the
+# account's SID). When InstallServices runs, the service is registered with
+# LocalSystem as a placeholder; this script switches it to the dedicated
+# low-priv account. It also creates or secures the agent's two directories
+# under %ProgramData% and, given -Token, writes the config directory's TOKEN
+# (see Grant-AgentDirectory and Write-AgentToken).
 #
 # Behavior (the decision itself is Get-AccountPlan, below):
 #   * If the account does not exist and no Password is supplied, we generate
@@ -53,8 +56,9 @@
 #     LogonUser answered for the supplied password; false when that check
 #     could not run or returned an error this script does not name, and for
 #     every plan that checks no password)}. It also refuses an agent
-#     directory the account step would refuse to grant (a link, or not a
-#     directory; see Grant-AgentDirectory). The bootstrap scripts run it from
+#     directory the account step would refuse (a link, not a directory, or
+#     owned by another account; see Grant-AgentDirectory). The bootstrap
+#     scripts run it from
 #     the MSI they are about to install, before msiexec, because a refusal
 #     inside the MSI comes too late on an upgrade: Windows Installer has
 #     already removed the running agent by then, and a failed install does
@@ -63,10 +67,19 @@
 param(
     [Parameter(Mandatory=$true)][string]$ServiceAccount,
     [string]$Password = "",
-    [switch]$PlanOnly
+    [switch]$PlanOnly,
+    # The TOKEN the MSI was given; written into the config directory when
+    # the parameter is passed at all (the bootstraps' in-place account step
+    # passes none and leaves TOKEN as it is).
+    [string]$Token
 )
 
 $ErrorActionPreference = "Stop"
+
+# An install without TOKEN fails before anything changes, as it always has.
+if ($PSBoundParameters.ContainsKey("Token") -and [string]::IsNullOrEmpty($Token)) {
+    throw "TOKEN is empty: pass the agent token to msiexec as TOKEN=<value>."
+}
 
 # Resolve the qualified ServiceAccount to a bare local-account name.
 # [ComputerName]\name and .\name both refer to the local machine; anything
@@ -485,7 +498,7 @@ function Initialize-AccountRightsType {
 
 # The SID of the account a service's ObjectName names (.\name and
 # <ComputerName>\name are the local account name). Kept identical in
-# SetTokenFileAcl.ps1, DelegateWmiStorageNamespace.ps1 and the bootstraps.
+# DelegateWmiStorageNamespace.ps1 and the bootstraps (windows.yml checks it).
 function Resolve-ServiceAccountSid {
     param([Parameter(Mandatory=$true)][string]$Account)
 
@@ -500,9 +513,11 @@ function Resolve-ServiceAccountSid {
     return $ntAccount.Translate([System.Security.Principal.SecurityIdentifier])
 }
 
-# The agent's two directories, which the account step grants the account
-# FullControl on (see Grant-AgentDirectory) and -PlanOnly checks first.
+# The agent's two directories, which the account step creates or secures for
+# the account (see Grant-AgentDirectory) and -PlanOnly checks first, and the
+# config directory's TOKEN.
 $programData = if ($env:ProgramData) { $env:ProgramData } else { Join-Path $env:SystemDrive "ProgramData" }
+$configDirectory = Join-Path $programData "fivenines_agent"
 $agentDirectories = @(
     (Join-Path $programData "fivenines_agent"),
     (Join-Path $programData "fivenines_agent\logs")
@@ -510,28 +525,57 @@ $agentDirectories = @(
 
 # The account step runs as SYSTEM inside directories the account can write
 # to, and the account (FullControl there, so DELETE and WRITE_DAC) can
-# rename, replace or relink any of them at any moment. No check of a path
-# proves what a later call on that same path reaches, so the grant goes
-# through handles, compiled once per process like FiveninesLogon:
+# rename, replace or relink anything in them at any moment, and any local
+# user can create a directory under %ProgramData% before the installer
+# does. No check of a path proves what a later call on that same path
+# reaches, so everything goes through handles, compiled once per process
+# like FiveninesLogon:
 #   * every directory from the one below $Root down to the agent's is opened
-#     without following a link at it, with the right to list it, and shared
-#     for reading only, so none of them can be renamed, deleted or replaced
-#     while the handles are open (Windows applies a share mode only to a
-#     handle holding a data right such as listing: one holding only
-#     attribute or ACL rights would pin nothing);
+#     RELATIVE to the handle of its parent (NtCreateFile with a root
+#     directory), without following a link at it, with the right to list
+#     it, and shared for reading only, so none of them can be renamed,
+#     deleted or replaced while the handles are open (Windows applies a
+#     share mode only to a handle holding a data right such as listing: one
+#     holding only attribute or ACL rights would pin nothing), and no name
+#     is ever resolved again through a directory that was replaced;
 #   * each is refused when its handle shows a link (a junction or a symbolic
 #     link) or something that is not a directory (a hard link to a file);
 #   * the last handle's final path must be the agent directory's own, under
-#     $Root as it resolves: a directory pinned that way can still be emptied
-#     and turned into a junction (that takes only the right to write its
-#     attributes, which no share mode refuses), and the next directory, opened
-#     by its full path, would then be reached through it;
-#   * the ACE is added and written through the last handle, so it lands on
-#     the directory that was checked and nothing else.
-# Windows then propagates the inheritable ACE to the existing children that
-# inherit, which every file the agent writes does: no walk of its own (the
-# old icacls /T rewrote everything below, following what the account had
-# planted there).
+#     $Root as it resolves;
+#   * an agent directory that does not exist is created by that same open,
+#     with its owner (Administrators) and its protected DACL in the call
+#     (Administrators, SYSTEM and the account, FullControl, inherited by
+#     files and subdirectories): it never exists with %ProgramData%'s
+#     inherited permissions, which let any local user create files in it.
+#     The MSI itself creates neither directory (no CreateFolder);
+#   * an existing one must be owned by SYSTEM, Administrators or
+#     TrustedInstaller, or by the account itself, whose ownership is taken
+#     back (owner Administrators, the protected DACL above). Any other owner
+#     is refused: a local user who created the directory first keeps the
+#     owner's implicit right to rewrite its DACL, through a handle opened
+#     before the installer ran if need be, which taking the directory back
+#     cannot revoke;
+#   * a DACL that still inherits %ProgramData%'s permissions is protected
+#     (its inherited ACEs dropped, Administrators and SYSTEM kept), and the
+#     account's grant is added when it is missing; both through the checked
+#     handle with SetKernelObjectSecurity, which writes that one object and
+#     propagates nothing. The automatic propagation of SetSecurityInfo and
+#     SetNamedSecurityInfo (and icacls) rewrites every existing child that
+#     inherits, and a hard link shares its security descriptor with the file
+#     it names, wherever that file is;
+#   * the existing files of a directory whose DACL changed get its
+#     inheritable ACEs here instead, one by one, each opened relative to the
+#     directory's handle without following a link: a link, a subdirectory, a
+#     file with a DACL of its own (protected) or a file with more than one
+#     name (a hard link) is left as it is;
+#   * TOKEN is written into a new file of a random name created relative to
+#     the config directory's handle, with its protected DACL in the call,
+#     then renamed over TOKEN relative to that same handle: a rename
+#     replaces whatever stood at TOKEN (a hard link, a symbolic link),
+#     never writing through it.
+# The privileges the opens need on a directory or file whose DACL leaves
+# SYSTEM out (restore, take ownership, backup) are enabled for each call and
+# put back after it.
 function Initialize-AgentDirectoryType {
     if ("FiveninesAgentDirectory" -as [type]) { return }
     Add-Type -TypeDefinition @"
@@ -545,36 +589,143 @@ function Initialize-AgentDirectoryType {
     using System.Text;
     using Microsoft.Win32.SafeHandles;
 
+    // What securing one agent directory found and did.
+    public sealed class FiveninesDirectoryOutcome {
+        public string Refusal;
+        public bool Created, TookOwnership, Protected, Granted;
+        public int FilesUpdated;
+        public List<string> FilesSkipped = new List<string>();
+    }
+
     public static class FiveninesAgentDirectory {
-        const uint FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80, READ_CONTROL = 0x20000, WRITE_DAC = 0x40000;
-        const uint FILE_SHARE_READ = 1, FILE_SHARE_ALL = 7, OPEN_EXISTING = 3;
-        const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
-        const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+        const uint FILE_LIST_DIRECTORY = 0x1, FILE_ADD_FILE = 0x2, FILE_TRAVERSE = 0x20, FILE_READ_ATTRIBUTES = 0x80;
+        const uint DELETE = 0x10000, READ_CONTROL = 0x20000, WRITE_DAC = 0x40000, WRITE_OWNER = 0x80000, SYNCHRONIZE = 0x100000;
+        const uint GENERIC_WRITE = 0x40000000;
+        const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_ALL = 7, OPEN_EXISTING = 3, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        const uint FILE_OPEN = 1, FILE_CREATE = 2, FILE_OPEN_IF = 3;
+        const uint FILE_DIRECTORY_FILE = 0x1, FILE_SYNCHRONOUS_IO_NONALERT = 0x20, FILE_NON_DIRECTORY_FILE = 0x40;
+        const uint FILE_OPEN_FOR_BACKUP_INTENT = 0x4000, FILE_OPEN_REPARSE_POINT = 0x00200000;
+        const uint OBJ_CASE_INSENSITIVE = 0x40;
+        const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_NORMAL = 0x80, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+        const uint OWNER_SECURITY_INFORMATION = 1, GROUP_SECURITY_INFORMATION = 2, DACL_SECURITY_INFORMATION = 4;
+        const int FILE_RENAME_INFORMATION = 10, FILE_DISPOSITION_INFORMATION = 13;
+        const int FILE_FULL_DIRECTORY_INFO = 14, FILE_FULL_DIRECTORY_RESTART_INFO = 15, ERROR_NO_MORE_FILES = 18;
+        const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_NOT_A_DIRECTORY = unchecked((int)0xC0000103);
+        const long FILE_CREATED = 2;
+        const int FULL_CONTROL = 0x1F01FF, GENERIC_ALL = 0x10000000;
+
+        static readonly SecurityIdentifier Administrators = new SecurityIdentifier("S-1-5-32-544");
+        static readonly SecurityIdentifier LocalSystem = new SecurityIdentifier("S-1-5-18");
+        static readonly SecurityIdentifier TrustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        static readonly SecurityIdentifier CreatorOwner = new SecurityIdentifier("S-1-3-0");
+        static readonly SecurityIdentifier CreatorGroup = new SecurityIdentifier("S-1-3-1");
 
         [StructLayout(LayoutKind.Sequential)]
         struct FileInformation {
             public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
             public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
         }
+        [StructLayout(LayoutKind.Sequential)]
+        struct ObjectAttributes {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct UnicodeString {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct IoStatusBlock {
+            public IntPtr Status, Information;
+        }
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, byte[] buffer, uint size);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
-
-        // A directory's DACL, read and written through its handle.
-        sealed class HandleSecurity : ObjectSecurity<FileSystemRights> {
-            public HandleSecurity(SafeHandle handle) : base(true, ResourceType.FileObject, handle, AccessControlSections.Access) { }
-            public void Save(SafeHandle handle) { Persist(handle, AccessControlSections.Access); }
-        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool WriteFile(SafeFileHandle handle, byte[] buffer, uint count, out uint written, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool FlushFileBuffers(SafeFileHandle handle);
+        [DllImport("ntdll.dll")]
+        static extern int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status,
+            IntPtr allocationSize, uint fileAttributes, uint share, uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
+        [DllImport("ntdll.dll")]
+        static extern int NtSetInformationFile(SafeFileHandle handle, out IoStatusBlock status, IntPtr info, uint length, int infoClass);
+        [DllImport("ntdll.dll")]
+        static extern int RtlNtStatusToDosError(int status);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool GetKernelObjectSecurity(SafeHandle handle, uint info, byte[] descriptor, uint length, out uint needed);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool SetKernelObjectSecurity(SafeHandle handle, uint info, byte[] descriptor);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, byte[] newState, int previousLength, byte[] previous, out int returned);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr handle);
 
         // The last Win32 error, named: the code alone tells a sharing
         // violation (32) from a denied access (5) in the MSI log.
         static Win32Exception Failure(string what) {
             int code = Marshal.GetLastWin32Error();
             return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+        }
+
+        static Win32Exception NtFailure(string what, int status) {
+            int code = RtlNtStatusToDosError(status);
+            return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+        }
+
+        // Enables the named privileges the process token holds (one it lacks
+        // is skipped: the open that would need it is refused and says so),
+        // returning the state Restore puts back.
+        static byte[] Enable(params string[] names) {
+            IntPtr token;
+            // TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
+            if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) { throw Failure("cannot open the process token"); }
+            try {
+                byte[] state = new byte[4 + 12 * names.Length];
+                int count = 0;
+                foreach (string name in names) {
+                    long luid;
+                    if (!LookupPrivilegeValueW(null, name, out luid)) { continue; }
+                    BitConverter.GetBytes(luid).CopyTo(state, 4 + 12 * count);
+                    BitConverter.GetBytes(2).CopyTo(state, 12 + 12 * count);  // SE_PRIVILEGE_ENABLED
+                    count++;
+                }
+                BitConverter.GetBytes(count).CopyTo(state, 0);
+                byte[] previous = new byte[4 + 12 * names.Length];
+                int returned;
+                if (!AdjustTokenPrivileges(token, false, state, previous.Length, previous, out returned)) {
+                    throw Failure("cannot enable " + string.Join(", ", names));
+                }
+                return previous;
+            } finally {
+                CloseHandle(token);
+            }
+        }
+
+        static void Restore(byte[] previous) {
+            IntPtr token;
+            if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) { return; }
+            try {
+                int returned;
+                AdjustTokenPrivileges(token, false, previous, 0, null, out returned);
+            } finally {
+                CloseHandle(token);
+            }
         }
 
         // Where handle's object actually is, normalized (FILE_NAME_NORMALIZED,
@@ -590,154 +741,573 @@ function Initialize-AgentDirectoryType {
             return path.ToString(0, (int)length).TrimEnd('\\');
         }
 
-        static void Close(List<SafeFileHandle> handles) {
-            foreach (SafeFileHandle handle in handles) { handle.Dispose(); }
+        static FileInformation Information(SafeFileHandle handle, string what) {
+            FileInformation info;
+            if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + what); }
+            return info;
         }
 
-        // The handles of every directory from the one below root down to
-        // path, the last one opened with leafAccess; null, with the reason in
-        // refusal, when one of them is a link or not a directory.
-        static List<SafeFileHandle> Open(string path, string root, uint leafAccess, out string refusal) {
+        // Opens name RELATIVE to the directory handle root, never following
+        // a link at name (FILE_OPEN_REPARSE_POINT), for synchronous I/O and
+        // with backup intent (the privileges Enable turned on, if any, then
+        // apply). Returns the NTSTATUS; created tells a FILE_OPEN_IF or
+        // FILE_CREATE that made the object.
+        static int Open(SafeFileHandle root, string name, uint access, uint share, uint disposition, uint options,
+                byte[] descriptor, out SafeFileHandle handle, out bool created) {
+            if (name.Length == 0 || name.IndexOf('\\') >= 0 || name.IndexOf('/') >= 0) {
+                throw new ArgumentException("not a single name: " + name);
+            }
+            IntPtr buffer = Marshal.StringToHGlobalUni(name);
+            IntPtr unicode = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+            GCHandle pinned = descriptor == null ? new GCHandle() : GCHandle.Alloc(descriptor, GCHandleType.Pinned);
+            bool added = false;
+            try {
+                UnicodeString text = new UnicodeString();
+                text.Length = (ushort)(name.Length * 2);
+                text.MaximumLength = (ushort)(name.Length * 2 + 2);
+                text.Buffer = buffer;
+                Marshal.StructureToPtr(text, unicode, false);
+                root.DangerousAddRef(ref added);
+                ObjectAttributes attributes = new ObjectAttributes();
+                attributes.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+                attributes.RootDirectory = root.DangerousGetHandle();
+                attributes.ObjectName = unicode;
+                attributes.Attributes = OBJ_CASE_INSENSITIVE;
+                attributes.SecurityDescriptor = descriptor == null ? IntPtr.Zero : pinned.AddrOfPinnedObject();
+                IoStatusBlock io;
+                int status = NtCreateFile(out handle, access | SYNCHRONIZE, ref attributes, out io, IntPtr.Zero, FILE_ATTRIBUTE_NORMAL,
+                    share, disposition, options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+                    IntPtr.Zero, 0);
+                created = status >= 0 && io.Information.ToInt64() == FILE_CREATED;
+                return status;
+            } finally {
+                if (added) { root.DangerousRelease(); }
+                if (pinned.IsAllocated) { pinned.Free(); }
+                Marshal.FreeHGlobal(unicode);
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        // The handles of root and of every directory below it down to path,
+        // each opened relative to the one before.
+        sealed class Chain : IDisposable {
+            public readonly List<SafeFileHandle> Handles = new List<SafeFileHandle>();
+            public string Refusal;
+            public bool Missing, Created;
+            public SafeFileHandle Leaf { get { return Handles[Handles.Count - 1]; } }
+            public void Dispose() {
+                foreach (SafeFileHandle handle in Handles) { handle.Dispose(); }
+            }
+        }
+
+        // Opens the chain down to path, the last directory with leafAccess
+        // added and shared as leafShare (never for deletion), created with
+        // createWith when it does not exist (null: a missing one is Missing). Refusal names a link or a non-directory
+        // met on the way, or a final path that is not path's own.
+        static Chain OpenChain(string path, string root, uint leafAccess, uint leafShare, byte[] createWith) {
             string full = Path.GetFullPath(path).TrimEnd('\\');
             string rootFull = Path.GetFullPath(root).TrimEnd('\\');
             if (!full.StartsWith(rootFull + "\\", StringComparison.OrdinalIgnoreCase)) {
                 throw new ArgumentException(full + " is not below " + rootFull);
             }
             string[] parts = full.Substring(rootFull.Length + 1).Split('\\');
-            // root itself is not the account's: followed, it may be a junction.
-            string expected;
-            using (SafeFileHandle rootHandle = CreateFileW(rootFull, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, IntPtr.Zero,
-                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)) {
-                if (rootHandle.IsInvalid) { throw Failure("cannot open " + rootFull); }
-                expected = FinalPath(rootHandle, rootFull) + full.Substring(rootFull.Length);
-            }
-            List<SafeFileHandle> handles = new List<SafeFileHandle>();
-            string current = rootFull;
-            refusal = null;
+            Chain chain = new Chain();
             try {
+                // root itself is not the account's: followed, it may be a junction.
+                SafeFileHandle rootHandle = CreateFileW(rootFull, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+                if (rootHandle.IsInvalid) { throw Failure("cannot open " + rootFull); }
+                chain.Handles.Add(rootHandle);
+                string expected = FinalPath(rootHandle, rootFull) + full.Substring(rootFull.Length);
+                string current = rootFull;
                 for (int i = 0; i < parts.Length; i++) {
+                    bool leaf = i == parts.Length - 1;
                     current += "\\" + parts[i];
-                    uint access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | (i == parts.Length - 1 ? leafAccess : 0);
-                    SafeFileHandle handle = CreateFileW(current, access, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
-                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-                    if (handle.IsInvalid) { throw Failure("cannot open " + current); }
-                    handles.Add(handle);
-                    FileInformation info;
-                    if (!GetFileInformationByHandle(handle, out info)) {
-                        throw Failure("cannot read " + current);
+                    bool create = leaf && createWith != null;
+                    SafeFileHandle handle;
+                    bool created;
+                    int status = Open(chain.Leaf, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | (leaf ? leafAccess : 0),
+                        leaf ? leafShare : FILE_SHARE_READ, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE, create ? createWith : null,
+                        out handle, out created);
+                    if (status == STATUS_NOT_A_DIRECTORY) {
+                        chain.Refusal = current + " is not a directory";
+                        return chain;
                     }
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND && leaf) {
+                        chain.Missing = true;
+                        return chain;
+                    }
+                    if (status < 0) { throw NtFailure("cannot open " + current, status); }
+                    chain.Handles.Add(handle);
+                    chain.Created = created;
+                    FileInformation info = Information(handle, current);
                     if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                        refusal = current + " is a junction or a symbolic link";
-                    } else if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                        refusal = current + " is not a directory";
+                        chain.Refusal = current + " is a junction or a symbolic link";
+                        return chain;
                     }
-                    if (refusal != null) { Close(handles); return null; }
+                    if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                        chain.Refusal = current + " is not a directory";
+                        return chain;
+                    }
                 }
-                if (!string.Equals(FinalPath(handles[handles.Count - 1], full), expected, StringComparison.OrdinalIgnoreCase)) {
-                    Close(handles);
-                    refusal = full + " sits under a junction or a symbolic link";
-                    return null;
+                if (!string.Equals(FinalPath(chain.Leaf, full), expected, StringComparison.OrdinalIgnoreCase)) {
+                    chain.Refusal = full + " sits under a junction or a symbolic link";
                 }
-                return handles;
+                return chain;
             } catch {
-                Close(handles);
+                chain.Dispose();
                 throw;
             }
         }
 
-        // Whether path, opened following links (a read: it changes nothing),
-        // carries sid's grant: an explicit allow ACE with FullControl,
-        // inherited by files and subdirectories, not inherit-only.
-        public static bool HasGrant(string path, string sid) {
-            SafeFileHandle handle = CreateFileW(path, READ_CONTROL, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
-            if (handle.IsInvalid) { throw Failure("cannot open " + path); }
-            using (handle) {
-                InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-                foreach (AccessRule<FileSystemRights> rule in new HandleSecurity(handle).GetAccessRules(true, false, typeof(SecurityIdentifier))) {
-                    if (string.Equals(rule.IdentityReference.Value, sid, StringComparison.OrdinalIgnoreCase) &&
-                        rule.AccessControlType == AccessControlType.Allow &&
-                        (rule.Rights & FileSystemRights.FullControl) == FileSystemRights.FullControl &&
-                        (rule.InheritanceFlags & inherit) == inherit &&
-                        (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0) {
-                        return true;
-                    }
-                }
+        static RawSecurityDescriptor Read(SafeHandle handle, uint info, string what) {
+            uint needed;
+            GetKernelObjectSecurity(handle, info, null, 0, out needed);
+            if (needed == 0) { throw Failure("cannot read the security of " + what); }
+            byte[] descriptor = new byte[needed];
+            if (!GetKernelObjectSecurity(handle, info, descriptor, needed, out needed)) {
+                throw Failure("cannot read the security of " + what);
+            }
+            return new RawSecurityDescriptor(descriptor, 0);
+        }
+
+        // Writes owner (when given) and dacl through the handle: this object
+        // only, nothing propagated.
+        static void Write(SafeHandle handle, SecurityIdentifier owner, RawAcl dacl, bool protect, string what) {
+            ControlFlags flags = ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclAutoInherited;
+            if (protect) { flags |= ControlFlags.DiscretionaryAclProtected; }
+            RawSecurityDescriptor descriptor = new RawSecurityDescriptor(flags, owner, null, null, dacl);
+            byte[] binary = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(binary, 0);
+            uint info = DACL_SECURITY_INFORMATION | (owner != null ? OWNER_SECURITY_INFORMATION : 0);
+            if (!SetKernelObjectSecurity(handle, info, binary)) { throw Failure("cannot write the security of " + what); }
+        }
+
+        static byte[] Binary(RawSecurityDescriptor descriptor) {
+            byte[] binary = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(binary, 0);
+            return binary;
+        }
+
+        static byte[] Binary(RawAcl acl) {
+            if (acl == null) { return new byte[0]; }
+            byte[] binary = new byte[acl.BinaryLength];
+            acl.GetBinaryForm(binary, 0);
+            return binary;
+        }
+
+        static CommonAce Full(SecurityIdentifier sid, bool inheritable) {
+            return new CommonAce(inheritable ? AceFlags.ObjectInherit | AceFlags.ContainerInherit : AceFlags.None,
+                AceQualifier.AccessAllowed, FULL_CONTROL, sid, false, null);
+        }
+
+        // The protected DACL an agent directory gets when the installer
+        // creates it or takes it back: Administrators, SYSTEM and the
+        // account (when known), FullControl, inherited by files and
+        // subdirectories.
+        static RawAcl Canonical(SecurityIdentifier account) {
+            RawAcl acl = new RawAcl(GenericAcl.AclRevision, 3);
+            acl.InsertAce(acl.Count, Full(Administrators, true));
+            acl.InsertAce(acl.Count, Full(LocalSystem, true));
+            if (account != null) { acl.InsertAce(acl.Count, Full(account, true)); }
+            return acl;
+        }
+
+        static byte[] DirectoryDescriptor(SecurityIdentifier account) {
+            return Binary(new RawSecurityDescriptor(ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent |
+                ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited,
+                Administrators, null, null, Canonical(account)));
+        }
+
+        static bool Grants(GenericAce ace, SecurityIdentifier sid, bool inheritable) {
+            CommonAce common = ace as CommonAce;
+            if (common == null || common.IsCallback || common.AceQualifier != AceQualifier.AccessAllowed) { return false; }
+            if (common.SecurityIdentifier != sid || (common.AceFlags & AceFlags.Inherited) != 0) { return false; }
+            if ((common.AccessMask & FULL_CONTROL) != FULL_CONTROL && (common.AccessMask & GENERIC_ALL) == 0) { return false; }
+            if ((common.AceFlags & AceFlags.InheritOnly) != 0) { return false; }
+            AceFlags both = AceFlags.ObjectInherit | AceFlags.ContainerInherit;
+            return !inheritable || (common.AceFlags & both) == both;
+        }
+
+        // Whether dacl carries sid's grant: an explicit allow ACE with
+        // FullControl, inherited by files and subdirectories, not
+        // inherit-only.
+        static bool HasGrant(RawAcl dacl, SecurityIdentifier sid) {
+            if (dacl == null) { return false; }
+            foreach (GenericAce ace in dacl) {
+                if (Grants(ace, sid, true)) { return true; }
             }
             return false;
         }
 
-        // Why the grant on path would be refused, or null.
-        public static string Refusal(string path, string root) {
-            string refusal;
-            List<SafeFileHandle> handles = Open(path, root, READ_CONTROL, out refusal);
-            if (handles != null) { Close(handles); }
-            return refusal;
+        // dacl's explicit ACEs: what protecting it keeps.
+        static RawAcl ExplicitOnly(RawAcl dacl) {
+            RawAcl acl = new RawAcl(GenericAcl.AclRevision, 4);
+            if (dacl != null) {
+                foreach (GenericAce ace in dacl) {
+                    if ((ace.AceFlags & AceFlags.Inherited) == 0) { acl.InsertAce(acl.Count, ace); }
+                }
+            }
+            return acl;
         }
 
-        // Adds sid's inheritable FullControl to path's DACL through its
-        // handle; returns null, or the reason it was refused.
-        public static string Grant(string path, string root, string sid) {
-            SecurityIdentifier account = new SecurityIdentifier(sid);
-            string refusal;
-            List<SafeFileHandle> handles = Open(path, root, READ_CONTROL | WRITE_DAC, out refusal);
-            if (handles == null) { return refusal; }
+        // dacl with sid's grant added after its explicit ACEs.
+        static RawAcl WithGrant(RawAcl dacl, SecurityIdentifier sid) {
+            RawAcl acl = new RawAcl(dacl.Revision, dacl.Count + 1);
+            int at = 0;
+            foreach (GenericAce ace in dacl) {
+                acl.InsertAce(acl.Count, ace);
+                if ((ace.AceFlags & AceFlags.Inherited) == 0) { at = acl.Count; }
+            }
+            acl.InsertAce(at, Full(sid, true));
+            return acl;
+        }
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        static extern int NetLocalGroupGetMembers(string server, string group, int level, out IntPtr buffer, int maxLength,
+            out int read, out int total, IntPtr resume);
+        [DllImport("netapi32.dll")]
+        static extern int NetApiBufferFree(IntPtr buffer);
+
+        static bool Trusted(SecurityIdentifier owner) {
+            return owner == Administrators || owner == LocalSystem || owner == TrustedInstaller;
+        }
+
+        // Whether sid is a direct member of the Administrators group (whose
+        // name is looked up from its SID: it is translated).
+        static bool AdministratorsMember(SecurityIdentifier sid) {
+            string name = ((NTAccount)Administrators.Translate(typeof(NTAccount))).Value;
+            name = name.Substring(name.IndexOf('\\') + 1);
+            IntPtr buffer;
+            int read, total;
+            // Level 0: an array of LOCALGROUP_MEMBERS_INFO_0, one SID pointer each.
+            if (NetLocalGroupGetMembers(null, name, 0, out buffer, -1, out read, out total, IntPtr.Zero) != 0) { return false; }
             try {
-                SafeFileHandle leaf = handles[handles.Count - 1];
-                HandleSecurity security = new HandleSecurity(leaf);
-                security.AddAccessRule(new AccessRule<FileSystemRights>(account, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
-                    AccessControlType.Allow));
-                security.Save(leaf);
-                return null;
+                for (int i = 0; i < read; i++) {
+                    if (new SecurityIdentifier(Marshal.ReadIntPtr(buffer, i * IntPtr.Size)) == sid) { return true; }
+                }
+                return false;
             } finally {
-                Close(handles);
+                NetApiBufferFree(buffer);
+            }
+        }
+
+        // Why the owner of an agent directory makes the installer stop, or
+        // null: SYSTEM, Administrators or one of its members (an
+        // administrator who created the directory by hand), TrustedInstaller,
+        // or the account (whose ownership the installer takes back).
+        static string OwnerRefusal(string path, SecurityIdentifier owner, SecurityIdentifier account) {
+            if (owner != null && (Trusted(owner) || owner == account || AdministratorsMember(owner))) { return null; }
+            return path + " is owned by " + (owner == null ? "no one" : owner.Value) +
+                ", not by SYSTEM, Administrators, TrustedInstaller or the service account: another account created it before the installer did";
+        }
+
+        // The names in the directory handle lists (not "." and "..").
+        static List<string> Names(SafeFileHandle directory, string what) {
+            List<string> names = new List<string>();
+            byte[] buffer = new byte[64 * 1024];
+            int infoClass = FILE_FULL_DIRECTORY_RESTART_INFO;
+            while (true) {
+                if (!GetFileInformationByHandleEx(directory, infoClass, buffer, (uint)buffer.Length)) {
+                    if (Marshal.GetLastWin32Error() == ERROR_NO_MORE_FILES) { break; }
+                    throw Failure("cannot list " + what);
+                }
+                infoClass = FILE_FULL_DIRECTORY_INFO;
+                int offset = 0;
+                while (true) {
+                    // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength
+                    // (bytes) at 60, FileName at 68.
+                    int next = BitConverter.ToInt32(buffer, offset);
+                    int length = BitConverter.ToInt32(buffer, offset + 60);
+                    string name = Encoding.Unicode.GetString(buffer, offset + 68, length);
+                    if (name != "." && name != "..") { names.Add(name); }
+                    if (next == 0) { break; }
+                    offset += next;
+                }
+            }
+            return names;
+        }
+
+        // A file access mask with its generic rights mapped as NTFS maps
+        // them for a file.
+        static int MapGeneric(int mask) {
+            int mapped = mask & 0x0FFFFFFF;
+            if ((mask & unchecked((int)0x80000000)) != 0) { mapped |= 0x120089; }  // GENERIC_READ
+            if ((mask & 0x40000000) != 0) { mapped |= 0x120116; }                // GENERIC_WRITE
+            if ((mask & 0x20000000) != 0) { mapped |= 0x1200A0; }                // GENERIC_EXECUTE
+            if ((mask & GENERIC_ALL) != 0) { mapped |= FULL_CONTROL; }
+            return mapped;
+        }
+
+        // A file's DACL as Windows would compute it under the directory's:
+        // its explicit ACEs, then the directory's ACEs that files inherit,
+        // marked inherited (CREATOR OWNER and CREATOR GROUP replaced by the
+        // file's owner and group).
+        static RawAcl Inherit(RawSecurityDescriptor file, RawAcl directory) {
+            RawAcl acl = new RawAcl(GenericAcl.AclRevision, 4);
+            if (file.DiscretionaryAcl != null) {
+                foreach (GenericAce ace in file.DiscretionaryAcl) {
+                    if ((ace.AceFlags & AceFlags.Inherited) == 0) { acl.InsertAce(acl.Count, ace); }
+                }
+            }
+            foreach (GenericAce ace in directory) {
+                CommonAce common = ace as CommonAce;
+                if (common == null || common.IsCallback || (common.AceFlags & AceFlags.ObjectInherit) == 0) { continue; }
+                SecurityIdentifier who = common.SecurityIdentifier;
+                if (who == CreatorOwner) { who = file.Owner; } else if (who == CreatorGroup) { who = file.Group; }
+                if (who == null) { continue; }
+                acl.InsertAce(acl.Count, new CommonAce(AceFlags.Inherited, common.AceQualifier, MapGeneric(common.AccessMask), who, false, null));
+            }
+            return acl;
+        }
+
+        // Gives the files directly in the directory its inheritable ACEs,
+        // each through a handle opened relative to it without following a
+        // link; a link, a subdirectory, a protected file or a file with
+        // more than one name is left as it is.
+        static void UpdateFiles(SafeFileHandle directory, RawAcl dacl, string what, FiveninesDirectoryOutcome outcome) {
+            foreach (string name in Names(directory, what)) {
+                SafeFileHandle file;
+                bool created;
+                int status = Open(directory, name, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null,
+                    out file, out created);
+                if (status == STATUS_OBJECT_NAME_NOT_FOUND) { continue; }
+                if (status < 0) {
+                    outcome.FilesSkipped.Add(name + " (" + NtFailure("cannot open it", status).Message + ")");
+                    continue;
+                }
+                using (file) {
+                    FileInformation info = Information(file, name);
+                    if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                        outcome.FilesSkipped.Add(name + " (a link)");
+                        continue;
+                    }
+                    if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { continue; }
+                    if (info.Links != 1) {
+                        outcome.FilesSkipped.Add(name + " (" + info.Links + " names: a hard link)");
+                        continue;
+                    }
+                    RawSecurityDescriptor descriptor = Read(file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, name);
+                    if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { continue; }
+                    RawAcl updated = Inherit(descriptor, dacl);
+                    if (Convert.ToBase64String(Binary(updated)) == Convert.ToBase64String(Binary(descriptor.DiscretionaryAcl))) { continue; }
+                    Write(file, null, updated, false, name);
+                    outcome.FilesUpdated++;
+                }
+            }
+        }
+
+        // Creates path (Administrators the owner, the protected DACL with
+        // sid's grant) or secures the existing directory: its owner, its
+        // protection from %ProgramData%'s permissions and sid's grant, then
+        // the files in it when its DACL changed. Refusal names why it was
+        // left as it is.
+        public static FiveninesDirectoryOutcome Secure(string path, string root, string sid) {
+            SecurityIdentifier account = new SecurityIdentifier(sid);
+            FiveninesDirectoryOutcome outcome = new FiveninesDirectoryOutcome();
+            byte[] previous = Enable("SeRestorePrivilege", "SeTakeOwnershipPrivilege", "SeBackupPrivilege");
+            try {
+                using (Chain chain = OpenChain(path, root, READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_SHARE_READ, DirectoryDescriptor(account))) {
+                    if (chain.Refusal != null) {
+                        outcome.Refusal = chain.Refusal;
+                        return outcome;
+                    }
+                    outcome.Created = chain.Created;
+                    SafeFileHandle leaf = chain.Leaf;
+                    RawSecurityDescriptor descriptor = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+                    outcome.Refusal = OwnerRefusal(path, descriptor.Owner, account);
+                    if (outcome.Refusal != null) { return outcome; }
+                    RawAcl dacl = descriptor.DiscretionaryAcl;
+                    SecurityIdentifier owner = null;
+                    if (descriptor.Owner == account && !Trusted(account)) {
+                        owner = Administrators;
+                        dacl = Canonical(account);
+                        outcome.TookOwnership = true;
+                    } else {
+                        if (dacl == null || (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) {
+                            dacl = ExplicitOnly(dacl);
+                            outcome.Protected = true;
+                        }
+                        foreach (SecurityIdentifier who in new SecurityIdentifier[] { Administrators, LocalSystem, account }) {
+                            if (!HasGrant(dacl, who)) {
+                                dacl = WithGrant(dacl, who);
+                                outcome.Granted = true;
+                            }
+                        }
+                    }
+                    if (!outcome.TookOwnership && !outcome.Protected && !outcome.Granted) { return outcome; }
+                    Write(leaf, owner, dacl, true, path);
+                    RawSecurityDescriptor written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+                    if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
+                        OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
+                        throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                    }
+                    UpdateFiles(leaf, written.DiscretionaryAcl, path, outcome);
+                    return outcome;
+                }
+            } finally {
+                Restore(previous);
+            }
+        }
+
+        // Why Secure would refuse path, or null; changes nothing, and a
+        // missing directory is no refusal. sid is the existing account's,
+        // or null when there is none yet.
+        public static string Refusal(string path, string root, string sid) {
+            SecurityIdentifier account = string.IsNullOrEmpty(sid) ? null : new SecurityIdentifier(sid);
+            byte[] previous = Enable("SeBackupPrivilege");
+            try {
+                using (Chain chain = OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ, null)) {
+                    if (chain.Refusal != null || chain.Missing) { return chain.Refusal; }
+                    return OwnerRefusal(path, Read(chain.Leaf, OWNER_SECURITY_INFORMATION, path).Owner, account);
+                }
+            } finally {
+                Restore(previous);
+            }
+        }
+
+        static void SetInformation(SafeFileHandle handle, int infoClass, IntPtr buffer, int length, string what) {
+            IoStatusBlock io;
+            int status = NtSetInformationFile(handle, out io, buffer, (uint)length, infoClass);
+            if (status < 0) { throw NtFailure(what, status); }
+        }
+
+        // Renames the open file to name in directory, replacing what stands
+        // there (FILE_RENAME_INFORMATION: ReplaceIfExists, RootDirectory,
+        // FileNameLength, FileName, laid out for the process's pointer size).
+        static void Rename(SafeFileHandle file, SafeFileHandle directory, string name) {
+            int rootAt = IntPtr.Size, lengthAt = 2 * IntPtr.Size, nameAt = lengthAt + 4;
+            int size = nameAt + name.Length * 2 + 2;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            bool added = false;
+            try {
+                Marshal.Copy(new byte[size], 0, buffer, size);
+                Marshal.WriteByte(buffer, 0, 1);
+                directory.DangerousAddRef(ref added);
+                Marshal.WriteIntPtr(buffer, rootAt, directory.DangerousGetHandle());
+                Marshal.WriteInt32(buffer, lengthAt, name.Length * 2);
+                Marshal.Copy(name.ToCharArray(), 0, new IntPtr(buffer.ToInt64() + nameAt), name.Length);
+                SetInformation(file, FILE_RENAME_INFORMATION, buffer, size, "cannot rename the new file to " + name);
+            } finally {
+                if (added) { directory.DangerousRelease(); }
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        static void DeleteOnClose(SafeFileHandle file) {
+            IntPtr buffer = Marshal.AllocHGlobal(4);
+            try {
+                Marshal.WriteInt32(buffer, 0, 1);
+                SetInformation(file, FILE_DISPOSITION_INFORMATION, buffer, 4, "cannot delete the new file");
+            } finally {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        // Writes token as the file TOKEN of the directory path: a new file
+        // of a random name, created relative to the directory's checked
+        // handle with its protected DACL (sid, Administrators and SYSTEM,
+        // FullControl) in the call, written (UTF-8, no BOM, no newline: what
+        // the agent reads), then renamed over TOKEN relative to that same
+        // handle, which replaces whatever stood at TOKEN without writing
+        // through it. Throws on a refusal.
+        public static void WriteToken(string path, string root, string sid, string token) {
+            SecurityIdentifier account = new SecurityIdentifier(sid);
+            byte[] previous = Enable("SeRestorePrivilege", "SeBackupPrivilege");
+            try {
+                // Shared for writing too: a rename opens its target directory
+                // for writing, which a handle shared for reading only would
+                // refuse. Never for deletion, so the directory still cannot be
+                // renamed or replaced meanwhile.
+                using (Chain chain = OpenChain(path, root, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE, null)) {
+                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal + ", so the installer will not write TOKEN in it"); }
+                    if (chain.Missing) { throw new DirectoryNotFoundException(path + " does not exist"); }
+                    RawAcl acl = new RawAcl(GenericAcl.AclRevision, 3);
+                    acl.InsertAce(acl.Count, Full(account, false));
+                    acl.InsertAce(acl.Count, Full(Administrators, false));
+                    acl.InsertAce(acl.Count, Full(LocalSystem, false));
+                    byte[] descriptor = Binary(new RawSecurityDescriptor(ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent |
+                        ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited, Administrators, null, null, acl));
+                    string temporary = ".TOKEN.fivenines-tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    SafeFileHandle file;
+                    bool created;
+                    int status = Open(chain.Leaf, temporary, GENERIC_WRITE | DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, FILE_CREATE,
+                        FILE_NON_DIRECTORY_FILE, descriptor, out file, out created);
+                    if (status < 0) { throw NtFailure("cannot create " + temporary + " in " + path, status); }
+                    using (file) {
+                        bool renamed = false;
+                        try {
+                            byte[] data = new UTF8Encoding(false).GetBytes(token);
+                            uint written;
+                            if (!WriteFile(file, data, (uint)data.Length, out written, IntPtr.Zero) || written != data.Length) {
+                                throw Failure("cannot write " + temporary);
+                            }
+                            if (!FlushFileBuffers(file)) { throw Failure("cannot flush " + temporary); }
+                            Rename(file, chain.Leaf, "TOKEN");
+                            renamed = true;
+                            FileInformation mine = Information(file, "TOKEN");
+                            SafeFileHandle check;
+                            status = Open(chain.Leaf, "TOKEN", FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out check, out created);
+                            if (status < 0) { throw NtFailure("cannot open TOKEN again", status); }
+                            using (check) {
+                                FileInformation there = Information(check, "TOKEN");
+                                if (there.VolumeSerial != mine.VolumeSerial || there.IndexHigh != mine.IndexHigh || there.IndexLow != mine.IndexLow ||
+                                    there.Links != 1 || (there.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                                    throw new InvalidOperationException("TOKEN in " + path + " is not the file just written");
+                                }
+                            }
+                        } catch {
+                            if (!renamed) {
+                                try { DeleteOnClose(file); } catch (Win32Exception) { }
+                            }
+                            throw;
+                        }
+                    }
+                }
+            } finally {
+                Restore(previous);
             }
         }
     }
 "@
 }
 
-# Whether Path already carries the account's grant: an explicit allow ACE with
-# FullControl, inherited by files and subdirectories, not inherit-only. A
-# read through a handle that follows links (Get-Acl reads a junction's own
-# ACL): it changes nothing, and a directory an operator moved behind a
-# junction that already has the grant (as icacls /T left it) is left as it is.
-# A read that fails (a junction whose target is gone or cannot be opened) is
-# no grant: the handle check then refuses the link, or names its own error.
-function Test-AgentDirectoryGrant {
-    param([string]$Path, [string]$Sid)
-
-    Initialize-AgentDirectoryType
-    try {
-        return [FiveninesAgentDirectory]::HasGrant($Path, $Sid)
-    } catch {
-        return $false
-    }
-}
-
-# The message refusing a grant for the reason FiveninesAgentDirectory gave.
+# The message refusing an agent directory for the reason
+# FiveninesAgentDirectory gave.
 function Format-AgentDirectoryRefusal {
     param([string]$Reason)
 
-    return ("{0}, so the installer will not grant the service account access through it. Replace it with a plain directory and run the installer again." -f $Reason)
+    return ("{0}, so the installer will not use it. Remove it (the installer creates the directory itself) and run the installer again." -f $Reason)
 }
 
-# Gives the account FullControl on one of the agent's directories, inherited
-# by what is created in it (see the comment above Initialize-AgentDirectoryType);
-# returns $false when the directory already carries that grant, which is left
-# as it is, so an upgrade or a re-run never touches what the account wrote.
+# Creates or secures one of the agent's directories for the account, through
+# handles (see the comment above Initialize-AgentDirectoryType), and returns
+# what it did (a FiveninesDirectoryOutcome); an upgrade or a re-run finding
+# the directory as the installer left it changes nothing.
 function Grant-AgentDirectory {
     param([string]$Path, [string]$Sid, [string]$Root)
 
     try {
-        if (Test-AgentDirectoryGrant -Path $Path -Sid $Sid) { return $false }
-        $refusal = [FiveninesAgentDirectory]::Grant($Path, $Root, $Sid)
+        Initialize-AgentDirectoryType
+        $outcome = [FiveninesAgentDirectory]::Secure($Path, $Root, $Sid)
     } catch {
         throw ("Could not grant the service account access to {0}: {1}" -f $Path, $_.Exception.GetBaseException().Message)
     }
-    if ($refusal) { throw (Format-AgentDirectoryRefusal $refusal) }
-    return $true
+    if ($outcome.Refusal) { throw (Format-AgentDirectoryRefusal $outcome.Refusal) }
+    return $outcome
+}
+
+# Writes TOKEN in the config directory through its handle (see
+# FiveninesAgentDirectory.WriteToken).
+function Write-AgentToken {
+    param([string]$Directory, [string]$Sid, [string]$Root, [string]$Token)
+
+    try {
+        Initialize-AgentDirectoryType
+        [FiveninesAgentDirectory]::WriteToken($Directory, $Root, $Sid, $Token)
+    } catch {
+        throw ("Could not write TOKEN in {0}: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
+    }
 }
 
 # DomainRole 4 = backup DC, 5 = primary DC.
@@ -773,30 +1343,29 @@ if ($plan.Action -eq "UseProvided") {
     }
 }
 
-if ($PlanOnly) {
-    $sidValue = if ($existingSid) { $existingSid.Value } else { $null }
-    # A directory the account step would refuse to grant is refused here too,
-    # so the bootstraps stop before msiexec. One that already carries the
-    # existing account's grant is not checked: the account step leaves it as
-    # it is. A check that cannot run (Add-Type blocked) refuses nothing here;
-    # the account step fails on it instead.
-    if ($plan.Action -ne "Refuse") {
-        foreach ($d in $agentDirectories) {
-            if (-not (Test-Path -LiteralPath $d)) { continue }
-            try {
-                Initialize-AgentDirectoryType
-                if ($sidValue -and (Test-AgentDirectoryGrant -Path $d -Sid $sidValue)) { continue }
-                $refusal = [FiveninesAgentDirectory]::Refusal($d, $programData)
-            } catch {
-                Write-Host ("Could not check {0} ({1}); the installer checks it again." -f $d, $_.Exception.GetBaseException().Message)
-                continue
-            }
-            if ($refusal) {
-                $plan = @{ Action = "Refuse"; Description = $null; Message = (Format-AgentDirectoryRefusal $refusal) }
-                break
-            }
+# A directory the account step would refuse is refused before anything
+# changes: here by -PlanOnly, so the bootstraps stop before msiexec, and in
+# the account step before the account is created or its password rotated.
+# A check that cannot run (Add-Type blocked) refuses nothing here; securing
+# the directory fails on it instead.
+$sidValue = if ($existingSid) { $existingSid.Value } else { $null }
+if ($plan.Action -ne "Refuse") {
+    foreach ($d in $agentDirectories) {
+        try {
+            Initialize-AgentDirectoryType
+            $refusal = [FiveninesAgentDirectory]::Refusal($d, $programData, $sidValue)
+        } catch {
+            Write-Host ("Could not check {0} ({1}); the installer checks it again." -f $d, $_.Exception.GetBaseException().Message)
+            continue
+        }
+        if ($refusal) {
+            $plan = @{ Action = "Refuse"; Description = $null; Message = (Format-AgentDirectoryRefusal $refusal) }
+            break
         }
     }
+}
+
+if ($PlanOnly) {
     Write-Output ("FIVENINES_PLAN " + (ConvertTo-Json -Compress @{
         action = $plan.Action; message = $plan.Message; sid = $sidValue; checked = $checked }))
     exit 0
@@ -864,21 +1433,31 @@ if ([FiveninesAccountRights]::Grant($sid, "SeServiceLogonRight")) {
     Write-Host ("'{0}' already holds SeServiceLogonRight (ok)." -f $bareName)
 }
 
-# Grant the service account FullControl on the config + log dirs. The MSI
-# created these dirs with only Administrators + SYSTEM via util:PermissionEx
-# (because [SERVICEACCOUNT] couldn't be resolved at InstallFiles time); now
-# that the account exists, give it the access it needs to read the config
-# and write rolling log files.
+# Create or secure the config and log directories for the account, through
+# handles (see the comment above Initialize-AgentDirectoryType): the MSI
+# creates neither, since the account it grants does not exist before this
+# step. Parent first, so the log directory is created inside a config
+# directory already secured.
 foreach ($d in $agentDirectories) {
-    if (-not (Test-Path -LiteralPath $d)) {
-        Write-Warning ("Expected directory {0} not present; skipping ACL grant." -f $d)
-        continue
-    }
-    if (Grant-AgentDirectory -Path $d -Sid $sid -Root $programData) {
-        Write-Host ("Granted FullControl on {0} to '{1}'." -f $d, $bareName)
+    $outcome = Grant-AgentDirectory -Path $d -Sid $sid -Root $programData
+    if ($outcome.Created) {
+        Write-Host ("Created {0} for '{1}'." -f $d, $bareName)
     } else {
-        Write-Host ("'{0}' already has FullControl on {1}." -f $bareName, $d)
+        if ($outcome.TookOwnership) { Write-Host ("Took ownership of {0} back from '{1}'." -f $d, $bareName) }
+        if ($outcome.Protected) { Write-Host ("Stopped {0} from inheriting the permissions of {1}." -f $d, $programData) }
+        if ($outcome.Granted) { Write-Host ("Granted FullControl on {0} to '{1}'." -f $d, $bareName) }
+        if (-not ($outcome.TookOwnership -or $outcome.Protected -or $outcome.Granted)) {
+            Write-Host ("{0} is already set up for '{1}'." -f $d, $bareName)
+        }
     }
+    if ($outcome.FilesUpdated) { Write-Host ("Updated the permissions of {0} file(s) in {1}." -f $outcome.FilesUpdated, $d) }
+    foreach ($skipped in $outcome.FilesSkipped) {
+        Write-Host ("Left the permissions of {0} in {1} as they are: {2}" -f ($skipped -replace ' \(.*$', ''), $d, $skipped)
+    }
+}
+if ($PSBoundParameters.ContainsKey("Token")) {
+    Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
+    Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)
 }
 
 # Switch the service from the LocalSystem placeholder (set by InstallServices)
