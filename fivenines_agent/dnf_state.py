@@ -1840,11 +1840,13 @@ def _periodic(units, config, boot, now, identities):
 # --- subscription (E15), release (E5, E33), the system (E12) -----------------
 
 
-def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF):
+def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF, yum_rule=False):
     """RHEL only: subscription-manager installed, the consumer certificate
     present / absent / unknown (a stat, never a read: any error but ENOENT is
     unknown), its package manager plugin (plugin_conf: dnf's, or yum's)
-    enabled."""
+    enabled. yum_rule: what yum 3 loads, a plugin only when its
+    configuration exists and sets `enabled` (BoolOption(False)); an
+    unreadable one stays unknown."""
     if osr.get("ID", "").lower() != "rhel":
         return _ABSENT
     try:
@@ -1855,15 +1857,20 @@ def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF):
     except OSError:
         cert = "unknown"
     conf = _ini(plugin_conf)
+    if yum_rule:
+        if conf is None:
+            plugin = False if _absent(_path(plugin_conf)) else None
+        else:
+            plugin = _flag(conf.get("main", {}).get("enabled"), False)
+    else:
+        # dnf loads a plugin whose configuration sets no `enabled`.
+        plugin = (
+            None if conf is None else _flag(conf.get("main", {}).get("enabled"), True)
+        )
     return {
         "manager_installed": os.path.exists(_path(SUBSCRIPTION_MANAGER)),
         "consumer_certificate": cert,
-        "plugin_enabled": (
-            # dnf loads a plugin whose configuration sets no `enabled`.
-            None
-            if conf is None
-            else _flag(conf.get("main", {}).get("enabled"), True)
-        ),
+        "plugin_enabled": plugin,
     }
 
 

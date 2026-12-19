@@ -1078,6 +1078,51 @@ def test_subscription_on_rhel_reads_yum_s_plugin(root, monkeypatch):
     assert payload["subscription"]["consumer_certificate"] == "absent"
 
 
+UBI7_SUBMAN = os.path.join(
+    os.path.dirname(__file__),
+    "fixtures/yum_state/ubi7/files/etc/yum/pluginconf.d/subscription-manager.conf",
+)
+
+
+def _rhel(root, monkeypatch):
+    host(root, monkeypatch)
+    put(root, "/etc/os-release", 'ID="rhel"\nVERSION_ID="7.9"\n')
+
+
+def test_subscription_plugin_as_recorded_on_ubi_7(root, monkeypatch):
+    """The one recorded RHEL 7 file (UBI 7's, enabled=1): yum loads it."""
+    _rhel(root, monkeypatch)
+    with open(UBI7_SUBMAN) as f:
+        put(root, yum_state.SUBMAN_PLUGIN_CONF, f.read())
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is True
+
+
+@pytest.mark.parametrize("text", ["[main]\n", "[main]\ndisable_system_repos=0\n"])
+def test_subscription_plugin_without_enabled_is_off_on_yum(root, monkeypatch, text):
+    """yum 3's plugins.py reads `enabled` as BoolOption(False): a
+    configuration without the key loads no plugin (dnf's rule differs)."""
+    _rhel(root, monkeypatch)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, text)
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is False
+
+
+def test_subscription_plugin_without_its_conf_is_off_on_yum(root, monkeypatch):
+    """yum loads a plugin only when its configuration exists."""
+    _rhel(root, monkeypatch)
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is False
+
+
+def test_subscription_plugin_conf_unreadable_is_unknown_on_yum(root, monkeypatch):
+    _rhel(root, monkeypatch)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n")
+    _refuse_reading(monkeypatch, "subscription-manager.conf")
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is None
+
+
 def test_a_client_certificate_repository(root, monkeypatch):
     host(root, monkeypatch, REPO_FILE + "sslclientcert=/etc/pki/entitlement/1.pem\n")
     payload = read(FakeReader(answers()), run_checks=True)

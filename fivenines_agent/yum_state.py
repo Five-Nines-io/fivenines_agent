@@ -1232,7 +1232,7 @@ def _collect(reader, checks, run_checks, check_budget):
         "reboot": reboot,
         "tz": apt_state._timezone(),
     }
-    subscription = dnf_state._subscription(osr, SUBMAN_PLUGIN_CONF)
+    subscription = dnf_state._subscription(osr, SUBMAN_PLUGIN_CONF, yum_rule=True)
     if subscription is not dnf_state._ABSENT:
         payload["subscription"] = subscription
     payload["truncated"] = {
