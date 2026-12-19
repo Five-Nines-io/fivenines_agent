@@ -2033,9 +2033,9 @@ def test_dnf_s_ini_reads_that_file_as_unreadable_on_3_13(root):
     which dnf's _ini already reads as unreadable."""
     put(root, "/etc/x.repo", CRASHING_INI)
     assert dnf_state._ini("/etc/x.repo") is None
-    assert dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")[
-        "plugin_enabled"
-    ] is None
+    assert (
+        dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")["plugin_enabled"] is None
+    )
     assert dnf_state._ini_or_none("/etc/x.repo") is None
 
 
