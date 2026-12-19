@@ -484,7 +484,15 @@ remove_agent_entries() {
     "$rae_dir"/fivenines-agent-linux-arm64 "$rae_dir"/fivenines-agent-alpine-amd64 \
     "$rae_dir"/fivenines-agent-alpine-arm64 "$rae_dir"/release_version \
     "$rae_dir"/release_version.fivenines-new "$rae_dir"/run_agent.sh \
-    "$rae_dir"/.fivenines-old.* "$rae_dir"/.fivenines-new.*; do
+    "$rae_dir"/.fivenines-old.?????? "$rae_dir"/.fivenines-new.??????; do
+    # The two holders are directories install_agent_tree made (mktemp -d).
+    case "${rae_entry##*/}" in
+      .fivenines-old.* | .fivenines-new.*)
+        if [ -L "$rae_entry" ] || [ ! -d "$rae_entry" ]; then
+          continue
+        fi
+        ;;
+    esac
     if [ -e "$rae_entry" ] || [ -L "$rae_entry" ]; then
       remove_as_owner "$rae_entry" || step_failed "could not remove all of ${rae_entry}."
     fi
@@ -500,24 +508,31 @@ remove_agent_entries() {
       fi
     done
   fi
+  # Names another account may have chosen: each printed with %s, every
+  # control character (tab and newline included) and byte past ASCII shown
+  # as '?'.
   rae_left=""
   for rae_entry in "$rae_dir"/* "$rae_dir"/.[!.]* "$rae_dir"/..?*; do
     if [ -e "$rae_entry" ] || [ -L "$rae_entry" ]; then
-      rae_left="${rae_left} ${rae_entry##*/}"
+      rae_left="${rae_left} $(printf '%s' "${rae_entry##*/}" | LC_ALL=C tr -c ' -~' '?')"
     fi
   done
   if [ -n "$rae_left" ]; then
-    # Names another account may have chosen: printed with %s, every
-    # control character and byte past ASCII shown as '?'.
-    printf '%s\n' "${rae_dir} itself is left in place, with what else it holds:${rae_left}" \
-      | LC_ALL=C tr -c '\t\n -~' '?'
+    printf '%s\n' "${rae_dir} itself is left in place, with what else it holds:${rae_left}"
   else
     echo "${rae_dir} itself is left in place, empty."
   fi
 }
+# A mount point, or nothing to tell (no mountpoint and no readable
+# /proc/self/mountinfo, as in a maintenance chroot): the safe side, only the
+# installation's entries removed.
 opt_is_mount_point() {
   if command -v mountpoint > /dev/null 2>&1; then
     mountpoint -q /opt/fivenines 2> /dev/null && return 0
+  fi
+  if [ ! -r /proc/self/mountinfo ]; then
+    command -v mountpoint > /dev/null 2>&1 || return 0
+    return 1
   fi
   awk '$5 == "/opt/fivenines" { found = 1 } END { exit !found }' /proc/self/mountinfo 2> /dev/null
 }

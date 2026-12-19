@@ -2620,11 +2620,14 @@ system_uninstall() {
   fi
   mkdir -p "$MOVE/u-etc" "$MOVE/u-opt/fivenines-agent-linux-amd64"
   if [ -n "${MOVE_OPT_MOUNT:-}" ]; then
-    mkdir -p "$MOVE/u-opt/releases/1.24.8-abc" "$MOVE/u-opt/fivenines-agent-linux-amd64.backup"
+    mkdir -p "$MOVE/u-opt/releases/1.24.8-abc" "$MOVE/u-opt/fivenines-agent-linux-amd64.backup" "$MOVE/u-opt/.fivenines-old.AbCdEf"
     : > "$MOVE/u-opt/.operator-notes"
+    : > "$MOVE/u-opt/.fivenines-old.backup.tar.gz"
+    : > "$MOVE/u-opt/.fivenines-new.XyZ123"
+    : > "$MOVE/u-opt/$(printf 'tab\there')"
   fi
   if [ -n "${MOVE_OPT_ACCEPT:-}" ]; then
-    mkdir -p "$MOVE/u-optvol/releases/1.24.8-abc/bin" "$MOVE/u-optvol/.fivenines-old.AbC" "$MOVE/u-optvol/keep-dir"
+    mkdir -p "$MOVE/u-optvol/releases/1.24.8-abc/bin" "$MOVE/u-optvol/.fivenines-old.AbCdEf" "$MOVE/u-optvol/keep-dir"
     ln -s "$MOVE/u-optvol/releases/1.24.8-abc/bin" "$MOVE/u-optvol/fivenines_agent"
     printf '1.24.8\n' > "$MOVE/u-optvol/release_version"
     : > "$MOVE/u-optvol/fivenines_agent.legacy"
@@ -2684,8 +2687,8 @@ if [ "$(id -u)" != "0" ]; then
   #   why_new=only the plain directory and the link were uninstalled here; seam=the mount point check replaced by true, chown a no-op;
   #   no_claim=mountpoint or /proc/self/mountinfo themselves
   check "fivenines_uninstall.sh keeps a mount point's other files and a look-alike name, and removes the installation's" \
-    "$(MOVE_OPT_MOUNT=1 MOVE_OPT_ACCEPT=1 system_uninstall | cut -d'|' -f1)|$(cd "$MOVE/u-opt" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ')" \
-    "0|.operator-notes fivenines-agent-linux-amd64.backup "
+    "$(MOVE_OPT_MOUNT=1 MOVE_OPT_ACCEPT=1 system_uninstall | cut -d'|' -f1)|$(cd "$MOVE/u-opt" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort | LC_ALL=C tr -c '\n -~' '?' | tr '\n' ' ')|$(grep -c 'what else it holds:.* tab?here' "$MOVE/out")" \
+    "0|.fivenines-new.XyZ123 .fivenines-old.backup.tar.gz .operator-notes fivenines-agent-linux-amd64.backup tab?here |1"
   rm -rf "$MOVE/u-opt"
   check "fivenines_uninstall.sh exits 1, and says so, when the account cannot be removed" \
     "$(system_uninstall fail)|$(grep -c 'ERROR: could not remove the system user fivenines' "$MOVE/out")" \
