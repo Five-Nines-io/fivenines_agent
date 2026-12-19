@@ -267,21 +267,51 @@ def test_unix_endpoint_without_a_path_is_refused_like_the_collector(endpoint):
         PermissionProbe._docker_socket_from_url(endpoint, "s")
 
 
-def test_unsupported_endpoint_reason_redacts_a_password():
+def _unsupported(source):
+    return (
+        f"unsupported Docker endpoint scheme (from {source}); expected one of "
+        "unix://, http+unix://, tcp://, http://, https://, ssh://, npipe://"
+    )
+
+
+# Value: protects=a mistyped endpoint carrying a password never reaches the
+# shipped capability reason nor the log; fails_when=the value is quoted again
+# (log_safe's redaction needs "://" and a user name, so these pass it);
+# why_new=review of #331; seam=the probe with the agent's log captured.
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "htps://user:hunter2@host:2376",
+        "tcp:/user:hunter2@host:2376",
+        "tcp:user:hunter2@host",
+        "tcp//:hunter2@host",
+        "://:hunter2@host",
+    ],
+)
+def test_unsupported_endpoint_is_never_quoted(endpoint):
     p = _probe()
-    with patch.dict("os.environ", {"DOCKER_HOST": "htps://user:hunter2@host:2376"}):
+    with patch.dict("os.environ", {"DOCKER_HOST": endpoint}), patch(
+        "fivenines_agent.permissions.log"
+    ) as log:
         assert p._can_access_docker() is False
-    assert "hunter2" not in p._current_reason
-    assert "(from DOCKER_HOST)" in p._current_reason
+    assert p._current_reason == _unsupported("DOCKER_HOST")
+    assert "hunter2" not in repr(log.call_args_list)
+
+
+def test_refused_endpoint_message_is_not_logged():
+    p = _probe()
+    p._docker_socket_url = "tcp://h:hunter2"
+    with patch("fivenines_agent.permissions.log") as log:
+        assert p._can_access_docker() is False
+    assert "hunter2" not in repr(log.call_args_list)
+    assert "ValueError" in repr(log.call_args_list)
 
 
 def test_non_string_socket_url_is_refused_not_raised():
     p = _probe()
     p._docker_socket_url = 2375
     assert p._can_access_docker() is False
-    assert p._current_reason == (
-        "unsupported Docker endpoint '2375' (from configured socket_url)"
-    )
+    assert p._current_reason == _unsupported("configured socket_url")
 
 
 @pytest.mark.parametrize("endpoint", ["/var/run/docker.sock", "localhost:2375"])
@@ -292,16 +322,14 @@ def test_endpoint_without_a_supported_scheme_is_refused(endpoint):
     p = _probe()
     p._docker_socket_url = endpoint
     assert p._can_access_docker() is False
-    assert p._current_reason == (
-        f"unsupported Docker endpoint {endpoint!r} (from configured socket_url)"
-    )
+    assert p._current_reason == _unsupported("configured socket_url")
 
 
 def test_unsupported_docker_host_scheme_names_docker_host():
     p = _probe()
     with patch.dict("os.environ", {"DOCKER_HOST": "fd://"}):
         assert p._can_access_docker() is False
-    assert p._current_reason == "unsupported Docker endpoint 'fd://' (from DOCKER_HOST)"
+    assert p._current_reason == _unsupported("DOCKER_HOST")
 
 
 @pytest.mark.parametrize(

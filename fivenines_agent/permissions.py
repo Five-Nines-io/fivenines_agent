@@ -951,13 +951,13 @@ class PermissionProbe:
         else:
             endpoint, source = os.environ.get("DOCKER_HOST"), "DOCKER_HOST"
         if endpoint and not str(endpoint).startswith(SUPPORTED_DOCKER_SCHEMES):
-            log(
-                f"_can_access_docker: unsupported endpoint {log_safe(str(endpoint))!r}",
-                "debug",
-            )
-            # log_safe: a local DOCKER_HOST typo can carry user:password.
+            # The value is never quoted, here or in the log: a typo can carry
+            # user:password in a shape no redaction recognises
+            # ("tcp:/user:secret@host"), and the reason is shipped.
+            log(f"_can_access_docker: unsupported endpoint from {source}", "debug")
             self._set_reason(
-                f"unsupported Docker endpoint {log_safe(str(endpoint))!r} (from {source})"
+                f"unsupported Docker endpoint scheme (from {source}); expected one of "
+                + ", ".join(SUPPORTED_DOCKER_SCHEMES)
             )
             return False
         try:
@@ -968,10 +968,11 @@ class PermissionProbe:
             # a number, a broken IPv6 address), and nothing above a probe
             # catches one, so escaping it would end the agent on every
             # re-probe of a server-pushed URL. The URL and the message (which
-            # quotes it) stay out of the reason, which is shipped: a refused
-            # URL can carry a password.
+            # quotes it) stay out of the reason, which is shipped, and out of
+            # the log: a refused URL can carry a password.
             log(
-                f"_can_access_docker: docker-py refuses the endpoint: {log_safe(str(e))}",
+                f"_can_access_docker: docker-py refuses the endpoint from {source}"
+                f" ({type(e).__name__})",
                 "debug",
             )
             self._set_reason(
