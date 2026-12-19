@@ -27,6 +27,7 @@ hash covers the absolute times the ages are measured from (E31).
 The contract is tests/fixtures/rpm_state_contract_payload.json.
 """
 
+import codecs
 import configparser
 import hashlib
 import json
@@ -97,8 +98,10 @@ DNF4_CONF = "/etc/dnf/dnf.conf"
 # dnf 4's default reposdir; dnf5 adds its own.
 DNF4_REPOSDIRS = ("/etc/yum.repos.d", "/etc/yum/repos.d", "/etc/distro.repos.d")
 DNF5_REPOSDIR = "/usr/share/dnf5/repos.d"
-# The variables dnf 4 reads; dnf5 names its own (varsdir).
-DNF4_VARSDIRS = ("/etc/dnf/vars", "/etc/yum/vars")
+# Where dnf 4 reads its variables without a varsdir= (libdnf's VARS_DIRS),
+# in its order: a later directory's file overrides an earlier one's. dnf5
+# names its own (varsdir).
+DNF4_VARSDIRS = ("/etc/yum/vars", "/etc/dnf/vars")
 # dnf5's main configuration drop-ins.
 DNF5_CONF_DIRS = ("/etc/dnf/libdnf5.conf.d", "/usr/share/dnf5/libdnf.conf.d")
 # What dnf5 5.4 dumps by default (measured on Fedora 45): the directories the
@@ -124,7 +127,6 @@ VERSIONLOCK_TOML = "/etc/dnf/versionlock.toml"
 SUBMAN_PLUGIN_CONF = "/etc/dnf/plugins/subscription-manager.conf"
 CONSUMER_CERT = "/etc/pki/consumer/cert.pem"
 SUBSCRIPTION_MANAGER = "/usr/sbin/subscription-manager"
-RELEASEVER_VARS = ("/etc/dnf/vars/releasever", "/etc/yum/vars/releasever")
 PROC_UPTIME = "/proc/uptime"
 PROC_STAT = "/proc/stat"
 PROC_1 = "/proc/1"
@@ -687,7 +689,64 @@ class _Config:
     def cache_dir(self, version):
         if version == 5:
             return self.main.get("system_cachedir") or DNF5_CACHE
+        return _dnf4_cache_dir(self.main)
+
+
+def _dnf4_cache_dir(main):
+    """The cache dnf 4 reads under -C: -C points cachedir at the system cache
+    before dnf.conf is read, so dnf.conf's cachedir= wins (#408); its
+    system_cachedir= comes too late to matter. A relative cachedir=, or one
+    holding a variable, names no directory the agent can find: the
+    default."""
+    cache = main.get("cachedir", "")
+    if not cache.startswith("/") or "$" in cache:
+        # dnf substitutes its variables in a [main] value: a yum-era
+        # cachedir=/var/cache/yum/$basearch/$releasever names a directory the
+        # agent cannot spell. The default, as before #408.
         return DNF4_CACHE
+    return cache
+
+
+# What dnf 4's first read of a variable file decodes: TextIOWrapper decodes
+# its whole first chunk before readline() returns the line.
+VARIABLE_CHUNK_BYTES = 8192
+
+
+def _read_variable(path):
+    """A variable file as dnf 4's update_from_etc reads it: its first line in
+    text mode (CR LF and a lone CR end a line as LF does), without its end,
+    an empty one included, whatever follows it (#408). None, the file
+    skipped as dnf skips it, when it cannot be read or when dnf's readline
+    would raise: TextIOWrapper decodes its first VARIABLE_CHUNK_BYTES whole,
+    a sequence the chunk cuts held for the next read, and holds back a CR
+    ending the decoded text (a LF may follow), so a file that ends before
+    the line does is decoded to its end (an incomplete sequence there
+    raises). None too when that first line runs past SMALL_FILE_MAX_BYTES or
+    past the chunk (what dnf reads is not known)."""
+    data = apt_state._read_file(path, VARIABLE_CHUNK_BYTES)
+    if data is None:
+        return None
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        text = decoder.decode(data, final=False)
+        held_cr = text.endswith("\r")
+        if held_cr:
+            text = text[:-1]
+        ends = [i for i in (text.find("\r"), text.find("\n")) if i >= 0]
+        if not ends:
+            if len(data) >= VARIABLE_CHUNK_BYTES:
+                return None
+            # The next read is the end of the file: what was held is
+            # decoded, or raises.
+            text += decoder.decode(b"", final=True) + ("\r" if held_cr else "")
+            ends = [i for i in (text.find("\r"),) if i >= 0]
+    except UnicodeDecodeError:
+        return None
+    if ends:
+        text = text[: min(ends)]
+    if len(text.encode("utf-8")) > SMALL_FILE_MAX_BYTES:
+        return None
+    return text
 
 
 def _config_dnf4(repo_files):
@@ -707,14 +766,12 @@ def _config_dnf4(repo_files):
         if sections is not None and repo_id in sections:
             repos[repo_id] = sections[repo_id]
     variables = {}
-    for name in ("releasever", "basearch"):
-        for directory in DNF4_VARSDIRS:
-            data = _read_file(_path(f"{directory}/{name}"), SMALL_FILE_MAX_BYTES)
-            if data is not None:
-                value = data.decode("utf-8", "replace").strip()
-                if value:
-                    variables[name] = value
-                    break
+    for directory in _varsdirs(main):
+        for name in ("releasever", "basearch"):
+            # A later directory's overrides an earlier one's (#408).
+            value = _read_variable(_path(f"{directory}/{name}"))
+            if value is not None:
+                variables[name] = value
     return _Config(main, repos, variables, conf is not None)
 
 
@@ -1110,6 +1167,8 @@ def _reposdirs(main, version):
 
 
 def _varsdirs(main):
+    """dnf's varsdir: the configuration's (comma or space separated), else
+    dnf 4's default, in dnf's order."""
     raw = main.get("varsdir")
     if raw:
         return [d for d in re.split(r"[\s,]+", raw) if d]
@@ -1124,7 +1183,7 @@ def _watched(version, main):
         return main.get("system_cachedir") or DNF5_CACHE, tuple(
             dirs + _varsdirs(main) + list(DNF5_CONF_DIRS)
         )
-    return DNF4_CACHE, tuple(dirs + list(DNF4_VARSDIRS))
+    return _dnf4_cache_dir(main), tuple(dirs + _varsdirs(main))
 
 
 def _file_identity(path):
@@ -1806,7 +1865,8 @@ def _basearch(config, version):
     """dnf's $basearch: dnf5's own, else a vars file, else the machine (the
     agent ships for x86_64 and aarch64 only, each its own basearch)."""
     value = config.variables.get("basearch")
-    if value:
+    if value is not None:
+        # An empty one is dnf's value too (#408), shipped null.
         return _scrub(value, NAME_MAX)
     machine = _machine()
     return machine if machine in ("x86_64", "aarch64") else None
@@ -1845,14 +1905,18 @@ _REPOMD_END = re.compile(r"</(?:\w+:)?repomd\s*>|<(?:\w+:)?repomd\b[^<>]*/>")
 _MM_ENTRY_END = re.compile(r"<(?:\w+:)?resources\b|</(?:\w+:)?file\s*>")
 
 
-def read_whole(kind, body):
+def read_whole(kind, body, whole=True):
     """False when the body was cut (the fetch reads at most CHECK_READ_BYTES,
     within its deadline) before what the check reads: a cut repomd.xml may
     lack its newest timestamp, a cut metalink entry reads an alternate as
-    the current one."""
+    the current one. whole: the fetch read the body to its end; a metalink
+    with no repomd.xml entry was read whole only then (cut before it, its
+    entry may be still to come)."""
     if kind == "metalink":
         match = _MM_FILE.search(body)
-        return match is None or bool(_MM_ENTRY_END.search(body, match.end()))
+        if match is None:
+            return whole
+        return bool(_MM_ENTRY_END.search(body, match.end()))
     return bool(_REPOMD_END.search(body))
 
 
@@ -2042,7 +2106,9 @@ def check_repository(target, now, run_deadline=None):
                 return _check("skipped", compared=compared, reason="budget")
             return _check("error", compared=compared, reason="timeout")
         try:
-            status, response_headers, body = apt_state._bounded_fetch(
+            # A cut body is told by its content (read_whole); the flag says
+            # whether the run's remainder cut it.
+            status, response_headers, body, whole = apt_state._bounded_fetch(
                 url,
                 headers,
                 target["proxy"],
@@ -2077,7 +2143,15 @@ def check_repository(target, now, run_deadline=None):
         if status != 200:
             return _check("http_error", status=status, compared=compared)
         text = body.decode("utf-8", "replace")
-        if not read_whole(target["kind"], text):
+        if not read_whole(target["kind"], text, whole):
+            if (
+                not whole
+                and len(body) < apt_state.CHECK_READ_BYTES
+                and run_deadline is not None
+                and run_deadline <= deadline
+            ):
+                # The run's remainder cut it, not the repository (as apt).
+                return _check("skipped", compared=compared, reason="budget")
             return _check("rejected", status=200, compared=compared, reason="truncated")
         if target["kind"] == "metalink":
             remote, alternates = parse_metalink(text)
@@ -2313,7 +2387,10 @@ def _consistent_read(reader, version, osr):
 
 
 def _releasever(config, state):
-    return config.variables.get("releasever") or state.release[2]
+    """A variable's, an empty one included (dnf then detects nothing: its
+    conf.releasever is the variable), else the system-release package's."""
+    value = config.variables.get("releasever")
+    return state.release[2] if value is None else value
 
 
 def naming(version):

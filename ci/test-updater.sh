@@ -671,6 +671,17 @@ check "installed, and no release record left" "live_is 1.45.4 && [ \"\$(status_o
 printf 'damaged\n' > "$SBX/etc/systemd/system/fivenines-agent.service"
 run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a re-install of the live build repairs its startup definition" "live_is 1.45.4 && grep -q '# release 1.45.4' '$SBX/etc/systemd/system/fivenines-agent.service'"
+check "a re-install of the live build, its version checked, writes the release record" "[ \"\$(cat '$INSTALL/release_version')\" = 1.45.4 ]"
+# A damaged record is repaired by a re-install of the live build (#403
+# review), and a directory at its name is refused, never moved into.
+printf 'garbage\n' > "$INSTALL/release_version"
+run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
+check "a re-install of the live build repairs a damaged release record" "[ \"\$(cat '$INSTALL/release_version')\" = 1.45.4 ] && [ ! -e '$INSTALL/release_version.fivenines-new' ]"
+rm -f "$INSTALL/release_version"
+mkdir "$INSTALL/release_version"
+run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
+check "a directory at the release record's name is left, nothing moved into it" "live_is 1.45.4 && [ -d '$INSTALL/release_version' ] && [ -z \"\$(ls -A '$INSTALL/release_version')\" ] && [ ! -e '$INSTALL/release_version.fivenines-new' ]"
+rmdir "$INSTALL/release_version"
 
 echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
 # The node's configuration as pmxcfs serves it (.version beside it), read by
@@ -738,6 +749,23 @@ run_updater
 check "once given back, the next run closes it: failed (interrupted), 1.46.5 not held against" \
     "live_is 1.46.4 && [ \"\$(status_of last_version)\" = 1.46.5 ] && [ \"\$(status_of last_result)\" = failed ] && [ \"\$(status_of last_reason)\" = interrupted ] && ! grep -q '^1.46.5 ' '$STATE/failed' && [ \"\$(stat -c '%U:%G %a' '$CFG')\" = 'fivenines:fivenines 750' ]"
 rm -rf "$PVE"
+rm -f "$CFG/update_request"
+
+echo "=== an install directory that is a link to another volume (#399) ==="
+# The kernel names the agent's binary by its resolved path, under the
+# volume, never under the link: the switch is judged all the same.
+reset_sandbox
+rmdir "$INSTALL"
+mkdir -p "$SBX/vol/fivenines"
+chmod 755 "$SBX/vol" "$SBX/vol/fivenines"
+ln -s "$SBX/vol/fivenines" "$INSTALL"
+cp "$MIRROR/r2/v1.30.0/$BIN.tar.gz" "$SBX/a.tar.gz"
+run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.0
+check "linked install directory: first install committed" "live_is 1.30.0 && [ \"\$(status_of last_result)\" = installed ]"
+request 1.30.1
+run_updater
+check "linked install directory: 1.30.0 -> 1.30.1 installed" \
+    "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ -L '$INSTALL' ] && [ -d '$SBX/vol/fivenines/releases' ]"
 rm -f "$CFG/update_request"
 
 echo "=== the layout before the updater ==="

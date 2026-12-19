@@ -532,37 +532,73 @@ release_version_older() {
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
 # earlier releases the install directory was the agent account's). The
+# directory is asked through a link (stat -L): an install directory that is
+# a link to another volume is one claim_install_dir accepts (#399). The
 # version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
 # verify_agent_tarball only when the tarball was checked against the signed
 # manifest), never merely the version of a manifest this run read for another
 # file: nothing to compare when the tarball was not checked against one (a
 # pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
-# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
+# A record there that cannot be read (not a regular file, a read that fails,
+# no version in it) is refused like an older release (#403): no record means
+# never recorded, not one this run could not read.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release,
+# and past a record that cannot be read.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
+    fi
+    # No record means never recorded only where its absence can be seen:
+    # the nearest path above it that exists (a link counts, even one whose
+    # target cannot be reached) must be a searchable directory, or no
+    # directory at all (a 0750 install directory, or a link into one, hides
+    # its record from another account).
+    if [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; then
+        ror_dir=$(dirname -- "$ror_record")
+        while [ ! -e "$ror_dir" ] && [ ! -L "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
+            ror_dir=$(dirname -- "$ror_dir")
+        done
+        if { [ -d "$ror_dir" ] && [ -x "$ror_dir" ]; } || { [ -e "$ror_dir" ] && [ ! -d "$ror_dir" ]; }; then
+            return 0
+        fi
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
         # The directory too: in one another account can change (an install
         # directory an earlier release left to the agent account) the file
-        # checked may not be the file read.
+        # checked may not be the file read. A link at the record itself
+        # (stat without -L: mode 777) is not root's alone.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
-        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
+        case "$(stat -L -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
     fi
-    ror_installed=$(head -n 1 "$ror_record" 2>/dev/null | tr -d '\r')
+    ror_installed=""
+    if [ -f "$ror_record" ] && ror_installed=$(head -n 1 "$ror_record" 2>/dev/null); then
+        ror_installed=$(printf '%s' "$ror_installed" | tr -d '\r')
+    else
+        ror_installed=""
+    fi
     if ! is_release_version "$ror_installed"; then
-        return 0
+        if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+            print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over a release record that cannot be read (${ror_record})."
+            return 0
+        fi
+        print_error "The installed release is recorded in ${ror_record}, which cannot be read or holds"
+        print_error "no release (empty or damaged): it cannot be compared with ${AGENT_RELEASE_VERSION}. Nothing was"
+        print_error "changed. Make it readable, or re-run with FIVENINES_ALLOW_DOWNGRADE=1 to install over it"
+        print_error "(the install then writes a new record; see the README)."
+        return 1
     fi
     if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
@@ -580,13 +616,28 @@ refuse_older_release() {
 # Record the version just installed ($1: the record's path in the install
 # directory), for the next run's refuse_older_release; removed when the
 # tarball was not checked against the signed manifest (a pinned digest, a
-# custom URL), whose version is unknown.
+# custom URL), whose version is unknown. Written through a sibling renamed
+# into place (#403): a write that fails (a full or read-only file system)
+# leaves the previous record, never none or an empty one. The sibling is made
+# with noclobber, so nothing another process left at its name is written
+# through; a directory at the record's name is refused rather than the new
+# record moved into it (plain mv: BusyBox's may not know -T).
 record_release_version() {
-    rm -f "$1" || return 1
+    rrv_tmp="${1}.fivenines-new"
+    rm -f "$rrv_tmp" || return 1
     if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
+        rm -f "$1"
+        return
+    fi
+    if [ -d "$1" ]; then
+        return 1
+    fi
+    if (umask 022 && set -C && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$rrv_tmp") 2>/dev/null \
+        && mv -f "$rrv_tmp" "$1"; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
+    rm -f "$rrv_tmp"
+    return 1
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,

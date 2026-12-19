@@ -9,6 +9,7 @@ import pytest
 
 from fivenines_agent.machine_id import (
     MACHINE_ID_FILENAME,
+    UNREADABLE,
     _persist_id,
     _read_persisted_id,
     _valid_uuid,
@@ -55,12 +56,12 @@ def test_read_persisted_id_returns_none_when_corrupt(tmp_path):
     assert _read_persisted_id(str(path)) is None
 
 
-def test_read_persisted_id_returns_none_on_os_error(tmp_path):
+def test_read_persisted_id_reports_an_unreadable_file(tmp_path):
     # A directory where a file is expected raises IsADirectoryError, an
     # OSError that is not FileNotFoundError -- exercises the OSError branch.
     path = tmp_path / MACHINE_ID_FILENAME
     path.mkdir()
-    assert _read_persisted_id(str(path)) is None
+    assert _read_persisted_id(str(path)) is UNREADABLE
 
 
 # --- _persist_id -----------------------------------------------------------
@@ -127,3 +128,59 @@ def test_get_machine_id_never_raises():
         side_effect=RuntimeError("unexpected"),
     ):
         assert get_machine_id() is None
+
+
+def test_get_machine_id_never_replaces_an_id_it_cannot_read(tmp_path):
+    # A MACHINE_ID the agent cannot read (a mode or an ACL an operator set)
+    # is not a missing one: the id is written through a rename now, which
+    # needs only the directory, so regenerating would replace the host's
+    # identity with a new one. No machine_id is sent instead.
+    existing = str(uuid.uuid4())
+    path = tmp_path / MACHINE_ID_FILENAME
+    path.write_text(existing)
+    with patch(
+        "fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)
+    ), patch(
+        "fivenines_agent.machine_id.open",
+        side_effect=PermissionError(13, "Permission denied"),
+        create=True,
+    ):
+        assert get_machine_id() is None
+    assert path.read_text() == existing
+    assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege")
+def test_get_machine_id_never_replaces_a_link_whose_target_is_missing(tmp_path):
+    # A MACHINE_ID that is a link to a file not there now (a volume not
+    # mounted yet) raises FileNotFoundError like a missing file, but the name
+    # exists: replacing it would drop the link and the id it leads to.
+    link = tmp_path / MACHINE_ID_FILENAME
+    link.symlink_to(tmp_path / "elsewhere" / "MACHINE_ID")
+    with patch("fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)):
+        assert get_machine_id() is None
+    assert link.is_symlink()
+    assert os.readlink(str(link)) == str(tmp_path / "elsewhere" / "MACHINE_ID")
+    assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
+
+
+def test_get_machine_id_reads_a_name_it_cannot_check_as_unreadable(tmp_path):
+    # open() says the file is missing, but checking the name itself fails
+    # otherwise (an I/O error): the name may exist, so nothing is replaced.
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.path.basename(path) == MACHINE_ID_FILENAME:
+            raise OSError(5, "Input/output error")
+        return real_lstat(path, *args, **kwargs)
+
+    path = str(tmp_path / MACHINE_ID_FILENAME)
+    with patch("fivenines_agent.machine_id.os.lstat", side_effect=lstat):
+        assert _read_persisted_id(path) is UNREADABLE
+    with patch(
+        "fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)
+    ), patch("fivenines_agent.machine_id.os.lstat", side_effect=lstat), patch(
+        "fivenines_agent.machine_id._persist_id"
+    ) as persist:
+        assert get_machine_id() is None
+    persist.assert_not_called()

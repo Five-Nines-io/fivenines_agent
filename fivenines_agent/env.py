@@ -39,11 +39,11 @@ def env_file():
 def restrict_to_owner(fd):
   """Best-effort owner-only (0600) mode on an ALREADY-OPEN fd.
 
-  Shared by every config-dir state file the agent writes itself: the TOKEN
-  swap, the log-capture nonce and the image-inventory done set. Each one opens
-  with os.open(..., 0o600), which only applies the mode when the file is
-  CREATED, so this call is what heals a pre-existing file an older agent left
-  group/world-readable.
+  Called on the temp file of every config-dir state write
+  (state_file.replace_file, which suppresses its OSError: the temp file is
+  created 0600 already, so this only restores an owner bit an exotic umask
+  took away) and on agent.lock, which is opened in place and may predate
+  the mode rule.
 
   It has to be guarded, because os.fchmod is Unix-only and does not exist at
   all on Windows. Calling it unguarded raised AttributeError from inside the

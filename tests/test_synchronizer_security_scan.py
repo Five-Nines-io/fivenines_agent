@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 import fivenines_agent.synchronizer as synchronizer_module
+from fivenines_agent import state_file
 from fivenines_agent.synchronizer import Synchronizer, serialize_payload, valid_token
 
 
@@ -132,12 +133,14 @@ def test_swap_token_success(mock_config_dir, tmp_path):
 
 @patch("fivenines_agent.synchronizer.config_dir")
 def test_swap_token_permission_error(mock_config_dir, tmp_path):
-    """The write goes through os.open now, so patch THAT seam (a builtins.open
-    patch no longer touches this path)."""
+    """The write goes through state_file.replace_file: patch that name in the
+    synchronizer, never os.open, which is the whole process's (a refused
+    os.open also reached tempfile.mkstemp, which on Windows retried it up to
+    TMP_MAX: the Windows CI of #427 hung here)."""
     mock_config_dir.return_value = str(tmp_path)
     sync = make_synchronizer()
     with patch(
-        "fivenines_agent.synchronizer.os.open",
+        "fivenines_agent.synchronizer.replace_file",
         side_effect=PermissionError("denied"),
     ):
         sync._swap_token("new-token-456")
@@ -150,7 +153,7 @@ def test_swap_token_generic_error(mock_config_dir, tmp_path):
     mock_config_dir.return_value = str(tmp_path)
     sync = make_synchronizer()
     with patch(
-        "fivenines_agent.synchronizer.os.open", side_effect=OSError("disk full")
+        "fivenines_agent.synchronizer.replace_file", side_effect=OSError("disk full")
     ):
         sync._swap_token("new-token-789")
     # Token should still be updated in memory
@@ -198,7 +201,13 @@ def test_send_metrics_updates_config(mock_post):
     mock_post.return_value = {"config": {"enabled": True, "interval": 30}}
 
     sync.send_metrics({"test": True})
-    assert sync.config == {"enabled": True, "interval": 30}
+    # Installed with the current request_options: the answer carries none
+    # (#286).
+    assert sync.config == {
+        "enabled": True,
+        "interval": 30,
+        "request_options": make_synchronizer().config["request_options"],
+    }
 
 
 @patch.object(Synchronizer, "_post")
@@ -303,7 +312,10 @@ def test_collect_response_without_token_keeps_the_token(mock_post, mock_swap):
     sync.send_metrics({"x": 1})
     mock_swap.assert_not_called()
     assert sync.token == "enroll"
-    assert sync.config == {"enabled": False}
+    assert sync.config == {
+        "enabled": False,
+        "request_options": make_synchronizer().config["request_options"],
+    }
 
 
 # --- run(): the queue drain ---
@@ -1223,16 +1235,19 @@ def test_swap_token_writes_the_token_where_fchmod_does_not_exist(
 
 @patch("fivenines_agent.synchronizer.config_dir")
 def test_swap_token_permission_error_from_os_open(mock_config_dir, tmp_path):
-    """The 0600 swap goes through os.open, which a builtins.open patch no
-    longer intercepts (test_swap_token_permission_error now exercises the
-    generic handler via FileNotFoundError). A real EACCES from os.open must
-    land in the PermissionError handler and keep the in-memory token."""
+    """A real EACCES from the temp file's create (state_file's own os.open,
+    not the process's) lands in the PermissionError handler, keeps the
+    in-memory token and writes nothing."""
     mock_config_dir.return_value = str(tmp_path)
     sync = make_synchronizer()
-    with patch(
-        "fivenines_agent.synchronizer.os.open",
-        side_effect=PermissionError("denied"),
-    ):
+    real_open = os.open
+
+    def refuse_the_config_dir(path, flags, *args, **kwargs):
+        if os.path.dirname(path) == os.path.realpath(str(tmp_path)):
+            raise PermissionError(13, "denied")
+        return real_open(path, flags, *args, **kwargs)
+
+    with patch.object(state_file.os, "open", refuse_the_config_dir):
         sync._swap_token("tok-perm")
     assert sync.token == "tok-perm"
     assert not (tmp_path / "TOKEN").exists()

@@ -30,12 +30,12 @@ import errno
 import os
 import re
 import stat
-import tempfile
 import threading
 import time
 
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir, is_windows, restrict_to_owner
+from fivenines_agent.state_file import replace_file
 
 # The release grammar the server sends and the updater accepts: X.Y.Z, each
 # part 0 or 1-4 digits without a leading zero. Never a pre-release.
@@ -47,8 +47,6 @@ REQUEST_FILE = "update_request"
 PROGRESS_FILE = "progress"
 ACKED_FILE = "acked"
 LOCK_FILE = "agent.lock"
-# What names the state files' temp files (see write_state_file).
-TEMP_TAG = "fivenines-tmp"
 # How long start() waits for a predecessor to release agent.lock, and how
 # often it looks: a stopping agent may finish a synchronous POST (up to ~45s
 # during an API outage) and its cleanup first.
@@ -130,39 +128,21 @@ def _parse_lines(raw):
 
 def write_state_file(path, content):
     """Write `content` (ASCII) to `path` owner-only, through a temp file of
-    this write's own then os.replace: no torn file, and the updater (or the
-    systemd path unit watching it) only ever sees a whole one. Returns True
-    when written.
+    this write's own then os.replace (state_file.replace_file): no torn file,
+    and the updater (or the systemd path unit watching it) only ever sees a
+    whole one. Returns True when written.
 
-    The temp file is `.<name>.fivenines-tmp.XXXXXXXX` (mkstemp: 0600 from
-    creation), a name in the agent's own namespace: the uninstallers' cleanup
-    globs match that and nothing another program in a shared config
-    directory would write. Bytes, never text mode: Windows' text mode would
-    write CRLF, and the contract (and the read-back that keeps a restart from
-    rewriting the request) is LF.
+    The temp file is `.<name>.fivenines-tmp.XXXXXXXX`, a name in the agent's
+    own namespace: the uninstallers' cleanup globs match that and nothing
+    another program in a shared config directory would write. Bytes, never
+    text mode: Windows' text mode would write CRLF, and the contract (and the
+    read-back that keeps a restart from rewriting the request) is LF.
     """
-    tmp_path = None
     try:
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=f".{os.path.basename(path)}.{TEMP_TAG}.",
-            # Resolved: mkstemp makes its directory absolute lexically, so a
-            # `..` after a symbolic link would put the temp file elsewhere
-            # than the kernel resolves `path` (and os.replace would fail).
-            dir=os.path.realpath(os.path.dirname(path)),
-        )
-        with os.fdopen(fd, "wb") as f:
-            # mkstemp made it 0600 already; a refused fchmod (an SELinux
-            # module older than 1.4, which grants no setattr) changes nothing.
-            with contextlib.suppress(OSError):
-                restrict_to_owner(f.fileno())
-            f.write(content.encode("ascii"))
-        os.replace(tmp_path, path)
+        replace_file(path, content.encode("ascii"))
         return True
     except (OSError, ValueError) as e:
         log(f"agent_update: cannot write {path}: {e}", "error")
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
         return False
 
 

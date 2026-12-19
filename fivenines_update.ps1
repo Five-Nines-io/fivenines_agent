@@ -519,10 +519,11 @@ function Read-AgentTokenFile {
                             throw new InvalidOperationException(full + " sits under a junction or a symbolic link");
                         }
                         string path = full + "\\TOKEN";
-                        // Shared for deletion, never for writing (a token
-                        // half rewritten in place would be read): this
-                        // handle reads the file it checked whatever happens
-                        // to the name.
+                        // Shared for deletion, never for writing: the agent
+                        // replaces TOKEN by renaming a new file over it
+                        // (state_file.replace_file), which this sharing lets
+                        // through, and this handle reads the file it checked
+                        // whatever happens to the name.
                         using (SafeFileHandle file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING,
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
                             if (file.IsInvalid) {

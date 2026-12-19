@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -569,9 +570,133 @@ def test_config_dnf4(root):
     assert config.readable is True
     assert config.main == {"exclude": "a*"}
     assert config.repos == {"r": {"sslclientcert": "/x"}, "s": {"proxy": "_none_"}}
-    assert config.variables == {"releasever": "8", "basearch": "x86_64"}
+    # /etc/dnf/vars comes after /etc/yum/vars: its empty basearch wins, as
+    # in dnf (and _basearch keeps it).
+    assert config.variables == {"releasever": "8", "basearch": ""}
     assert config.cache_dir(4) == dnf_state.DNF4_CACHE
     assert dnf_state._config_dnf4({}).readable is True
+
+
+def test_config_dnf4_takes_its_directories_from_dnf_conf(root):
+    # #408: dnf 4 honours cachedir= and varsdir= in dnf.conf's [main], and a
+    # variable a later varsdir directory sets overrides an earlier one's.
+    put(
+        root,
+        "/etc/dnf/dnf.conf",
+        "[main]\ncachedir=/srv/dnf-cache\nvarsdir=/srv/vars-a, /srv/vars-b\n",
+    )
+    put(root, "/etc/dnf/vars/releasever", "7\n")
+    put(root, "/srv/vars-a/releasever", "8\n")
+    put(root, "/srv/vars-b/releasever", "9\n")
+    put(root, "/srv/vars-a/basearch", "aarch64\n")
+    config = dnf_state._config_dnf4({})
+    assert config.cache_dir(4) == "/srv/dnf-cache"
+    assert config.variables == {"releasever": "9", "basearch": "aarch64"}
+    cache, dirs = dnf_state._watched(4, config.main)
+    assert cache == "/srv/dnf-cache"
+    assert dirs == tuple(dnf_state.DNF4_REPOSDIRS) + ("/srv/vars-a", "/srv/vars-b")
+
+
+def test_config_dnf4_reads_a_variable_as_dnf_does(root):
+    # Without varsdir=, /etc/yum/vars then /etc/dnf/vars, the later winning;
+    # a value is the file's first line without its newline (an empty one
+    # included: dnf sets the variable to ''), and a relative cachedir= is
+    # not a cache directory the agent can name.
+    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=cache\n")
+    put(root, "/etc/yum/vars/releasever", "8\n")
+    put(root, "/etc/dnf/vars/releasever", "9 \nignored\n")
+    put(root, "/etc/yum/vars/basearch", "x86_64\n")
+    put(root, "/etc/dnf/vars/basearch", "\n")
+    config = dnf_state._config_dnf4({})
+    assert config.variables == {"releasever": "9 ", "basearch": ""}
+    assert config.cache_dir(4) == dnf_state.DNF4_CACHE
+    assert dnf_state._watched(4, config.main) == (
+        dnf_state.DNF4_CACHE,
+        tuple(dnf_state.DNF4_REPOSDIRS) + ("/etc/yum/vars", "/etc/dnf/vars"),
+    )
+
+
+@pytest.mark.parametrize(
+    "content,value",
+    [
+        # dnf reads the file in text mode: CR LF and a lone CR end the line.
+        (b"9\r\n", "9"),
+        (b"9\rmore\n", "9"),
+        (b"", ""),
+        # The first line counts whatever follows it.
+        (b"9\n" + b"x" * 300, "9"),
+        (b"y" * 256 + b"\n", "y" * 256),
+        # A first line past the limit, or one dnf cannot decode: dnf's value
+        # is not known (it skips an undecodable file), the earlier one kept.
+        (b"z" * 257, "8"),
+        (b"\xff\n", "8"),
+        # dnf decodes its whole first chunk before it returns the line: a byte
+        # it cannot decode after the line skips the file too.
+        (b"9\n\xff", "8"),
+        (b"9\n" + b"x" * 8189 + b"\xff", "8"),
+        # A byte past the first chunk is never decoded.
+        (b"9\n" + b"x" * 8190 + b"\xff", "9"),
+        # The first chunk is decoded without the end of the file: a sequence
+        # it leaves incomplete waits for a read that never comes once the
+        # line is found, so only a line the file ends first raises.
+        (b"9\n\xe2\x82", "9"),
+        (b"9\xe2\x82", "8"),
+        (b"9\n" + b"x" * 8188 + b"\xe2\x82\xac", "9"),
+        # A CR ending the decoded text is held back (a LF may follow): the
+        # line ends at the next read, the end of the file here.
+        (b"9\r", "9"),
+        (b"9\r\xe2\x82", "8"),
+        (b"9", "9"),
+        # A first line that does not end in the first chunk.
+        (b"w" * 8192, "8"),
+    ],
+)
+def test_config_dnf4_variable_files(root, content, value):
+    put(root, "/etc/yum/vars/releasever", "8\n")
+    put(root, "/etc/dnf/vars/releasever", content)
+    assert dnf_state._config_dnf4({}).variables["releasever"] == value
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"9\n\xe2\x82",
+        b"9\xe2\x82",
+        b"9\r",
+        b"9\r\xe2\x82",
+        b"9\r\n\xff",
+        b"\xe2\x82\xac\r\n",
+        b"9\n\xff",
+        b"9\n" + b"x" * 8189 + b"\xff",
+        b"9\n" + b"x" * 8190 + b"\xff",
+        b"9\n" + b"x" * 8188 + b"\xe2\x82\xac",
+        b"",
+    ],
+)
+def test_read_variable_is_python_readline(tmp_path, content):
+    # The oracle is the text-mode readline dnf's update_from_etc calls.
+    path = tmp_path / "releasever"
+    path.write_bytes(content)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            expected = handle.readline().rstrip("\n")
+    except UnicodeDecodeError:
+        expected = None
+    assert dnf_state._read_variable(str(path)) == expected
+
+
+def test_config_dnf4_cachedir_with_a_variable(root):
+    # dnf substitutes $basearch in cachedir=: a path the agent cannot spell.
+    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=/var/cache/yum/$basearch\n")
+    assert dnf_state._config_dnf4({}).cache_dir(4) == dnf_state.DNF4_CACHE
+
+
+def test_releasever_keeps_an_empty_variable():
+    state = types.SimpleNamespace(release=("rocky-release", "x86_64", "9.5"))
+    config = dnf_state._Config({}, {}, {"releasever": ""}, True)
+    assert dnf_state._releasever(config, state) == ""
+    config = dnf_state._Config({}, {}, {}, True)
+    assert dnf_state._releasever(config, state) == "9.5"
 
 
 def test_config_dnf4_unreadable(root):
@@ -1816,6 +1941,10 @@ def test_basearch(monkeypatch):
     assert dnf_state._basearch(empty, 4) == "x86_64"
     monkeypatch.setattr(dnf_state, "_machine", lambda: "i686")
     assert dnf_state._basearch(empty, 4) is None
+    # An empty variable is dnf's value, never the machine's: shipped null,
+    # as every empty string.
+    blank = dnf_state._Config({}, {}, {"basearch": ""}, True)
+    assert dnf_state._basearch(blank, 4) is None
 
 
 def test_machine():
@@ -1891,6 +2020,10 @@ def test_read_whole():
     assert not dnf_state.read_whole("repomd", REPOMD[:-12])
     assert dnf_state.read_whole("metalink", METALINK)
     assert dnf_state.read_whole("metalink", "<metalink/>")
+    # No repomd.xml entry in a body cut before its end: it may be to come.
+    assert not dnf_state.read_whole("metalink", METALINK[:160], whole=False)
+    assert not dnf_state.read_whole("metalink", METALINK[:177], whole=False)
+    assert dnf_state.read_whole("metalink", "<metalink/>", whole=True)
     # Cut inside the alternates: the first alternate would read as current.
     cut = METALINK.partition("<mm0:timestamp>1797400000")[0]
     assert not dnf_state.read_whole("metalink", cut.replace("1797572565", "", 1))
@@ -2112,7 +2245,8 @@ def fetches(monkeypatch):
             answer = answer.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        # (status, headers, body) reads as a body the fetch read whole.
+        return answer if len(answer) == 4 else (*answer, True)
 
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
     return answers, seen
@@ -2137,6 +2271,79 @@ def test_check_answers(fetches):
     answers["https://h/m"] = (200, {}, METALINK.encode())
     result = dnf_state.check_repository(target(url="https://h/m", kind="metalink"), NOW)
     assert result["alternate_dates"] == ["2026-12-17T09:33:20Z", "2026-12-16T05:46:40Z"]
+
+
+@pytest.mark.parametrize(
+    "run_left,whole,outcome,reason",
+    [
+        # The run's remainder cut the body: the run's time, not the
+        # repository's (as apt).
+        (5, False, "skipped", "budget"),
+        # The check's own 10 s cut it, or it ended there: the repository's.
+        (30, False, "rejected", "truncated"),
+        (5, True, "rejected", "truncated"),
+    ],
+)
+def test_check_a_body_the_run_cut(
+    fetches, monkeypatch, run_left, whole, outcome, reason
+):
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    answers["https://h/r/repodata/repomd.xml"] = (
+        200,
+        {},
+        REPOMD.encode()[:-20],
+        whole,
+    )
+    result = dnf_state.check_repository(target(), NOW, 1000.0 + run_left)
+    assert (result["outcome"], result["reason"]) == (outcome, reason)
+
+
+@pytest.mark.parametrize(
+    "run_left,whole,outcome,reason",
+    [
+        # Cut before its repomd.xml entry: never the repository's no_date.
+        (5, False, "skipped", "budget"),
+        (30, False, "rejected", "truncated"),
+        # Read to its end without one: the metalink names no date.
+        (5, True, "rejected", "no_date"),
+    ],
+)
+def test_check_a_metalink_cut_before_its_entry(
+    fetches, monkeypatch, run_left, whole, outcome, reason
+):
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    answers["https://h/m"] = (200, {}, METALINK.encode()[:160], whole)
+    result = dnf_state.check_repository(
+        target(url="https://h/m", kind="metalink"), NOW, 1000.0 + run_left
+    )
+    assert (result["outcome"], result["reason"]) == (outcome, reason)
+
+
+def test_check_a_metalink_cut_after_its_entry(fetches, monkeypatch):
+    # Cut after the repomd.xml entry ends (in the mirror list that follows):
+    # what the check reads is whole, the cut does not matter.
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    answers, _ = fetches
+    cut = METALINK.encode()[: METALINK.index("</file>") + len("</file>") + 3]
+    answers["https://h/m"] = (200, {}, cut, False)
+    result = dnf_state.check_repository(
+        target(url="https://h/m", kind="metalink"), NOW, 1000.0 + 5
+    )
+    assert result["outcome"] == "answered"
+
+
+def test_check_a_body_the_cap_cut(fetches, monkeypatch):
+    # Cut at the cap while the run's remainder is the check's deadline: the
+    # cap cut it, the repository's (rejected), never the run's time.
+    monkeypatch.setattr(dnf_state.time, "monotonic", lambda: 1000.0)
+    body = REPOMD.encode()[:-20]
+    monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", len(body))
+    answers, _ = fetches
+    answers["https://h/r/repodata/repomd.xml"] = (200, {}, body, False)
+    result = dnf_state.check_repository(target(), NOW, 1000.0 + 5)
+    assert (result["outcome"], result["reason"]) == ("rejected", "truncated")
 
 
 @pytest.mark.parametrize(
