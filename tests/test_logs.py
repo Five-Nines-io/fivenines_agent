@@ -6,6 +6,7 @@ seam. No real journald is touched.
 """
 
 import json
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -494,7 +495,7 @@ def test_redact_blob_rule_runs_before_email_rule():
         # Cut before its closing quote, or after a backslash.
         ('{"authorization":"Wq4 zRt8', "zRt8"),
         ('{"passwd":"Ab1 Cd2\\', "Cd2"),
-        ('{"key": "AQBzZXRlY3JldGtleWV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4"),
+        ('{"key": "AQBzZXRlY3JldGtleWV4YW1wV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4YW1wV4"),
         # A backslash before a newline is an escape like any other: the value
         # goes on to its closing quote.
         ('password="s3cr3t\\\nnext line', "s3cr3t"),
@@ -612,10 +613,11 @@ def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token
         # A quote followed by a blank, a separator or the end opens no value.
         ('msg="missing password:" error=EIO', 'msg="missing password:" error=EIO'),
         ('{"m": "bad token", "e": 1}', '{"m": "bad token", "e": 1}'),
-        # An escaped backslash before a closing quote is no escaped quote.
-        ('token="abc\\\\" error=EIO', "token=[REDACTED] error=EIO"),
-        # A label inside a quoted value is part of the value.
-        ('token="token:sample" error=expired', "token=[REDACTED] error=expired"),
+        # A key inside a quoted value ends it, and is read with its own value.
+        (
+            'token="token:sample" error=expired',
+            'token=[REDACTED]token=[REDACTED]" error=expired',
+        ),
         # `)` and `|` end a field too.
         (
             '    input("Password:")\nEOFError',
@@ -635,7 +637,6 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
     "text, other",
     [
         ('msg="missing password:" error=EIO', 'msg="missing password:" error=EBUSY'),
-        ('token="abc\\\\" error=EIO', 'token="abc\\\\" error=EBUSY'),
         ('input("Password:")\nEOFError', 'input("Password:")\nKeyboardInterrupt'),
         ('level=error|token="x"|error=EIO', 'level=error|token="x"|error=EBUSY'),
         ('{"unexpected token": "identifier"}', '{"unexpected token": "operator"}'),
@@ -647,12 +648,33 @@ def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other
     assert fingerprint(text) != fingerprint(other)
 
 
-def test_redact_gives_a_value_holding_a_label_one_fingerprint():
-    from fivenines_agent.logs import fingerprint
+def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
+    """A literal backslash ending a value cannot be told from the escaped
+    quote of a JSON document inside a Python repr (`left\\\\" right`), so the
+    value runs on: over-redaction is the safe side."""
+    assert redact('token="abc\\\\" error=EIO') == "token=[REDACTED]"
+    out = redact(repr({"msg": json.dumps({"password": 'left" right'})}))
+    assert "right" not in out
 
-    assert fingerprint('token="token:sample" error=expired') == fingerprint(
-        'token="sample" error=expired'
-    )
+
+@pytest.mark.parametrize(
+    "text, values",
+    [
+        # The next key's opening quote does not close the value before it.
+        ('token="abc\\\\"|password="alpha,beta"', ["alpha", "beta"]),
+        ('pwd="a \\password="Sv4Lp9Wd', ["Sv4Lp9Wd"]),
+        # After a quoted key, a quote always opens the value.
+        ('{"password":" sample value"}', ["sample", "value"]),
+        ('{"password":", sample value"}', ["sample", "value"]),
+        # The cephx rule runs first: the value before it does not take its
+        # `key:` label along.
+        ('"secret\\"=,key: AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRlY3JldGtleWV4YW1w"]),
+    ],
+)
+def test_redact_masks_every_value_main_masked(text, values):
+    out = redact(text)
+    for value in values:
+        assert value not in out
 
 
 @pytest.mark.parametrize(
@@ -705,3 +727,90 @@ def test_redact_stays_linear_on_quoted_keys(text):
     start = time_module.monotonic()
     redact(text)
     assert time_module.monotonic() - start < 2
+
+
+# The generic and cephx rules as they were before quoted keys were read, in
+# their order then: the differential test below checks the new rules never
+# show a word these masked.
+_PREVIOUS_GENERIC = (
+    re.compile(
+        r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+        r"access[_-]?key|authorization)\b\s*[=:]\s*\"?'?[^\s\"']+"
+    ),
+    r"\1=[REDACTED]",
+)
+_PREVIOUS_CEPHX = (
+    re.compile(r"(?i)\bkey\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20,}={0,2}"),
+    "key=[REDACTED]",
+)
+
+
+def _previous_redact(text):
+    rules = []
+    for pattern, replacement in logs._REDACTIONS:
+        if pattern.pattern.startswith(r"(?i)\bkey\b"):
+            continue
+        if replacement == r"\1=[REDACTED]":
+            rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
+            continue
+        rules.append((pattern, replacement))
+    assert len(rules) == len(logs._REDACTIONS)
+    for pattern, replacement in rules:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def test_redact_never_shows_a_word_the_previous_rules_masked():
+    """Seeded differential test: random texts of labels (bare and quoted),
+    quotes, backslash runs, separators and marker words; every marker the
+    previous rules masked stays masked."""
+    import random
+
+    rng = random.Random(11)
+    labels = ["password", "token", "pwd", "secret", "Token", "api_key", "key"]
+    quotes = ['"', "'", '\\"', '\\\\\\"']
+    frags = [
+        "=",
+        ":",
+        ": ",
+        '"',
+        "'",
+        "\\",
+        "\\\\",
+        "\\\\\\",
+        " ",
+        ",",
+        "{",
+        "}",
+        "\n",
+        "x",
+        "msg",
+        "\\t",
+        "\\n",
+        ")",
+        "|",
+        "(",
+        "[",
+        "]",
+        ";",
+    ]
+    for _ in range(20000):
+        parts = []
+        for k in range(rng.randint(3, 22)):
+            r = rng.random()
+            if r < 0.22:
+                parts.append("S%dQ" % k)
+            elif r < 0.25:
+                parts.append("AQ%dBzZXRlY3JldGtleWV4" % k)
+            elif r < 0.42:
+                parts.append(rng.choice(labels))
+            elif r < 0.48:
+                parts.append(
+                    rng.choice(quotes) + rng.choice(labels) + rng.choice(quotes)
+                )
+            else:
+                parts.append(rng.choice(frags))
+        text = "".join(parts)
+        before, after = _previous_redact(text), redact(text)
+        for word in re.findall(r"S\d+Q|AQ\d+BzZXRlY3JldGtleWV4", text):
+            assert word in before or word not in after, text

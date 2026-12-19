@@ -45,53 +45,43 @@ _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
 # The labels of the generic secret assignment, and what may stand between a
-# label and its value: the label's closing quote behind any backslashes,
-# blanks (also the escaped \t \n \r of a nested JSON document, when no
-# letter follows), then `=` or `:`.
+# label and its value: blanks (also the escaped \t \n \r of a nested JSON
+# document, when no letter follows), then `=` or `:`.
 _CREDENTIAL_LABELS = (
     r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
     r"authorization"
 )
 _BLANKS = r"(?:\s|\\+[tnr](?!\w))*"
+# A key in quotes: its opening quote right before the label (so
+# `"unexpected token": ...` is no key), its closing quote behind any
+# backslashes (JSON quoted once or more).
+_QUOTED_KEY = r"(?<=[\"'])(?:" + _CREDENTIAL_LABELS + r")\b\\*[\"']"
+_BARE_KEY = r"(?:" + _CREDENTIAL_LABELS + r")\b"
 _LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
-# A bare value stops before the next credential label and its separator
-# (`password"=token: ...`), which keeps its own value masked.
-_NEXT_CREDENTIAL = r"(?=\b(?:" + _CREDENTIAL_LABELS + r")\b" + _LABEL_SEPARATOR + ")"
-# What ends a field after a closing quote: a value never opens on a quote
-# followed by one of them (or a blank, or the end), and what is glued to a
-# closing quote stops there (`level=error|token="x"|error=EIO`).
-_FIELD_ENDS = r",;})\]|"
-_OPENS = r"(?![\s" + _FIELD_ENDS + r"]|\Z)"
-# The label, captured as group 1 by a lookahead, then read either quoted (its
-# opening quote right before it, so `"unexpected token": ...` is no key) and
-# closed behind any backslashes, or bare.
-_LABEL = (
-    r"\b(?=("
-    + _CREDENTIAL_LABELS
-    + r")\b)(?:(?<=[\"'])(?:"
-    + _CREDENTIAL_LABELS
-    + r")\b\\*[\"']|(?:"
-    + _CREDENTIAL_LABELS
-    + r")\b)"
-)
+# Where the rule's own key starts: a value stops before it, so every label
+# the rule would read is read (a value that took it could close on the
+# label's own opening quote and show its value), and keeps its value masked.
+_NEXT_CREDENTIAL = r"(?=\b(?:" + _QUOTED_KEY + "|" + _BARE_KEY + ")" + _BLANKS + "[=:])"
+# After a bare key, a quote that a blank, a field separator or the text's end
+# follows opens no value: it closes a string around the label (`msg="missing
+# password:" error=EIO`, `input("Password:")`), and read as an opening quote
+# it would take the rest of the text with it. It is then read as before, as
+# the start of a bare value. After a quoted key a quote always opens one.
+_OPENS = r"(?![\s,;})\]|]|\Z)"
 
 
-def _quoted_value(quote, run):
+def _quoted_value(quote, run, opens=""):
     """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
-    included, up to its closing quote or the text's end. A quote that a
-    blank, `,`, `;`, `}`, `]` or the text's end follows opens no value
-    (`_OPENS`): it closes the string around the label (`msg="missing
-    password:" error=EIO`), and read as an opening quote it would take the
-    rest of the text with it.
+    included, up to its closing quote, the next key (`_NEXT_CREDENTIAL`) or
+    the text's end. `opens` is what must follow the opening quote.
 
     Opened with a bare quote, it closes on a bare quote that no backslash
-    precedes, or on one after an even run of backslashes (a literal
-    backslash ending the value) when a blank, `,`, `;`, `}`, `]` or the
-    text's end follows (`literal`). Any other run of backslashes and the
-    character after it, a quote or a newline included, is one escape: a
-    value written twice with different escapes (a JSON document inside a
-    Python repr: `\\\\"` inside the value) cannot be told from a literal
-    backslash, and that over-redaction is the safe side.
+    precedes: a run of backslashes and the character after it, a quote or a
+    newline included, is read as one escape whatever the run's length, since
+    a value written twice with different escapes (a JSON document inside a
+    Python repr: `\\\\"`) cannot be told from a literal backslash; that
+    over-redaction is the safe side. An escape never takes the first letter
+    of the next key.
 
     Opened with a run of N backslashes and a quote (JSON quoted inside a
     string: N = 1, quoted twice: N = 3, ...), it closes on a quote after a
@@ -100,21 +90,35 @@ def _quoted_value(quote, run):
     another length: 3 or 5 at N = 1); also on a bare quote (the enclosing
     string's end). Each run is read whole (it stops before a non-backslash),
     so its length is compared once. `run` names the group holding the
-    opening run (one name per quote: the rule holds both).
+    opening run (one name per quote and key form: the rule holds four).
 
     Neither branch can fail once opened (a dangling backslash ends at the
     text's end too), so the rule never rescans and stays linear on the
     watchdog-bounded loop.
     """
     q = quote
+    stop = _NEXT_CREDENTIAL
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
-    literal = rf"(?:\\\\)+{q}(?=[\s,;}}\]]|\Z)"
     return (
-        rf"(?P<{run}>\\+){q}{_OPENS}"
-        rf"(?:[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
-        rf"(?:{closing}|{q}|\\*\Z)"
-        rf"|{q}{_OPENS}(?:[^{q}\\]|(?!{literal})\\+(?:[^\\]|\Z))*"
-        rf"(?:{q}|{literal}|\Z)"
+        rf"(?P<{run}>\\+){q}{opens}"
+        rf"(?:(?!{stop})[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
+        rf"(?:{closing}|{q}|{stop}|\\*\Z)"
+        rf"|{q}{opens}(?:(?!{stop})[^{q}\\]|\\+(?:(?!{stop})[^\\]|{stop}|\Z))*"
+        rf"(?:{q}|{stop}|\Z)"
+    )
+
+
+def _value(opens, suffix):
+    """A quoted value (both quotes), else a bare one, as before, after at
+    most one quote, up to a blank or a quote and before the next key."""
+    return (
+        r"(?:"
+        + _quoted_value('"', "dq" + suffix, opens)
+        + "|"
+        + _quoted_value("'", "sq" + suffix, opens)
+        + r"|[\"']?(?:(?!"
+        + _NEXT_CREDENTIAL
+        + r")[^\s\"'])+)"
     )
 
 
@@ -142,46 +146,42 @@ _REDACTIONS = [
     # load-bearing: without it, `\w+://` re-tries the scheme match at every
     # offset of a long token (quadratic); with it, only at word starts.
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
-    # generic secret assignment: key=value / key: value, the key also quoted
-    # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
-    # inside a string; see _LABEL). A quoted value goes WHOLE (see _quoted_value), with
-    # what is glued to its closing quote up to a blank, a quote or a field
-    # separator (`'pwd='S7Q`: that quote closed nothing), a bare one (after a
-    # quote that opens no value, as before) up to a blank or a quote; both
-    # stop before the next credential label and its separator
-    # (_NEXT_CREDENTIAL).
-    (
-        re.compile(
-            r"(?i)"
-            + _LABEL
-            + _BLANKS
-            + "[=:]"
-            + _BLANKS
-            + r"(?:(?:"
-            + _quoted_value('"', "dq")
-            + "|"
-            + _quoted_value("'", "sq")
-            + r")(?:(?!"
-            + _NEXT_CREDENTIAL
-            + r")[^\s\"'"
-            + _FIELD_ENDS
-            + r"])*"
-            + r"|[\"']?(?:(?!"
-            + _NEXT_CREDENTIAL
-            + r")[^\s\"'])+)"
-        ),
-        r"\1=[REDACTED]",
-    ),
     # cephx keyring material: `key = AQ...` / `key: AQ...`, the key also
     # quoted (`"key": "AQ..."`). A bare "key" label is too common for the
-    # generic rule above, so this one additionally requires a base64-looking
+    # generic rule below, so this one additionally requires a base64-looking
     # value (>=20 chars) -- the shape ceph writes in keyrings and quotes into
-    # its own parse errors.
+    # its own parse errors. Before the generic rule, whose value would
+    # otherwise take its `key:` label along (`"secret\"=,key: AQ...`).
     (
         re.compile(
             r"(?i)\bkey\b" + _LABEL_SEPARATOR + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
         ),
         "key=[REDACTED]",
+    ),
+    # generic secret assignment: key=value / key: value, the key also quoted
+    # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
+    # inside a string; see _QUOTED_KEY). The label is group 1, captured by a
+    # lookahead. A quoted value goes WHOLE (see _quoted_value), a bare one up
+    # to a blank or a quote; both stop before the next key (_NEXT_CREDENTIAL).
+    (
+        re.compile(
+            r"(?i)\b(?=("
+            + _CREDENTIAL_LABELS
+            + r")\b)(?:"
+            + _QUOTED_KEY
+            + _BLANKS
+            + "[=:]"
+            + _BLANKS
+            + _value("", "_quoted")
+            + "|"
+            + _BARE_KEY
+            + _BLANKS
+            + "[=:]"
+            + _BLANKS
+            + _value(_OPENS, "")
+            + ")"
+        ),
+        r"\1=[REDACTED]",
     ),
     (
         re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
