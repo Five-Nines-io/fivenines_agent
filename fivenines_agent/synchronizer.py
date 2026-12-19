@@ -17,7 +17,8 @@ from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
-from fivenines_agent.scrub import log_safe
+from fivenines_agent.logs import redact
+from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.state_file import replace_file
 
 # gzip level for every POST body. The library default (9) is the slowest
@@ -236,24 +237,35 @@ def _body_excerpt(body, complete=True, secret=None):
 
     A proxy or CDN error page is KBs of HTML, and the body may echo anything
     sent to it: logged whole on every attempt of every send, it filled the
-    journal one physical line per line of HTML, unredacted (#288). Redacted
-    BEFORE it is cut, so a credential across the cut is still recognised;
-    quotes are dropped first so a JSON `"token": "..."` reads as the
-    `token: ...` redact() knows; *secret* (the agent's own token) is removed
-    whatever labels it. *complete* is False when only part of the body was
-    read.
+    journal one physical line per line of HTML, unredacted (#288). *secret*
+    (the token the request carried) is removed whatever labels it; whitespace
+    runs are collapsed first, so an indented page still shows text; the text
+    is redacted as it is, then again once quotes and backslashes are dropped,
+    so a JSON `"token": "..."` (escaped or not) reads as the `token: ...`
+    redact() knows without breaking a connection string the first pass
+    recognises; only then is it cut, so a credential across the cut is still
+    caught. *complete* is False when only part of the body was read.
     """
     text = body[:ERROR_BODY_SCAN].decode("utf-8", errors="replace")
     if secret:
         text = text.replace(secret, "[REDACTED]")
-    text = text.replace('"', " ").replace("'", " ")
+    text = " ".join(text.split())
+    clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
+    text = redact(text[:ERROR_PRE_REDACT_MAX_LEN])
+    for quote in ("\\", '"', "'"):
+        text = text.replace(quote, " ")
     excerpt = " ".join(log_safe(text).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
         if len(body) > ERROR_BODY_SCAN or not complete:
             return f"(no text in its first {ERROR_BODY_SCAN} bytes, {size})"
         return "(empty body)"
-    if len(excerpt) > ERROR_BODY_EXCERPT or len(body) > ERROR_BODY_SCAN or not complete:
+    if (
+        len(excerpt) > ERROR_BODY_EXCERPT
+        or clipped
+        or len(body) > ERROR_BODY_SCAN
+        or not complete
+    ):
         excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({size})"
     return excerpt
 
@@ -391,11 +403,15 @@ class Synchronizer(Thread):
             with debug("gzip_compress") as d:
                 compressed_data = gzip.compress(json_data, compresslevel=GZIP_LEVEL)
                 d.result = f"{len(json_data)} -> {len(compressed_data)} bytes ({100 - len(compressed_data) * 100 // len(json_data)}% reduction)"
+        # The token this request carries, read once: another thread may swap
+        # self.token meanwhile, and an error body echoing it must be scrubbed
+        # of this one (#288).
+        token = self.token
         headers = {
             "Content-Type": "application/json",
             "Content-Encoding": "gzip",
             "Content-Length": str(len(compressed_data)),
-            "Authorization": f"Bearer {self.token}",
+            "Authorization": f"Bearer {token}",
         }
 
         # The class of this request's last failure, read by send_metrics.
@@ -457,9 +473,16 @@ class Synchronizer(Thread):
                     return json.loads(body.decode("utf-8"))
                 else:
                     drained = res.isclosed()
+                    # A body that ends at the connection's close is not
+                    # drained (isclosed() stays false) but was read whole
+                    # when the read came back short.
+                    complete = drained or (
+                        res.length is None
+                        and not res.chunked
+                        and len(body) <= ERROR_BODY_READ_MAX
+                    )
                     raise _HTTPStatusError(
-                        f"HTTP {res.status}: "
-                        f"{_body_excerpt(body, drained, self.token)}",
+                        f"HTTP {res.status}: {_body_excerpt(body, complete, token)}",
                         drained,
                     )
             except Exception as e:
@@ -693,9 +716,11 @@ class Synchronizer(Thread):
             resolver = DNSResolver(hostname)
             ssl_context = _get_ssl_context()
 
-            # Whether an address the resolver gave failed to connect or
-            # complete TLS: its answers are then forgotten (#283).
-            address_failed = False
+            # The resolvers whose address failed to connect or complete TLS:
+            # their answers are then forgotten (#283). Each is the one that
+            # gave that family's answer: another thread may replace the
+            # module resolver between the two families.
+            failed_resolvers = []
             # Try IPv4 first, then fallback to IPv6
             for record_type, af in [("A", socket.AF_INET), ("AAAA", socket.AF_INET6)]:
                 sock = None
@@ -730,12 +755,12 @@ class Synchronizer(Thread):
                     # rebuild through this function's intended path.
                     conn.auto_open = 0
                     log(f"Connected via {record_type} ({api_ip})", "debug")
-                    if address_failed:
-                        forget_after_connect_failure(hostname, resolver.used)
+                    for failed in failed_resolvers:
+                        forget_after_connect_failure(hostname, failed)
                     return conn
                 except Exception as e:
                     if api_ip is not None:
-                        address_failed = True
+                        failed_resolvers.append(resolver.used)
                     # Close the half-open socket rather than leaving the fd to
                     # the GC: a failed connect/wrap per attempt per retry adds
                     # up during a long API outage.
@@ -747,8 +772,8 @@ class Synchronizer(Thread):
                     log(f"Failed to connect via {record_type}: {e}", "debug")
                     continue
 
-            if address_failed:
-                forget_after_connect_failure(hostname, resolver.used)
+            for failed in failed_resolvers:
+                forget_after_connect_failure(hostname, failed)
             log(
                 f"Could not connect to API host: {hostname} (tried IPv4 and IPv6)",
                 "error",

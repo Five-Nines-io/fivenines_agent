@@ -1,3 +1,5 @@
+import threading
+
 import dns.exception
 import dns.resolver
 
@@ -11,15 +13,22 @@ from fivenines_agent.debug import log
 # Forgotten after any failure (_forget_resolver), so the next lookup re-reads
 # the system's DNS servers instead of keeping a snapshot that may be wrong.
 _resolver = None
+# Held to publish a new resolver and to clear one only if it is still current
+# (forget_after_connect_failure), so neither drops a resolver another thread
+# just built.
+_resolver_lock = threading.Lock()
 
 
 def _get_resolver():
     global _resolver
     resolver = _resolver
     if resolver is None:
-        resolver = dns.resolver.Resolver()
-        resolver.cache = dns.resolver.Cache()
-        _resolver = resolver
+        with _resolver_lock:
+            resolver = _resolver
+            if resolver is None:
+                resolver = dns.resolver.Resolver()
+                resolver.cache = dns.resolver.Cache()
+                _resolver = resolver
     # The local, never the global again: the synchronizer, collection and
     # uploader threads share it, and another thread's _forget_resolver() may
     # have reset it since the check.
@@ -67,15 +76,15 @@ def forget_after_connect_failure(host, resolver=None):
 
     *resolver* is the one that gave the address (DNSResolver.used): a newer
     one, built after another thread forgot it, is kept, so a late failure on
-    a stale answer never throws away the lookup that recovered. (Read then
-    cleared without a lock: at worst a resolver built in between is dropped,
-    one more lookup.)
+    a stale answer never throws away the lookup that recovered (checked and
+    cleared under _resolver_lock).
     """
     global _resolver
-    if resolver is not None and _resolver is not resolver:
-        return
+    with _resolver_lock:
+        if resolver is not None and _resolver is not resolver:
+            return
+        _resolver = None
     log(f"Forgetting the DNS answers for {host} after a failed connect", "debug")
-    _resolver = None
 
 
 class DNSResolver:

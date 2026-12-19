@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 from threading import Event
@@ -181,6 +182,25 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
             True,
             "x " * 90 + "postgres://user:[RED... (208 bytes)",
         ),
+        # Redacted before the quotes are dropped: a connection string whose
+        # user holds an apostrophe still loses its password.
+        (b"postgres://o'neil:hunter2@db/x", True, "postgres://o neil:[REDACTED]@db/x"),
+        # Escaped JSON inside JSON: backslashes are dropped too.
+        (
+            b'{"msg":"{\\"password\\":\\"hunter2\\"}"}',
+            True,
+            "{ msg : { password=[REDACTED] } }",
+        ),
+        # Whitespace is collapsed before log_safe's caps: an indented page
+        # still shows its text (whole here: nothing was cut).
+        (b" " * 3000 + b"Backend down", True, "Backend down"),
+        (
+            b"ok" + b" " * 2998 + b"Backend down",
+            True,
+            "ok Backend down",
+        ),
+        # Longer than redact()'s bound, short once redacted: still marked cut.
+        (b"A" * 2500, True, "[REDACTED_BLOB]... (2500 bytes)"),
     ],
     ids=[
         "empty",
@@ -195,6 +215,11 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "json-key",
         "own-token",
         "across-the-cut",
+        "apostrophe-user",
+        "escaped-json",
+        "leading-blanks",
+        "inner-blanks",
+        "clipped-before-redact",
     ],
 )
 def test_error_body_excerpt_shapes(body, complete, shown):
@@ -234,6 +259,110 @@ def test_an_error_body_is_read_bounded_and_an_undrained_connection_dropped(
         conn.close.assert_called_once_with()
     assert _attempt_lines(mock_log)[0].endswith("... (over 80000 bytes)")
     assert sync._conn_local.failure == "answer"
+
+
+@patch.object(Synchronizer, "get_conn")
+def test_the_excerpt_drops_the_token_the_request_carried(mock_get_conn):
+    """Another thread may swap the token while the request is in flight (the
+    collection loop's config fetch): the body echoing the token the request
+    carried must still be scrubbed of it."""
+    old, new = "11111111-2222-3333-4444-555555555555", "new-token"
+    conn = _error_conn(401, f"bad bearer {old}".encode())
+    sync = make_synchronizer()
+    sync.token = old
+    sync.config["request_options"]["retry"] = 1
+
+    def swap(*args, **kwargs):
+        sync.token = new
+
+    conn.request.side_effect = swap
+    mock_get_conn.return_value = conn
+    with patch.object(synchronizer_module, "log") as mock_log:
+        assert sync._post("/collect", {"data": 1}) is None
+    (line,) = _attempt_lines(mock_log)
+    assert old not in line and line.endswith("HTTP 401: bad bearer [REDACTED]")
+
+
+@patch.object(Synchronizer, "get_conn")
+def test_a_body_ended_by_the_close_reads_whole_but_drops_the_connection(
+    mock_get_conn,
+):
+    conn = _error_conn(503, b"gone")
+    response = conn.getresponse.return_value
+    response.isclosed.return_value = False
+    response.length = None
+    response.chunked = False
+    mock_get_conn.return_value = conn
+    sync = make_synchronizer()
+    sync.config["request_options"]["retry"] = 1
+    with patch.object(synchronizer_module, "log") as mock_log:
+        assert sync._post("/collect", {"data": 1}) is None
+    assert _attempt_lines(mock_log)[0].endswith("HTTP 503: gone")
+    conn.close.assert_called_once_with()
+
+
+def _raw_http_conn(*responses):
+    """A real http.client connection over a socketpair whose peer has already
+    written *responses*: what _post reads is what http.client parses. (One
+    response per connection: http.client's buffered reader reads ahead.)"""
+    ours, theirs = socket.socketpair()
+    theirs.sendall(b"".join(responses))
+    theirs.shutdown(socket.SHUT_WR)
+    conn = http.client.HTTPConnection("api.fivenines.io", timeout=5)
+    conn.sock = ours
+    conn.auto_open = 0
+    return conn, theirs
+
+
+def _response(status, body, headers=b""):
+    return f"HTTP/1.1 {status} X\r\n".encode() + headers + b"\r\n" + body
+
+
+# Value: protects=the drained/undrained decision against the REAL
+# http.client: a Content-Length or chunked error body read whole keeps the
+# connection for the next attempt, one past ERROR_BODY_READ_MAX drops it;
+# fails_when=read(amt)/isclosed() do not mean what _post assumes;
+# why_new=the other tests force isclosed() on a MagicMock; seam=get_conn
+# returns a connection over a socketpair; no_claim=TLS, proxies.
+@pytest.mark.parametrize(
+    "first, kept",
+    [
+        (_response(503, b"down", b"Content-Length: 4\r\n"), True),
+        (
+            _response(
+                503, b"4\r\ndown\r\n0\r\n\r\n", b"Transfer-Encoding: chunked\r\n"
+            ),
+            True,
+        ),
+        (
+            _response(
+                502,
+                b"x" * (synchronizer_module.ERROR_BODY_READ_MAX + 10),
+                f"Content-Length: {synchronizer_module.ERROR_BODY_READ_MAX + 10}"
+                "\r\n".encode(),
+            ),
+            False,
+        ),
+    ],
+    ids=["content-length", "chunked", "over-the-read-cap"],
+)
+def test_error_bodies_through_the_real_http_client(first, kept):
+    conn, peer = _raw_http_conn(first)
+    sync = make_synchronizer()
+    sync.config["request_options"]["retry"] = 1
+    try:
+        with patch.object(Synchronizer, "get_conn", return_value=conn), patch.object(
+            synchronizer_module, "log"
+        ) as mock_log:
+            assert sync._post("/collect", b"x") is None
+        # Kept: cached for the next attempt, its socket open. Dropped: closed.
+        assert sync._has_cached_conn() is kept
+        assert (conn.sock is not None) is kept
+        assert "HTTP 5" in _attempt_lines(mock_log)[0]
+    finally:
+        peer.close()
+        if conn.sock is not None:
+            conn.sock.close()
 
 
 @patch.object(Synchronizer, "get_conn")
@@ -1334,6 +1463,48 @@ def test_get_conn_forgets_after_a_connect_timeout_too(mock_api_url):
     ):
         assert sync.get_conn() is None
     assert dns_resolver_module._resolver is None
+
+
+# Value: protects=the resolver forgotten after a failed family is the one
+# that gave ITS answer: when another thread replaced the module resolver
+# between the two families, the new one (which just connected) is kept;
+# fails_when=get_conn forgets whatever resolver the last lookup used;
+# why_new=review of #283; seam=dnspython's Resolver and socket.socket;
+# no_claim=real thread scheduling (the replacement is forced in connect).
+@patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
+def test_get_conn_forgets_only_the_resolver_that_gave_the_failed_address(
+    mock_api_url,
+):
+    sync = make_synchronizer()
+    built = []
+
+    def make(*args, **kwargs):
+        resolver = MagicMock()
+        resolver.resolve.side_effect = lambda host, rtype, lifetime=None: [
+            MagicMock(address="192.0.2.66" if rtype == "A" else "2001:db8::7")
+        ]
+        built.append(resolver)
+        return resolver
+
+    def sockets(*args, **kwargs):
+        sock = MagicMock()
+
+        def connect(address):
+            if address[0] == "192.0.2.66":
+                dns_resolver_module._resolver = None  # another thread forgot it
+                raise ConnectionRefusedError(111, "Connection refused")
+
+        sock.connect.side_effect = connect
+        return sock
+
+    with patch(
+        "fivenines_agent.dns_resolver.dns.resolver.Resolver", side_effect=make
+    ), patch("fivenines_agent.synchronizer.socket.socket", side_effect=sockets), patch(
+        "fivenines_agent.synchronizer._get_ssl_context"
+    ):
+        assert sync.get_conn() is not None
+    assert len(built) == 2
+    assert dns_resolver_module._resolver is built[1]
 
 
 @patch("fivenines_agent.synchronizer.api_url", return_value="api.fivenines.io")
