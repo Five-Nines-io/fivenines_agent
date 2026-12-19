@@ -617,25 +617,25 @@ echo "=== an installer gone during the switch's stop, the lock taken meanwhile =
 # another run takes the lock: the orphaned run moves nothing and starts
 # nothing (the holder owns the installation), and the next run reconciles.
 cp "$INST/stop.sh" "$SBX/stop.sh.saved"
-{ printf 'sleep 4\n'; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
+rm -f "$SBX/stop.entered"
+{ printf ': > "%s"\nsleep 4\n' "$SBX/stop.entered"; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
 cat > "$SBX/holder2.sh" << 'EOF'
 ln -s "$$:$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)" "$1/updater.lock" || exit 1
 sh "$1/fivenines_updater.sh" --install-tarball "$2" --lock-held --version 1.45.3 > "$3" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$4"
 h_i=0
-while [ "$h_i" -lt 240 ] && ! grep -q '^phase=switching' "$1/updater/journal" 2> /dev/null; do
+# Inside stop.sh's 4 seconds, which the run does not interrupt.
+while [ "$h_i" -lt 240 ] && [ ! -e "$6" ]; do
     sleep 0.25
     h_i=$((h_i + 1))
 done
-# Inside stop.sh's 4 seconds, which the run does not interrupt.
-sleep 1
 rm -f "$1/updater.lock"
 # Another run's lock, at once.
 sleep 120 < /dev/null > /dev/null 2>&1 &
 ln -s "$!:$(sed 's/.*) //' "/proc/$!/stat" | cut -d' ' -f20)" "$1/updater.lock"
 printf '%s\n' "$!" > "$5"
 EOF
-timeout 120 sh "$SBX/holder2.sh" "$INST" "$MIRROR/r2/v1.45.3/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid" "$SBX/other.pid"
+timeout 120 sh "$SBX/holder2.sh" "$INST" "$MIRROR/r2/v1.45.3/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid" "$SBX/other.pid" "$SBX/stop.entered"
 ORPHAN=$(cat "$SBX/orphan.pid")
 OTHER=$(cat "$SBX/other.pid")
 o_i=0
@@ -645,12 +645,13 @@ while [ "$o_i" -lt 120 ] && kill -0 "$ORPHAN" 2> /dev/null; do
 done
 cp "$SBX/stop.sh.saved" "$INST/stop.sh"
 cp "$SBX/orphan.log" "$SBX/last.log"
-check "the orphaned run ends without moving current or starting an agent" "grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
+check "the orphaned run ends without moving current or starting an agent" "! kill -0 '$ORPHAN' 2> /dev/null && grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
 check "the other run's lock is untouched" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$OTHER' ]"
 kill "$OTHER" 2> /dev/null
 rm -f "$INST/updater.lock"
 run_updater
-check "the next run closes the switch as interrupted and starts 1.45.2, one agent" "live_is 1.45.2 && [ \"\$(status_of last_reason)\" = interrupted ]"
+rc=$?
+check "the next run closes the switch as interrupted and starts 1.45.2, one agent" "[ $rc -eq 0 ] && live_is 1.45.2 && [ \"\$(status_of last_reason)\" = interrupted ] && ! grep -q '^finished=0' '$INST/updater/journal'"
 
 echo "=== a manual update through the installer ==="
 publish_latest 1.46.0

@@ -1021,12 +1021,12 @@ installer puts the same updater script at `~/.local/fivenines/fivenines_updater.
 and the agent starts it itself, in the background, when the server asks for
 another release (and hourly while an update is pending). No cron entry or
 timer is added. The updater checks the release as above, as your user,
-unpacks it under `~/.local/fivenines/releases/`, points
-`~/.local/fivenines/current` (which `start.sh` runs) at it, stops the agent
-with `stop.sh`, starts the new one with `start.sh`, and puts the previous
-release back if the new one does not collect and send metrics. Its state and
-status are in `~/.local/fivenines/updater/`, its log in
-`~/.local/fivenines/updater.log`.
+unpacks it under `~/.local/fivenines/releases/`, stops the agent with
+`stop.sh`, points `~/.local/fivenines/current` (which `start.sh` runs) at
+the new release, starts it with `start.sh`, and judges it as above: if it
+crashes, or the fivenines API rejects what it sends, the previous release
+goes back. Its state and status are in `~/.local/fivenines/updater/`, its
+log in `~/.local/fivenines/updater.log`.
 
 To install with automatic updates turned off, pass `--no-auto-update` to
 `fivenines_setup_user.sh` or `fivenines_update_user.sh`. On an installed
