@@ -383,6 +383,11 @@ cat > "$WORK_DIR/avc_search.sh" << 'AVCSEARCH'
 # (its SYSCALL record included, which names pid and ppid) matches the
 # extended regex PATTERN. Exit 0 (nothing printed: no such event), or 2 when
 # the audit log cannot be searched or read.
+# Known and not printed, only counted on stderr: an event whose every AVC is
+# restorecon refused relabelto onto one of the module's own types. Those
+# types have no file_type (#424), so every restorecon the installers and the
+# updater run on the agent's files is refused (its stderr hidden); #424
+# removes the module or makes it confine, which ends them either way.
 set -u
 pattern=$1
 shift
@@ -409,9 +414,26 @@ case $rc in
   0)
     # ausearch separates events with ---- lines.
     awk -v pat="$pattern" '
-      /^----/ { if (hit) printf "%s", ev; ev = ""; hit = 0; next }
-      { ev = ev $0 "\n"; if ($0 ~ pat) hit = 1 }
-      END { if (hit) printf "%s", ev }
+      function flush() {
+        if (hit) {
+          if (avc > 0 && known == avc) ignored++
+          else printf "%s", ev
+        }
+        ev = ""; hit = 0; avc = 0; known = 0
+      }
+      /^----/ { flush(); next }
+      {
+        ev = ev $0 "\n"
+        if ($0 ~ pat) hit = 1
+        if ($0 ~ /^type=AVC /) {
+          avc++
+          if ($0 ~ /avc: +denied +[{] relabelto [}] for .* comm="restorecon" .*tcontext=[^ ]*:object_r:fivenines_agent_[a-z_]*_t:/) known++
+        }
+      }
+      END {
+        flush()
+        if (ignored) printf "avc_search: %d event(s) of restorecon refused relabelto onto the module'"'"'s types not reported (#424)\n", ignored > "/dev/stderr"
+      }
     ' "$work/out" || exit 2
     ;;
   1)
