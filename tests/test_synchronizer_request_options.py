@@ -85,7 +85,8 @@ def test_a_config_without_valid_request_options_keeps_sending(monkeypatch, serve
 # Value: protects=the per-field rules the founder set (#286): a value that is
 # absent, of another type, a bool, NaN/Infinity or outside its domain keeps
 # the current one; a value above its cap is brought down to the cap (10s,
-# 5 attempts, 10s), as the collection interval is capped at a day;
+# 5 attempts, 10s), as the collection interval is capped at a day, and a
+# timeout under 1s is brought up to 1s (no connect ends in time under it);
 # fails_when=a value Python's socket or Event.wait refuse is installed (no
 # connection, or OverflowError), NaN retry makes zero attempts, a huge retry
 # makes a send never end, or a too-large value is dropped instead of capped;
@@ -96,6 +97,11 @@ def test_a_config_without_valid_request_options_keeps_sending(monkeypatch, serve
     [
         ("timeout", 3, 3),
         ("timeout", 2.5, 2.5),
+        ("timeout", 1, 1),
+        ("timeout", 1.0, 1.0),
+        ("timeout", 0.5, 1),
+        ("timeout", 0.001, 1),
+        ("timeout", 5e-324, 1),
         ("timeout", 10, 10),
         ("timeout", 11, 10),
         ("timeout", 1e10, 10),
@@ -185,6 +191,17 @@ def test_a_refused_or_capped_value_is_logged_once_per_change(monkeypatch):
     assert serve(dict(bad)) == []
     assert serve({"timeout": 5, "retry": 3, "retry_interval": 0.5}) == []
     assert len(serve(dict(bad))) == 1
+    # A timeout too small to connect is raised to the floor, said once.
+    tiny = {"timeout": 0.001, "retry": 3, "retry_interval": 0.5}
+    lines = serve(tiny)
+    assert len(lines) == 1
+    assert "timeout=0.001 raised to 1" in lines[0]
+    assert serve(dict(tiny)) == []
+    assert sync.config["request_options"]["timeout"] == 1
+    # The floor itself is used as sent, unsaid.
+    for at_floor in (1, 1.0):
+        assert serve({"timeout": at_floor, "retry": 3, "retry_interval": 0.5}) == []
+        assert sync.config["request_options"]["timeout"] == at_floor
     lines = serve(None)
     assert lines == [
         "Synchronizer Error: the server's config request_options is not an "

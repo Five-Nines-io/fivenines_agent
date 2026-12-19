@@ -56,6 +56,12 @@ REQUEST_OPTIONS_DEFAULTS = {"timeout": 5, "retry": 3, "retry_interval": 5}
 # down to it, as the collection interval is capped at a day. Seconds for
 # timeout and retry_interval, attempts for retry. The server sends 5, 3, 0.5.
 REQUEST_OPTIONS_CAPS = {"timeout": 10, "retry": 5, "retry_interval": 10}
+# The smallest timeout the agent uses, in seconds; a smaller positive one is
+# brought up to it, like a larger one down to the cap (a founder decision):
+# a timeout that short can fail every fresh connect and TLS handshake to a
+# distant or loaded API, and a corrected config could then never arrive,
+# since only a successful send replaces the config.
+REQUEST_OPTIONS_FLOORS = {"timeout": 1}
 # The longest one send's retry ladder may take, in seconds of wall clock: no
 # attempt starts unless its timeout ends before it, and no backoff sleep
 # outlasts it. The synchronous sends of the collection loop (the config
@@ -91,6 +97,9 @@ def _request_option(name, value):
     cap = REQUEST_OPTIONS_CAPS[name]
     if value > cap:
         return cap, f"capped at {cap}"
+    floor = REQUEST_OPTIONS_FLOORS.get(name)
+    if floor is not None and value < floor:
+        return floor, f"raised to {floor}"
     return value, None
 
 
