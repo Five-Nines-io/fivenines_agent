@@ -408,10 +408,11 @@ try {
         # job's own), its output redirected, for at most 45 s; prints what
         # the process and Defender were doing after 15 s when it has not
         # ended by then.
-        function Probe([string]$Label, [string]$Exe, [hashtable]$Environment) {
+        function Probe([string]$Label, [string]$Exe, [hashtable]$Environment, [string]$Arguments = "--version", [switch]$Stdin) {
             $info = New-Object System.Diagnostics.ProcessStartInfo
             $info.FileName = $Exe
-            $info.Arguments = "--version"
+            $info.Arguments = $Arguments
+            $info.RedirectStandardInput = [bool]$Stdin
             $info.UseShellExecute = $false
             $info.CreateNoWindow = $true
             $info.RedirectStandardOutput = $true
@@ -423,6 +424,7 @@ try {
             }
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
             $p = [System.Diagnostics.Process]::Start($info)
+            if ($Stdin) { $p.StandardInput.Close() }
             $out = $p.StandardOutput.ReadToEndAsync()
             $err = $p.StandardError.ReadToEndAsync()
             if (-not $p.WaitForExit(15000)) {
@@ -457,13 +459,17 @@ try {
         } catch { Trace "defender: preferences unreadable ($($_.Exception.Message))" }
         $agents = @(Get-CimInstance Win32_Process -Filter "Name='fivenines-agent-windows-amd64.exe'" | ForEach-Object { "pid={0} parent={1} user={2:N1}s" -f $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7) })
         Trace ("the service's agent processes: {0}" -f ($agents -join "; "))
+        # What the service's agent wrote: whether it ever started here.
+        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData "fivenines_agent\logs") -File -ErrorAction SilentlyContinue)) {
+            Trace ("log {0} ({1} bytes): {2}" -f $file.Name, $file.Length, ((@(Get-Content -LiteralPath $file.FullName -Tail 6 -ErrorAction SilentlyContinue) -join " | ") -replace '[^\x20-\x7e|]', '?'))
+        }
+        foreach ($event in @(Get-WinEvent -FilterHashtable @{ LogName = "Application"; Level = 1, 2; StartTime = (Get-Date).AddHours(-2) } -MaxEvents 5 -ErrorAction SilentlyContinue)) {
+            Trace ("application event {0} {1}: {2}" -f $event.Id, $event.ProviderName, (($event.Message -split "`n")[0..2] -join " "))
+        }
+        Probe "cmd /c ver" (Join-Path ([Environment]::SystemDirectory) "cmd.exe") $null "/c ver"
+        Probe "whoami" (Join-Path ([Environment]::SystemDirectory) "whoami.exe") $null ""
         Probe "inherited environment" $installedExe $null
-        try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Trace "defender: realtime monitoring turned off"
-            Probe "inherited environment, realtime off" $installedExe $null
-        } catch { Trace "defender: realtime monitoring not turned off ($($_.Exception.Message))" }
-        try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { Trace "defender: realtime monitoring not turned back on" }
+        Probe "inherited environment, stdin redirected and closed" $installedExe $null -Stdin
         $cleared = @{}
         foreach ($name in @("SystemRoot", "SystemDrive", "windir", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "PATHEXT", "ComSpec")) {
             $value = [Environment]::GetEnvironmentVariable($name)
@@ -476,12 +482,22 @@ try {
         $cleared["TMP"] = $cleared["TEMP"]
         $cleared["CONFIG_DIR"] = Join-Path $Scratch "probe-config"
         Probe "cleared environment" $installedExe $cleared
-        $profiled = $cleared.Clone()
-        foreach ($name in @("USERPROFILE", "APPDATA", "LOCALAPPDATA", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "ALLUSERSPROFILE", "PUBLIC")) {
-            $value = [Environment]::GetEnvironmentVariable($name)
-            if ($value) { $profiled[$name] = $value }
-        }
-        Probe "cleared environment with the profile variables" $installedExe $profiled
+        # The updater's own context: a SYSTEM scheduled task, not a job.
+        $taskScript = Join-Path $Scratch "probe-task.ps1"
+        $taskOut = Join-Path $Scratch "probe-task.txt"
+        Set-Content -LiteralPath $taskScript -Encoding ASCII -Value @"
+`$watch = [System.Diagnostics.Stopwatch]::StartNew()
+`$p = Start-Process -FilePath '$installedExe' -ArgumentList '--version' -NoNewWindow -PassThru -RedirectStandardOutput '$taskOut.out' -RedirectStandardError '$taskOut.err'
+if (`$p.WaitForExit(45000)) { Set-Content -LiteralPath '$taskOut' -Value ("{0} ms, exit {1}" -f `$watch.ElapsedMilliseconds, `$p.ExitCode) } else { `$p.Kill(); Set-Content -LiteralPath '$taskOut' -Value 'killed after 45 s' }
+"@
+        try {
+            $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $taskScript)
+            Register-ScheduledTask -TaskName "fivenines-s13-probe" -Action $action -Principal (New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null
+            Start-ScheduledTask -TaskName "fivenines-s13-probe"
+            for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath $taskOut); $i++) { Start-Sleep -Seconds 2 }
+            Trace ("scheduled task as SYSTEM: {0}; stdout: {1}" -f ((Get-Content -LiteralPath $taskOut -ErrorAction SilentlyContinue) -join " "), ((Get-Content -LiteralPath "$taskOut.out" -ErrorAction SilentlyContinue) -join " "))
+        } catch { Trace "scheduled task probe failed: $($_.Exception.Message)" }
+        Unregister-ScheduledTask -TaskName "fivenines-s13-probe" -Confirm:$false -ErrorAction SilentlyContinue
         $SmokeTimeout = 90
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         try {
