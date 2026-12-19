@@ -8,7 +8,7 @@
     "updater": "systemd | openrc | user | windows; null only in an error block.",
     "updater_version": "X.Y.Z of the active (committed) updater, or null.",
     "enabled": "false when the operator turned auto-update off locally (I5), or in an error block: send no target.",
-    "last_run_age_s": "Whole seconds since the updater's last run, whatever it did; null when unknown or in the future (a clock step). A large value means the trigger is not firing.",
+    "last_run_age_s": "Whole seconds since the updater's last run, whatever it did; null when unknown or in the future (a clock step). A large value means the trigger is not firing, except for updater user, which runs only when the agent starts it.",
     "high_water": "Highest version ever committed on the host (A1), or null.",
     "on_disk": "Versions on disk that were committed healthy here, ascending, at most 8: with high_water, what the updater accepts at or below the high-water mark.",
     "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary, or null, never free text. Refused or failed before any switch: signature, hash, version_mismatch (the signed manifest, its digest, or its VERSION or the binary's --version against the target), check_imports, migration_hook (the release's --check-imports or its migration hook failed as the agent account: the release itself is broken), below_high_water, failed_before (a release older than one this host ran, or one that failed here, asked again without a new retry nonce), disk_space, download (the host or the mirrors, not the release). Rolled back after the switch: health_timeout, crash_loop, api_error (the API rejected the new version's payloads). Failed: interrupted (the updater died while switching; the previous release runs). Reserved for later updaters: needs_password, reboot_pending, disabled, locked. The agent ships any [a-z][a-z_]{0,31} word, so a reader must tolerate a word it does not know. age_s whole seconds since the attempt's last change.",
@@ -236,6 +236,29 @@
           "1.25.0"
         ],
         "last": null,
+        "error": null
+      }
+    },
+    "user_install": {
+      "description": "A user installation's updater (from the agent release that ships the user updater: the agent reads <install>/updater/status and starts the updater itself, when a request appears and at start-up while one is pending or a transaction is open; no timer). It runs only then, so last_run_age_s grows for days on a host with nothing to install: never read it as 'updater not running' for updater user. Targeted like systemd and openrc; a request it cannot take at once (another run holds the installation's lock) is left for the next start.",
+      "status_file": "updater=user\nupdater_version=1.25.0\nenabled=1\nlast_run=1765706400\nhigh_water=1.25.0\non_disk=1.24.7 1.25.0\nlast_version=1.25.0\nlast_from=1.24.7\nlast_result=installed\nlast_reason=\nlast_at=1765706340\n",
+      "payload": {
+        "updater": "user",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 259200,
+        "high_water": "1.25.0",
+        "on_disk": [
+          "1.24.7",
+          "1.25.0"
+        ],
+        "last": {
+          "version": "1.25.0",
+          "from": "1.24.7",
+          "result": "installed",
+          "reason": null,
+          "age_s": 259260
+        },
         "error": null
       }
     },
