@@ -647,11 +647,22 @@ def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other
     assert fingerprint(text) != fingerprint(other)
 
 
-def test_redact_reads_a_quote_a_blank_follows_after_a_bare_key_as_before():
-    """Known limit, unchanged: after a bare key, a quote that a blank follows
-    could close a string around the label as well as open a value."""
-    text = 'password=" leading space" user=alice'
-    assert redact(text) == _previous_redact(text) == text
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        # After a bare key, a quote that a blank or punctuation follows could
+        # close a string around the label as well as open a value.
+        ('password=" leading space" user=alice', "leading space"),
+        ('{"msg":"password=\\"!demo\\" failed"}', "!demo"),
+        # The generic rule takes the backslash of an escaped quote, which
+        # then closes the quoted value around it.
+        ('{"password":"prefix token=one\\"tail end"}', "tail end"),
+    ],
+)
+def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
+    """Known limits, unchanged: these words were shown before too."""
+    assert shown in _previous_redact(text)
+    assert shown in redact(text)
 
 
 def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
@@ -678,6 +689,11 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
         ('{"password":"abc token=one two three"}', ["one", "two", "three"]),
         # A path the cephx rule could read as base64 is the generic rule's.
         ("key=/production/service/token=Demo42", ["Demo42"]),
+        ('key=/production/service/token="Demo42"', ["Demo42"]),
+        # A key whose value opens with another quote does not end the value.
+        ('{"password":"prefix token=\'inner\' suffix"}', ["inner", "suffix"]),
+        # A quoted key's value in a list.
+        ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
         # After a quoted key, a quote always opens the value.
         ('{"password":" sample value"}', ["sample", "value"]),
         ('{"password":", sample value"}', ["sample", "value"]),
@@ -811,6 +827,8 @@ def test_redact_never_shows_a_word_the_previous_rules_masked():
         ".",
         "-",
         "[REDACTED]",
+        "/",
+        "/a/b/c/",
     ]
 
     def spell(word):
