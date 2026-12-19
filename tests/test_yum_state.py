@@ -1913,9 +1913,11 @@ def test_at_most_max_disabled_repositories_are_disabled(root, monkeypatch):
 
 
 # p3/outside-voice#5: an option with no value followed by an indented
-# continuation, which makes Python 3.11's RawConfigParser raise
-# AttributeError (#451).
+# continuation, which makes RawConfigParser raise AttributeError on Python
+# 3.10-3.12 (#451); 3.13 raises MultilineContinuationError, a
+# configparser.Error.
 CRASHING_INI = "[x]\nfoo\n  bar\n"
+INI_RAISES = sys.version_info < (3, 13)
 
 
 def test_a_repo_file_the_parser_raises_on_cuts_the_list(root, monkeypatch):
@@ -1942,14 +1944,37 @@ def test_a_plugin_conf_the_parser_raises_on_is_unknown(root, monkeypatch):
     assert payload["subscription"]["plugin_enabled"] is None
 
 
+@pytest.mark.skipif(not INI_RAISES, reason="Python 3.13+ parses it as an error")
 def test_dnf_s_ini_reads_are_unchanged_by_yum_s_guard(root):
-    """dnf byte for byte: its own reads still raise on that file (#451
-    decides dnf's behavior; update this test with it)."""
+    """dnf byte for byte: on Python 3.10-3.12 its own reads still raise on
+    that file (#451 decides dnf's behavior; update this test with it)."""
     put(root, "/etc/x.repo", CRASHING_INI)
     with pytest.raises(AttributeError):
         dnf_state._ini("/etc/x.repo")
     with pytest.raises(AttributeError):
         dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")
+    assert dnf_state._ini_or_none("/etc/x.repo") is None
+
+
+@pytest.mark.skipif(INI_RAISES, reason="Python 3.10-3.12 raise AttributeError")
+def test_dnf_s_ini_reads_that_file_as_unreadable_on_3_13(root):
+    """r51/outside-voice#8: Python 3.13 raises a configparser.Error there,
+    which dnf's _ini already reads as unreadable."""
+    put(root, "/etc/x.repo", CRASHING_INI)
+    assert dnf_state._ini("/etc/x.repo") is None
+    assert dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")[
+        "plugin_enabled"
+    ] is None
+    assert dnf_state._ini_or_none("/etc/x.repo") is None
+
+
+def test_ini_or_none_reads_any_parser_crash_as_unreadable(monkeypatch):
+    """The guard itself, on every Python: whatever _ini raises reads None."""
+
+    def crash(path):
+        raise AttributeError("x")
+
+    monkeypatch.setattr(dnf_state, "_ini", crash)
     assert dnf_state._ini_or_none("/etc/x.repo") is None
 
 
