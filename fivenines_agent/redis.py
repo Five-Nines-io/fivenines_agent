@@ -13,11 +13,9 @@ from fivenines_agent.debug import debug, log
 _MAX_REPLY_BYTES = 1024 * 1024
 _READ_DEADLINE_S = 5
 
-# The INFO reply is one RESP bulk string, "$<length>\r\n<text>\r\n", after
-# the AUTH reply when a password is set. INFO text never starts a line with
-# "$" (its lines are "key:value", "# Section" or blank), nor does a
-# simple-string or error reply.
-_BULK_HEADER = re.compile(rb"^\$(\d{1,10})\r\n", re.MULTILINE)
+# A RESP2 bulk string header: "$<length>\r\n". A length with more digits
+# than a 1 MB reply can hold, or a negative (nil) one, is no INFO reply.
+_BULK_HEADER = re.compile(rb"\$(\d{1,7})\r\n")
 
 
 def _resp_command(*args):
@@ -120,29 +118,57 @@ def _parse_nested(value):
     return result
 
 
-def _info_text(data):
-    """The INFO text of a reply read to its end, or None when it was cut.
+def _replies(data):
+    """The RESP2 replies in *data*, or None when it is not whole RESP.
 
-    A reply carrying the INFO bulk string yields that string, and None when
-    the connection closed before its announced length and the CRLF that
-    ends it arrived (Redis stopped mid-reply, and every key after the cut
-    would read as missing), or when that CRLF is not where the length says
-    (a length that does not match its string would cut a value short). A
-    reply without one (an error reply such as -NOAUTH, or a listener that is
-    not Redis) is read only when it ends with a newline, so a line that lost
-    its end is never parsed as a shorter value, nor the lines before it
-    shipped as a whole read.
+    Each reply is ("+" or "-", line) for a simple string or an error, or
+    ("$", text) for a bulk string read by its announced length and followed
+    by its CRLF. Anything else -- a reply cut before its end, a bulk string
+    whose CRLF is not where its length says (a wrong length would cut a
+    value short), bytes that start no reply (a listener that is not Redis)
+    -- makes the whole reply unreadable: a part of it would ship every key
+    after the cut as missing.
     """
-    match = _BULK_HEADER.search(data)
-    if match is None:
-        if data and not data.endswith(b"\n"):
+    replies = []
+    pos = 0
+    while pos < len(data):
+        kind = chr(data[pos])
+        if kind in ("+", "-"):
+            line = pos + 1
+            end = data.find(b"\r\n", line)
+            if end < 0:
+                return None
+            replies.append((kind, data[line:end]))
+            pos = end + 2
+        elif kind == "$":
+            match = _BULK_HEADER.match(data, pos)
+            if match is None:
+                return None
+            start = match.end()
+            end = start + int(match.group(1))
+            if not data.startswith(b"\r\n", end):
+                return None
+            replies.append(("$", data[start:end]))
+            pos = end + 2
+        else:
             return None
-        return data
-    start = match.end()
-    end = start + int(match.group(1))
-    if not data.startswith(b"\r\n", end):
+    return replies
+
+
+def _info_text(data, info_index):
+    """The INFO text of a reply read to its end, b"" when Redis answered
+    INFO with no text (an error such as -NOAUTH, or no answer at all), or
+    None when the reply is not whole RESP (see _replies).
+
+    *info_index* is INFO's place among the commands sent (1 after AUTH).
+    """
+    replies = _replies(data)
+    if replies is None:
         return None
-    return data[start:end]
+    if len(replies) <= info_index:
+        return b""
+    kind, text = replies[info_index]
+    return text if kind == "$" else b""
 
 
 def _parse_info(text):
@@ -185,6 +211,7 @@ def redis_metrics(port=6379, password=None):
         commands = []
         if password:
             commands.append(_resp_command("AUTH", password))
+        info_index = len(commands)
         commands.append(_resp_command("INFO"))
         commands.append(_resp_command("QUIT"))
 
@@ -221,15 +248,15 @@ def redis_metrics(port=6379, password=None):
         finally:
             s.close()
 
-        text = _info_text(bytes(data))
+        text = _info_text(bytes(data), info_index)
         if text is None:
             log("Redis INFO reply was cut or malformed; discarded", "error")
             return None
 
-        # A denied/unparseable reply (-WRONGPASS, -NOAUTH) or an empty response
-        # yields {} here (no exact key matched); the server's presence gate
-        # skips an empty block. A socket/connection error raises and returns
-        # None via the except path below.
+        # A denied reply (-WRONGPASS, -NOAUTH) or an empty response carries no
+        # INFO text and yields {}; the server's presence gate skips an empty
+        # block. A socket/connection error raises and returns None via the
+        # except path below.
         return _parse_info(text.decode("utf-8", errors="ignore"))
 
     except Exception as e:

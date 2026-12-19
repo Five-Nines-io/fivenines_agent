@@ -6,6 +6,7 @@ through the real positional parse.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -111,3 +112,29 @@ def test_connection_error_returns_none_and_logs_error():
     ), patch("fivenines_agent.nginx.log") as mock_log:
         assert nginx_metrics() is None
     mock_log.assert_called_once_with("Error collecting NGINX metrics: refused", "error")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        STUB_STATUS[: STUB_STATUS.index("106") + 1],
+        STUB_STATUS.rstrip("\n"),
+        STUB_STATUS.replace("Active connections: 291", "Active connections: lots"),
+        "<html>\n<body>\n</body>\n</html>\n",
+    ],
+    ids=[
+        "cut-mid-number",
+        "no-final-newline",
+        "bad-active",
+        "html",
+    ],
+)
+def test_page_that_is_not_whole_stub_status_returns_none(page):
+    """A page cut mid-number ("Waiting: 1" of 106) or of another shape is no
+    reading: it fails the whole read rather than shipping a shorter count."""
+    with patch(
+        "fivenines_agent.nginx.requests.get", return_value=_response(page, server=None)
+    ), patch("fivenines_agent.nginx.log") as mock_log:
+        assert nginx_metrics() is None
+    message, level = mock_log.call_args.args
+    assert level == "error"

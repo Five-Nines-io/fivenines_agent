@@ -41,6 +41,15 @@ def _get_json(url):
     return response.json()
 
 
+def _count(value):
+    """An upstream counter as Caddy sends it, an integer; anything else
+    (absent, a float such as 1e999, which would serialize as Infinity and
+    make the whole payload unreadable) is unknown."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
 def _upstreams(admin_api_url):
     """The upstream keys from /reverse_proxy/upstreams.
 
@@ -62,12 +71,13 @@ def _upstreams(admin_api_url):
 
     upstreams = []
     for row in rows:
+        address = row.get("address")
         healthy = row.get("healthy")
         upstreams.append(
             {
-                "address": row.get("address", "unknown"),
-                "num_requests": row.get("num_requests", 0),
-                "fails": row.get("fails", 0),
+                "address": address if isinstance(address, str) else "unknown",
+                "num_requests": _count(row.get("num_requests")),
+                "fails": _count(row.get("fails")),
                 "healthy": healthy if isinstance(healthy, bool) else None,
             }
         )
@@ -86,20 +96,23 @@ def _pki(admin_api_url):
     """The PKI keys from /pki/ca/local.
 
     Caddy answers the default CA's id even when no PKI app is configured (it
-    provisions it), so anything but a 200 carrying an object is a failed read,
-    not "PKI disabled".
+    provisions it), so anything but a 200 carrying that CA (an object whose
+    `id` is "local") is a failed read, not "PKI disabled". A name that is not
+    a string is unknown.
     """
     try:
         info = _get_json(f"{admin_api_url}/pki/ca/local")
-        if not isinstance(info, dict):
-            raise ValueError("not an object")
+        if not isinstance(info, dict) or info.get("id") != "local":
+            raise ValueError("not the local CA")
     except Exception as e:
         log(f"Could not fetch Caddy PKI: {log_safe(e)}", "debug")
         return dict.fromkeys(_PKI_KEYS)
+    root = info.get("root_common_name")
+    intermediate = info.get("intermediate_common_name")
     return {
         "pki_enabled": True,
-        "pki_root_cn": info.get("root_common_name", ""),
-        "pki_intermediate_cn": info.get("intermediate_common_name", ""),
+        "pki_root_cn": root if isinstance(root, str) else None,
+        "pki_intermediate_cn": intermediate if isinstance(intermediate, str) else None,
     }
 
 

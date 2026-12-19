@@ -170,12 +170,28 @@ def test_no_upstreams_is_zero_of_zero():
     assert out["upstreams_unhealthy"] == 0
 
 
-def test_upstream_row_defaults_when_fields_are_missing():
-    out = _collect(_response({}), upstreams=_response([{}]))
+def test_upstream_row_fields_missing_or_of_another_type_are_unknown():
+    """A counter Caddy did not send as an integer is unknown, never 0 nor
+    a float such as 1e999, which would serialize as Infinity and make the
+    whole payload unreadable."""
+    rows = [
+        {},
+        {"address": 7, "num_requests": float("inf"), "fails": True},
+        {"address": "10.0.0.9:80", "num_requests": 1.5, "fails": "3"},
+    ]
+    out = _collect(_response({}), upstreams=_response(rows))
 
     assert out["upstreams"] == [
-        {"address": "unknown", "num_requests": 0, "fails": 0, "healthy": None}
+        {"address": "unknown", "num_requests": None, "fails": None, "healthy": None},
+        {"address": "unknown", "num_requests": None, "fails": None, "healthy": None},
+        {
+            "address": "10.0.0.9:80",
+            "num_requests": None,
+            "fails": None,
+            "healthy": None,
+        },
     ]
+    assert out["upstreams_total"] == 3
 
 
 def test_custom_admin_url_is_used_for_every_endpoint():
@@ -246,8 +262,10 @@ def test_failed_upstreams_read_is_null_in_one_shape(upstreams):
         _response(raises=ValueError("Expecting value")),
         _response(None),
         _response(["local"]),
+        _response({"error": "unavailable"}),
+        _response({"id": "other", "root_common_name": "x"}),
     ],
-    ids=["timeout", "404", "not-json", "null", "list"],
+    ids=["timeout", "404", "not-json", "null", "list", "error-object", "other-ca"],
 )
 def test_failed_pki_read_is_null_in_one_shape(pki):
     """Caddy answers the default CA id even without a PKI app, so a failed
@@ -262,11 +280,12 @@ def test_failed_pki_read_is_null_in_one_shape(pki):
     assert level == "debug"
 
 
-def test_pki_names_default_to_empty():
-    out = _collect(_response(CONFIG), pki=_response({"id": "local"}))
+def test_pki_names_that_are_not_strings_are_unknown():
+    pki = {"id": "local", "intermediate_common_name": 7}
+    out = _collect(_response(CONFIG), pki=_response(pki))
     assert out["pki_enabled"] is True
-    assert out["pki_root_cn"] == ""
-    assert out["pki_intermediate_cn"] == ""
+    assert out["pki_root_cn"] is None
+    assert out["pki_intermediate_cn"] is None
 
 
 @pytest.mark.parametrize(

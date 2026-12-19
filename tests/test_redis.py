@@ -9,6 +9,8 @@ import json
 import os
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fivenines_agent import redis
 
 
@@ -18,6 +20,12 @@ def _fake_socket(reply_bytes):
     sock = MagicMock()
     sock.recv.side_effect = [reply_bytes, b""]
     return sock
+
+
+def _info_reply(text, prefix=b""):
+    """A real Redis reply: the AUTH reply (if any), the INFO bulk string, then
+    QUIT's +OK."""
+    return prefix + b"$%d\r\n" % len(text) + text + b"\r\n+OK\r\n"
 
 
 # --- _parse_nested --------------------------------------------------------
@@ -46,7 +54,7 @@ def test_parse_nested_skips_segment_without_equals():
 
 def test_no_password_omits_auth():
     sent = []
-    sock = _fake_socket(b"$21\r\n# Server\r\nrole:master\r\n+OK\r\n")
+    sock = _fake_socket(_info_reply(b"# Server\r\nrole:master\r\n"))
     sock.sendall.side_effect = sent.append
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
         out = redis.redis_metrics(port=6379)
@@ -56,7 +64,7 @@ def test_no_password_omits_auth():
 
 def test_password_sends_auth_before_info():
     sent = []
-    sock = _fake_socket(b"$21\r\n# Server\r\nrole:master\r\n+OK\r\n")
+    sock = _fake_socket(_info_reply(b"# Server\r\nrole:master\r\n", prefix=b"+OK\r\n"))
     sock.sendall.side_effect = sent.append
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
         out = redis.redis_metrics(port=6379, password="s3cr3t")
@@ -103,7 +111,7 @@ def test_auth_failure_reply_returns_empty_dict():
 def test_malformed_numeric_line_is_skipped_not_fatal():
     # One bad line must not sink the whole payload (per-line resilience).
     reply = b"# Memory\r\nused_memory:notanumber\r\nconnected_clients:7\r\n"
-    sock = _fake_socket(reply)
+    sock = _fake_socket(_info_reply(reply))
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
         out = redis.redis_metrics(port=6379)
     assert "used_memory" not in out
@@ -117,7 +125,7 @@ def test_ipv6_multicolon_slave_line_does_not_crash():
         b"# Replication\r\nrole:master\r\n"
         b"slave0:ip=fe80::1,port=6379,state=online,offset=1,lag=0\r\n"
     )
-    sock = _fake_socket(reply)
+    sock = _fake_socket(_info_reply(reply))
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
         out = redis.redis_metrics(port=6379)
     assert out["role"] == "master"
@@ -138,7 +146,7 @@ def test_substring_keys_are_not_captured():
         b"used_memory:100\r\nused_memory_rss:200\r\nused_memory_peak:300\r\n"
         b"maxmemory:0\r\nmaxmemory_policy:noeviction\r\n"
     )
-    sock = _fake_socket(reply)
+    sock = _fake_socket(_info_reply(reply))
     with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
         out = redis.redis_metrics(port=6379)
     assert out == {"used_memory": 100.0, "maxmemory": 0.0}
@@ -343,12 +351,6 @@ def test_socket_closed_while_reading_is_still_closed():
     sock.close.assert_called_once()
 
 
-def _info_reply(text, prefix=b""):
-    """A real Redis reply: the AUTH reply (if any), the INFO bulk string, then
-    QUIT's +OK."""
-    return prefix + b"$%d\r\n" % len(text) + text + b"\r\n+OK\r\n"
-
-
 def test_bulk_reply_is_parsed_whole_after_the_auth_reply():
     text = b"# Server\r\nrole:master\r\n# Clients\r\nconnected_clients:1234\r\n"
     sock = _fake_socket(_info_reply(text, prefix=b"+OK\r\n"))
@@ -399,27 +401,59 @@ def test_bulk_reply_cut_before_its_closing_crlf_is_discarded():
         assert redis.redis_metrics(port=6379) is None
 
 
-def test_unframed_reply_cut_mid_line_is_discarded_whole():
-    """A reply that carries no bulk string (a listener that is not Redis)
-    and lost the end of its last line is not read at all: neither
-    "connected_clients:12" for 1234 nor the lines before it as a whole read."""
-    sock = _fake_socket(b"role:master\r\nconnected_clients:12")
+def _read(reply, password=None):
+    sock = _fake_socket(reply)
     with patch(
         "fivenines_agent.redis.socket.create_connection", return_value=sock
     ), patch("fivenines_agent.redis.log") as mock_log:
-        assert redis.redis_metrics(port=6379) is None
+        out = redis.redis_metrics(port=6379, password=password)
+    return out, mock_log
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # A listener that is not Redis, whole or cut mid-line: neither
+        # "connected_clients:12" for 1234 nor the lines before it.
+        b"role:master\r\nconnected_clients:12\r\n",
+        b"role:master\r\nconnected_clients:12",
+        # An announced length shorter than the text: the rest is no reply.
+        b"$11\r\nrole:master\r\nconnected_clients:1234\r\n\r\n+OK\r\n",
+        # A bulk header that is not "$<digits>\r\n", or longer than a reply
+        # the cap allows.
+        b"$100\nrole:master\r\n",
+        b"$10000000000\r\nrole:master\r\n",
+        b"$-1\r\n+OK\r\n",
+        # A simple-string reply cut before its CRLF.
+        b"$13\r\nrole:master\r\n\r\n+O",
+    ],
+    ids=[
+        "unframed",
+        "unframed-cut",
+        "short-length",
+        "bare-lf-header",
+        "huge-length",
+        "nil",
+        "cut-quit-reply",
+    ],
+)
+def test_reply_that_is_not_whole_resp_is_discarded(reply):
+    out, mock_log = _read(reply)
+    assert out is None
     mock_log.assert_called_once_with(
         "Redis INFO reply was cut or malformed; discarded", "error"
     )
 
 
-def test_unframed_reply_ending_with_a_newline_is_parsed():
-    sock = _fake_socket(b"role:master\r\nconnected_clients:12\r\n")
-    with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
-        assert redis.redis_metrics(port=6379) == {
-            "role": "master",
-            "connected_clients": 12.0,
-        }
+def test_info_answered_with_an_error_reads_as_no_info():
+    out, mock_log = _read(b"-NOAUTH Authentication required.\r\n+OK\r\n")
+    assert out == {}
+    mock_log.assert_not_called()
+
+
+def test_auth_answered_but_info_not_reads_as_no_info():
+    out, _ = _read(b"+OK\r\n", password="s3cr3t")
+    assert out == {}
 
 
 def test_each_recv_waits_only_what_is_left_of_the_deadline():
