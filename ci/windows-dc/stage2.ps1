@@ -404,12 +404,28 @@ try {
         New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
         $script:CompileDir = $Scratch
         $version = [string](Get-MsiProperty -MsiPath "C:\fn\new.msi" -Name "ProductVersion")
+        # How long the agent's --version takes here (Defender scans a tree
+        # it has not seen before): printed, so a slow host shows as one.
+        try {
+            $mp = Get-MpComputerStatus -ErrorAction Stop
+            "defender: realtime={0} antivirus={1}" -f $mp.RealTimeProtectionEnabled, $mp.AntivirusEnabled
+        } catch { "defender: status unreadable ($($_.Exception.Message))" }
+        $installedExe = Join-Path $env:ProgramFiles "fivenines-agent\fivenines-agent-windows-amd64.exe"
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $plain = & $installedExe --version 2>&1
+        "installed --version, plain environment: {0} ms: {1}" -f $watch.ElapsedMilliseconds, ($plain -join " ")
+        $SmokeTimeout = 600
+        $watch.Restart()
+        $clean = Invoke-CleanProcess -Exe $installedExe -Arguments @("--version") -Scratch (Join-Path $Scratch "probe")
+        "installed --version, cleared environment: {0} ms, exit {1}: {2}" -f $watch.ElapsedMilliseconds, $clean.Code, $clean.Output
+        $watch.Restart()
         try {
             Invoke-Preflight -MsiPath "C:\fn\new.msi" -Version $version -Account (Get-AgentServiceAccount) -Scratch $Scratch
             "EXIT:the pre-flight accepted an account it has no password for"
         } catch {
             $verdict = "{0}/{1}" -f $_.Exception.Data["UpdaterResult"], $_.Exception.Data["UpdaterReason"]
             $_.Exception.Message
+            "pre-flight: {0} ms" -f $watch.ElapsedMilliseconds
             if ($verdict -eq "refused/needs_password") { "EXIT:0" } else { "EXIT:$verdict" }
         }
     }
