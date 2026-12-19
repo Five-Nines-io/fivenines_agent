@@ -124,6 +124,16 @@ agent_pids() {
     done
 }
 
+# The NAME=value entries of the agent's environment (none when no agent, or
+# more than one, runs).
+agent_env() {
+    ae_pid=$(agent_pids)
+    case "$ae_pid" in
+        "" | *[!0-9]*) return 0 ;;
+    esac
+    tr '\000' '\n' < "/proc/$ae_pid/environ" 2> /dev/null | grep "^$1=" || true
+}
+
 kill_agents() {
     for ka_pid in $(agent_pids); do
         kill -KILL "$ka_pid" 2> /dev/null
@@ -352,8 +362,11 @@ check "no request: a run changes nothing" "live_is 1.30.0"
 
 echo "=== update A -> B ==="
 request 1.30.1
-run_updater
+# The run's own TMPDIR (its state directory) is never the new agent's: it
+# gets the one the run inherited.
+TMPDIR="$SBX" run_updater
 check "1.30.0 -> 1.30.1 installed, one agent" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of last_from)\" = 1.30.0 ]"
+check "the agent the updater started has the TMPDIR the run inherited" "[ \"\$(agent_env TMPDIR)\" = 'TMPDIR=$SBX' ]"
 check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
 check "the release's updater is the active one" "cmp -s '$UPDATER' '$INST/fivenines_updater.sh' && grep -q '^version=1.30.1' '$INST/updater/updater_version'"
 run_updater
@@ -418,8 +431,12 @@ chmod 666 "$INST/updater.conf"
 run_updater
 check "a configuration others can write reads as off" "live_is 1.30.1 && [ \"\$(status_of enabled)\" = 0 ]"
 chmod 644 "$INST/updater.conf"
-run_updater
+(
+    unset TMPDIR
+    run_updater
+)
 check "--enable: the request is acted on" "live_is 1.31.0 && grep -qx 'enabled=1' '$INST/updater.conf'"
+check "a run without TMPDIR starts the agent without one" "[ -z \"\$(agent_env TMPDIR)\" ]"
 
 echo "=== the installation's lock ==="
 sleep 600 &
@@ -502,6 +519,31 @@ sh "$INST/stop.sh" > /dev/null 2>&1
 sh "$INST/start.sh" > /dev/null 2>&1
 check "stop.sh and start.sh still drive the agent" "live_is 1.44.5"
 
+echo "=== a signal during the switch ==="
+# A TERM (an installer's Ctrl-C reaches its whole process group) between
+# the agent's stop and its start is held: the new version is started, then
+# the run ends; the next run finishes the transaction.
+cp "$INST/stop.sh" "$SBX/stop.sh.saved"
+{ printf 'sleep 3\n'; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
+request 1.45.0
+timeout 180 sh "$INST/fivenines_updater.sh" --once > "$SBX/bg.log" 2>&1 < /dev/null &
+BG=$!
+bg_i=0
+while [ "$bg_i" -lt 120 ] && ! grep -q '^phase=switching' "$INST/updater/journal" 2> /dev/null; do
+    sleep 0.25
+    bg_i=$((bg_i + 1))
+done
+sleep 1
+kill -TERM "$BG" 2> /dev/null
+wait "$BG"
+rc=$?
+cp "$SBX/stop.sh.saved" "$INST/stop.sh"
+cp "$SBX/bg.log" "$SBX/last.log"
+check "TERM during the switch: the run ends, one agent on 1.45.0" "[ $rc -ne 0 ] && grep -q 'interrupted: the run ends' '$SBX/last.log' && live_is 1.45.0"
+check "TERM during the switch: the journal is left at restarted" "grep -q '^phase=restarted' '$INST/updater/journal'"
+run_updater
+check "TERM during the switch: the next run commits 1.45.0" "live_is 1.45.0 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.45.0 ]"
+
 echo "=== a manual update through the installer ==="
 publish_latest 1.46.0
 run_installer fivenines_update_user.sh
@@ -517,9 +559,19 @@ run_installer fivenines_update_user.sh --no-auto-update
 check "--no-auto-update turns the updater off" "grep -qx 'enabled=0' '$INST/updater.conf' && live_is 1.46.0"
 
 echo "=== the uninstaller ==="
+# An updater run by hand from the install directory (its command line
+# names the script without a directory) holds the lock: the uninstaller
+# ends it as the updater, never mistaking it for an installer.
+mkdir -p "$SBX/by_hand"
+printf 'sleep 600\n' > "$SBX/by_hand/fivenines_updater.sh"
+(cd "$SBX/by_hand" && exec setsid sh fivenines_updater.sh --once) < /dev/null > /dev/null 2>&1 &
+BY_HAND=$!
+sleep 1
+ln -s "$BY_HAND:$(sed 's/.*) //' "/proc/$BY_HAND/stat" | cut -d' ' -f20)" "$INST/updater.lock"
 printf 'y\n' > "$SBX/yes"
 un=$(installer fivenines_uninstall_user.sh)
 timeout 120 sh "$un" < "$SBX/yes" > "$SBX/last.log" 2>&1
+check "the uninstaller ends an updater run by hand" "! kill -0 '$BY_HAND' 2> /dev/null && grep -q 'Stopping the automatic updater' '$SBX/last.log'"
 check "the uninstaller stops the agent and removes the installation" "[ -z \"\$(agent_pids)\" ] && [ ! -e '$INST' ] && [ ! -e '$CFG' ]"
 
 echo "=== an existing user installation, moved to the releases layout ==="

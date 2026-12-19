@@ -128,7 +128,7 @@ lock_holder() {
 # would start the agent again; an installer holding it makes this run stop.
 stop_user_updater() {
     suu_pid=$(lock_holder) || return 0
-    if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -q '/fivenines_updater\.sh$'; then
+    if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -Eq '(^|/)fivenines_updater\.sh$'; then
         print_warning "An installer works on this installation (PID $suu_pid): wait for it to end and re-run."
         exit 1
     fi

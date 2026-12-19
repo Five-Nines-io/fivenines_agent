@@ -120,6 +120,11 @@ USER_GONE_GRACE=20
 # with it (the user's own tools: the agent finds docker, smartctl... as
 # before the update). Root's runs never use it.
 INHERITED_PATH="${PATH:-}"
+# And its TMPDIR, set or not: a user run points TMPDIR at its state
+# directory (prepare_user), which the agent start.sh starts must not inherit
+# (its temporary files would land where this script sweeps old tmp.*).
+INHERITED_TMPDIR="${TMPDIR:-}"
+INHERITED_TMPDIR_SET="${TMPDIR+set}"
 PATH="$SAFE_PATH"
 export PATH
 umask 022
@@ -1302,13 +1307,19 @@ stop_user_agent() {
     [ -z "$(own_agent_pids)" ]
 }
 
-# User mode: start.sh, with the caller's PATH (the agent's own, when the
-# agent started this run), in no terminal of the caller's. 0 once an agent
-# of the installation runs.
+# User mode: start.sh, with the caller's PATH and TMPDIR (the agent's own,
+# when the agent started this run), in no terminal of the caller's. 0 once an
+# agent of the installation runs.
 start_user_agent() {
     [ -f "${INSTALL_DIR}/start.sh" ] || return 1
     (
         cd "$INSTALL_DIR" || exit 1
+        if [ -n "$INHERITED_TMPDIR_SET" ]; then
+            TMPDIR="$INHERITED_TMPDIR"
+            export TMPDIR
+        else
+            unset TMPDIR
+        fi
         # shellcheck disable=SC2086 # setsid, or nothing
         exec env PATH="${INHERITED_PATH:-$SAFE_PATH}" $AS_AGENT_SETSID \
             sh "${INSTALL_DIR}/start.sh"
@@ -2583,6 +2594,7 @@ run_switch() {
     write_status
     load_release_policy "$J_DIR"
     rs_rc=0
+    hold_switch_signals
     switch_to_target || rs_rc=$?
     if [ "$rs_rc" -eq 2 ]; then
         # Nothing live changed (the host's disk): closed, the release not
@@ -2597,6 +2609,7 @@ run_switch() {
         switch_back_off
         J_PHASE=closed
         journal_save || true
+        release_switch_signals
         return 1
     fi
     if [ "$rs_rc" -eq 3 ]; then
@@ -2610,6 +2623,7 @@ run_switch() {
         switch_back_off
         J_PHASE=closed
         journal_save || true
+        release_switch_signals
         return 1
     fi
     if [ "$rs_rc" -ne 0 ]; then
@@ -2620,9 +2634,36 @@ run_switch() {
         switch_back_off
         J_REASON=interrupted
         roll_back || true
+        release_switch_signals
         return 1
     fi
+    release_switch_signals
     judge_target
+}
+
+# User mode: nothing restarts a user's agent, so a signal between its stop
+# and its start (an installer's Ctrl-C, a hangup: this run is in its process
+# group) would leave none running, and nothing would run the updater again
+# to reconcile. From before the stop until an agent was started again (or
+# the rollback's restart), a signal is held; release_switch_signals then
+# ends the run, its journal resumed by the next one, which the agent starts.
+# restart_agent, which a rollback runs, holds and re-raises on its own.
+hold_switch_signals() {
+    rs_signal=""
+    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
+        trap 'rs_signal=1' INT TERM HUP PIPE
+    fi
+}
+
+release_switch_signals() {
+    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
+        trap 'exit 1' INT TERM HUP
+        trap - PIPE
+        if [ -n "$rs_signal" ]; then
+            log "interrupted: the run ends, the agent running"
+            exit 1
+        fi
+    fi
 }
 
 # Download, verify and stage release TARGET into STAGED_DIR.
