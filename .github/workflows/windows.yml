@@ -629,22 +629,20 @@ jobs:
             $out = & icacls.exe $p /setowner "*$sid" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
           }
-          # The runner gives the directory explicit inheritable ACEs
-          # (SYSTEM, Administrators, Users; measured: a file reset under it
-          # inherited them), which /inheritance:r keeps, and may give the
-          # file a protected DACL of its own, which no change of the
-          # directory reaches. So: the file inherits first (/reset), while
-          # Administrators can still open both; then the directory is granted
-          # to the account alone and the others removed by SID, the
-          # Administrators' ACE last of all, each change propagated to the
-          # file. If one was not, the file is reset again while its old ACEs
-          # still let Administrators open it.
+          # Runner images differ: the directory's ACEs may be inherited or
+          # explicit, and the file may carry a protected DACL of its own,
+          # which no change of the directory reaches. So the file inherits
+          # first (/reset), while Administrators can still open both; then
+          # the directory's DACL is replaced in ONE write, the account's ACE
+          # alone (a first icacls change could leave Administrators unable to
+          # make the next), which SetNamedSecurityInfo propagates to the file.
+          # If it did not reach the file, the file is reset again while its
+          # old ACEs still let Administrators open it.
           $out = & icacls.exe $strippedFile /reset 2>&1
           if ($LASTEXITCODE -ne 0) { throw "icacls /reset on the file failed: $out" }
-          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r on the directory failed: $out" }
-          $out = & icacls.exe $stripped /remove:g "*S-1-5-18" "*S-1-5-32-545" "*S-1-3-0" "*S-1-5-32-544" 2>&1
-          if ($LASTEXITCODE -ne 0) { throw "icacls /remove on the directory failed: $out" }
+          $only = New-Object System.Security.AccessControl.DirectorySecurity
+          $only.SetSecurityDescriptorSddlForm("D:PAI(A;OICI;FA;;;$sid)", [System.Security.AccessControl.AccessControlSections]::Access)
+          [System.IO.Directory]::SetAccessControl($stripped, $only)
           $fileReadable = $true
           try { $null = Get-Acl -LiteralPath $strippedFile -ErrorAction Stop } catch { $fileReadable = $false }
           if ($fileReadable) {
