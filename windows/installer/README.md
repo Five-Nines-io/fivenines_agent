@@ -109,8 +109,10 @@ This directory builds the Windows MSI installer for the fivenines agent.
     through the checked handle with `SetKernelObjectSecurity`, which writes
     that one object: the propagation of `SetSecurityInfo`,
     `SetNamedSecurityInfo` and icacls rewrites every inheriting child, and a
-    hard link shares its security descriptor with the file it names. The
-    existing files then get the directory's inheritable ACEs one by one,
+    hard link shares its security descriptor with the file it names (the
+    write carries `SE_DACL_AUTO_INHERIT_REQ`, as the Win32 functions do:
+    without it the directory loses `SE_DACL_AUTO_INHERITED` and what is
+    created in it later gets explicit ACEs). The existing files then get the directory's inheritable ACEs one by one,
     each opened relative to the directory without following a link; a
     link, a subdirectory, a file with a DACL of its own or a file with more
     than one name is left as it is (and named in the log);
