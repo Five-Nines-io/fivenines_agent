@@ -490,18 +490,19 @@ def test_redact_blob_rule_runs_before_email_rule():
         ("{'token': 'Rv8 Tw5Xy'}", "Tw5Xy"),
         ('{"api_key" = "Hx7pQ2vL"}', "Hx7pQ2vL"),
         ('{"Secret":918273645}', "918273645"),
+        # After a comma that ends a value.
+        ('{"a": 1, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ('{"a": "b",\n  "pwd": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ("{'a': None, 'secret': 'Rv8 Tw5Xy'}", "Tw5Xy"),
+        ('{"a": true, "b": [1], "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ('{"a": {}, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
         ('{"token":-12.5e3}', "12"),
         ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
         ('{"access_key":"Kp3\\"Vz9q"}', "Vz9q"),
-        # Cut before its closing quote, or after a backslash.
-        ('{"authorization":"Wq4 zRt8', "zRt8"),
-        ('{"passwd":"Ab1 Cd2\\', "Cd2"),
-        ('{"key": "AQBzZXRlY3JldGtleWV4YW1wV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4YW1wV4"),
         # A backslash before a newline is an escape like any other: the value
         # goes on to its closing quote.
         ('password="s3cr3t\\\nnext line', "s3cr3t"),
         ("token='Zz9\\\nx", "Zz9"),
-        ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
         # JSON quoted twice: the key and the value behind three backslashes.
         (r'{"msg":"{\\\"pwd\\\":\\\"Zq9 xVb7\\\"}"}', "xVb7"),
     ],
@@ -681,6 +682,26 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             'raise ValueError("Password:"+ reason)\nEIO',
             'raise ValueError("Password:"+ reason)\nEBUSY',
         ),
+        # A quoted value the generic rule cut inside is read up to its first
+        # blank or quote only when it is not closed on its line.
+        ('{"password":"my-token="} error=EIO', '{"password":"my-token="} error=EBUSY'),
+        # After a bare key a backslash ends the rest of a value.
+        (
+            'token="abc def\\" error=EIO path="/tmp"',
+            'token="abc def\\" error=EBUSY path="/tmp"',
+        ),
+        # An encoded newline ends a value behind an escaped quote.
+        (
+            json.dumps({"msg": 'token="cut\nCaused by: EIO'}),
+            json.dumps({"msg": 'token="cut\nCaused by: EBUSY'}),
+        ),
+        # A path under a quoted `key` is no cephx key.
+        (
+            'cache miss {"key":"service/configuration/routes.json"}',
+            'cache miss {"key":"service/configuration/quotas.json"}',
+        ),
+        # A comma in prose does not make the quoted word after it a key.
+        ('Syntax error, "token": "identifier"', 'Syntax error, "token": "operator"'),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -699,12 +720,26 @@ def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other
         # The generic rule takes the backslash of an escaped quote, which
         # then closes the quoted value around it.
         ('{"password":"prefix token=one\\"tail end"}', "tail end"),
+        # A value behind an escaped quote that punctuation follows, and a key
+        # behind an encoded newline (pretty-printed JSON inside a string).
+        ('{"msg":"{\\"password\\":\\"!sample\\"}"}', "!sample"),
+        ('{"msg":"{\\n  \\"password\\": \\"sample\\"\\n}"}', "sample"),
+        # A quoted key's value not closed on its line (cut, or a backslash
+        # before a newline) is masked up to its first blank or quote only.
+        ('{"authorization":"Wq4 zRt8', "zRt8"),
+        ('{"passwd":"Ab1 Cd2\\', "Cd2"),
+        ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
     ],
 )
 def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
     """Known limits, unchanged: these words were shown before too."""
     assert shown in _previous_redact(text)
     assert shown in redact(text)
+
+
+def test_redact_masks_the_first_word_of_a_quoted_value_not_closed():
+    assert redact('{"authorization":"Wq4 zRt8') == '{"authorization=[REDACTED] zRt8'
+    assert redact('{"pwd":"a b\\\nc"}') == '{"pwd=[REDACTED] b\\\nc"}'
 
 
 def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
@@ -840,7 +875,7 @@ def _previous_redact(text):
                 rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
             continue
         rules.append((pattern, replacement))
-    assert len(rules) == len(logs._REDACTIONS) - 2
+    assert len(rules) == len(logs._REDACTIONS) - 1
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text

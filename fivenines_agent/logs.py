@@ -53,14 +53,18 @@ _CREDENTIAL_LABELS = (
 # \t \n \r of a nested JSON document, when no letter follows), then `=` or `:`.
 _BLANKS = r"(?:\s|\\+[tnr](?!\w))*"
 # A quoted key is a member of a structure: its opening quote, behind 0, 1, 3
-# or 7 backslashes (JSON quoted 0 to 3 times), follows `{` or `,` and at most
-# 12 blanks (`{"token": ...}`, `{'token': ...}`, `, \"token\":`), so
-# `Failed to parse "token": "bad escape"` is no key. One lookbehind per shape:
-# a lookbehind has a fixed width.
+# or 7 backslashes (JSON quoted 0 to 3 times), follows at most 12 blanks
+# after `{`, or after a comma that ends a value (a quote, a digit, `}`, `]`,
+# true, false, null, None: `{"a": 1, "token": ...}`, `{'token': ...}`,
+# `\", \"token\":`), so `Failed to parse "token": "bad escape"` and
+# `Syntax error, "token": "identifier"` are no keys. One lookbehind per
+# shape: a lookbehind has a fixed width.
+_KEY_OPENERS = (r"\{", r"[\"'0-9}\]],", "true,", "false,", "null,", "none,")
 _KEY_CONTEXT = (
     "(?:"
     + "|".join(
-        r"(?<=[{,]" + r"\s" * blanks + r"\\" * escapes + r"[\"'])"
+        r"(?<=" + opener + r"\s" * blanks + r"\\" * escapes + r"[\"'])"
+        for opener in _KEY_OPENERS
         for blanks in range(13)
         for escapes in (0, 1, 3, 7)
     )
@@ -77,24 +81,22 @@ _QUOTED_KEY = (
 )
 
 
-def _rest_of_value(quote, other="", closed=False):
-    """Regex for the rest of a value in `quote` opened with a bare quote,
-    read WHOLE: spaces and escaped quotes included, up to its closing quote,
-    a line's end or the text's end, and `other`, a quote that then also ends
-    it. A run of backslashes and the character after it, a quote included,
-    is one escape whatever the run's length, since a value written twice
-    with different escapes (a JSON document inside a Python repr: `\\\\"`)
-    cannot be told from a literal backslash; that over-redaction is the
-    safe side. It never fails (a dangling backslash ends with the value), so
-    it never rescans and stays linear. `closed`: only a value whose closing
-    quote comes before the other quote and the line's end is read; it then
-    fails elsewhere, after reading at most up to the next quote or line's
-    end, which no earlier such read passed, so it stays linear too."""
+def _rest_of_value(quote, other="", escapes=True):
+    """Regex for the rest of a value in `quote` opened with a bare quote, read
+    WHOLE up to its closing quote: spaces included, and, with `escapes`,
+    escaped quotes too. A run of backslashes and the character after it, a
+    quote included, is then one escape whatever the run's length, since a
+    value written twice with different escapes (a JSON document inside a
+    Python repr: `\\\\"`) cannot be told from a literal backslash; that
+    over-redaction is the safe side. Without `escapes`, a backslash ends the
+    read. It matches only a value whose closing quote comes before `other`,
+    a line's end and the text's end, and fails elsewhere, after reading at
+    most up to the next quote or line's end, which no earlier such read
+    passed (each starts after a quote), so it stays linear."""
     q, o = quote, other
-    loop = rf"(?:[^{q}{o}\\\r\n]|\\+[^\\{o}\r\n])*"
-    if closed:
-        return loop + q
-    return loop + rf"(?:{q}|\\*(?=[{o}\r\n]|\Z))"
+    if not escapes:
+        return rf"[^{q}{o}\\\r\n]*{q}"
+    return rf"(?:[^{q}{o}\\\r\n]|\\+[^\\{o}\r\n])*{q}"
 
 
 def _escaped_value(quote, run, other=""):
@@ -106,15 +108,16 @@ def _escaped_value(quote, run, other=""):
     another length: 3 or 5 at N = 1). A quote after fewer than N backslashes
     ends it too: it closes a string the value sits in
     (`{\\"msg\\": \\"token=\\\\\\"cut\\", \\"error\\": ...}`), and so do a
-    line's end, the text's end and `other`. Each run is read whole, so its
+    line's end, an encoded one (a run of backslashes before `n` or `r`), the
+    text's end and `other`. Each run is read whole, so its
     length is compared once; it never fails, so it stays linear."""
     q, o = quote, other
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     shallow = rf"(?!(?P={run}))\\*{q}"
     return (
         rf"(?P<{run}>\\+){q}(?=[A-Za-z0-9])"
-        rf"(?:[^{q}{o}\\\r\n]|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\n])))*"
-        rf"(?:{closing}|{shallow}|\\*(?=[{o}\r\n]|\Z))"
+        rf"(?:[^{q}{o}\\\r\n]|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
+        rf"(?:{closing}|{shallow}|\\*(?=[{o}\r\n]|\Z)|(?=\\+[nr]))"
     )
 
 
@@ -172,15 +175,17 @@ _REDACTIONS = [
     # captured by a lookahead. Three shapes:
     # - the rest of a quoted value the generic rule masked the start of
     #   (`password="[REDACTED] words"`), only when its closing quote comes
-    #   before the other quote (the value may sit in a string in that quote:
-    #   `{"msg":"token='cut...","error":"EIO"}`) and the line's end, so
-    #   `token="cut error=EIO` reads as it always did;
+    #   before a backslash, the other quote (the value may sit in a string in
+    #   that quote: `{"msg":"token='cut...","error":"EIO"}`) and the line's
+    #   end, so `token="cut error=EIO` reads as it always did;
     # - a value behind an escaped quote after a bare key
     #   (`{"msg":"password=\"two words\""}`), when a letter or a digit
     #   follows the quote;
     # - a quoted key (_QUOTED_KEY) with a quoted value, also the first of a
     #   list (`"Authorization": ["..."]`), or a JSON number (`{"token":null}`
-    #   keeps its null, and `"token": 7@host.example` is the email rule's).
+    #   keeps its null, and `"token": 7@host.example` is the email rule's);
+    #   a value opened with a bare quote and not closed on its line is masked
+    #   up to its first blank or quote only, as a bare key's is.
     (
         re.compile(
             r"(?i)\b(?=("
@@ -189,42 +194,26 @@ _REDACTIONS = [
             + _CREDENTIAL_LABELS
             + r")\b(?:=(?:\"\[REDACTED\]"
             + r"(?:"
-            + _rest_of_value('"', "'", closed=True)
+            + _rest_of_value('"', "'", escapes=False)
             + r")|'\[REDACTED\](?:"
-            + _rest_of_value("'", '"', closed=True)
+            + _rest_of_value("'", '"', escapes=False)
             + r"))|\s*[=:]\s*(?:"
             + _escaped_value('"', "bare_dq", "'")
             + "|"
             + _escaped_value("'", "bare_sq", '"')
             + "))|"
             + _QUOTED_KEY
-            + r"(?:\[\s*)?(?:\""
+            + r"(?:\[\s*)?(?:\"(?:"
             + _rest_of_value('"')
-            + r"|'"
+            + r"|[^\s\"']*)|'(?:"
             + _rest_of_value("'")
-            + "|"
+            + r"|[^\s\"']*)|"
             + _escaped_value('"', "key_dq")
             + "|"
             + _escaped_value("'", "key_sq")
             + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-])))"
         ),
         r"\1=[REDACTED]",
-    ),
-    # The cephx key quoted (`{"key": "AQ..."}`), last, on what the rules
-    # above left (an email there, `{"key":"name@host"}`, is the email rule's).
-    # The lookahead comes first so that the lookbehinds of _KEY_CONTEXT run
-    # only where `key` starts, not at every character.
-    (
-        re.compile(
-            r"(?i)(?=key\b)"
-            + _KEY_CONTEXT
-            + r"key\b\\*[\"']"
-            + _BLANKS
-            + "[=:]"
-            + _BLANKS
-            + r"\\*[\"']?[A-Za-z0-9+/]{20,}={0,2}"
-        ),
-        "key=[REDACTED]",
     ),
 ]
 
