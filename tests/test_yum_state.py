@@ -522,7 +522,7 @@ def test_read_listing_exit_1_is_yum_failed():
 
 
 def test_read_listing_a_block_without_an_id_is_parse_failed():
-    reader = FakeReader({LISTING: (0, "Repo-id      : /7\n", "")})
+    reader = FakeReader({LISTING: (0, "Repo-id      : /7\n\nrepolist: 0\n", "")})
     with pytest.raises(yum_state.YumStateError) as e:
         yum_state.read_listing(reader)
     assert e.value.reason == "parse_failed"
