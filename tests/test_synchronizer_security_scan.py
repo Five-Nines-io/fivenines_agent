@@ -19,7 +19,12 @@ import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import state_file
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN
-from fivenines_agent.synchronizer import Synchronizer, serialize_payload, valid_token
+from fivenines_agent.synchronizer import (
+    ERROR_BODY_SCAN,
+    Synchronizer,
+    serialize_payload,
+    valid_token,
+)
 
 
 def make_synchronizer():
@@ -166,11 +171,12 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         (
             b" " * 5000 + b"Backend Unavailable",
             True,
-            "(no text in its first 4096 bytes, 5019 bytes)",
+            "(nothing to show in its first 4096 bytes, 5019 bytes)",
         ),
-        (b"\n", False, "(no text in its first 4096 bytes, over 1 bytes)"),
-        # Only part of the body was read: never presented as whole.
-        (b"short", False, "short... (over 5 bytes)"),
+        (b"\n", False, "(nothing to show in its first 4096 bytes, over 1 bytes)"),
+        # Only part of the body was read: never presented as whole, and what
+        # it ends with may be a cut credential, so it is not shown.
+        (b"short", False, "(nothing to show in its first 4096 bytes, over 5 bytes)"),
         # Escaped BEFORE the cut: a long non-ASCII body keeps its suffix.
         ("\u63a5".encode() * 3000, True, "\\u63a5" * 33 + "\\u... (9000 bytes)"),
         # A JSON-quoted credential and the agent's own token, labelled or not.
@@ -188,13 +194,19 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         (b'{"key":"ABCDEFGHIJKLMNOPQRSTUVWX"}', True, '{key=[REDACTED]"}'),
         # A key that only starts like one is not a credential.
         (b'{"secret_name":"visible"}', True, '{secret_name:"visible"}'),
+        # An unquoted authorization header loses its scheme and credential.
+        (
+            b"Authorization: Bearer abcDEF123.ghi tail",
+            True,
+            "Authorization=[REDACTED] tail",
+        ),
         # The token the request carried, across the scan's end: whole, and
         # nothing of it once it starts past the scan.
         (b" " * 4080 + TOKEN.encode(), True, "[REDACTED]... (4116 bytes)"),
         (
             b" " * 4096 + TOKEN.encode(),
             True,
-            "(no text in its first 4096 bytes, 4132 bytes)",
+            "(nothing to show in its first 4096 bytes, 4132 bytes)",
         ),
         (f"echo {TOKEN} back".encode(), True, "echo [REDACTED] back"),
         # Redacted BEFORE the cut: a credential across it is still caught.
@@ -223,8 +235,8 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
             True,
             "ok Backend down",
         ),
-        # Longer than redact()'s bound, short once redacted: still marked cut.
-        (b"A" * 2500, True, "[REDACTED_BLOB]... (2500 bytes)"),
+        # One run cut by redact()'s bound: not shown, still marked cut.
+        (b"A" * 2500, True, "(nothing to show in its first 4096 bytes, 2500 bytes)"),
     ],
     ids=[
         "empty",
@@ -245,6 +257,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "single-quoted-key",
         "quoted-cephx-key",
         "key-prefix",
+        "bare-bearer",
         "token-across-scan-end",
         "token-past-scan-end",
         "own-token",
@@ -270,6 +283,47 @@ def test_a_credential_cut_by_the_redaction_bound_shows_none_of_it(cut):
     body = (prefix + value + '"}').encode()
     excerpt = synchronizer_module._body_excerpt(body, True, TOKEN)
     assert "abcd" not in excerpt and "ijkl" not in excerpt and "mnop" not in excerpt
+
+
+# Each line, and the part of it that must never show.
+CUT_CREDENTIALS = [
+    (b"postgres://user:Sup3rS3cretPw@db.example/x", "Sup3rS3cretPw"),
+    (b"key = AQBzZXRlY3JldGtleWV4YW1wbGU=", "AQBzZXRlY3JldGtleWV4YW1wbGU"),
+    (b"Authorization: Bearer abcDEF123.ghiJKL456", "abcDEF123.ghiJKL456"),
+    (b'{"password":"pa ss\\Qm7wXk2z"}', "Qm7wXk2z"),
+    (b"token=Zq9xVb7Lm2", "Zq9xVb7Lm2"),
+]
+
+
+def _shows_part_of(excerpt, secret):
+    return any(secret[i:][:4] in excerpt for i in range(len(secret) - 3))
+
+
+@pytest.mark.parametrize("line, secret", CUT_CREDENTIALS)
+def test_a_credential_cut_by_the_scan_shows_none_of_it(line, secret):
+    """Wherever the 4096-byte scan cuts a credential (after blanks the
+    collapse removes), what is left of it is not shown."""
+    for offset in range(len(line) + 2):
+        body = b" " * (ERROR_BODY_SCAN - offset) + line + b" tail"
+        excerpt = synchronizer_module._body_excerpt(body, True, TOKEN)
+        assert not _shows_part_of(excerpt, secret), (offset, excerpt)
+
+
+@pytest.mark.parametrize("line, secret", CUT_CREDENTIALS)
+def test_a_credential_cut_by_the_redaction_bound_shows_none_of_its_part(line, secret):
+    """Wherever redact()'s 2000-character bound cuts a credential, what is
+    left of it is not shown."""
+    for offset in range(len(line) + 2):
+        lead = b"y" * (ERROR_PRE_REDACT_MAX_LEN - offset - 1) + b" "
+        excerpt = synchronizer_module._body_excerpt(lead + line + b" tail", True, TOKEN)
+        assert not _shows_part_of(excerpt, secret), (offset, excerpt)
+
+
+def test_text_without_blanks_is_still_shown_when_cut():
+    """Only a run of printable ASCII can be a cut credential: a long text
+    in a script written without spaces is still shown."""
+    excerpt = synchronizer_module._body_excerpt("\u63a5".encode() * 1500, True, TOKEN)
+    assert excerpt.startswith("\\u63a5\\u63a5")
 
 
 @pytest.mark.parametrize("start", range(4080, 4100))

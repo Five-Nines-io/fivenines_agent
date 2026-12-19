@@ -247,11 +247,35 @@ _SECRET_MEMBER = re.compile(
     r"(?i)(?:\\?[\"'])?\b(" + _CREDENTIAL_LABELS + r")\b(?:\\?[\"'])?\s*[:=]\s*"
     r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
     r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
-    r"|[^\s,;}\]\"'\\]+)"
+    r"|(?:(?:bearer|basic|digest|negotiate|token)\s+)?[^\s,;}\]\"'\\]+)"
 )
 # A quoted JSON key: its quotes dropped (never a value's), so redact()'s own
 # `key: value` rules (the cephx one included) see the member.
 _QUOTED_KEY = re.compile(r"\\?[\"']([A-Za-z_][\w.-]*)\\?[\"']\s*:")
+
+
+# What ends a fragment: a credential is one run of the other characters
+# (printable ASCII: base64, hex, a connection string, a JWT).
+_FRAGMENT_ENDS = frozenset("\"'<>,;{}[]()")
+
+
+def _ends_fragment(char):
+    return char.isspace() or char in _FRAGMENT_ENDS or char > "\x7f"
+
+
+def _cut(text, cut_inside):
+    """*text* without its last fragment when the cut that ended it fell
+    inside that fragment (*cut_inside*): a credential cut there no longer
+    has the shape redact() recognises (a cephx key under 20 characters, a
+    connection string before its `@`), so what is left of it must not be
+    shown. A loop, not a regex: a `[^...]*\\Z` search is quadratic on a
+    long run."""
+    if not cut_inside:
+        return text
+    end = len(text)
+    while end and not _ends_fragment(text[end - 1]):
+        end -= 1
+    return text[:end]
 
 
 def _without_secret(data, secret, limit):
@@ -290,16 +314,27 @@ def _body_excerpt(body, complete=True, secret=None):
         head = _without_secret(
             body[: ERROR_BODY_SCAN + len(secret)], secret, ERROR_BODY_SCAN
         )
-    text = " ".join(head.decode("utf-8", errors="replace").split())
+    # Cut inside a fragment: the scan ended before an ASCII byte that does
+    # not end one, or the read before the body's end with nothing known of
+    # what follows.
+    if len(body) > ERROR_BODY_SCAN:
+        cut_inside = not _ends_fragment(chr(body[ERROR_BODY_SCAN]))
+    else:
+        cut_inside = not complete
+    text = _cut(head.decode("utf-8", errors="replace"), cut_inside)
+    text = " ".join(text.split())
     clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
-    text = _SECRET_MEMBER.sub(r"\1=[REDACTED]", text[:ERROR_PRE_REDACT_MAX_LEN])
+    if clipped:
+        cut_inside = not _ends_fragment(text[ERROR_PRE_REDACT_MAX_LEN])
+        text = _cut(text[:ERROR_PRE_REDACT_MAX_LEN], cut_inside)
+    text = _SECRET_MEMBER.sub(r"\1=[REDACTED]", text)
     text = _QUOTED_KEY.sub(r"\1:", text)
     excerpt = " ".join(log_safe(text).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
-        if len(body) > ERROR_BODY_SCAN or not complete:
-            return f"(no text in its first {ERROR_BODY_SCAN} bytes, {size})"
-        return "(empty body)"
+        if complete and len(body) <= ERROR_BODY_SCAN and not body.strip():
+            return "(empty body)"
+        return f"(nothing to show in its first {ERROR_BODY_SCAN} bytes, {size})"
     if (
         len(excerpt) > ERROR_BODY_EXCERPT
         or clipped
