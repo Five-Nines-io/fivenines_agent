@@ -1091,8 +1091,9 @@ def test_an_unreadable_yum_conf_reads_defaults_and_no_client_certificate(
 
 
 def test_subscription_on_rhel_reads_yum_s_plugin(root, monkeypatch):
-    host(root, monkeypatch)
-    put(root, "/etc/os-release", 'ID="rhel"\nVERSION_ID="7.9"\n')
+    """The plugin's own enabled=0, plugins on in yum.conf
+    (fix-check/outside-voice#4: not the global switch)."""
+    _rhel(root, monkeypatch)
     put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=0\n")
     payload = read(FakeReader(answers()))
     assert payload["subscription"]["plugin_enabled"] is False
