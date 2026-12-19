@@ -533,6 +533,25 @@ def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
             "password='a\\'b c' user=1",
             "password=[REDACTED] user=1",
         ),
+        # A literal backslash, then a literal quote, inside a value quoted
+        # once: runs of 5 and 3 backslashes, not its closing run of 1.
+        (
+            r"{\"password\":\"a\\\\\",\"u\":1}",
+            r"{\"password=[REDACTED],\"u\":1}",
+        ),
+        (
+            r"{\"password\":\"a\\\"b c\",\"u\":1}",
+            r"{\"password=[REDACTED],\"u\":1}",
+        ),
+        # Quoted twice: the value closes on its own run of 3 backslashes.
+        (
+            r'password=\\\"test\\\" token="example"',
+            "password=[REDACTED] token=[REDACTED]",
+        ),
+        (
+            r'{"msg":"{\\\"pwd\\\":\\\"a b\\\",\\\"user\\\":\\\"bob\\\"}"}',
+            r'{"msg":"{\\\"pwd=[REDACTED],\\\"user\\\":\\\"bob\\\"}"}',
+        ),
     ],
 )
 def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote(
@@ -544,10 +563,18 @@ def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote
     assert redact(text) == expected
 
 
-def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token():
+@pytest.mark.parametrize(
+    "template",
+    [
+        '{\\"token\\": \\"x\\", \\"error\\": \\"%s\\"}',
+        r'{"m":"{\\\"token\\\":\\\"x\\\",\\\"error\\\":\\\"%s\\\"}"}',
+    ],
+)
+def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token(
+    template,
+):
     from fivenines_agent.logs import fingerprint
 
-    template = '{\\"token\\": \\"x\\", \\"error\\": \\"%s\\"}'
     assert fingerprint(template % "disk full") != fingerprint(
         template % "permission denied"
     )
@@ -579,6 +606,10 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         ("token=" + "\\" * 30 + '"a ') * 3000,
         ("key" + "\\" * 50 + ": " + "\\" * 50 + "x ") * 2000,
         "token=" + '\\\\"' * 30000,
+        'pwd=\\"' + "\\" * 200000,
+        'pwd=\\\\\\"' + "a\\\\\\\\" * 40000,
+        ('token=\\"' + "\\" * 40 + '" ') * 3000,
+        'token=\\\\\\"' + ("\\" * 7 + "x") * 30000,
     ],
 )
 def test_redact_stays_linear_on_quoted_keys(text):

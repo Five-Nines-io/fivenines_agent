@@ -44,21 +44,31 @@ REDACTION_VERSION = 1
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
-def _quoted_value(quote):
+def _quoted_value(quote, run):
     """Regex for a value in `quote`, read WHOLE: spaces and escaped quotes
     included, up to its closing quote or the text's end.
 
-    Opened with a backslash-quote (JSON quoted inside a string, once or more),
-    it closes on the next backslash-quote, its own escapes being a doubled backslash and
-    what follows it; also on a bare quote (the enclosing string's end).
     Opened with a bare quote, it closes on a bare quote, a backslash and any
-    character, a newline included, being an escape. Neither branch can fail
-    once opened (a dangling backslash ends at the text's end too), so the rule
-    never rescans and stays linear on the watchdog-bounded loop.
+    character, a newline included, being an escape.
+
+    Opened with a run of N backslashes and a quote (JSON quoted inside a
+    string: N = 1, quoted twice: N = 3, ...), it closes on a quote after a
+    run of N + k * (2N + 2) backslashes, the run that decodes, level by level,
+    to the same closing quote (a literal quote or backslash in the value has
+    another length: 3 or 5 at N = 1); also on a bare quote (the enclosing
+    string's end). Each run is read whole (it stops before a non-backslash),
+    so its length is compared once. `run` names the group holding the
+    opening run (one name per quote: the rule holds both).
+
+    Neither branch can fail once opened (a dangling backslash ends at the
+    text's end too), so the rule never rescans and stays linear on the
+    watchdog-bounded loop.
     """
     q = quote
+    closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     return (
-        rf"\\+{q}(?:[^{q}\\]|\\[^{q}\\]|\\\\(?:[^\\]|\\[\s\S]))*(?:\\{q}|{q}|\\*\Z)"
+        rf"(?P<{run}>\\+){q}(?:[^{q}\\]|(?!{closing})\\+(?:{q}|(?!\\)))*"
+        rf"(?:{closing}|{q}|\\*\Z)"
         rf"|{q}(?:[^{q}\\]|\\[\s\S])*(?:{q}|\\?\Z)"
     )
 
@@ -95,7 +105,11 @@ _REDACTIONS = [
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
             r"access[_-]?key|authorization)\b\\*[\"']?\s*[=:]\s*"
-            r"(?:" + _quoted_value('"') + "|" + _quoted_value("'") + r"|[^\s\"']+)"
+            r"(?:"
+            + _quoted_value('"', "dq")
+            + "|"
+            + _quoted_value("'", "sq")
+            + r"|[^\s\"']+)"
         ),
         r"\1=[REDACTED]",
     ),
