@@ -1,0 +1,7 @@
+centos-release = 7-9.2009.1.el7.centos
+centos-release(upstream) = 7.9
+centos-release(x86-64) = 7-9.2009.1.el7.centos
+config(centos-release) = 7-9.2009.1.el7.centos
+redhat-release = 7.9-3
+system-release = 7.9-3
+system-release(releasever) = 7

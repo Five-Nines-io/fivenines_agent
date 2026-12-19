@@ -13,7 +13,8 @@ import psutil
 
 from fivenines_agent import sudo_refusals
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
-from fivenines_agent.debug import log
+from fivenines_agent.debug import log, write_line
+from fivenines_agent.docker import unix_socket_path
 from fivenines_agent.env import is_windows
 from fivenines_agent.openvpn import probe_management_access
 from fivenines_agent.qemu import DEFAULT_LIBVIRT_URI
@@ -297,8 +298,8 @@ class PermissionProbe:
             # Processes - works but may have limited visibility
             "processes": (self._can_read, ("/proc/self/stat",)),
             # Hardware sensors - may or may not work without root
-            "temperatures": (self._can_access_hwmon, ()),
-            "fans": (self._can_access_hwmon, ()),
+            "temperatures": (self._can_access_hwmon, ("temp",)),
+            "fans": (self._can_access_hwmon, ("fan",)),
             # NVIDIA GPU
             "nvidia_gpu": (self._can_access_gpu, ()),
             # Storage requiring sudo
@@ -707,10 +708,22 @@ class PermissionProbe:
         self._set_reason("ceph not found in PATH")
         return False
 
-    def _can_access_hwmon(self):
-        """Check if hardware monitoring sensors are readable."""
+    def _can_access_hwmon(self, sensor):
+        """Check whether a hwmon sensor of one kind is readable.
+
+        sensor is the file prefix the collector's psutil call reads: "temp"
+        for temperatures (psutil.sensors_temperatures), "fan" for fans
+        (psutil.sensors_fans). Both read <sensor>N_input under
+        /sys/class/hwmon/<device>/ and, on kernels with the intermediate
+        directory (CentOS, psutil issue 971), under <device>/device/:
+        temperatures always, fans only when no <device>/ lists a fan*_* file
+        at all, as psutil 7 does. The fans capability used to be probed
+        through temperature inputs, so a host with readable fans and no
+        readable temperature lost its fans collector (#237). os.access only:
+        no sensor is read here.
+        """
         hwmon_path = "/sys/class/hwmon"
-        log(f"_can_access_hwmon: checking {hwmon_path}", "debug")
+        log(f"_can_access_hwmon({sensor}): checking {hwmon_path}", "debug")
 
         if not os.path.exists(hwmon_path):
             log(f"_can_access_hwmon: {hwmon_path} does not exist", "debug")
@@ -719,55 +732,73 @@ class PermissionProbe:
 
         try:
             devices = os.listdir(hwmon_path)
-            log(
-                f"_can_access_hwmon: found {len(devices)} hwmon devices: {devices}",
-                "debug",
-            )
-
-            # Check if we can read any hwmon device
-            for device in devices:
-                device_path = os.path.join(hwmon_path, device)
-                try:
-                    all_files = os.listdir(device_path)
-                    temp_files = [
-                        f
-                        for f in all_files
-                        if f.startswith("temp") and f.endswith("_input")
-                    ]
-                    log(
-                        f"_can_access_hwmon: {device} has {len(temp_files)} temp files",
-                        "debug",
-                    )
-
-                    for temp_file in temp_files:
-                        temp_path = os.path.join(device_path, temp_file)
-                        readable = os.access(temp_path, os.R_OK)
-                        log(
-                            f"_can_access_hwmon: {temp_path} -> {'READABLE' if readable else 'NOT READABLE'}",
-                            "debug",
-                        )
-                        if readable:
-                            log(
-                                f"_can_access_hwmon: -> AVAILABLE (found readable sensor)",
-                                "debug",
-                            )
-                            return True
-                except Exception as e:
-                    log(
-                        f"_can_access_hwmon: error reading {device}: {type(e).__name__}: {e}",
-                        "debug",
-                    )
-                    continue
-
-            log(
-                "_can_access_hwmon: -> UNAVAILABLE (no readable sensors found)", "debug"
-            )
-            self._set_reason(f"no readable sensors under {hwmon_path}")
-            return False
         except Exception as e:
             log(f"_can_access_hwmon: exception: {type(e).__name__}: {e}", "debug")
             self._set_reason(f"{hwmon_path}: {type(e).__name__}: {e}")
             return False
+        log(
+            f"_can_access_hwmon: found {len(devices)} hwmon devices: {devices}",
+            "debug",
+        )
+
+        device_paths = [os.path.join(hwmon_path, d) for d in devices]
+        listed = [(p, self._hwmon_listing(p)) for p in device_paths]
+        top_level_any = any(
+            n.startswith(sensor) and "_" in n for _, names in listed for n in names
+        )
+        nested = []
+        if sensor == "temp" or not top_level_any:
+            nested = [
+                (n, self._hwmon_listing(n))
+                for n in (os.path.join(p, "device") for p in device_paths)
+            ]
+
+        for directory, names in listed + nested:
+            if self._hwmon_has_readable(directory, names, sensor):
+                log(
+                    f"_can_access_hwmon: -> AVAILABLE (found readable {sensor} sensor)",
+                    "debug",
+                )
+                return True
+
+        log(
+            f"_can_access_hwmon: -> UNAVAILABLE (no readable {sensor} sensor)",
+            "debug",
+        )
+        self._set_reason(f"no readable {sensor}*_input under {hwmon_path}")
+        return False
+
+    @staticmethod
+    def _hwmon_listing(directory):
+        """The names in directory, or [] when it cannot be listed."""
+        try:
+            return os.listdir(directory)
+        except Exception as e:
+            # A device with no device/ subdirectory lands here too.
+            log(
+                f"_can_access_hwmon: cannot list {directory}: {type(e).__name__}: {e}",
+                "debug",
+            )
+            return []
+
+    @staticmethod
+    def _hwmon_has_readable(directory, names, sensor):
+        """True when names (directory's listing) hold a readable <sensor>N_input."""
+        inputs = [n for n in names if n.startswith(sensor) and n.endswith("_input")]
+        log(
+            f"_can_access_hwmon: {directory} has {len(inputs)} {sensor} inputs",
+            "debug",
+        )
+        for name in inputs:
+            path = os.path.join(directory, name)
+            readable = os.access(path, os.R_OK)
+            log(
+                f"_can_access_hwmon: {path} -> {'READABLE' if readable else 'NOT READABLE'}",
+                "debug",
+            )
+            if readable:
+                return True
+        return False
 
     def _can_access_gpu(self):
         """Check if NVIDIA GPU is available via pynvml."""
@@ -866,17 +897,15 @@ class PermissionProbe:
     def _docker_socket_from_url(url, source):
         """Filesystem path of a Docker endpoint URL, and where it came from.
 
-        'unix:///path' or a bare '/path' -> that path. A tcp:// / npipe:// / ssh://
-        endpoint has no local socket file, so path is None (no os.access check
-        applies -- the collector's own connect will surface a real failure as
-        runtime data, like the Ceph light probe)."""
-        if url.startswith("unix://"):
-            return url.removeprefix("unix://"), source
-        if url.startswith("http+unix://"):
-            return url.removeprefix("http+unix://"), source
-        if url.startswith("/"):
-            return url, source
-        return None, source
+        Read by docker.unix_socket_path, the collector's own reading (#331):
+        'unix:///path' -> /path, and 'unix://var/run/docker.sock' -> the
+        absolute /var//run/docker.sock docker-py opens, never a path relative
+        to the working directory. A tcp:// / npipe:// / ssh:// endpoint has
+        no local socket file, so path is None (no os.access check applies --
+        the collector's own connect will surface a real failure as runtime
+        data, like the Ceph light probe). Raises DockerException for an
+        endpoint docker-py refuses."""
+        return unix_socket_path(url), source
 
     def _resolve_docker_socket(self):
         """(path, source) for the socket get_docker_client would talk to.
@@ -913,26 +942,50 @@ class PermissionProbe:
         path it actually tried, so an operator who relocated the socket (rootless
         DOCKER_HOST, a configured socket_url) sees the real reason instead of a
         misleading '/var/run/docker.sock does not exist'."""
-        path, source = self._resolve_docker_socket()
+        # Validate the SCHEME first: a non-file endpoint is assumed reachable
+        # below, so a typo or a malformed backend value would otherwise
+        # report the capability available on a host with no Docker at all.
+        # Kept narrower than docker-py, which also dials a bare "host:port".
+        if self._docker_socket_url:
+            endpoint, source = self._docker_socket_url, "configured socket_url"
+        else:
+            endpoint, source = os.environ.get("DOCKER_HOST"), "DOCKER_HOST"
+        if endpoint and not str(endpoint).startswith(SUPPORTED_DOCKER_SCHEMES):
+            # The value is never quoted, here or in the log: a typo can carry
+            # user:password in a shape no redaction recognises
+            # ("tcp:/user:secret@host"), and the reason is shipped.
+            log(f"_can_access_docker: unsupported endpoint from {source}", "debug")
+            self._set_reason(
+                f"unsupported Docker endpoint scheme (from {source}); expected one of "
+                + ", ".join(SUPPORTED_DOCKER_SCHEMES)
+            )
+            return False
+        try:
+            path, source = self._resolve_docker_socket()
+        except Exception as e:
+            # The collector's DockerClient refuses it the same way. Any
+            # exception: parse_host raises ValueError too (a port that is not
+            # a number, a broken IPv6 address), and nothing above a probe
+            # catches one, so escaping it would end the agent on every
+            # re-probe of a server-pushed URL. The URL and the message (which
+            # quotes it) stay out of the reason, which is shipped, and out of
+            # the log: a refused URL can carry a password.
+            log(
+                f"_can_access_docker: docker-py refuses the endpoint from {source}"
+                f" ({type(e).__name__})",
+                "debug",
+            )
+            self._set_reason(
+                f"Docker endpoint (from {source}) is not one docker-py can open"
+            )
+            return False
         if path is None:
             # A non-file endpoint (tcp:// / npipe:// / ssh://). We cannot
             # os.access it, and we deliberately do NOT open a connection here:
             # the Ceph probe sets the precedent that a transient network failure
             # must not disable a collector for a whole reprobe window. So assume
             # reachable and let the collector report a real connect failure as
-            # runtime data. But validate the SCHEME first -- otherwise a typo or
-            # a malformed backend value silently reports the capability as
-            # available on a host with no Docker at all.
-            endpoint = self._docker_socket_url or os.environ.get("DOCKER_HOST", "")
-            if not endpoint.startswith(SUPPORTED_DOCKER_SCHEMES):
-                log(
-                    f"_can_access_docker: unsupported endpoint {endpoint!r}",
-                    "debug",
-                )
-                self._set_reason(
-                    f"unsupported Docker endpoint {endpoint!r} (from {source})"
-                )
-                return False
+            # runtime data.
             log(
                 f"_can_access_docker: {source} is not a unix socket; assuming reachable",
                 "debug",
@@ -1297,21 +1350,28 @@ def get_permissions():
 
 
 def print_capabilities_banner():
-    """Print a banner showing available and unavailable capabilities."""
+    """Print a banner showing available and unavailable capabilities.
+
+    Every line goes through debug.write_line, which never raises (#285): the
+    banner runs in Agent.__init__, and a bare print() to a stdout that cannot
+    be written (OpenRC's output_log on a full disk, a nohup redirect to a
+    full file) raised OSError there, so the agent could not start and its
+    supervisor restarted it in a loop.
+    """
     probe = get_permissions()
     caps = probe.get_all()
 
     groups = WINDOWS_BANNER_GROUPS if is_windows() else LINUX_BANNER_GROUPS
     core_metrics = groups[0][1]  # first group is always Core Metrics
 
-    print("")
-    print("=" * 60)
-    print("  Fivenines Agent - Capabilities Detection")
-    print("=" * 60)
-    print("")
+    write_line("")
+    write_line("=" * 60)
+    write_line("  Fivenines Agent - Capabilities Detection")
+    write_line("=" * 60)
+    write_line("")
 
     def print_section(title, caps_list):
-        print(f"  {title}:")
+        write_line(f"  {title}:")
         for cap in caps_list:
             status = caps.get(cap, False)
             icon = "[+]" if status else "[-]"
@@ -1327,8 +1387,8 @@ def print_capabilities_banner():
             if not status and cap in CAPABILITY_HINTS:
                 hint = f" ({CAPABILITY_HINTS[cap]})"
 
-            print(f"    {icon} {name}{hint}")
-        print("")
+            write_line(f"    {icon} {name}{hint}")
+        write_line("")
 
     for title, caps_list in groups:
         print_section(title, caps_list)
@@ -1338,12 +1398,12 @@ def print_capabilities_banner():
         # Filter out core metrics that shouldn't fail
         important_unavailable = [c for c in unavailable if c not in core_metrics]
         if important_unavailable:
-            print(
+            write_line(
                 "  [!] Some features unavailable. See: https://docs.fivenines.io/agent/permissions"
             )
     else:
-        print("  [+] Full monitoring capabilities available")
+        write_line("  [+] Full monitoring capabilities available")
 
-    print("")
-    print("=" * 60)
-    print("")
+    write_line("")
+    write_line("=" * 60)
+    write_line("")

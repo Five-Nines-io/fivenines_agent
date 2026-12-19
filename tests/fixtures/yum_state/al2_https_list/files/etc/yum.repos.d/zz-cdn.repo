@@ -1,0 +1,5 @@
+[amzn2-core-cdn]
+name=Amazon Linux 2 core repository (CDN list)
+mirrorlist=https://cdn.amazonlinux.com/2/core/latest/$basearch/mirror.list
+enabled=1
+gpgcheck=0

@@ -1,0 +1,5 @@
+[deadprobe]
+name=Dead probe
+baseurl=https://deadprobe.invalid/el7/
+enabled=1
+gpgcheck=0

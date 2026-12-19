@@ -312,14 +312,19 @@ def _euid():
     return geteuid() if geteuid is not None else None
 
 
-def detect():
+_UNREAD = object()
+
+
+def detect(osr=_UNREAD):
     """What this host's package manager is, for the dnf reader:
     ("dnf", 5) or ("dnf", 4) to read; ("yum", None) or ("dnf", None) for an
     rpm system dnf cannot read (an `unavailable` naming it); None for a host
     outside the Red Hat family (an `unavailable` naming none); ("error",
     version) when the os-release file cannot be read: an error, never an
-    `unavailable`, which clears what the server stored."""
-    osr = read_os_release()
+    `unavailable`, which clears what the server stored. osr: the
+    os-release read_os_release gave (read here when not given)."""
+    if osr is _UNREAD:
+        osr = read_os_release()
     if osr is None:
         dnf = _which("dnf")
         if dnf:
@@ -347,6 +352,10 @@ def detect():
 def dnf_requested(config):
     """True when the server reads rpm payloads (top-level `dnf` key, E1)."""
     return isinstance(config, dict) and bool(config.get("dnf"))
+
+
+# What package_state asks every reader of READERS.
+requested = dnf_requested
 
 
 # --- Commands -----------------------------------------------------------------
@@ -614,6 +623,17 @@ def _ini(path):
         section: {k: (v or "") for k, v in parser.items(section)}
         for section in parser.sections()
     }
+
+
+def _ini_or_none(path):
+    """_ini for the yum reader: a file the parser raises on with anything
+    else than configparser.Error (Python 3.11's AttributeError on a valueless
+    option followed by an indented continuation, #451) reads as unreadable.
+    dnf's own reads keep _ini as it is."""
+    try:
+        return _ini(path)
+    except Exception:
+        return None
 
 
 def _patterns(value):
@@ -1831,10 +1851,13 @@ def _periodic(units, config, boot, now, identities):
 # --- subscription (E15), release (E5, E33), the system (E12) -----------------
 
 
-def _subscription(osr):
+def _subscription(osr, plugin_conf=SUBMAN_PLUGIN_CONF, yum_rule=False):
     """RHEL only: subscription-manager installed, the consumer certificate
     present / absent / unknown (a stat, never a read: any error but ENOENT is
-    unknown), its dnf plugin enabled."""
+    unknown), its package manager plugin (plugin_conf: dnf's, or yum's)
+    enabled. yum_rule: what yum 3 loads, a plugin only when its
+    configuration exists and sets `enabled` (BoolOption(False)); an
+    unreadable one stays unknown."""
     if osr.get("ID", "").lower() != "rhel":
         return _ABSENT
     try:
@@ -1844,16 +1867,21 @@ def _subscription(osr):
         cert = "absent"
     except OSError:
         cert = "unknown"
-    conf = _ini(SUBMAN_PLUGIN_CONF)
+    conf = _ini_or_none(plugin_conf) if yum_rule else _ini(plugin_conf)
+    if yum_rule:
+        if conf is None:
+            plugin = False if _absent(_path(plugin_conf)) else None
+        else:
+            plugin = _flag(conf.get("main", {}).get("enabled"), False)
+    else:
+        # dnf loads a plugin whose configuration sets no `enabled`.
+        plugin = (
+            None if conf is None else _flag(conf.get("main", {}).get("enabled"), True)
+        )
     return {
         "manager_installed": os.path.exists(_path(SUBSCRIPTION_MANAGER)),
         "consumer_certificate": cert,
-        "plugin_enabled": (
-            # dnf loads a plugin whose configuration sets no `enabled`.
-            None
-            if conf is None
-            else _flag(conf.get("main", {}).get("enabled"), True)
-        ),
+        "plugin_enabled": plugin,
     }
 
 
@@ -2087,13 +2115,17 @@ def check_targets(repos, rows, config, cache_dir):
     return targets
 
 
-def check_repository(target, now, run_deadline=None):
+def check_repository(target, now, run_deadline=None, check_deadline=None):
     """One repository's check: an unconditional GET of its metalink or
-    repomd.xml (E11), within CHECK_TIMEOUT and what is left of the run,
-    redirects followed only on the same host over HTTPS, their query never
-    extended (E32)."""
+    repomd.xml (E11), within CHECK_TIMEOUT (from now, or the caller's
+    check_deadline: yum's mirror-list check spends one across its two
+    requests) and what is left of the run, redirects followed only on the
+    same host over HTTPS, their query never extended (E32)."""
     compared = target["compared"]
-    deadline = time.monotonic() + CHECK_TIMEOUT
+    if check_deadline is None:
+        deadline = time.monotonic() + CHECK_TIMEOUT
+    else:
+        deadline = check_deadline
     if run_deadline is not None:
         deadline = min(deadline, run_deadline)
     headers = {"User-Agent": f"fivenines-agent/{VERSION} (dnf repository check)"}
