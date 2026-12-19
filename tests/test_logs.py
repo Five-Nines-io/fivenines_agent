@@ -616,6 +616,15 @@ def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token
         ('token="abc\\\\" error=EIO', "token=[REDACTED] error=EIO"),
         # A label inside a quoted value is part of the value.
         ('token="token:sample" error=expired', "token=[REDACTED] error=expired"),
+        # `)` and `|` end a field too.
+        (
+            '    input("Password:")\nEOFError',
+            '    input("Password=[REDACTED]\nEOFError',
+        ),
+        ('level=error|token="x"|error=EIO', "level=error|token=[REDACTED]|error=EIO"),
+        # A quoted key ending with a label is no key: its opening quote is not
+        # right before the label.
+        ('{"unexpected token": "identifier"}', '{"unexpected token": "identifier"}'),
     ],
 )
 def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
@@ -627,6 +636,9 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
     [
         ('msg="missing password:" error=EIO', 'msg="missing password:" error=EBUSY'),
         ('token="abc\\\\" error=EIO', 'token="abc\\\\" error=EBUSY'),
+        ('input("Password:")\nEOFError', 'input("Password:")\nKeyboardInterrupt'),
+        ('level=error|token="x"|error=EIO', 'level=error|token="x"|error=EBUSY'),
+        ('{"unexpected token": "identifier"}', '{"unexpected token": "operator"}'),
     ],
 )
 def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
@@ -680,6 +692,8 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         ("pwd='a'") * 40000,
         ('token:"' + "x" * 50 + '"y') * 3000,
         'p="' + '\\"' * 100000,
+        '"' + "password" * 30000,
+        ('"token' + "\\" * 30 + "'x ") * 3000,
     ],
 )
 def test_redact_stays_linear_on_quoted_keys(text):

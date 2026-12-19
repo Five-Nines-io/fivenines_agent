@@ -57,7 +57,23 @@ _LABEL_SEPARATOR = r"(?:\\*[\"'])?" + _BLANKS + "[=:]" + _BLANKS
 # A bare value stops before the next credential label and its separator
 # (`password"=token: ...`), which keeps its own value masked.
 _NEXT_CREDENTIAL = r"(?=\b(?:" + _CREDENTIAL_LABELS + r")\b" + _LABEL_SEPARATOR + ")"
-_OPENS = r"(?![\s,;}\]]|\Z)"
+# What ends a field after a closing quote: a value never opens on a quote
+# followed by one of them (or a blank, or the end), and what is glued to a
+# closing quote stops there (`level=error|token="x"|error=EIO`).
+_FIELD_ENDS = r",;})\]|"
+_OPENS = r"(?![\s" + _FIELD_ENDS + r"]|\Z)"
+# The label, captured as group 1 by a lookahead, then read either quoted (its
+# opening quote right before it, so `"unexpected token": ...` is no key) and
+# closed behind any backslashes, or bare.
+_LABEL = (
+    r"\b(?=("
+    + _CREDENTIAL_LABELS
+    + r")\b)(?:(?<=[\"'])(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b\\*[\"']|(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b)"
+)
 
 
 def _quoted_value(quote, run):
@@ -128,7 +144,7 @@ _REDACTIONS = [
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     # generic secret assignment: key=value / key: value, the key also quoted
     # (`"password": "..."`, `'token': '...'`, `\"token\":` in JSON quoted
-    # inside a string). A quoted value goes WHOLE (see _quoted_value), with
+    # inside a string; see _LABEL). A quoted value goes WHOLE (see _quoted_value), with
     # what is glued to its closing quote up to a blank, a quote or a field
     # separator (`'pwd='S7Q`: that quote closed nothing), a bare one (after a
     # quote that opens no value, as before) up to a blank or a quote; both
@@ -136,17 +152,20 @@ _REDACTIONS = [
     # (_NEXT_CREDENTIAL).
     (
         re.compile(
-            r"(?i)\b("
-            + _CREDENTIAL_LABELS
-            + r")\b"
-            + _LABEL_SEPARATOR
+            r"(?i)"
+            + _LABEL
+            + _BLANKS
+            + "[=:]"
+            + _BLANKS
             + r"(?:(?:"
             + _quoted_value('"', "dq")
             + "|"
             + _quoted_value("'", "sq")
             + r")(?:(?!"
             + _NEXT_CREDENTIAL
-            + r")[^\s\"',;}\]])*"
+            + r")[^\s\"'"
+            + _FIELD_ENDS
+            + r"])*"
             + r"|[\"']?(?:(?!"
             + _NEXT_CREDENTIAL
             + r")[^\s\"'])+)"
