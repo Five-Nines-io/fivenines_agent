@@ -491,7 +491,19 @@ YUM = ("yum", None)
         (False, ("dnf", 4), ("yum", 3), {"dnf": True, "yum": True}, ("dnf", 4)),
         (False, ("dnf", 4), ("yum", 3), {"yum": True}, None),
         (False, None, ("yum", 3), {"yum": True}, None),
-        (False, ("error", 4), ("yum", 3), {"yum": True}, None),
+        # p3/outside-voice#2: the system unknown under `yum` is the error
+        # read naming yum, never an unavailable (which clears what the
+        # server stored); under `dnf`, dnf's error as before.
+        (False, ("error", 4), ("yum", 3), {"yum": True}, ("error", {"manager": "yum"})),
+        (
+            False,
+            ("error", None),
+            ("yum", 3),
+            {"apt": True, "yum": True},
+            ("error", {"manager": "yum"}),
+        ),
+        (False, ("error", 4), ("yum", 3), {"dnf": True, "yum": True}, ("error", 4)),
+        (False, ("error", None), ("yum", 3), {"apt": True}, ("unavailable", None)),
     ],
 )
 def test_choose_yum(host, apt_get, found, yum, config, choice):
@@ -791,3 +803,25 @@ def test_a_read_during_which_a_wake_landed_drops_its_unavailable(host, monkeypat
         "status": "unavailable",
         "manager": "yum",
     }
+
+
+def test_an_unreadable_os_release_under_yum_is_an_error_naming_yum(host, monkeypatch):
+    """p3/outside-voice#2: `apt` and `yum` asked, no apt-get, an os-release
+    the agent cannot read: the error read (it keeps the stored yum state),
+    rechecked against `yum`; `yum` withdrawn meanwhile posts nothing."""
+    w = worker()
+    host.update(dnf=("error", None))
+    config = {"apt": True, "yum": True}
+    w.update(config, False)
+    assert w.message(config, True) == {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "yum",
+    }
+
+    def detect(osr):
+        w.update({"apt": True}, False)
+        return ("error", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message(config, True) is None

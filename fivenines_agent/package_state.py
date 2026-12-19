@@ -41,8 +41,8 @@ def requested(config):
 def choose(config):
     """What this read is: ("apt", None) the apt reader; (manager, version) a
     reader of READERS; ("unavailable", manager or None, or the yum reader's
-    {manager, reason}); ("error", version) when the os-release file cannot
-    be read; None when there is nothing to post (only `dnf` or `yum` asked
+    {manager, reason}); ("error", version, or {manager: "yum"} under `yum`
+    without `dnf`) when the os-release file cannot be read; None when there is nothing to post (only `dnf` or `yum` asked
     of a host apt reads). The order is Y43's: apt-get first, then
     os-release; `yum` changes only a release of the yum reader's set."""
     apt = apt_requested(config)
@@ -67,13 +67,20 @@ def choose(config):
                 if manager == "error" or version is not None:
                     return (manager, version)
                 return ("unavailable", manager)
+            if manager == "error":
+                # `yum` asked here (`dnf` returned above): the system
+                # unknown, an error naming yum keeps what the server stored,
+                # an unavailable would clear it.
+                return ("error", yum_state.naming())
     return ("unavailable", None) if (apt or dnf) else None
 
 
-def _os_release_error(version):
+def _os_release_error(detail):
     """The read cannot tell which system this is: an error (it keeps what
-    the server stored), never an `unavailable` (it clears it)."""
-    return {"status": "error", "reason": "command_failed", **dnf_state.naming(version)}
+    the server stored), never an `unavailable` (it clears it). detail: dnf's
+    version, or the yum reader's naming under `yum` alone."""
+    naming = detail if isinstance(detail, dict) else dnf_state.naming(detail)
+    return {"status": "error", "reason": "command_failed", **naming}
 
 
 def _unavailable_message(detail):
@@ -219,7 +226,12 @@ class PackageStateWorker(AptStateWorker):
                 return None
             return self._unavailable(_unavailable_message(detail))
         if kind == "error":
-            if not self._still_asked(dnf_state.dnf_requested):
+            asked = (
+                yum_state.yum_requested
+                if isinstance(detail, dict)
+                else dnf_state.dnf_requested
+            )
+            if not self._still_asked(asked):
                 return None
             log("package_state: the os-release file cannot be read", "error")
             return _os_release_error(detail)
