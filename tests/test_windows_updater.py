@@ -198,6 +198,10 @@ def test_preflight():
     assert "$info.EnvironmentVariables.Clear()" in clean
     assert '$info.EnvironmentVariables["CONFIG_DIR"] = $config' in clean
     assert "$info.UseShellExecute = $false" in clean
+    assert "$info.RedirectStandardInput = $true" in clean
+    assert clean.index("$process.StandardInput.Close()") < clean.index(
+        "$process.WaitForExit($SmokeTimeout * 1000)"
+    )
 
 
 # Value: protects=the account step's plan contract the updater reads; fails_when=CreateServiceAccount.ps1 stops printing needs_password, or computes it after a directory refusal (a directory refusal is not lifted by a password); why_new=new key; seam=none; no_claim=what the plan decides

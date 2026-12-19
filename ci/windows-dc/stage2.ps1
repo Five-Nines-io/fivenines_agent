@@ -397,121 +397,22 @@ try {
     Check ($null -ne (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue)) "S13 the updater task is registered"
     # The installed updater's own pre-flight (msiexec /a, the agent's
     # --version and --check-imports, the account step's -PlanOnly), on this
-    # build's MSI: what an update to it would decide. Each step is traced to
-    # a file as it runs, so a step that hangs is named even when the job is
-    # stopped.
-    $trace = "C:\fn\logs\s13-trace.txt"
-    $failed = Invoke-Bootstrap -Arguments @("C:\fn\s13", $trace) -Script {
-        param($Scratch, $Trace)
-        function Trace([string]$Message) { Add-Content -LiteralPath $Trace -Value ("{0:HH:mm:ss} {1}" -f (Get-Date), $Message) }
-        # Runs the installed agent's --version with $Environment (null: the
-        # job's own), its output redirected, for at most 45 s; prints what
-        # the process and Defender were doing after 15 s when it has not
-        # ended by then.
-        function Probe([string]$Label, [string]$Exe, [hashtable]$Environment, [string]$Arguments = "--version", [switch]$Stdin) {
-            $info = New-Object System.Diagnostics.ProcessStartInfo
-            $info.FileName = $Exe
-            $info.Arguments = $Arguments
-            $info.RedirectStandardInput = [bool]$Stdin
-            $info.UseShellExecute = $false
-            $info.CreateNoWindow = $true
-            $info.RedirectStandardOutput = $true
-            $info.RedirectStandardError = $true
-            $info.WorkingDirectory = $Scratch
-            if ($null -ne $Environment) {
-                $info.EnvironmentVariables.Clear()
-                foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
-            }
-            $watch = [System.Diagnostics.Stopwatch]::StartNew()
-            $p = [System.Diagnostics.Process]::Start($info)
-            if ($Stdin) { $p.StandardInput.Close() }
-            $out = $p.StandardOutput.ReadToEndAsync()
-            $err = $p.StandardError.ReadToEndAsync()
-            if (-not $p.WaitForExit(15000)) {
-                $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $p.Id -or $_.ParentProcessId -eq $p.Id -or $_.Name -eq "MsMpEng.exe" } |
-                    ForEach-Object { "{0} pid={1} parent={2} user={3:N1}s kernel={4:N1}s threads={5}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7), ($_.KernelModeTime / 1e7), $_.ThreadCount })
-                Trace ("{0}: still running after 15 s: {1}" -f $Label, ($procs -join "; "))
-                $threads = @(Get-CimInstance Win32_Thread -Filter "ProcessHandle='$($p.Id)'" | ForEach-Object { "state={0} wait={1}" -f $_.ThreadState, $_.ThreadWaitReason })
-                Trace ("{0}: threads: {1}" -f $Label, ($threads -join "; "))
-                if (-not $p.WaitForExit(30000)) {
-                    try { $p.Kill() } catch { }
-                    Trace ("{0}: killed after 45 s" -f $Label)
-                    return
-                }
-            }
-            $p.WaitForExit()
-            Trace ("{0}: {1} ms, exit {2}: {3}" -f $Label, $watch.ElapsedMilliseconds, $p.ExitCode, (($out.Result + $err.Result) -replace '\s+', ' '))
-        }
-        Trace "start"
+    # build's MSI: what an update to it would decide.
+    $failed = Invoke-Bootstrap -Arguments @("C:\fn\s13") -Script {
+        param($Scratch)
         . (Join-Path $env:ProgramFiles "fivenines-agent\fivenines_updater.ps1")
         New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
         $script:CompileDir = $Scratch
         $version = [string](Get-MsiProperty -MsiPath "C:\fn\new.msi" -Name "ProductVersion")
-        Trace "target $version"
-        try {
-            $mp = Get-MpComputerStatus -ErrorAction Stop
-            Trace ("defender: realtime={0} antivirus={1}" -f $mp.RealTimeProtectionEnabled, $mp.AntivirusEnabled)
-        } catch { Trace "defender: status unreadable ($($_.Exception.Message))" }
-        $installedExe = Join-Path $env:ProgramFiles "fivenines-agent\fivenines-agent-windows-amd64.exe"
-        try {
-            $pref = Get-MpPreference -ErrorAction Stop
-            Trace ("defender: MAPSReporting={0} SubmitSamplesConsent={1} DisableBlockAtFirstSeen={2} CloudBlockLevel={3} CloudExtendedTimeout={4}" -f $pref.MAPSReporting, $pref.SubmitSamplesConsent, $pref.DisableBlockAtFirstSeen, $pref.CloudBlockLevel, $pref.CloudExtendedTimeout)
-        } catch { Trace "defender: preferences unreadable ($($_.Exception.Message))" }
-        $agents = @(Get-CimInstance Win32_Process -Filter "Name='fivenines-agent-windows-amd64.exe'" | ForEach-Object { "pid={0} parent={1} user={2:N1}s" -f $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7) })
-        Trace ("the service's agent processes: {0}" -f ($agents -join "; "))
-        # What the service's agent wrote: whether it ever started here.
-        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData "fivenines_agent\logs") -File -ErrorAction SilentlyContinue)) {
-            Trace ("log {0} ({1} bytes): {2}" -f $file.Name, $file.Length, ((@(Get-Content -LiteralPath $file.FullName -Tail 6 -ErrorAction SilentlyContinue) -join " | ") -replace '[^\x20-\x7e|]', '?'))
-        }
-        foreach ($event in @(Get-WinEvent -FilterHashtable @{ LogName = "Application"; Level = 1, 2; StartTime = (Get-Date).AddHours(-2) } -MaxEvents 5 -ErrorAction SilentlyContinue)) {
-            Trace ("application event {0} {1}: {2}" -f $event.Id, $event.ProviderName, (($event.Message -split "`n")[0..2] -join " "))
-        }
-        Probe "cmd /c ver" (Join-Path ([Environment]::SystemDirectory) "cmd.exe") $null "/c ver"
-        Probe "whoami" (Join-Path ([Environment]::SystemDirectory) "whoami.exe") $null ""
-        Probe "inherited environment" $installedExe $null
-        Probe "inherited environment, stdin redirected and closed" $installedExe $null -Stdin
-        $cleared = @{}
-        foreach ($name in @("SystemRoot", "SystemDrive", "windir", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "PATHEXT", "ComSpec")) {
-            $value = [Environment]::GetEnvironmentVariable($name)
-            if ($value) { $cleared[$name] = $value }
-        }
-        $system = [Environment]::SystemDirectory
-        $cleared["PATH"] = "{0};{1};{2}" -f $system, $env:SystemRoot, (Join-Path $system "WindowsPowerShell\v1.0")
-        New-Item -ItemType Directory -Path (Join-Path $Scratch "probe-temp"), (Join-Path $Scratch "probe-config") -Force | Out-Null
-        $cleared["TEMP"] = Join-Path $Scratch "probe-temp"
-        $cleared["TMP"] = $cleared["TEMP"]
-        $cleared["CONFIG_DIR"] = Join-Path $Scratch "probe-config"
-        Probe "cleared environment" $installedExe $cleared
-        # The updater's own context: a SYSTEM scheduled task, not a job.
-        $taskScript = Join-Path $Scratch "probe-task.ps1"
-        $taskOut = Join-Path $Scratch "probe-task.txt"
-        Set-Content -LiteralPath $taskScript -Encoding ASCII -Value @"
-`$watch = [System.Diagnostics.Stopwatch]::StartNew()
-`$p = Start-Process -FilePath '$installedExe' -ArgumentList '--version' -NoNewWindow -PassThru -RedirectStandardOutput '$taskOut.out' -RedirectStandardError '$taskOut.err'
-if (`$p.WaitForExit(45000)) { Set-Content -LiteralPath '$taskOut' -Value ("{0} ms, exit {1}" -f `$watch.ElapsedMilliseconds, `$p.ExitCode) } else { `$p.Kill(); Set-Content -LiteralPath '$taskOut' -Value 'killed after 45 s' }
-"@
-        try {
-            $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $taskScript)
-            Register-ScheduledTask -TaskName "fivenines-s13-probe" -Action $action -Principal (New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null
-            Start-ScheduledTask -TaskName "fivenines-s13-probe"
-            for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath $taskOut); $i++) { Start-Sleep -Seconds 2 }
-            Trace ("scheduled task as SYSTEM: {0}; stdout: {1}" -f ((Get-Content -LiteralPath $taskOut -ErrorAction SilentlyContinue) -join " "), ((Get-Content -LiteralPath "$taskOut.out" -ErrorAction SilentlyContinue) -join " "))
-        } catch { Trace "scheduled task probe failed: $($_.Exception.Message)" }
-        Unregister-ScheduledTask -TaskName "fivenines-s13-probe" -Confirm:$false -ErrorAction SilentlyContinue
-        $SmokeTimeout = 90
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             Invoke-Preflight -MsiPath "C:\fn\new.msi" -Version $version -Account (Get-AgentServiceAccount) -Scratch $Scratch
-            Trace ("pre-flight accepted after {0} ms" -f $watch.ElapsedMilliseconds)
             "EXIT:the pre-flight accepted an account it has no password for"
         } catch {
             $verdict = "{0}/{1}" -f $_.Exception.Data["UpdaterResult"], $_.Exception.Data["UpdaterReason"]
-            Trace ("pre-flight: {0} after {1} ms: {2}" -f $verdict, $watch.ElapsedMilliseconds, $_.Exception.Message)
             $_.Exception.Message
             if ($verdict -eq "refused/needs_password") { "EXIT:0" } else { "EXIT:$verdict" }
         }
     }
-    if (Test-Path -LiteralPath $trace) { foreach ($line in (Get-Content -LiteralPath $trace)) { Log ("  > " + $line) } }
     Check ($null -eq $failed) "S13 the pre-flight refuses with needs_password ($failed)"
     Check ((Get-AdAccount).Description -eq $Operator) "S13 no tag changed"
     Check (Wait-AgentRunning) "S13 the service still runs"

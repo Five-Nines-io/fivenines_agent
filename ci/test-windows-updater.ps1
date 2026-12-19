@@ -585,6 +585,22 @@ foreach ($v in @("1.2.2", "1.2.3", "1.2.4", "1.2.5", "1.2.6", "1.2.7", "1.2.8", 
     Publish-TestRelease "mirror-two.test" $v | Out-Null
 }
 
+# Value: protects=the release's agent never gets the updater's stdin; fails_when=Invoke-CleanProcess lets the child inherit it, so a child started from a PowerShell job (a synchronous pipe the job host is reading) waits on it and the pre-flight reads version_mismatch (the DC harness's S13 did); why_new=found on Server 2019; seam=powershell.exe stands for the agent; no_claim=the scheduled task's own stdin
+Check "a child of the pre-flight reads a closed stdin, even from a PowerShell job" {
+    $job = Start-Job -ArgumentList $updater, (New-Scratch) -ScriptBlock {
+        param($Updater, $Scratch)
+        . $Updater
+        $SmokeTimeout = 30
+        $exe = Join-Path $PSHOME "powershell.exe"
+        Invoke-CleanProcess -Exe $exe -Arguments @("-NoProfile", "-NonInteractive", "-Command", "[Console]::In.ReadToEnd() | Out-Null; 'stdin closed'") -Scratch $Scratch
+    }
+    if (-not (Wait-Job $job -Timeout 90)) { Stop-Job $job; throw "the job did not end" }
+    $run = @(Receive-Job $job)[-1]
+    Remove-Job $job -Force
+    Assert-Equal $run.Code 0 "exit code ($($run.Output))"
+    Assert-True ("$($run.Output)" -match "stdin closed") "output: $($run.Output)"
+}
+
 # Value: protects=the journal and the kept-MSI list reading back every field they were saved with (the account a rollback reinstalls under, a kept MSI's digest); fails_when=a field is left out of the journal's keys, or the list's parser drops a key name holding a digit (sha256), so every kept MSI reads as gone; why_new=both were lost on a save and found only through the transactions; seam=none; no_claim=none
 Check "the journal and the kept MSIs read back what was saved" {
     Initialize-StateDirectory

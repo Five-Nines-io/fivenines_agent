@@ -1397,6 +1397,10 @@ function Invoke-CleanProcess {
     $info.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join " "
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
+    # Its stdin is a pipe closed at once, never the updater's own: a child
+    # given a synchronous pipe another process is reading (a PowerShell
+    # job's) waits on its first I/O there and never prints its version.
+    $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.WorkingDirectory = $Scratch
@@ -1414,6 +1418,7 @@ function Invoke-CleanProcess {
     $info.EnvironmentVariables["CONFIG_DIR"] = $config
     $process = [System.Diagnostics.Process]::Start($info)
     try {
+        $process.StandardInput.Close()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($SmokeTimeout * 1000)) {
