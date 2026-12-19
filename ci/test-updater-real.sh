@@ -287,7 +287,9 @@ printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10
 chmod 700 /etc/pve
 echo "=== 2. the server asks for 9.0.1 ==="
 printf '9.0.1\n' > "$API/target"
-check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request'"
+# The path unit can start the updater, and the switch end, before a poll here
+# sees the request: the updater's record of a run toward 9.0.1 counts too.
+check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
@@ -403,7 +405,10 @@ ucheck "the agent reports the user updater to the API" "wait_for 90 'grep -q \"\
 
 if [ "$(user_live_version)" = 9.1.0 ]; then
     printf '9.1.1\n' > "$API/target"
-    ucheck "the agent relays the request" "wait_for 60 'grep -qx version=9.1.1 \"$UCONF/update_request\"'"
+    # The agent starts the updater the moment it writes the request, and the
+    # switch can end (the new agent removing the request) before a poll here
+    # sees it: the updater's record of a run toward 9.1.1 counts too.
+    ucheck "the agent relays the request" "wait_for 60 'grep -qx version=9.1.1 \"$UCONF/update_request\" 2> /dev/null || [ \"\$(user_status_of last_version)\" = 9.1.1 ]'"
     ucheck "the agent started the updater, which installed and committed 9.1.1" \
         "wait_for 420 '[ \"\$(user_status_of last_version)\" = 9.1.1 ] && [ \"\$(user_status_of last_result)\" = installed ]'"
     ucheck "current points at 9.1.1" "[ \"\$(user_live_version)\" = 9.1.1 ]"

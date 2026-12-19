@@ -969,6 +969,8 @@ is_installation_exe() {
     iie_rel=${2#"$1"/}
     [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
     case "$iie_rel" in
+        # A case * matches a slash too: the depth is checked first.
+        releases/*/*/*/*/*) return 1 ;;
         releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         releases/*/*/*/*) return 1 ;;
         releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
@@ -1018,14 +1020,19 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
                 # A taker that died between its two links left its own:
                 # removed while it still names that dead taker, or no lock
-                # could ever be taken over again.
+                # could ever be taken over again. Read again and removed
+                # only under a third link (.clear), so no two runs remove
+                # by name a link one of them has just made.
                 lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
                 case "$lock_taker" in
                     "" | *[!0-9:]* | :* | *: | *:*:*) ;;
                     *)
                         if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                            rm -f "$lock_path.takeover"
+                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
+                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
+                                rm -f "$lock_path.takeover"
+                            fi
+                            rm -f "$lock_path.clear"
                         fi
                         ;;
                 esac
@@ -1304,8 +1311,15 @@ updater_left_work() {
     if [ ! -e "$ulw_journal" ] && [ ! -L "$ulw_journal" ]; then
         return 1
     fi
-    [ -r "$ulw_journal" ] || return 0
-    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_values=""
+    # Not a regular file (a FIFO would hold grep), or unreadable: open.
+    if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
+        return 0
+    fi
+    ulw_rc=0
+    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_rc=$?
+    if [ "$ulw_rc" -gt 1 ]; then
+        return 0
+    fi
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1465,6 +1479,19 @@ fallback_failed() {
     exit_with_error "$1"
 }
 
+# An interrupt from the stop on puts the previous tree back when it was
+# moved aside, then starts it again: a stopped agent would otherwise stay
+# stopped (nothing restarts a user's agent).
+interrupted_update() {
+    trap '' INT TERM HUP
+    if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
+        rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
+        mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
+    fi
+    fallback_failed "Interrupted."
+}
+trap interrupted_update INT TERM HUP
+
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Stopping agent..."
@@ -1501,7 +1528,8 @@ if ! tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || [ ! -f "$INSTALL_DIR/$BINARY_
     fallback_failed "Extraction failed"
 fi
 rm -f "$TARBALL_PATH" 2>/dev/null || true
-chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
+chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
+    || fallback_failed "Could not make $INSTALL_DIR/$BINARY_NAME/$BINARY_NAME executable."
 # start.sh runs current: pointed at the tree just unpacked (also after a
 # release the updater installed, which this one replaces).
 point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
@@ -1511,7 +1539,9 @@ record_release_version "$INSTALL_DIR/release_version" \
     || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
 print_success "Updated agent binary"
 
-# Remove backup
+# Remove backup, the new tree in place: an interrupt from here on starts
+# what start.sh runs when no agent does.
+trap 'trap "" INT TERM HUP; fallback_failed "Interrupted."' INT TERM HUP
 rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
 
 # Start the agent (skip in test mode)
@@ -1521,6 +1551,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 else
   print_warning "Skipping agent start (test mode)"
 fi
+trap - INT TERM HUP
 fi
 
 # By the PID start.sh recorded, and the binary it runs: a pgrep of the

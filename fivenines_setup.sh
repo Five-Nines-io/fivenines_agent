@@ -2490,7 +2490,7 @@ STATE_FILE_MAX=16777216
 # mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover updater.lock.clear start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # The longest one as_user call may take, in seconds. The user controls the

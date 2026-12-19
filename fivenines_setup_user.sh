@@ -1239,6 +1239,8 @@ is_installation_exe() {
     iie_rel=${2#"$1"/}
     [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
     case "$iie_rel" in
+        # A case * matches a slash too: the depth is checked first.
+        releases/*/*/*/*/*) return 1 ;;
         releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         releases/*/*/*/*) return 1 ;;
         releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
@@ -1288,14 +1290,19 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
                 # A taker that died between its two links left its own:
                 # removed while it still names that dead taker, or no lock
-                # could ever be taken over again.
+                # could ever be taken over again. Read again and removed
+                # only under a third link (.clear), so no two runs remove
+                # by name a link one of them has just made.
                 lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
                 case "$lock_taker" in
                     "" | *[!0-9:]* | :* | *: | *:*:*) ;;
                     *)
                         if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                            rm -f "$lock_path.takeover"
+                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
+                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
+                                rm -f "$lock_path.takeover"
+                            fi
+                            rm -f "$lock_path.clear"
                         fi
                         ;;
                 esac
@@ -1574,8 +1581,15 @@ updater_left_work() {
     if [ ! -e "$ulw_journal" ] && [ ! -L "$ulw_journal" ]; then
         return 1
     fi
-    [ -r "$ulw_journal" ] || return 0
-    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_values=""
+    # Not a regular file (a FIFO would hold grep), or unreadable: open.
+    if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
+        return 0
+    fi
+    ulw_rc=0
+    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_rc=$?
+    if [ "$ulw_rc" -gt 1 ]; then
+        return 0
+    fi
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1753,7 +1767,7 @@ SYSTEM_CONFIG_DIR="/etc/fivenines_agent"
 # What a user-level installation's directory holds (fivenines_setup.sh
 # removes the same after --from-user; ci/build-scripts.sh keeps the lines
 # equal): what check_agent_runs takes back when the agent cannot run here.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover updater.lock.clear start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 
 # as_root SCRIPT [ARG...]: run SCRIPT with sh through sudo, with the ARGs as
 # $1, $2... They are never pasted into SCRIPT, so a path is never parsed as
@@ -2388,6 +2402,12 @@ create_directories
 # the updater its agent started, at a time (released on exit).
 ensure_work_dir
 acquire_user_lock
+# current (the link start.sh runs since the user updater) of another type is
+# refused before anything changes: create_run_script rewrites start.sh to run
+# it.
+if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
+    exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Any existing installation is untouched."
+fi
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   test_connectivity
 else

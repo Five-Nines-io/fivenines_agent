@@ -1328,6 +1328,8 @@ is_installation_exe() {
     iie_rel=${2#"$1"/}
     [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
     case "$iie_rel" in
+        # A case * matches a slash too: the depth is checked first.
+        releases/*/*/*/*/*) return 1 ;;
         releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         releases/*/*/*/*) return 1 ;;
         releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
@@ -1349,11 +1351,14 @@ own_agent_pids() {
 # is left, as systemd does after its stop timeout. 0 once none runs.
 stop_user_agent() {
     if [ -f "${INSTALL_DIR}/stop.sh" ]; then
-        # The signals this run holds ignored (hold_user_signals) are put
-        # back for stop.sh, which timeout must be able to end.
+        # The signals this run holds ignored (hold_user_signals) stay
+        # ignored here: put back, a signal to the run's process group ended
+        # this subshell while timeout (GNU's in a process group of its own)
+        # went on running stop.sh, which then stopped the agent this run had
+        # started meanwhile. KILL, since stop.sh may inherit TERM ignored
+        # (BusyBox's timeout keeps the caller's process group and signals).
         (
-            trap - INT TERM HUP PIPE
-            cd "$INSTALL_DIR" && timeout 30 sh "${INSTALL_DIR}/stop.sh"
+            cd "$INSTALL_DIR" && timeout -s KILL 30 sh "${INSTALL_DIR}/stop.sh"
         ) < /dev/null > /dev/null 2>&1 || true
     fi
     # Found after stop.sh (which may take its 30 seconds): a PID found
@@ -1385,16 +1390,32 @@ stop_user_agent() {
 # when the agent started this run), in no terminal of the caller's. 0 once an
 # agent of the installation runs.
 start_user_agent() {
-    [ -f "${INSTALL_DIR}/start.sh" ] || return 1
+    sua_bin=${1:-}
+    if [ -z "$sua_bin" ] && [ ! -f "${INSTALL_DIR}/start.sh" ]; then
+        return 1
+    fi
     (
-        # The agent never inherits the signals this run holds ignored.
-        trap - INT TERM HUP PIPE
         cd "$INSTALL_DIR" || exit 1
         if [ -n "$INHERITED_TMPDIR_SET" ]; then
             TMPDIR="$INHERITED_TMPDIR"
             export TMPDIR
         else
             unset TMPDIR
+        fi
+        # The agent never inherits the signals this run holds ignored; put
+        # back only now, so a signal to the run's process group has the
+        # shortest window to end this subshell before setsid leaves it.
+        trap - INT TERM HUP PIPE
+        if [ -n "$sua_bin" ]; then
+            # BINARY, which current does not name (a rollback that could
+            # not move current back): what start.sh does, for it.
+            CONFIG_DIR="$AGENT_CONFIG_DIR"
+            export CONFIG_DIR
+            # shellcheck disable=SC2086 # setsid, or nothing
+            env PATH="${INHERITED_PATH:-$SAFE_PATH}" $AS_AGENT_SETSID \
+                nohup "$sua_bin" >> "${INSTALL_DIR}/agent.log" 2>&1 &
+            echo "$!" > "${INSTALL_DIR}/agent.pid" || true
+            exit 0
         fi
         # shellcheck disable=SC2086 # setsid, or nothing
         exec env PATH="${INHERITED_PATH:-$SAFE_PATH}" $AS_AGENT_SETSID \
@@ -1958,12 +1979,18 @@ await_health() {
     AH_INTERVAL=60
     ah_gone=""
     while :; do
+        ah_decided=""
         if await_health_once "$@"; then
-            return 0
+            ah_decided=1
         fi
+        # Checked after the pass too when it decided: a commit or a rollback
+        # is never made without the lock.
         if ! keep_lock; then
             log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
             exit 1
+        fi
+        if [ -n "$ah_decided" ]; then
+            return 0
         fi
         ah_up=$(uptime_s)
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
@@ -2203,9 +2230,14 @@ roll_back() {
     if [ "$rb_ok" != "1" ]; then
         log "the previous installation is not back in place: the next run tries again"
         if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ] && [ -z "$(own_agent_pids)" ]; then
-            # Nothing else would start one: whatever current names runs
-            # until the next run (which the agent starts) puts it back.
-            start_user_agent || log "the agent did not start"
+            # Nothing else would start one: the previous binary, which
+            # current should name again, runs until the next run (which the
+            # agent starts) puts current back; else what current names.
+            if [ -n "$J_FROM_LINK" ] && [ -x "$J_FROM_LINK" ]; then
+                start_user_agent "$J_FROM_LINK" || log "the agent did not start"
+            else
+                start_user_agent || log "the agent did not start"
+            fi
         fi
         return 1
     fi
@@ -2732,8 +2764,16 @@ run_switch() {
         end_switch_hold
         return 1
     fi
+    # Held through the judgement while no agent runs (a start that failed):
+    # a closed output pipe or a hangup must not end the run before its
+    # rollback starts one.
+    if [ -n "$rs_held" ] && [ -n "$(own_agent_pids)" ]; then
+        end_switch_hold
+    fi
+    rs_rc=0
+    judge_target || rs_rc=$?
     end_switch_hold
-    judge_target
+    return "$rs_rc"
 }
 
 # The end of run_switch's hold (hold_user_signals): an agent runs again (or
@@ -2944,20 +2984,26 @@ set_enabled() {
 # --disable decided (no timer runs the updater: the agent starts it only
 # when there is work, so the next run could be far off). Only its enabled
 # line changes; last_run stays the last run's. A status that is not a
-# regular file of this installation's is left to the next run.
+# regular file of this installation's (in an updater/ the updater made, its
+# marker there) is left to the next run, and so is one a run holding the
+# installation's lock may write meanwhile (it reads the veto as it writes).
 refresh_status_enabled() {
     [ "$USER_MODE" = "1" ] || return 0
     rse_file="${STATE_DIR}/status"
-    if [ -L "$rse_file" ] || [ ! -f "$rse_file" ] || [ -L "$STATE_DIR" ]; then
+    if [ -L "$rse_file" ] || [ ! -f "$rse_file" ] || [ -L "$STATE_DIR" ] \
+        || [ -L "${STATE_DIR}/${USER_DIR_MARKER}" ] || [ ! -f "${STATE_DIR}/${USER_DIR_MARKER}" ]; then
         return 0
     fi
     # Before prepare_user: the owner updater_enabled checks the file for.
     OWNER_UID=$(id -u) || return 0
+    take_lock > /dev/null 2>&1 || return 0
     rse_on=1
     updater_enabled || rse_on=0
-    rse_new=$(sed "s/^enabled=.*/enabled=${rse_on}/" "$rse_file" 2> /dev/null) || return 0
-    state_write status 640 "${rse_new}
+    if rse_new=$(sed "s/^enabled=.*/enabled=${rse_on}/" "$rse_file" 2> /dev/null); then
+        state_write status 640 "${rse_new}
 " || true
+    fi
+    release_lock
 }
 
 # ---------------------------------------------------------------------------
@@ -3037,14 +3083,19 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
                 # A taker that died between its two links left its own:
                 # removed while it still names that dead taker, or no lock
-                # could ever be taken over again.
+                # could ever be taken over again. Read again and removed
+                # only under a third link (.clear), so no two runs remove
+                # by name a link one of them has just made.
                 lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
                 case "$lock_taker" in
                     "" | *[!0-9:]* | :* | *: | *:*:*) ;;
                     *)
                         if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                            rm -f "$lock_path.takeover"
+                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
+                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
+                                rm -f "$lock_path.takeover"
+                            fi
+                            rm -f "$lock_path.clear"
                         fi
                         ;;
                 esac

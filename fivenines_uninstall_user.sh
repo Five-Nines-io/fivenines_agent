@@ -20,7 +20,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover updater.lock.clear start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # Colors for output
@@ -119,7 +119,12 @@ lock_holder() {
     case "$lh_pid" in
         "" | *[!0-9]*) return 1 ;;
     esac
-    [ "$(sed 's/.*) //' "/proc/$lh_pid/stat" 2> /dev/null | cut -d' ' -f20)" = "${lh#*:}" ] || return 1
+    lh_stat=$(sed 's/.*) //' "/proc/$lh_pid/stat" 2> /dev/null) || return 1
+    # A zombie (an updater that ended, not reaped yet) holds nothing.
+    case "$lh_stat" in
+        Z*) return 1 ;;
+    esac
+    [ "$(printf '%s\n' "$lh_stat" | cut -d' ' -f20)" = "${lh#*:}" ] || return 1
     printf '%s' "$lh_pid"
 }
 
@@ -127,27 +132,42 @@ lock_holder() {
 # starts it as a session of its own) before the agent is stopped, or it
 # would start the agent again; an installer holding it makes this run stop.
 stop_user_updater() {
-    suu_pid=$(lock_holder) || return 0
-    if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -Eq '(^|/)fivenines_updater\.sh$'; then
-        print_warning "An installer works on this installation (PID $suu_pid): wait for it to end and re-run."
-        exit 1
-    fi
-    echo "Stopping the automatic updater (PID $suu_pid)..."
-    # TERM again every 5 seconds: between the agent's stop and its start
-    # the updater ignores it (an agent must run again first), up to about
-    # two minutes (its stop's bound and the new agent's start).
-    suu_waited=0
-    while lock_holder > /dev/null && [ "$suu_waited" -lt 120 ]; do
-        if [ $((suu_waited % 5)) -eq 0 ]; then
-            kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+    # Until no live process holds the lock: an updater that ended may have
+    # handed it to another run (an installer makes this run stop, another
+    # updater is ended too), and only the holder the lock still names is
+    # signalled.
+    suu_rounds=0
+    while suu_pid=$(lock_holder); do
+        suu_rounds=$((suu_rounds + 1))
+        if [ "$suu_rounds" -gt 5 ]; then
+            print_warning "The installation's lock keeps being taken (PID $suu_pid): re-run once it is free."
+            exit 1
         fi
-        sleep 1
-        suu_waited=$((suu_waited + 1))
+        if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -Eq '(^|/)fivenines_updater\.sh$'; then
+            print_warning "An installer works on this installation (PID $suu_pid): wait for it to end and re-run."
+            exit 1
+        fi
+        echo "Stopping the automatic updater (PID $suu_pid)..."
+        # TERM again every 5 seconds: between the agent's stop and its start
+        # the updater ignores it (an agent must run again first), up to about
+        # two minutes (its stop's bound and the new agent's start).
+        suu_waited=0
+        while [ "$(lock_holder)" = "$suu_pid" ] && [ "$suu_waited" -lt 120 ]; do
+            if [ $((suu_waited % 5)) -eq 0 ]; then
+                kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+            fi
+            sleep 1
+            suu_waited=$((suu_waited + 1))
+        done
+        if [ "$(lock_holder)" = "$suu_pid" ]; then
+            # Killed, it releases nothing: its lock is left to the next
+            # run's takeover, and it may stay a zombie until the agent
+            # reaps it.
+            kill -KILL "-$suu_pid" 2> /dev/null || kill -KILL "$suu_pid" 2> /dev/null || true
+            sleep 1
+            return 0
+        fi
     done
-    if lock_holder > /dev/null; then
-        kill -KILL "-$suu_pid" 2> /dev/null || kill -KILL "$suu_pid" 2> /dev/null || true
-        sleep 1
-    fi
 }
 
 # Only this installation's agent: the binary name alone also matched any

@@ -463,12 +463,14 @@ class UserUpdater:
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
         # Non-blocking for the open: a FIFO there would otherwise hold the
         # collection loop until something reads it.
-        fd = os.open(self.log_path, flags | getattr(os, "O_NONBLOCK", 0), 0o600)
+        nonblock = getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(self.log_path, flags | nonblock, 0o600)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise OSError(errno.EINVAL, "not a regular file of its own")
-            os.set_blocking(fd, True)
+            if nonblock:  # no O_NONBLOCK (Windows), no os.set_blocking (3.11)
+                os.set_blocking(fd, True)
         except OSError:
             os.close(fd)
             raise

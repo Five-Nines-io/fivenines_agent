@@ -468,7 +468,7 @@ wait "$HOLDER" 2> /dev/null
 # A taker that died mid-takeover left its link too.
 ln -s "$HOLDER:$HOLDER_START" "$INST/updater.lock.takeover"
 run_updater
-check "a dead holder's lock is taken over (and a dead taker's link): the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ]"
+check "a dead holder's lock is taken over (and a dead taker's link): the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ] && [ ! -L '$INST/updater.lock.clear' ]"
 
 echo "=== a crash at each journal phase, reconciled by the next run ==="
 : > "$SBX/crash_at_staged"
@@ -638,6 +638,19 @@ chmod +x "$INST/start.sh"
 sh "$INST/start.sh" > /dev/null 2>&1
 check "the old layout's agent runs" "[ \"\$(running_version)\" = 1.30.0 ]"
 publish_latest 1.31.0
+# A regular file at current (the name start.sh runs since the user updater)
+# is refused by both installers before anything changes.
+printf 'not the agent\n' > "$INST/current"
+cp "$INST/start.sh" "$SBX/start.sh.before"
+run_installer fivenines_setup_user.sh test-token-0123456789
+rc=$?
+check "the setup refuses a current that is not a link, start.sh and the agent untouched" \
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ \"\$(running_version)\" = 1.30.0 ] && [ \"\$(agent_pids | wc -l)\" -eq 1 ]"
+run_installer fivenines_update_user.sh
+rc=$?
+check "the update refuses it too, the agent still running" \
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ \"\$(running_version)\" = 1.30.0 ] && [ \"\$(agent_pids | wc -l)\" -eq 1 ]"
+rm -f "$INST/current"
 run_installer fivenines_update_user.sh
 rc=$?
 check "the update moves it to releases/ + current, one agent on 1.31.0" "[ $rc -eq 0 ] && live_is 1.31.0 && [ \"\$(status_of last_from)\" = 1.30.0 ]"
