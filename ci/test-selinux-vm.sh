@@ -551,6 +551,8 @@ files_type(fivenines_agent_updater_state_t)' "$SCRIPTS_DIR/selinux/fivenines_age
   vm_sudo "seinfo -t fivenines_agent_exec_t -x; seinfo -t fivenines_agent_t -x" 2>&1 | head -20 || true
   vm_sudo "restorecon -Rv /opt/fivenines /etc/fivenines_agent /var/lib/fivenines-updater" 2>&1 | tail -3 || true
   vm_sudo "ls -Z \$(readlink -f /opt/fivenines/fivenines_agent) /etc/fivenines_agent/TOKEN" || true
+  # dontaudit rules hide the denials a daemon domain hits: show them all.
+  vm_sudo "semodule -DB" || true
   for EXP_MODE in permissive enforcing; do
     EXP_TS=$(vm_sudo "date +%H:%M:%S")
     [ "$EXP_MODE" = permissive ] && vm_sudo "semanage permissive -a fivenines_agent_t"
@@ -565,7 +567,10 @@ files_type(fivenines_agent_updater_state_t)' "$SCRIPTS_DIR/selinux/fivenines_age
     echo "--- EXPERIMENT $EXP_MODE capabilities ---"
     vm_sudo "sed -n '/\"capabilities\": {/,/}/p' /var/tmp/fivenines-exp-$EXP_MODE.out | head -60" || true
     vm_sudo "grep -i 'unavailable\|not found in PATH' /var/tmp/fivenines-exp-$EXP_MODE.out | sort -u | head -40" || true
+    vm_sudo "ls -Z /var/tmp/fivenines-exp-$EXP_MODE.out; wc -c /var/tmp/fivenines-exp-$EXP_MODE.out; head -c 3000 /var/tmp/fivenines-exp-$EXP_MODE.out" || true
+    vm_sudo "journalctl -u fivenines-confined-dry-run --no-pager -n 40" || true
   done
+  vm_sudo "semodule -B" || true
   exit 1
 fi
 
