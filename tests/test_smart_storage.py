@@ -4647,6 +4647,19 @@ def test_a_merged_disk_both_of_whose_reads_failed_keeps_what_one_read(
     assert host.entries[1]["temperature_celsius"] == 27
     assert host.entries[1]["smart_overall_health"] == "PASSED"
 
+    # The /dev/sdb read found the same drive and a data section, but nothing
+    # in it: its entry carries device_type, still no measurement.
+    bare = (
+        unknown.split("=== START OF READ SMART DATA SECTION ===")[0]
+        + "=== START OF READ SMART DATA SECTION ===\n"
+        "SMART overall-health self-assessment test result: UNKNOWN!\n"
+    )
+    host.run(_jbod_reads(sdb=bare, m0=unknown))
+
+    assert host.entries[1]["device"] == "sdb"
+    assert host.entries[1]["read_error"] == "no_smart_data"
+    assert host.entries[1]["temperature_celsius"] == 27
+
 
 # --- Failed reads that printed a data section, signals, log noise --------
 

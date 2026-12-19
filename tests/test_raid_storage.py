@@ -1,4 +1,5 @@
 import datetime
+import io
 import subprocess
 import time
 from unittest.mock import MagicMock, mock_open, patch
@@ -852,3 +853,70 @@ def test_sudo_refusing_every_array_fails_the_collection(clock, monkeypatch, node
     raid_storage._cache._entries.clear()
     assert len(raid_storage.raid_storage_health()) == (2 if node else 1)
     assert raid_storage._refused_arrays == set()
+
+
+MDSTAT_EMPTY = "Personalities : [raid1]\nunused devices: <none>\n"
+MDSTAT_MD127 = MDSTAT.split("md0 :")[0] + "unused devices: <none>\n"
+
+
+def test_an_array_mdstat_dropped_is_forgotten(clock, monkeypatch):
+    """Value: protects=an array /proc/mdstat no longer lists is forgotten,
+    so a new array reusing its name is left out like any array never read
+    (sudo refuses it) while the others report; fails_when=the old array's
+    read history makes the newcomer's refusal fail every collection, and
+    md127 is never reported again; why_new=the Codex fix-check of #329;
+    seam=open, run_privileged; no_claim=none beyond protects."""
+    mdstat = {"content": MDSTAT}
+    monkeypatch.setattr(
+        raid_storage, "open", lambda *a, **k: io.StringIO(mdstat["content"]),
+        raising=False,
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    refused = set()
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1] in refused:
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    assert len(raid_storage.raid_storage_health()) == 2
+    mdstat["content"] = MDSTAT_EMPTY
+    raid_storage._cache._entries.clear()
+    assert raid_storage.raid_storage_health() == []
+
+    mdstat["content"] = MDSTAT
+    refused.add("/dev/md0")
+    raid_storage._cache._entries.clear()
+    assert [r["device"] for r in raid_storage.raid_storage_health()] == ["md127"]
+
+
+def test_a_refusal_counts_in_its_own_collection_only(clock, monkeypatch):
+    """Value: protects=a refusal of an earlier collection does not fail a
+    later one where no array was refused (md127 refused beside a readable
+    md0, then mdstat lists md127 alone, without a node: []); fails_when=the
+    refusal is remembered across collections and the server never hears
+    md0 is gone; why_new=the Codex fix-check of #329; seam=open,
+    run_privileged, _has_node; no_claim=none beyond protects."""
+    mdstat = {"content": MDSTAT}
+    monkeypatch.setattr(
+        raid_storage, "open", lambda *a, **k: io.StringIO(mdstat["content"]),
+        raising=False,
+    )
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+
+    def fake_run(cmd, **kwargs):
+        if cmd[-1] == "/dev/md127":
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+
+    assert len(raid_storage.raid_storage_health()) == 1
+    mdstat["content"] = MDSTAT_MD127
+    monkeypatch.setattr(raid_storage, "_has_node", lambda device: False)
+    raid_storage._cache._entries.clear()
+    assert raid_storage.raid_storage_health() == []

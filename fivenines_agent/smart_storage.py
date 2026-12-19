@@ -763,6 +763,11 @@ def _disk_identity(facts):
     )
 
 
+# What a failed read's entry carries whatever the disk printed: a key beyond
+# these is something the read did find (a temperature, an attribute).
+_FAILED_READ_KEYS = {"device", "device_type", "read_error"}
+
+
 def _verdict(entry):
     verdict = entry.get("smart_overall_health")
     return verdict if verdict and str(verdict).strip() else None
@@ -1118,7 +1123,10 @@ class _JbodPairs:
         failed = [e for e in paths if "read_error" in e]
         base = next(
             (e for e in paths if len(e) > 1 and "read_error" not in e),
-            next((e for e in failed if len(e) > 2), next(iter(failed), entry[sd])),
+            next(
+                (e for e in failed if set(e) - _FAILED_READ_KEYS),
+                next(iter(failed), entry[sd]),
+            ),
         )
         self.known.add(sd)
         merged = {**base, "device": sd}

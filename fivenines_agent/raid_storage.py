@@ -118,15 +118,17 @@ def _log_failure(device, failure, message):
     log(message, 'debug' if repeated else 'error')
 
 
-# The arrays this process has read: the server holds them, so one of them is
-# never left out later (a sudoers rule removed, an sssd backend answering "a
-# password is required" while it is down, a node udev is recreating): that
-# read fails the collection instead. An agent restarted meanwhile has
-# forgotten them (known limit).
+# The arrays this process has read, while /proc/mdstat keeps listing them:
+# the server holds them, so one of them is never left out later (a sudoers
+# rule removed, an sssd backend answering "a password is required" while it
+# is down, a node udev is recreating): that read fails the collection
+# instead. An array mdstat no longer lists is forgotten (the list no longer
+# names it either), so a new array reusing its name starts afresh. An agent
+# restarted meanwhile has forgotten them all (known limit).
 _read_arrays: set = set()
-# The arrays sudo refused to read on their last attempt: when every array
-# left out was refused, none read, the collection fails rather than ship []
-# (sudo refusing everything is a policy backend down as often as no rule).
+# The arrays sudo refused to read in this collection: when sudo refused one
+# and none was read, the collection fails rather than ship [] (sudo
+# refusing everything is a policy backend down as often as no rule).
 _refused_arrays: set = set()
 
 
@@ -152,7 +154,11 @@ def get_raid_info(device):
     except clause below."""
     if not _has_node(device):
         if device in _read_arrays:
-            log(f"{device} was read but has no device node now; failing collection", 'error')
+            _log_failure(
+                device,
+                ("no node",),
+                f"{device} was read but has no device node now; failing collection",
+            )
             raise FileNotFoundError(device)
         log(f"{device} is listed by /proc/mdstat but has no device node: not read", 'debug')
         return None
@@ -288,7 +294,6 @@ def get_raid_info(device):
             raid_info["component_devices"] = _parse_device_table(device_table_lines)
 
         _last_failure.pop(device, None)
-        _refused_arrays.discard(device)
         _read_arrays.add(device)
         return raid_info
 
@@ -387,6 +392,8 @@ def _compute_raid_storage_health():
     # duplicating the sudo probe the capability gate in collectors.py already
     # runs (raid_storage is gated on it).
     devices = list_raid_devices()
+    _read_arrays.intersection_update(devices)
+    _refused_arrays.clear()
     if not devices:
         log("No RAID devices found", 'debug')
         return []
@@ -397,8 +404,9 @@ def _compute_raid_storage_health():
     # is None only for an array that is not this host's to read (no device
     # node, sudo refused the read) and that this process never read.
     data = [info for info in map(get_raid_info, devices) if info is not None]
-    if not data and _refused_arrays.intersection(devices):
-        log("sudo refused mdadm --detail on every array read; failing collection", 'error')
+    if not data and _refused_arrays:
+        # Each refusal was logged above (at error once, then debug).
+        log("sudo refused mdadm --detail and no array was read; failing collection", 'debug')
         raise PermissionError("sudo refused every mdadm --detail")
     for raid_info in data:
         raid_info["mdadm_version"] = mdadm_version
