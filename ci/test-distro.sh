@@ -512,6 +512,9 @@ else
   ln -s "$VOL_DIR" "$INSTALL_DIR"
   chown -h fivenines:fivenines "$INSTALL_DIR"
   chown fivenines:fivenines "$VOL_DIR"
+  # Group-writable, as a volume made with the account's umask may be: the
+  # claim makes it 0755.
+  chmod 775 "$VOL_DIR"
   make_tarball
   if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_update_output" 2>&1; then
     echo "  update over a linked install directory failed"
@@ -528,11 +531,22 @@ else
   # A link whose target's directory another account can change is refused,
   # nothing changed.
   chmod 777 /srv
+  VOL_RELEASE_BEFORE=$(cat "$VOL_DIR/release_version" 2>/dev/null || echo none)
+  VOL_LAUNCHER_BEFORE=$(readlink "$VOL_DIR/fivenines_agent" 2>/dev/null || echo none)
   make_tarball
   if timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/linked_refused_output" 2>&1 \
     || ! grep -q 'is a symbolic link that root cannot follow safely' "${OUTPUT_DIR}/linked_refused_output"; then
     echo "  a link under a directory others can write was not refused"
     cat "${OUTPUT_DIR}/linked_refused_output" 2>/dev/null || true
+    VOL_OK=false
+  fi
+  # Refused before anything changed: the link, its target and the
+  # installed release as they were.
+  if [ "$(readlink "$INSTALL_DIR")" != "$VOL_DIR" ] || [ "$(stat -c '%u' "$INSTALL_DIR")" != "0" ] \
+    || [ "$(stat -c '%u %a' "$VOL_DIR")" != "0 755" ] \
+    || [ "$(cat "$VOL_DIR/release_version" 2>/dev/null || echo none)" != "$VOL_RELEASE_BEFORE" ] \
+    || [ "$(readlink "$VOL_DIR/fivenines_agent" 2>/dev/null || echo none)" != "$VOL_LAUNCHER_BEFORE" ]; then
+    echo "  the refused update changed the linked installation"
     VOL_OK=false
   fi
   chmod 755 /srv
@@ -655,15 +669,32 @@ echo "=== Test 8: System uninstall ==="
 # Run as root with no sudo, as on a minimal image (#302): a sudo that fails
 # comes first on PATH. The uninstaller runs as root and needs none, and must
 # remove the configuration (its TOKEN) and the account, or say it did not.
+# /opt/fivenines is a link to another volume here (#399), holding a dotfile
+# and a directory of the account's: what it names is emptied, the directory
+# itself left, and the link removed.
 NO_SUDO_DIR=$(mktemp -d)
 printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
+UNINSTALL_VOL=""
+if [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ ! -e /srv/fivenines-uninstall-vol ]; then
+  UNINSTALL_VOL=/srv/fivenines-uninstall-vol
+  mkdir -p /srv
+  mv "$INSTALL_DIR" "$UNINSTALL_VOL"
+  ln -s "$UNINSTALL_VOL" "$INSTALL_DIR"
+  : > "$UNINSTALL_VOL/.hidden"
+  mkdir -p "$UNINSTALL_VOL/account-dir/sub"
+  : > "$UNINSTALL_VOL/account-dir/sub/file"
+  chown -R fivenines:fivenines "$UNINSTALL_VOL/account-dir"
+fi
 if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.sh" > "${OUTPUT_DIR}/uninstall_output" 2>&1; then
   # Verify cleanup
-  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && ! id fivenines > /dev/null 2>&1; then
+  if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && [ ! -L "/opt/fivenines" ] \
+    && ! id fivenines > /dev/null 2>&1 \
+    && { [ -z "$UNINSTALL_VOL" ] || { [ -d "$UNINSTALL_VOL" ] && [ -z "$(ls -A "$UNINSTALL_VOL")" ]; }; }; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
-    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines or the fivenines user left behind"
+    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines, the fivenines user or what ${UNINSTALL_VOL:-the link} held left behind"
+    if [ -n "$UNINSTALL_VOL" ]; then ls -lA "$UNINSTALL_VOL" 2>/dev/null || true; fi
     echo "--- uninstall output ---"
     cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
     echo "--- end output ---"
@@ -674,6 +705,8 @@ else
   cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true
   echo "--- end output ---"
 fi
+
+if [ -n "$UNINSTALL_VOL" ]; then rm -rf "$UNINSTALL_VOL"; fi
 
 # ---------------------------------------------------------------
 # Test 9: User-level install script

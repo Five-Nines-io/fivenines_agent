@@ -871,12 +871,17 @@ legacy_run() {
     usermod() {
       printf 'usermod %s;' "$*" | sed "s|$LEGACY/||g" >> "$LEGACY/calls"
       [ "$_legacy_mode" = usermod-fails ] && return 1
+      [ "$_legacy_mode" = putback-fails ] && [ "$2" = "$LEGACY/home" ] && return 1
       [ "$1" = -d ] && printf '%s' "$2" > "$LEGACY/passwd-home"
       [ "$1" = -m ] && return 9
       return 0
     }
     # shellcheck disable=SC2317,SC2329
-    remove_as_owner() { printf 'remove_as_owner %s;' "$1" | sed "s|$LEGACY/||g" >> "$LEGACY/calls"; rm -rf "$1"; }
+    remove_as_owner() {
+      printf 'remove_as_owner %s;' "$1" | sed "s|$LEGACY/||g" >> "$LEGACY/calls"
+      [ "$_legacy_mode" = remove-fails ] && return 1
+      rm -rf "$1"
+    }
     # shellcheck disable=SC2317,SC2329
     print_success() { :; }
     # shellcheck disable=SC2317,SC2329
@@ -889,7 +894,7 @@ legacy_run() {
     # shellcheck source=/dev/null
     . "$WORK/legacy_migrate.sh"
     # in-place: what the update does once the new agent is in place.
-    if [ "$_legacy_mode" = in-place ]; then
+    if [ "$_legacy_mode" = in-place ] || [ "$_legacy_mode" = remove-fails ]; then
       LEGACY_HOME_LEFT="$LEGACY_HOME"
       LEGACY_HOME=""
     fi
@@ -906,6 +911,10 @@ check "an update whose new agent runs on the earlier layout makes /opt/fivenines
   "$(legacy_run in-place)" "opt|agent-gone|home-removed|usermod -d opt fivenines;remove_as_owner home;"
 check "a home usermod cannot change is said and left, nothing removed" \
   "$(legacy_run usermod-fails)" "home|agent-in-place|home-kept|usermod -d opt fivenines;warning;"
+check "a home that cannot be put back after a failure is said" \
+  "$(legacy_run putback-fails)" "opt|agent-in-place|home-kept|usermod -d opt fivenines;usermod -d home fivenines;warning;"
+check "an earlier home that cannot be removed once the new agent runs is said, and the new home kept" \
+  "$(legacy_run remove-fails)" "opt|agent-in-place|home-kept|usermod -d opt fivenines;remove_as_owner home;warning;"
 # shellcheck disable=SC2016
 check "the update changes the earlier home before it claims /opt/fivenines, keeps it once the new agent is in place on both paths, removes it once the agent runs, and never moves it" \
   "$(in_order "$ROOT/fivenines_update.sh" 'print_success "Agent stopped"' 'if usermod -d /opt/fivenines fivenines; then' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' '  UPDATER_OK=1' '  PREVIOUS_DEFINITION=""' '  LEGACY_HOME_LEFT="$LEGACY_HOME"' '    if ! agent_is_running; then' '  remove_legacy_home' '  exit 0' 'install_agent_tree "$TARBALL_PATH"' '  LEGACY_HOME_LEFT="$LEGACY_HOME"' 'print_success "Agent restarted"' 'remove_previous_agent_tree' 'remove_legacy_home')|$(grep -c 'usermod -m\|/opt/fivenines already exists' "$ROOT/fivenines_update.sh")|$(sed -n '/^updater_interrupted() {$/,/^}$/p' "$ROOT/fivenines_update.sh" | grep -c put_back_legacy_home)" \
@@ -953,12 +962,16 @@ exit_with_error() { printf '|%s' "\$(printf '%s\\n' "\$1" | sed -n '1p')" >> "$W
 SYSTEM_TYPE=\$1 FIVENINES_TEST_MODE=""
 RUNS=\$2
 export RUNS
+LEGACY_HOME=\${LEGACY_HOME:-}
 . "$WORK/updater_interrupted.sh"
 updater_interrupted
 EOS
 check "an update interrupted while the updater runs starts the updater's units and the agent, and puts no definition back" \
   "$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" systemd 3 > /dev/null; cat "$WORK/rabin.log")#$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" openrc 3 > /dev/null; cat "$WORK/rabin.log")#$(rm -f "$WORK/rabin.log"; sh "$WORK/updater_interrupted_run.sh" systemd 0 > /dev/null; cat "$WORK/rabin.log")" \
   "start_updater_units;systemctl is-active --quiet fivenines-agent.service;systemctl daemon-reload;systemctl start fivenines-agent.service;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch.#start_updater_units;rc-service fivenines-agent status;rc-service fivenines-agent start;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch.#start_updater_units;systemctl is-active --quiet fivenines-agent.service;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch."
+check "an update interrupted while the updater runs puts the account's earlier home back first" \
+  "$(rm -f "$WORK/rabin.log"; LEGACY_HOME=/home/fivenines sh "$WORK/updater_interrupted_run.sh" systemd 3 > /dev/null; cat "$WORK/rabin.log")" \
+  "usermod -d /home/fivenines fivenines;start_updater_units;systemctl is-active --quiet fivenines-agent.service;systemctl daemon-reload;systemctl start fivenines-agent.service;|The update was interrupted while the updater ran: its next run finishes or rolls back the switch."
 # Value: protects=a failure or an interrupt after install_updater_files and before the updater ran puts the replaced updater and the moved single-binary launcher back before the agent is started again (the service would otherwise start no agent);
 #   fails_when=the pre-handoff trap or failures go straight to restart_agent_and_exit, or the fallback path keeps the handoff trap;
 #   why_new=Codex's merge fix-check (a put-back failure or an interrupt left a single-binary host stopped); seam=the script's text, and the function with its callees stubbed;
@@ -3815,6 +3828,8 @@ older_run() {
       empty) : > "$WORK/rec/release_version" ;;
       dir) mkdir "$WORK/rec/release_version" ;;
       linkdir) rm -f "$WORK/rec-link" && ln -s "$WORK/rec" "$WORK/rec-link" && _rec_dir="$WORK/rec-link" ;;
+      linkrec) printf '1.24.7\n' > "$WORK/rec-target" && ln -s "$WORK/rec-target" "$WORK/rec/release_version" ;;
+      dangling) ln -s "$WORK/rec-nowhere" "$WORK/rec/release_version" ;;
     esac
     # The system installers' owner check, with this test's own uid standing
     # for root's.
@@ -3853,6 +3868,11 @@ fi
 check "a directory at the record's name is refused" "$(older_run 1.25.0 "" "" 644 "" 755 dir)" "1"
 check "a record in an install directory that is a link is read through it by the system installers" \
   "$(older_run 1.24.6 1.24.7 root 644 "" 755 linkdir)" "1"
+check "a link at the record itself is not root's alone: ignored by the system installers" \
+  "$(older_run 1.24.6 "" root 644 "" 755 linkrec)|$(older_run 1.24.6 "" root 644 "" 755 dangling)" "0|0"
+check "the user installers read their record through a link, and refuse a dangling one" \
+  "$(older_run 1.24.6 "" "" 644 "" 755 linkrec)|$(older_run 1.25.0 "" "" 644 "" 755 dangling)" "1|1"
+rm -f "$WORK/rec-target"
 check "the user installers take their own record" "$(older_run 1.24.6 1.24.7 "")" "1"
 check "FIVENINES_ALLOW_DOWNGRADE=1 takes an older release" "$(older_run 1.24.6 1.24.7 root 644 1)" "0"
 (
@@ -4285,7 +4305,7 @@ EOS
 REAL_ID=$(command -v id)
 cat > "$ROOTDIRS/bin/id" << EOS
 #!/bin/sh
-[ "\$*" = "-g fivenines" ] && { echo 999; exit 0; }
+[ "\$*" = "-g fivenines" ] && { [ -f "$ROOTDIRS/id.fails" ] && exit 1; echo 999; exit 0; }
 exec "$REAL_ID" "\$@"
 EOS
 chmod +x "$ROOTDIRS/bin/setsid" "$ROOTDIRS/bin/su" "$ROOTDIRS/bin/setpriv" "$ROOTDIRS/bin/chroot" "$ROOTDIRS/bin/id"
@@ -4440,6 +4460,9 @@ check "with setpriv, the account's directory is removed as its uid, without su" 
 check "with chroot --userspec and no setpriv, the account's directory is removed as its uid, without su" \
   "$(: > "$ROOTDIRS/chroot.on"; rao_run; rm -f "$ROOTDIRS/chroot.on")" \
   "0|gone|keep|chroot --userspec=$(id -u):999 --groups=999 rao/.acct "
+check "with no group for the account, su is used even where setpriv is there" \
+  "$(: > "$ROOTDIRS/setpriv.on"; : > "$ROOTDIRS/id.fails"; rao_run; rm -f "$ROOTDIRS/setpriv.on" "$ROOTDIRS/id.fails")" \
+  "0|gone|keep|su fivenines rao/.acct "
 # claim_install_dir: prints its status and the chown calls made. With
 # ROOT_ONLY (a list of the paths root_only_chain finds root's alone, standing
 # for root's own directories, none here being root's), root_only_chain is a
@@ -4447,7 +4470,9 @@ check "with chroot --userspec and no setpriv, the account's directory is removed
 claim_run() {
   (
     # shellcheck disable=SC2317,SC2329
-    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; }
+    chown() { printf '%s ' "chown $*" >> "$ROOTDIRS/chown.log"; [ -z "${CHOWN_FAIL:-}" ]; }
+    # shellcheck disable=SC2317,SC2329
+    chmod() { printf '%s ' "chmod $*" >> "$ROOTDIRS/chown.log"; command chmod "$@"; }
     rm -rf "$ROOTDIRS/claim" "$ROOTDIRS/claimed" "$ROOTDIRS/chown.log" "$ROOTDIRS/vol" "$ROOTDIRS/claimed-link"
     mkdir -p "$ROOTDIRS/claimed" "$ROOTDIRS/vol/fivenines"
     case "$1" in
@@ -4478,8 +4503,8 @@ claim_run() {
     printf '%s|%s' "$rc" "$(sed "s|$ROOTDIRS/||g" "$ROOTDIRS/chown.log" 2>/dev/null)"
   )
 }
-check "the install directory is taken back by root" "$(claim_run dir)" "0|chown 0:0 claim "
-check "a missing install directory is created root's" "$(claim_run none)" "0|chown 0:0 claim "
+check "the install directory is taken back by root" "$(claim_run dir)" "0|chown 0:0 claim chmod 755 claim "
+check "a missing install directory is created root's" "$(claim_run none)" "0|chown 0:0 claim chmod 755 claim "
 check "a link at the install directory's path, in directories that are not root's alone, is refused, untouched" "$(claim_run link)" "1|"
 # Value: protects=an install directory that is a link to another volume (/opt/fivenines -> /data/fivenines, as v1.24.6 accepted) is taken back when the link's directories and those above its target are root's alone (#399): the target made root's 0755, the link itself root's (chown -h), and refused, untouched, otherwise (a link to a link, a dangling link, a link to /, a directory chain another account can change);
 #   fails_when=claim_install_dir refuses every link again, takes one whose directory or target's parents are not root's alone, chowns before checking, follows a link to a link, or claims / ;
@@ -4487,10 +4512,10 @@ check "a link at the install directory's path, in directories that are not root'
 #   no_claim=root_only_chain itself (its checks above and in test-sudo-mail), or a real volume
 check "a link whose directories and target's parents are root's alone is taken: the target and the link made root's" \
   "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link)" \
-  "0|chown -h 0:0 claim chown 0:0 vol/fivenines "
+  "0|chown -h 0:0 claim chown 0:0 vol/fivenines chmod 755 vol/fivenines "
 check "a link's trailing slash is dropped, and a relative link read from the link's directory" \
   "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link-slash)|$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run relative-link)" \
-  "0|chown -h 0:0 claim chown 0:0 vol/fivenines |0|chown -h 0:0 claim chown 0:0 vol/fivenines "
+  "0|chown -h 0:0 claim chown 0:0 vol/fivenines chmod 755 vol/fivenines |0|chown -h 0:0 claim chown 0:0 vol/fivenines chmod 755 vol/fivenines "
 check "a link in a directory another account can change is refused before any chown" \
   "$(ROOT_ONLY="$ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link)" "1|refused:R "
 check "a link whose target's parent another account can change is refused before any chown" \
@@ -4500,7 +4525,10 @@ check "a link to a link, a dangling link and a link to / are refused, untouched"
   "1||1||1|"
 check "a target that is not root's alone after the claim fails it" \
   "$(ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol" claim_run vol-link)" \
-  "1|chown -h 0:0 claim chown 0:0 vol/fivenines refused:R/claim "
+  "1|chown -h 0:0 claim chown 0:0 vol/fivenines chmod 755 vol/fivenines refused:R/claim "
+check "a link whose chown fails fails the claim, nothing else tried" \
+  "$(CHOWN_FAIL=1 ROOT_ONLY="$ROOTDIRS $ROOTDIRS/vol $ROOTDIRS/claim" claim_run vol-link)" \
+  "1|chown -h 0:0 claim "
 check "a file at the install directory's path is refused" "$(claim_run file)" "1|"
 # write_system_token: prints its status, the token file's kind and content,
 # what the file a link there named holds, and the chown calls made.
