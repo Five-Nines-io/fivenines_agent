@@ -3,13 +3,15 @@
   Fivenines Monitoring Agent MSI installer.
 
     - Install to %ProgramFiles%\fivenines-agent (admin-write-only by default).
-    - Create config dir at %ProgramData%\fivenines_agent with a restrictive ACL.
+    - The account step creates the config dir at %ProgramData%\fivenines_agent
+      with a restrictive ACL.
     - Bundle the agent binary, the WinSW wrapper (renamed), and WinSW XML.
     - Register the Windows Service, whose executable is the bundled WinSW
       exe, through ServiceInstall: WinSW's own install command never runs,
       so the delayed start and the restart on failure its XML describes are
       set here (sc.exe custom actions ConfigureServiceStart and
-      ConfigureServiceRecovery).
+      ConfigureServiceRecovery), and so is the short list of privileges the
+      service keeps (ConfigureServicePrivileges).
     - Accept the enrollment token via the TOKEN MSI property (hidden, D21);
       a deferred custom action writes it to the config dir with a tight ACL
       (F1) and runs the WMI Storage-namespace delegation (D19).
@@ -118,18 +120,17 @@
 
     <!-- The custom-action data built from TOKEN and SERVICEACCOUNTPASSWORD.
          Hiding TOKEN and SERVICEACCOUNTPASSWORD themselves is not enough:
-         the SetProperty actions below copy them into the CreateServiceAccount
-         and WriteTokenAcl properties, which the verbose log then printed in
-         cleartext (PROPERTY CHANGE, the deferred CustomActionData and the
-         final property dump), and the bootstrap scripts always log with /l*v.
-         Hidden here, and HideTarget on the two custom actions. -->
+         the SetProperty action below copies them into the CreateServiceAccount
+         property, which the verbose log then printed in cleartext (PROPERTY
+         CHANGE, the deferred CustomActionData and the final property dump),
+         and the bootstrap scripts always log with /l*v. Hidden here, and
+         HideTarget on the custom action. -->
     <Property Id="CreateServiceAccount" Hidden="yes" />
-    <Property Id="WriteTokenAcl" Hidden="yes" />
 
     <!-- Resolve [ComputerName] before any CA reads SERVICEACCOUNT.
          Sequence="both" so this runs in InstallUI and InstallExecute alike;
          Before="CostFinalize" puts it ahead of the CustomActionData-building
-         SetProperty actions for CreateServiceAccount/WriteTokenAcl/DelegateWmi. -->
+         SetProperty actions for CreateServiceAccount/DelegateWmi. -->
     <SetProperty Id="SERVICEACCOUNT"
                  Value="[ComputerName]\fivenines-agent"
                  Before="CostFinalize"
@@ -222,7 +223,8 @@
              sc.exe, and WiX warns (WIX1149) on both elements. -->
 
         <!-- Intentionally NO Start="install": the deferred custom actions
-             (WriteTokenAcl, DelegateWmi) run AFTER InstallServices, so if
+             (CreateServiceAccount, which writes TOKEN, and DelegateWmi) run
+             AFTER InstallServices, so if
              we asked the SCM to start the service here via the standard
              StartServices action, the agent would try to read TOKEN before
              it has been written and exit immediately - WinSW would then
@@ -245,13 +247,6 @@
               KeyPath="yes" />
       </Component>
 
-      <Component Id="SetTokenAclScript">
-        <File Id="SetTokenAclPs1"
-              Source="SetTokenFileAcl.ps1"
-              Name="SetTokenFileAcl.ps1"
-              KeyPath="yes" />
-      </Component>
-
       <Component Id="DelegateWmiScript">
         <File Id="DelegateWmiPs1"
               Source="DelegateWmiStorageNamespace.ps1"
@@ -267,26 +262,19 @@
       </Component>
     </ComponentGroup>
 
-    <!-- Config + log dirs with a restrictive ACL: only well-known principals
-         (Administrators, SYSTEM) here, because util:PermissionEx runs during
-         InstallFiles - that's BEFORE CreateServiceAccount has provisioned
-         [SERVICEACCOUNT] and therefore before LookupAccountName can resolve
-         it. The service account's grant is added afterwards by
-         CreateServiceAccount.ps1 via icacls. util:PermissionEx replaces the
-         inherited ProgramData ACL (which would otherwise give BUILTIN\Users
-         read access), so even if our CA were to fail we don't degrade to a
-         world-listable config dir.
-         User="LocalSystem", never "SYSTEM": WiX maps a few well-known names
-         ("Administrators", "LocalSystem", "Users", ...) straight to their
-         SID, and passes any other name to LookupAccountName, which only
-         knows the OS install language's spelling ("Systeme" with an accent
-         on a French Windows), so "SYSTEM" could fail the install there. -->
+    <!-- The config and log directories. No CreateFolder and no
+         util:PermissionEx: the account step (CreateServiceAccount.ps1)
+         creates each one itself, through a handle, with its owner and its
+         protected DACL (Administrators, SYSTEM and the service account) in
+         the call, or secures the directory an earlier release left (see
+         Grant-AgentDirectory there). A directory Windows Installer created
+         would exist with %ProgramData%'s inherited permissions until a
+         later action secured it, and PermissionEx writes by name, which in
+         a directory the service account can change is not the directory
+         checked. The components remain for their RemoveFolder (an empty
+         directory left at uninstall) and their registry key path. -->
     <ComponentGroup Id="ConfigDirComponents" Directory="CONFIGDIR">
       <Component Id="ConfigDirComponent">
-        <CreateFolder>
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx User="LocalSystem" GenericAll="yes" />
-        </CreateFolder>
         <RemoveFolder Id="RemoveConfigDir" On="uninstall" />
         <!-- Required: every Component needs a KeyPath -->
         <RegistryValue Root="HKLM"
@@ -300,10 +288,6 @@
 
     <ComponentGroup Id="LogDirComponents" Directory="LOGDIR">
       <Component Id="LogDirComponent">
-        <CreateFolder>
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx User="LocalSystem" GenericAll="yes" />
-        </CreateFolder>
         <RemoveFolder Id="RemoveLogDir" On="uninstall" />
         <RegistryValue Root="HKLM"
                        Key="Software\Five-Nines.io\fivenines-agent"
@@ -324,19 +308,15 @@
          pattern reads the CustomActionData (set by the matching SetProperty
          above) as its command line; the SetProperty's Id MUST match the
          CustomAction Id so the runtime can find the value. -->
-    <!-- [CONFIGDIR] expands to a path ending in '\'. Quoting "...\fivenines_agent\"
-         would close with `\"`, which Windows command-line parsing treats as an
-         escaped quote - PowerShell then sees malformed args, drops to its REPL,
-         and hangs waiting for stdin. The standard WixQuietExec recipe is to
-         append '.' so the value resolves to "...\fivenines_agent\." (closing
-         quote is preceded by '.', not '\'). The PS script accepts the trailing
-         '\.' just fine - it joins TOKEN onto it normally. -->
     <!-- Provision the dedicated service account (creates it + random password
-         if needed, group memberships, SeServiceLogonRight, sc.exe config flip)
-         immediately after InstallServices. Must run BEFORE WriteTokenAcl and
-         DelegateWmi since those both look up [SERVICEACCOUNT]'s SID. -->
+         if needed, group memberships, SeServiceLogonRight, sc.exe config flip),
+         create or secure the config and log directories and write TOKEN in
+         the config directory (through handles: see the script), immediately
+         after InstallServices. Must run BEFORE DelegateWmi, which looks up
+         [SERVICEACCOUNT]'s SID. TOKEN is passed even when empty, so an
+         install without one fails here, before the service is started. -->
     <SetProperty Id="CreateServiceAccount"
-                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot;"
+                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot;"
                  Before="CreateServiceAccount"
                  Sequence="execute" />
     <CustomAction Id="CreateServiceAccount"
@@ -347,16 +327,24 @@
                   HideTarget="yes"
                   BinaryRef="Wix4UtilCA_X64" />
 
-    <SetProperty Id="WriteTokenAcl"
-                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#SetTokenAclPs1]&quot; -ConfigDir &quot;[CONFIGDIR].&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Token &quot;[TOKEN]&quot;"
-                 Before="WriteTokenAcl"
+    <!-- The privileges the service keeps: only SeChangeNotifyPrivilege
+         (bypass traverse checking), which every process keeps anyway. A
+         service with no required-privileges list keeps every privilege its
+         account's token holds, including the ones Windows gives every
+         service through its SERVICE group (SeImpersonatePrivilege,
+         SeCreateGlobalPrivilege), none of which the agent uses: the Windows
+         E2E (smoke-msi) runs every Windows collector with and without the
+         list and compares what they report. Scheduled right after
+         CreateServiceAccount, before anything can start the service. -->
+    <SetProperty Id="ConfigureServicePrivileges"
+                 Value="&quot;sc.exe&quot; privs fivenines-agent SeChangeNotifyPrivilege"
+                 Before="ConfigureServicePrivileges"
                  Sequence="execute" />
-    <CustomAction Id="WriteTokenAcl"
+    <CustomAction Id="ConfigureServicePrivileges"
                   DllEntry="WixQuietExec"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check"
-                  HideTarget="yes"
                   BinaryRef="Wix4UtilCA_X64" />
 
     <SetProperty Id="DelegateWmi"
@@ -475,9 +463,10 @@
              1. CreateServiceAccount: provision the dedicated low-priv account
                 (or validate an operator-supplied one) and flip the service
                 from the LocalSystem placeholder to that account.
-             2. WriteTokenAcl: write TOKEN under the config dir with an ACL
-                that grants only the (now-existing) service account + admins
-                + SYSTEM.
+                It also creates or secures the config and log directories and
+                writes TOKEN, granting only the (now-existing) service account
+                + admins + SYSTEM.
+             2. ConfigureServicePrivileges: the privileges the service keeps.
              3. DelegateWmi: grant the service account read on the WMI Storage
                 namespace so the disk-health collector works without admin.
              4. ConfigureServiceStart, ConfigureServiceRecovery: the delayed
@@ -492,8 +481,8 @@
                 very version never reaches these actions); otherwise they
                 make it demand-start and start nothing. -->
       <Custom Action="CreateServiceAccount" After="InstallServices" Condition="NOT Installed" />
-      <Custom Action="WriteTokenAcl" After="CreateServiceAccount" Condition="NOT Installed" />
-      <Custom Action="DelegateWmi" After="WriteTokenAcl" Condition="NOT Installed" />
+      <Custom Action="ConfigureServicePrivileges" After="CreateServiceAccount" Condition="NOT Installed" />
+      <Custom Action="DelegateWmi" After="ConfigureServicePrivileges" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceStart" After="DelegateWmi" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceRecovery" After="ConfigureServiceStart" Condition="NOT Installed" />
       <Custom Action="StartAgentService" After="ConfigureServiceRecovery" Condition="NOT Installed" />
