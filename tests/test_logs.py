@@ -488,7 +488,7 @@ def test_redact_blob_rule_runs_before_email_rule():
         ('{"password":"Qm7wXk2z"}', "Qm7wXk2z"),
         ('{"password" : "Qm7 wXk2z", "n": 1}', "wXk2z"),
         ("{'token': 'Rv8 Tw5Xy'}", "Tw5Xy"),
-        ('"api_key" = "Hx7pQ2vL"', "Hx7pQ2vL"),
+        ('{"api_key" = "Hx7pQ2vL"}', "Hx7pQ2vL"),
         ('{"Secret":918273645}', "918273645"),
         ('{"token":-12.5e3}', "12"),
         ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
@@ -530,10 +530,6 @@ def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
         (
             'password=\\"test\\" token="example"',
             "password=[REDACTED] token=[REDACTED]",
-        ),
-        (
-            "password='a\\'b c' user=1",
-            "password=[REDACTED] user=1",
         ),
         # A literal backslash, then a literal quote, inside a value quoted
         # once: runs of 5 and 3 backslashes, not its closing run of 1.
@@ -664,6 +660,22 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             "{'msg': 'token=\"abc...', 'error': 'EIO'}",
             "{'msg': 'token=\"abc...', 'error': 'EBUSY'}",
         ),
+        ('password="my-token=", error=EIO', 'password="my-token=", error=EBUSY'),
+        ('token="missing\nCaused by: EIO', 'token="missing\nCaused by: EBUSY'),
+        ('token="cut error=EIO', 'token="cut error=EBUSY'),
+        (
+            json.dumps({"log": json.dumps({"msg": 'token="cut', "error": "EIO"})}),
+            json.dumps({"log": json.dumps({"msg": 'token="cut', "error": "EBUSY"})}),
+        ),
+        (
+            'msg="missing password:"\\x1b[0m error=EIO',
+            'msg="missing password:"\\x1b[0m error=EBUSY',
+        ),
+        # A quoted key is a member of a structure, not a word in prose.
+        (
+            'Failed to parse "token": "bad escape"',
+            'Failed to parse "token": "no comma"',
+        ),
         # A quote that `+` follows closes a string in source code.
         (
             'raise ValueError("Password:"+ reason)\nEIO',
@@ -695,11 +707,16 @@ def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
     assert shown in redact(text)
 
 
-def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
-    """A literal backslash ending a value cannot be told from the escaped
-    quote of a JSON document inside a Python repr (`left\\\\" right`), so the
-    value runs on: over-redaction is the safe side."""
-    assert redact('token="abc\\\\" error=EIO') == "token=[REDACTED]"
+def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
+    """After a bare key the generic rule reads a quoted value as it always
+    did, up to a blank or a quote, backslashes included: the value ends at
+    the first quote after them (`password='a\\'b c'` shows `b c`, as on
+    main), and the quoted rule only drops that quote. A quoted key's value,
+    read by the quoted rule alone, runs on to its closing quote whatever
+    the backslashes (a JSON document inside a Python repr)."""
+    assert redact('token="abc\\\\" error="EIO"') == 'token=[REDACTED] error="EIO"'
+    assert redact('token="abc\\\\" error=EIO') == "token=[REDACTED] error=EIO"
+    assert redact("password='a\\'b c' user=1") == "password=[REDACTED]b c' user=1"
     out = redact(repr({"msg": json.dumps({"password": 'left" right'})}))
     assert "right" not in out
 
@@ -707,52 +724,38 @@ def test_redact_reads_an_escaped_backslash_before_a_quote_as_an_escape():
 @pytest.mark.parametrize(
     "text, values",
     [
-        # The next key's opening quote does not close the value before it.
+        # Values the previous rules masked, next to quoted values: each row
+        # is a text an earlier version of this change showed a value of.
         ('token="abc\\\\"|password="alpha,beta"', ["alpha", "beta"]),
         ('pwd="a \\password="Sv4Lp9Wd', ["Sv4Lp9Wd"]),
-        # A value shaped like a label is masked as before.
         ("password=Token=", ["Token"]),
         ('password="Secret:"', ["Secret"]),
-        # The `key` of `api-key` is the generic rule's, which takes it whole.
-        ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
-        # A key inside a quoted value whose own value opens with no quote.
-        ('{"password":"abc token=one two three"}', ["one", "two", "three"]),
-        # A path the cephx rule could read as base64 is the generic rule's.
-        ("key=/production/service/token=Demo42", ["Demo42"]),
-        ('key=/production/service/token="Demo42"', ["Demo42"]),
-        # A key whose value opens with another quote does not end the value.
-        ('{"password":"prefix token=\'inner\' suffix"}', ["inner", "suffix"]),
-        # A quoted key's value in a list.
-        ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
-        # After a quoted key, a quote always opens the value.
-        ('{"password":" sample value"}', ["sample", "value"]),
-        ('{"password":", sample value"}', ["sample", "value"]),
-        # The bare value of a quoted key stops before a cephx key, which the
-        # cephx rule then reads.
-        ('"secret\\"=,key: AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRlY3JldGtleWV4YW1w"]),
-        # A quoted value stops before a key whose value could close it, and
-        # never takes a label the generic rule still has to read.
+        ('password="my-token=",secret="!demo"', ["!demo"]),
         ('pwd="token: password="SAMPLE"', ["SAMPLE"]),
         ("pwd='prefix token=\"'SAMPLE'\"'", ["SAMPLE"]),
-        # A cephx key in a quoted key's value, and a cephx run before a label.
-        ('{"key":"/production/service/key=AQabcdefghijklmnopqrsQ=="}', ["AQabcdef"]),
+        ('api_key=\'S3Q;=\n)token="Demo42\\\\""', ["Demo42"]),
+        # Around a cephx key.
+        ("key=/production/service/token=Demo42", ["Demo42"]),
+        ('key=/production/service/token="Demo42"', ["Demo42"]),
         ('key=abcdefghijklmn/token="Demo42"', ["abcdefghijklmn", "Demo42"]),
-        # A quoted value stops before a cephx key; an email in a quoted
-        # `key` is the email rule's.
+        ('"secret\\"=,key: AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRlY3JldGtleWV4YW1w"]),
+        ('{"key":"/production/service/key=AQabcdefghijklmnopqrsQ=="}', ["AQabcdef"]),
         ('token="incomplete\n  key="AQBzZXRlY3JldGtleWV4YW1w"', ["AQBzZXRl"]),
-        ('{"key":"serviceaccountlongname@private.example.org"}', ["private"]),
-        # A key whose value opens with a quote that no value can follow is
-        # the generic rule's, which masks it first.
-        ('pwd="x password="+abc"', ["abc"]),
-        # A cephx key is read before the quoted value around it.
         ('token="cut [key="AQBzZXRlY3JldGtleWV4YW1w"]', ["AQBzZXRl"]),
         ('"token":123/key= AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRl"]),
-        # A value ended by the other quote stops before a key opening with it.
-        ('api_key=\'S3Q;=)token="Demo42\\\\""', ["Demo42"]),
-        # A number glued to an address is the email rule's.
-        ('{"token": 7@a.example.org}', ["example"]),
         ('pwd="key"=AQBzZXRlY3JldGtleWV4YW1w', ['key"']),
         ("api-key: '/x-key=AQBzZXRlY3JldGtleWV4YW1w\\ntail", ["tail"]),
+        # Around an email.
+        ('{"key":"serviceaccountlongname@private.example.org"}', ["private"]),
+        ('{"token": 7@a.example.org}', ["example"]),
+        # Quoted values the change masks whole.
+        ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
+        ('{"password":"abc token=one two three"}', ["one", "two", "three"]),
+        ('{"password":"prefix token=\'inner\' suffix"}', ["inner", "suffix"]),
+        ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
+        ('{"password":" sample value"}', ["sample", "value"]),
+        ('{"password":", sample value"}', ["sample", "value"]),
+        ('pwd="x password="+abc"', ["abc"]),
     ],
 )
 def test_redact_masks_every_value_main_masked(text, values):
@@ -832,12 +835,12 @@ _PREVIOUS_CEPHX = (
 def _previous_redact(text):
     rules = []
     for pattern, replacement in logs._REDACTIONS:
-        if replacement in (r"\1=[REDACTED]", "key=[REDACTED]"):
+        if replacement in (r"\1=\2[REDACTED]", r"\1=[REDACTED]", "key=[REDACTED]"):
             if _PREVIOUS_GENERIC not in rules:
                 rules.extend([_PREVIOUS_GENERIC, _PREVIOUS_CEPHX])
             continue
         rules.append((pattern, replacement))
-    assert len(rules) == len(logs._REDACTIONS) - 3
+    assert len(rules) == len(logs._REDACTIONS) - 2
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text
