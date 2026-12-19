@@ -4,8 +4,9 @@ Provides helpers for running system commands safely from PyInstaller bundles.
 """
 
 import os
+import re
 import subprocess
-from typing import List
+from typing import Sequence, Union
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log
@@ -100,14 +101,56 @@ def get_clean_env(utf8: bool = False) -> dict:
     return env
 
 
+# sudo's options that take an argument, short and long (sudo 1.8-1.9 and
+# sudo-rs): the word after one is its argument, never the program.
+_SUDO_SHORT_WITH_ARGUMENT = frozenset('CDRTUcghprtu')
+_SUDO_LONG_WITH_ARGUMENT = frozenset(
+    {
+        '--chdir',
+        '--chroot',
+        '--close-from',
+        '--command-timeout',
+        '--group',
+        '--host',
+        '--login-class',
+        '--other-user',
+        '--prompt',
+        '--role',
+        '--type',
+        '--user',
+    }
+)
+_ENV_ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
+
+
 def _program(argv) -> str:
-    """The program argv runs, past a leading sudo and its options."""
+    """The program argv runs, past a leading sudo, its options (with their
+    arguments: `sudo -u root fail2ban-client`) and the VAR=value words sudo
+    reads before the command; '' when that word is not a str."""
     words = list(argv)
-    if words and os.path.basename(words[0]) == 'sudo':
-        words = words[1:]
-        while words and words[0].startswith('-'):
-            words = words[1:]
-    return os.path.basename(words[0]) if words else ''
+    if words and isinstance(words[0], str) and os.path.basename(words[0]) == 'sudo':
+        i = 1
+        while i < len(words) and isinstance(words[i], str):
+            word = words[i]
+            if not word.startswith('-'):
+                break
+            i += 1
+            if word == '--':
+                break
+            if word.startswith('--'):
+                if word in _SUDO_LONG_WITH_ARGUMENT:
+                    i += 1
+                continue
+            for position, letter in enumerate(word[1:], 1):
+                if letter in _SUDO_SHORT_WITH_ARGUMENT:
+                    if position == len(word) - 1:
+                        i += 1  # the argument is the next word
+                    break  # the rest of the word is the argument
+        while i < len(words) and isinstance(words[i], str) and _ENV_ASSIGNMENT.match(words[i]):
+            i += 1
+        words = words[i:]
+    first = words[0] if words else ''
+    return os.path.basename(first) if isinstance(first, str) else ''
 
 
 def clean_env_for(argv) -> dict:
@@ -122,7 +165,7 @@ def clean_env_for(argv) -> dict:
 _ABANDON_GRACE = 2
 
 
-def run_privileged(cmd: List[str], timeout: float, **kwargs):
+def run_privileged(cmd: Sequence[Union[str, bytes]], timeout: float, **kwargs):
     """Run a sudo-wrapped command without ever blocking the caller past the deadline.
 
     `subprocess.run(timeout=...)` does NOT bound a `sudo` child. sudo switches
@@ -176,8 +219,11 @@ def run_privileged(cmd: List[str], timeout: float, **kwargs):
         # which in practice means sudo is wedged and unkillable. Abandon it:
         # the worker is a daemon, so it dies with the process, and the caller
         # gets the timeout it was promised.
+        words = " ".join(
+            w if isinstance(w, str) else w.decode("utf-8", "replace") for w in cmd[:3]
+        )
         log(
-            f"run_privileged: abandoning '{' '.join(cmd[:3])}' after "
+            f"run_privileged: abandoning '{words}' after "
             f"{timeout + _ABANDON_GRACE}s (unkillable sudo child)",
             "error",
         )

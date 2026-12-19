@@ -216,13 +216,14 @@ def test_jail_status_unparseable_counters_keep_zero_and_parse_the_rest():
         "total_banned": 0,
         "banned_ips": ["203.0.113.7"],
     }
-    # Non-interactive sudo, the jail name as its own argv element.
+    # Non-interactive sudo, the jail name as its own argv element, in the
+    # bytes fail2ban printed it with.
     assert run.call_args.args[0] == [
         "sudo",
         "-n",
         "fail2ban-client",
         "status",
-        "sshd",
+        b"sshd",
     ]
 
 
@@ -289,7 +290,65 @@ def test_every_call_runs_in_the_utf8_locale_and_reads_utf8(monkeypatch):
     get_jail_status("jail\u00e9")
     get_fail2ban_version()
     assert [cmd[:3] for cmd, _ in seen] == [["sudo", "-n", "fail2ban-client"]] * 3
+    assert seen[1][0][4] == "jail\u00e9".encode("utf-8")
     for _, kwargs in seen:
         assert kwargs["env"]["LC_ALL"] == "C.UTF-8"
         assert "LANGUAGE" not in kwargs["env"]
-        assert (kwargs["encoding"], kwargs["errors"]) == ("utf-8", "replace")
+    # The jail list keeps the bytes of a name, everything else replaces them.
+    assert [kwargs["errors"] for _, kwargs in seen] == [
+        "surrogateescape",
+        "replace",
+        "replace",
+    ]
+    assert {kwargs["encoding"] for _, kwargs in seen} == {"utf-8"}
+
+
+FAKE_SUDO = """#!/bin/sh
+[ "$1" = -n ] && shift
+exec "$@"
+"""
+
+# A fail2ban-client that knows one jail, named with a latin-1 byte (not
+# UTF-8) and a non-ASCII character, and answers its status only to the exact
+# bytes of that name.
+FAKE_CLIENT = r"""#!/bin/sh
+name=$(printf 'jail\303\251\351')
+if [ "$#" -eq 1 ] && [ "$1" = status ]; then
+    printf 'Status\n`- Jail list:\t%s, sshd\n' "$name"
+elif [ "$1" = status ] && [ "$2" = "$name" ]; then
+    printf 'Status for the jail: x\n|  |- Currently failed: 4\n'
+    printf '   `- Banned IP list:   192.0.2.9\n'
+else
+    echo "Sorry but the jail does not exist" >&2
+    exit 255
+fi
+"""
+
+
+# Value: protects=a jail name holding a byte that is not UTF-8 (or one the
+# agent's locale cannot encode) reaches fail2ban-client as the exact bytes it
+# printed, so its jail is read, and ships with the byte replaced;
+# fails_when=the name is decoded with replacement (the lookup then names
+# another jail and the jail is left out) or encoded by the locale;
+# why_new=the other tests replace subprocess.run; seam=PATH (fake sudo and
+# fail2ban-client), behind the real run_privileged and subprocess.run;
+# no_claim=the real fail2ban-client.
+def test_a_jail_name_goes_back_to_fail2ban_as_the_bytes_it_printed(
+    monkeypatch, tmp_path
+):
+    import os
+
+    for name, body in (("sudo", FAKE_SUDO), ("fail2ban-client", FAKE_CLIENT)):
+        script = tmp_path / name
+        script.write_text(body)
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    _reset_cache()
+    jails = get_jail_list()
+    assert jails[1] == "sshd"
+    status = get_jail_status(jails[0])
+    assert status["name"] == "jail\u00e9\ufffd"
+    assert status["currently_failed"] == 4
+    assert status["banned_ips"] == ["192.0.2.9"]
+    # The name decoded with replacement is not the jail's name.
+    assert get_jail_status(status["name"]) is None

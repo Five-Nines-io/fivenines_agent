@@ -976,12 +976,12 @@ class Agent:
                 return
 
     def _cleanup(self, exit_code=0):
-        log("fivenines agent shutting down. Please wait...")
         # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
         # exits with exit_code (#284): a sender stuck in a response that
-        # trickles in, MQTT's teardown, a non-daemon thread the interpreter
-        # would join.
+        # trickles in, MQTT's teardown, a write blocked on stdout (armed
+        # before the first line for that reason).
         shutdown.arm_exit_deadline(exit_code)
+        log("fivenines agent shutting down. Please wait...")
         self.queue.clear()
         # Stop every worker first, then wait for them under one deadline.
         # Each is a daemon thread (#287), so one still running is abandoned:
@@ -1016,7 +1016,8 @@ class Agent:
         # paho network threads leak past shutdown. No-op when MQTT was never
         # configured (the manager singleton is still None).
         shutdown_mqtt()
-        if alive:
-            # Not the interpreter's exit beside a live daemon thread.
-            shutdown.exit_now(exit_code)
-        sys.exit(exit_code)
+        # Never the interpreter's exit beside the daemon threads still
+        # running (an abandoned worker, a call_bounded worker, a driver's
+        # monitor thread): see shutdown.exit_now.
+        shutdown.exit_now(exit_code)
+        sys.exit(exit_code)  # reached only where exit_now is replaced (tests)

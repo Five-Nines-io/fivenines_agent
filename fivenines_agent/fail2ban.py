@@ -4,7 +4,12 @@ fail2ban-client runs in the UTF-8 locale (run_privileged's default env,
 subprocess_utils.UTF8_PROGRAMS, #212): on Python 3.6 (Ubuntu 18.04, EL8) it
 exits 255 under C as soon as a jail name or log path is not ASCII. Its output
 is read as UTF-8, whatever the agent's own locale, a byte that is not UTF-8
-replaced rather than failing the read.
+replaced rather than failing the read. A jail name is the exception: it is
+read with surrogateescape and passed back to `status <jail>` as the exact
+bytes fail2ban printed (encoded by the agent, never by the filesystem
+encoding of its locale), so a name with a byte that is not UTF-8, or one the
+agent's locale cannot encode, still reads its jail; the payload ships it with
+that byte replaced.
 """
 
 import subprocess
@@ -74,7 +79,8 @@ def get_jail_list():
             ["sudo", "-n", "fail2ban-client", "status"],
             capture_output=True,
             encoding="utf-8",
-            errors="replace",
+            # The names go back to fail2ban as the bytes it printed.
+            errors="surrogateescape",
             timeout=10,
         )
         if result.returncode != 0:
@@ -97,21 +103,24 @@ def get_jail_list():
 
 
 def get_jail_status(jail_name: str):
-    """Get detailed status for a specific jail."""
+    """Get detailed status for a specific jail (a name from get_jail_list,
+    which may carry surrogateescape'd bytes)."""
+    raw_name = jail_name.encode("utf-8", "surrogateescape")
+    name = raw_name.decode("utf-8", "replace")
     try:
         result = run_privileged(
-            ["sudo", "-n", "fail2ban-client", "status", jail_name],
+            ["sudo", "-n", "fail2ban-client", "status", raw_name],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             timeout=10,
         )
         if result.returncode != 0:
-            log(f"fail2ban-client status {jail_name} failed: {result.stderr}", 'error')
+            log(f"fail2ban-client status {name} failed: {result.stderr}", 'error')
             return None
 
         jail_info = {
-            "name": jail_name,
+            "name": name,
             "currently_failed": 0,
             "total_failed": 0,
             "currently_banned": 0,
@@ -158,7 +167,7 @@ def get_jail_status(jail_name: str):
 
         return jail_info
     except Exception as e:
-        log(f"Error getting jail status for {jail_name}: {e}", 'error')
+        log(f"Error getting jail status for {name}: {e}", 'error')
         return None
 
 

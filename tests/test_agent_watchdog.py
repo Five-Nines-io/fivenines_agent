@@ -493,7 +493,8 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
 
     assert exc_info.value.code == 1
     names = [c[0] for c in events.mock_calls]
-    assert names[:3] == ["log", "arm_exit_deadline", "queue.clear"]
+    # Armed before the first line: a write blocked on stdout is bounded too.
+    assert names[:3] == ["arm_exit_deadline", "log", "queue.clear"]
     events.arm_exit_deadline.assert_called_once_with(1)
     assert names.index("join_all") > max(
         names.index(n)
@@ -516,13 +517,16 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
         "Still running at shutdown, abandoned: ImageInventoryUploader", "info"
     )
     assert names.index("shutdown_mqtt") > names.index("join_all")
-    # A worker was abandoned: the process ends at once with the code, after
-    # MQTT's teardown, not through the interpreter's exit beside it.
+    # The process ends at once with the code, after MQTT's teardown, not
+    # through the interpreter's exit beside the abandoned worker.
     events.exit_now.assert_called_once_with(1)
     assert names.index("exit_now") > names.index("shutdown_mqtt")
 
 
-def test_cleanup_with_every_worker_finished_exits_through_the_interpreter():
+def test_cleanup_with_every_worker_finished_still_ends_through_exit_now():
+    """Nothing abandoned, and still never the interpreter's exit: daemon
+    threads other than the workers (a call_bounded worker on a stuck command,
+    a driver's monitor) may still run, and atexit joins may never return."""
     agent = Agent.__new__(Agent)
     agent.queue = MagicMock()
     agent.synchronizer = None
@@ -533,4 +537,4 @@ def test_cleanup_with_every_worker_finished_exits_through_the_interpreter():
     ), pytest.raises(SystemExit) as exc_info:
         agent._cleanup(0)
     assert exc_info.value.code == 0
-    agent_module.shutdown.exit_now.assert_not_called()
+    agent_module.shutdown.exit_now.assert_called_once_with(0)

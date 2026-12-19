@@ -105,6 +105,75 @@ def test_the_exit_deadline_exits_even_when_stdout_cannot_be_flushed(monkeypatch)
     assert exited.wait(5)
 
 
+def test_the_exit_deadline_does_not_wait_for_a_blocked_log_line(monkeypatch):
+    """A write blocked on stdout (a pipe nobody reads, its lock held by a
+    thread stuck in a write) costs the deadline LAST_LINE_TIMEOUT, then it
+    exits without the line."""
+    exited = threading.Event()
+    never = threading.Event()
+    monkeypatch.setattr(
+        shutdown, "os", types.SimpleNamespace(_exit=lambda code: exited.set())
+    )
+    monkeypatch.setattr(shutdown, "log", lambda *args: never.wait())
+    monkeypatch.setattr(shutdown, "LAST_LINE_TIMEOUT", 0.05)
+    shutdown.arm_exit_deadline(1, timeout=0.01)
+    try:
+        assert exited.wait(5)
+    finally:
+        never.set()
+
+
+def test_the_exit_deadline_exits_when_no_thread_can_log_its_line(monkeypatch):
+    calls = []
+
+    def no_thread(*args, **kwargs):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(shutdown, "os", types.SimpleNamespace(_exit=calls.append))
+    monkeypatch.setattr(shutdown.threading, "Thread", no_thread)
+    shutdown._deadline_passed(2, 9)
+    assert calls == [2]
+
+
+def test_a_deadline_that_cannot_start_is_logged_and_the_shutdown_goes_on(
+    monkeypatch,
+):
+    """Out of threads (a pids limit): no deadline, never an exception out of
+    _cleanup before the workers are stopped."""
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+
+    logged = MagicMock()
+    monkeypatch.setattr(shutdown, "log", logged)
+    monkeypatch.setattr(threading.Timer, "start", refused)
+    assert shutdown.arm_exit_deadline(1) is None
+    logged.assert_called_once_with(
+        "Shutdown has no exit deadline: can't start new thread", "error"
+    )
+
+
+def test_the_default_bounds_are_read_when_called(monkeypatch):
+    """A changed JOIN_TIMEOUT / EXIT_TIMEOUT applies to the next call, so the
+    fresh-interpreter tests can shorten them."""
+    release = threading.Event()
+    stuck = _blocked_thread(release)
+    monkeypatch.setattr(shutdown, "JOIN_TIMEOUT", 0.05)
+    try:
+        assert shutdown.join_all([stuck]) == [stuck]
+    finally:
+        release.set()
+    exited = threading.Event()
+    monkeypatch.setattr(
+        shutdown, "os", types.SimpleNamespace(_exit=lambda code: exited.set())
+    )
+    monkeypatch.setattr(shutdown, "log", MagicMock())
+    monkeypatch.setattr(shutdown, "EXIT_TIMEOUT", 0.01)
+    timer = shutdown.arm_exit_deadline(0)
+    assert timer.interval == 0.01
+    assert exited.wait(5)
+
+
 def test_exit_now_flushes_then_exits_with_the_code(monkeypatch):
     order = []
 
@@ -126,8 +195,14 @@ def test_exit_now_flushes_then_exits_with_the_code(monkeypatch):
 
 def test_the_defaults_fit_under_winsws_stop_timeout():
     """WinSW kills the agent 10s after a stop (windows/winsw/fivenines-agent.xml):
-    the joins come first, the hard exit after them, both before that."""
-    assert shutdown.JOIN_TIMEOUT < shutdown.EXIT_TIMEOUT < 10
+    the joins come first, the hard exit after them (its last line given at
+    most LAST_LINE_TIMEOUT), all before that."""
+    assert (
+        shutdown.JOIN_TIMEOUT
+        < shutdown.EXIT_TIMEOUT
+        < shutdown.EXIT_TIMEOUT + shutdown.LAST_LINE_TIMEOUT
+        < 10
+    )
     with open(os.path.join(REPO_ROOT, "windows", "winsw", "fivenines-agent.xml")) as f:
         assert "<stoptimeout>10 sec</stoptimeout>" in f.read()
 
@@ -163,6 +238,58 @@ def test_a_stuck_non_daemon_thread_cannot_hold_the_exit(tmp_path):
     result = _run_fresh(script, tmp_path)
     assert result.returncode == 1, result.stderr
     assert "Shutdown not finished after 0.5s; exiting with code 1" in result.stdout
+
+
+# Value: protects=the hard deadline ends the process while stdout blocks
+# (a write that never returns: a pipe nobody reads); fails_when=the deadline
+# writes its line, or flushes, on its own thread before os._exit;
+# why_new=the deadline used to log and flush first; seam=a stdout whose write
+# blocks forever; no_claim=a real full pipe.
+def test_the_deadline_exits_while_stdout_blocks(tmp_path):
+    script = (
+        "import sys, threading\n"
+        "from fivenines_agent import shutdown\n"
+        "class Blocked:\n"
+        "    encoding = 'utf-8'\n"
+        "    errors = 'strict'\n"
+        "    def write(self, text):\n"
+        "        threading.Event().wait()\n"
+        "    def flush(self):\n"
+        "        threading.Event().wait()\n"
+        "sys.stdout = Blocked()\n"
+        "shutdown.LAST_LINE_TIMEOUT = 0.2\n"
+        "shutdown.arm_exit_deadline(3, timeout=0.2)\n"
+        "threading.Event().wait()\n"
+    )
+    result = _run_fresh(script, tmp_path)
+    assert result.returncode == 3, result.stderr
+
+
+# Value: protects=a shutdown with nothing abandoned still ends through
+# os._exit, never the interpreter's exit beside the daemon threads left
+# running (a call_bounded worker on a stuck command) or its atexit joins;
+# fails_when=_cleanup ends with sys.exit only; why_new=_cleanup used
+# os._exit only when it abandoned a worker; seam=a non-daemon thread stands
+# for an atexit join that never returns (concurrent.futures'); no_claim=the
+# CPython abort itself (it needs a daemon thread holding stdout's lock).
+def test_a_clean_cleanup_exits_without_the_interpreters_joins(tmp_path):
+    script = (
+        "import threading\n"
+        "from fivenines_agent import agent as agent_module\n"
+        "threading.Thread(target=threading.Event().wait).start()\n"
+        "agent = agent_module.Agent.__new__(agent_module.Agent)\n"
+        "agent.queue = []\n"
+        "agent.synchronizer = None\n"
+        "agent.log_uploader = None\n"
+        "agent.image_inventory_uploader = None\n"
+        "agent.apt_state_worker = None\n"
+        "agent._cleanup(0)\n"
+    )
+    result = _run_fresh(script, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "fivenines agent shutting down" in result.stdout
+    # Ended by exit_now at once, not by the hard deadline.
+    assert "Shutdown not finished" not in result.stdout
 
 
 # Value: protects=#284/#287 end to end: _cleanup returns the error path's

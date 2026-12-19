@@ -464,6 +464,32 @@ def test_an_unkillable_child_is_abandoned_instead_of_blocking(monkeypatch):
         released.set()
 
 
+def test_the_abandon_line_names_a_bytes_argv_word(monkeypatch):
+    """fail2ban passes a jail name as bytes: the line naming an abandoned
+    command must not raise on it (a TypeError there would replace the
+    promised TimeoutExpired)."""
+    import fivenines_agent.subprocess_utils as subprocess_utils
+
+    released = threading.Event()
+
+    def wedged_run(cmd, **kwargs):
+        released.wait(30)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    logged = []
+    monkeypatch.setattr(subprocess, "run", wedged_run)
+    monkeypatch.setattr(subprocess_utils, "_ABANDON_GRACE", 0.05)
+    monkeypatch.setattr(subprocess_utils, "log", lambda *args: logged.append(args))
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_privileged(["sudo", "status", b"jail\xe9", b"x"], timeout=0.05)
+    finally:
+        released.set()
+    assert logged[0][0].startswith(
+        "run_privileged: abandoning 'sudo status jail\ufffd'"
+    )
+
+
 def test_a_command_finishing_just_past_its_own_timeout_is_not_abandoned(monkeypatch):
     """The caller waits the command's timeout PLUS the abandon grace: a
     killable child whose teardown runs a moment past its own timeout returns
@@ -574,6 +600,21 @@ def test_a_permission_error_raised_while_handling_another_error_stays(monkeypatc
         (["sudo"], "C"),
         ([], "C"),
         (["systemctl", "show"], "C"),
+        # An option's argument is not the program: `-u root` runs
+        # fail2ban-client, and `-u fail2ban-client` names a user.
+        (["sudo", "-n", "-u", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-nu", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-uroot", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-u", "fail2ban-client", "smartctl"], "C"),
+        (["sudo", "--user", "root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "--user=root", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "--preserve-env", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "--", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "PYTHONUTF8=1", "fail2ban-client", "status"], "C.UTF-8"),
+        (["sudo", "-n", "-u"], "C"),
+        (["sudo", "-n", b"fail2ban-client"], "C"),
+        ([b"sudo", "fail2ban-client"], "C"),
+        ([b"fail2ban-client"], "C"),
     ],
 )
 def test_clean_env_for_picks_the_locale_by_program(monkeypatch, argv, locale):
