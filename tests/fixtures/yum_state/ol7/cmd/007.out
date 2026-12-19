@@ -1,0 +1,5 @@
+redhat-release = 7.9-6.0.1.el7_9
+redhat-release-server = 1:7.9-6.0.1.el7_9
+redhat-release-server(x86-64) = 1:7.9-6.0.1.el7_9
+system-release = 7.9-6.0.1.el7_9
+system-release(releasever) = 7Server

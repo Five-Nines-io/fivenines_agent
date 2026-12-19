@@ -1550,8 +1550,25 @@ The agent works without sudo, but these features will be unavailable (this is al
   to the same host over HTTPS) to tell whether its local copy is current.
   The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
   too.
-  Amazon Linux 2 and the EL family before 8 (yum) are not read, and
-  neither is dnf when the agent runs as root.
+  dnf is not read when the agent runs as root.
+- yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
+  Scientific Linux 7 (collected once the dashboard enables it): the
+  repositories yum is configured with and when each one's metadata was
+  last confirmed (yum's own cookie file in its cache), the subscription
+  state on RHEL 7, and a pending reboot (a newer kernel than the running
+  one, or one of the packages yum-utils' `needs-restarting -r` lists
+  installed since boot: `kernel`, `kernel-rt`, `glibc`, `linux-firmware`,
+  `systemd`, `udev`, `openssl-libs`, `gnutls`, `dbus`). No list of pending
+  updates, no advisories and no change history on these releases. Read
+  hourly as the agent's own user through one
+  `yum -C repolist -v enabled` (from yum's cache only, never a refresh,
+  and no per-user cache copy under `/var/tmp`), `rpm -q` and the files yum
+  already keeps: no sudo, no `yum makecache`, and never as root. A
+  repository is named as for dnf above (id, name, host, a hash of its
+  source), and the same 6-hourly HTTPS check, which the same setting turns
+  off, fetches its metalink, `repomd.xml` or, for a repository with only a
+  mirror list, that list over HTTPS and then the first HTTPS mirror's
+  `repomd.xml`.
 
 **May Work Without Sudo/Root:**
 - Hardware temperatures (depends on `/sys/class/hwmon` permissions)

@@ -1,0 +1,133 @@
+{
+ "about": "Amazon Linux 2 (amazonlinux:2, yum 3.4.3-158.amzn2.0.7). Set up as root on top of the image: shadow-utils and util-linux installed (which updated dbus and systemd), one refresh (yum makecache fast). The stock amzn2-core repository: its mirror list as /etc/yum/vars expands it (awsproto http, awsregion default), plain HTTP, so not checkable (Y8, E32), never its cached mirrorlist.txt; listed as amzn2-core/2/x86_64 (yum's ui_id), read as amzn2-core. A container: reboot.container 'docker', kernel null; dbus and systemd installed after the host's boot.",
+ "checks_enabled": false,
+ "commands": {
+  "rpm -q --provides system-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/amzn2-core.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n /boot/vmlinuz-7.0.0-1020-azure": {
+   "rc": 1,
+   "stderr": "error: file /boot/vmlinuz-7.0.0-1020-azure: No such file or directory\n",
+   "stdout": ""
+  },
+  "yum -C -d 0 --setopt=usercache=0 --setopt=*.skip_if_unavailable=1 repolist -v enabled": {
+   "rc": 0,
+   "stderr": "ovl: Error while doing RPMdb copy-up:\n[Errno 13] Permission denied: '/var/lib/rpm/__db.003'\n",
+   "stdout_file": "cmd/001.out"
+  }
+ },
+ "ctimes": {
+  "/var/cache/yum/x86_64/2/.gpgkeyschecked.yum": 1797690757106268928,
+  "/var/cache/yum/x86_64/2/amzn2-core/cachecookie": 1797690763952301824,
+  "/var/cache/yum/x86_64/2/amzn2-core/comps.xml.gz": 1797690757677160704,
+  "/var/cache/yum/x86_64/2/amzn2-core/gen/primary_db.sqlite": 1797690760042221312,
+  "/var/cache/yum/x86_64/2/amzn2-core/mirrorlist.txt": 1797690757290039296,
+  "/var/cache/yum/x86_64/2/amzn2-core/primary.sqlite.gz": 1797690758354187520,
+  "/var/cache/yum/x86_64/2/amzn2-core/repomd.xml": 1797690763929301248,
+  "/var/cache/yum/x86_64/2/amzn2-core/updateinfo.xml.gz": 1797690757779175936,
+  "/var/cache/yum/x86_64/2/timedhosts": 1797690761369665792
+ },
+ "dirs": {
+  "/etc/yum.repos.d": 1697654459000000000,
+  "/etc/yum/vars": 1697654459000000000,
+  "/var/cache/yum": 1797690757106089984,
+  "/var/cache/yum/x86_64": 1797690757106089984,
+  "/var/cache/yum/x86_64/2": 1797690761369665792,
+  "/var/cache/yum/x86_64/2/amzn2-core": 1797690763953301760,
+  "/var/cache/yum/x86_64/2/amzn2-core/gen": 1797690758360187648,
+  "/var/cache/yum/x86_64/2/amzn2-core/packages": 1797690758360187648
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/usr/bin/yum": 0,
+  "/var/cache/yum/x86_64/2/.gpgkeyschecked.yum": 1797690757106268928,
+  "/var/cache/yum/x86_64/2/amzn2-core/cachecookie": 1797690763952301824,
+  "/var/cache/yum/x86_64/2/amzn2-core/comps.xml.gz": 1797555073000000000,
+  "/var/cache/yum/x86_64/2/amzn2-core/gen/primary_db.sqlite": 1797555075000000000,
+  "/var/cache/yum/x86_64/2/amzn2-core/primary.sqlite.gz": 1797555075000000000,
+  "/var/cache/yum/x86_64/2/amzn2-core/updateinfo.xml.gz": 1797555076000000000,
+  "/var/cache/yum/x86_64/2/timedhosts": 1797690761369665792,
+  "/var/lib/rpm/Packages": 1797690763401290496
+ },
+ "files": {
+  "/etc/os-release": {
+   "from": "files/etc/os-release",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum.conf": {
+   "from": "files/etc/yum.conf",
+   "mtime_ns": 1697654459000000000
+  },
+  "/etc/yum.repos.d/amzn2-core.repo": {
+   "from": "files/etc/yum.repos.d/amzn2-core.repo",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/amazonlinux": {
+   "from": "files/etc/yum/vars/amazonlinux",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/awsdomain": {
+   "from": "files/etc/yum/vars/awsdomain",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/awsproto": {
+   "from": "files/etc/yum/vars/awsproto",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/awsregion": {
+   "from": "files/etc/yum/vars/awsregion",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/product": {
+   "from": "files/etc/yum/vars/product",
+   "mtime_ns": 1782771729000000000
+  },
+  "/etc/yum/vars/target": {
+   "from": "files/etc/yum/vars/target",
+   "mtime_ns": 1782771729000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797690644\n",
+   "mtime_ns": 0
+  },
+  "/var/cache/yum/x86_64/2/amzn2-core/mirrorlist.txt": {
+   "from": "files/var/cache/yum/x86_64/2/amzn2-core/mirrorlist.txt",
+   "mtime_ns": 1797690757290039296
+  },
+  "/var/cache/yum/x86_64/2/amzn2-core/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/2/amzn2-core/repomd.xml",
+   "mtime_ns": 1797555076000000000
+  },
+  "/var/lib/yum/uuid": {
+   "from": "files/var/lib/yum/uuid",
+   "mtime_ns": 1797457660000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797690763,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 3
+}

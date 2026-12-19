@@ -299,6 +299,44 @@ def test_banner_lists_wireguard_with_its_sudoers_hint(capsys):
     assert "[+] Snmp" in out
 
 
+class _FullDiskStdout:
+    """A stdout every write of which fails like OpenRC's output_log on a
+    full disk (ENOSPC)."""
+
+    errors = "strict"
+
+    def __init__(self):
+        self.attempts = 0
+
+    def write(self, text):
+        self.attempts += 1
+        raise OSError(28, "No space left on device")
+
+    def flush(self):
+        pass
+
+
+# Value: protects=the agent starts on a stdout it cannot write, since the
+# banner runs in Agent.__init__ (#285); fails_when=a banner line goes
+# through a bare print() again; why_new=the banner tests used capsys, which
+# always writes; seam=sys.stdout; no_claim=what a supervisor does with the
+# lost banner.
+def test_banner_never_raises_on_a_stdout_it_cannot_write(monkeypatch):
+    class FakeProbe:
+        def get_all(self):
+            return {"cpu": True, "docker": False}
+
+        def get_unavailable(self):
+            return ["docker"]
+
+    stream = _FullDiskStdout()
+    monkeypatch.setattr("sys.stdout", stream)
+    with patch("fivenines_agent.permissions.get_permissions", return_value=FakeProbe()):
+        print_capabilities_banner()
+
+    assert stream.attempts > 0  # every line was tried, each one dropped
+
+
 # --- Reason capture ---
 
 
