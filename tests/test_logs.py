@@ -533,7 +533,7 @@ def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
         ),
         (
             'password=\\"test\\" token="example"',
-            "password=[REDACTED] token=[REDACTED]",
+            'password=[REDACTED] token=[REDACTED]"',
         ),
         # A literal backslash, then a literal quote, inside a value quoted
         # once: runs of 5 and 3 backslashes, not its closing run of 1.
@@ -548,7 +548,7 @@ def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
         # Quoted twice: the value closes on its own run of 3 backslashes.
         (
             r'password=\\\"test\\\" token="example"',
-            "password=[REDACTED] token=[REDACTED]",
+            'password=[REDACTED] token=[REDACTED]"',
         ),
         (
             r'{"msg":"{\\\"pwd\\\":\\\"a b\\\",\\\"user\\\":\\\"bob\\\"}"}',
@@ -615,13 +615,13 @@ def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token
         ('msg="missing password:" error=EIO', 'msg="missing password:" error=EIO'),
         ('{"m": "bad token", "e": 1}', '{"m": "bad token", "e": 1}'),
         # A key inside a quoted value ends it, and is read with its own value.
-        ('token="token:sample" error=expired', "token=[REDACTED] error=expired"),
+        ('token="token:sample" error=expired', 'token=[REDACTED]" error=expired'),
         # `)` and `|` end a field too.
         (
             '    input("Password:")\nEOFError',
             '    input("Password=[REDACTED]\nEOFError',
         ),
-        ('level=error|token="x"|error=EIO', "level=error|token=[REDACTED]|error=EIO"),
+        ('level=error|token="x"|error=EIO', 'level=error|token=[REDACTED]"|error=EIO'),
         # A quoted key ending with a label is no key: its opening quote is not
         # right before the label.
         ('{"unexpected token": "identifier"}', '{"unexpected token": "identifier"}'),
@@ -726,6 +726,17 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             'token="cut error=EBUSY detail="\'file\' missing"',
         ),
         ('token="cut error: EIO detail=" x"', 'token="cut error: EBUSY detail=" x"'),
+        # Behind an escaped quote, a backslash after the closing quote must
+        # be a shallower run before a quote (the string around it closing).
+        (
+            '{"msg":"token=\\"cut EIO path=\\"\\""}',
+            '{"msg":"token=\\"cut EBUSY path=\\"\\""}',
+        ),
+        # A quoted key's escaped value ends at the other quote too.
+        (
+            "{'msg':'{\\\"token\\\":\\\"cut','error':'EIO','detail':'users\\\" files'}",
+            "{'msg':'{\\\"token\\\":\\\"cut','error':'EBUSY','detail':'users\\\" files'}",
+        ),
         # Nor is a field's opening quote that a backslash follows.
         (
             'request={"password":"my-token="} error=EIO path="\\\\server\\share"',
@@ -757,7 +768,10 @@ def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
     generic rule reads it: both read `token=[REDACTED]`."""
     short = redact('login token="abc" rejected')
     assert short == redact('login token="' + "x" * 40 + '" rejected')
-    assert short == "login token=[REDACTED] rejected"
+    # A bare key's closing quote stays, as on main, whatever the value
+    # starts with.
+    assert short == redact('login token="_abc" rejected')
+    assert short == 'login token=[REDACTED]" rejected'
 
 
 @pytest.mark.parametrize(
@@ -821,8 +835,8 @@ def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
     main). A quoted key's value, read by the quoted rule alone, runs on to
     its closing quote whatever the backslashes (a JSON document inside a
     Python repr)."""
-    assert redact('token="abc\\\\" error="EIO"') == 'token=[REDACTED] error="EIO"'
-    assert redact('token="abc\\\\" error=EIO') == "token=[REDACTED] error=EIO"
+    assert redact('token="abc\\\\" error="EIO"') == 'token=[REDACTED]" error="EIO"'
+    assert redact('token="abc\\\\" error=EIO') == 'token=[REDACTED]" error=EIO'
     assert redact("password='a\\'b c' user=1") == "password='[REDACTED]'b c' user=1"
     out = redact(repr({"msg": json.dumps({"password": 'left" right'})}))
     assert "right" not in out

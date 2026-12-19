@@ -84,16 +84,13 @@ _QUOTED_KEY = (
 )
 
 
-def _value_end(own=None):
-    """Lookahead for what may follow the closing quote of a value: a blank, a
-    separator (,;|), a closing bracket, a quote, or the text's end. Behind an
-    escaped quote (`own` None) a backslash too (a string the value sits in:
-    `\\"password\\":\\"a b\\"}`); after a bare quote not its own quote (an
-    empty field after it: `path=""`) nor a backslash (`path="\\\\host\\x"`).
-    Any other character makes that quote the opening quote of another field
+def _value_end(own):
+    """Lookahead for what may follow the closing quote of a value opened with
+    a bare quote `own`: a blank, a separator (,;|), a closing bracket, the
+    other quote, or the text's end; not its own quote (an empty field after
+    it: `path=""`) nor a backslash (`path="\\\\host\\x"`). Any other character
+    makes that quote the opening quote of another field
     (`token="cut error=EIO path="/tmp"`), not the value's end."""
-    if own is None:
-        return r"(?=[\s,;|)}\]\"'\\]|\Z)"
     other = "\"'".replace(own, "")
     return rf"(?=[\s,;|)}}\]{other}]|\Z)"
 
@@ -120,10 +117,12 @@ def _rest_of_value(quote, other="", escapes=True):
     text's end, and fails elsewhere,
     after reading at most up to the next quote or line's end, which no
     earlier such read passed (each starts after a quote), so it stays
-    linear."""
+    linear. Without `escapes` (after a bare key, whose closing quote main
+    leaves in place) the closing quote is left out of the match."""
     q, o = quote, other
     if not escapes:
-        return rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*{q}" + _value_end(q)
+        loop = rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*"
+        return loop + rf"(?={q}" + _value_end(q) + ")"
     return (
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+[^\\{o}\r\n])*{q}"
         + _value_end(q)
@@ -134,7 +133,9 @@ def _escaped_value(quote, run, other=""):
     """Regex for a value opened with a run of N backslashes and `quote`, N
     being 1, 3 or 7 (JSON quoted inside a string once, twice or three
     times), the run in group `run`, read WHOLE up to its closing quote
-    (_value_end): a quote after a run of N + k * (2N + 2) backslashes, the
+    (_value_end, where a backslash may also follow it as part of a shorter
+    run before a quote, which closes a string the value sits in:
+    `\\\\\\"a b\\\\\\"\\"}`, but not `path=\\"\\"`): a quote after a run of N + k * (2N + 2) backslashes, the
     run that decodes, level by level, to the same closing quote (a literal
     quote or backslash in the value has another length: 3 or 5 at N = 1). A
     value that does not close before a quote after fewer than N backslashes
@@ -155,7 +156,7 @@ def _escaped_value(quote, run, other=""):
         rf"(?P<{run}>\\{{7}}|\\{{3}}|\\){q}(?=[A-Za-z0-9])(?:"
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
         rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
-        rf"{closing}{_value_end()}|[^\s\"'\\]*)"
+        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|\Z)|[^\s\"'\\]*)"
     )
 
 
@@ -247,9 +248,9 @@ _REDACTIONS = [
             + r"|[^\s\"']*)|'(?:"
             + _rest_of_value("'", '"')
             + r"|[^\s\"']*)|"
-            + _escaped_value('"', "key_dq")
+            + _escaped_value('"', "key_dq", "'")
             + "|"
-            + _escaped_value("'", "key_sq")
+            + _escaped_value("'", "key_sq", '"')
             + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-])))"
         ),
         r"\1=[REDACTED]",
