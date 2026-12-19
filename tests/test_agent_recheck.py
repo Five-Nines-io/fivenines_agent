@@ -330,11 +330,12 @@ def test_apply_recomputes_pending_only_when_gap_probe_flips():
 
 def test_wait_interval_uses_clamped_interval():
     agent = _agent()
-    agent.config = {"interval": 60}
+    # Under WATCHDOG_FEED_PERIOD: one wait (a longer one is sliced, #392).
+    agent.config = {"interval": 20}
     with patch.object(agent_module, "exit_event") as fake_event:
         agent._wait_interval(0.5)
     fake_event.wait.assert_called_once()
-    assert abs(fake_event.wait.call_args[0][0] - 59.5) < 0.01
+    assert abs(fake_event.wait.call_args[0][0] - 19.5) < 0.01
 
 
 def test_wait_interval_floors_sleep_at_minimum():

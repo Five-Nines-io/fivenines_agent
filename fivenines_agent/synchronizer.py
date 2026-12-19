@@ -1,6 +1,7 @@
 import gzip
 import http.client
 import json
+import math
 import os
 import re
 import socket
@@ -43,6 +44,81 @@ GZIP_LEVEL = 6
 # on time.monotonic(), never the wall clock, and taken again on every attempt,
 # so a retry's backoff counts too.
 QUEUED_MS_HEADER = "X-Fivenines-Queued-Ms"
+
+# The request_options the agent starts with. A config the server pushes
+# replaces them field by field, only with a usable value (#286): a config
+# without request_options, or with a field missing, of another type, NaN,
+# Infinity or outside its domain, used to make every later send raise (or
+# never connect) until a restart, since only a successful send replaces the
+# config.
+REQUEST_OPTIONS_DEFAULTS = {"timeout": 5, "retry": 3, "retry_interval": 5}
+# The largest value of each field the agent uses; a larger one is brought
+# down to it, as the collection interval is capped at a day. Seconds for
+# timeout and retry_interval, attempts for retry. The server sends 5, 3, 0.5.
+REQUEST_OPTIONS_CAPS = {"timeout": 10, "retry": 5, "retry_interval": 10}
+# The longest one send's retry ladder may take, in seconds of wall clock: no
+# attempt starts unless its timeout ends before it, and no backoff sleep
+# outlasts it. The synchronous sends of the collection loop (the config
+# fetch, /packages, /systemd_inventory) each fit under the systemd watchdog
+# (WatchdogSec=90) with it, whatever request_options says. The defaults
+# (5/3/5) and what the server sends today (5/3/0.5) fit it exactly as before:
+# three attempts of up to 5s and their sleeps end by 45s. An attempt can still
+# outlast its own timeout (an IPv4 then an IPv6 connect, the TLS handshake,
+# the response: each a timeout of its own), which this does not cut.
+SEND_LADDER_BUDGET = 45
+
+
+def _request_option(name, value):
+    """(value to use, problem): value None when the field keeps the current
+    one, problem None when the server's value is used as sent."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None, "refused"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None, "refused"
+        if name == "retry":
+            if not value.is_integer():
+                return None, "refused"
+            value = int(value)
+    if name == "retry_interval":
+        usable = value >= 0
+    elif name == "retry":
+        usable = value >= 1
+    else:
+        usable = value > 0
+    if not usable:
+        return None, "refused"
+    cap = REQUEST_OPTIONS_CAPS[name]
+    if value > cap:
+        return cap, f"capped at {cap}"
+    return value, None
+
+
+def sanitize_request_options(received, current, problems=None):
+    """The request_options to install from a config's *received* value:
+    each field the server's value when usable (capped), else *current*'s.
+    Each problem is appended to *problems* (a list) as (field, shown value,
+    what was done), or (None, shown value, None) when *received* is not an
+    object at all."""
+    if not isinstance(received, dict):
+        if problems is not None:
+            problems.append((None, log_safe(repr(received)), None))
+        return {
+            name: current.get(name, default)
+            for name, default in REQUEST_OPTIONS_DEFAULTS.items()
+        }
+    options = {}
+    for name, default in REQUEST_OPTIONS_DEFAULTS.items():
+        if name in received:
+            value, problem = _request_option(name, received[name])
+            shown = log_safe(repr(received[name]))
+        else:
+            value, problem, shown = None, "absent", None
+        options[name] = current.get(name, default) if value is None else value
+        if problem is not None and problems is not None:
+            problems.append((name, shown, problem))
+    return options
+
 
 # Process-wide TLS context. Building one re-parses the whole CA bundle
 # (~200KB of PEM), which is pure per-request waste before this was cached. The
@@ -123,6 +199,9 @@ class Synchronizer(Thread):
     # Set in __init__; the class default keeps instances tests build without
     # it working.
     health = None
+    # The request_options problems last logged (#286): logged once per change
+    # of what the server sends, never once per config.
+    _request_options_logged = ()
 
     def __init__(self, token, queue, static_data=None, health=None):
         Thread.__init__(self)
@@ -137,7 +216,7 @@ class Synchronizer(Thread):
         self.token = token
         self.config = {
             "enabled": None,
-            "request_options": {"timeout": 5, "retry": 3, "retry_interval": 5},
+            "request_options": dict(REQUEST_OPTIONS_DEFAULTS),
         }
         self.queue = queue
         self.static_data = static_data or {}
@@ -239,8 +318,20 @@ class Synchronizer(Thread):
 
         # The class of this request's last failure, read by send_metrics.
         self._conn_local.failure = SEND_NETWORK
+        # Read once: the options installed (sanitize_request_options) when
+        # this send started, for the whole ladder.
+        options = self.config["request_options"]
+        timeout = options["timeout"]
+        deadline = time.monotonic() + SEND_LADDER_BUDGET
         try_count = 0
-        while try_count < self.config["request_options"]["retry"]:
+        while try_count < options["retry"]:
+            if time.monotonic() + timeout > deadline:
+                log(
+                    f"Synchronizer Error: giving up after {try_count} attempts: "
+                    f"another would end past the {SEND_LADDER_BUDGET}s budget",
+                    "error",
+                )
+                break
             reused = self._has_cached_conn()
             # The status of this attempt's answer, once one arrived.
             status = None
@@ -305,8 +396,10 @@ class Synchronizer(Thread):
                     continue
                 try_count += 1
                 log(f"Synchronizer Error: {e}", "error")
-                sleep_time = (
-                    self.config["request_options"]["retry_interval"] * try_count
+                # Cut to what is left of the ladder's budget.
+                sleep_time = min(
+                    options["retry_interval"] * try_count,
+                    max(deadline - time.monotonic(), 0),
                 )
                 log(f"Retrying in {sleep_time} seconds", "error")
                 # Wait for either the stop event or the timeout
@@ -348,13 +441,48 @@ class Synchronizer(Thread):
             return
         if "token" in response:
             self._swap_token(response["token"])
+        config = dict(response["config"])
+        problems = []
+        config["request_options"] = sanitize_request_options(
+            config.get("request_options"),
+            self.config["request_options"],
+            problems,
+        )
+        self._log_request_options(problems)
         with self.config_lock:
-            self.config = response["config"]
+            self.config = config
         # Only a queued tick (a QueuedPayload) is a METRICS payload: the
         # start-up get_config also comes through here, and the server answers
         # it before ingesting anything, so it proves nothing about a version.
         if waiting_since is not None:
             self._record_send(SEND_OK)
+
+    def _log_request_options(self, problems):
+        """Say what was refused or capped of the server's request_options,
+        once per change of it (#286): the config comes back on every send."""
+        key = tuple(problems)
+        if key == self._request_options_logged:
+            return
+        self._request_options_logged = key
+        if not problems:
+            return
+        if problems[0][0] is None:
+            log(
+                "Synchronizer Error: the server's request_options is not an "
+                "object; keeping the current timeout, retry and retry_interval",
+                "error",
+            )
+            return
+        parts = [
+            f"{name} absent" if shown is None else f"{name}={shown} {problem}"
+            for name, shown, problem in problems
+        ]
+        log(
+            "Synchronizer Error: the server's request_options has "
+            f"{', '.join(parts)}; a refused or absent field keeps its current "
+            "value",
+            "error",
+        )
 
     def _record_send(self, outcome):
         if self.health is not None:
@@ -521,7 +649,7 @@ class Synchronizer(Thread):
         (bounded) for the in-flight fetch to finish -- so a healthy startup
         ticks as soon as the config lands instead of a poll interval later --
         but it returns without fetching even if that fetch failed: stacking a
-        wait plus a fresh retry ladder (~45s each) in one loop iteration
+        wait plus a fresh retry ladder (SEND_LADDER_BUDGET each) in one loop iteration
         could outlast the systemd watchdog (90s). The next loop pass finds
         the guard free and retries as the fetcher.
         """
@@ -531,7 +659,9 @@ class Synchronizer(Thread):
             return
         try:
             with self.config_lock:
-                if self.config["enabled"] is not None:
+                # .get: a config the server sent without "enabled" reads as
+                # not fetched yet, never as a KeyError out of the loop.
+                if self.config.get("enabled") is not None:
                     return
             self.send_metrics({"get_config": True, **self.static_data})
         finally:
@@ -540,11 +670,11 @@ class Synchronizer(Thread):
     def get_config(self):
         with self.config_lock:
             config = self.config
-        if config["enabled"] is None:
-            # 45s: enough to sit out the startup fetch's full retry ladder in
-            # the common case, while keeping this call (plus the caller's 25s
+        if config.get("enabled") is None:
+            # One ladder: enough to sit out the startup fetch's full retry
+            # ladder, while keeping this call (plus the caller's 25s
             # disabled-branch wait) under the 90s systemd watchdog.
-            self._fetch_config_once(wait_timeout=45)
+            self._fetch_config_once(wait_timeout=SEND_LADDER_BUDGET)
             with self.config_lock:
                 return self.config
         return config

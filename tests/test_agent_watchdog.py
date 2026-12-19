@@ -330,3 +330,105 @@ def test_run_exits_non_zero_when_stdout_fails_during_the_crash(
     agent.synchronizer.stop.assert_called_once_with()
     agent.synchronizer.join.assert_called_once_with()
     agent.queue.put.assert_called_with(None)
+
+
+# --- the wait between ticks feeds the watchdog (#392) ---
+
+
+class _FakeExitEvent:
+    """exit_event under a fake clock: wait() moves the clock by its timeout,
+    and sets itself once `stop_after` seconds have passed."""
+
+    def __init__(self, clock, stop_after=None):
+        self.clock = clock
+        self.stop_after = stop_after
+        self.waits = []
+
+    def wait(self, timeout):
+        self.waits.append(timeout)
+        self.clock[0] += timeout
+        return self.stop_after is not None and self.clock[0] >= self.stop_after
+
+
+def _wait_under_fake_clock(agent, running_time, stop_after=None):
+    clock = [0.0]
+    event = _FakeExitEvent(clock, stop_after)
+    with patch.object(agent_module, "exit_event", event), patch.object(
+        agent_module.time, "monotonic", lambda: clock[0]
+    ):
+        agent._wait_interval(running_time)
+    return event.waits, clock[0]
+
+
+# Value: protects=#392: an interval of 90s or more is slept in slices of
+# WATCHDOG_FEED_PERIOD with the watchdog fed between them, so systemd
+# (WatchdogSec=90) never kills the agent during its sleep; fails_when=the
+# rest of the interval is one exit_event.wait (300s with no feed: SIGABRT,
+# then a Restart=always loop); why_new=the existing wait tests check the
+# length of one wait only; seam=exit_event and time.monotonic under a fake
+# clock; no_claim=a real systemd (the unit's WatchdogSec is not read).
+def test_a_long_interval_is_slept_in_watchdog_fed_slices():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 300}
+    agent._watchdog = MagicMock()
+    waits, slept = _wait_under_fake_clock(agent, 0.5)
+    assert slept == pytest.approx(299.5)
+    assert all(w <= agent_module.WATCHDOG_FEED_PERIOD for w in waits)
+    assert agent_module.WATCHDOG_FEED_PERIOD * 3 <= 90
+    # One feed between two slices, none after the last.
+    assert agent._watchdog.notify.call_count == len(waits) - 1 == 9
+
+
+def test_a_short_interval_is_one_wait_without_a_feed():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 5}
+    agent._watchdog = MagicMock()
+    waits, _ = _wait_under_fake_clock(agent, 10.0)
+    assert waits == [0.1]
+    agent._watchdog.notify.assert_not_called()
+
+
+def test_a_shutdown_ends_the_sliced_wait():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 3600}
+    agent._watchdog = MagicMock()
+    waits, slept = _wait_under_fake_clock(agent, 0, stop_after=45)
+    assert waits == [30, 30]
+    assert agent._watchdog.notify.call_count == 1
+
+
+def test_the_sliced_wait_works_without_a_watchdog():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 100}
+    waits, slept = _wait_under_fake_clock(agent, 0)
+    assert waits == [30, 30, 30, 10]
+    assert slept == 100
+
+
+# Value: protects=the watchdog is fed between the two synchronous sends of a
+# tick (/packages, then /systemd_inventory), each a retry ladder of up to
+# SEND_LADDER_BUDGET during an outage; fails_when=one feed covers both
+# ladders and the collection (2 * 45s past WatchdogSec=90); why_new=the feed
+# count was only checked as "called"; seam=the two sync wrappers;
+# no_claim=a real outage.
+@patch("fivenines_agent.agent.dry_run", return_value=True)
+@patch("fivenines_agent.agent.collect_metrics")
+def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
+    agent = make_agent()
+    agent.synchronizer.get_config.return_value = agent.config
+    wd = MagicMock()
+    order = []
+    wd.notify.side_effect = lambda: order.append("feed")
+    agent._packages_sync_with_telemetry = lambda: order.append("packages")
+    agent._systemd_inventory_sync_with_telemetry = lambda: order.append("inventory")
+    mock_wd_module = MagicMock()
+    mock_wd_module.watchdog.return_value = wd
+    original = agent_module.systemd_watchdog
+    try:
+        agent_module.systemd_watchdog = mock_wd_module
+        agent_module.exit_event.clear()
+        with pytest.raises(SystemExit):
+            agent.run()
+    finally:
+        agent_module.systemd_watchdog = original
+    assert order == ["feed", "feed", "packages", "feed", "inventory"]

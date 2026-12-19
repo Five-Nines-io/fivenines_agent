@@ -71,6 +71,11 @@ from fivenines_agent.windows_update import windows_update_requested
 
 # The longest collection interval the agent waits for (a day).
 MAX_INTERVAL = 86400
+# The longest the agent waits between two feeds of the systemd watchdog
+# while it sleeps between ticks (#392): a third of the unit's WatchdogSec=90,
+# so an interval of 90s or more is slept in slices, never in one wait that
+# systemd ends with SIGABRT.
+WATCHDOG_FEED_PERIOD = 30
 
 CONFIG_DIR = config_dir()
 load_dotenv(dotenv_path=env_file())
@@ -258,6 +263,9 @@ class Agent:
     # (tests) working through _cleanup and _handle_apt_state.
     apt_state_worker = None
     update_request = None
+    # The systemd watchdog run() feeds, or None (no systemd_watchdog, or not
+    # under systemd). Class default for partially-constructed instances.
+    _watchdog = None
     health_records = None
 
     def __init__(self):
@@ -390,6 +398,8 @@ class Agent:
             wd.ready()
         else:
             wd = None
+        # _wait_interval feeds it while it sleeps (#392).
+        self._watchdog = wd
 
         # Non-zero unless the loop ends because exit_event was set (SIGTERM,
         # SIGINT, or dry-run's single tick). An unexpected exception must not
@@ -458,13 +468,16 @@ class Agent:
                 self._handle_apt_state(data)
 
                 if wd is not None:
-                    # Second feed before the synchronous POST phase: packages +
+                    # A feed before each synchronous POST: the packages and
                     # inventory sends each retry with backoff during an API
-                    # outage (~45s worst case apiece), and a tick stretched
-                    # past WatchdogSec=90 would get the agent SIGABRT-killed
-                    # into a restart loop exactly when buffering matters most.
+                    # outage (up to SEND_LADDER_BUDGET apiece), and a tick
+                    # stretched past WatchdogSec=90 would get the agent
+                    # SIGABRT-killed into a restart loop exactly when
+                    # buffering matters most.
                     wd.notify()
                 self._packages_sync_with_telemetry()
+                if wd is not None:
+                    wd.notify()
                 self._systemd_inventory_sync_with_telemetry()
                 data["_telemetry"] = self._telemetry
 
@@ -944,11 +957,24 @@ class Agent:
         return list(dict.fromkeys(pending))
 
     def _wait_interval(self, running_time):
+        """Sleep the rest of the interval, or until shutdown.
+
+        In slices of at most WATCHDOG_FEED_PERIOD, feeding the systemd
+        watchdog between two (#392): the unit's WatchdogSec=90 killed an agent
+        whose interval left more than 90s to sleep, every tick.
+        """
         log(f"Running time: {running_time:.3f}s", "debug")
         interval = self._collection_interval(self.config)
         sleep_time = max(interval - running_time, 0.1)
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
-        exit_event.wait(sleep_time)
+        deadline = time.monotonic() + sleep_time
+        remaining = sleep_time
+        while not exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._watchdog is not None:
+                self._watchdog.notify()
 
     def _cleanup(self, exit_code=0):
         log("fivenines agent shutting down. Please wait...")

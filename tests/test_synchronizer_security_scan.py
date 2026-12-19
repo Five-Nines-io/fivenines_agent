@@ -198,7 +198,13 @@ def test_send_metrics_updates_config(mock_post):
     mock_post.return_value = {"config": {"enabled": True, "interval": 30}}
 
     sync.send_metrics({"test": True})
-    assert sync.config == {"enabled": True, "interval": 30}
+    # Installed with the current request_options: the answer carries none
+    # (#286).
+    assert sync.config == {
+        "enabled": True,
+        "interval": 30,
+        "request_options": make_synchronizer().config["request_options"],
+    }
 
 
 @patch.object(Synchronizer, "_post")
@@ -303,7 +309,7 @@ def test_collect_response_without_token_keeps_the_token(mock_post, mock_swap):
     sync.send_metrics({"x": 1})
     mock_swap.assert_not_called()
     assert sync.token == "enroll"
-    assert sync.config == {"enabled": False}
+    assert sync.config["enabled"] is False
 
 
 # --- run(): the queue drain ---
