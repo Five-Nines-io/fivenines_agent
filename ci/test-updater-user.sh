@@ -465,10 +465,17 @@ rc=$?
 check "an installer refuses while the lock is held, nothing changed" "[ $rc -ne 0 ] && grep -q 'works on this installation' '$SBX/last.log' && live_is 1.31.0"
 kill "$HOLDER"
 wait "$HOLDER" 2> /dev/null
-# A taker that died mid-takeover left its link too.
+# A taker that died mid-takeover left its link too: never removed by another
+# run, the lock waits to be freed by hand (the installers say where).
 ln -s "$HOLDER:$HOLDER_START" "$INST/updater.lock.takeover"
 run_updater
-check "a dead holder's lock is taken over (and a dead taker's link): the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ] && [ ! -L '$INST/updater.lock.clear' ]"
+check "a dead taker's link holds the lock: the request waits, both links left" "live_is 1.31.0 && [ -L '$INST/updater.lock' ] && [ -L '$INST/updater.lock.takeover' ]"
+run_installer fivenines_update_user.sh
+rc=$?
+check "an installer then says which links to remove" "[ $rc -ne 0 ] && grep -q 'updater.lock.takeover, if there is one' '$SBX/last.log' && live_is 1.31.0"
+rm -f "$INST/updater.lock.takeover"
+run_updater
+check "a dead holder's lock is taken over: the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ]"
 
 echo "=== a crash at each journal phase, reconciled by the next run ==="
 : > "$SBX/crash_at_staged"
@@ -642,14 +649,15 @@ publish_latest 1.31.0
 # is refused by both installers before anything changes.
 printf 'not the agent\n' > "$INST/current"
 cp "$INST/start.sh" "$SBX/start.sh.before"
+PIDS_BEFORE=$(agent_pids)
 run_installer fivenines_setup_user.sh test-token-0123456789
 rc=$?
 check "the setup refuses a current that is not a link, start.sh and the agent untouched" \
-    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ \"\$(running_version)\" = 1.30.0 ] && [ \"\$(agent_pids | wc -l)\" -eq 1 ]"
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ -n '$PIDS_BEFORE' ] && [ \"\$(agent_pids)\" = '$PIDS_BEFORE' ]"
 run_installer fivenines_update_user.sh
 rc=$?
 check "the update refuses it too, the agent still running" \
-    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ \"\$(running_version)\" = 1.30.0 ] && [ \"\$(agent_pids | wc -l)\" -eq 1 ]"
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ -n '$PIDS_BEFORE' ] && [ \"\$(agent_pids)\" = '$PIDS_BEFORE' ]"
 rm -f "$INST/current"
 run_installer fivenines_update_user.sh
 rc=$?

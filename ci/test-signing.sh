@@ -4595,7 +4595,7 @@ check "a directory at the token's name fails the write, and the directory is giv
 #   fails_when=the extraction failure exits without moving .old back, leaves a partial new tree in its place, skips start.sh, or a tarball without the executable is taken as a success;
 #   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording that it ran, exit_with_error a function;
 #   no_claim=the real stop.sh, or that start.sh starts an agent
-sed -n '/^point_current() {$/,/^}$/p;/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
+sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
 # Prints the block's status, the installed executable's content, whether a
 # .old tree is left, whether start.sh ran, and the error it ended with.
 user_extract_run() {

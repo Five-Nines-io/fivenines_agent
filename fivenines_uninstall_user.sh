@@ -20,7 +20,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover updater.lock.clear start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # Colors for output
@@ -160,12 +160,12 @@ stop_user_updater() {
             suu_waited=$((suu_waited + 1))
         done
         if [ "$(lock_holder)" = "$suu_pid" ]; then
-            # Killed, it releases nothing: its lock is left to the next
-            # run's takeover, and it may stay a zombie until the agent
-            # reaps it.
+            # Killed, it releases nothing: its lock names it, dead (or a
+            # zombie until the agent reaps it), which lock_holder reads as
+            # free; another run may have taken it over meanwhile, which
+            # the next round looks at.
             kill -KILL "-$suu_pid" 2> /dev/null || kill -KILL "$suu_pid" 2> /dev/null || true
             sleep 1
-            return 0
         fi
     done
 }

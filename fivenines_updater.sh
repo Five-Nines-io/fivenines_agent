@@ -1979,6 +1979,12 @@ await_health() {
     AH_INTERVAL=60
     ah_gone=""
     while :; do
+        # The lock, before a pass (which may write the journal: a wider
+        # window) and after it (which may decide).
+        if ! keep_lock; then
+            log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
+            exit 1
+        fi
         ah_decided=""
         if await_health_once "$@"; then
             ah_decided=1
@@ -2764,12 +2770,9 @@ run_switch() {
         end_switch_hold
         return 1
     fi
-    # Held through the judgement while no agent runs (a start that failed):
-    # a closed output pipe or a hangup must not end the run before its
-    # rollback starts one.
-    if [ -n "$rs_held" ] && [ -n "$(own_agent_pids)" ]; then
-        end_switch_hold
-    fi
+    # Held through the whole judgement: an agent seen running may still
+    # crash in its first seconds, and a closed output pipe or a hangup must
+    # not end the run before its rollback starts the previous one.
     rs_rc=0
     judge_target || rs_rc=$?
     end_switch_hold
@@ -2985,8 +2988,11 @@ set_enabled() {
 # when there is work, so the next run could be far off). Only its enabled
 # line changes; last_run stays the last run's. A status that is not a
 # regular file of this installation's (in an updater/ the updater made, its
-# marker there) is left to the next run, and so is one a run holding the
-# installation's lock may write meanwhile (it reads the veto as it writes).
+# marker there) is left to the next run, and so is the status while the
+# installation's lock is there: the run holding it writes it (it reads the
+# veto as it writes), and taking the lock here could make a --lock-held run
+# whose installer is gone take this for a run resuming its transaction and
+# end. A run starting between the check and the write is the window left.
 refresh_status_enabled() {
     [ "$USER_MODE" = "1" ] || return 0
     rse_file="${STATE_DIR}/status"
@@ -2996,14 +3002,15 @@ refresh_status_enabled() {
     fi
     # Before prepare_user: the owner updater_enabled checks the file for.
     OWNER_UID=$(id -u) || return 0
-    take_lock > /dev/null 2>&1 || return 0
+    if [ -L "${INSTALL_DIR}/updater.lock" ]; then
+        return 0
+    fi
     rse_on=1
     updater_enabled || rse_on=0
     if rse_new=$(sed "s/^enabled=.*/enabled=${rse_on}/" "$rse_file" 2> /dev/null); then
         state_write status 640 "${rse_new}
 " || true
     fi
-    release_lock
 }
 
 # ---------------------------------------------------------------------------
@@ -3081,24 +3088,12 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
         *)
             if [ "$lock_tries" -le 1 ] \
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
-                # A taker that died between its two links left its own:
-                # removed while it still names that dead taker, or no lock
-                # could ever be taken over again. Read again and removed
-                # only under a third link (.clear), so no two runs remove
-                # by name a link one of them has just made.
-                lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
-                case "$lock_taker" in
-                    "" | *[!0-9:]* | :* | *: | *:*:*) ;;
-                    *)
-                        if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
-                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                                rm -f "$lock_path.takeover"
-                            fi
-                            rm -f "$lock_path.clear"
-                        fi
-                        ;;
-                esac
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
                 if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
                     if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
                         if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then

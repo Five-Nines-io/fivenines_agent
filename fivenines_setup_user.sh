@@ -1288,24 +1288,12 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
         *)
             if [ "$lock_tries" -le 1 ] \
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
-                # A taker that died between its two links left its own:
-                # removed while it still names that dead taker, or no lock
-                # could ever be taken over again. Read again and removed
-                # only under a third link (.clear), so no two runs remove
-                # by name a link one of them has just made.
-                lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
-                case "$lock_taker" in
-                    "" | *[!0-9:]* | :* | *: | *:*:*) ;;
-                    *)
-                        if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
-                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                                rm -f "$lock_path.takeover"
-                            fi
-                            rm -f "$lock_path.clear"
-                        fi
-                        ;;
-                esac
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
                 if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
                     if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
                         if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
@@ -1585,11 +1573,10 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
-    ulw_rc=0
-    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_rc=$?
-    if [ "$ulw_rc" -gt 1 ]; then
-        return 0
-    fi
+    # sed, not grep: GNU grep reads a journal holding a NUL as binary and
+    # prints no line, a match or not. A read that fails counts as open.
+    ulw_values=$(LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null) \
+        || return 0
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1767,7 +1754,7 @@ SYSTEM_CONFIG_DIR="/etc/fivenines_agent"
 # What a user-level installation's directory holds (fivenines_setup.sh
 # removes the same after --from-user; ci/build-scripts.sh keeps the lines
 # equal): what check_agent_runs takes back when the agent cannot run here.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover updater.lock.clear start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 
 # as_root SCRIPT [ARG...]: run SCRIPT with sh through sudo, with the ARGs as
 # $1, $2... They are never pasted into SCRIPT, so a path is never parsed as

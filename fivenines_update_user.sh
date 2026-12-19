@@ -1018,24 +1018,12 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
         *)
             if [ "$lock_tries" -le 1 ] \
                 && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
-                # A taker that died between its two links left its own:
-                # removed while it still names that dead taker, or no lock
-                # could ever be taken over again. Read again and removed
-                # only under a third link (.clear), so no two runs remove
-                # by name a link one of them has just made.
-                lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
-                case "$lock_taker" in
-                    "" | *[!0-9:]* | :* | *: | *:*:*) ;;
-                    *)
-                        if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
-                            && ln -s "$lock_me" "$lock_path.clear" 2> /dev/null; then
-                            if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
-                                rm -f "$lock_path.takeover"
-                            fi
-                            rm -f "$lock_path.clear"
-                        fi
-                        ;;
-                esac
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
                 if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
                     if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
                         if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
@@ -1315,11 +1303,10 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
-    ulw_rc=0
-    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_rc=$?
-    if [ "$ulw_rc" -gt 1 ]; then
-        return 0
-    fi
+    # sed, not grep: GNU grep reads a journal holding a NUL as binary and
+    # prints no line, a match or not. A read that fails counts as open.
+    ulw_values=$(LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null) \
+        || return 0
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1469,28 +1456,47 @@ if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
     exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Nothing was changed and the agent is still running."
 fi
 
+# start.sh, with the signals this window ignores put back: the agent never
+# inherits them ignored.
+start_installation() {
+    (
+        trap - INT TERM HUP PIPE
+        exec sh "$INSTALL_DIR/start.sh"
+    ) || return 1
+}
+
 # Once the agent is stopped, a failure starts start.sh again when no agent
 # of the installation runs: nothing else would.
 fallback_failed() {
     if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ] \
         && [ -z "$(installation_agents "$INSTALL_DIR")" ]; then
-        sh "$INSTALL_DIR/start.sh" > /dev/null 2>&1 < /dev/null || true
+        start_installation > /dev/null 2>&1 < /dev/null || true
     fi
     exit_with_error "$1"
 }
 
-# An interrupt from the stop on puts the previous tree back when it was
-# moved aside, then starts it again: a stopped agent would otherwise stay
-# stopped (nothing restarts a user's agent).
-interrupted_update() {
-    trap '' INT TERM HUP
+# The previous tree moved aside back in place and started, when the new one
+# cannot run (a tarball that does not unpack, holds no agent, or whose
+# binary cannot be made executable).
+put_back_previous() {
     if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
         mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
+        if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
+            start_installation || true
+        fi
+        exit_with_error "$1: the previous agent was put back."
     fi
-    fallback_failed "Interrupted."
+    fallback_failed "$1"
 }
-trap interrupted_update INT TERM HUP
+
+# From the stop until start.sh ran again, INT/TERM/HUP/PIPE are ignored and
+# set -e is off (each step's failure is handled): an interrupt, a hangup or
+# a closed output pipe (a message that fails) would otherwise end the update
+# with the agent stopped, and nothing restarts a user's agent. The system
+# installers ignore them during their stop the same way.
+trap '' INT TERM HUP PIPE
+set +e
 
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
@@ -1517,19 +1523,11 @@ fi
 # puts the previous version back and starts it again: the agent was stopped.
 if ! tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || [ ! -f "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" ]; then
     rm -f "$TARBALL_PATH" 2>/dev/null || true
-    if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
-        rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
-        mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME" || true
-        if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
-            sh "$INSTALL_DIR/start.sh" || true
-        fi
-        exit_with_error "Extraction failed: the previous agent was put back."
-    fi
-    fallback_failed "Extraction failed"
+    put_back_previous "Extraction failed"
 fi
 rm -f "$TARBALL_PATH" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
-    || fallback_failed "Could not make $INSTALL_DIR/$BINARY_NAME/$BINARY_NAME executable."
+    || put_back_previous "Could not make $INSTALL_DIR/$BINARY_NAME/$BINARY_NAME executable"
 # start.sh runs current: pointed at the tree just unpacked (also after a
 # release the updater installed, which this one replaces).
 point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
@@ -1539,19 +1537,18 @@ record_release_version "$INSTALL_DIR/release_version" \
     || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
 print_success "Updated agent binary"
 
-# Remove backup, the new tree in place: an interrupt from here on starts
-# what start.sh runs when no agent does.
-trap 'trap "" INT TERM HUP; fallback_failed "Interrupted."' INT TERM HUP
+# Remove backup
 rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
 
 # Start the agent (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Starting agent..."
-  sh "$INSTALL_DIR/start.sh"
+  start_installation
 else
   print_warning "Skipping agent start (test mode)"
 fi
-trap - INT TERM HUP
+set -e
+trap - INT TERM HUP PIPE
 fi
 
 # By the PID start.sh recorded, and the binary it runs: a pgrep of the
