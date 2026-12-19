@@ -31,7 +31,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CREATE_ACCOUNT = "windows/installer/CreateServiceAccount.ps1"
-TOKEN_ACL = "windows/installer/SetTokenFileAcl.ps1"
 DELEGATE_WMI = "windows/installer/DelegateWmiStorageNamespace.ps1"
 PRODUCT_WXS = "windows/installer/Product.wxs"
 WINSW_XML = "windows/winsw/fivenines-agent.xml"
@@ -97,10 +96,9 @@ def _constant(path, name):
 @pytest.mark.parametrize(
     "name, first, second",
     [
-        ("Resolve-ServiceAccountSid", TOKEN_ACL, DELEGATE_WMI),
-        ("Resolve-ServiceAccountSid", TOKEN_ACL, SETUP),
-        ("Resolve-ServiceAccountSid", TOKEN_ACL, UPDATE),
-        ("Resolve-ServiceAccountSid", TOKEN_ACL, CREATE_ACCOUNT),
+        ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, DELEGATE_WMI),
+        ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, SETUP),
+        ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, UPDATE),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-MsiProperty", SETUP, UPDATE),
@@ -154,7 +152,7 @@ def test_account_scripts_avoid_the_local_accounts_cmdlets(path):
 
 
 # Value: protects=installs on a non-English Windows; fails_when=a group or built-in principal is looked up by its English name again (the German "Leistungsueberwachungsbenutzer" is not "Performance Monitor Users"); why_new=the English runner finds English names; the E2E only catches the three groups it renames; seam=none; no_claim=that every SID is the right one
-@pytest.mark.parametrize("path", [CREATE_ACCOUNT, TOKEN_ACL, DELEGATE_WMI, UNINSTALL])
+@pytest.mark.parametrize("path", [CREATE_ACCOUNT, DELEGATE_WMI, UNINSTALL, UPDATE])
 def test_no_group_or_builtin_principal_by_english_name(path):
     code = _code(path)
     for name in (
@@ -166,23 +164,16 @@ def test_no_group_or_builtin_principal_by_english_name(path):
         assert name not in code, f"{path} names {name!r} instead of its SID"
 
 
-# Value: protects=the MSI's config/log dir ACL on a localized Windows; fails_when=util:PermissionEx names SYSTEM (or another principal) WiX does not map to a SID itself and LookupAccountName only knows translated ("Systeme" on French); why_new=WiX's mapping list lives in its C++ source, nothing in this repo pins it; seam=none; no_claim=that the ACL is applied
-def test_permission_ex_uses_only_names_wix_maps_to_a_sid():
-    users = re.findall(r'<util:PermissionEx User="([^"]+)"', _read(PRODUCT_WXS))
-    assert users, "no util:PermissionEx found"
-    mapped_by_wix = {
-        "Everyone",
-        "Administrators",
-        "LocalSystem",
-        "LocalService",
-        "NetworkService",
-        "AuthenticatedUser",
-        "Guests",
-        "CREATOR OWNER",
-        "INTERACTIVE",
-        "Users",
-    }
-    assert set(users) <= mapped_by_wix
+# Value: protects=the config and log directories never existing with %ProgramData%'s inherited permissions, and no ACL written by name in them; fails_when=a CreateFolder or util:PermissionEx comes back on either directory (Windows Installer then creates it before the account step, open to every local user to create files in until that step runs, and PermissionEx writes its ACL by path, with propagation, in a directory the service account can change), or the account step stops creating them; why_new=only the Windows E2E installs the MSI, and nothing there sees a directory created a moment too early; seam=none; no_claim=that Windows Installer creates no directory for an empty component, which the E2E reads from the account step's log ("Created ...")
+def test_msi_leaves_the_agent_directories_to_the_account_step():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    assert "<CreateFolder" not in wxs
+    assert "util:PermissionEx" not in wxs
+    for component in ("ConfigDirComponent", "LogDirComponent"):
+        body = re.search(r'<Component Id="%s">(.*?)</Component>' % component, wxs, re.S)
+        assert body, f"no component {component}"
+        assert "<RemoveFolder " in body.group(1)
+    assert 'Write-Host ("Created {0} for' in _read(CREATE_ACCOUNT)
 
 
 # Value: protects=a reinstall after the account was deleted, and the inherit-only test of an existing WMI grant; fails_when=the WMI namespace ACL is read through GetSecurityDescriptor again (it fails with "unexpected error" once an ACE names a deleted account, failing the install with 1603, found on a DC) or AceFlags is combined with -band without an [int] cast first (Windows PowerShell 5.1 raises "Specified cast is not valid" on the byte enum, parenthesized or not); why_new=both only fail on Windows, after the build; seam=none; no_claim=that GetSD/SetSD are called correctly
@@ -765,18 +756,121 @@ def test_dc_vm_disk_ignores_flushes_and_is_complete_once_read():
     assert code.index('wait "$qemu"') < code.index("qemu-nbd --connect")
 
 
-# Value: protects=the agent directories' ACLs; fails_when=an icacls call comes back (it resolves the path again, and /T walks what the account planted), one of the two directories stops going through Grant-AgentDirectory, or -PlanOnly stops refusing before its exit; why_new=only the Windows unit step exercises the function, and it cannot see a call site that bypasses it; seam=none; no_claim=that the function behaves, which windows.yml's "Verify the agent directory grant" step runs for real
-def test_agent_directories_are_granted_without_a_recursive_walk():
+# Value: protects=the agent directories' ACLs and TOKEN, written as SYSTEM in directories the service account can change; fails_when=an icacls call comes back (it resolves the path again, and /T walks what the account planted), one of the two directories stops going through Grant-AgentDirectory, a security write goes back to an API that propagates inheritable ACEs to existing children (SetSecurityInfo, SetNamedSecurityInfo, ObjectSecurity.Persist, Set-Acl: a hard link shares its target's security descriptor), TOKEN is written by name again (WriteAllText, Set-Acl -Path), the TOKEN write moves before the directories are secured or before the service's account is read back, the log directory's link carve-out reaches the config directory, or -PlanOnly stops refusing before its exit; why_new=only the Windows unit step exercises the type, and it cannot see a call site that bypasses it; seam=none; no_claim=that the type behaves, which windows.yml's "Verify the agent directory grant" step and the E2E's planted links run for real
+def test_agent_directories_and_token_are_written_through_handles():
     script = _read(CREATE_ACCOUNT)
-    assert "icacls" not in _code(CREATE_ACCOUNT).lower()
+    code = _code(CREATE_ACCOUNT)
+    assert "icacls" not in code.lower()
+    for by_name in (
+        "SetSecurityInfo",
+        "SetNamedSecurityInfo",
+        "Persist(",
+        "Set-Acl",
+        "WriteAllText",
+        "Test-Path",
+    ):
+        assert by_name not in code, f"{CREATE_ACCOUNT} calls {by_name}"
+    helper = _function(CREATE_ACCOUNT, "Initialize-AgentDirectoryType")
+    assert "SetKernelObjectSecurity" in helper
+    assert "FILE_OPEN_REPARSE_POINT" in helper
+    assert "info.Links != 1" in helper
     assert "function Grant-AgentDirectory {" in script
-    assert "Grant-AgentDirectory -Path $d -Sid $sid -Root $programData" in script
-    assert '(Join-Path $programData "fivenines_agent"),' in script
-    assert '(Join-Path $programData "fivenines_agent\\logs")' in script
+    assert (
+        "$outcome = Grant-AgentDirectory -Path $d -Sid $sid -Root $programData"
+        " -AllowLinked:($d -eq $logsDirectory)" in script
+    )
+    assert '$configDirectory = Join-Path $programData "fivenines_agent"' in script
+    assert '$logsDirectory = Join-Path $programData "fivenines_agent\\logs"' in script
+    assert "$agentDirectories = @($configDirectory, $logsDirectory)" in script
+    # Only the log directory may be a link left as it is, and only one whose
+    # target already carries the grant.
+    assert script.count("-AllowLinked") == 1
+    assert "TargetHasGrant(path, account)" in helper
+    # Securing shares reading only (a writer holding the directory is
+    # refused); the checks beside the running service share writing too.
+    assert (
+        "OpenChain(path, root, READ_CONTROL | WRITE_DAC | WRITE_OWNER,"
+        " FILE_SHARE_READ, DirectoryDescriptor(account)" in helper
+    )
+    assert (
+        "OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE,"
+        in helper
+    )
+    # The files are updated on every run, not only when the directory's own
+    # security changed.
+    start = helper.index(
+        "public static FiveninesDirectoryOutcome Secure(string path,"
+        " string root, string sid, bool"
+    )
+    secure = helper[start:]
+    write = secure.index(
+        "if (outcome.TookOwnership || outcome.Protected || outcome.Granted"
+        " || autoInherit) {"
+    )
+    assert "!autoInherit) { return outcome; }" not in secure
+    # UpdateFiles is called after the conditional write's block closes, not
+    # inside it.
+    depth, end = 0, None
+    for i in range(secure.index("{", write), len(secure)):
+        if secure[i] == "{":
+            depth += 1
+        elif secure[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    assert end is not None
+    assert "UpdateFiles(" not in secure[write:end]
+    assert "UpdateFiles(leaf, written.DiscretionaryAcl" in secure[end:]
+    # The link carve-out is asked for the log directory alone, at both call
+    # sites.
+    assert (
+        "[FiveninesAgentDirectory]::Refusal($d, $programData, $sidValue,"
+        " ($d -eq $logsDirectory))" in script
+    )
+    assert "JunctionOrSymbolicLink(handle, current)" in helper
+    # The TOKEN rename is retried while a reader holds the old file.
+    first = helper.index("static void Rename(")
+    last = helper.index("static void DeleteOnClose(")
+    rename = helper[first:last]
+    assert "for (int attempt = 1; attempt < 20" in rename
+    assert "Thread.Sleep(500)" in rename
+    assert (
+        "status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED" in rename
+    )
+    main = _main(CREATE_ACCOUNT)
+    grant = main.index("Grant-AgentDirectory -Path $d")
+    token = main.index(
+        "Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData"
+        " -Token $Token"
+    )
+    # TOKEN last: after the directories, the service's account and its
+    # read-back.
+    assert (
+        grant
+        < main.index('"config", "fivenines-agent", "obj="')
+        < main.index("after sc.exe config, not as")
+        < token
+    )
+    # An install without TOKEN fails before anything changes.
+    empty = main.index("TOKEN is empty")
+    assert empty < main.index("Get-AccountPlan")
     # -PlanOnly refuses what the account step would refuse, before its exit.
     assert script.index("[FiveninesAgentDirectory]::Refusal(") < script.index(
         '"FIVENINES_PLAN "'
     )
+
+
+# Value: protects=the TOKEN fivenines_update.ps1 reads back from the config directory and hands to msiexec; fails_when=the read goes back to a path read (Get-Content, Test-Path, ReadAllText) that follows whatever the service account put at TOKEN or at the directory, or the reader stops refusing a link; why_new=only the Windows unit step runs Read-AgentTokenFile; seam=none; no_claim=that the reader behaves, which windows.yml's unit step checks
+def test_update_reads_token_through_handles():
+    main = _main(UPDATE)
+    assert "Get-Content $tokenPath" not in main
+    assert "Test-Path $tokenPath" not in main
+    assert "Read-AgentTokenFile -Directory" in main
+    reader = _function(UPDATE, "Read-AgentTokenFile")
+    assert "FILE_FLAG_OPEN_REPARSE_POINT" in reader
+    assert "info.Links != 1" in reader
+    assert "$env:TEMP = $WorkDir" in reader
 
 
 # Value: protects=the upgrade of every account an earlier release created, and what the DC harness expects of the tags; fails_when=MSI_MANAGED_DESCRIPTION is reworded (a member-server upgrade then finds the account v1.22.0 or older created "not MSI-managed" and fails with 1603, and a DC no longer adopts it) or stage2.ps1's $Legacy/$Own/$OtherDc/$Operator drift from the installer's tags (S2/S4/S5 fail an hour into the DC run); why_new=windows.yml's Get-AccountPlan cases read the constants from the script, so they follow a reword, and only the member smoke's literal and the DC run's S2 catch it, on Windows; seam=none; no_claim=that the tags drive the right plan, which the Get-AccountPlan cases cover
@@ -1088,7 +1182,8 @@ def test_custom_actions_carrying_secrets_hide_their_data():
     for match in re.finditer(r'<SetProperty Id="([^"]+)"\s+Value="([^"]*)"', wxs):
         if "[TOKEN]" in match.group(2) or "[SERVICEACCOUNTPASSWORD]" in match.group(2):
             carriers.add(match.group(1))
-    assert carriers >= {"CreateServiceAccount", "WriteTokenAcl"}
+    assert carriers == {"CreateServiceAccount"}
+    assert "-Token &quot;[TOKEN]&quot;" in _set_property(wxs, "CreateServiceAccount")
     for name in carriers:
         assert name in hidden, f"the {name} property is not hidden"
         action = re.search(r'<CustomAction Id="%s"[^>]*/>' % re.escape(name), wxs)
@@ -1161,6 +1256,21 @@ def test_msi_registers_the_service_with_a_delayed_start():
     _assert_checked_deferred_before_start(wxs, "ConfigureServiceStart")
     assert "<delayedAutoStart>true</delayedAutoStart>" in _xml_without_comments(
         WINSW_XML
+    )
+
+
+# Value: protects=the service running with only the privileges the agent needs; fails_when=the MSI stops giving the service a required-privileges list (the SCM then hands it every privilege its account holds, those the SERVICE group gives every service included), the list grows without a measurement, the action runs unchecked, after StartAgentService or before the account switch, or only on a repair; why_new=only the Windows E2E reads the service's RequiredPrivileges and the running token, after a build; seam=none; no_claim=that the agent needs nothing more, which the E2E measures by running every Windows collector with and without the list
+def test_msi_gives_the_service_its_required_privileges():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    assert (
+        _set_property(wxs, "ConfigureServicePrivileges")
+        == "&quot;sc.exe&quot; privs fivenines-agent SeChangeNotifyPrivilege"
+    )
+    _assert_checked_deferred_before_start(wxs, "ConfigureServicePrivileges")
+    assert re.search(
+        r'<Custom Action="ConfigureServicePrivileges" After="CreateServiceAccount"'
+        r' Condition="NOT Installed" />',
+        wxs,
     )
 
 
