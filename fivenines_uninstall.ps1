@@ -321,25 +321,71 @@ if (-not $installed) {
     }
 }
 
+# Removes the updater's state directory only when it is the one the updater
+# makes: a plain directory owned by SYSTEM or Administrators that no other
+# account may write in, delete or re-permission. Nothing below it is
+# followed: a junction or a symbolic link is removed itself, never what it
+# names. Returns "removed", "absent", "partial" (something stayed) or
+# "refused" (left as it is).
+function Remove-UpdaterStateDirectory {
+    param([string]$Path)
+
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return "absent" }
+    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) { return "refused" }
+    $admins = @("S-1-5-18", "S-1-5-32-544")  # SYSTEM, Administrators
+    $acl = Get-Acl -LiteralPath $item.FullName
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $admins) { return "refused" }
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+        # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
+        if ($rule.AccessControlType -eq "Allow" -and $rule.IdentityReference.Value -notin $admins -and
+            ([int]$rule.FileSystemRights -band 0x500D0156) -ne 0) { return "refused" }
+    }
+    $directories = New-Object System.Collections.Generic.List[string]
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($item.FullName)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Pop()
+        $directories.Add($directory)
+        foreach ($entry in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction SilentlyContinue)) {
+            $link = ([int]$entry.Attributes -band 0x400) -ne 0
+            if ($entry.PSIsContainer -and -not $link) {
+                $pending.Push($entry.FullName)
+                continue
+            }
+            try {
+                if ($entry.PSIsContainer) {
+                    # RemoveDirectory on a junction or a directory link removes the link.
+                    [System.IO.Directory]::Delete($entry.FullName, $false)
+                } else {
+                    if (-not $link -and ([int]$entry.Attributes -band 1) -ne 0) { $entry.Attributes = [int]$entry.Attributes -bxor 1 }
+                    [System.IO.File]::Delete($entry.FullName)
+                }
+            } catch { }
+        }
+    }
+    for ($i = $directories.Count - 1; $i -ge 0; $i--) {
+        try { [System.IO.Directory]::Delete($directories[$i], $false) } catch { }
+    }
+    if (Test-Path -LiteralPath $item.FullName) { return "partial" }
+    return "removed"
+}
+
 # The Windows updater's leftovers: its scheduled task and its state directory
 # (kept MSIs, journal, status), which the MSI's own removal takes too
 # (UnregisterUpdaterTask, Return="ignore"), and the local veto, AutoUpdate
 # under the agent's registry key. The state directory goes only when it is
-# a plain directory (never through a link).
+# the one the updater makes (Remove-UpdaterStateDirectory).
 $updaterTask = Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue
 if ($updaterTask) {
     Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -Confirm:$false
     Write-Host "Removed the updater's scheduled task."
 }
 $updaterState = Join-Path $env:ProgramData "fivenines_updater"
-$updaterItem = Get-Item -LiteralPath $updaterState -Force -ErrorAction SilentlyContinue
-if ($updaterItem -and $updaterItem.PSIsContainer -and ([int]$updaterItem.Attributes -band 0x400) -eq 0) {
-    Remove-Item -LiteralPath $updaterState -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $updaterState) {
-        Write-Warning ("Could not remove all of {0}." -f $updaterState)
-    }
-} elseif ($updaterItem) {
-    Write-Warning ("{0} is not a plain directory: left as it is." -f $updaterState)
+switch (Remove-UpdaterStateDirectory $updaterState) {
+    "partial" { Write-Warning ("Could not remove all of {0}." -f $updaterState) }
+    "refused" { Write-Warning ("{0} is not the updater's own directory (a link, another owner, or write access for another account): left as it is." -f $updaterState) }
 }
 $agentKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
 if (Test-Path -LiteralPath $agentKey) {

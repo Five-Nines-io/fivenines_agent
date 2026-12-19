@@ -1402,7 +1402,8 @@ jobs:
             @('Test-ReleaseManifestSignature', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-ManifestDigest', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Resolve-ServiceAccountSid', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
-            @('Test-ServiceRunsAsAgentAccount', 'fivenines_update.ps1', 'fivenines_updater.ps1')
+            @('Test-ServiceRunsAsAgentAccount', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
+            @('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')
           )
           foreach ($p in $pairs) {
             if ((Get-Fn $p[1] $p[0]) -ne (Get-Fn $p[2] $p[0])) { throw "$($p[0]) differs between $($p[1]) and $($p[2])" }

@@ -246,6 +246,46 @@ Check "a state directory of another owner, or a junction, is refused" {
     }
 }
 
+# Value: protects=the updater's -UnregisterTask and the uninstall script removing the state directory without following a link in it, and leaving one they did not make; fails_when=a junction inside is followed (what it names deleted as SYSTEM) or a directory of another owner, or one another account may write in, is removed; why_new=new helper; seam=none; no_claim=a symbolic link (needs SeCreateSymbolicLink; junctions are what any user can make)
+Check "the state directory is removed without following a link in it, and only when it is the updater's" {
+    $outside = Join-Path $root "outside"
+    New-Item -ItemType Directory -Path $outside | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $outside "keep.txt"), "keep")
+    $dir = Join-Path $root "remove-test"
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    Set-Acl -LiteralPath $dir -AclObject (New-StateDirectorySecurity $script:AgentSid)
+    New-Item -ItemType Directory -Path (Join-Path $dir "msi\deeper") | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dir "msi\deeper\a.msi"), "a")
+    [System.IO.File]::WriteAllText((Join-Path $dir "journal"), "phase=installed`n")
+    (Get-Item -LiteralPath (Join-Path $dir "journal")).Attributes = "ReadOnly"
+    New-Item -ItemType Junction -Path (Join-Path $dir "link") -Target $outside | Out-Null
+    New-Item -ItemType Junction -Path (Join-Path $dir "msi\link") -Target $outside | Out-Null
+    Assert-Equal (Remove-UpdaterStateDirectory $dir) "removed" "removal"
+    Assert-True (-not (Test-Path -LiteralPath $dir)) "the directory is still there"
+    Assert-Equal ([System.IO.File]::ReadAllText((Join-Path $outside "keep.txt"))) "keep" "what a junction named"
+    Assert-Equal (Remove-UpdaterStateDirectory $dir) "absent" "a second removal"
+
+    # Made by another account, or writable by one: left as it is.
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    Set-FileOwner $dir $script:AgentSid
+    Assert-Equal (Remove-UpdaterStateDirectory $dir) "refused" "another owner's directory"
+    Assert-True (Test-Path -LiteralPath $dir) "another owner's directory was removed"
+    Set-Acl -LiteralPath $dir -AclObject (New-StateDirectorySecurity $script:AgentSid)
+    $acl = Get-Acl -LiteralPath $dir
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+        (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "CreateFiles, AppendData", "ContainerInherit", "None", "Allow")))
+    Set-Acl -LiteralPath $dir -AclObject $acl
+    Assert-Equal (Remove-UpdaterStateDirectory $dir) "refused" "a directory Users may write in"
+    Assert-True (Test-Path -LiteralPath $dir) "a directory Users may write in was removed"
+    Set-Acl -LiteralPath $dir -AclObject (New-StateDirectorySecurity $script:AgentSid)
+    Assert-Equal (Remove-UpdaterStateDirectory $dir) "removed" "removal once its ACL is the updater's"
+    $junction = Join-Path $root "remove-junction"
+    New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+    Assert-Equal (Remove-UpdaterStateDirectory $junction) "refused" "a junction"
+    [System.IO.Directory]::Delete($junction)
+    Assert-True (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "what the junction named"
+}
+
 # --- The veto and the status file. ------------------------------------------
 
 $script:Installed = @{ ProductCode = "{11111111-1111-1111-1111-111111111123}"; Version = "1.2.3" }
@@ -882,7 +922,7 @@ Check "a run that died after msiexec judges the release" {
     Reset-Machine
     Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
     $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
-    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid }
+    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
     $script:Verdicts["1.2.6"] = "answer"
     Invoke-UpdaterRun -Now $false -NowVersion ""
     Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
@@ -903,6 +943,102 @@ Check "a service on another account after the install is rolled back" {
     $script:AgentSid = $saved
     Assert-Equal ($script:Installs -join ",") "1.2.6,1.2.3<" "installs"
     Assert-Last "1.2.6" "rolled_back" "service_account"
+}
+
+# Value: protects=a rollback reinstalling the earlier release under the account the transaction started with, even when the failed release left the service on a built-in account (no lookup of it succeeds), and never starting a service on another account; fails_when=the rollback asks the service for its account (refused/service_account every run, the journal stuck in rolling_back) or passes another account; why_new=the rollback took the service's live account; seam=none; no_claim=a real account change (scripted SIDs)
+Check "a rollback reinstalls under the journal's account, whatever the service runs as" {
+    Reset-Machine
+    $saved = $script:AgentSid
+    $accounts = New-Object System.Collections.ArrayList
+    function Get-AgentServiceAccount {
+        if ($script:AgentSid -ne $saved) { throw (New-UpdaterFailure "refused" "service_account" "not its own account") }
+        return @{ Bare = "ops-agent"; Sid = $saved }
+    }
+    function Invoke-AgentInstall {
+        param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
+
+        [void]$script:Installs.Add(("{0}{1}" -f $Version, $(if ($Older) { "<" } else { "" })))
+        [void]$accounts.Add($Account.Bare)
+        $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version }
+        if ($Version -eq "1.2.6") { $script:AgentSid = $null } else { $script:AgentSid = $saved }
+        return 0
+    }
+    Request-Version "1.2.6"
+    $script:AgentSid = $saved
+    Assert-Equal ($script:Installs -join ",") "1.2.6,1.2.3<" "installs"
+    Assert-Equal ($accounts -join ",") "ops-agent,ops-agent" "accounts passed to msiexec"
+    Assert-Last "1.2.6" "rolled_back" "service_account"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+
+    # After the rollback the service is on yet another account: not started, the transaction closed.
+    Reset-Machine
+    $script:Verdicts["1.2.6"] = "answer"
+    $started = New-Object System.Collections.ArrayList
+    function Wait-AgentService { [void]$started.Add(1); return $true }
+    function Invoke-AgentInstall {
+        param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
+
+        [void]$script:Installs.Add(("{0}{1}" -f $Version, $(if ($Older) { "<" } else { "" })))
+        $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version }
+        if ($Version -eq "1.2.3") { $script:AgentSid = "S-1-5-21-1-2-3-4242" }
+        return 0
+    }
+    Request-Version "1.2.6"
+    $script:AgentSid = $saved
+    Assert-Equal ($script:Installs -join ",") "1.2.6,1.2.3<" "installs"
+    Assert-Equal $started.Count 1 "the service was started on another account after the rollback"
+    Assert-Last "1.2.6" "rolled_back" "api_error"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+}
+# Value: protects=a run that died during the health wait judging the release again from the journal, and a journal without its account dropped rather than used; fails_when=phase installed is not resumed, or a rollback runs with no account; why_new=no test resumed phase installed; seam=none; no_claim=a real kill of the task
+Check "a run that died during the health wait judges the release again" {
+    Reset-Machine
+    Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
+    $journal = @{ phase = "installed"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window_from = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+    Save-Journal $journal
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Installs.Count 0 "msiexec ran"
+    Assert-Last "1.2.6" "installed" ""
+    Assert-Equal (Get-HighWater) "1.2.6" "high-water mark"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+
+    $journal.Remove("account_name")
+    Save-Journal $journal
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-True ($null -eq (Get-Journal)) "a journal without its account was kept"
+    Assert-Equal $script:Installs.Count 0 "msiexec ran on a journal without its account"
+}
+# Value: protects=a rollback that needs a reboot waiting for it, nothing new starting meanwhile, then finished after it; fails_when=the rollback is redone in the same boot, a new request installs, or the journal stays open after the reboot; why_new=only the target's 3010 was tested; seam=none; no_claim=a real reboot (scripted boot id)
+Check "a rollback that needs a reboot is finished after it" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 3010
+    Request-Version "1.2.5" "n1"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs"
+    Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+    Assert-Last "1.2.5" "in_progress" "reboot_pending"
+    Request-Version "1.2.6"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "something started before the reboot"
+    $script:Boot = "boot-2"
+    Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "the rollback installed again after the reboot"
+    Assert-Last "1.2.5" "rolled_back" "api_error"
+    Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+}
+# Value: protects=the floor being the higher of the high-water mark and the installed release, so a release between them (after an operator's own update past the mark) is never downloaded; fails_when=the floor is the mark alone; why_new=the floor ignored the installed release once a mark existed; seam=none; no_claim=none
+Check "nothing below the installed release is downloaded, whatever the high-water mark" {
+    Reset-Machine
+    Request-Version "1.2.4"
+    Assert-Equal (Get-HighWater) "1.2.4" "high-water mark"
+    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.8"); Version = "1.2.8" }
+    $script:Downloads.Clear()
+    Request-Version "1.2.6"
+    Assert-Last "1.2.6" "refused" "below_high_water"
+    Assert-Equal $script:Downloads.Count 0 "something was downloaded"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
 }
 
 # --- The scheduled task. -----------------------------------------------------

@@ -78,6 +78,21 @@ def test_shared_helpers_are_identical(name):
     assert f"@('{name}', 'fivenines_update.ps1', 'fivenines_updater.ps1')" in workflow
 
 
+# Value: protects=the uninstall script removing the updater's state directory under the same rules as the updater's own -UnregisterTask (owner, write grants, links never followed); fails_when=one copy is fixed and the other not; why_new=new copy; seam=none; no_claim=that the removal works, which ci/test-windows-updater.ps1 proves
+def test_state_directory_removal_is_shared_with_the_uninstaller():
+    assert _function(UPDATER, "Remove-UpdaterStateDirectory") == _function(
+        UNINSTALL, "Remove-UpdaterStateDirectory"
+    )
+    workflow = _read(".github/workflows/windows.yml")
+    assert (
+        "@('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')"
+        in workflow
+    )
+    for path in (UPDATER, UNINSTALL):
+        assert "Remove-Item -LiteralPath $StateDir -Recurse" not in _read(path)
+        assert "Remove-Item -LiteralPath $updaterState -Recurse" not in _read(path)
+
+
 # Value: protects=the agent's token staying out of every msiexec command line and MSI log the updater makes (the design: the updater never passes TOKEN); fails_when=an install or rollback hands msiexec TOKEN= or a value read from the agent's directory; why_new=new script; seam=none; no_claim=that the MSI keeps the TOKEN, which smoke-msi checks
 def test_updater_never_passes_token_to_msiexec():
     code = _code(UPDATER)
@@ -196,7 +211,12 @@ def test_rollback_uses_only_the_kept_msi():
     at = [rollback.index(step) for step in order]
     assert at == sorted(at), order
     assert "Get-Verified" + "Release" not in rollback
+    # The account comes from the journal, never the service's current one.
+    assert "Get-AgentServiceAccount" not in rollback
+    assert '$Journal["account_name"]' in rollback
+    assert "account_name = $account.Bare" in _function(UPDATER, "Invoke-Transaction")
     finish = _function(UPDATER, "Finish-Rollback")
+    assert '$sid -ne $Journal["account"]' in finish
     assert 'Add-Failed $target $Journal["nonce"]' in finish
     assert '"rolled_back" $reason' in finish
     target = _function(UPDATER, "Confirm-RollbackTarget")
@@ -218,6 +238,9 @@ def test_request_rules():
     assert '"refused" "failed_before"' in body
     assert '"refused" "below_high_water"' in body
     assert "$kept.Committed" in body
+    # The floor is the higher of the mark and the installed release.
+    assert "$floor = $installed.Version" in body
+    assert "(Compare-ReleaseVersion $Target $floor) -le 0" in body
 
 
 # Value: protects=the health judgement shared with the Linux updater (2 ticks within max(5 min, 3 intervals) capped at an hour, 3 answer failures or 3 new processes roll back); fails_when=one updater's numbers change without the other's; why_new=new script; seam=none; no_claim=that the judgement fits Windows' agents

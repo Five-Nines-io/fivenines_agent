@@ -476,6 +476,57 @@ function Initialize-StateDirectory {
     $script:StateReady = $true
 }
 
+# Removes the updater's state directory only when it is the one the updater
+# makes: a plain directory owned by SYSTEM or Administrators that no other
+# account may write in, delete or re-permission. Nothing below it is
+# followed: a junction or a symbolic link is removed itself, never what it
+# names. Returns "removed", "absent", "partial" (something stayed) or
+# "refused" (left as it is).
+function Remove-UpdaterStateDirectory {
+    param([string]$Path)
+
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return "absent" }
+    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) { return "refused" }
+    $admins = @("S-1-5-18", "S-1-5-32-544")  # SYSTEM, Administrators
+    $acl = Get-Acl -LiteralPath $item.FullName
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $admins) { return "refused" }
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+        # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
+        if ($rule.AccessControlType -eq "Allow" -and $rule.IdentityReference.Value -notin $admins -and
+            ([int]$rule.FileSystemRights -band 0x500D0156) -ne 0) { return "refused" }
+    }
+    $directories = New-Object System.Collections.Generic.List[string]
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($item.FullName)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Pop()
+        $directories.Add($directory)
+        foreach ($entry in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction SilentlyContinue)) {
+            $link = ([int]$entry.Attributes -band 0x400) -ne 0
+            if ($entry.PSIsContainer -and -not $link) {
+                $pending.Push($entry.FullName)
+                continue
+            }
+            try {
+                if ($entry.PSIsContainer) {
+                    # RemoveDirectory on a junction or a directory link removes the link.
+                    [System.IO.Directory]::Delete($entry.FullName, $false)
+                } else {
+                    if (-not $link -and ([int]$entry.Attributes -band 1) -ne 0) { $entry.Attributes = [int]$entry.Attributes -bxor 1 }
+                    [System.IO.File]::Delete($entry.FullName)
+                }
+            } catch { }
+        }
+    }
+    for ($i = $directories.Count - 1; $i -ge 0; $i--) {
+        try { [System.IO.Directory]::Delete($directories[$i], $false) } catch { }
+    }
+    if (Test-Path -LiteralPath $item.FullName) { return "partial" }
+    return "removed"
+}
+
 function Read-StateText {
     param([string]$Name)
 
@@ -1616,7 +1667,10 @@ function Invoke-Rollback {
         Clear-Journal
         return
     }
-    $account = Get-AgentServiceAccount
+    # The account the transaction started under, from the journal: never the
+    # service's current one, which the failed release may have changed, or
+    # left on a built-in account that no lookup would accept.
+    $account = @{ Bare = $Journal["account_name"]; Sid = $Journal["account"] }
     $Journal["rollback_at"] = [string](Get-Epoch)
     Save-Journal $Journal
     $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from) -Version $from -Account $account -Older ((Compare-ReleaseVersion $from $target) -lt 0)
@@ -1643,8 +1697,12 @@ function Finish-Rollback {
     $from = $Journal["from"]
     $since = ConvertTo-Count $Journal["rollback_at"]
     if ($null -eq $since) { $since = (Get-Epoch) - $ServiceWait }
-    if (-not (Wait-AgentService)) {
-        Write-UpdaterLog ("after the rollback the service does not run as its own account; {0} is installed" -f $from)
+    $sid = Get-AgentServiceSid
+    if (-not $sid -or $sid -ne $Journal["account"]) {
+        # Not started: the service is not on the account it ran as before.
+        Write-UpdaterLog ("after the rollback the service does not run as the account it ran as before; {0} is installed" -f $from)
+    } elseif (-not (Wait-AgentService)) {
+        Write-UpdaterLog ("after the rollback the service does not run; {0} is installed" -f $from)
     } else {
         $verdict = Wait-AgentHealth -Journal $Journal -Want $from -Since $since -Local
         Write-UpdaterLog ("after the rollback {0}: {1}" -f $from, $verdict)
@@ -1730,7 +1788,7 @@ function Invoke-Transaction {
         phase = "installing"; target = $Target; from = $Installed.Version; from_code = $Installed.ProductCode
         mode = $Mode; started = [string](Get-Epoch); window_from = ""; rollback_at = ""; window = [string](Get-HealthTimeout $(if ($progress) { $progress.Interval } else { 60 }))
         boot = ""; pid_before = $(if ($progress) { [string]$progress.Pid } else { "" }); reason = ""; nonce = $Nonce
-        account = $account.Sid
+        account = $account.Sid; account_name = $account.Bare
     }
     Save-Journal $journal
     Set-LastOutcome $Target $Installed.Version "in_progress" ""
@@ -1781,7 +1839,8 @@ function Resolve-FailedInstall {
 function Resolve-Journal {
     $journal = Get-Journal
     if (-not $journal) { return $true }
-    if (-not (Test-ReleaseVersion $journal["target"]) -or -not (Test-ReleaseVersion $journal["from"])) {
+    if (-not (Test-ReleaseVersion $journal["target"]) -or -not (Test-ReleaseVersion $journal["from"]) -or
+        $journal["account"] -cnotmatch '^S-1-[0-9-]{1,180}\z' -or $journal["account_name"] -cnotmatch '^[A-Za-z0-9._-]{1,64}\z') {
         Write-UpdaterLog "the journal is unreadable: dropped"
         Clear-Journal
         return $true
@@ -1884,18 +1943,19 @@ function Invoke-Request {
         if ($backoff -and $backoff.Until -gt $now) { return }
     }
 
-    # Below the highest version committed healthy here (or, with none, the
-    # installed one): only a release committed here before, from its kept
-    # MSI.
+    # At or below the highest version committed healthy here, or below the
+    # installed one (an operator's own update leaves the mark behind it):
+    # only a release committed here before, from its kept MSI.
     $kept = $null
     $highWater = Get-HighWater
-    $belowFloor = if ($highWater) { (Compare-ReleaseVersion $Target $highWater) -le 0 } else { (Compare-ReleaseVersion $Target $installed.Version) -lt 0 }
-    if ($belowFloor) {
+    $floor = $installed.Version
+    if ($highWater -and (Compare-ReleaseVersion $highWater $floor) -gt 0) { $floor = $highWater }
+    if ((Compare-ReleaseVersion $Target $floor) -le 0) {
         $kept = Get-VerifiedKeptMsi $Target
         if (-not $kept -or -not $kept.Committed) {
             $last = Get-StateValues "last"
             if ($last["version"] -ne $Target -or $last["reason"] -ne "below_high_water") {
-                Write-UpdaterLog ("{0} is below the high-water mark {1} and was never committed here: refused" -f $Target, $(if ($highWater) { $highWater } else { $installed.Version }))
+                Write-UpdaterLog ("{0} is below the high-water mark {1} and was never committed here: refused" -f $Target, $floor)
                 Set-LastOutcome $Target $installed.Version "refused" "below_high_water"
             }
             return
@@ -2107,10 +2167,7 @@ if ($RegisterTask) {
 if ($UnregisterTask) {
     Unregister-UpdaterTask
     Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue
-    $item = Get-Item -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue
-    if ($item -and $item.PSIsContainer -and ([int]$item.Attributes -band 0x400) -eq 0) {
-        Remove-Item -LiteralPath $StateDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Remove-UpdaterStateDirectory $StateDir | Out-Null
     exit 0
 }
 
