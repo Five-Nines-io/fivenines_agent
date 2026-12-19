@@ -84,7 +84,7 @@
          the removal of this package by a later release never sees it. A
          package of the same version (a rebuild, another ProductCode) is
          not newer: MajorUpgrade replaces it. -->
-    <Upgrade Code="A2D5E1F0-1234-5678-90AB-CDEF12345678">
+    <Upgrade Id="A2D5E1F0-1234-5678-90AB-CDEF12345678">
       <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERPRODUCTDETECTED" />
     </Upgrade>
     <Property Id="ALLOWDOWNGRADE" Secure="yes" />

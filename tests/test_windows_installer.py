@@ -1375,7 +1375,7 @@ def test_msi_replaces_a_newer_release():
     # install at LaunchConditions, before anything changes, unless
     # ALLOWDOWNGRADE=1.
     code = re.search(r'UpgradeCode="([^"]+)"', wxs).group(1)
-    upgrade = re.search(r'<Upgrade Code="([^"]+)">(.*?)</Upgrade>', wxs, re.S)
+    upgrade = re.search(r'<Upgrade Id="([^"]+)">(.*?)</Upgrade>', wxs, re.S)
     assert upgrade and upgrade.group(1) == code
     rows = re.findall(r"<UpgradeVersion\s([^>]*)/>", upgrade.group(2))
     assert len(rows) == 1, rows
