@@ -1308,15 +1308,12 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
-    # A NUL, which the shell drops from what it reads and the agent keeps:
-    # damaged, counted as open.
-    if [ "$(tr -d '\000' < "$ulw_journal" | wc -c)" != "$(wc -c < "$ulw_journal")" ]; then
-        return 0
-    fi
     # sed, not grep: GNU grep reads a journal holding a NUL as binary and
-    # prints no line, a match or not. A read that fails counts as open.
-    ulw_values=$(LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null) \
-        || return 0
+    # prints no line. A NUL is kept as a character (the shell would drop it,
+    # the agent keeps it: "finished=1<NUL>" is not finished for either), and
+    # a read that fails reads as an open phase.
+    ulw_values=$({ LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null \
+        || echo phase=staged; } | tr '\000' '?')
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1499,10 +1496,19 @@ fallback_failed() {
 put_back_previous() {
     if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
-        # A partial tree rm could not remove would take .old inside it.
-        if [ -e "$INSTALL_DIR/$BINARY_NAME" ] || [ -L "$INSTALL_DIR/$BINARY_NAME" ] \
-            || ! mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME"; then
+        # A partial tree rm could not remove (a directory it unpacked
+        # without write permission) would take .old inside it: renamed
+        # aside first, which needs only the install directory.
+        pbp_aside=""
+        if [ -e "$INSTALL_DIR/$BINARY_NAME" ] || [ -L "$INSTALL_DIR/$BINARY_NAME" ]; then
+            pbp_aside="$INSTALL_DIR/${BINARY_NAME}.failed.$$"
+            mv "$INSTALL_DIR/$BINARY_NAME" "$pbp_aside" 2>/dev/null || pbp_aside=failed
+        fi
+        if [ "$pbp_aside" = failed ] || ! mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/$BINARY_NAME"; then
             exit_with_error "$1, and the previous agent could not be put back: it is in $INSTALL_DIR/${BINARY_NAME}.old. Remove $INSTALL_DIR/$BINARY_NAME, rename it back and run $INSTALL_DIR/start.sh."
+        fi
+        if [ -n "$pbp_aside" ]; then
+            print_warning "The partial tree that could not be removed is in $pbp_aside: remove it."
         fi
         if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
             start_installation || true

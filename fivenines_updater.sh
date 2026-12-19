@@ -1258,9 +1258,12 @@ keep_lock() {
     # dead installer's, resumed the transaction, ended): the journal must
     # still be the one this run wrote, or this run's view is stale.
     kl_journal="${STATE_DIR}/journal"
+    # And current must still name what this run last pointed it at: an
+    # installer's install-as-before (a release without the updater) moves it
+    # without touching the journal.
     if [ "$(kv "$kl_journal" phase)" != "$J_PHASE" ] || [ "$(kv "$kl_journal" target)" != "$J_TARGET" ] \
         || [ "$(kv "$kl_journal" dir)" != "$J_DIR" ] || [ "$(kv "$kl_journal" finished)" != "$J_FINISHED" ] \
-        || [ "$(kv "$kl_journal" deadline_uptime)" != "$J_DEADLINE" ]; then
+        || { [ -n "${LAST_LAUNCHER:-}" ] && [ "$(live_target)" != "$LAST_LAUNCHER" ]; }; then
         if [ "$(readlink "$kl_out" 2> /dev/null)" = "$LOCK_ME" ]; then
             rm -f "$kl_out"
         fi
@@ -1520,6 +1523,7 @@ swap_launcher() {
         restorecon "$sl_tmp" > /dev/null 2>&1 || true
     fi
     if mv -T "$sl_tmp" "$LAUNCHER" 2> /dev/null; then
+        LAST_LAUNCHER="$1"
         return 0
     fi
     # BusyBox mv has no -T. LAUNCHER is a link (or absent): mv -f replaces a
@@ -1532,7 +1536,9 @@ swap_launcher() {
     if [ -L "$LAUNCHER" ] && [ -d "$LAUNCHER" ]; then
         rm -f "$LAUNCHER"
     fi
-    mv -f "$sl_tmp" "$LAUNCHER"
+    mv -f "$sl_tmp" "$LAUNCHER" || return 1
+    # What this run last pointed the launcher at (keep_lock).
+    LAST_LAUNCHER="$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -3062,7 +3068,13 @@ detect_user_mode() {
 # 22nd field, read after the command name, which may hold spaces): with its
 # PID, what names a lock's holder (a PID alone is reused).
 proc_start() {
-    sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null | cut -d' ' -f20
+    ps_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (killed, not reaped yet) is no holder, as user_lock_script
+    # reads it.
+    case "$ps_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$ps_stat" | cut -d' ' -f20
 }
 
 # The lock a user installation's updater and its installers share: a link
@@ -3567,6 +3579,7 @@ updater_main() {
     detect_user_mode
     LOCK_ME=""
     LOCK_CALLER=""
+    LAST_LAUNCHER=""
     USER_SIGNALS_HELD=""
     MODE=auto
     UPDATE_TO=""

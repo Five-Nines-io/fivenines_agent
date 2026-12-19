@@ -1578,15 +1578,12 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
-    # A NUL, which the shell drops from what it reads and the agent keeps:
-    # damaged, counted as open.
-    if [ "$(tr -d '\000' < "$ulw_journal" | wc -c)" != "$(wc -c < "$ulw_journal")" ]; then
-        return 0
-    fi
     # sed, not grep: GNU grep reads a journal holding a NUL as binary and
-    # prints no line, a match or not. A read that fails counts as open.
-    ulw_values=$(LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null) \
-        || return 0
+    # prints no line. A NUL is kept as a character (the shell would drop it,
+    # the agent keeps it: "finished=1<NUL>" is not finished for either), and
+    # a read that fails reads as an open phase.
+    ulw_values=$({ LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null \
+        || echo phase=staged; } | tr '\000' '?')
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;

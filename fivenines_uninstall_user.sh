@@ -314,6 +314,11 @@ updater_made() {
 echo "Removing the installation's files..."
 REMOVE_FAILED=0
 for name in $USER_INSTALL_FILES; do
+    # The installation's lock, this run's, goes last: held, no installer
+    # starts on what is still being removed.
+    if [ "$name" = updater.lock ]; then
+        continue
+    fi
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
 for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
@@ -348,6 +353,7 @@ for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenine
         rm -f -- "$name" || REMOVE_FAILED=1
     fi
 done
+rm -f -- "${INSTALL_DIR:?}/updater.lock" || REMOVE_FAILED=1
 for dir in "$INSTALL_DIR" "$CONFIG_DIR"; do
     if [ ! -e "$dir" ]; then
         continue
