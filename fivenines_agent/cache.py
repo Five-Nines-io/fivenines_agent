@@ -31,7 +31,7 @@ class TTLCache:
         # key -> (stored_at_monotonic, value, ttl)
         self._entries = {}
 
-    def get_or_compute(self, key, ttl, compute, store_if=None):
+    def get_or_compute(self, key, ttl, compute, store_if=None, force=False):
         """Return the cached value for key if younger than ttl, else compute it.
 
         store_if, when given, is a predicate on the freshly computed value: the
@@ -39,10 +39,14 @@ class TTLCache:
         failures, so a recovered resource is reported promptly instead of
         serving a stale error for the rest of the TTL. When omitted, every
         computed value is cached.
+
+        force, when True, computes even when a cached value is still young
+        (a caller asked for a read newer than the cached one); the fresh value
+        is then stored, under store_if, like any other.
         """
         now = time.monotonic()
         entry = self._entries.get(key)
-        if entry is not None and (now - entry[0]) < ttl:
+        if not force and entry is not None and (now - entry[0]) < ttl:
             return entry[1]
         value = compute()
         if store_if is None or store_if(value):
