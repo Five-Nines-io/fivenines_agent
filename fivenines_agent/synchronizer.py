@@ -15,8 +15,9 @@ import certifi
 from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver
-from fivenines_agent.env import api_url, config_dir, restrict_to_owner
+from fivenines_agent.env import api_url, config_dir
 from fivenines_agent.scrub import log_safe
+from fivenines_agent.state_file import replace_file
 
 # gzip level for every POST body. The library default (9) is the slowest
 # setting for a ~2-5% size win on JSON; level 6 is the standard speed/ratio
@@ -375,21 +376,19 @@ class Synchronizer(Thread):
         self.token = new_token
         token_path = os.path.join(config_dir(), "TOKEN")
         try:
-            # 0600 at creation, not chmod-after: the installer pre-creates
-            # TOKEN at 600 so open("w") normally preserves that, but on the
-            # one path where the file is absent (user installs, a wiped config
-            # dir) a plain open() would inherit the umask and could leave the
-            # per-host token group/world-readable. A reader with the token can
-            # POST get_config and receive every service credential the config
-            # carries.
-            fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            # The os.open mode applies only when the file is CREATED; this
-            # heals a pre-existing TOKEN an older agent left group/world-
-            # readable (idempotent, one syscall, no-op where the platform has
-            # no POSIX modes -- see restrict_to_owner).
-            restrict_to_owner(fd)
-            with os.fdopen(fd, "w") as f:
-                f.write(new_token)
+            # Through a temp file, fsynced, then os.replace (#394): written in
+            # place, a crash or a full disk between the truncate and the write
+            # left TOKEN empty or cut short, and the restarted agent could no
+            # longer authenticate. Owner-only (0600 from creation, whatever
+            # the umask): a reader with the token can POST get_config and
+            # receive every service credential the config carries. On Windows
+            # the new file takes the protected ACL the MSI gave TOKEN.
+            replace_file(
+                token_path,
+                new_token.encode("ascii"),
+                durable=True,
+                keep_windows_acl=True,
+            )
             log("Token swapped successfully", "info")
         except PermissionError:
             log(

@@ -7,11 +7,12 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 import pytest
 
-from fivenines_agent import agent_update
+from fivenines_agent import agent_update, state_file
 from fivenines_agent.agent_update import (
     HealthRecords,
     UpdateRequest,
@@ -192,7 +193,7 @@ def test_a_symlink_at_the_request_path_is_replaced_not_followed(tmp_path):
 def test_a_failed_write_is_retried_on_the_next_apply(tmp_path, monkeypatch, capsys):
     req = _request(tmp_path)
     monkeypatch.setattr(
-        agent_update.tempfile,
+        tempfile,
         "mkstemp",
         lambda **kw: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")),
     )
@@ -251,7 +252,7 @@ def test_a_refused_fchmod_neither_fails_nor_leaks(tmp_path, monkeypatch):
     def refuse(fd):
         raise PermissionError(errno.EACCES, "denied")
 
-    monkeypatch.setattr(agent_update, "restrict_to_owner", refuse)
+    monkeypatch.setattr(state_file, "restrict_to_owner", refuse)
     before = len(os.listdir("/proc/self/fd"))
     for _ in range(20):
         assert agent_update.write_state_file(str(tmp_path / "acked"), "ok=1\n")
