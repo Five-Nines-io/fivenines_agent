@@ -518,7 +518,7 @@ check "the setup writes the copy once the directory is the account's, before the
 check "the update writes the copy with the agent stopped, before the hand-over to the updater and before the restart" \
   "$(in_order "$ROOT/fivenines_update.sh" '    systemctl stop fivenines-agent.service' \
     'write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines' \
-    '  || exit_with_error "Could not give /etc/fivenines_agent back' \
+    '  || { put_back_legacy_home; exit_with_error "Could not give /etc/fivenines_agent back' \
     'install_updater_files "' '    chown fivenines:fivenines /etc/fivenines_agent' \
     'exec sh /usr/local/libexec/fivenines/fivenines_updater.sh' \
     '        chown fivenines:fivenines /etc/fivenines_agent' 'systemctl restart fivenines-agent.service')" "yes"
