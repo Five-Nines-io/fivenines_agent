@@ -112,8 +112,10 @@ changed; replace it with a bind mount (`mount --bind /data/fivenines
 SELinux host the directory the link names needs the agent's file contexts:
 `semanage fcontext -a -e /opt/fivenines /data/fivenines`, then
 `restorecon -R /data/fivenines`. The uninstaller removes the agent's files
-from that directory (its releases, the launcher, the release record) and
-the link, and leaves the directory itself and anything else you keep in it. Only the config
+from that directory (its releases, the launcher, the release record, and
+the files the `fivenines` account owns there) and the link, and leaves the
+directory itself and anything else you keep in it; it does the same for an
+`/opt/fivenines` that is a mount point. Only the config
 directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
 agent's to write. A file you place in the home directory for the agent, such
 as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode

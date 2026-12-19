@@ -259,6 +259,10 @@ linked_dir_target() {
     if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
         return 1
     fi
+    # The path as written first, each link on it followed and checked: one
+    # another account can re-point would choose, later, where the install
+    # directory leads, whatever the resolved path below is.
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
     # The directory as the kernel resolves it ("." and ".." gone): never /,
     # the directory holding the link or one of its ancestors, nor a
     # directory others can write or a sticky one (/tmp), which the claim
@@ -458,45 +462,76 @@ fi
 # without -r / --remove-home: userdel -r and deluser --remove-home walk the
 # home as root by name, whoever owns it, so a home this could not remove
 # (or one of an earlier layout, still the account's) would be walked as root.
-# A link there (an installation moved to another volume, #399): in what it
+# A link there (an installation moved to another volume, #399), or a mount
+# point (the bind mount the README offers instead): in the directory it
 # names, accepted by the installers' rule (linked_dir_target) and made
 # root's alone first so no other account can swap an entry while it is
-# removed, only the installation's own entries go (the releases, the
-# launcher, the trees of earlier releases, the release record, what an
-# interrupted install left); the directory itself and anything else in it,
-# the operator's, are left, said. A link root cannot follow safely goes
-# alone, and what it names is left, said.
+# removed, only the installation's own entries go, by their exact names (the
+# releases, the launcher, the trees of earlier releases, the release
+# record, what an interrupted install or switch left), and the account's own
+# files there; the directory itself and anything else in it, the operator's,
+# are left, said. A link root cannot follow safely goes alone, and what it
+# names is left, said.
+remove_agent_entries() {
+  rae_dir="$1"
+  if ! chown 0:0 "$rae_dir" || ! chmod 755 "$rae_dir"; then
+    step_failed "could not make ${rae_dir} root's alone: it was left as it was."
+    return
+  fi
+  for rae_entry in "$rae_dir"/releases "$rae_dir"/fivenines_agent \
+    "$rae_dir"/fivenines_agent.legacy "$rae_dir"/fivenines_agent.fivenines-new \
+    "$rae_dir"/fivenines-agent "$rae_dir"/fivenines-agent-linux-amd64 \
+    "$rae_dir"/fivenines-agent-linux-arm64 "$rae_dir"/fivenines-agent-alpine-amd64 \
+    "$rae_dir"/fivenines-agent-alpine-arm64 "$rae_dir"/release_version \
+    "$rae_dir"/release_version.fivenines-new "$rae_dir"/run_agent.sh \
+    "$rae_dir"/.fivenines-old.* "$rae_dir"/.fivenines-new.*; do
+    if [ -e "$rae_entry" ] || [ -L "$rae_entry" ]; then
+      remove_as_owner "$rae_entry" || step_failed "could not remove all of ${rae_entry}."
+    fi
+  done
+  # The account's own files there (its home: .profile and the like),
+  # removed as the account, since the account goes below.
+  rae_uid=$(id -u fivenines 2>/dev/null) || rae_uid=""
+  if [ -n "$rae_uid" ] && [ "$rae_uid" != 0 ]; then
+    for rae_entry in "$rae_dir"/* "$rae_dir"/.[!.]* "$rae_dir"/..?*; do
+      if { [ -e "$rae_entry" ] || [ -L "$rae_entry" ]; } \
+        && [ "$(stat -c '%u' "$rae_entry" 2>/dev/null)" = "$rae_uid" ]; then
+        remove_as_owner "$rae_entry" || step_failed "could not remove all of ${rae_entry}."
+      fi
+    done
+  fi
+  rae_left=""
+  for rae_entry in "$rae_dir"/* "$rae_dir"/.[!.]* "$rae_dir"/..?*; do
+    if [ -e "$rae_entry" ] || [ -L "$rae_entry" ]; then
+      rae_left="${rae_left} ${rae_entry##*/}"
+    fi
+  done
+  if [ -n "$rae_left" ]; then
+    # Names another account may have chosen: printed with %s, every
+    # control character and byte past ASCII shown as '?'.
+    printf '%s\n' "${rae_dir} itself is left in place, with what else it holds:${rae_left}" \
+      | LC_ALL=C tr -c '\t\n -~' '?'
+  else
+    echo "${rae_dir} itself is left in place, empty."
+  fi
+}
+opt_is_mount_point() {
+  if command -v mountpoint > /dev/null 2>&1; then
+    mountpoint -q /opt/fivenines 2> /dev/null && return 0
+  fi
+  awk '$5 == "/opt/fivenines" { found = 1 } END { exit !found }' /proc/self/mountinfo 2> /dev/null
+}
 if [ -L /opt/fivenines ]; then
   if OPT_TARGET=$(linked_dir_target /opt/fivenines); then
     echo "Removing the agent's files from ${OPT_TARGET} (/opt/fivenines is a link to it)..."
-    if chown 0:0 "$OPT_TARGET" && chmod 755 "$OPT_TARGET"; then
-      for opt_entry in "$OPT_TARGET"/releases "$OPT_TARGET"/fivenines_agent \
-        "$OPT_TARGET"/fivenines_agent.legacy "$OPT_TARGET"/fivenines-agent-linux-* \
-        "$OPT_TARGET"/fivenines-agent-alpine-* "$OPT_TARGET"/release_version \
-        "$OPT_TARGET"/release_version.fivenines-new "$OPT_TARGET"/run_agent.sh \
-        "$OPT_TARGET"/.fivenines-old.* "$OPT_TARGET"/.fivenines-new.*; do
-        if [ -e "$opt_entry" ] || [ -L "$opt_entry" ]; then
-          remove_as_owner "$opt_entry" || step_failed "could not remove all of ${opt_entry}."
-        fi
-      done
-      opt_left=""
-      for opt_entry in "$OPT_TARGET"/* "$OPT_TARGET"/.[!.]* "$OPT_TARGET"/..?*; do
-        if [ -e "$opt_entry" ] || [ -L "$opt_entry" ]; then
-          opt_left="${opt_left} ${opt_entry##*/}"
-        fi
-      done
-      if [ -n "$opt_left" ]; then
-        echo "${OPT_TARGET} itself is left in place, with what else it holds:${opt_left}"
-      else
-        echo "${OPT_TARGET} itself is left in place (the link named it), empty."
-      fi
-    else
-      step_failed "could not make ${OPT_TARGET} root's alone: it was left as it was."
-    fi
+    remove_agent_entries "$OPT_TARGET"
   else
     echo "/opt/fivenines is a link root cannot follow safely: only the link is removed, what it names is left."
   fi
   rm -f /opt/fivenines || step_failed "could not remove the link /opt/fivenines."
+elif [ -d /opt/fivenines ] && opt_is_mount_point; then
+  echo "Removing the agent's files from /opt/fivenines (a mount point)..."
+  remove_agent_entries /opt/fivenines
 elif [ -d /opt/fivenines ]; then
   echo "Removing /opt/fivenines directory..."
   remove_as_owner /opt/fivenines || step_failed "could not remove all of /opt/fivenines."

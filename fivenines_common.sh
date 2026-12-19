@@ -441,14 +441,16 @@ refuse_older_release() {
         return 0
     fi
     # No record means never recorded only where its absence can be seen:
-    # the nearest directory above it that exists must be searchable (a 0750
-    # install directory hides its record from another account).
+    # the nearest path above it that exists (a link counts, even one whose
+    # target cannot be reached) must be a searchable directory, or no
+    # directory at all (a 0750 install directory, or a link into one, hides
+    # its record from another account).
     if [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; then
         ror_dir=$(dirname -- "$ror_record")
-        while [ ! -d "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
+        while [ ! -e "$ror_dir" ] && [ ! -L "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
             ror_dir=$(dirname -- "$ror_dir")
         done
-        if [ -x "$ror_dir" ]; then
+        if { [ -d "$ror_dir" ] && [ -x "$ror_dir" ]; } || { [ -e "$ror_dir" ] && [ ! -d "$ror_dir" ]; }; then
             return 0
         fi
     fi
@@ -482,9 +484,10 @@ refuse_older_release() {
             print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over a release record that cannot be read (${ror_record})."
             return 0
         fi
-        print_error "The installed release is recorded in ${ror_record}, which cannot be read: its release"
-        print_error "cannot be compared with ${AGENT_RELEASE_VERSION}. Nothing was changed. Make it readable,"
-        print_error "or re-run with FIVENINES_ALLOW_DOWNGRADE=1 to install over it (see the README)."
+        print_error "The installed release is recorded in ${ror_record}, which cannot be read or holds"
+        print_error "no release (empty or damaged): it cannot be compared with ${AGENT_RELEASE_VERSION}. Nothing was"
+        print_error "changed. Make it readable, or re-run with FIVENINES_ALLOW_DOWNGRADE=1 to install over it"
+        print_error "(the install then writes a new record; see the README)."
         return 1
     fi
     if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
@@ -791,6 +794,10 @@ linked_dir_target() {
     if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
         return 1
     fi
+    # The path as written first, each link on it followed and checked: one
+    # another account can re-point would choose, later, where the install
+    # directory leads, whatever the resolved path below is.
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
     # The directory as the kernel resolves it ("." and ".." gone): never /,
     # the directory holding the link or one of its ancestors, nor a
     # directory others can write or a sticky one (/tmp), which the claim

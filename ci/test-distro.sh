@@ -674,9 +674,9 @@ echo "=== Test 8: System uninstall ==="
 # comes first on PATH. The uninstaller runs as root and needs none, and must
 # remove the configuration (its TOKEN) and the account, or say it did not.
 # /opt/fivenines is a link to another volume here (#399), also holding a
-# dotfile and a directory of the account's that are no part of the
-# installation: the installation's entries go, the directory and those two
-# are left, and the link removed.
+# dotfile of root's and a directory of the account's that are no part of the
+# installation: the installation's entries and the account's own files go,
+# root's dotfile and the directory are left, and the link removed.
 NO_SUDO_DIR=$(mktemp -d)
 printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
@@ -696,7 +696,7 @@ if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.
   if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && [ ! -L "/opt/fivenines" ] \
     && ! id fivenines > /dev/null 2>&1 \
     && { [ -z "$UNINSTALL_VOL" ] || { [ -d "$UNINSTALL_VOL" ] \
-      && [ "$(find "$UNINSTALL_VOL" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort | tr '\n' ' ')" = ".hidden account-dir " ]; }; }; then
+      && [ "$(find "$UNINSTALL_VOL" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort | tr '\n' ' ')" = ".hidden " ]; }; }; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
     record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines, the fivenines user or the installation in ${UNINSTALL_VOL:-the link} left behind, or the operator's files removed"
