@@ -84,11 +84,15 @@ _QUOTED_KEY = (
 )
 
 
-# What may follow the closing quote of a value: a blank, a separator (,;|), a
-# closing bracket, a quote or a backslash (a string the value sits in), or
-# the text's end. Any other character makes that quote the opening quote of
-# another field (`token="cut error=EIO path="/tmp"`), not the value's end.
-_VALUE_END = r"(?=[\s,;|)}\]\"'\\]|\Z)"
+def _value_end(own=""):
+    """Lookahead for what may follow the closing quote of a value: a blank, a
+    separator (,;|), a closing bracket, a quote or a backslash (a string the
+    value sits in), or the text's end; not `own`, the value's own quote (an
+    empty field after it: `path=""`). Any other character makes that quote
+    the opening quote of another field (`token="cut error=EIO path="/tmp"`),
+    not the value's end."""
+    quotes = "\"'".replace(own, "")
+    return rf"(?=[\s,;|)}}\]{quotes}\\]|\Z)"
 
 
 def _rest_of_value(quote, other="", escapes=True):
@@ -99,38 +103,41 @@ def _rest_of_value(quote, other="", escapes=True):
     value written twice with different escapes (a JSON document inside a
     Python repr: `\\\\"`) cannot be told from a literal backslash; that
     over-redaction is the safe side. Without `escapes`, a backslash ends the
-    read. It matches only a value whose closing quote (_VALUE_END) comes
+    read. It matches only a value whose closing quote (_value_end) comes
     before `other`, a line's end and the text's end, and fails elsewhere,
     after reading at most up to the next quote or line's end, which no
     earlier such read passed (each starts after a quote), so it stays
     linear."""
     q, o = quote, other
     if not escapes:
-        return rf"[^{q}{o}\\\r\n]*{q}" + _VALUE_END
-    return rf"(?:[^{q}{o}\\\r\n]|\\+[^\\{o}\r\n])*{q}" + _VALUE_END
+        return rf"[^{q}{o}\\\r\n]*{q}" + _value_end(q)
+    return rf"(?:[^{q}{o}\\\r\n]|\\+[^\\{o}\r\n])*{q}" + _value_end(q)
 
 
 def _escaped_value(quote, run, other=""):
-    """Regex for a value opened with a run of N backslashes and `quote` (JSON
-    quoted inside a string: N = 1, quoted twice: N = 3, ...), the run in
-    group `run`, read WHOLE up to its closing quote (_VALUE_END): a quote
-    after a run of N + k * (2N + 2) backslashes, the run that decodes, level
-    by level, to the same closing quote (a literal quote or backslash in the
-    value has another length: 3 or 5 at N = 1). A value that does not close
-    before a quote after fewer than N backslashes (which closes a string the
-    value sits in: `{\\"msg\\": \\"token=\\\\\\"cut\\", \\"error\\": ...}`), a
-    line's end, an encoded one (a run of backslashes before `n` or `r`), the
-    text's end and `other` is masked up to its first blank, quote or
-    backslash only. Each run is read whole, so its length is compared once;
-    a read that fails stops at the first of those, which no earlier failed
-    read of the same depth passed, so it stays linear."""
+    """Regex for a value opened with a run of N backslashes and `quote`, N
+    being 1, 3 or 7 (JSON quoted inside a string once, twice or three
+    times), the run in group `run`, read WHOLE up to its closing quote
+    (_value_end): a quote after a run of N + k * (2N + 2) backslashes, the
+    run that decodes, level by level, to the same closing quote (a literal
+    quote or backslash in the value has another length: 3 or 5 at N = 1). A
+    value that does not close before a quote after fewer than N backslashes
+    (which closes a string the value sits in:
+    `{\\"msg\\": \\"token=\\\\\\"cut\\", \\"error\\": ...}`), a line's end, an
+    encoded one (a run of backslashes before `n` or `r`), the text's end and
+    `other` is masked up to its first blank, quote or backslash only. Each
+    run is read whole, so its length is compared once; a read that fails
+    stops at the first of those, or at a run of N before a quote, which no
+    earlier failed read of the same depth passed; with three depths, no
+    character is read by more than three failed reads, so it stays linear
+    (any depth allowed, ever deeper reads rescanned the same text)."""
     q, o = quote, other
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     shallow = rf"(?!(?P={run}))\\*{q}"
     return (
-        rf"(?P<{run}>\\+){q}(?=[A-Za-z0-9])(?:"
+        rf"(?P<{run}>\\{{7}}|\\{{3}}|\\){q}(?=[A-Za-z0-9])(?:"
         rf"(?:[^{q}{o}\\\r\n]|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
-        rf"{closing}{_VALUE_END}|[^\s\"'\\]*)"
+        rf"{closing}{_value_end()}|[^\s\"'\\]*)"
     )
 
 
@@ -217,9 +224,9 @@ _REDACTIONS = [
             + "))|"
             + _QUOTED_KEY
             + r"(?:\[\s*)?(?:\"(?:"
-            + _rest_of_value('"')
+            + _rest_of_value('"', "'")
             + r"|[^\s\"']*)|'(?:"
-            + _rest_of_value("'")
+            + _rest_of_value("'", '"')
             + r"|[^\s\"']*)|"
             + _escaped_value('"', "key_dq")
             + "|"

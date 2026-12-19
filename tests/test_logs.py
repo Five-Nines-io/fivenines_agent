@@ -709,6 +709,16 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             'request={"password":"my-token="} error=EBUSY path="/tmp"',
         ),
         ('token="cut error=EIO path="/tmp"', 'token="cut error=EBUSY path="/tmp"'),
+        # An empty field after a value is no closing quote of it.
+        (
+            'request={"password":"my-token="} error=EIO path=""',
+            'request={"password":"my-token="} error=EBUSY path=""',
+        ),
+        # A quoted key's value cut inside a string in the other quote.
+        (
+            '{"request": "{\'token\':\'cut", "error": "EIO", "detail": "users\' files"}',
+            '{"request": "{\'token\':\'cut", "error": "EBUSY", "detail": "users\' files"}',
+        ),
         # A value behind an escaped quote that does not close goes up to its
         # first blank only.
         ('{"msg": "token=\\"cut error=EIO"}', '{"msg": "token=\\"cut error=EBUSY"}'),
@@ -739,12 +749,30 @@ def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other
         ('{"authorization":"Wq4 zRt8', "zRt8"),
         ('{"passwd":"Ab1 Cd2\\', "Cd2"),
         ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
+        # The other quote ends a quoted key's value too.
+        ('{"password":"can\'t hide"}', "hide"),
+        ("{'token': 'say \"hi\" now'}", "now"),
     ],
 )
 def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
     """Known limits, unchanged: these words were shown before too."""
     assert shown in _previous_redact(text)
     assert shown in redact(text)
+
+
+def test_redact_reads_escaped_values_of_three_depths_in_linear_time():
+    """Values behind escaped quotes that never close, ever deeper: with any
+    depth allowed, each read rescanned the text after it (2.8 s for 141 KB).
+    Only runs of 1, 3 and 7 backslashes open such a value."""
+    import time as time_module
+
+    text = "".join("token=" + "\\" * (2 * depth + 1) + '"a b ' for depth in range(400))
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2
+    # A run of 5 opens nothing: read as before.
+    text = '{"msg":"token=\\\\\\\\\\"Kw5 Rp8\\\\\\\\\\""}'
+    assert redact(text) == text
 
 
 def test_redact_masks_the_first_word_of_a_quoted_value_not_closed():
@@ -796,7 +824,7 @@ def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
         # Quoted values the change masks whole.
         ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
         ('{"password":"abc token=one two three"}', ["one", "two", "three"]),
-        ('{"password":"prefix token=\'inner\' suffix"}', ["inner", "suffix"]),
+        ('{"password":"prefix token=\'inner\' suffix"}', ["inner"]),
         ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
         ('{"password":" sample value"}', ["sample", "value"]),
         ('{"password":", sample value"}', ["sample", "value"]),
