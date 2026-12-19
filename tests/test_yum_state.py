@@ -9,6 +9,7 @@ or the controller's ruling (P1-P3, R1-R6) it proves.
 import json
 import os
 import sys
+import time
 import types
 
 import pytest
@@ -572,8 +573,9 @@ def test_a_repository_without_cache_directories_is_disabled_for_the_listing(
     root, monkeypatch
 ):
     """Y3 as P1 amended it: the read runs with --disablerepo=<id> and sends
-    the repository without metadata; ids outside yum's own characters stay
-    enabled (no glob widens the disable)."""
+    the repository without metadata; a section whose id holds a character
+    outside yum's own is no repository (yum: "Bad id for repo"), so no glob
+    ever widens the disable."""
     host(
         root,
         monkeypatch,
@@ -589,7 +591,74 @@ def test_a_repository_without_cache_directories_is_disabled_for_the_listing(
     assert repos["new"]["has_metadata"] is False
     assert repos["new"]["confirmed_age_s"] is None
     assert repos["base"]["has_metadata"] is True
-    assert "we*ird" in repos and "--disablerepo=we*ird" not in listing_call(reader)
+    assert "we*ird" not in repos and "we*ird" not in listing_call(reader)
+
+
+YUM_CONF_REPO = (
+    "[main]\ncachedir=/var/cache/yum/$basearch/$releasever\n"
+    "[local]\nname=Local\nbaseurl=https://local.example.com/$releasever/\n"
+    "enabled=1\n"
+    "[base]\nbaseurl=https://conf.example.com/os/\nenabled=1\n"
+    "[installed]\nbaseurl=https://i.example.com/\nenabled=1\n"
+)
+
+
+def test_yum_conf_s_own_repositories_come_first(root, monkeypatch):
+    """yum's getReposFromConfig reads yum.conf's repository sections before
+    the reposdir: one without a cache is disabled for the listing (else yum
+    exits 1, P1), its configuration is yum.conf (its time, its options), it
+    names no release package, and yum.conf's definition of an id wins over
+    a .repo file's; `[installed]` is no repository."""
+    # Added by the /gstack-ship review (YUM.1, p1/red-team#2).
+    # Value: protects=a yum.conf-defined repo reaching --disablerepo and the
+    # payload with yum's own precedence; fails_when=yum.conf sections are read
+    # as [main] only (yum_failed on every read) or after the .repo files;
+    # why_new=no test defined a repository in yum.conf; seam=none;
+    # no_claim=yum's stderr for a duplicate id (the unknown-stderr rule's)
+    host(root, monkeypatch)
+    put(root, "/etc/yum.conf", YUM_CONF_REPO, NOW - 100)
+    reader = FakeReader(answers(disabled=["local"]))
+    seen = []
+
+    class Checks(yum_state.RepositoryChecks):
+        def run(self, targets, budget=0):
+            seen.extend(targets)
+
+    payload = read(reader, checks=Checks(), run_checks=True)
+    assert listing_call(reader) == " ".join(yum_state.listing_argv(["local"]))
+    repos = rows(payload)
+    assert sorted(repos) == ["base", "local"]
+    local = repos["local"]
+    assert (local["host"], local["name"]) == ("local.example.com", "Local")
+    assert local["release_package"] is None
+    assert local["has_metadata"] is False
+    target = next(t for t in seen if t["key"] == local["key"])
+    assert (target["kind"], target["detail"]) == ("repomd", None)
+    assert not any("/etc/yum.conf" in c for c in reader.calls if c.startswith("rpm"))
+    # yum.conf's base wins; its configuration (yum.conf, NOW - 100) is newer
+    # than base's cookie and repomd download: not its source's cache.
+    assert repos["base"]["host"] == "conf.example.com"
+    assert repos["base"]["has_metadata"] is False
+
+
+def test_configured_repositories_skip_what_yum_skips():
+    """main, installed and an id outside yum's charset are no repository; an
+    expanded id is checked, as yum checks the preprocessed section."""
+    files = [
+        yum_state._RepoFile(
+            "/f",
+            {
+                "main": {"enabled": "1"},
+                "installed": {},
+                "b@d": {},
+                "r-$basearch": {},
+                "": {},
+            },
+            1,
+        )
+    ]
+    repos = yum_state.configured_repositories(files, {"basearch": "x86_64"}, {})
+    assert sorted(repos) == ["r-x86_64"]
 
 
 def test_an_unreadable_cache_directory_is_left_to_yum(root, monkeypatch):
@@ -1189,8 +1258,7 @@ def test_fetch_list_follows_a_same_host_https_redirect(monkeypatch):
         }
     )
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
-    text, whole = yum_state._fetch_list(target(), 1e18, None)
-    assert (text, whole) == ("https://a/\n", True)
+    assert yum_state._fetch_list(target(), 1e18, None) == ("https://a/\n", True, 11)
 
 
 @pytest.mark.parametrize(
@@ -1304,6 +1372,32 @@ def test_check_repository_a_list_without_an_https_mirror(monkeypatch):
     fetch, _calls = fetcher({"https://m.example.com/list": (500, {}, b"", True)})
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
     assert yum_state.check_repository(target(), NOW)["outcome"] == "http_error"
+
+
+def test_a_list_the_run_s_budget_cut_is_a_budget_skip(monkeypatch):
+    """dnf's rule (and apt's, #407): a list cut short of CHECK_READ_BYTES
+    when the run's remainder was the check's deadline is the agent's cut,
+    never the repository's; a list cut at the read cap, or under the check's
+    own timeout, still reads truncated."""
+    # Added by the /gstack-ship review (YUM.1, p1/red-team#3).
+    # Value: protects=a budget-cut mirror list not blamed on the repository;
+    # fails_when=the run-deadline test is dropped (rejected sent) or the
+    # size test is dropped (a capped list read as a budget skip);
+    # why_new=only a timed-out fetch was a budget skip; seam=_bounded_fetch;
+    # no_claim=the size of the follow-up repomd fetch (dnf's own rule)
+    small = b"http://a/\nhttps://b"
+    capped = b"http://a/\n" * (apt_state.CHECK_READ_BYTES // 10 + 1)
+    soon = time.monotonic() + 1
+    for body, run_deadline, expected in (
+        (small, soon, ("skipped", "budget")),
+        (capped, soon, ("rejected", "truncated")),
+        (small, 1e18, ("rejected", "truncated")),
+        (small, None, ("rejected", "truncated")),
+    ):
+        fetch, _calls = fetcher({"https://m.example.com/list": (200, {}, body, False)})
+        monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
+        result = yum_state.check_repository(target(), NOW, run_deadline)
+        assert (result["outcome"], result["reason"]) == expected
 
 
 def test_checked_turns_an_exception_into_protocol(monkeypatch):

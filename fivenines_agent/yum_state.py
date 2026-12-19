@@ -95,8 +95,12 @@ REBOOT_PACKAGES = (
 # (yumRepo.ui_id: `/<value>` for each the repository's URL names).
 UI_REPOID_VARS = ("releasever", "basearch")
 
-# A repository id yum accepts (and so may be passed on a command line).
-_REPO_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+# A repository id yum accepts (getReposFromConfigFile: "Bad id for repo"
+# otherwise); within 200 characters it may be passed on a command line.
+_REPO_ID_CHARS = re.compile(r"[A-Za-z0-9_.:-]+")
+_REPO_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+# Sections of a configuration file yum never reads as a repository.
+_NOT_REPOSITORIES = ("main", "installed")
 
 
 def _path(path):
@@ -297,16 +301,22 @@ class _Configured:
 
 def configured_repositories(files, variables, main):
     """{id: _Configured} of the enabled sections, the first file in yum's
-    order winning a duplicate id; a section `main` is no repository. yum
-    reads a .repo file through ConfigPreProcessor with its variables, so
-    every line, section names and values alike, is expanded first."""
+    order (yum.conf, then the reposdir's) winning a duplicate id; yum reads
+    no repository from a section `main` or `installed`, nor from one whose
+    id holds a character outside its charset. yum reads each file through
+    ConfigPreProcessor with its variables, so every line, section names and
+    values alike, is expanded first."""
     repos = {}
     seen = set()
     main_enabled = dnf_state._flag(main.get("enabled"), True)
     for repo_file in files:
         for section, options in repo_file.sections.items():
             repo_id = expand(section, variables)
-            if section == "main" or repo_id in seen:
+            if (
+                repo_id in _NOT_REPOSITORIES
+                or not _REPO_ID_CHARS.fullmatch(repo_id)
+                or repo_id in seen
+            ):
                 # yum keeps an id's first definition, enabled or not.
                 continue
             seen.add(repo_id)
@@ -567,6 +577,10 @@ def _read_once(reader, provided):
     state.conf_mtime = None if st is None else st.st_mtime
     state.expansion = _Expansion(state.main, provided)
     state.files, state.cut = _repo_files(state.main)
+    if conf is not None:
+        # yum reads yum.conf's own repository sections before the reposdir
+        # (getReposFromConfig): its definition of an id wins.
+        state.files.insert(0, _RepoFile(YUM_CONF, conf, state.conf_mtime))
     state.configured = configured_repositories(
         state.files, state.expansion.values, state.main
     )
@@ -574,15 +588,21 @@ def _read_once(reader, provided):
     disabled = [
         repo_id
         for repo_id in sorted(state.configured)
-        if _REPO_ID.match(repo_id) and _missing_cache(state.cache_dir, repo_id)
+        if _REPO_ID.fullmatch(repo_id) and _missing_cache(state.cache_dir, repo_id)
     ]
     state.listed, state.unknown_stderr = read_listing(reader, disabled)
     stdout = reader.optional(["rpm", "-qa", "--qf", dnf_state.RPM_QA_QF])
     state.packages = None if stdout is None else dnf_state.parse_rpm_qa(stdout)
     shown = _shown_ids(state)
+    # yum.conf belongs to yum, no release package: a repository it defines
+    # names none, as a listing-only one.
     state.owners = dnf_state._release_packages(
         reader,
-        [state.configured[i].file.path for i in shown if i in state.configured],
+        [
+            state.configured[i].file.path
+            for i in shown
+            if i in state.configured and state.configured[i].file.path != YUM_CONF
+        ],
     )
     state.container = apt_state._container()
     if not state.container:
@@ -898,8 +918,9 @@ def check_targets(repos, rows, config, variables):
 
 
 def _fetch_list(target, deadline, run_deadline):
-    """The mirror list's body (text, whole) fetched now, dnf's redirect rule
-    (same host, HTTPS, no new query), or the check's failure (a dict)."""
+    """The mirror list's body (text, whole, its size in bytes) fetched now,
+    dnf's redirect rule (same host, HTTPS, no new query), or the check's
+    failure (a dict)."""
     compared = target["compared"]
     headers = {"User-Agent": f"fivenines-agent/{VERSION} (yum repository check)"}
     url = target["url"]
@@ -945,7 +966,7 @@ def _fetch_list(target, deadline, run_deadline):
             continue
         if status != 200:
             return dnf_state._check("http_error", status=status, compared=compared)
-        return body.decode("utf-8", "replace"), whole
+        return body.decode("utf-8", "replace"), whole, len(body)
     return dnf_state._check("error", compared=compared, reason="redirect")
 
 
@@ -980,10 +1001,19 @@ def check_repository(target, now, run_deadline=None):
     fetched = _fetch_list(target, deadline, run_deadline)
     if isinstance(fetched, dict):
         return fetched
-    text, whole = fetched
+    text, whole, size = fetched
     url = _first_mirror(text, whole, target["variables"])
     if url is None:
         if not whole:
+            if (
+                size < apt_state.CHECK_READ_BYTES
+                and run_deadline is not None
+                and run_deadline <= deadline
+            ):
+                # The run's remainder cut it, not the repository (as dnf).
+                return dnf_state._check(
+                    "skipped", compared=target["compared"], reason="budget"
+                )
             return dnf_state._check(
                 "rejected", status=200, compared=target["compared"], reason="truncated"
             )
