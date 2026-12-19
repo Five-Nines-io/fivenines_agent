@@ -55,21 +55,45 @@
     <SummaryInformation Description="Fivenines Monitoring Agent Installer" />
 
     <!-- Major upgrade: same UpgradeCode auto-replaces older versions cleanly.
-         AllowDowngrades: this package also replaces a NEWER release. The
+         AllowDowngrades: this package can also replace a NEWER release. The
          Windows updater (auto-update) rolls a broken release back by
          reinstalling the previous release's MSI, and whether an MSI may
          replace a newer product is decided by that older MSI's own Upgrade
          table: a rollback can only ever go to a release built with this
          attribute, so it ships one release before the updater relies on it.
-         It is a convenience guard, not a security boundary: an administrator
-         could always uninstall and install an older release.
-         fivenines_setup.ps1 and fivenines_update.ps1 still refuse to
-         downgrade unless FIVENINES_ALLOW_DOWNGRADE=1. A downgrade runs like
-         an upgrade (WIX_UPGRADE_DETECTED is set for every version found):
-         StopAgentServiceForUpgrade, then the newer release removed before
-         anything is installed (RemoveExistingProducts right after
-         InstallValidate), then the account step. -->
+         A downgrade runs like an upgrade (WIX_UPGRADE_DETECTED is set for
+         every version found): StopAgentServiceForUpgrade, then the newer
+         release removed before anything is installed (RemoveExistingProducts
+         right after InstallValidate), then the account step.
+         It is asked for, never implied: the launch condition below refuses
+         to replace a newer release unless ALLOWDOWNGRADE=1 is passed (the
+         updater's rollback passes it, and so do fivenines_setup.ps1 and
+         fivenines_update.ps1 under FIVENINES_ALLOW_DOWNGRADE=1). A
+         deployment tool that installs an assigned MSI again whenever its
+         ProductCode is missing (Intune, GPO software installation, an RMM
+         policy) would otherwise take back a host an update moved forward,
+         at each of its passes. A convenience guard, not a security
+         boundary: an administrator could always uninstall and install an
+         older release. -->
     <MajorUpgrade AllowDowngrades="yes" />
+
+    <!-- NEWERPRODUCTDETECTED: an installed release of a higher version
+         (OnlyDetect: MajorUpgrade's own row is the one that removes it).
+         FindRelatedProducts sets it before LaunchConditions, and runs on a
+         first install of this ProductCode only (Installed is then false):
+         the removal of this package by a later release never sees it. A
+         package of the same version (a rebuild, another ProductCode) is
+         not newer: MajorUpgrade replaces it. -->
+    <Upgrade Code="A2D5E1F0-1234-5678-90AB-CDEF12345678">
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERPRODUCTDETECTED" />
+    </Upgrade>
+    <Property Id="ALLOWDOWNGRADE" Secure="yes" />
+    <!-- Names the property above, so the bootstraps can tell an MSI that
+         replaces a newer release when asked from one built before
+         (Get-MsiProperty DOWNGRADEPROPERTY), whatever its version. -->
+    <Property Id="DOWNGRADEPROPERTY" Value="ALLOWDOWNGRADE" />
+    <Launch Condition="Installed OR NOT NEWERPRODUCTDETECTED OR ALLOWDOWNGRADE = &quot;1&quot;"
+            Message="A newer version of the Fivenines Monitoring Agent is already installed. To replace it with this release, pass ALLOWDOWNGRADE=1 to msiexec (fivenines_setup.ps1 and fivenines_update.ps1: FIVENINES_ALLOW_DOWNGRADE=1)." />
 
     <!-- No Restart Manager (#293). At InstallValidate, the Restart Manager
          session of an install registers every file of the package that a

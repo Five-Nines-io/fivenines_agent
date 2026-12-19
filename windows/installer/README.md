@@ -188,7 +188,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
   earlier release's manifest is genuinely signed too. A ProductVersion that
   cannot be read is refused on every path, and an MSI older than the
   installed agent, or an installed agent whose DisplayVersion is not a
-  version number, unless `FIVENINES_ALLOW_DOWNGRADE=1`. `FIVENINES_AGENT_SHA256` (a pinned digest)
+  version number, unless `FIVENINES_ALLOW_DOWNGRADE=1` (which then passes
+  `ALLOWDOWNGRADE=1` to msiexec, and still refuses a downgrade to an MSI
+  that does not name `DOWNGRADEPROPERTY`). `FIVENINES_AGENT_SHA256` (a pinned digest)
   and `FIVENINES_SKIP_VERIFY=1` read no manifest and no VERSION.
 - **User rights through the LSA policy API.** `SeServiceLogonRight` is
   granted (`CreateServiceAccount.ps1`) and removed (`fivenines_uninstall.ps1`)
@@ -309,10 +311,17 @@ is CI-verified, not locally-verified). What's solid:
   upgraded agent's first start (#293). From 1.24.8 it carries
   `AllowDowngrades="yes"`: the package also replaces a newer release, the
   same way (stop, removal, then the account step), which the Windows
-  updater's rollback needs. An older MSI decides with its own Upgrade
-  table, so only a release built with the attribute can be rolled back to;
-  the Windows E2E downgrades from the next version to this build, and checks
-  that v1.24.7's MSI still refuses to.
+  updater's rollback needs, but only when `ALLOWDOWNGRADE=1` is passed: a
+  launch condition on `NEWERPRODUCTDETECTED` (an OnlyDetect Upgrade row
+  above the package's own version) refuses otherwise, before anything
+  changes, so a deployment tool that installs its assigned MSI again
+  whenever its ProductCode is missing (Intune, GPO, an RMM policy) cannot
+  take back a host an update moved forward. `DOWNGRADEPROPERTY` names that
+  property, so the bootstraps can tell such an MSI from an earlier one. An
+  older MSI decides with its own Upgrade table, so only a release built
+  with the attribute can be rolled back to; the Windows E2E checks that
+  v1.24.7's MSI still refuses, that this build refuses without the property
+  and leaves the newer release running, and downgrades with it.
 
 What needs verification on the windows-latest runner (T14):
 
