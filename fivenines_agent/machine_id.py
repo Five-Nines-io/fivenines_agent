@@ -55,13 +55,17 @@ def _read_persisted_id(path):
             content = f.read().strip()
     except FileNotFoundError:
         # A link to a file not there now (a volume not mounted yet) raises
-        # this too: only a name that does not exist is a missing id.
-        if os.path.lexists(path):
-            log(
-                f"Could not read machine id file {path}: its target is missing", "error"
-            )
+        # this too: only a name that does not exist is a missing id, and a
+        # name that cannot be checked may exist.
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            log(f"Could not read machine id file {path}: {e}", "error")
             return UNREADABLE
-        return None
+        log(f"Could not read machine id file {path}: its target is missing", "error")
+        return UNREADABLE
     except OSError as e:
         log(f"Could not read machine id file {path}: {e}", "error")
         return UNREADABLE

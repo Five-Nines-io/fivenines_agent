@@ -162,3 +162,22 @@ def test_get_machine_id_never_replaces_a_link_whose_target_is_missing(tmp_path):
     assert link.is_symlink()
     assert os.readlink(str(link)) == str(tmp_path / "elsewhere" / "MACHINE_ID")
     assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
+
+
+def test_get_machine_id_reads_a_name_it_cannot_check_as_unreadable(tmp_path):
+    # open() says the file is missing, but checking the name itself fails
+    # otherwise (an I/O error): the name may exist, so nothing is replaced.
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.path.basename(path) == MACHINE_ID_FILENAME:
+            raise OSError(5, "Input/output error")
+        return real_lstat(path, *args, **kwargs)
+
+    with patch(
+        "fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)
+    ), patch("fivenines_agent.machine_id.os.lstat", side_effect=lstat), patch(
+        "fivenines_agent.machine_id._persist_id"
+    ) as persist:
+        assert get_machine_id() is None
+    persist.assert_not_called()
