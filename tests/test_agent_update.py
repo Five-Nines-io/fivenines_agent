@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -608,7 +609,14 @@ def test_lock_held_then_busy_for_another_process(tmp_path):
     finally:
         holder.kill()
         holder.wait()
+    # Windows releases a dead process's byte-range locks asynchronously
+    # ("depends upon available system resources"): the agent waits for the
+    # lock (LOCK_WAIT), so does this test, briefly.
+    deadline = time.monotonic() + 10
     state, fd = acquire_agent_lock(str(tmp_path))
+    while state == "busy" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        state, fd = acquire_agent_lock(str(tmp_path))
     try:
         assert state == "held"
         if sys.platform != "win32":
