@@ -1072,7 +1072,9 @@ function Initialize-AgentFileType {
                         if (!string.Equals(FinalPath(file, path), expected + "\\" + name, StringComparison.OrdinalIgnoreCase)) {
                             throw new InvalidOperationException(path + " is not a file of " + full);
                         }
-                        if (ownerSid != null && !string.Equals(Owner(file, path), ownerSid, StringComparison.OrdinalIgnoreCase)) {
+                        // PowerShell passes a null to a string parameter as "": an
+                        // empty SID is "any owner" (TOKEN), never an owner to match.
+                        if (!string.IsNullOrEmpty(ownerSid) && !string.Equals(Owner(file, path), ownerSid, StringComparison.OrdinalIgnoreCase)) {
                             throw new InvalidOperationException(path + " is not owned by the agent's account");
                         }
                         byte[] buffer = new byte[maxBytes + 1];

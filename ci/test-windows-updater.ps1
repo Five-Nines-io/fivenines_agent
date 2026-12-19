@@ -431,7 +431,9 @@ function Get-TestCode {
     param([string]$Version)
 
     $parts = $Version -split '\.'
-    return ("{{11111111-1111-1111-1111-{0:D4}{1:D4}{2:D4}}}" -f [int]$parts[0], [int]$parts[1], [int]$parts[2])
+    # Braces added outside the format: .NET reads "{2:D4}}}" as the format
+    # "D4}", not as an escaped closing brace.
+    return "{" + ("11111111-1111-1111-1111-{0:D4}{1:D4}{2:D4}" -f [int]$parts[0], [int]$parts[1], [int]$parts[2]) + "}"
 }
 function Get-Sha256 {
     param([string]$Path)
