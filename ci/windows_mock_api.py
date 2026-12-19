@@ -4,7 +4,7 @@
 The installed agent reaches it through API_URL=localhost:PORT in its .env
 (plain HTTP, synchronizer.get_conn). Every POST is answered with a config
 that turns on the collectors a Windows agent runs, at a 10s interval, and,
-while the request does not carry it yet, the per-host token NEW_HOST_KEY (the
+while the request does not carry it yet, the per-host token SWAPPED_VALUE (the
 agent writes it to its TOKEN file and uses it from then on).
 
 Each request is appended to STATE_DIR/requests.jsonl as one JSON object:
@@ -12,7 +12,7 @@ path, the bearer token, whether it is a config fetch, its top-level keys
 (each with whether its value is non-null), its capabilities and, for
 /apt_state, its status and manager. Nothing else of the payload is kept.
 
-Usage: windows_mock_api.py PORT STATE_DIR NEW_HOST_KEY
+Usage: windows_mock_api.py PORT STATE_DIR SWAPPED_VALUE
 """
 
 import gzip
@@ -25,7 +25,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE_DIR = sys.argv[2]
-NEW_HOST_KEY = sys.argv[3]
+SWAPPED_VALUE = sys.argv[3]
 LOCK = threading.Lock()
 
 CONFIG = {
@@ -74,8 +74,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(STATE_DIR, "requests.jsonl"), "a") as f:
                 f.write(json.dumps(record, sort_keys=True) + "\n")
         answer = {"config": CONFIG}
-        if token != NEW_HOST_KEY:
-            answer["token"] = NEW_HOST_KEY
+        if token != SWAPPED_VALUE:
+            answer["token"] = SWAPPED_VALUE
         payload = json.dumps(answer).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
