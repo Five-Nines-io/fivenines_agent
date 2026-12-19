@@ -414,9 +414,9 @@ jobs:
           function Get-Sd($Path) {
             return (Get-Acl -LiteralPath $Path).Sddl
           }
-          function Get-GrantCount($Path) {
+          function Get-GrantCount($Path, $Who = $sid) {
             return @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
-              Where-Object { $_.IdentityReference.Value -eq $sid -and "$($_.AccessControlType)" -eq "Allow" -and
+              Where-Object { $_.IdentityReference.Value -eq $Who -and "$($_.AccessControlType)" -eq "Allow" -and
                 (([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF) -and ([int]$_.InheritanceFlags -eq 3) -and (([int]$_.PropagationFlags -band 2) -eq 0) }).Count
           }
           function Assert-Secured($Path) {
@@ -424,6 +424,11 @@ jobs:
             if (-not $acl.AreAccessRulesProtected) { throw "$Path still inherits: $($acl.Sddl)" }
             if ($acl.Sddl -notmatch "D:PAI\(") { throw "$Path lost SE_DACL_AUTO_INHERITED: $($acl.Sddl)" }
             if ((Get-GrantCount $Path) -lt 1) { throw "$Path lacks the grant: $($acl.Sddl)" }
+            # Protecting the DACL drops the inherited ACEs: Administrators and
+            # SYSTEM must get theirs back.
+            foreach ($who in "S-1-5-32-544", "S-1-5-18") {
+              if ((Get-GrantCount $Path $who) -lt 1) { throw "$Path lacks the grant of ${who}: $($acl.Sddl)" }
+            }
           }
           function Get-Outcome($Path, $Root) {
             return [FiveninesAgentDirectory]::Secure($Path, $Root, $sid)
@@ -533,6 +538,48 @@ jobs:
           if ([FiveninesAgentDirectory]::Refusal((Join-Path $root "missing"), $root, $null)) { throw "-PlanOnly refused a missing directory" }
           if ([FiveninesAgentDirectory]::Refusal($agent, $root, $null)) { throw "-PlanOnly refused a directory the installer created" }
           Write-Host "Refused: $refusal"
+
+          # Value: protects=a directory an administrator created by hand (owned by a direct member of Administrators, not the group) is accepted; fails_when=the Administrators membership check breaks (the group looked up by an English name, a wrong offset in the member list) and such a directory is refused; why_new=an elevated runner token makes the group the owner, so no other test reaches that branch; seam=none; no_claim=nested group membership
+          $admin = "fn-ci-admin"
+          $adminUser = New-LocalUser -Name $admin -Password (ConvertTo-SecureString ("Ad-" + [guid]::NewGuid()) -AsPlainText -Force) -PasswordNeverExpires
+          try {
+            Add-LocalGroupMember -SID "S-1-5-32-544" -Member $adminUser.SID.Value
+            $byAdmin = Join-Path $root "admin-owned"
+            New-Item -ItemType Directory -Path $byAdmin | Out-Null
+            $out = & icacls.exe $byAdmin /setowner "*$($adminUser.SID.Value)" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+            if ((Get-Acl -LiteralPath $byAdmin).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $adminUser.SID.Value) { throw "the owner was not set" }
+            if ([FiveninesAgentDirectory]::Refusal($byAdmin, $root, $sid)) { throw "-PlanOnly refused a directory an administrator owns" }
+            $o = Get-Outcome $byAdmin $root
+            if ($o.Refusal) { throw "a directory an administrator owns was refused: $($o.Refusal)" }
+            if ($o.TookOwnership) { throw "the owner of a directory an administrator owns was changed" }
+            Assert-Secured $byAdmin
+          } finally {
+            Remove-LocalUser -SID $adminUser.SID.Value
+          }
+          Write-Host "A directory owned by a member of Administrators is accepted as it is."
+
+          # Value: protects=a directory, and a file in it, whose DACL grants only the account and which the account owns is still taken back and its file updated; fails_when=SeBackupPrivilege, SeRestorePrivilege or SeTakeOwnershipPrivilege stop being enabled, or the opens stop asking for backup intent (access denied: the install fails); why_new=every other directory here still grants SYSTEM and Administrators; seam=none; no_claim=that the privileges are put back after the call
+          $stripped = Join-Path $root "stripped"
+          New-Item -ItemType Directory -Path $stripped | Out-Null
+          $strippedFile = Join-Path $stripped "agent.log"
+          Set-Content -LiteralPath $strippedFile -Value "log"
+          $out = & icacls.exe $stripped /inheritance:r /grant:r "*$($sid):(OI)(CI)F" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed: $out" }
+          # Checked while Administrators still owns both (an owner can read
+          # the DACL; once the account owns them, nothing else can).
+          if ((Get-GrantCount $stripped "S-1-5-32-544") -ne 0 -or (Get-Sd $strippedFile) -match ";;;(BA|SY)\)") { throw "the test DACL still grants SYSTEM or Administrators: $(Get-Sd $stripped) / $(Get-Sd $strippedFile)" }
+          foreach ($p in $strippedFile, $stripped) {
+            $out = & icacls.exe $p /setowner "*$sid" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          }
+          $o = Get-Outcome $stripped $root
+          if (-not $o.TookOwnership) { throw "a directory only the account can open was not taken back: $($o.Refusal)" }
+          Assert-Secured $stripped
+          if ($o.FilesUpdated -lt 1 -or (Get-Sd $strippedFile) -notmatch "\(A;ID;FA;;;BA\)") { throw "the file only the account can open was not updated: $(Get-Sd $strippedFile)" }
+          Write-AgentToken -Directory $stripped -Sid $sid -Root $root -Token "in-a-stripped-directory"
+          if ([System.IO.File]::ReadAllText((Join-Path $stripped "TOKEN")) -cne "in-a-stripped-directory") { throw "TOKEN was not written in the stripped directory" }
+          Write-Host "A directory and a file only the account could open are taken back and updated."
 
           # Links where a directory is expected, as before.
           $real = Join-Path $root "real"
@@ -685,6 +732,20 @@ jobs:
           $raised = $null
           try { Read-AgentTokenFile -Directory $junction -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
           if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was read through a junction: $raised" }
+          # Value: protects=the TOKEN value the update hands to msiexec; fails_when=the size cap, the BOM strip or the directory check is removed; why_new=the cases above cover links only; seam=none; no_claim=a TOKEN whose final path is not its own (a race)
+          $readToken = Join-Path $readDir "TOKEN"
+          Remove-Item -LiteralPath $readToken -Force
+          [System.IO.File]::WriteAllText($readToken, "with-a-bom", (New-Object System.Text.UTF8Encoding($true)))
+          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne "with-a-bom") { throw "a TOKEN written with a BOM was not read without it" }
+          [System.IO.File]::WriteAllText($readToken, ("x" * 5000))
+          $raised = $null
+          try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
+          if ($raised -notmatch "is larger than 4096 bytes") { throw "a 5000-byte TOKEN was read: $raised" }
+          Remove-Item -LiteralPath $readToken -Force
+          New-Item -ItemType Directory -Path $readToken | Out-Null
+          $raised = $null
+          try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
+          if ($raised -notmatch "is not a file") { throw "a directory named TOKEN was read: $raised" }
           Write-Host "The update bootstrap reads TOKEN only from a plain file with one name."
 
       # The bootstraps' work directory: under %SystemRoot%\Temp, owned by
@@ -2533,6 +2594,12 @@ jobs:
           $tokenPath = Join-Path $cfg "TOKEN"
           Remove-Item -LiteralPath $tokenPath -Force
           New-Link "/H" $tokenPath (Join-Path $victims "token-target.txt")
+          # Value: protects=an update over a TOKEN replaced by a hard link changes nothing and leaves the agent running; fails_when=the update stops exiting on an unreadable TOKEN or reads it by name again; why_new=Read-AgentTokenFile is tested alone in the Tests job, never the script's own flow; seam=none; no_claim=TOKEN-grammar refusals
+          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl "http://127.0.0.1:9/never.msi" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 1 -or $out -notmatch "has 2 names \(a hard link\)" -or $out -notmatch "Nothing was changed") { throw "fivenines_update.ps1 did not refuse a TOKEN replaced by a hard link (exit $code)" }
+          if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the refused update stopped the agent" }
           $before = @{}
           foreach ($p in @(Get-ChildItem -LiteralPath $victims -Force) + (Get-Item -LiteralPath $victims)) {
             $before[$p.FullName] = @((Get-Acl -LiteralPath $p.FullName).Sddl, $(if ($p.PSIsContainer) { "" } else { [System.IO.File]::ReadAllText($p.FullName) }))
@@ -2616,6 +2683,15 @@ jobs:
             $out = & icacls.exe $cfg /setowner "*$($user.SID.Value)" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
             $sd = (Get-Acl -LiteralPath $cfg).Sddl
+            # The refusal comes before the account is created or its password
+            # rotated: whatever state the account is in stays as it is.
+            function Get-AccountState {
+              $a = Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue
+              if (-not $a) { return "absent" }
+              return "$($a.SID.Value) $($a.PasswordLastSet.ToUniversalTime().ToString('o'))"
+            }
+            $accountBefore = Get-AccountState
+            Write-Host "The service account before the install: $accountBefore"
             $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/installer/CreateServiceAccount.ps1 -ServiceAccount "$env:COMPUTERNAME\fivenines-agent" -PlanOnly
             $line = @($plan | Where-Object { $_ -like "FIVENINES_PLAN *" })[0]
             Write-Host $line
@@ -2629,6 +2705,7 @@ jobs:
             if (-not $log.Contains("is owned by " + $user.SID.Value)) { throw "install-squatted.log does not name the owner" }
             if ((Get-Acl -LiteralPath $cfg).Sddl -ne $sd) { throw "the refused directory was changed" }
             if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "the failed install left the service registered" }
+            if ((Get-AccountState) -ne $accountBefore) { throw "the refused install changed the service account: $accountBefore -> $(Get-AccountState)" }
             Write-Host "Refused by the plan and the install (msiexec $($p.ExitCode)), the directory left as it was."
           } finally {
             if (Test-Path -LiteralPath $cfg) {
@@ -2637,6 +2714,27 @@ jobs:
             }
             Remove-LocalUser -Name $squatter
           }
+
+      # Value: protects=an install without TOKEN fails before the account, its directories or the service change; fails_when=the empty-TOKEN check is removed or moved after the account plan, or the MSI stops passing -Token to the account step (the install would then succeed with no TOKEN); why_new=pytest only checks where the check sits in the script; seam=none; no_claim=a TOKEN holding a quote on a direct msiexec run
+      - name: An install without TOKEN changes nothing
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cfg = Join-Path $env:ProgramData "fivenines_agent"
+          if (Test-Path -LiteralPath $cfg) { throw "$cfg is still there before the test" }
+          $a = Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue
+          $accountBefore = if ($a) { "$($a.SID.Value) $($a.PasswordLastSet.ToUniversalTime().ToString('o'))" } else { "absent" }
+          $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi /qn /l*v install-no-token.log" -Wait -PassThru
+          if ($p.ExitCode -eq 0) { throw "the install went through without TOKEN" }
+          $log = [System.IO.File]::ReadAllText((Resolve-Path install-no-token.log))
+          if (-not $log.Contains("TOKEN is empty")) { throw "install-no-token.log does not say TOKEN is empty" }
+          if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "the failed install left the service registered" }
+          if (Test-Path -LiteralPath $cfg) { throw "the failed install created $cfg" }
+          $a = Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue
+          $accountAfter = if ($a) { "$($a.SID.Value) $($a.PasswordLastSet.ToUniversalTime().ToString('o'))" } else { "absent" }
+          if ($accountAfter -ne $accountBefore) { throw "the failed install changed the service account: $accountBefore -> $accountAfter" }
+          Write-Host "Refused without TOKEN (msiexec $($p.ExitCode)); account: $accountAfter."
 
       # Three installs over what earlier ones left, then the uninstall script:
       # 1. the account kept (an upgrade or reinstall): Rotate, through WinNT
@@ -2879,6 +2977,7 @@ jobs:
             install-planted.log
             uninstall-planted.log
             install-squatted.log
+            install-no-token.log
             upgrade-old-*.log
             upgrade-*.log
             uninstall-upgrade-*.log
