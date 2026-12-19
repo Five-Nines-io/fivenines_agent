@@ -1309,10 +1309,9 @@ start_user_agent() {
     [ -f "${INSTALL_DIR}/start.sh" ] || return 1
     (
         cd "$INSTALL_DIR" || exit 1
-        PATH="${INHERITED_PATH:-$SAFE_PATH}"
-        export PATH
         # shellcheck disable=SC2086 # setsid, or nothing
-        exec $AS_AGENT_SETSID sh "${INSTALL_DIR}/start.sh"
+        exec env PATH="${INHERITED_PATH:-$SAFE_PATH}" $AS_AGENT_SETSID \
+            sh "${INSTALL_DIR}/start.sh"
     ) < /dev/null > /dev/null 2>&1 || return 1
     sua_i=0
     while [ "$sua_i" -lt 5 ]; do
