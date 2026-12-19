@@ -502,12 +502,15 @@ def _machine_basearch():
 
 def _read_uuid(main):
     """yum's $uuid (misc.get_uuid: the persistdir's uuid file, whole), None
-    when it is not there (yum would make one up for this run only)."""
+    when it is not there (yum would make one up for this run only),
+    _UNREADABLE when it is there and the agent cannot read it (root's yum
+    can: a name using it is unknown)."""
     persistdir = main.get("persistdir") or YUM_PERSISTDIR
-    data = dnf_state._read_file(
-        _path(os.path.join(persistdir, "uuid")), dnf_state.SMALL_FILE_MAX_BYTES
-    )
-    return None if data is None else data.decode("utf-8", "replace")
+    path = _path(os.path.join(persistdir, "uuid"))
+    data = dnf_state._read_file(path, dnf_state.SMALL_FILE_MAX_BYTES)
+    if data is None:
+        return None if dnf_state._absent(path) else _UNREADABLE
+    return data.decode("utf-8", "replace")
 
 
 class _Expansion:

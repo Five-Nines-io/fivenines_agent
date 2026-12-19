@@ -750,10 +750,31 @@ def test_machine_basearch(monkeypatch):
         assert yum_state._machine_basearch() == basearch
 
 
-def test_read_uuid(root):
+def test_read_uuid(root, monkeypatch):
     assert yum_state._read_uuid({}) is None
     put(root, "/srv/yum/uuid", "u")
     assert yum_state._read_uuid({"persistdir": "/srv/yum"}) == "u"
+    _refuse_reading(monkeypatch, "/srv/yum/uuid")
+    assert yum_state._read_uuid({"persistdir": "/srv/yum"}) is yum_state._UNREADABLE
+
+
+def test_an_unreadable_uuid_a_section_name_uses_cuts_the_list(root, monkeypatch):
+    """r51/outside-voice#5: /var/lib/yum/uuid there but not readable: a
+    section named after $uuid fails yum's charset unexpanded, so the list
+    is cut rather than shipped short as complete."""
+    host(root, monkeypatch, REPO_FILE + "[custom-$uuid]\nbaseurl=https://u.example/\n")
+    put(root, "/var/lib/yum/uuid", "abc")
+    _refuse_reading(monkeypatch, "/var/lib/yum/uuid")
+    payload = read(FakeReader(answers()))
+    assert payload["status"] == "ok"
+    assert [r["id"] for r in payload["repositories"]] == ["base"]
+    assert payload["truncated"]["repositories"] is True
+
+
+def test_a_missing_uuid_cuts_nothing(root, monkeypatch):
+    host(root, monkeypatch, REPO_FILE + "[custom-$uuid]\nbaseurl=https://u.example/\n")
+    payload = read(FakeReader(answers()))
+    assert payload["truncated"]["repositories"] is False
 
 
 def test_a_repository_s_key_does_not_move_when_yum_first_fetches_it(root, monkeypatch):
