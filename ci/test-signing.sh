@@ -5045,6 +5045,14 @@ check "updater_left_work: a phase still open: left" "$(ulw 'phase=switching\nfin
 check "updater_left_work: committed, not finished: left" "$(ulw 'phase=committed\nfinished=0\n')" "0"
 check "updater_left_work: rolled back and finished: nothing left" "$(ulw 'phase=rolled_back\nfinished=1\n')" "1"
 check "updater_left_work: current moved: left" "$(ulw 'phase=closed\n' "$IUU/inst/releases/b/bin")" "0"
+# Read as the agent's user_journal_open reads it: past 4096 bytes or not
+# ASCII it is open; a NUL stays a character; \r and \f end a line.
+check "updater_left_work: over 4096 bytes: left" "$(ulw "phase=closed\\n$(printf '%04100d' 0)\\n")" "0"
+check "updater_left_work: a byte past ASCII: left" "$(ulw 'phase=rolled_back\nfinished=1\nreason=\0351\n')" "0"
+check "updater_left_work: finished=1 followed by a NUL: left" "$(ulw 'phase=committed\nfinished=1\0000\n')" "0"
+check "updater_left_work: a NUL in another line: nothing left" "$(ulw 'reason=a\0000b\nphase=committed\nfinished=1\n')" "1"
+check "updater_left_work: a carriage return ends a line" "$(ulw 'phase=committed\rfinished=1\n')" "1"
+check "updater_left_work: a form feed ends a line" "$(ulw 'phase=committed\ffinished=0\n')" "0"
 
 # Where the installers run it: the lock before anything of the installation
 # changes, the token only once the release verified, start.sh before the

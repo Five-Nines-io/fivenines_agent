@@ -702,6 +702,32 @@ run_updater
 check "a request waits" "live_is 1.30.0"
 timeout 120 sh "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
 
+echo "=== the installers read a journal as the agent does ==="
+# This image's own sed, tr and wc (BusyBox on Alpine) against the agent's
+# rule: over 4096 bytes or not ASCII is open, a NUL is a character.
+sed -n '/^updater_left_work()/,/^}/p' "$SRC/fivenines_update_user.sh" > "$SBX/ulw.sh"
+mkdir -p "$SBX/ulw/updater"
+ln -sfn /nowhere "$SBX/ulw/current"
+ulw_case() {
+    printf '%b' "$1" > "$SBX/ulw/updater/journal"
+    (
+        INSTALL_DIR="$SBX/ulw"
+        # shellcheck source=/dev/null
+        . "$SBX/ulw.sh"
+        if updater_left_work /nowhere; then echo open; else echo closed; fi
+    )
+}
+# The checks are eval'd: their $ are expanded there.
+# shellcheck disable=SC2016
+{
+    check "a finished journal is closed" '[ "$(ulw_case "phase=committed\nfinished=1\n")" = closed ]'
+    check "a journal over 4096 bytes is open" '[ "$(ulw_case "phase=closed\n$(printf %04100d 0)\n")" = open ]'
+    check "a journal holding a byte past ASCII is open" '[ "$(ulw_case "phase=closed\nreason=\0351\n")" = open ]'
+    check "finished=1 followed by a NUL is open" '[ "$(ulw_case "phase=committed\nfinished=1\0000\n")" = open ]'
+    check "a NUL in another line leaves it closed" '[ "$(ulw_case "reason=a\0000b\nphase=committed\nfinished=1\n")" = closed ]'
+    check "a carriage return ends a line" '[ "$(ulw_case "phase=committed\rfinished=1\n")" = closed ]'
+}
+
 echo ""
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

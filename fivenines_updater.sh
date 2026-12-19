@@ -2188,6 +2188,18 @@ switch_to_target() {
         if ! stop_user_agent; then
             return 3
         fi
+        # The stop can take a minute: an installer gone meanwhile left the
+        # lock to another run, which may have reconciled this journal and
+        # discarded the staged release. This run then moves nothing; it
+        # starts the agent it stopped when none runs (a second one would
+        # wait for agent.lock) and ends.
+        if ! keep_lock; then
+            log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
+            if [ -z "$(own_agent_pids)" ]; then
+                start_user_agent || log "the agent did not start"
+            fi
+            exit 1
+        fi
     fi
     if ! swap_launcher "${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/${BINARY_NAME}"; then
         return 1

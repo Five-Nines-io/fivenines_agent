@@ -1308,12 +1308,24 @@ updater_left_work() {
     if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
         return 0
     fi
-    # sed, not grep: GNU grep reads a journal holding a NUL as binary and
-    # prints no line. A NUL is kept as a character (the shell would drop it,
-    # the agent keeps it: "finished=1<NUL>" is not finished for either), and
-    # a read that fails reads as an open phase.
-    ulw_values=$({ LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' "$ulw_journal" 2> /dev/null \
-        || echo phase=staged; } | tr '\000' '?')
+    # Read as the agent reads it (user_journal_open): over 4096 bytes
+    # (MAX_JOURNAL_BYTES) or not ASCII, open; lines split where Python's
+    # splitlines splits ASCII; a NUL kept as a character (the shell would
+    # drop it: "finished=1<NUL>" is not finished for either). sed, not
+    # grep, which reads a file holding a NUL as binary and prints no line.
+    # A read that fails counts as open.
+    ulw_size=$(wc -c < "$ulw_journal" 2> /dev/null) || return 0
+    [ "$ulw_size" -le 4096 ] 2> /dev/null || return 0
+    if [ -n "$(LC_ALL=C tr -d '\000-\177' < "$ulw_journal" 2> /dev/null)" ]; then
+        return 0
+    fi
+    # shellcheck disable=SC2020 # six characters, each to a newline
+    ulw_values=$({ LC_ALL=C tr '\r\013\014\034\035\036' '\n\n\n\n\n\n' < "$ulw_journal" 2> /dev/null \
+        || echo ULW_READ_FAILED; } | LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' -e '/^ULW_READ_FAILED$/p' \
+        | LC_ALL=C tr '\000' '?')
+    case "$ulw_values" in
+        *ULW_READ_FAILED*) return 0 ;;
+    esac
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
@@ -1543,6 +1555,13 @@ fi
 # Backup old version
 if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
     rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
+    # A previous backup rm could not remove (a directory without write
+    # permission) would take the tree inside it: renamed aside first.
+    if [ -e "$INSTALL_DIR/${BINARY_NAME}.old" ] || [ -L "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
+        mv "$INSTALL_DIR/${BINARY_NAME}.old" "$INSTALL_DIR/${BINARY_NAME}.old.$$" \
+            || fallback_failed "Could not remove $INSTALL_DIR/${BINARY_NAME}.old: remove it and run the update again."
+        print_warning "A previous backup that could not be removed is in $INSTALL_DIR/${BINARY_NAME}.old.$$: remove it."
+    fi
     mv "$INSTALL_DIR/$BINARY_NAME" "$INSTALL_DIR/${BINARY_NAME}.old" \
         || fallback_failed "Could not move the previous agent aside."
 fi
