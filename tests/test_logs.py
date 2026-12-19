@@ -709,6 +709,11 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             'request={"password":"my-token="} error=EBUSY path="/tmp"',
         ),
         ('token="cut error=EIO path="/tmp"', 'token="cut error=EBUSY path="/tmp"'),
+        # Nor is a field's opening quote that a backslash follows.
+        (
+            'request={"password":"my-token="} error=EIO path="\\\\server\\share"',
+            'request={"password":"my-token="} error=EBUSY path="\\\\server\\share"',
+        ),
         # An empty field after a value is no closing quote of it.
         (
             'request={"password":"my-token="} error=EIO path=""',
@@ -728,6 +733,14 @@ def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other
     from fivenines_agent.logs import fingerprint
 
     assert fingerprint(text) != fingerprint(other)
+
+
+def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
+    """A token long enough for the long-blob rule is a marker by the time the
+    generic rule reads it: both read `token=[REDACTED]`."""
+    short = redact('login token="abc" rejected')
+    assert short == redact('login token="' + "x" * 40 + '" rejected')
+    assert short == "login token=[REDACTED] rejected"
 
 
 @pytest.mark.parametrize(

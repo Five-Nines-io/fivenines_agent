@@ -84,15 +84,18 @@ _QUOTED_KEY = (
 )
 
 
-def _value_end(own=""):
+def _value_end(own=None):
     """Lookahead for what may follow the closing quote of a value: a blank, a
-    separator (,;|), a closing bracket, a quote or a backslash (a string the
-    value sits in), or the text's end; not `own`, the value's own quote (an
-    empty field after it: `path=""`). Any other character makes that quote
-    the opening quote of another field (`token="cut error=EIO path="/tmp"`),
-    not the value's end."""
-    quotes = "\"'".replace(own, "")
-    return rf"(?=[\s,;|)}}\]{quotes}\\]|\Z)"
+    separator (,;|), a closing bracket, a quote, or the text's end. Behind an
+    escaped quote (`own` None) a backslash too (a string the value sits in:
+    `\\"password\\":\\"a b\\"}`); after a bare quote not its own quote (an
+    empty field after it: `path=""`) nor a backslash (`path="\\\\host\\x"`).
+    Any other character makes that quote the opening quote of another field
+    (`token="cut error=EIO path="/tmp"`), not the value's end."""
+    if own is None:
+        return r"(?=[\s,;|)}\]\"'\\]|\Z)"
+    other = "\"'".replace(own, "")
+    return rf"(?=[\s,;|)}}\]{other}]|\Z)"
 
 
 def _rest_of_value(quote, other="", escapes=True):
@@ -166,15 +169,16 @@ _REDACTIONS = [
     # offset of a long token (quadratic); with it, only at word starts.
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     # generic secret assignment: key=value / key: value, as it always was,
-    # but the opening quote of a value it masks is kept when a letter or a
-    # digit follows it (group 2), so the quoted rule below can read the rest
-    # of it; a value made only of the backslashes of an escaped opening quote
-    # (`password=\"...`) is left to that rule.
+    # but the opening quote of a value it masks is kept when a letter, a
+    # digit or a marker of the rules above (`"[REDACTED_BLOB]`, which a long
+    # token is by now) follows it (group 2), so the quoted rule below can
+    # read the rest of it; a value made only of the backslashes of an
+    # escaped opening quote (`password=\"...`) is left to that rule.
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
             r"access[_-]?key|authorization)\b\s*[=:]\s*"
-            r"(?:([\"'])(?=[A-Za-z0-9])[^\s\"']+|(?!\\+[\"'])\"?'?[^\s\"']+)"
+            r"(?:([\"'])(?=[A-Za-z0-9]|\[REDACTED)[^\s\"']+|(?!\\+[\"'])\"?'?[^\s\"']+)"
         ),
         r"\1=\2[REDACTED]",
     ),
