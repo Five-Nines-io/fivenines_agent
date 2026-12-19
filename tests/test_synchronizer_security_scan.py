@@ -18,6 +18,7 @@ import pytest
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import state_file
+from fivenines_agent.logs import redact, redaction_spans
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN
 from fivenines_agent.synchronizer import (
     ERROR_BODY_SCAN,
@@ -160,7 +161,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
     "body, complete, shown",
     [
         (b"", True, "(empty body)"),
-        (b'  {"error":\n "rate limited"}\r\n', True, '{error: "rate limited"}'),
+        (b'  {"error":\n "rate limited"}\r\n', True, '{"error": "rate limited"}'),
         # Not UTF-8: still the status, never a UnicodeDecodeError in its place.
         (b"\xff\xfeoops", True, "\\ufffd\\ufffdoops"),
         # Only the scan's first bytes are read; past them the length says so.
@@ -180,25 +181,25 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         # Escaped BEFORE the cut: a long non-ASCII body keeps its suffix.
         ("\u63a5".encode() * 3000, True, "\\u63a5" * 33 + "\\u... (9000 bytes)"),
         # A JSON-quoted credential and the agent's own token, labelled or not.
-        (b'{"token":"s3cr3t-v4lue"}', True, "{token=[REDACTED]"),
+        (b'{"token":"s3cr3t-v4lue"}', True, '{"token[REDACTED]}'),
         # A value with a backslash, a space, or cut before its closing quote
         # loses all of it.
-        (b'{"password":"ab\\cd ef"}', True, "{password=[REDACTED]"),
-        (b'{"Api_Key" : "a b c", "n": 1}', True, "{Api_Key=[REDACTED] n: 1}"),
-        (b'{"secret":"abc def', True, "{secret=[REDACTED]"),
-        (b"password='a b c' rest", True, "password=[REDACTED] rest"),
+        (b'{"password":"ab\\cd ef"}', True, '{"password[REDACTED]}'),
+        (b'{"Api_Key" : "a b c", "n": 1}', True, '{"Api_Key[REDACTED], "n": 1}'),
+        (b'{"secret":"abc def', True, '{"secret[REDACTED]'),
+        (b"password='a b c' rest", True, "password[REDACTED] rest"),
         # A bare value, single quotes, and a quoted key redact() knows only
         # unquoted (cephx).
-        (b'{"token":123456, "n": 1}', True, "{token=[REDACTED] n: 1}"),
-        (b"{'password': 'example'}", True, "{password=[REDACTED]"),
-        (b'{"key":"ABCDEFGHIJKLMNOPQRSTUVWX"}', True, '{key=[REDACTED]"}'),
+        (b'{"token":123456, "n": 1}', True, '{"token[REDACTED] "n": 1}'),
+        (b"{'password': 'example'}", True, "{'password[REDACTED]}"),
+        (b'{"key":"ABCDEFGHIJKLMNOPQRSTUVWX"}', True, '{"[REDACTED]"}'),
         # A key that only starts like one is not a credential.
-        (b'{"secret_name":"visible"}', True, '{secret_name:"visible"}'),
+        (b'{"secret_name":"visible"}', True, '{"secret_name":"visible"}'),
         # An unquoted authorization header loses its scheme and credential.
         (
             b"Authorization: Bearer abcDEF123.ghi tail",
             True,
-            "Authorization=[REDACTED] tail",
+            "Authorization[REDACTED] tail",
         ),
         # The token the request carried, across the scan's end: whole, and
         # nothing of it once it starts past the scan.
@@ -225,7 +226,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         (
             b'{"msg":"{\\"password\\":\\"hun\\\\ter2\\"}"}',
             True,
-            '{msg:"{password=[REDACTED]',
+            '{"msg":"{\\"password[REDACTED]}',
         ),
         # Whitespace is collapsed before log_safe's caps: an indented page
         # still shows its text (whole here: nothing was cut).
@@ -292,7 +293,47 @@ CUT_CREDENTIALS = [
     (b"Authorization: Bearer abcDEF123.ghiJKL456", "abcDEF123.ghiJKL456"),
     (b'{"password":"pa ss\\Qm7wXk2z"}', "Qm7wXk2z"),
     (b"token=Zq9xVb7Lm2", "Zq9xVb7Lm2"),
+    (b"postgres://user:sample;value@db", "sample;value"),
+    (b'Authorization: Token token="Wq4zRt8Yp"', "Wq4zRt8Yp"),
 ]
+
+
+# Every shape a review found shown by one way of redacting or another: the
+# union hides each, whichever reading catches it.
+@pytest.mark.parametrize(
+    "line, secret",
+    CUT_CREDENTIALS
+    + [
+        (b"postgres://o'neil:Hx7pQ2vL@db/x", "Hx7pQ2vL"),
+        (b'{"msg":"{\\"password\\":\\"Hq\\\\7Zw\\"}"}', "7Zw"),
+        (b'{"token":918273645}', "918273645"),
+        (b"{'password': 'Kp3 Vz9q'}", "Vz9q"),
+        (b'{"key":"AQBzZXRlY3JldGtleWV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4YW1wbGU"),
+        (b'{"Api_Key" : "Ab1 Cd2 Ef3Gh", "n": 1}', "Ef3Gh"),
+        (b'{"secret":"Rv8 Tw5Xy', "Tw5Xy"),
+    ],
+)
+def test_every_reading_s_catch_is_hidden(line, secret):
+    excerpt = synchronizer_module._body_excerpt(line, True, TOKEN)
+    assert not _shows_part_of(excerpt, secret), excerpt
+
+
+def test_redaction_spans_keep_the_labels_redact_keeps():
+    """The spans leave out what redact() itself keeps: a key (its `=` is
+    hidden with the value), a connection string's scheme and user, the @
+    after its password."""
+    line = "password=abc postgres://u:pw@db Bearer tok123 a@example.com"
+    spans = redaction_spans(line)
+    assert [line[start:end] for start, end in spans] == [
+        "Bearer tok123",
+        "pw",
+        "=abc",
+        "a@example.com",
+    ]
+    assert redact(line) == (
+        "password=[REDACTED] postgres://u:[REDACTED]@db Bearer [REDACTED] "
+        "[REDACTED_EMAIL]"
+    )
 
 
 def _shows_part_of(excerpt, secret):

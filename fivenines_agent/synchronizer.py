@@ -17,6 +17,7 @@ from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
+from fivenines_agent.logs import redaction_spans
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.state_file import replace_file
 
@@ -249,46 +250,69 @@ _SECRET_MEMBER = re.compile(
     r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
     r"|(?:(?:bearer|basic|digest|negotiate|token)\s+)?[^\s,;}\]\"'\\]+)"
 )
-# A quoted JSON key: its quotes dropped (never a value's), so redact()'s own
-# `key: value` rules (the cephx one included) see the member.
-_QUOTED_KEY = re.compile(r"\\?[\"']([A-Za-z_][\w.-]*)\\?[\"']\s*:")
+# A copy of a text with its quotes and backslashes blanked character for
+# character: what redact() finds in it is at the same positions in the text,
+# and a quote between a JSON key and its colon (`"token":123`,
+# `"key":"AQ..."`) no longer hides the member from redact().
+_UNQUOTED = str.maketrans({'"': " ", "'": " ", "\\": " "})
 
 
-# What ends a fragment: a credential is one run of the other characters
-# (printable ASCII: base64, hex, a connection string, a JWT).
-_FRAGMENT_ENDS = frozenset("\"'<>,;{}[]()")
-
-
-def _ends_fragment(char):
-    return char.isspace() or char in _FRAGMENT_ENDS or char > "\x7f"
+def _redacted(text):
+    """*text* with the UNION of what every reading finds hidden, each run
+    of hidden characters shown as one [REDACTED]: redact() on the text and
+    on its _UNQUOTED copy, and _SECRET_MEMBER's whole values. One reading
+    can never undo what another hides, so a rule added to one never shows
+    what another used to catch (each rewriting pass broke one the previous
+    caught: an apostrophe user, a backslash in a value, a bare value)."""
+    spans = redaction_spans(text) + redaction_spans(text.translate(_UNQUOTED))
+    spans += [(m.end(1), m.end()) for m in _SECRET_MEMBER.finditer(text)]
+    hidden = [False] * len(text)
+    for start, end in spans:
+        hidden[start:end] = [True] * (end - start)
+    shown = []
+    for at, char in enumerate(text):
+        if not hidden[at]:
+            shown.append(char)
+        elif not at or not hidden[at - 1]:
+            shown.append("[REDACTED]")
+    return "".join(shown)
 
 
 def _cut(text, cut_inside):
-    """*text* without its last fragment when the cut that ended it fell
-    inside that fragment (*cut_inside*): a credential cut there no longer
-    has the shape redact() recognises (a cephx key under 20 characters, a
-    connection string before its `@`), so what is left of it must not be
-    shown. A loop, not a regex: a `[^...]*\\Z` search is quadratic on a
-    long run."""
+    """*text* without its last run of non-blank characters when the cut
+    that ended it fell inside that run (*cut_inside*): a credential cut
+    there no longer has the shape redact() recognises (a cephx key under 20
+    characters, a connection string before its `@`), so what is left of it
+    must not be shown. Only a blank ends the run (a password may hold any
+    other character). A loop, not a regex: a `\\S*\\Z` search is quadratic
+    on a long run."""
     if not cut_inside:
         return text
     end = len(text)
-    while end and not _ends_fragment(text[end - 1]):
+    while end and not _ends_run(text[end - 1]):
         end -= 1
     return text[:end]
+
+
+def _ends_run(char):
+    """A blank, or a character no credential holds (non-ASCII: a credential
+    is base64, hex, a connection string, a JWT), so a text in a script
+    written without blanks is still shown."""
+    return char.isspace() or char > "\x7f"
 
 
 def _without_secret(data, secret, limit):
     """data[:limit] with each occurrence of *secret* (bytes) that STARTS
     before *limit* replaced, the whole of it, even one that runs past
     *limit*: *data* holds limit + len(secret) bytes, so such an occurrence is
-    whole in it, and nothing past *limit* is kept."""
+    whole in it, and nothing past *limit* is kept. Also says whether *limit*
+    fell inside a replaced occurrence: nothing is left of it to cut."""
     parts, at = [], 0
     while True:
         found = data.find(secret, at)
         if found < 0 or found >= limit:
             parts.append(data[at:limit])
-            return b"".join(parts)
+            return b"".join(parts), at > limit
         parts.append(data[at:found])
         parts.append(b"[REDACTED]")
         at = found + len(secret)
@@ -301,34 +325,33 @@ def _body_excerpt(body, complete=True, secret=None):
     sent to it: logged whole on every attempt of every send, it filled the
     journal one physical line per line of HTML, unredacted (#288). *secret*
     (the token the request carried) is removed whatever labels it, whole even
-    across the scan's end (_without_secret); whitespace runs are collapsed
-    first, so an indented page still shows text; a member naming a
-    credential loses its whole value (_SECRET_MEMBER), quoted keys lose
-    their quotes (_QUOTED_KEY), then log_safe redacts the rest; only then is it cut, so a credential across
-    the cut is still caught. *complete* is False when only part of the body
-    was read.
+    across the scan's end (_without_secret); a run a cut falls inside is
+    dropped (_cut); whitespace runs are collapsed first, so an indented page
+    still shows text; then the union of what every reading finds is hidden
+    (_redacted) and log_safe runs; only then is it cut, so a credential
+    across the cut is still caught. *complete* is False when only part of
+    the body was read.
     """
-    head = body[:ERROR_BODY_SCAN]
+    head, in_secret = body[:ERROR_BODY_SCAN], False
     if secret:
         secret = secret.encode("utf-8")
-        head = _without_secret(
+        head, in_secret = _without_secret(
             body[: ERROR_BODY_SCAN + len(secret)], secret, ERROR_BODY_SCAN
         )
     # Cut inside a fragment: the scan ended before an ASCII byte that does
     # not end one, or the read before the body's end with nothing known of
     # what follows.
     if len(body) > ERROR_BODY_SCAN:
-        cut_inside = not _ends_fragment(chr(body[ERROR_BODY_SCAN]))
+        cut_inside = not in_secret and not _ends_run(chr(body[ERROR_BODY_SCAN]))
     else:
         cut_inside = not complete
     text = _cut(head.decode("utf-8", errors="replace"), cut_inside)
     text = " ".join(text.split())
     clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
     if clipped:
-        cut_inside = not _ends_fragment(text[ERROR_PRE_REDACT_MAX_LEN])
+        cut_inside = not _ends_run(text[ERROR_PRE_REDACT_MAX_LEN])
         text = _cut(text[:ERROR_PRE_REDACT_MAX_LEN], cut_inside)
-    text = _SECRET_MEMBER.sub(r"\1=[REDACTED]", text)
-    text = _QUOTED_KEY.sub(r"\1:", text)
+    text = _redacted(text)
     excerpt = " ".join(log_safe(text).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:

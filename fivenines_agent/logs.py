@@ -122,6 +122,31 @@ def redact(text):
     return text
 
 
+def _blanked(match):
+    return "#" * (match.end() - match.start())
+
+
+def redaction_spans(text):
+    """The (start, end) spans of *text* redact() would rewrite, so a caller
+    can hide the union of several readings of one text.
+
+    Each rule runs in redact()'s order on the text as redact() would have
+    left it, but with every earlier match blanked character for character
+    ('#') instead of replaced by its marker, so the spans stay positions in
+    *text* and the blob rule still bounds the later rules' backtracking. A
+    rule's first group is a label it keeps (`password=`, `scheme://user:`)
+    and is left out of its span, as is a second one (the `@` after a
+    connection string's password)."""
+    spans = []
+    for pattern, _ in _REDACTIONS:
+        for match in pattern.finditer(text):
+            start = match.end(1) if pattern.groups else match.start()
+            end = match.start(2) if pattern.groups > 1 else match.end()
+            spans.append((start, end))
+        text = pattern.sub(_blanked, text)
+    return spans
+
+
 def fingerprint(message):
     """Stable fingerprint of an error template.
 
