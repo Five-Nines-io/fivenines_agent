@@ -2006,8 +2006,17 @@ function Register-UpdaterTask {
     if ($existing) {
         $action = @($existing.Actions)[0]
         $boot = @($existing.Triggers | Where-Object { $_.CimClass.CimClassName -eq "MSFT_TaskBootTrigger" }).Count
-        if ($action -and $action.Arguments -like "*`"$ScriptPath`" -Once" -and $boot -eq 1 -and
-            $existing.Principal.UserId -in @("SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM")) {
+        # The principal compared by SID (its name is the OS language's).
+        $principalSid = $null
+        try {
+            $principalSid = if ($existing.Principal.UserId -like "S-1-*") { $existing.Principal.UserId } else {
+                (New-Object System.Security.Principal.NTAccount($existing.Principal.UserId)).Translate(
+                    [System.Security.Principal.SecurityIdentifier]).Value
+            }
+        } catch {
+            $principalSid = $null
+        }
+        if ($action -and $action.Arguments -like "*`"$ScriptPath`" -Once" -and $boot -eq 1 -and $principalSid -eq "S-1-5-18") {
             Write-Host "The updater task is registered."
             return
         }
