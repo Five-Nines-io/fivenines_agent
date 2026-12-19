@@ -429,6 +429,8 @@ try {
                 $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $p.Id -or $_.ParentProcessId -eq $p.Id -or $_.Name -eq "MsMpEng.exe" } |
                     ForEach-Object { "{0} pid={1} parent={2} user={3:N1}s kernel={4:N1}s threads={5}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7), ($_.KernelModeTime / 1e7), $_.ThreadCount })
                 Trace ("{0}: still running after 15 s: {1}" -f $Label, ($procs -join "; "))
+                $threads = @(Get-CimInstance Win32_Thread -Filter "ProcessHandle='$($p.Id)'" | ForEach-Object { "state={0} wait={1}" -f $_.ThreadState, $_.ThreadWaitReason })
+                Trace ("{0}: threads: {1}" -f $Label, ($threads -join "; "))
                 if (-not $p.WaitForExit(30000)) {
                     try { $p.Kill() } catch { }
                     Trace ("{0}: killed after 45 s" -f $Label)
@@ -449,7 +451,19 @@ try {
             Trace ("defender: realtime={0} antivirus={1}" -f $mp.RealTimeProtectionEnabled, $mp.AntivirusEnabled)
         } catch { Trace "defender: status unreadable ($($_.Exception.Message))" }
         $installedExe = Join-Path $env:ProgramFiles "fivenines-agent\fivenines-agent-windows-amd64.exe"
+        try {
+            $pref = Get-MpPreference -ErrorAction Stop
+            Trace ("defender: MAPSReporting={0} SubmitSamplesConsent={1} DisableBlockAtFirstSeen={2} CloudBlockLevel={3} CloudExtendedTimeout={4}" -f $pref.MAPSReporting, $pref.SubmitSamplesConsent, $pref.DisableBlockAtFirstSeen, $pref.CloudBlockLevel, $pref.CloudExtendedTimeout)
+        } catch { Trace "defender: preferences unreadable ($($_.Exception.Message))" }
+        $agents = @(Get-CimInstance Win32_Process -Filter "Name='fivenines-agent-windows-amd64.exe'" | ForEach-Object { "pid={0} parent={1} user={2:N1}s" -f $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7) })
+        Trace ("the service's agent processes: {0}" -f ($agents -join "; "))
         Probe "inherited environment" $installedExe $null
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Trace "defender: realtime monitoring turned off"
+            Probe "inherited environment, realtime off" $installedExe $null
+        } catch { Trace "defender: realtime monitoring not turned off ($($_.Exception.Message))" }
+        try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop } catch { Trace "defender: realtime monitoring not turned back on" }
         $cleared = @{}
         foreach ($name in @("SystemRoot", "SystemDrive", "windir", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "PATHEXT", "ComSpec")) {
             $value = [Environment]::GetEnvironmentVariable($name)
