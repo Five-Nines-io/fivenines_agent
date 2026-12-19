@@ -17,7 +17,7 @@ from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
-from fivenines_agent.logs import redaction_spans
+from fivenines_agent.logs import redact_tracked
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.state_file import replace_file
 
@@ -259,16 +259,22 @@ _UNQUOTED = str.maketrans({'"': " ", "'": " ", "\\": " "})
 
 def _redacted(text):
     """*text* with the UNION of what every reading finds hidden, each run
-    of hidden characters shown as one [REDACTED]: redact() on the text and
-    on its _UNQUOTED copy, and _SECRET_MEMBER's whole values. One reading
-    can never undo what another hides, so a rule added to one never shows
-    what another used to catch (each rewriting pass broke one the previous
+    of hidden characters shown as one [REDACTED]: what redact() drops from
+    the text and from its _UNQUOTED copy (logs.redact_tracked), and every
+    whole value _SECRET_MEMBER finds, overlapping matches included (an
+    `Authorization: Token token="a b"` holds two). One reading can never
+    undo what another hides, so a rule added to one never shows what
+    another used to catch (each rewriting pass broke one the previous
     caught: an apostrophe user, a backslash in a value, a bare value)."""
-    spans = redaction_spans(text) + redaction_spans(text.translate(_UNQUOTED))
-    spans += [(m.end(1), m.end()) for m in _SECRET_MEMBER.finditer(text)]
     hidden = [False] * len(text)
-    for start, end in spans:
-        hidden[start:end] = [True] * (end - start)
+    for reading in (text, text.translate(_UNQUOTED)):
+        for position in redact_tracked(reading)[1]:
+            hidden[position] = True
+    match = _SECRET_MEMBER.search(text)
+    while match:
+        value, end = match.end(1), match.end()
+        hidden[value:end] = [True] * (end - value)
+        match = _SECRET_MEMBER.search(text, match.start() + 1)
     shown = []
     for at, char in enumerate(text):
         if not hidden[at]:
@@ -301,6 +307,9 @@ def _ends_run(char):
     return char.isspace() or char > "\x7f"
 
 
+_MARKER = b"[REDACTED]"
+
+
 def _without_secret(data, secret, limit):
     """data[:limit] with each occurrence of *secret* (bytes) that STARTS
     before *limit* replaced, the whole of it, even one that runs past
@@ -314,7 +323,7 @@ def _without_secret(data, secret, limit):
             parts.append(data[at:limit])
             return b"".join(parts), at > limit
         parts.append(data[at:found])
-        parts.append(b"[REDACTED]")
+        parts.append(_MARKER)
         at = found + len(secret)
 
 
@@ -338,14 +347,19 @@ def _body_excerpt(body, complete=True, secret=None):
         head, in_secret = _without_secret(
             body[: ERROR_BODY_SCAN + len(secret)], secret, ERROR_BODY_SCAN
         )
-    # Cut inside a fragment: the scan ended before an ASCII byte that does
-    # not end one, or the read before the body's end with nothing known of
-    # what follows.
-    if len(body) > ERROR_BODY_SCAN:
-        cut_inside = not in_secret and not _ends_run(chr(body[ERROR_BODY_SCAN]))
+    # Cut inside a run: the scan ended inside the request's token (gone,
+    # but what precedes it in its run may be a credential's start), or before
+    # an ASCII byte that does not end a run, or the read before the body's
+    # end with nothing known of what follows. The token's marker is kept.
+    marker = ""
+    if in_secret:
+        head, marker = head[: -len(_MARKER)], _MARKER.decode()
+        cut_inside = True
+    elif len(body) > ERROR_BODY_SCAN:
+        cut_inside = not _ends_run(chr(body[ERROR_BODY_SCAN]))
     else:
         cut_inside = not complete
-    text = _cut(head.decode("utf-8", errors="replace"), cut_inside)
+    text = _cut(head.decode("utf-8", errors="replace"), cut_inside) + marker
     text = " ".join(text.split())
     clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
     if clipped:

@@ -122,29 +122,50 @@ def redact(text):
     return text
 
 
-def _blanked(match):
-    return "#" * (match.end() - match.start())
+_GROUP_REFERENCE = re.compile(r"\\(\d)")
 
 
-def redaction_spans(text):
-    """The (start, end) spans of *text* redact() would rewrite, so a caller
-    can hide the union of several readings of one text.
+def redact_tracked(text):
+    """redact(text), and the set of positions of *text* whose characters it
+    drops, so a caller can hide the union of several readings of one text.
 
-    Each rule runs in redact()'s order on the text as redact() would have
-    left it, but with every earlier match blanked character for character
-    ('#') instead of replaced by its marker, so the spans stay positions in
-    *text* and the blob rule still bounds the later rules' backtracking. A
-    rule's first group is a label it keeps (`password=`, `scheme://user:`)
-    and is left out of its span, as is a second one (the `@` after a
-    connection string's password)."""
-    spans = []
-    for pattern, _ in _REDACTIONS:
+    The rules run exactly as in redact(), in its order, each on the text the
+    previous ones left, but every character carries the position it came
+    from in *text* (None for a marker's): a character a match consumes and
+    its replacement does not carry over (through a \\1 or \\2 group
+    reference, the only escapes a replacement here holds) is dropped. The
+    rewritten text equals redact(text) (tested), so what is dropped is
+    exactly what redact() hides."""
+    origins = list(range(len(text)))
+    dropped = set()
+    for pattern, replacement in _REDACTIONS:
+        pieces = _GROUP_REFERENCE.split(replacement)
+        out, out_origins, at = [], [], 0
         for match in pattern.finditer(text):
-            start = match.end(1) if pattern.groups else match.start()
-            end = match.start(2) if pattern.groups > 1 else match.end()
-            spans.append((start, end))
-        text = pattern.sub(_blanked, text)
-    return spans
+            begin = match.start()
+            out.append(text[at:begin])
+            out_origins.extend(origins[at:begin])
+            kept = set()
+            for index, piece in enumerate(pieces):
+                if not index % 2:
+                    out.append(piece)
+                    out_origins.extend([None] * len(piece))
+                    continue
+                start, end = match.span(int(piece))
+                if start >= 0:
+                    out.append(text[start:end])
+                    out_origins.extend(origins[start:end])
+                    kept.update(range(start, end))
+            dropped.update(
+                origins[index]
+                for index in range(match.start(), match.end())
+                if index not in kept and origins[index] is not None
+            )
+            at = match.end()
+        out.append(text[at:])
+        out_origins.extend(origins[at:])
+        text, origins = "".join(out), out_origins
+    return text, dropped
 
 
 def fingerprint(message):

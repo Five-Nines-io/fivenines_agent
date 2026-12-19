@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import random
 import re
 import socket
 import ssl
@@ -18,7 +19,7 @@ import pytest
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import state_file
-from fivenines_agent.logs import redact, redaction_spans
+from fivenines_agent.logs import redact, redact_tracked
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN
 from fivenines_agent.synchronizer import (
     ERROR_BODY_SCAN,
@@ -310,6 +311,7 @@ CUT_CREDENTIALS = [
         (b"{'password': 'Kp3 Vz9q'}", "Vz9q"),
         (b'{"key":"AQBzZXRlY3JldGtleWV4YW1wbGU="}', "AQBzZXRlY3JldGtleWV4YW1wbGU"),
         (b'{"Api_Key" : "Ab1 Cd2 Ef3Gh", "n": 1}', "Ef3Gh"),
+        (b'Authorization: Token token="Ab1 Cd2 Ef3Gh"', "Ef3Gh"),
         (b'{"secret":"Rv8 Tw5Xy', "Tw5Xy"),
     ],
 )
@@ -318,22 +320,116 @@ def test_every_reading_s_catch_is_hidden(line, secret):
     assert not _shows_part_of(excerpt, secret), excerpt
 
 
-def test_redaction_spans_keep_the_labels_redact_keeps():
-    """The spans leave out what redact() itself keeps: a key (its `=` is
-    hidden with the value), a connection string's scheme and user, the @
-    after its password."""
+def test_redact_tracked_is_redact_and_names_what_it_drops():
+    """redact_tracked rewrites exactly as redact() does, and the positions
+    it reports dropped are the characters redact() does not keep: a key,
+    a connection string's scheme and user and the @ after its password
+    stay."""
     line = "password=abc postgres://u:pw@db Bearer tok123 a@example.com"
-    spans = redaction_spans(line)
-    assert [line[start:end] for start, end in spans] == [
-        "Bearer tok123",
-        "pw",
-        "=abc",
-        "a@example.com",
+    rewritten, dropped = redact_tracked(line)
+    assert rewritten == redact(line)
+    kept = "".join(char for at, char in enumerate(line) if at not in dropped)
+    assert kept == "password postgres://u:@db  "
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "postgres://token:pw@host1,host2/db",
+        "key = AQBzZXRlY3JldGtleWV4YW1wbGU= token: x",
+        "x" * 50 + " eyJa.b.c AKIA" + "A" * 16 + " Authorization: Bearer q",
+        "-----BEGIN RSA PRIVATE KEY----- password=1 user@example.org",
+        "",
+    ],
+)
+def test_redact_tracked_rewrites_as_redact(line):
+    assert redact_tracked(line)[0] == redact(line)
+
+
+def test_redact_tracked_matches_redact_on_random_text():
+    rng = random.Random(288)
+    words = [
+        "password=",
+        "token:",
+        "key = ",
+        "Bearer ",
+        "postgres://",
+        "u:",
+        "@",
+        "db",
+        "AQBzZXRlY3JldGtleWV4",
+        "eyJ",
+        ".",
+        "AKIA",
+        "A" * 16,
+        " ",
+        '"',
+        "'",
+        "x@y.io",
+        "/",
+        "=",
+        "secret",
+        ",",
+        "-----BEGIN PRIVATE KEY-----",
     ]
-    assert redact(line) == (
-        "password=[REDACTED] postgres://u:[REDACTED]@db Bearer [REDACTED] "
-        "[REDACTED_EMAIL]"
+    for _ in range(500):
+        line = "".join(rng.choice(words) for _ in range(rng.randrange(1, 30)))
+        assert redact_tracked(line)[0] == redact(line), line
+
+
+def test_a_credential_redact_drops_behind_a_label_is_hidden():
+    """redact() runs its rules in order on the text the previous ones left:
+    a connection string whose user is `token` loses the rest of the line to
+    the generic rule, and so does the excerpt."""
+    excerpt = synchronizer_module._body_excerpt(
+        b"postgres://token:pw@host1,host2/db", True, TOKEN
     )
+    assert "host2" not in excerpt and "pw" not in excerpt
+
+
+def test_the_start_of_a_credential_the_token_ends_is_not_shown():
+    """The scan ends inside the request's token, which ends a password: the
+    part of the password before the token is not shown, the marker is."""
+    line = b"postgres://user:Pq7" + TOKEN.encode() + b"@db"
+    body = b" " * (ERROR_BODY_SCAN - 30) + line
+    excerpt = synchronizer_module._body_excerpt(body, True, TOKEN)
+    assert "Pq7" not in excerpt
+    assert excerpt.startswith("[REDACTED]")
+
+
+def test_no_credential_shows_in_random_bodies():
+    """Credentials of every shape at random places, near the scan's end
+    and redact()'s bound included: no 4-character piece of one shows."""
+    rng = random.Random(4096)
+    shapes = [
+        ("postgres://user:{s}@db/x", "{s}"),
+        ("key = AQB{s}{s}", "AQB{s}{s}"),  # cephx: 20 characters or more
+        ("Authorization: Bearer {s}", "{s}"),
+        ('Authorization: Token token="Ab {s}"', "{s}"),
+        ('{{"password":"pa ss\\\\{s} yy"}}', "{s}"),
+        ("{{'secret': 'q {s}'}}", "{s}"),
+        ('{{"token":{s}}}', "{s}"),
+        ('{{"msg":"{{\\"pwd\\":\\"v {s}\\"}}"}}', "{s}"),
+        ("password={s}", "{s}"),
+    ]
+    for _ in range(400):
+        template, shown = rng.choice(shapes)
+        # `;` only where a password may hold it: not in base64 (cephx), a
+        # bearer token (token68) or a JSON number.
+        bare = "AQB" in template or "Bearer" in template or ":{s}}" in template
+        alphabet = "BCDFGHJKMNPQRTVWXZ2345679" + ("" if bare else ";")
+        value = "".join(rng.choice(alphabet) for _ in range(10))
+        line = template.format(s=value).encode()
+        secret = shown.format(s=value)
+        where = rng.choice([ERROR_BODY_SCAN, ERROR_PRE_REDACT_MAX_LEN, 300])
+        lead = rng.choice([b" ", b"y", b"ab "])
+        size = max(0, where - rng.randrange(0, len(line) + 4))
+        # A blank before the line: redact() itself reads no label glued to
+        # the word before it (`\\bkey`).
+        body = (lead * size)[: max(0, size - 1)] + b" " + line
+        body += rng.choice([b"", b" tail", b"}"])
+        excerpt = synchronizer_module._body_excerpt(body, rng.random() < 0.8, TOKEN)
+        assert not _shows_part_of(excerpt, secret), (body[-80:], excerpt)
 
 
 def _shows_part_of(excerpt, secret):
