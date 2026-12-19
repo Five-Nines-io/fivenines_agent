@@ -39,6 +39,7 @@ from fivenines_agent.cache import TTLCache
 @pytest.fixture(autouse=True)
 def _reset_process_caches():
     packages_module._packages_cache = TTLCache()
+    packages_module._refresh.update(completed=None, read_for=None)
     mysql_module._rejected_statements = (None, 0.0, frozenset())
     mysql_module._stalled_worker = None
     mysql_module._plaintext_until.clear()

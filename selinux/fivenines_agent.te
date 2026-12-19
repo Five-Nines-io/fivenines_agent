@@ -1,5 +1,10 @@
 # SELinux policy module for fivenines_agent (Rocky Linux / RHEL 8/9)
-# Confines the monitoring agent under SELinux Enforcing mode.
+# Meant to confine the monitoring agent under SELinux Enforcing mode, but it
+# does not today (#424): the types below are declared without file_type (or
+# domain) attributes, so restorecon cannot apply the .fc labels, the binary
+# keeps usr_t, the type_transition below never matches, and systemd starts the
+# agent as unconfined_service_t. The rules below describe what the module
+# would allow, not what the running agent is held to.
 #
 # Build:   make -f /usr/share/selinux/devel/Makefile
 # Install: semodule -r fivenines_agent 2>/dev/null; \
@@ -176,7 +181,8 @@ allow fivenines_agent_t self:netlink_route_socket { create bind getattr read wri
 ########################################################################
 # WireGuard netlink read (#144)
 ########################################################################
-# `sudo` changes the Unix credentials, not the SELinux domain. With the
+# What follows holds once the module confines the agent (it does not today,
+# #424). `sudo` changes the Unix credentials, not the SELinux domain. With the
 # execute_no_trans grants above, the `wg` child runs as root but stays confined
 # as fivenines_agent_t, so the kernel evaluates its CAP_NET_ADMIN check and its
 # GENERIC netlink socket against THIS domain. Without both rules the dump is

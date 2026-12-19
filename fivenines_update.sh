@@ -459,37 +459,73 @@ release_version_older() {
 # update ($1, in the install directory); with $2 = root, a record that is not
 # root's, or that others can write, is ignored (the system installers: in
 # earlier releases the install directory was the agent account's). The
+# directory is asked through a link (stat -L): an install directory that is
+# a link to another volume is one claim_install_dir accepts (#399). The
 # version compared is the agent tarball's (AGENT_RELEASE_VERSION, set by
 # verify_agent_tarball only when the tarball was checked against the signed
 # manifest), never merely the version of a manifest this run read for another
 # file: nothing to compare when the tarball was not checked against one (a
 # pinned digest, a custom URL, FIVENINES_SKIP_VERIFY) or no record is there.
-# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release.
+# A record there that cannot be read (not a regular file, a read that fails,
+# no version in it) is refused like an older release (#403): no record means
+# never recorded, not one this run could not read.
+# FIVENINES_ALLOW_DOWNGRADE=1 is the operator's way back to an older release,
+# and past a record that cannot be read.
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || [ ! -f "$ror_record" ] || [ -L "$ror_record" ]; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
+    fi
+    # No record means never recorded only where its absence can be seen:
+    # the nearest path above it that exists (a link counts, even one whose
+    # target cannot be reached) must be a searchable directory, or no
+    # directory at all (a 0750 install directory, or a link into one, hides
+    # its record from another account).
+    if [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; then
+        ror_dir=$(dirname -- "$ror_record")
+        while [ ! -e "$ror_dir" ] && [ ! -L "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
+            ror_dir=$(dirname -- "$ror_dir")
+        done
+        if { [ -d "$ror_dir" ] && [ -x "$ror_dir" ]; } || { [ -e "$ror_dir" ] && [ ! -d "$ror_dir" ]; }; then
+            return 0
+        fi
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
         # The directory too: in one another account can change (an install
         # directory an earlier release left to the agent account) the file
-        # checked may not be the file read.
+        # checked may not be the file read. A link at the record itself
+        # (stat without -L: mode 777) is not root's alone.
         case "$(stat -c '%u %a' "$ror_record" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
-        case "$(stat -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
+        case "$(stat -L -c '%u %a' "$(dirname -- "$ror_record")" 2>/dev/null)" in
             "0 "*[2367]? | "0 "*[2367]) return 0 ;;
             "0 "*) ;;
+            "") ;;
             *) return 0 ;;
         esac
     fi
-    ror_installed=$(head -n 1 "$ror_record" 2>/dev/null | tr -d '\r')
+    ror_installed=""
+    if [ -f "$ror_record" ] && ror_installed=$(head -n 1 "$ror_record" 2>/dev/null); then
+        ror_installed=$(printf '%s' "$ror_installed" | tr -d '\r')
+    else
+        ror_installed=""
+    fi
     if ! is_release_version "$ror_installed"; then
-        return 0
+        if [ "${FIVENINES_ALLOW_DOWNGRADE:-}" = "1" ]; then
+            print_warning "FIVENINES_ALLOW_DOWNGRADE=1 - installing release ${AGENT_RELEASE_VERSION} over a release record that cannot be read (${ror_record})."
+            return 0
+        fi
+        print_error "The installed release is recorded in ${ror_record}, which cannot be read or holds"
+        print_error "no release (empty or damaged): it cannot be compared with ${AGENT_RELEASE_VERSION}. Nothing was"
+        print_error "changed. Make it readable, or re-run with FIVENINES_ALLOW_DOWNGRADE=1 to install over it"
+        print_error "(the install then writes a new record; see the README)."
+        return 1
     fi
     if ! release_version_older "$AGENT_RELEASE_VERSION" "$ror_installed"; then
         return 0
@@ -507,13 +543,28 @@ refuse_older_release() {
 # Record the version just installed ($1: the record's path in the install
 # directory), for the next run's refuse_older_release; removed when the
 # tarball was not checked against the signed manifest (a pinned digest, a
-# custom URL), whose version is unknown.
+# custom URL), whose version is unknown. Written through a sibling renamed
+# into place (#403): a write that fails (a full or read-only file system)
+# leaves the previous record, never none or an empty one. The sibling is made
+# with noclobber, so nothing another process left at its name is written
+# through; a directory at the record's name is refused rather than the new
+# record moved into it (plain mv: BusyBox's may not know -T).
 record_release_version() {
-    rm -f "$1" || return 1
+    rrv_tmp="${1}.fivenines-new"
+    rm -f "$rrv_tmp" || return 1
     if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
+        rm -f "$1"
+        return
+    fi
+    if [ -d "$1" ]; then
+        return 1
+    fi
+    if (umask 022 && set -C && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$rrv_tmp") 2>/dev/null \
+        && mv -f "$rrv_tmp" "$1"; then
         return 0
     fi
-    (umask 022 && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$1")
+    rm -f "$rrv_tmp"
+    return 1
 }
 
 # Can this host verify a release AT ALL? Called before anything is stopped,
@@ -718,11 +769,30 @@ install_verified_release_file() {
 # 0755, before any of it, and stays so: the agent only reads and runs what is
 # in it. Earlier releases gave it to the fivenines account, whose home
 # directory it is: an existing one is taken back here, and what that account
-# left in it stays, untouched. Refuses a link or anything but a directory at
-# the path itself.
+# left in it stays, untouched. A link at the path itself (an install
+# directory moved to another volume, #399) is taken only when
+# linked_dir_target accepts it: the directory it names is then taken back,
+# and the link itself (an earlier release's chown -R could leave it the
+# account's: chown -R changes a link given on its command line, not what it
+# names) made root's. Refuses any other link, and anything but a directory.
 claim_install_dir() {
     cid_dir="$1"
-    if [ -L "$cid_dir" ] || { [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; }; then
+    if [ -L "$cid_dir" ]; then
+        if ! cid_target=$(linked_dir_target "$cid_dir"); then
+            print_error "${cid_dir} is a symbolic link that root cannot follow safely: the link, the"
+            print_error "directories above it, and those above the directory it names must be root's"
+            print_error "alone (and find installed). Fix their owners and modes, or replace the link"
+            print_error "with a bind mount, then re-run (see the README)."
+            return 1
+        fi
+        if ! chown -h 0:0 "$cid_dir" || ! chown 0:0 "$cid_target" || ! chmod 755 "$cid_target" \
+            || ! root_only_chain "$cid_dir"; then
+            print_error "Could not make ${cid_target}, which ${cid_dir} links to, root's alone."
+            return 1
+        fi
+        return 0
+    fi
+    if [ -e "$cid_dir" ] && [ ! -d "$cid_dir" ]; then
         print_error "${cid_dir} is not a directory."
         return 1
     fi
@@ -731,6 +801,59 @@ claim_install_dir() {
         return 1
     fi
     return 0
+}
+
+# The directory the link $1 names, printed when root may act through the
+# link: no other account can make the link name another directory, nor
+# replace that directory. So the directories above the link are root's alone
+# (root_only_chain, which follows and checks every link on the way), the
+# target is a directory and not itself a link, and the directories above it
+# are root's alone too. The link's own owner is not asked (no account can
+# change where a link points: it can only be replaced, by whoever may write
+# its directory), nor the target's: claim_install_dir takes it back. Returns
+# non-zero, printing nothing, otherwise (also without find, which
+# root_only_chain needs). A relative target is read from the link's
+# directory; trailing slashes are dropped, and a target that is / is refused.
+linked_dir_target() {
+    ldt_link="$1"
+    ldt_target=$(readlink "$ldt_link") || return 1
+    while :; do
+        case "$ldt_target" in
+            */) ldt_target="${ldt_target%/}" ;;
+            *) break ;;
+        esac
+    done
+    case "$ldt_target" in
+        "") return 1 ;;
+        /*) ;;
+        *) ldt_target="$(dirname "$ldt_link")/${ldt_target}" ;;
+    esac
+    if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
+        return 1
+    fi
+    # The path as written first, each link on it followed and checked: one
+    # another account can re-point would choose, later, where the install
+    # directory leads, whatever the resolved path below is.
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
+    # The directory as the kernel resolves it ("." and ".." gone): never /,
+    # the directory holding the link or one of its ancestors, nor a
+    # directory others can write or a sticky one (/tmp), which the claim
+    # would make root's 0755.
+    ldt_target=$(cd -P -- "$ldt_target" 2>/dev/null && pwd -P) || return 1
+    ldt_parent=$(cd -P -- "$(dirname -- "$ldt_link")" 2>/dev/null && pwd -P) || return 1
+    case "$ldt_target" in
+        / | "") return 1 ;;
+    esac
+    case "${ldt_parent%/}/" in
+        "${ldt_target}/"*) return 1 ;;
+    esac
+    if [ -n "$(find "$ldt_target" -prune \( -perm -002 -o -perm -1000 \) -print 2>/dev/null)" ] \
+        || ! find "$ldt_target" -prune > /dev/null 2>&1; then
+        return 1
+    fi
+    root_only_chain "$ldt_parent" || return 1
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
+    printf '%s\n' "$ldt_target"
 }
 
 # Unpack a verified agent tarball into the install directory claim_install_dir
@@ -905,11 +1028,30 @@ remove_as_owner() {
     # push keystrokes into it (TIOCSTI) or read it. setsid does not fork here
     # (a command of a non-interactive shell is no process group leader), so
     # this waits for rm. No variable of root's environment but PATH reaches
-    # that process.
+    # that process. util-linux's setpriv, else coreutils' chroot --userspec,
+    # drop to the account without a PAM session; su only where neither is
+    # there (BusyBox, whose su has no PAM): on a systemd host su's session
+    # (pam_systemd) can start user@<uid>.service for the account, which then
+    # outlives this call and makes the uninstaller's userdel refuse the
+    # account as in use (#401). The account's own groups only: it deletes no
+    # more than it owns.
     command -v setsid > /dev/null 2>&1 || return 1
+    rao_uid=$(stat -c '%u' -- "$rao_path" 2>/dev/null || true)
+    rao_gid=$(id -g "$rao_owner" 2>/dev/null || true)
+    case "${rao_uid}:${rao_gid}" in
+        *[!0-9:]* | :* | *:) rao_uid="" ;;
+    esac
     # shellcheck disable=SC2016
-    env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
-        < /dev/null > /dev/null 2>&1
+    if [ -n "$rao_uid" ] && setpriv --help 2>&1 | grep -q -- --reuid; then
+        env -i PATH="$PATH" setsid setpriv --reuid="$rao_uid" --regid="$rao_gid" --clear-groups \
+            -- /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    elif [ -n "$rao_uid" ] && chroot --help 2>&1 | grep -q -- --userspec; then
+        env -i PATH="$PATH" setsid chroot --userspec="${rao_uid}:${rao_gid}" --groups="$rao_gid" \
+            / /bin/sh -c 'rm -rf -- "$1"' sh "$rao_path" < /dev/null > /dev/null 2>&1
+    else
+        env -i PATH="$PATH" setsid su -s /bin/sh -c 'rm -rf -- "$1"' "$rao_owner" sh "$rao_path" \
+            < /dev/null > /dev/null 2>&1
+    fi
     rmdir -- "$rao_path" 2>/dev/null
     [ ! -e "$rao_path" ] && [ ! -L "$rao_path" ]
 }
@@ -2372,16 +2514,13 @@ else
   print_warning "Skipping service stop (test mode)"
 fi
 
-# if the home directory of user "fivenines" is /home/fivenines (which is the old location), migrate user's home directory to /opt/fivenines
-if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
-        print_warning "Migrating fivenines.io's working directory from /home/fivenines to /opt/fivenines"
-        # if /opt/fivenines exists, or /home/fivenines not exists, exit
-        if [ -d /opt/fivenines ] || [ ! -d /home/fivenines ]; then
-                restart_agent_and_exit "/opt/fivenines already exists or /home/fivenines does not exist"
-        fi
-        usermod -m -d /opt/fivenines fivenines || restart_agent_and_exit "Could not move the fivenines account's home to /opt/fivenines."
-        print_success "Working directory migrated to /opt/fivenines"
-fi
+# The account's home of the earliest releases, /home/fivenines, is left
+# as it is (#404): the agent runs from /opt/fivenines whatever its home, and
+# a file the operator put there for it (a ~/.pgpass) stays where it reads
+# it (ProtectHome=read-only reads). The uninstaller removes it. Moving it
+# (usermod -m) before anything was installed left a failed update starting
+# the previous agent from files no longer where its definition said, and
+# refused a host where /opt/fivenines already existed.
 
 # The previous tree (and an old single-binary install at the launcher's
 # name) goes, the new one is root's, and the launcher at a fixed path for the

@@ -44,7 +44,7 @@ verification_preflight verify_from_manifest verify_agent_tarball"
 # the one above, which would report it "MISSING" from the user scripts that
 # have no business installing a service at all. The --with-sudoers helpers
 # are system-only for the same reason: they write a root-read sudoers file.
-SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir install_agent_tree remove_previous_agent_tree remove_as_owner root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
+SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir linked_dir_target install_agent_tree remove_previous_agent_tree remove_as_owner root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
 sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules install_updater_files restore_updater_files active_updater_version restore_legacy_launcher start_updater_units"
 
 ALL_SCRIPTS="$SCRIPT_DIR/fivenines_setup.sh \
@@ -116,8 +116,11 @@ check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS "$SCRIPT_DIR/fivenines_upd
 
 # The system uninstaller removes what the fivenines account owns in
 # /etc/fivenines_agent and /opt/fivenines the same way the installers remove
-# a previous agent tree: as that account, never by a root walk of it.
-check_function_in remove_as_owner "$SCRIPT_DIR/fivenines_uninstall.sh"
+# a previous agent tree: as that account, never by a root walk of it. And it
+# follows a link at /opt/fivenines (#399) only by the installers' rule.
+for func in remove_as_owner root_only_path root_only_chain linked_dir_target; do
+    check_function_in "$func" "$SCRIPT_DIR/fivenines_uninstall.sh"
+done
 
 # Functions the verification chain DEPENDS on but which cannot be canonical:
 # download_with_fallback and download_release_file fetch with wget in the

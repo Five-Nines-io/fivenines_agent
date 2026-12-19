@@ -284,9 +284,9 @@ print_warning() { printf '%b\n' "${YELLOW}[!]${NC} $1"; }
 setup_selinux_contexts
 WRAPPER
 
-# Extract just the setup_selinux_contexts function, and make_work_dir it
-# builds in, from the setup script
-sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
+# Extract setup_selinux_contexts and the two functions it calls from the setup
+# script: make_work_dir, where it builds, and restore_agent_labels (#419)
+sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p;/^restore_agent_labels()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
 
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/run_selinux_setup.sh" testuser@127.0.0.1:/tmp/run_selinux_setup.sh
@@ -368,7 +368,104 @@ fi
 echo ""
 echo "=== Test 4: Check for AVC denials ==="
 
-AVC_DENIALS=$(vm_sudo "ausearch -m AVC -ts recent 2>/dev/null | grep fivenines" || true)
+# Every AVC search of this test goes through this helper. ausearch reads its
+# stdin, not the audit log, when stdin is not a terminal (ssh without -t) and
+# --input-logs is not given, so a bare search found nothing whatever the log
+# held. The helper also writes a canary audit event and requires the search to
+# find it (an empty answer then means no record, never a log not read), takes
+# the start as a date and a time (a time alone is today's: a run crossing
+# midnight would search the future), and exits 2 when the log cannot be
+# searched, which the callers fail on.
+cat > "$WORK_DIR/avc_search.sh" << 'AVCSEARCH'
+#!/bin/sh
+# As root in the VM: avc_search.sh PATTERN START... prints each AVC, USER_AVC
+# or SELINUX_ERR event since START (ausearch -ts words) one of whose records
+# (its SYSCALL record included, which names pid and ppid) matches the
+# extended regex PATTERN. Exit 0 (nothing printed: no such event), or 2 when
+# the audit log cannot be searched or read.
+# Known and not printed, only counted on stderr: an event whose every AVC is
+# restorecon refused relabelto onto one of the module's own types. Those
+# types have no file_type (#424), so every restorecon the installers and the
+# updater run on the agent's files is refused (its stderr hidden); #424
+# removes the module or makes it confine, which ends them either way.
+# Only events holding a denial are printed: an AVC an auditallow rule
+# grants is no denial.
+set -u
+pattern=$1
+shift
+export LC_ALL=C
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
+token="fivenines-avc-search-canary-$$-$(date +%s%N)"
+if ! auditctl -m "$token" > /dev/null 2>&1; then
+  echo "avc_search: auditctl -m failed" >&2
+  exit 2
+fi
+i=0
+until ausearch --input-logs -m USER -ts "$@" 2> /dev/null | grep -qF "$token"; do
+  i=$((i + 1))
+  if [ "$i" -ge 20 ]; then
+    echo "avc_search: the audit log does not show the canary event" >&2
+    exit 2
+  fi
+  sleep 0.5
+done
+rc=0
+ausearch --input-logs -m AVC,USER_AVC,SELINUX_ERR -ts "$@" > "$work/out" 2> "$work/err" || rc=$?
+case $rc in
+  0)
+    # ausearch separates events with ---- lines.
+    awk -v pat="$pattern" '
+      function flush() {
+        if (hit && denial) {
+          if (avc > 0 && known == avc && other == 0) ignored++
+          else printf "%s", ev
+        }
+        ev = ""; hit = 0; denial = 0; avc = 0; known = 0; other = 0
+      }
+      /^----/ { flush(); next }
+      {
+        ev = ev $0 "\n"
+        if ($0 ~ pat) hit = 1
+        # The decision is the first avc: of the record (the cmdline of a
+        # USER_AVC, after it, can spell anything).
+        if ($0 ~ /^(node=[^ ]+ )?type=SELINUX_ERR / || ($0 ~ /^(node=[^ ]+ )?type=(USER_)?AVC / && substr($0, index($0, "avc:")) !~ /^avc: +granted /)) denial = 1
+        if ($0 ~ /^(node=[^ ]+ )?type=AVC /) {
+          avc++
+          # Quoted values (a file name) can spell a field: matched with
+          # them blanked, a value holding a space being hex-encoded.
+          bare = $0
+          gsub(/"[^"]*"/, "\"\"", bare)
+          if ($0 ~ / comm="restorecon" / && bare ~ / avc: +denied +[{] relabelto [}] for / && bare ~ / tcontext=[^ :]*:object_r:fivenines_agent_(exec|config|log|updater_state)_t:[^ ]* /) known++
+        } else if ($0 ~ /^(node=[^ ]+ )?type=(USER_AVC|SELINUX_ERR) /) {
+          other++
+        }
+      }
+      END {
+        flush()
+        if (ignored) printf "avc_search: %d event(s) of restorecon refused relabelto onto the module'"'"'s types not reported (#424)\n", ignored > "/dev/stderr"
+      }
+    ' "$work/out" || exit 2
+    ;;
+  1)
+    if ! grep -q '<no matches>' "$work/err"; then
+      cat "$work/err" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    cat "$work/err" >&2
+    exit 2
+    ;;
+esac
+AVCSEARCH
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/avc_search.sh" testuser@127.0.0.1:/tmp/avc_search.sh
+
+if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines recent"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+fi
 if [ -z "$AVC_DENIALS" ]; then
   echo "[PASS] No AVC denials for fivenines"
 else
@@ -377,33 +474,187 @@ else
 fi
 
 # ---------------------------------------------------------------
-# Step 11: Test agent dry-run under SELinux
+# Step 11: The agent's dry run under Enforcing, as its unit starts it
 # ---------------------------------------------------------------
+# A dry run started by systemd as the packaged unit is (a dry run through sudo
+# would run as unconfined_t and say nothing of what systemd starts). On Rocky 9
+# the dry run reads the dnf state (_DRY_RUN_CONFIG carries `dnf`), and that
+# read runs dnf, rpm and `systemctl show` (#406): its dnf read must be whole,
+# with no AVC logged for the agent's domain. The domain is printed, not
+# required: the policy module does not confine the agent today (its types have
+# no file_type, so restorecon cannot label the binary, which keeps usr_t, and
+# systemd starts it as unconfined_service_t, #424). Should a later module
+# confine it, these checks hold it to the same dnf read.
 echo ""
-echo "=== Test 5: Agent dry-run under SELinux ==="
+echo "=== Test 5: The agent's dry run under Enforcing (dnf state) ==="
 
-# Create a mock TOKEN
-vm_sudo "sh -c 'mkdir -p /etc/fivenines_agent && echo -n test-token > /etc/fivenines_agent/TOKEN && chmod 600 /etc/fivenines_agent/TOKEN && chown root:root /etc/fivenines_agent/TOKEN'"
-
-# Try running the agent binary with --dry-run
-AGENT_BIN=$(vm_run "find /opt/fivenines -type f -name 'fivenines-agent-*' ! -name '*.so' | head -1")
-if [ -n "$AGENT_BIN" ]; then
-  DRYRUN_OUTPUT=$(vm_sudo "timeout 60 $AGENT_BIN --dry-run 2>&1" || true)
-  DRYRUN_EXIT=$?
-
-  # Check for new AVC denials after dry-run
-  AVC_AFTER=$(vm_sudo "ausearch -m AVC -ts recent 2>/dev/null | grep fivenines" || true)
-  if [ -z "$AVC_AFTER" ]; then
-    echo "[PASS] No AVC denials during dry-run"
-  else
-    echo "[WARN] AVC denials during dry-run:"
-    echo "$AVC_AFTER"
+cat > "$WORK_DIR/confined_dry_run.sh" << 'CONFINED'
+#!/bin/sh
+# As root in the VM: one dry run of the agent as a transient service, its
+# stdout in $1. Prints the domain the agent ran in and its exit status.
+set -u
+unit=fivenines-confined-dry-run
+out=$1
+rm -f "$out"
+systemctl reset-failed "$unit" > /dev/null 2>&1 || true
+systemd-run --unit="$unit" --wait --collect --quiet \
+  -p User=fivenines -p Group=fivenines -p SupplementaryGroups=systemd-journal \
+  -p PrivateTmp=true -p ProtectHome=read-only -p UMask=0077 \
+  -p Environment=LOG_LEVEL=debug -p Environment=PYTHONUNBUFFERED=1 \
+  -p RuntimeMaxSec=300 \
+  -p StandardOutput=truncate:"$out" -p StandardError=journal \
+  /opt/fivenines/fivenines_agent --dry-run &
+run_pid=$!
+# The main process is init_t until it executes the agent: read its label
+# until it is the agent's, or the run ends.
+label=""
+i=0
+while [ "$i" -lt 600 ] && kill -0 "$run_pid" 2> /dev/null; do
+  pid=$(systemctl show -p MainPID --value "$unit" 2> /dev/null || true)
+  if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+    seen=$(tr -d '\000' < "/proc/$pid/attr/current" 2> /dev/null || true)
+    [ -n "$seen" ] && label=$seen
+    case "$label" in *:fivenines_agent_t:*) break ;; esac
   fi
+  sleep 0.1
+  i=$((i + 1))
+done
+status=0
+wait "$run_pid" || status=$?
+echo "domain=$label"
+echo "exit=$status"
+CONFINED
 
-  # Check what domain the process ran as
-  echo "  Agent process context during run would be fivenines_agent_t (if started via systemd)"
+cat > "$WORK_DIR/check_dnf_state.py" << 'CHECKER'
+"""Reads the dry run's debug payload dump and checks its dnf state: every
+part of it read through dnf, rpm or systemctl must be there."""
+import json
+import sys
+
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+offset = 0
+for line in text.splitlines(True):
+    if line.startswith("[DEBUG]") and line.rstrip("\n").endswith("] {"):
+        offset += len(line.rstrip("\n")) - 1
+        break
+    offset += len(line)
+else:
+    sys.exit("PROBLEM: no payload dump in the dry run's output")
+# raw_decode stops at the payload's closing brace, whatever a worker thread
+# printed right after it.
+data = json.JSONDecoder().raw_decode(text, offset)[0]
+state = data.get("apt_state")
+summary = dict(state or {})
+summary.pop("repositories", None)
+print("apt_state (repositories left out): " + json.dumps(summary)[:3000])
+problems = []
+if not isinstance(state, dict) or state.get("status") != "ok":
+    problems.append("the dnf read is not ok")
+    state = {}
+if state.get("manager") != "dnf":
+    problems.append("not a dnf read")
+repositories = state.get("repositories") or []
+print("repositories: " + json.dumps(
+    [{k: r.get(k) for k in ("id", "loaded", "has_metadata", "release_package")}
+     for r in repositories]))
+if not repositories:
+    problems.append("no repository (dnf repolist)")
+truncated = state.get("truncated") or {}
+for part in ("repositories", "repo_errors", "excluded", "reboot_pkgs"):
+    if truncated.get(part) is not False:
+        # dnf 4 leaves out, without a word, a .repo file it cannot read.
+        problems.append("truncated.%s is not false" % part)
+for r in repositories:
+    if r.get("loaded") is not True or r.get("has_metadata") is not True:
+        problems.append("repository %s not loaded from the cache (dnf -C)" % r.get("id"))
+    if not r.get("release_package"):
+        problems.append("repository %s without its package (rpm -qf)" % r.get("id"))
+    if not r.get("releasever"):
+        problems.append(
+            "repository %s without its releasever (rpm -q --whatprovides)" % r.get("id"))
+kernel = (state.get("reboot") or {}).get("kernel") or {}
+if not (kernel.get("owner") or {}).get("evr"):
+    problems.append("no kernel owner (rpm -qf)")
+if not kernel.get("installed"):
+    problems.append("no installed kernel (rpm -qa)")
+if kernel.get("installed_truncated") is not False:
+    problems.append("reboot.kernel.installed_truncated is not false")
+periodic = state.get("periodic") or {}
+if periodic.get("timer_unit_file_state") is None:
+    problems.append("no dnf-makecache.timer state (systemctl show)")
+if periodic.get("service_result") is None:
+    problems.append("no dnf-makecache.service result (systemctl show)")
+# boot_age_s has a /proc fallback, so it does not prove its systemctl show ran;
+# the timer and service reads above are the same command.
+if periodic.get("boot_age_s") is None:
+    problems.append("no boot time")
+if state.get("excluded") is None:
+    problems.append("excluded null (dnf.conf, versionlock)")
+if state.get("repo_errors") is None:
+    problems.append("repo_errors null (/var/log/dnf.log)")
+for p in problems:
+    print("PROBLEM: " + p)
+sys.exit(1 if problems else 0)
+CHECKER
+
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/confined_dry_run.sh" "$WORK_DIR/check_dnf_state.py" testuser@127.0.0.1:/tmp/
+
+# An empty audit search proves nothing unless the audit daemon records (the
+# search helper also requires its canary event to be found in the log).
+if vm_sudo "getenforce" | grep -qx Enforcing; then
+  echo "[PASS] SELinux is Enforcing"
 else
-  echo "[SKIP] Agent binary not found for this architecture"
+  echo "[FAIL] SELinux is not Enforcing"
+  exit 1
+fi
+if vm_sudo "systemctl is-active auditd" > /dev/null && vm_sudo "auditctl -s" | grep -qx 'enabled 1'; then
+  echo "[PASS] The audit daemon records"
+else
+  echo "[FAIL] The audit daemon does not record: an AVC search would find nothing"
+  exit 1
+fi
+
+CONFINED_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
+CONFINED_RUN=$(vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-confined.out" 2>&1 || true)
+echo "$CONFINED_RUN"
+CONFINED_OK=true
+AGENT_DOMAIN=$(echo "$CONFINED_RUN" | sed -n 's/^domain=[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+if [ -n "$AGENT_DOMAIN" ]; then
+  echo "[INFO] The agent ran as $AGENT_DOMAIN (unconfined_service_t while the module does not confine it, #424)"
+else
+  echo "[FAIL] The agent's domain was not read"
+  CONFINED_OK=false
+fi
+if echo "$CONFINED_RUN" | grep -q '^exit=0$'; then
+  echo "[PASS] The dry run exited 0"
+else
+  echo "[FAIL] The dry run failed"
+  vm_sudo "tail -40 /var/tmp/fivenines-confined.out" || true
+  CONFINED_OK=false
+fi
+if vm_sudo "python3 /tmp/check_dnf_state.py /var/tmp/fivenines-confined.out"; then
+  echo "[PASS] The dnf state reads whole under Enforcing"
+else
+  echo "[FAIL] The dnf state does not read whole under Enforcing"
+  CONFINED_OK=false
+fi
+# Every denial since the run started, not only those the agent's process
+# names: no attribution is complete (a child in another domain behind a
+# fork, a denial dbus-broker or systemd reports with its own pid), and the
+# VM runs nothing else meanwhile.
+if ! AVC_CONFINED=$(vm_sudo "sh /tmp/avc_search.sh . $CONFINED_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  CONFINED_OK=false
+elif [ -z "$AVC_CONFINED" ]; then
+  echo "[PASS] No AVC denial during the dry run"
+else
+  echo "[FAIL] AVC denials during the dry run:"
+  echo "$AVC_CONFINED"
+  CONFINED_OK=false
+fi
+if [ "$CONFINED_OK" != true ]; then
+  exit 1
 fi
 
 # ---------------------------------------------------------------
@@ -453,8 +704,8 @@ fi
 # ---------------------------------------------------------------
 # ci/test-updater-real.sh in the VM: the full setup (policy module
 # included), an update A->B, a forced rollback, a manual update through the
-# updater and the uninstall, the agent confined as fivenines_agent_t, then no
-# AVC denial for the agent.
+# updater and the uninstall, then no AVC denial for the agent (which runs as
+# unconfined_service_t while the policy module does not confine it, #424).
 echo ""
 echo "=== Test 7: The updater under SELinux Enforcing ==="
 UPDATER_SRC="$WORK_DIR/updater-src"
@@ -468,17 +719,24 @@ tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/updater-src.tar.gz" testuser@127.0.0.1:/tmp/updater-src.tar.gz
 vm_sudo "sh -c 'rm -rf /tmp/updater-src && mkdir /tmp/updater-src && tar -xzf /tmp/updater-src.tar.gz -C /tmp/updater-src'"
-UPDATER_TS=$(vm_sudo "date +%H:%M:%S")
+UPDATER_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz"; then
   echo "[PASS] The updater under SELinux Enforcing"
 else
   echo "[FAIL] The updater under SELinux Enforcing"
-  vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null" || true
+  vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS" || true
   exit 1
 fi
-AVC_UPDATER=$(vm_sudo "ausearch -m AVC -ts $UPDATER_TS 2>/dev/null | grep fivenines" || true)
-if [ -z "$AVC_UPDATER" ]; then
-  echo "[PASS] No AVC denials for the agent during the updates"
+# Every AVC since the updates started, not only those naming the agent: a
+# child of the updater or of an installer can be denied on a file of
+# another type, in another domain. The VM runs nothing else meanwhile (the
+# 1434 AVCs of that window, once it was read, were all the #424 denial the
+# helper counts).
+if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+elif [ -z "$AVC_UPDATER" ]; then
+  echo "[PASS] No AVC denial during the updates"
 else
   echo "[FAIL] AVC denials during the updates:"
   echo "$AVC_UPDATER"

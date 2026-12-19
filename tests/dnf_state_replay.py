@@ -106,7 +106,8 @@ def fake_fetch(scenario_dir, inputs):
         if "error" in spec:
             raise apt_state.CheckFailure(spec["error"])
         body = _read(scenario_dir, spec["body_file"]) if "body_file" in spec else b""
-        return spec["status"], dict(spec.get("headers", {})), body
+        # A recorded body is whole: the fetch read it to its end.
+        return spec["status"], dict(spec.get("headers", {})), body, True
 
     return fetch
 
