@@ -8,8 +8,13 @@ instead of creating a duplicate host (see fivenines_server #354).
 Resolution order:
 
     CONFIG_DIR/MACHINE_ID holds a valid UUID  ->  reuse it
+    CONFIG_DIR/MACHINE_ID cannot be read      ->  return None
     otherwise                                 ->  generate a uuid4, persist it
     cannot persist                            ->  return None
+
+A file that exists but cannot be read is never replaced: the id is written
+through a rename, which needs only the directory, so regenerating there would
+give the host a new identity.
 
 Returning None is deliberate: an agent that cannot persist a stable id sends
 no machine_id, and the server falls back to creating a new host per
@@ -26,6 +31,9 @@ from fivenines_agent.state_file import replace_file
 
 MACHINE_ID_FILENAME = "MACHINE_ID"
 
+# _read_persisted_id's answer for a file that exists but cannot be read.
+UNREADABLE = object()
+
 
 def _valid_uuid(value):
     """True when value is a well-formed UUID string."""
@@ -37,7 +45,11 @@ def _valid_uuid(value):
 
 
 def _read_persisted_id(path):
-    """Return the persisted machine id when the file holds a valid UUID."""
+    """Return the persisted machine id when the file holds a valid UUID.
+
+    None when there is none (missing or invalid), UNREADABLE when the file
+    cannot be read.
+    """
     try:
         with open(path, "r") as f:
             content = f.read().strip()
@@ -45,7 +57,7 @@ def _read_persisted_id(path):
         return None
     except OSError as e:
         log(f"Could not read machine id file {path}: {e}", "error")
-        return None
+        return UNREADABLE
 
     if _valid_uuid(content):
         return content
@@ -83,6 +95,9 @@ def get_machine_id():
         path = os.path.join(config_dir(), MACHINE_ID_FILENAME)
 
         persisted = _read_persisted_id(path)
+        if persisted is UNREADABLE:
+            log("Sending no machine_id this run.", "warn")
+            return None
         if persisted is not None:
             log("machine_id resolved from persisted file", "info")
             return persisted

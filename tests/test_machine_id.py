@@ -9,6 +9,7 @@ import pytest
 
 from fivenines_agent.machine_id import (
     MACHINE_ID_FILENAME,
+    UNREADABLE,
     _persist_id,
     _read_persisted_id,
     _valid_uuid,
@@ -55,12 +56,12 @@ def test_read_persisted_id_returns_none_when_corrupt(tmp_path):
     assert _read_persisted_id(str(path)) is None
 
 
-def test_read_persisted_id_returns_none_on_os_error(tmp_path):
+def test_read_persisted_id_reports_an_unreadable_file(tmp_path):
     # A directory where a file is expected raises IsADirectoryError, an
     # OSError that is not FileNotFoundError -- exercises the OSError branch.
     path = tmp_path / MACHINE_ID_FILENAME
     path.mkdir()
-    assert _read_persisted_id(str(path)) is None
+    assert _read_persisted_id(str(path)) is UNREADABLE
 
 
 # --- _persist_id -----------------------------------------------------------
@@ -127,3 +128,23 @@ def test_get_machine_id_never_raises():
         side_effect=RuntimeError("unexpected"),
     ):
         assert get_machine_id() is None
+
+
+def test_get_machine_id_never_replaces_an_id_it_cannot_read(tmp_path):
+    # A MACHINE_ID the agent cannot read (a mode or an ACL an operator set)
+    # is not a missing one: the id is written through a rename now, which
+    # needs only the directory, so regenerating would replace the host's
+    # identity with a new one. No machine_id is sent instead.
+    existing = str(uuid.uuid4())
+    path = tmp_path / MACHINE_ID_FILENAME
+    path.write_text(existing)
+    with patch(
+        "fivenines_agent.machine_id.config_dir", return_value=str(tmp_path)
+    ), patch(
+        "fivenines_agent.machine_id.open",
+        side_effect=PermissionError(13, "Permission denied"),
+        create=True,
+    ):
+        assert get_machine_id() is None
+    assert path.read_text() == existing
+    assert sorted(os.listdir(str(tmp_path))) == [MACHINE_ID_FILENAME]
