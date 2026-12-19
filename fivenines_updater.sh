@@ -961,8 +961,12 @@ agent_read() {
 agent_process_of() {
     valid_uint "$1" || return 1
     [ "$(LC_ALL=C stat -c '%u' "/proc/$1" 2> /dev/null)" = "$AGENT_UID" ] || return 1
-    case "$(readlink "/proc/$1/exe" 2> /dev/null)" in
-        "${RELEASES_DIR}/${2}/"*) return 0 ;;
+    apo_exe=$(readlink "/proc/$1/exe" 2> /dev/null) || return 1
+    # The kernel writes the path resolved: through an install directory
+    # that is a link to another volume (#399), the release directory's own.
+    apo_dir=$(cd "${RELEASES_DIR}/${2}" 2> /dev/null && pwd -P) || return 1
+    case "$apo_exe" in
+        "${apo_dir}/"*) return 0 ;;
     esac
     return 1
 }
@@ -1964,18 +1968,8 @@ finish_commit() {
 " || return 1
         install_updater_units "$fc_rel" || return 1
     fi
-    # The installers' record of the release (refuse_older_release), only
-    # for a release checked against the signed manifest: a tarball an
-    # installer handed over without its version (a pinned digest, a custom
-    # URL) names its version itself, and the record is removed, as the
-    # installers' record_release_version does.
-    if [ "$J_SIGNED" = "0" ]; then
-        rm -f "${INSTALL_DIR}/release_version"
-    else
-        (umask 022 && printf '%s\n' "$J_TARGET" > "${INSTALL_DIR}/release_version.fivenines-new" \
-            && mv -f "${INSTALL_DIR}/release_version.fivenines-new" "${INSTALL_DIR}/release_version") \
-            || true
-    fi
+    write_release_record \
+        || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
     # An installer's switch (--no-service) leaves the previous agent running
     # until the installer restarts the service: its tree stays until the
     # next commit.
@@ -2842,6 +2836,9 @@ install_tarball() {
             write_status
             return 1
         fi
+        # The installers' record too: a re-run repairs a damaged one.
+        write_release_record \
+            || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
         close_install_journal
         write_status
         return 0
@@ -2860,6 +2857,30 @@ install_tarball() {
     fi
     write_status
     return "$it_rc"
+}
+
+# The installers' record of the release (refuse_older_release), written as
+# their record_release_version writes it, only for a release checked
+# against the signed manifest: a tarball an installer handed over without
+# its version (a pinned digest, a custom URL) names its version itself, and
+# the record is removed. A write that fails keeps the previous record; a
+# directory at its name is refused, never moved into.
+write_release_record() {
+    if [ "$J_SIGNED" = "0" ]; then
+        rm -f "${INSTALL_DIR}/release_version"
+        return
+    fi
+    wrr_tmp="${INSTALL_DIR}/release_version.fivenines-new"
+    rm -f "$wrr_tmp" || return 1
+    if [ -d "${INSTALL_DIR}/release_version" ]; then
+        return 1
+    fi
+    if (umask 022 && set -C && printf '%s\n' "$J_TARGET" > "$wrr_tmp") 2> /dev/null \
+        && mv -f "$wrr_tmp" "${INSTALL_DIR}/release_version"; then
+        return 0
+    fi
+    rm -f "$wrr_tmp"
+    return 1
 }
 
 # The installer's own journal entry, closed. fivenines_update.sh starts the

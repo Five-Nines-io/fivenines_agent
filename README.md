@@ -103,14 +103,17 @@ deleted as that account, never by root. The system uninstaller removes
 (a small root file system), provided only root can change where it leads:
 the link, every directory above it, and every directory above the
 directory it names must be `root`'s and writable by no one else (`find`
-must be installed to check this). The installer then makes that directory
+must be installed to check this), and that directory may not be `/`, the
+directory holding the link or one above it, nor a shared one such as `/tmp`
+(sticky or writable by everyone). The installer then makes that directory
 and the link `root`'s too. Any other link is refused, and nothing is
 changed; replace it with a bind mount (`mount --bind /data/fivenines
 /opt/fivenines`, with its `/etc/fstab` line) or move the installation. On an
 SELinux host the directory the link names needs the agent's file contexts:
 `semanage fcontext -a -e /opt/fivenines /data/fivenines`, then
-`restorecon -R /data/fivenines`. The uninstaller removes what that
-directory holds and the link, and leaves the directory itself. Only the config
+`restorecon -R /data/fivenines`. The uninstaller removes the agent's files
+from that directory (its releases, the launcher, the release record) and
+the link, and leaves the directory itself and anything else you keep in it. Only the config
 directory, `/etc/fivenines_agent` (`fivenines:fivenines 0750`), is the
 agent's to write. A file you place in the home directory for the agent, such
 as a `~/.pgpass`, is written with `sudo`, then given to `fivenines` with mode

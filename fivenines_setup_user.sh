@@ -547,8 +547,20 @@ release_version_older() {
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || { [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; }; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
+    fi
+    # No record means never recorded only where its absence can be seen:
+    # the nearest directory above it that exists must be searchable (a 0750
+    # install directory hides its record from another account).
+    if [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; then
+        ror_dir=$(dirname -- "$ror_record")
+        while [ ! -d "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
+            ror_dir=$(dirname -- "$ror_dir")
+        done
+        if [ -x "$ror_dir" ]; then
+            return 0
+        fi
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
@@ -614,8 +626,11 @@ record_release_version() {
         rm -f "$1"
         return
     fi
+    if [ -d "$1" ]; then
+        return 1
+    fi
     if (umask 022 && set -C && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$rrv_tmp") 2>/dev/null \
-        && mv -f -T "$rrv_tmp" "$1"; then
+        && mv -f "$rrv_tmp" "$1"; then
         return 0
     fi
     rm -f "$rrv_tmp"

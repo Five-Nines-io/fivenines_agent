@@ -474,8 +474,20 @@ release_version_older() {
 refuse_older_release() {
     ror_record="$1"
     ror_owner="${2:-}"
-    if [ -z "${AGENT_RELEASE_VERSION:-}" ] || { [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; }; then
+    if [ -z "${AGENT_RELEASE_VERSION:-}" ]; then
         return 0
+    fi
+    # No record means never recorded only where its absence can be seen:
+    # the nearest directory above it that exists must be searchable (a 0750
+    # install directory hides its record from another account).
+    if [ ! -e "$ror_record" ] && [ ! -L "$ror_record" ]; then
+        ror_dir=$(dirname -- "$ror_record")
+        while [ ! -d "$ror_dir" ] && [ "$ror_dir" != "/" ] && [ "$ror_dir" != "." ]; do
+            ror_dir=$(dirname -- "$ror_dir")
+        done
+        if [ -x "$ror_dir" ]; then
+            return 0
+        fi
     fi
     if [ "$ror_owner" = "root" ]; then
         # stat, not find: some minimal images (rockylinux:8) have no findutils.
@@ -541,8 +553,11 @@ record_release_version() {
         rm -f "$1"
         return
     fi
+    if [ -d "$1" ]; then
+        return 1
+    fi
     if (umask 022 && set -C && printf '%s\n' "$AGENT_RELEASE_VERSION" > "$rrv_tmp") 2>/dev/null \
-        && mv -f -T "$rrv_tmp" "$1"; then
+        && mv -f "$rrv_tmp" "$1"; then
         return 0
     fi
     rm -f "$rrv_tmp"
@@ -813,8 +828,24 @@ linked_dir_target() {
     if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
         return 1
     fi
-    root_only_chain "$(dirname "$ldt_link")" || return 1
-    root_only_chain "$(dirname "$ldt_target")" || return 1
+    # The directory as the kernel resolves it ("." and ".." gone): never /,
+    # the directory holding the link or one of its ancestors, nor a
+    # directory others can write or a sticky one (/tmp), which the claim
+    # would make root's 0755.
+    ldt_target=$(cd -P -- "$ldt_target" 2>/dev/null && pwd -P) || return 1
+    ldt_parent=$(cd -P -- "$(dirname -- "$ldt_link")" 2>/dev/null && pwd -P) || return 1
+    case "$ldt_target" in
+        / | "") return 1 ;;
+    esac
+    case "${ldt_parent%/}/" in
+        "${ldt_target}/"*) return 1 ;;
+    esac
+    if [ -n "$(find "$ldt_target" -prune \( -perm -002 -o -perm -1000 \) -print 2>/dev/null)" ] \
+        || ! find "$ldt_target" -prune > /dev/null 2>&1; then
+        return 1
+    fi
+    root_only_chain "$ldt_parent" || return 1
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
     printf '%s\n' "$ldt_target"
 }
 
@@ -2377,29 +2408,6 @@ put_back_previous_definition() {
   return 1
 }
 
-# The fivenines account's home of the earliest releases (LEGACY_HOME, set
-# when this run changed it to /opt/fivenines): put back while the previous
-# agent may still need it, every path that starts it again; once the new
-# agent is in place, kept in LEGACY_HOME_LEFT for remove_legacy_home.
-LEGACY_HOME=""
-LEGACY_HOME_LEFT=""
-put_back_legacy_home() {
-  if [ -n "$LEGACY_HOME" ]; then
-    usermod -d "$LEGACY_HOME" fivenines > /dev/null 2>&1 \
-      || print_warning "Could not put the fivenines account's home back to ${LEGACY_HOME}."
-    LEGACY_HOME=""
-  fi
-}
-
-# Once the new agent runs: the earlier home, as its owner (remove_as_owner).
-remove_legacy_home() {
-  if [ -n "$LEGACY_HOME_LEFT" ] && { [ -e "$LEGACY_HOME_LEFT" ] || [ -L "$LEGACY_HOME_LEFT" ]; }; then
-    remove_as_owner "$LEGACY_HOME_LEFT" \
-      || print_warning "Could not remove all of ${LEGACY_HOME_LEFT}, the fivenines account's earlier home: what is left can be removed by hand."
-  fi
-  LEGACY_HOME_LEFT=""
-}
-
 # Start the agent again on what is installed, and stop with $1: a failure
 # after the stop below that left the previous agent in place must not leave
 # the host unmonitored.
@@ -2408,8 +2416,6 @@ restart_agent_and_exit() {
   # agent before printing anything: a write to a closed output (a tee the
   # Ctrl-C ended, a dropped ssh session) must not stop it first.
   trap '' INT TERM HUP PIPE
-  # The account's earlier home back, when the previous agent runs from it.
-  put_back_legacy_home
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     # The previous definition back first.
     restart_definition_kept=1
@@ -2463,9 +2469,6 @@ undo_updater_handoff() {
 # service definition is the updater's to put back.
 updater_interrupted() {
   trap '' INT TERM HUP PIPE
-  # Safe whichever agent the updater leaves: the new one does not use its
-  # home, and /home/fivenines stays for the next update to remove.
-  put_back_legacy_home
   if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     start_updater_units > /dev/null 2>&1 || true
     if ! agent_is_running; then
@@ -2504,23 +2507,13 @@ else
   print_warning "Skipping service stop (test mode)"
 fi
 
-# The account's home of the earliest releases, /home/fivenines (#404): it
-# becomes /opt/fivenines, where this release installs, but nothing is moved
-# there. The previous agent runs from /home/fivenines, under a definition
-# naming it, and every failure below starts it again from there, the home
-# put back first (restart_agent_and_exit); /home/fivenines is removed, as
-# its owner, only once the new agent runs (remove_legacy_home). Moving the
-# home with its files (usermod's -m) before anything was installed left a
-# failed update starting the previous agent from files no longer where its
-# definition said. Not fatal: the agent does not use its home.
-if [ "$(getent passwd fivenines | cut -d: -f6)" = "/home/fivenines" ]; then
-        if usermod -d /opt/fivenines fivenines; then
-                LEGACY_HOME=/home/fivenines
-                print_success "The fivenines account's home is now /opt/fivenines (/home/fivenines is removed once the new agent runs)."
-        else
-                print_warning "Could not change the fivenines account's home: it stays /home/fivenines."
-        fi
-fi
+# The account's home of the earliest releases, /home/fivenines, is left
+# as it is (#404): the agent runs from /opt/fivenines whatever its home, and
+# a file the operator put there for it (a ~/.pgpass) stays where it reads
+# it (ProtectHome=read-only reads). The uninstaller removes it. Moving it
+# (usermod -m) before anything was installed left a failed update starting
+# the previous agent from files no longer where its definition said, and
+# refused a host where /opt/fivenines already existed.
 
 # The previous tree (and an old single-binary install at the launcher's
 # name) goes, the new one is root's, and the launcher at a fixed path for the
@@ -2535,7 +2528,7 @@ claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit "Could not prepare $I
 # restart it makes, never under --no-service (test mode). Its restart after a
 # real switch rewrites it again, which changes nothing.
 write_pve_ceph_conf /etc/pve/ceph.conf /etc/fivenines_agent fivenines \
-  || { put_back_legacy_home; exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."; }
+  || exit_with_error "Could not give /etc/fivenines_agent back to the fivenines account. The agent is stopped: run chown fivenines:fivenines /etc/fivenines_agent and chmod 750 /etc/fivenines_agent, then re-run this update."
 
 # The updater the release carries installs it (install_updater_files): 2 is
 # a release or a host without one, installed below as before.
@@ -2612,8 +2605,6 @@ if [ "$UPDATER_RC" = "0" ]; then
   fi
   # The new agent runs: an interrupt from here only starts it again.
   PREVIOUS_DEFINITION=""
-  LEGACY_HOME_LEFT="$LEGACY_HOME"
-  LEGACY_HOME=""
   trap 'restart_agent_and_exit "The update was interrupted: the new agent is in place."' INT TERM HUP
   rm -f "$TARBALL_PATH" "${INSTALL_DIR}/run_agent.sh"
   if [ -n "${IUF_LEGACY:-}" ]; then
@@ -2628,7 +2619,6 @@ if [ "$UPDATER_RC" = "0" ]; then
     fi
   fi
   trap - INT TERM HUP
-  remove_legacy_home
   echo ""
   printf '%b\n' "${BLUE}===============================================================${NC}"
   printf '%b\n' "${BLUE}  Update Complete!${NC}"
@@ -2664,10 +2654,8 @@ if [ "$tree_rc" = "0" ]; then
     restorecon -Rv "$AGENT_DIR" 2>/dev/null || true
   fi
   # The new agent is in place: an interrupt from here starts it under the
-  # new definition, the previous one no longer applies, nor the earlier home.
+  # new definition, the previous one no longer applies.
   PREVIOUS_DEFINITION=""
-  LEGACY_HOME_LEFT="$LEGACY_HOME"
-  LEGACY_HOME=""
   trap 'restart_agent_and_exit "The update was interrupted: the new agent is in place."' INT TERM HUP
 else
   trap 'restart_agent_and_exit "The update was interrupted: the previous agent was left in place."' INT TERM HUP
@@ -2750,10 +2738,8 @@ fi
 trap - INT TERM HUP
 # The previous tree only now, the agent running again: removed as its owner,
 # which can wait on a stalled file system (remove_as_owner); an interrupt
-# then leaves it in its holder, nothing else. The same for the account's
-# earlier home.
+# then leaves it in its holder, nothing else.
 remove_previous_agent_tree
-remove_legacy_home
 
 echo ""
 printf '%b\n' "${BLUE}===============================================================${NC}"

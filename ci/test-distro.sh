@@ -497,8 +497,8 @@ rm -rf "$LINK_DECOY_FILE" "$LINK_DECOY_DIR"
 # /opt/fivenines a link to a directory elsewhere, the link the account's as
 # an earlier release's chown -R left it: an update takes the directory and
 # the link back for root and installs through it. Then, with the account's
-# home set back to /home/fivenines, an update makes /opt/fivenines its home
-# and removes /home/fivenines once the new agent is in place.
+# home set back to /home/fivenines, an update installs and leaves that home,
+# and what the operator put in it, as they were.
 echo ""
 echo "=== Test 6c: Linked install directory and the earliest home ==="
 
@@ -566,18 +566,22 @@ elif [ -e /home/fivenines ] || [ -L /home/fivenines ]; then
 else
   mkdir -p /home/fivenines/.local/bin
   : > /home/fivenines/.local/bin/fivenines_agent
+  printf 'localhost:5432:*:fivenines:secret\n' > /home/fivenines/.pgpass
+  chmod 600 /home/fivenines/.pgpass
   chown -R fivenines:fivenines /home/fivenines
   usermod -d /home/fivenines fivenines
   make_tarball
   if ! timeout 120 sh "${SCRIPTS_DIR}/fivenines_update.sh" > "${OUTPUT_DIR}/legacy_home_output" 2>&1; then
     record_result "earliest-home" "FAIL" "update failed"
     cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
-  elif [ "$(getent passwd fivenines | cut -d: -f6)" != "$INSTALL_DIR" ] || [ -e /home/fivenines ] \
+  elif [ "$(getent passwd fivenines | cut -d: -f6)" != /home/fivenines ] \
+    || [ ! -f /home/fivenines/.pgpass ] || [ ! -e /home/fivenines/.local/bin/fivenines_agent ] \
+    || [ "$(stat -c '%U' /home/fivenines/.pgpass)" != fivenines ] \
     || ! launcher_target_ok; then
     record_result "earliest-home" "FAIL" "home $(getent passwd fivenines | cut -d: -f6), /home/fivenines $([ -e /home/fivenines ] && echo left || echo removed)"
     cat "${OUTPUT_DIR}/legacy_home_output" 2>/dev/null || true
   else
-    record_result "earliest-home" "PASS" "home moved to $INSTALL_DIR, the earlier one removed"
+    record_result "earliest-home" "PASS" "installed, the earlier home and its files left as they were"
   fi
   rm -rf /home/fivenines
   usermod -d "$INSTALL_DIR" fivenines 2> /dev/null || true
@@ -669,9 +673,10 @@ echo "=== Test 8: System uninstall ==="
 # Run as root with no sudo, as on a minimal image (#302): a sudo that fails
 # comes first on PATH. The uninstaller runs as root and needs none, and must
 # remove the configuration (its TOKEN) and the account, or say it did not.
-# /opt/fivenines is a link to another volume here (#399), holding a dotfile
-# and a directory of the account's: what it names is emptied, the directory
-# itself left, and the link removed.
+# /opt/fivenines is a link to another volume here (#399), also holding a
+# dotfile and a directory of the account's that are no part of the
+# installation: the installation's entries go, the directory and those two
+# are left, and the link removed.
 NO_SUDO_DIR=$(mktemp -d)
 printf '#!/bin/sh\necho "sudo: not found" >&2\nexit 127\n' > "$NO_SUDO_DIR/sudo"
 chmod 755 "$NO_SUDO_DIR/sudo"
@@ -690,10 +695,11 @@ if PATH="$NO_SUDO_DIR:$PATH" timeout 120 sh "${SCRIPTS_DIR}/fivenines_uninstall.
   # Verify cleanup
   if [ ! -e "/etc/fivenines_agent" ] && [ ! -e "/opt/fivenines" ] && [ ! -L "/opt/fivenines" ] \
     && ! id fivenines > /dev/null 2>&1 \
-    && { [ -z "$UNINSTALL_VOL" ] || { [ -d "$UNINSTALL_VOL" ] && [ -z "$(ls -A "$UNINSTALL_VOL")" ]; }; }; then
+    && { [ -z "$UNINSTALL_VOL" ] || { [ -d "$UNINSTALL_VOL" ] \
+      && [ "$(find "$UNINSTALL_VOL" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort | tr '\n' ' ')" = ".hidden account-dir " ]; }; }; then
     record_result "system-uninstall" "PASS" "cleaned up, without sudo"
   else
-    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines, the fivenines user or what ${UNINSTALL_VOL:-the link} held left behind"
+    record_result "system-uninstall" "FAIL" "/etc/fivenines_agent, /opt/fivenines, the fivenines user or the installation in ${UNINSTALL_VOL:-the link} left behind, or the operator's files removed"
     if [ -n "$UNINSTALL_VOL" ]; then ls -lA "$UNINSTALL_VOL" 2>/dev/null || true; fi
     echo "--- uninstall output ---"
     cat "${OUTPUT_DIR}/uninstall_output" 2>/dev/null || true

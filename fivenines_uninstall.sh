@@ -259,8 +259,24 @@ linked_dir_target() {
     if [ -L "$ldt_target" ] || [ ! -d "$ldt_target" ]; then
         return 1
     fi
-    root_only_chain "$(dirname "$ldt_link")" || return 1
-    root_only_chain "$(dirname "$ldt_target")" || return 1
+    # The directory as the kernel resolves it ("." and ".." gone): never /,
+    # the directory holding the link or one of its ancestors, nor a
+    # directory others can write or a sticky one (/tmp), which the claim
+    # would make root's 0755.
+    ldt_target=$(cd -P -- "$ldt_target" 2>/dev/null && pwd -P) || return 1
+    ldt_parent=$(cd -P -- "$(dirname -- "$ldt_link")" 2>/dev/null && pwd -P) || return 1
+    case "$ldt_target" in
+        / | "") return 1 ;;
+    esac
+    case "${ldt_parent%/}/" in
+        "${ldt_target}/"*) return 1 ;;
+    esac
+    if [ -n "$(find "$ldt_target" -prune \( -perm -002 -o -perm -1000 \) -print 2>/dev/null)" ] \
+        || ! find "$ldt_target" -prune > /dev/null 2>&1; then
+        return 1
+    fi
+    root_only_chain "$ldt_parent" || return 1
+    root_only_chain "$(dirname -- "$ldt_target")" || return 1
     printf '%s\n' "$ldt_target"
 }
 
@@ -442,21 +458,38 @@ fi
 # without -r / --remove-home: userdel -r and deluser --remove-home walk the
 # home as root by name, whoever owns it, so a home this could not remove
 # (or one of an earlier layout, still the account's) would be walked as root.
-# A link there (an installation moved to another volume, #399): what it
-# names is emptied, by the installers' rule (linked_dir_target), made root's
-# alone first so no other account can swap an entry while it is removed; the
-# directory itself, the operator's, is left. A link root cannot follow safely
-# goes alone, and what it names is left, said.
+# A link there (an installation moved to another volume, #399): in what it
+# names, accepted by the installers' rule (linked_dir_target) and made
+# root's alone first so no other account can swap an entry while it is
+# removed, only the installation's own entries go (the releases, the
+# launcher, the trees of earlier releases, the release record, what an
+# interrupted install left); the directory itself and anything else in it,
+# the operator's, are left, said. A link root cannot follow safely goes
+# alone, and what it names is left, said.
 if [ -L /opt/fivenines ]; then
   if OPT_TARGET=$(linked_dir_target /opt/fivenines); then
-    echo "Removing what /opt/fivenines (a link to ${OPT_TARGET}) holds..."
+    echo "Removing the agent's files from ${OPT_TARGET} (/opt/fivenines is a link to it)..."
     if chown 0:0 "$OPT_TARGET" && chmod 755 "$OPT_TARGET"; then
-      for opt_entry in "$OPT_TARGET"/* "$OPT_TARGET"/.[!.]* "$OPT_TARGET"/..?*; do
+      for opt_entry in "$OPT_TARGET"/releases "$OPT_TARGET"/fivenines_agent \
+        "$OPT_TARGET"/fivenines_agent.legacy "$OPT_TARGET"/fivenines-agent-linux-* \
+        "$OPT_TARGET"/fivenines-agent-alpine-* "$OPT_TARGET"/release_version \
+        "$OPT_TARGET"/release_version.fivenines-new "$OPT_TARGET"/run_agent.sh \
+        "$OPT_TARGET"/.fivenines-old.* "$OPT_TARGET"/.fivenines-new.*; do
         if [ -e "$opt_entry" ] || [ -L "$opt_entry" ]; then
           remove_as_owner "$opt_entry" || step_failed "could not remove all of ${opt_entry}."
         fi
       done
-      echo "${OPT_TARGET} itself is left in place (the link named it)."
+      opt_left=""
+      for opt_entry in "$OPT_TARGET"/* "$OPT_TARGET"/.[!.]* "$OPT_TARGET"/..?*; do
+        if [ -e "$opt_entry" ] || [ -L "$opt_entry" ]; then
+          opt_left="${opt_left} ${opt_entry##*/}"
+        fi
+      done
+      if [ -n "$opt_left" ]; then
+        echo "${OPT_TARGET} itself is left in place, with what else it holds:${opt_left}"
+      else
+        echo "${OPT_TARGET} itself is left in place (the link named it), empty."
+      fi
     else
       step_failed "could not make ${OPT_TARGET} root's alone: it was left as it was."
     fi
