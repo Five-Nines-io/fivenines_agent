@@ -872,10 +872,15 @@ function Initialize-AgentDirectoryType {
         }
 
         // Writes owner (when given) and dacl through the handle: this object
-        // only, nothing propagated.
+        // only, nothing propagated. A protected DACL is written with
+        // SE_DACL_AUTO_INHERIT_REQ, as the Win32 ACL functions do: without it the
+        // object loses SE_DACL_AUTO_INHERITED, and what is created in it
+        // later gets its ACEs as explicit ones (measured). On an unprotected
+        // DACL that bit would keep the object's previous inherited ACEs
+        // instead of dacl's, so it is left out there.
         static void Write(SafeHandle handle, SecurityIdentifier owner, RawAcl dacl, bool protect, string what) {
             ControlFlags flags = ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclAutoInherited;
-            if (protect) { flags |= ControlFlags.DiscretionaryAclProtected; }
+            if (protect) { flags |= ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInheritRequired; }
             RawSecurityDescriptor descriptor = new RawSecurityDescriptor(flags, owner, null, null, dacl);
             byte[] binary = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(binary, 0);
@@ -1119,6 +1124,10 @@ function Initialize-AgentDirectoryType {
                     if (outcome.Refusal != null) { return outcome; }
                     RawAcl dacl = descriptor.DiscretionaryAcl;
                     SecurityIdentifier owner = null;
+                    // A DACL without SE_DACL_AUTO_INHERITED (the directory
+                    // just created, or one an earlier tool wrote that way)
+                    // is written again, unchanged, to set it.
+                    bool autoInherit = (descriptor.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0;
                     if (descriptor.Owner == account && !Trusted(account)) {
                         owner = Administrators;
                         dacl = Canonical(account);
@@ -1135,10 +1144,11 @@ function Initialize-AgentDirectoryType {
                             }
                         }
                     }
-                    if (!outcome.TookOwnership && !outcome.Protected && !outcome.Granted) { return outcome; }
+                    if (!outcome.TookOwnership && !outcome.Protected && !outcome.Granted && !autoInherit) { return outcome; }
                     Write(leaf, owner, dacl, true, path);
                     RawSecurityDescriptor written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-                    if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
+                    if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 ||
+                        (written.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
                         OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
                         throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
                     }

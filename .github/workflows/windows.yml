@@ -422,6 +422,7 @@ jobs:
           function Assert-Secured($Path) {
             $acl = Get-Acl -LiteralPath $Path
             if (-not $acl.AreAccessRulesProtected) { throw "$Path still inherits: $($acl.Sddl)" }
+            if ($acl.Sddl -notmatch "D:PAI\(") { throw "$Path lost SE_DACL_AUTO_INHERITED: $($acl.Sddl)" }
             if ((Get-GrantCount $Path) -lt 1) { throw "$Path lacks the grant: $($acl.Sddl)" }
           }
           function Get-Outcome($Path, $Root) {
@@ -464,7 +465,7 @@ jobs:
           $o = Get-Outcome $agent $root
           if (-not $o.Created -or $o.Refusal) { throw "the directory was not created: $($o.Refusal)" }
           $sd = Get-Sd $agent
-          if ($sd -notmatch "^O:BA" -or $sd -notmatch "D:P") { throw "created with the wrong owner or an unprotected DACL: $sd" }
+          if ($sd -notmatch "^O:BA" -or $sd -notmatch "D:PAI\(") { throw "created with the wrong owner, an unprotected DACL or one its children do not inherit from: $sd" }
           if ((Get-GrantCount $agent) -ne 1) { throw "created without the grant: $sd" }
           $o = Get-Outcome $logs $root
           if (-not $o.Created) { throw "logs was not created" }
@@ -2060,6 +2061,10 @@ jobs:
             $acl = Get-Acl -LiteralPath $path
             if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") {
               Write-Error "$path is not protected and owned by Administrators: $($acl.Sddl)"
+              exit 1
+            }
+            if ($acl.Sddl -notmatch "D:PAI\(") {
+              Write-Error "$path lost SE_DACL_AUTO_INHERITED: $($acl.Sddl)"
               exit 1
             }
             Write-Host "OK: $path grants $sid FullControl, inherited below it: $($acl.Sddl)"
