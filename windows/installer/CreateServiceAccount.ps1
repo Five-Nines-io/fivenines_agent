@@ -70,16 +70,19 @@ param(
     [switch]$PlanOnly,
     # The TOKEN the MSI was given; written into the config directory when
     # the parameter is passed at all (the bootstraps' in-place account step
-    # passes none and leaves TOKEN as it is).
+    # passes none and leaves TOKEN as it is). Passed empty (msiexec without
+    # TOKEN: the Windows updater's upgrades and rollbacks, which never hand
+    # the agent's token to msiexec), the config directory's TOKEN is kept,
+    # and the step refuses before it changes anything when there is none
+    # (see $keepToken below).
     [string]$Token
 )
 
 $ErrorActionPreference = "Stop"
 
-# An install without TOKEN fails before anything changes, as it always has.
-if ($PSBoundParameters.ContainsKey("Token") -and [string]::IsNullOrEmpty($Token)) {
-    throw "TOKEN is empty: pass the agent token to msiexec as TOKEN=<value>."
-}
+# An install without TOKEN keeps the TOKEN the config directory holds; with
+# neither it fails before anything changes, as it always has.
+$keepToken = $PSBoundParameters.ContainsKey("Token") -and [string]::IsNullOrEmpty($Token)
 
 # Resolve the qualified ServiceAccount to a bare local-account name.
 # [ComputerName]\name and .\name both refer to the local machine; anything
@@ -1446,6 +1449,39 @@ function Initialize-AgentDirectoryType {
             }
         }
 
+        // Whether the directory path holds a TOKEN the agent can use: a
+        // plain file with one name, of 1 to 4096 bytes, opened relative to
+        // the directory's checked handle without following a link at it.
+        // False when the directory or TOKEN does not exist; throws on a
+        // refusal (a link, a directory, a hard link, an empty or oversized
+        // file). Changes nothing.
+        public static bool HasToken(string path, string root) {
+            byte[] previous = Enable("SeBackupPrivilege");
+            try {
+                using (Chain chain = OpenChain(path, root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
+                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal); }
+                    if (chain.Missing) { return false; }
+                    SafeFileHandle file;
+                    bool created;
+                    int status = Open(chain.Leaf, "TOKEN", FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return false; }
+                    if (status < 0) { throw NtFailure("cannot open TOKEN in " + path, status); }
+                    using (file) {
+                        FileInformation info = Information(file, "TOKEN");
+                        if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException("TOKEN in " + path + " is a junction or a symbolic link"); }
+                        if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { throw new InvalidOperationException("TOKEN in " + path + " is not a file"); }
+                        if (info.Links != 1) { throw new InvalidOperationException("TOKEN in " + path + " has " + info.Links + " names (a hard link)"); }
+                        if (info.SizeHigh != 0 || info.SizeLow == 0 || info.SizeLow > 4096) {
+                            throw new InvalidOperationException("TOKEN in " + path + " is empty or larger than 4096 bytes");
+                        }
+                        return true;
+                    }
+                }
+            } finally {
+                Restore(previous);
+            }
+        }
+
         // Writes token as the file TOKEN of the directory path: a new file
         // of a random name, created relative to the directory's checked
         // handle with its protected DACL (sid, Administrators and SYSTEM,
@@ -1567,6 +1603,10 @@ $plan = Get-AccountPlan `
     -HasPassword (-not [string]::IsNullOrEmpty($Password)) `
     -AccountName $bareName `
     -ComputerName $env:COMPUTERNAME
+# A refusal of the account itself is one a password the operator supplies
+# lifts (-PlanOnly's needs_password, which the Windows updater reads: no
+# unattended run has that password); a directory refusal, below, is not.
+$needsPassword = $plan.Action -eq "Refuse"
 
 # UseProvided is the one plan for an existing account that takes the
 # operator's password: check it before it is used, or retags anything.
@@ -1617,8 +1657,24 @@ if ($plan.Action -ne "Refuse" -and $directoryCheck) {
 
 if ($PlanOnly) {
     Write-Output ("FIVENINES_PLAN " + (ConvertTo-Json -Compress @{
-        action = $plan.Action; message = $plan.Message; sid = $sidValue; checked = $checked }))
+        action = $plan.Action; message = $plan.Message; sid = $sidValue; checked = $checked
+        needs_password = $needsPassword }))
     exit 0
+}
+
+# No TOKEN given: the config directory must already hold one, checked through
+# its handle (FiveninesAgentDirectory.HasToken), before the account is
+# created or its password rotated.
+if ($keepToken) {
+    try {
+        Initialize-AgentDirectoryType
+        $hasToken = [FiveninesAgentDirectory]::HasToken($configDirectory, $programData)
+    } catch {
+        throw ("TOKEN is empty and the TOKEN in {0} cannot be checked: {1}" -f $configDirectory, $_.Exception.GetBaseException().Message)
+    }
+    if (-not $hasToken) {
+        throw "TOKEN is empty: pass the agent token to msiexec as TOKEN=<value>."
+    }
 }
 
 if ($plan.Action -eq "Refuse") {
@@ -1742,7 +1798,9 @@ Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualifie
 
 # TOKEN last, once the service runs as the account: a step that fails
 # before leaves the TOKEN it found.
-if ($PSBoundParameters.ContainsKey("Token")) {
+if ($keepToken) {
+    Write-Host ("Kept the TOKEN in {0}." -f $configDirectory)
+} elseif ($PSBoundParameters.ContainsKey("Token")) {
     Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
     Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)
 }

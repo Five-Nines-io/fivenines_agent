@@ -37,6 +37,7 @@ WINSW_XML = "windows/winsw/fivenines-agent.xml"
 SETUP = "fivenines_setup.ps1"
 UPDATE = "fivenines_update.ps1"
 UNINSTALL = "fivenines_uninstall.ps1"
+UPDATER = "fivenines_updater.ps1"
 WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
 RELEASE_WORKFLOW = ".github/workflows/build-release.yml"
 DC_UNATTEND = "ci/windows-dc/autounattend.xml.in"
@@ -244,7 +245,7 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     for watched in (
         "windows/installer/",
         "ci/windows-dc/",
-        "fivenines_(setup|update|uninstall)\\.ps1$",
+        "fivenines_(setup|update|updater|uninstall)\\.ps1$",
         "\\.github/workflows/windows\\.yml$",
     ):
         assert watched in paths.group(1), watched
@@ -852,9 +853,18 @@ def test_agent_directories_and_token_are_written_through_handles():
         < main.index("after sc.exe config, not as")
         < token
     )
-    # An install without TOKEN fails before anything changes.
-    empty = main.index("TOKEN is empty")
-    assert empty < main.index("Get-AccountPlan")
+    # An install without TOKEN keeps the config directory's, and with none
+    # there fails before the account is created or its password rotated,
+    # after -PlanOnly's exit (the plan does not depend on it).
+    empty = main.index('throw "TOKEN is empty: pass the agent token')
+    assert (
+        main.index('"FIVENINES_PLAN "')
+        < main.index("[FiveninesAgentDirectory]::HasToken(")
+        < empty
+    )
+    assert empty < main.index("$entry.SetPassword($Password)")
+    assert empty < main.index('$computer.Create("user", $bareName)')
+    assert 'Write-Host ("Kept the TOKEN in {0}." -f $configDirectory)' in main
     # -PlanOnly refuses what the account step would refuse, before its exit.
     assert script.index("[FiveninesAgentDirectory]::Refusal(") < script.index(
         '"FIVENINES_PLAN "'
@@ -1097,13 +1107,20 @@ def test_preflight_reads_only_what_the_plan_line_prints():
     )
     assert line, "no FIVENINES_PLAN line in CreateServiceAccount.ps1"
     printed = set(re.findall(r"(\w+) = ", line.group(1)))
-    assert printed == {"action", "message", "sid", "checked"}
+    assert printed == {"action", "message", "sid", "checked", "needs_password"}
     for path in (SETUP, UPDATE):
         read = set()
         for name in ("Get-PreflightVerdict", "Invoke-AccountPreflight"):
             body = _function(path, name)
             read |= {key.lower() for key in re.findall(r"\$plan\.(\w+)", body, re.I)}
-        assert read == printed, f"{path} reads plan keys {sorted(read)}"
+        # needs_password is the Windows updater's: a bootstrap that has the
+        # password, or not, reads the action.
+        assert read == printed - {
+            "needs_password"
+        }, f"{path} reads plan keys {sorted(read)}"
+    body = _function(UPDATER, "Invoke-Preflight")
+    read = {key.lower() for key in re.findall(r"\$decision\.(\w+)", body, re.I)}
+    assert read == {"action", "message", "sid", "needs_password"}, sorted(read)
 
 
 def _declared_parameters(path):
@@ -1405,7 +1422,7 @@ def test_msi_replaces_a_newer_release():
     for path in (SETUP, UPDATE):
         text = _read(path)
         assert re.search(
-            r'if \(\$env:FIVENINES_ALLOW_DOWNGRADE -eq "1"\) \{\s*\$msiArgs \+= "ALLOWDOWNGRADE=1"\s*\}\s*\$exitCode = Invoke-Msiexec -Arguments \$msiArgs',
+            r'if \(\$env:FIVENINES_ALLOW_DOWNGRADE -eq "1"\) \{\s*\$msiArgs \+= "ALLOWDOWNGRADE=1"\s*\}\s*(if \(\$NoAutoUpdate\) \{\s*\$msiArgs \+= "AUTOUPDATE=0"\s*\}\s*)?\$exitCode = Invoke-Msiexec -Arguments \$msiArgs',
             text,
         ), path
         assert (

@@ -96,6 +96,7 @@ def test_one_manifest_built_and_signed_once():
         "fivenines_setup.ps1",
         "fivenines_update.ps1",
         "fivenines_uninstall.ps1",
+        "fivenines_updater.ps1",
     ):
         assert script in prepare, script
     assert re.search(r"printf .*refs/tags/v.* > release/VERSION", prepare)

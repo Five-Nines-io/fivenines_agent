@@ -160,6 +160,13 @@ $finalDir = Join-Path $distDir $BINARY_NAME
 if (Test-Path $finalDir) { Remove-Item -Recurse -Force $finalDir }
 Move-Item -Path (Join-Path $buildDir $BINARY_NAME) -Destination $finalDir
 
+# The modules the --check-imports line above names, beside the executable:
+# the MSI installs the file, and the Windows updater's pre-flight runs a
+# release's agent with --check-imports and that release's own list
+# (fivenines_updater.ps1). tests/test_windows_installer.py keeps the two
+# lists equal.
+[System.IO.File]::WriteAllText((Join-Path $finalDir "CHECK_IMPORTS"), "wmi win32pdh win32service pythoncom win32com.client win32evtlog win32timezone pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding`n", [System.Text.Encoding]::ASCII)
+
 # Cleanup.
 Remove-Item -Recurse -Force "$buildDir\tmp" -ErrorAction SilentlyContinue
 Get-ChildItem "$buildDir\*.spec" | Remove-Item -Force -ErrorAction SilentlyContinue

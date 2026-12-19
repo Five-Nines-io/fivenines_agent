@@ -321,6 +321,35 @@ if (-not $installed) {
     }
 }
 
+# The Windows updater's leftovers: its scheduled task and its state directory
+# (kept MSIs, journal, status), which the MSI's own removal takes too
+# (UnregisterUpdaterTask, Return="ignore"), and the local veto, AutoUpdate
+# under the agent's registry key. The state directory goes only when it is
+# a plain directory (never through a link).
+$updaterTask = Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue
+if ($updaterTask) {
+    Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -Confirm:$false
+    Write-Host "Removed the updater's scheduled task."
+}
+$updaterState = Join-Path $env:ProgramData "fivenines_updater"
+$updaterItem = Get-Item -LiteralPath $updaterState -Force -ErrorAction SilentlyContinue
+if ($updaterItem -and $updaterItem.PSIsContainer -and ([int]$updaterItem.Attributes -band 0x400) -eq 0) {
+    Remove-Item -LiteralPath $updaterState -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $updaterState) {
+        Write-Warning ("Could not remove all of {0}." -f $updaterState)
+    }
+} elseif ($updaterItem) {
+    Write-Warning ("{0} is not a plain directory: left as it is." -f $updaterState)
+}
+$agentKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
+if (Test-Path -LiteralPath $agentKey) {
+    Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate" -ErrorAction SilentlyContinue
+    $agentKeyItem = Get-Item -LiteralPath $agentKey
+    if ($agentKeyItem.ValueCount -eq 0 -and $agentKeyItem.SubKeyCount -eq 0) {
+        Remove-Item -LiteralPath $agentKey -ErrorAction SilentlyContinue
+    }
+}
+
 if ($KeepAccount) {
     Write-Host "-KeepAccount set; leaving fivenines-agent local account in place."
     Remove-AllWorkDirectories

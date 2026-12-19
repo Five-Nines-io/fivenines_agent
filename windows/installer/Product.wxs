@@ -41,9 +41,17 @@
                         "Failed to load Python DLL ... module could not be found".
     WinSwSource       = path to the WinSW.NET4.exe download.
     WinSwConfigSource = path to windows/winsw/fivenines-agent.xml.
+    UpdaterSource     = optional: the fivenines_updater.ps1 to ship (the
+                        repository's by default; the CI's updater E2E builds
+                        its test packages with a copy pointed at a local
+                        mirror and a throwaway release key).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <?ifndef UpdaterSource ?>
+  <?define UpdaterSource = "..\..\fivenines_updater.ps1" ?>
+  <?endif ?>
 
   <Package Name="Fivenines Monitoring Agent"
            Manufacturer="Five-Nines.io"
@@ -133,6 +141,34 @@
     <Launch Condition="NOT REINSTALL"
             Message="Repairing the Fivenines Monitoring Agent is not supported. To install it again, run fivenines_uninstall.ps1 -KeepAccount, then fivenines_setup.ps1 -Token &lt;token&gt;." />
     <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />
+
+    <!-- An install without TOKEN keeps the TOKEN the config directory holds
+         (the account step leaves it in place, CreateServiceAccount.ps1): the
+         Windows updater never passes one, and neither does anything else
+         that reinstalls without the operator's token. EXISTINGTOKEN is set
+         when that file is there. With neither, the install stops here,
+         before an upgrade removes the earlier release (the account step
+         checks the file again, through a handle, before it changes
+         anything). An administrative install (msiexec /a: the bootstraps'
+         and the updater's pre-flight extract the MSI) installs nothing. -->
+    <Property Id="EXISTINGTOKEN">
+      <DirectorySearch Id="ExistingConfigDir" Path="[CommonAppDataFolder]fivenines_agent" Depth="0">
+        <FileSearch Id="ExistingTokenFile" Name="TOKEN" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR TOKEN OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"
+            Message="The Fivenines Monitoring Agent needs its token: pass it to msiexec as TOKEN=&lt;token&gt; (fivenines_setup.ps1 -Token &lt;token&gt;)." />
+
+    <!-- Says this MSI installs without TOKEN, keeping the config
+         directory's: the Windows updater installs (and rolls back to) only
+         an MSI that names it (Get-MsiProperty UNATTENDEDUPGRADE). -->
+    <Property Id="UNATTENDEDUPGRADE" Value="1" />
+
+    <!-- AUTOUPDATE=0 turns the Windows updater off on this host (AutoUpdate=0
+         under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent, the local veto;
+         fivenines_setup.ps1 and fivenines_update.ps1 -NoAutoUpdate), 1 on
+         again; not given, the setting is left as it is. -->
+    <Property Id="AUTOUPDATE" Secure="yes" />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -298,6 +334,23 @@
               Name="CreateServiceAccount.ps1"
               KeyPath="yes" />
       </Component>
+
+      <!-- The Windows updater, run as SYSTEM by the scheduled task
+           RegisterUpdaterTask registers, and the module list its pre-flight
+           runs a release's agent with (written by py2exe_windows.ps1). -->
+      <Component Id="UpdaterScript">
+        <File Id="UpdaterPs1"
+              Source="$(var.UpdaterSource)"
+              Name="fivenines_updater.ps1"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="CheckImportsList">
+        <File Id="CheckImports"
+              Source="$(var.AgentBinarySource)\CHECK_IMPORTS"
+              Name="CHECK_IMPORTS"
+              KeyPath="yes" />
+      </Component>
     </ComponentGroup>
 
     <!-- The config and log directories. No CreateFolder and no
@@ -351,8 +404,11 @@
          create or secure the config and log directories and write TOKEN in
          the config directory (through handles: see the script), immediately
          after InstallServices. Must run BEFORE DelegateWmi, which looks up
-         [SERVICEACCOUNT]'s SID. TOKEN is passed even when empty, so an
-         install without one fails here, before the service is started. -->
+         [SERVICEACCOUNT]'s SID. TOKEN is passed even when empty: an
+         install without one keeps the TOKEN the config directory holds (the
+         Windows updater's, which never passes one), and with neither it
+         fails here, before the service is started (the launch condition at
+         EXISTINGTOKEN already refuses it). -->
     <SetProperty Id="CreateServiceAccount"
                  Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot;"
                  Before="CreateServiceAccount"
@@ -495,6 +551,37 @@
                   Return="ignore"
                   BinaryRef="Wix4UtilCA_X64" />
 
+    <!-- The updater's scheduled task (\Fivenines\fivenines-agent-updater,
+         SYSTEM, every 5 minutes and at start-up), registered by the updater
+         itself, which also records AUTOUPDATE when it was given. On a first
+         install and an upgrade or downgrade (the updater's rollback); a
+         removal by a later release (UPGRADINGPRODUCTCODE) leaves the task to
+         that release. Return="ignore": an agent without its updater still
+         runs, and the next install registers it. -->
+    <SetProperty Id="RegisterUpdaterTask"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdaterPs1]&quot; -RegisterTask -AutoUpdate &quot;[AUTOUPDATE]&quot;"
+                 Before="RegisterUpdaterTask"
+                 Sequence="execute" />
+    <CustomAction Id="RegisterUpdaterTask"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
+    <!-- A full uninstall removes the task and the updater's state (its kept
+         MSIs, journal and status), before the script itself is removed. -->
+    <SetProperty Id="UnregisterUpdaterTask"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdaterPs1]&quot; -UnregisterTask"
+                 Before="UnregisterUpdaterTask"
+                 Sequence="execute" />
+    <CustomAction Id="UnregisterUpdaterTask"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
     <InstallExecuteSequence>
       <Custom Action="StopAgentServiceForUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       <!-- Sequence the post-install CAs:
@@ -524,6 +611,8 @@
       <Custom Action="ConfigureServiceStart" After="DelegateWmi" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceRecovery" After="ConfigureServiceStart" Condition="NOT Installed" />
       <Custom Action="StartAgentService" After="ConfigureServiceRecovery" Condition="NOT Installed" />
+      <Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />
+      <Custom Action="UnregisterUpdaterTask" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="Fivenines Agent" Level="1">

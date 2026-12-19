@@ -1384,7 +1384,7 @@ jobs:
           # on R2 alike (before, sync-to-r2 built and signed a second one).
           cp fivenines_setup.sh fivenines_setup_user.sh fivenines_update.sh \
             fivenines_update_user.sh fivenines_uninstall_user.sh release/
-          cp fivenines_setup.ps1 fivenines_update.ps1 fivenines_uninstall.ps1 release/
+          cp fivenines_setup.ps1 fivenines_update.ps1 fivenines_uninstall.ps1 fivenines_updater.ps1 release/
           # The release's version, under the same signature: the installers
           # refuse a manifest without it, and a release older than the one
           # installed (an older release's manifest is genuinely signed too).
