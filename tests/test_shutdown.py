@@ -173,7 +173,9 @@ def test_the_default_bounds_are_read_when_called(monkeypatch):
     monkeypatch.setattr(shutdown, "JOIN_TIMEOUT", 0.05)
     assert shutdown.join_all([worker]) == []
     (waited,) = worker.join.call_args.args
-    assert 0 < waited <= 0.05
+    # The patched 0.05, not the 6s default (Windows' monotonic clock can
+    # round the remainder a hair above it).
+    assert waited == pytest.approx(0.05, abs=0.01)
     monkeypatch.setattr(shutdown, "os", types.SimpleNamespace(_exit=MagicMock()))
     monkeypatch.setattr(shutdown, "EXIT_TIMEOUT", 600)
     assert shutdown.arm_exit_deadline(0).interval == 600
