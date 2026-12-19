@@ -164,6 +164,10 @@ This installs to `~/.local/fivenines` and creates helper scripts:
 ~/.local/fivenines/refresh.sh  # Refresh capabilities (after permission changes)
 ```
 
+It also installs the automatic updater (see
+[Automatic updates (Linux user-level installation)](#automatic-updates-linux-user-level-installation));
+pass `--no-auto-update` to install it turned off.
+
 To auto-start on reboot, add to crontab (`crontab -e`):
 ```
 @reboot ~/.local/fivenines/start.sh
@@ -1077,13 +1081,16 @@ directory (with the agent's token) or the `fivenines` account.
 wget -T 3 -q -O fivenines_uninstall_user.sh https://releases.fivenines.io/latest/fivenines_uninstall_user.sh && bash fivenines_uninstall_user.sh
 ```
 
-It stops only the agent run from its own installation directory and removes
-only the crontab lines that start it (with its path written as is, or under
-`~/` or `$HOME/`). It removes only the files the installer and the agent write
-(the helper scripts, the agent, its log, `TOKEN`, `MACHINE_ID` and the other
-state files, `.env`), then each directory if nothing else is left in it: one
-that holds other files (`FIVENINES_INSTALL_DIR=$HOME/bin`) is kept, and the
-script says what it still holds. An installation made with
+It first ends an automatic update in progress (and refuses while an installer
+runs on the installation), then stops only the agent run from its own
+installation directory and removes only the crontab lines that start it (with
+its path written as is, or under `~/` or `$HOME/`). It removes only the files
+the installer, the updater and the agent write (the helper scripts, the agent
+and its `releases/`, the updater with its state in `updater/`, the logs,
+`TOKEN`, `MACHINE_ID` and the other state files, `.env`), then each
+directory if nothing else is left in it: one that holds other files
+(`FIVENINES_INSTALL_DIR=$HOME/bin`) is kept, and the script says what it still
+holds. An installation made with
 `FIVENINES_INSTALL_DIR` or `FIVENINES_CONFIG_DIR` needs the same values here:
 without a `start.sh` where it looks, the script refuses rather than delete a
 config directory whose agent it cannot find.
@@ -1105,8 +1112,9 @@ If you need to debug the agent collected data, you can run the following command
 # Standard installation
 sudo -u fivenines /opt/fivenines/fivenines_agent --dry-run
 
-# User-level installation
-~/.local/fivenines/fivenines-agent-linux-*/fivenines-agent-linux-* --dry-run
+# User-level installation (one installed before automatic updates:
+# ~/.local/fivenines/fivenines-agent-linux-*/fivenines-agent-linux-* instead of current)
+CONFIG_DIR=~/.config/fivenines_agent ~/.local/fivenines/current --dry-run
 
 # UNRAID
 /usr/local/bin/fivenines_agent --dry-run
