@@ -397,38 +397,91 @@ try {
     Check ($null -ne (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue)) "S13 the updater task is registered"
     # The installed updater's own pre-flight (msiexec /a, the agent's
     # --version and --check-imports, the account step's -PlanOnly), on this
-    # build's MSI: what an update to it would decide.
-    $failed = Invoke-Bootstrap -Arguments @("C:\fn\s13") -Script {
-        param($Scratch)
+    # build's MSI: what an update to it would decide. Each step is traced to
+    # a file as it runs, so a step that hangs is named even when the job is
+    # stopped.
+    $trace = "C:\fn\logs\s13-trace.txt"
+    $failed = Invoke-Bootstrap -Arguments @("C:\fn\s13", $trace) -Script {
+        param($Scratch, $Trace)
+        function Trace([string]$Message) { Add-Content -LiteralPath $Trace -Value ("{0:HH:mm:ss} {1}" -f (Get-Date), $Message) }
+        # Runs the installed agent's --version with $Environment (null: the
+        # job's own), its output redirected, for at most 45 s; prints what
+        # the process and Defender were doing after 15 s when it has not
+        # ended by then.
+        function Probe([string]$Label, [string]$Exe, [hashtable]$Environment) {
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = $Exe
+            $info.Arguments = "--version"
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $info.WorkingDirectory = $Scratch
+            if ($null -ne $Environment) {
+                $info.EnvironmentVariables.Clear()
+                foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
+            }
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $p = [System.Diagnostics.Process]::Start($info)
+            $out = $p.StandardOutput.ReadToEndAsync()
+            $err = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(15000)) {
+                $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $p.Id -or $_.ParentProcessId -eq $p.Id -or $_.Name -eq "MsMpEng.exe" } |
+                    ForEach-Object { "{0} pid={1} parent={2} user={3:N1}s kernel={4:N1}s threads={5}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, ($_.UserModeTime / 1e7), ($_.KernelModeTime / 1e7), $_.ThreadCount })
+                Trace ("{0}: still running after 15 s: {1}" -f $Label, ($procs -join "; "))
+                if (-not $p.WaitForExit(30000)) {
+                    try { $p.Kill() } catch { }
+                    Trace ("{0}: killed after 45 s" -f $Label)
+                    return
+                }
+            }
+            $p.WaitForExit()
+            Trace ("{0}: {1} ms, exit {2}: {3}" -f $Label, $watch.ElapsedMilliseconds, $p.ExitCode, (($out.Result + $err.Result) -replace '\s+', ' '))
+        }
+        Trace "start"
         . (Join-Path $env:ProgramFiles "fivenines-agent\fivenines_updater.ps1")
         New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
         $script:CompileDir = $Scratch
         $version = [string](Get-MsiProperty -MsiPath "C:\fn\new.msi" -Name "ProductVersion")
-        # How long the agent's --version takes here (Defender scans a tree
-        # it has not seen before): printed, so a slow host shows as one.
+        Trace "target $version"
         try {
             $mp = Get-MpComputerStatus -ErrorAction Stop
-            "defender: realtime={0} antivirus={1}" -f $mp.RealTimeProtectionEnabled, $mp.AntivirusEnabled
-        } catch { "defender: status unreadable ($($_.Exception.Message))" }
+            Trace ("defender: realtime={0} antivirus={1}" -f $mp.RealTimeProtectionEnabled, $mp.AntivirusEnabled)
+        } catch { Trace "defender: status unreadable ($($_.Exception.Message))" }
         $installedExe = Join-Path $env:ProgramFiles "fivenines-agent\fivenines-agent-windows-amd64.exe"
+        Probe "inherited environment" $installedExe $null
+        $cleared = @{}
+        foreach ($name in @("SystemRoot", "SystemDrive", "windir", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "PATHEXT", "ComSpec")) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { $cleared[$name] = $value }
+        }
+        $system = [Environment]::SystemDirectory
+        $cleared["PATH"] = "{0};{1};{2}" -f $system, $env:SystemRoot, (Join-Path $system "WindowsPowerShell\v1.0")
+        New-Item -ItemType Directory -Path (Join-Path $Scratch "probe-temp"), (Join-Path $Scratch "probe-config") -Force | Out-Null
+        $cleared["TEMP"] = Join-Path $Scratch "probe-temp"
+        $cleared["TMP"] = $cleared["TEMP"]
+        $cleared["CONFIG_DIR"] = Join-Path $Scratch "probe-config"
+        Probe "cleared environment" $installedExe $cleared
+        $profiled = $cleared.Clone()
+        foreach ($name in @("USERPROFILE", "APPDATA", "LOCALAPPDATA", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "ALLUSERSPROFILE", "PUBLIC")) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { $profiled[$name] = $value }
+        }
+        Probe "cleared environment with the profile variables" $installedExe $profiled
+        $SmokeTimeout = 90
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        $plain = & $installedExe --version 2>&1
-        "installed --version, plain environment: {0} ms: {1}" -f $watch.ElapsedMilliseconds, ($plain -join " ")
-        $SmokeTimeout = 600
-        $watch.Restart()
-        $clean = Invoke-CleanProcess -Exe $installedExe -Arguments @("--version") -Scratch (Join-Path $Scratch "probe")
-        "installed --version, cleared environment: {0} ms, exit {1}: {2}" -f $watch.ElapsedMilliseconds, $clean.Code, $clean.Output
-        $watch.Restart()
         try {
             Invoke-Preflight -MsiPath "C:\fn\new.msi" -Version $version -Account (Get-AgentServiceAccount) -Scratch $Scratch
+            Trace ("pre-flight accepted after {0} ms" -f $watch.ElapsedMilliseconds)
             "EXIT:the pre-flight accepted an account it has no password for"
         } catch {
             $verdict = "{0}/{1}" -f $_.Exception.Data["UpdaterResult"], $_.Exception.Data["UpdaterReason"]
+            Trace ("pre-flight: {0} after {1} ms: {2}" -f $verdict, $watch.ElapsedMilliseconds, $_.Exception.Message)
             $_.Exception.Message
-            "pre-flight: {0} ms" -f $watch.ElapsedMilliseconds
             if ($verdict -eq "refused/needs_password") { "EXIT:0" } else { "EXIT:$verdict" }
         }
     }
+    if (Test-Path -LiteralPath $trace) { foreach ($line in (Get-Content -LiteralPath $trace)) { Log ("  > " + $line) } }
     Check ($null -eq $failed) "S13 the pre-flight refuses with needs_password ($failed)"
     Check ((Get-AdAccount).Description -eq $Operator) "S13 no tag changed"
     Check (Wait-AgentRunning) "S13 the service still runs"
