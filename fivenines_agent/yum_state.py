@@ -891,6 +891,16 @@ def _read_cache(repo, cache_dir):
     repo.has_metadata = repo.date is not None
 
 
+def _plugins(state):
+    """yum.conf [main] `plugins` (StartupConf, BoolOption(False)): yum loads
+    no plugin without it; None when yum.conf is there but not read. A
+    pluginconfpath other than the default is not followed (a stated
+    limit)."""
+    if not state.conf_readable and not dnf_state._absent(_path(YUM_CONF)):
+        return None
+    return dnf_state._flag(state.main.get("plugins"), False)
+
+
 def _client_certificate(config, repo):
     if not config.known(repo.id):
         return None
@@ -1264,6 +1274,10 @@ def _collect(reader, checks, run_checks, check_budget):
     }
     subscription = dnf_state._subscription(osr, SUBMAN_PLUGIN_CONF, yum_rule=True)
     if subscription is not dnf_state._ABSENT:
+        plugins = _plugins(state)
+        if plugins is not True:
+            # No plugin loads (False), or yum.conf unread (None).
+            subscription["plugin_enabled"] = plugins
         payload["subscription"] = subscription
     payload["truncated"] = {
         # Y40: an unreadable .repo file or an unknown stderr line may hide a

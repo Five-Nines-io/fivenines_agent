@@ -1105,14 +1105,25 @@ UBI7_SUBMAN = os.path.join(
 )
 
 
-def _rhel(root, monkeypatch):
+RHEL_YUM_CONF = "[main]\ncachedir=/var/cache/yum/$basearch/$releasever\nplugins=1\n"
+
+
+def _rhel(root, monkeypatch, yum_conf=RHEL_YUM_CONF):
+    """A RHEL 7 host whose yum.conf turns plugins on, as every recorded one
+    does."""
     host(root, monkeypatch)
     put(root, "/etc/os-release", 'ID="rhel"\nVERSION_ID="7.9"\n')
+    if yum_conf is None:
+        os.remove(os.path.join(str(root), "etc/yum.conf"))
+    else:
+        put(root, "/etc/yum.conf", yum_conf, NOW - 9500)
 
 
 def test_subscription_plugin_as_recorded_on_ubi_7(root, monkeypatch):
-    """The one recorded RHEL 7 file (UBI 7's, enabled=1): yum loads it."""
-    _rhel(root, monkeypatch)
+    """The one recorded RHEL 7 files (UBI 7's yum.conf, plugins=1, and its
+    plugin configuration, enabled=1): yum loads it."""
+    with open(os.path.join(os.path.dirname(UBI7_SUBMAN), "../../yum.conf")) as f:
+        _rhel(root, monkeypatch, f.read())
     with open(UBI7_SUBMAN) as f:
         put(root, yum_state.SUBMAN_PLUGIN_CONF, f.read())
     payload = read(FakeReader(answers()))
@@ -1134,6 +1145,35 @@ def test_subscription_plugin_without_its_conf_is_off_on_yum(root, monkeypatch):
     _rhel(root, monkeypatch)
     payload = read(FakeReader(answers()))
     assert payload["subscription"]["plugin_enabled"] is False
+
+
+@pytest.mark.parametrize(
+    "yum_conf, plugin",
+    [
+        # r51/outside-voice#9: yum 3 loads no plugin unless [main] says so.
+        (RHEL_YUM_CONF.replace("plugins=1", "plugins=0"), False),
+        (RHEL_YUM_CONF.replace("plugins=1\n", ""), False),
+        # No yum.conf: yum's defaults, plugins off.
+        (None, False),
+        (RHEL_YUM_CONF, True),
+        (RHEL_YUM_CONF.replace("plugins=1", "plugins=yes"), True),
+    ],
+)
+def test_subscription_plugin_needs_yum_s_plugins_switch(
+    root, monkeypatch, yum_conf, plugin
+):
+    _rhel(root, monkeypatch, yum_conf)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n")
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is plugin
+
+
+def test_subscription_plugin_with_yum_conf_unreadable_is_unknown(root, monkeypatch):
+    _rhel(root, monkeypatch)
+    put(root, yum_state.SUBMAN_PLUGIN_CONF, "[main]\nenabled=1\n")
+    _refuse_reading(monkeypatch, "etc/yum.conf")
+    payload = read(FakeReader(answers()))
+    assert payload["subscription"]["plugin_enabled"] is None
 
 
 def test_subscription_plugin_conf_unreadable_is_unknown_on_yum(root, monkeypatch):
