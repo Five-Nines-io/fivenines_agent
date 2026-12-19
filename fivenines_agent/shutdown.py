@@ -18,9 +18,12 @@ QueueUploader and its subclasses, AptStateWorker), the workers share ONE join
 deadline (JOIN_TIMEOUT) instead of a timeout each, and arm_exit_deadline()
 ends the process with os._exit() if it has not exited EXIT_TIMEOUT seconds
 after the shutdown started, whatever still runs; a shutdown that abandoned a
-worker exits at once (exit_now). Both bounds fit under WinSW's
+worker exits at once (exit_now). Both bounds count from the start of the
+shutdown, once the collection loop has seen the stop request (a stop during
+the start-up config fetch waits for it first, #443), and fit under WinSW's
 stoptimeout (10s, windows/winsw/fivenines-agent.xml) and systemd's default
-stop timeout (90s).
+stop timeout (90s), not under OpenRC's default stop schedule (SIGTERM, then
+5s; fivenines-agent.openrc sets no retry, #446).
 
 What an abandoned worker loses: the payload or upload in flight, never a
 state file -- every one is written through state_file.replace_file, so a
