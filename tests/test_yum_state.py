@@ -1638,6 +1638,34 @@ def test_an_unknown_releasever_a_source_names_is_an_error_read(root, monkeypatch
     assert read(FakeReader(failed))["reason"] == "command_failed"
 
 
+def test_an_unknown_releasever_a_section_name_names_is_an_error_read(root, monkeypatch):
+    """p3/outside-voice#4: a section [custom-$releasever] with a literal
+    source; unexpanded, its id fails yum's charset and would be dropped
+    before the check: O2's command_failed, never an ok read without it."""
+    host(
+        root,
+        monkeypatch,
+        "[base]\nname=Base\nbaseurl=https://vault.centos.org/centos/7/os/x86_64/\n",
+    )
+    put(
+        root,
+        "/etc/yum.conf",
+        "[main]\ncachedir=/var/cache/yum/x86_64/7\n",
+        NOW - 9500,
+    )
+    put(
+        root,
+        "/etc/yum.repos.d/custom.repo",
+        "[custom-$releasever]\nbaseurl=https://h/custom/\nenabled=1\n",
+        NOW - 9000,
+    )
+    failed = answers()
+    failed[WHATPROVIDES] = (1, "", "error\n")
+    reader = FakeReader(failed)
+    assert read(reader)["reason"] == "command_failed"
+    assert not [c for c in reader.calls if c.startswith("yum ")]
+
+
 def test_an_unknown_releasever_the_cache_directory_names_is_an_error_read(
     root, monkeypatch
 ):

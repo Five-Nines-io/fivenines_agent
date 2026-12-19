@@ -702,11 +702,14 @@ def _names_unreadable(state):
 
 
 def _names_releasever(state):
-    """True when the cache directory or an enabled repository's source
-    names $releasever."""
-    raws = [state.main.get("cachedir") or YUM_CACHEDIR] + [
-        _source_of(c.raw)[3] for c in state.configured.values()
-    ]
+    """True when the cache directory, an enabled repository's source or a
+    section name as written names $releasever (a section whose id it names
+    fails yum's charset unexpanded and would be dropped unseen)."""
+    raws = (
+        [state.main.get("cachedir") or YUM_CACHEDIR]
+        + [_source_of(c.raw)[3] for c in state.configured.values()]
+        + [section for f in state.files for section in f.sections]
+    )
     return any("releasever" in named_variables(raw) for raw in raws)
 
 
