@@ -103,7 +103,7 @@ def get_clean_env(utf8: bool = False) -> dict:
 
 # sudo's options that take an argument, short and long (sudo 1.8-1.9 and
 # sudo-rs): the word after one is its argument, never the program. -h is not
-# here: alone it is --help, its host argument only ever attached (-hhost).
+# here: its host is optional (alone, -h is --help), see _program.
 _SUDO_SHORT_WITH_ARGUMENT = frozenset('CDRTUacgprtu')
 _SUDO_LONG_WITH_ARGUMENT = frozenset(
     {
@@ -150,7 +150,18 @@ def _program(argv) -> str:
                 continue
             for position, letter in enumerate(word[1:], 1):
                 if letter == 'h':
-                    break  # --help, or the attached host
+                    # The attached host, else sudo's lookahead: a next word
+                    # that is neither an option nor VAR=value is the host
+                    # (none: --help).
+                    if position == len(word) - 1 and i < len(words):
+                        following = words[i]
+                        if (
+                            isinstance(following, str)
+                            and not following.startswith('-')
+                            and '=' not in following
+                        ):
+                            i += 1
+                    break
                 if letter in _SUDO_SHORT_WITH_ARGUMENT:
                     if position == len(word) - 1:
                         i += 1  # the argument is the next word

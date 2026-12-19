@@ -107,11 +107,17 @@ def start():
         # Agent() may have started its worker threads (daemons, #284) before
         # it raised: the interpreter's exit beside one holding stdout's lock
         # aborts (a SIGABRT, not the exit code 1), and nothing bounded it.
+        # Not under --dry-run, which starts no worker (see
+        # Agent._arm_exit_deadline).
         from fivenines_agent import shutdown
 
-        shutdown.arm_exit_deadline(1)
-        traceback.print_exc()
-        shutdown.exit_now(1)
+        try:
+            if not dry_run():
+                shutdown.arm_exit_deadline(1)
+            traceback.print_exc()
+        finally:
+            # Even when stderr fails (a full disk, a closed pipe).
+            shutdown.exit_now(1)
         raise  # reached only where exit_now is replaced (tests)
     agent.run()
 
