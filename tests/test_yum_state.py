@@ -751,6 +751,26 @@ def test_an_unlisted_configured_repository_reads_no_metadata(root, monkeypatch):
     assert row["metadata_expire_s"] == 7200
 
 
+def test_an_unlisted_repository_takes_yum_conf_s_metadata_expire(root, monkeypatch):
+    """yum's metadata_expire of [main] is the default of a section without
+    one: an unlisted repository's expire comes from yum.conf, not 6 h."""
+    # Added by the /gstack-ship coverage audit (YUM.1).
+    # Value: protects=an unlisted repo's metadata_expire_s falls back to
+    # yum.conf [main]; fails_when=the [main] fallback is dropped (6 h sent);
+    # why_new=only a section-level metadata_expire was tested; seam=none;
+    # no_claim=yum's own SecondsOption parsing (parse_seconds unit-tested)
+    host(root, monkeypatch)
+    put(
+        root,
+        "/etc/yum.conf",
+        "[main]\ncachedir=/var/cache/yum/$basearch/$releasever\n"
+        "metadata_expire=90m\n",
+        NOW - 9500,
+    )
+    row = rows(read(FakeReader(answers(listed=listing()))))["base"]
+    assert row["metadata_expire_s"] == 5400
+
+
 def test_the_configuration_time_is_the_mtime_never_the_ctime(root, monkeypatch):
     """R6: a .repo file's ctime moves on a chown, a chmod or a relabel;
     only its mtime dates the configuration."""
@@ -848,6 +868,30 @@ def test_a_listing_only_repository(root, monkeypatch):
     assert repos["plugin"]["metadata_expire_s"] == 60
     assert repos["mirrored"]["url_kind"] == "mirrorlist"
     assert repos["mirrored"]["host"] == "m.example.com"
+
+
+def test_a_listing_only_repository_older_than_yum_conf_reads_no_metadata(
+    root, monkeypatch
+):
+    """A listing-only repository's configuration is yum.conf: a cache older
+    than yum.conf's last change is not counted as its source's (Y22)."""
+    # Added by the /gstack-ship coverage audit (YUM.1).
+    # Value: protects=Y22 for a repo no .repo file names (its config time is
+    # yum.conf's mtime); fails_when=that config time is dropped or zeroed, so
+    # a stale cache counts; why_new=the listing-only test had a fresh cache
+    # only; seam=none; no_claim=a real plugin repository (listing faked)
+    host(root, monkeypatch)
+    for sub in ("gen", "packages"):
+        mkdir(root, f"{CACHE}/plugin/{sub}")
+    put(root, f"{CACHE}/plugin/repomd.xml", repomd(NOW - 9600), NOW - 9600)
+    put(root, f"{CACHE}/plugin/cachecookie", b"", NOW - 9600)
+    text = listing(
+        block("base/7/x86_64", "CentOS-7 - Base"),
+        block("plugin", "Plugin repo", "https://p.example.com/x/"),
+    )
+    row = rows(read(FakeReader(answers(listed=text))))["plugin"]
+    assert row["has_metadata"] is False
+    assert row["date"] is None and row["confirmed_age_s"] is None
 
 
 # --- The read (Y4, Y40, Y48, Y49) ------------------------------------------------
@@ -1216,6 +1260,14 @@ def test_first_mirror():
     # A cut body's last line may be cut: not read.
     assert yum_state._first_mirror("http://a/\nhttps://cut", False, variables) is None
     assert yum_state._first_mirror("", False, variables) is None
+    # Added by the /gstack-ship coverage audit (YUM.1).
+    # Value: protects=a mirror list line is read stripped (indented comment
+    # skipped, surrounding blanks dropped); fails_when=the strip is removed and
+    # the URL keeps spaces; why_new=no test had blanks around a line;
+    # seam=none; no_claim=a real mirror list server (body given inline)
+    assert yum_state._first_mirror(
+        "  # indented comment\n  https://s/$ARCH/  \n", True, variables
+    ) == ("https://s/x86_64/repodata/repomd.xml")
 
 
 def test_check_repository_a_mirror_list(monkeypatch):
