@@ -518,10 +518,8 @@ function Resolve-ServiceAccountSid {
 # config directory's TOKEN.
 $programData = if ($env:ProgramData) { $env:ProgramData } else { Join-Path $env:SystemDrive "ProgramData" }
 $configDirectory = Join-Path $programData "fivenines_agent"
-$agentDirectories = @(
-    (Join-Path $programData "fivenines_agent"),
-    (Join-Path $programData "fivenines_agent\logs")
-)
+$logsDirectory = Join-Path $programData "fivenines_agent\logs"
+$agentDirectories = @($configDirectory, $logsDirectory)
 
 # The account step runs as SYSTEM inside directories the account can write
 # to, and the account (FullControl there, so DELETE and WRITE_DAC) can
@@ -533,13 +531,22 @@ $agentDirectories = @(
 #   * every directory from the one below $Root down to the agent's is opened
 #     RELATIVE to the handle of its parent (NtCreateFile with a root
 #     directory), without following a link at it, with the right to list
-#     it, and shared for reading only, so none of them can be renamed,
+#     it, and never shared for deletion, so none of them can be renamed,
 #     deleted or replaced while the handles are open (Windows applies a
 #     share mode only to a handle holding a data right such as listing: one
 #     holding only attribute or ACL rights would pin nothing), and no name
-#     is ever resolved again through a directory that was replaced;
+#     is ever resolved again through a directory that was replaced. While
+#     they are secured they are shared for reading only (the service is
+#     stopped): one another process holds open for writing (adding a file)
+#     is refused, and none can be opened so meanwhile; the checks that run
+#     beside the service, and the TOKEN write, whose rename opens the
+#     directory for writing, share writing too;
 #   * each is refused when its handle shows a link (a junction or a symbolic
-#     link) or something that is not a directory (a hard link to a file);
+#     link) or something that is not a directory (a hard link to a file),
+#     except a log directory that is a link whose target, as it resolves,
+#     already grants the account FullControl (a directory an operator moved
+#     elsewhere and granted, as icacls /T did): it is left as it is, and
+#     nothing is written through it;
 #   * the last handle's final path must be the agent directory's own, under
 #     $Root as it resolves;
 #   * an agent directory that does not exist is created by that same open,
@@ -556,7 +563,10 @@ $agentDirectories = @(
 #     before the installer ran if need be, which taking the directory back
 #     cannot revoke. So is a directory whose DACL still inherits
 #     %ProgramData%'s (any local user may create files in it) holding a
-#     .env such an owner owns: the service loads it into its environment;
+#     .env such an owner owns, or that is a link or has more than one name:
+#     the service loads it into its environment. It is asked again once the
+#     DACL is protected, and a .env created in between puts the DACL back
+#     and refuses the directory;
 #   * a DACL that still inherits %ProgramData%'s permissions is protected
 #     (its inherited ACEs dropped, Administrators and SYSTEM kept), and the
 #     account's grant is added when it is missing; both through the checked
@@ -565,8 +575,9 @@ $agentDirectories = @(
 #     SetNamedSecurityInfo (and icacls) rewrites every existing child that
 #     inherits, and a hard link shares its security descriptor with the file
 #     it names, wherever that file is;
-#   * the existing files of a directory whose DACL changed get its
-#     inheritable ACEs here instead, one by one, each opened relative to the
+#   * the existing files get the directory's inheritable ACEs here
+#     instead, on every run (one cut short is finished by the next), one by
+#     one, each opened relative to the
 #     directory's handle without following a link: a link, a subdirectory, a
 #     file with a DACL of its own (protected) or a file with more than one
 #     name (a hard link) is left as it is, except that a file whose owner
@@ -577,7 +588,9 @@ $agentDirectories = @(
 #     the config directory's handle, with its protected DACL in the call,
 #     then renamed over TOKEN relative to that same handle: a rename
 #     replaces whatever stood at TOKEN (a hard link, a symbolic link),
-#     never writing through it.
+#     never writing through it. It runs last, once the service runs as the
+#     account, and is tried again for up to ten seconds while a reader
+#     holds the old TOKEN open.
 # The privileges the opens need on a directory or file whose DACL leaves
 # SYSTEM out (restore, take ownership, backup) are enabled for each call and
 # put back after it.
@@ -597,7 +610,7 @@ function Initialize-AgentDirectoryType {
     // What securing one agent directory found and did.
     public sealed class FiveninesDirectoryOutcome {
         public string Refusal;
-        public bool Created, TookOwnership, Protected, Granted;
+        public bool Created, TookOwnership, Protected, Granted, LeftLinked;
         public int FilesUpdated;
         public List<string> FilesSkipped = new List<string>();
         public List<string> FilesTakenBack = new List<string>();
@@ -617,6 +630,7 @@ function Initialize-AgentDirectoryType {
         const int FILE_RENAME_INFORMATION = 10, FILE_DISPOSITION_INFORMATION = 13;
         const int FILE_FULL_DIRECTORY_INFO = 14, FILE_FULL_DIRECTORY_RESTART_INFO = 15, ERROR_NO_MORE_FILES = 18;
         const int STATUS_OBJECT_NAME_NOT_FOUND = unchecked((int)0xC0000034), STATUS_NOT_A_DIRECTORY = unchecked((int)0xC0000103);
+        const int STATUS_ACCESS_DENIED = unchecked((int)0xC0000022), STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043);
         const long FILE_CREATED = 2;
         const int FULL_CONTROL = 0x1F01FF, GENERIC_ALL = 0x10000000;
 
@@ -799,7 +813,7 @@ function Initialize-AgentDirectoryType {
         sealed class Chain : IDisposable {
             public readonly List<SafeFileHandle> Handles = new List<SafeFileHandle>();
             public string Refusal;
-            public bool Missing, Created;
+            public bool Missing, Created, LinkedLeaf;
             public SafeFileHandle Leaf { get { return Handles[Handles.Count - 1]; } }
             public void Dispose() {
                 foreach (SafeFileHandle handle in Handles) { handle.Dispose(); }
@@ -807,11 +821,19 @@ function Initialize-AgentDirectoryType {
         }
 
         // Opens the chain down to path, the last directory with leafAccess
-        // added and shared as leafShare (never for deletion), created with
-        // createWith when it does not exist (null: a missing one, or a
-        // missing directory above it, is Missing). Refusal names a link or a non-directory
-        // met on the way, or a final path that is not path's own.
-        static Chain OpenChain(string path, string root, uint leafAccess, uint leafShare, byte[] createWith) {
+        // added, each shared as share (never for deletion, so none can be
+        // renamed or replaced while the chain is open), the last created
+        // with createWith when it does not exist (null: a missing one, or a
+        // missing directory above it, is Missing). Shared for reading only,
+        // the open also fails while another handle can write in one of them
+        // (adding a file is a write), and none can be opened for that
+        // meanwhile; shared for writing too, a process replacing a file in
+        // one (a rename opens the directory for writing) is not refused.
+        // Refusal names a link or a non-directory met on the way, or a final
+        // path that is not path's own; with allowLinkedLeaf, a link at path
+        // itself is LinkedLeaf instead (the leaf's handle is then the link's
+        // own).
+        static Chain OpenChain(string path, string root, uint leafAccess, uint share, byte[] createWith, bool allowLinkedLeaf) {
             string full = Path.GetFullPath(path).TrimEnd('\\');
             string rootFull = Path.GetFullPath(root).TrimEnd('\\');
             if (!full.StartsWith(rootFull + "\\", StringComparison.OrdinalIgnoreCase)) {
@@ -834,7 +856,7 @@ function Initialize-AgentDirectoryType {
                     SafeFileHandle handle;
                     bool created;
                     int status = Open(chain.Leaf, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | (leaf ? leafAccess : 0),
-                        leaf ? leafShare : FILE_SHARE_READ, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE, create ? createWith : null,
+                        share, create ? FILE_OPEN_IF : FILE_OPEN, FILE_DIRECTORY_FILE, create ? createWith : null,
                         out handle, out created);
                     if (status == STATUS_NOT_A_DIRECTORY) {
                         chain.Refusal = current + " is not a directory";
@@ -849,6 +871,10 @@ function Initialize-AgentDirectoryType {
                     chain.Created = created;
                     FileInformation info = Information(handle, current);
                     if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                        if (leaf && allowLinkedLeaf && !created) {
+                            chain.LinkedLeaf = true;
+                            return chain;
+                        }
                         chain.Refusal = current + " is a junction or a symbolic link";
                         return chain;
                     }
@@ -1023,8 +1049,9 @@ function Initialize-AgentDirectoryType {
         // installer's, or an earlier release's) let none but its grants do
         // so, and an administrator whose rights come through a nested group
         // (who owns what they create on a client edition) is not refused on
-        // an upgrade. The other files such an owner left are taken back by
-        // UpdateFiles.
+        // an upgrade. A .env that is a link, or has more than one name, is
+        // refused there too: its owner says nothing of what it reaches. The
+        // other files such an owner left are taken back by UpdateFiles.
         static string EnvRefusal(SafeFileHandle directory, RawSecurityDescriptor descriptor, string path, SecurityIdentifier account) {
             if (descriptor.DiscretionaryAcl != null && (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { return null; }
             SafeFileHandle file;
@@ -1033,6 +1060,9 @@ function Initialize-AgentDirectoryType {
             if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
             if (status < 0) { throw NtFailure("cannot open " + path + "\\.env", status); }
             using (file) {
+                FileInformation info = Information(file, ".env");
+                if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { return path + "\\.env is a junction or a symbolic link"; }
+                if (info.Links != 1) { return path + "\\.env has " + info.Links + " names (a hard link)"; }
                 return OwnerRefusal(path + "\\.env", Read(file, OWNER_SECURITY_INFORMATION, ".env").Owner, account);
             }
         }
@@ -1145,19 +1175,47 @@ function Initialize-AgentDirectoryType {
             }
         }
 
+        // Whether path, opened by name and so following links (a read: it
+        // changes nothing), carries account's grant (HasGrant). A target
+        // that cannot be opened has none.
+        static bool TargetHasGrant(string path, SecurityIdentifier account) {
+            if (account == null) { return false; }
+            SafeFileHandle handle = CreateFileW(path, READ_CONTROL, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            if (handle.IsInvalid) { return false; }
+            using (handle) { return HasGrant(Read(handle, DACL_SECURITY_INFORMATION, path).DiscretionaryAcl, account); }
+        }
+
+        public static FiveninesDirectoryOutcome Secure(string path, string root, string sid) { return Secure(path, root, sid, false); }
+
         // Creates path (Administrators the owner, the protected DACL with
         // sid's grant) or secures the existing directory: its owner, its
         // protection from %ProgramData%'s permissions and sid's grant, then
-        // the files in it when its DACL changed. Refusal names why it was
-        // left as it is.
-        public static FiveninesDirectoryOutcome Secure(string path, string root, string sid) {
+        // the files in it. Refusal names why it was left as it is. With
+        // allowLinkedLeaf, path itself may be a junction or a symbolic link
+        // whose target already carries sid's grant (a directory an operator
+        // moved elsewhere and granted, as an earlier release's recursive
+        // grant left it): it is left as it is
+        // (LeftLinked), nothing written through it; any other link is
+        // refused. The chain is shared for reading only: the service is
+        // stopped, and a directory another process holds open for writing
+        // is refused rather than secured under it.
+        public static FiveninesDirectoryOutcome Secure(string path, string root, string sid, bool allowLinkedLeaf) {
             SecurityIdentifier account = new SecurityIdentifier(sid);
             FiveninesDirectoryOutcome outcome = new FiveninesDirectoryOutcome();
             byte[] previous = Enable("SeRestorePrivilege", "SeTakeOwnershipPrivilege", "SeBackupPrivilege");
             try {
-                using (Chain chain = OpenChain(path, root, READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_SHARE_READ, DirectoryDescriptor(account))) {
+                using (Chain chain = OpenChain(path, root, READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_SHARE_READ, DirectoryDescriptor(account),
+                        allowLinkedLeaf)) {
                     if (chain.Refusal != null) {
                         outcome.Refusal = chain.Refusal;
+                        return outcome;
+                    }
+                    if (chain.LinkedLeaf) {
+                        if (TargetHasGrant(path, account)) {
+                            outcome.LeftLinked = true;
+                        } else {
+                            outcome.Refusal = path + " is a junction or a symbolic link whose target does not grant the service account FullControl";
+                        }
                         return outcome;
                     }
                     outcome.Created = chain.Created;
@@ -1187,14 +1245,29 @@ function Initialize-AgentDirectoryType {
                             }
                         }
                     }
-                    if (!outcome.TookOwnership && !outcome.Protected && !outcome.Granted && !autoInherit) { return outcome; }
-                    Write(leaf, owner, dacl, true, path);
-                    RawSecurityDescriptor written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
-                    if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 ||
-                        (written.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
-                        OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
-                        throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                    RawSecurityDescriptor written = descriptor;
+                    if (outcome.TookOwnership || outcome.Protected || outcome.Granted || autoInherit) {
+                        Write(leaf, owner, dacl, true, path);
+                        written = Read(leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
+                        if ((written.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 ||
+                            (written.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) == 0 || !HasGrant(written.DiscretionaryAcl, account) ||
+                            OwnerRefusal(path, written.Owner, account) != null || (outcome.TookOwnership && written.Owner != Administrators)) {
+                            throw new InvalidOperationException("the security written on " + path + " did not hold: " + written.GetSddlForm(AccessControlSections.All));
+                        }
+                        // A .env created by another account between the check
+                        // above and the write: the directory goes back to the
+                        // DACL it had (so a later run refuses it again) and
+                        // is refused.
+                        if (outcome.Protected) {
+                            outcome.Refusal = EnvRefusal(leaf, descriptor, path, account);
+                            if (outcome.Refusal != null) {
+                                Write(leaf, null, descriptor.DiscretionaryAcl, false, path);
+                                return outcome;
+                            }
+                        }
                     }
+                    // Every run, so one cut short before its files were
+                    // updated is finished by the next.
                     UpdateFiles(leaf, written.DiscretionaryAcl, path, account, outcome);
                     return outcome;
                 }
@@ -1203,15 +1276,22 @@ function Initialize-AgentDirectoryType {
             }
         }
 
+        public static string Refusal(string path, string root, string sid) { return Refusal(path, root, sid, false); }
+
         // Why Secure would refuse path, or null; changes nothing, and a
         // missing directory is no refusal. sid is the existing account's,
-        // or null when there is none yet.
-        public static string Refusal(string path, string root, string sid) {
+        // or null when there is none yet. Shared for writing too: it runs
+        // while the service may run, which replaces files in the directory.
+        public static string Refusal(string path, string root, string sid, bool allowLinkedLeaf) {
             SecurityIdentifier account = string.IsNullOrEmpty(sid) ? null : new SecurityIdentifier(sid);
             byte[] previous = Enable("SeBackupPrivilege");
             try {
-                using (Chain chain = OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ, null)) {
+                using (Chain chain = OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, null, allowLinkedLeaf)) {
                     if (chain.Refusal != null || chain.Missing) { return chain.Refusal; }
+                    if (chain.LinkedLeaf) {
+                        return TargetHasGrant(path, account) ? null :
+                            path + " is a junction or a symbolic link whose target does not grant the service account FullControl";
+                    }
                     RawSecurityDescriptor descriptor = Read(chain.Leaf, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, path);
                     return OwnerRefusal(path, descriptor.Owner, account) ?? EnvRefusal(chain.Leaf, descriptor, path, account);
                 }
@@ -1220,15 +1300,22 @@ function Initialize-AgentDirectoryType {
             }
         }
 
-        static void SetInformation(SafeFileHandle handle, int infoClass, IntPtr buffer, int length, string what) {
+        static int TrySetInformation(SafeFileHandle handle, int infoClass, IntPtr buffer, int length) {
             IoStatusBlock io;
-            int status = NtSetInformationFile(handle, out io, buffer, (uint)length, infoClass);
+            return NtSetInformationFile(handle, out io, buffer, (uint)length, infoClass);
+        }
+
+        static void SetInformation(SafeFileHandle handle, int infoClass, IntPtr buffer, int length, string what) {
+            int status = TrySetInformation(handle, infoClass, buffer, length);
             if (status < 0) { throw NtFailure(what, status); }
         }
 
         // Renames the open file to name in directory, replacing what stands
         // there (FILE_RENAME_INFORMATION: ReplaceIfExists, RootDirectory,
         // FileNameLength, FileName, laid out for the process's pointer size).
+        // A file open there without sharing deletion (a reader of the old
+        // TOKEN) cannot be replaced until it is closed: the rename is tried
+        // again for up to ten seconds.
         static void Rename(SafeFileHandle file, SafeFileHandle directory, string name) {
             int rootAt = IntPtr.Size, lengthAt = 2 * IntPtr.Size, nameAt = lengthAt + 4;
             int size = nameAt + name.Length * 2 + 2;
@@ -1241,7 +1328,12 @@ function Initialize-AgentDirectoryType {
                 Marshal.WriteIntPtr(buffer, rootAt, directory.DangerousGetHandle());
                 Marshal.WriteInt32(buffer, lengthAt, name.Length * 2);
                 Marshal.Copy(name.ToCharArray(), 0, new IntPtr(buffer.ToInt64() + nameAt), name.Length);
-                SetInformation(file, FILE_RENAME_INFORMATION, buffer, size, "cannot rename the new file to " + name);
+                int status = TrySetInformation(file, FILE_RENAME_INFORMATION, buffer, size);
+                for (int attempt = 1; attempt < 20 && (status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED); attempt++) {
+                    System.Threading.Thread.Sleep(500);
+                    status = TrySetInformation(file, FILE_RENAME_INFORMATION, buffer, size);
+                }
+                if (status < 0) { throw NtFailure("cannot rename the new file to " + name, status); }
             } finally {
                 if (added) { directory.DangerousRelease(); }
                 Marshal.FreeHGlobal(buffer);
@@ -1269,11 +1361,10 @@ function Initialize-AgentDirectoryType {
             SecurityIdentifier account = new SecurityIdentifier(sid);
             byte[] previous = Enable("SeRestorePrivilege", "SeBackupPrivilege");
             try {
-                // Shared for writing too: a rename opens its target directory
-                // for writing, which a handle shared for reading only would
-                // refuse. Never for deletion, so the directory still cannot be
-                // renamed or replaced meanwhile.
-                using (Chain chain = OpenChain(path, root, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE, null)) {
+                // Shared for writing too: the rename below opens the
+                // directory for writing, which a handle shared for reading
+                // only would refuse.
+                using (Chain chain = OpenChain(path, root, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
                     if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal + ", so the installer will not write TOKEN in it"); }
                     if (chain.Missing) { throw new DirectoryNotFoundException(path + " does not exist"); }
                     RawAcl acl = new RawAcl(GenericAcl.AclRevision, 3);
@@ -1339,11 +1430,11 @@ function Format-AgentDirectoryRefusal {
 # what it did (a FiveninesDirectoryOutcome); an upgrade or a re-run finding
 # the directory as the installer left it changes nothing.
 function Grant-AgentDirectory {
-    param([string]$Path, [string]$Sid, [string]$Root)
+    param([string]$Path, [string]$Sid, [string]$Root, [switch]$AllowLinked)
 
     try {
         Initialize-AgentDirectoryType
-        $outcome = [FiveninesAgentDirectory]::Secure($Path, $Root, $Sid)
+        $outcome = [FiveninesAgentDirectory]::Secure($Path, $Root, $Sid, [bool]$AllowLinked)
     } catch {
         throw ("Could not grant the service account access to {0}: {1}" -f $Path, $_.Exception.GetBaseException().Message)
     }
@@ -1400,20 +1491,29 @@ if ($plan.Action -eq "UseProvided") {
 # A directory the account step would refuse is refused before anything
 # changes: here by -PlanOnly, so the bootstraps stop before msiexec, and in
 # the account step before the account is created or its password rotated.
-# A check that cannot run (Add-Type blocked) refuses nothing here; securing
-# the directory fails on it instead.
+# A check that cannot be compiled (Add-Type blocked) refuses nothing here;
+# securing the directory fails on it instead. A directory the check cannot
+# read is refused: securing it would most likely fail the same way, after
+# the earlier release was removed.
 $sidValue = if ($existingSid) { $existingSid.Value } else { $null }
-if ($plan.Action -ne "Refuse") {
+$directoryCheck = $true
+try {
+    Initialize-AgentDirectoryType
+} catch {
+    Write-Host ("Could not compile the directory check ({0}); the installer checks the directories again." -f $_.Exception.GetBaseException().Message)
+    $directoryCheck = $false
+}
+if ($plan.Action -ne "Refuse" -and $directoryCheck) {
     foreach ($d in $agentDirectories) {
         try {
-            Initialize-AgentDirectoryType
-            $refusal = [FiveninesAgentDirectory]::Refusal($d, $programData, $sidValue)
+            $refusal = [FiveninesAgentDirectory]::Refusal($d, $programData, $sidValue, ($d -eq $logsDirectory))
+            $message = if ($refusal) { Format-AgentDirectoryRefusal $refusal } else { $null }
         } catch {
-            Write-Host ("Could not check {0} ({1}); the installer checks it again." -f $d, $_.Exception.GetBaseException().Message)
-            continue
+            $message = ("The installer could not check {0}: {1}. Make it readable by SYSTEM, or remove it, and run the installer again." -f
+                $d, $_.Exception.GetBaseException().Message)
         }
-        if ($refusal) {
-            $plan = @{ Action = "Refuse"; Description = $null; Message = (Format-AgentDirectoryRefusal $refusal) }
+        if ($message) {
+            $plan = @{ Action = "Refuse"; Description = $null; Message = $message }
             break
         }
     }
@@ -1493,8 +1593,10 @@ if ([FiveninesAccountRights]::Grant($sid, "SeServiceLogonRight")) {
 # step. Parent first, so the log directory is created inside a config
 # directory already secured.
 foreach ($d in $agentDirectories) {
-    $outcome = Grant-AgentDirectory -Path $d -Sid $sid -Root $programData
-    if ($outcome.Created) {
+    $outcome = Grant-AgentDirectory -Path $d -Sid $sid -Root $programData -AllowLinked:($d -eq $logsDirectory)
+    if ($outcome.LeftLinked) {
+        Write-Host ("{0} is a link whose target already grants '{1}' FullControl; left as it is." -f $d, $bareName)
+    } elseif ($outcome.Created) {
         Write-Host ("Created {0} for '{1}'." -f $d, $bareName)
     } else {
         if ($outcome.TookOwnership) { Write-Host ("Took ownership of {0} back from '{1}'." -f $d, $bareName) }
@@ -1511,10 +1613,6 @@ foreach ($d in $agentDirectories) {
     foreach ($skipped in $outcome.FilesSkipped) {
         Write-Host ("Left the permissions of {0} in {1} as they are: {2}" -f ($skipped -replace ' \(.*$', ''), $d, $skipped)
     }
-}
-if ($PSBoundParameters.ContainsKey("Token")) {
-    Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
-    Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)
 }
 
 # Switch the service from the LocalSystem placeholder (set by InstallServices)
@@ -1545,3 +1643,10 @@ if ($storedSid -ne $sid) {
     throw ("Service 'fivenines-agent' runs as '{0}' after sc.exe config, not as '{1}' ({2})." -f $objectName, $qualified, $sid)
 }
 Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualified)
+
+# TOKEN last, once the service runs as the account: a step that fails
+# before leaves the TOKEN it found.
+if ($PSBoundParameters.ContainsKey("Token")) {
+    Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData -Token $Token
+    Write-Host ("Wrote TOKEN in {0} for '{1}'." -f $configDirectory, $bareName)
+}

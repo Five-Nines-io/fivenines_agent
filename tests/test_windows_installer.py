@@ -756,7 +756,7 @@ def test_dc_vm_disk_ignores_flushes_and_is_complete_once_read():
     assert code.index('wait "$qemu"') < code.index("qemu-nbd --connect")
 
 
-# Value: protects=the agent directories' ACLs and TOKEN, written as SYSTEM in directories the service account can change; fails_when=an icacls call comes back (it resolves the path again, and /T walks what the account planted), one of the two directories stops going through Grant-AgentDirectory, a security write goes back to an API that propagates inheritable ACEs to existing children (SetSecurityInfo, SetNamedSecurityInfo, ObjectSecurity.Persist, Set-Acl: a hard link shares its target's security descriptor), TOKEN is written by name again (WriteAllText, Set-Acl -Path), the TOKEN write moves before the directories are secured or after the service is switched, or -PlanOnly stops refusing before its exit; why_new=only the Windows unit step exercises the type, and it cannot see a call site that bypasses it; seam=none; no_claim=that the type behaves, which windows.yml's "Verify the agent directory grant" step and the E2E's planted links run for real
+# Value: protects=the agent directories' ACLs and TOKEN, written as SYSTEM in directories the service account can change; fails_when=an icacls call comes back (it resolves the path again, and /T walks what the account planted), one of the two directories stops going through Grant-AgentDirectory, a security write goes back to an API that propagates inheritable ACEs to existing children (SetSecurityInfo, SetNamedSecurityInfo, ObjectSecurity.Persist, Set-Acl: a hard link shares its target's security descriptor), TOKEN is written by name again (WriteAllText, Set-Acl -Path), the TOKEN write moves before the directories are secured or before the service's account is read back, the log directory's link carve-out reaches the config directory, or -PlanOnly stops refusing before its exit; why_new=only the Windows unit step exercises the type, and it cannot see a call site that bypasses it; seam=none; no_claim=that the type behaves, which windows.yml's "Verify the agent directory grant" step and the E2E's planted links run for real
 def test_agent_directories_and_token_are_written_through_handles():
     script = _read(CREATE_ACCOUNT)
     code = _code(CREATE_ACCOUNT)
@@ -777,17 +777,57 @@ def test_agent_directories_and_token_are_written_through_handles():
     assert "function Grant-AgentDirectory {" in script
     assert (
         "$outcome = Grant-AgentDirectory -Path $d -Sid $sid -Root $programData"
-        in script
+        " -AllowLinked:($d -eq $logsDirectory)" in script
     )
-    assert '(Join-Path $programData "fivenines_agent"),' in script
-    assert '(Join-Path $programData "fivenines_agent\\logs")' in script
+    assert '$configDirectory = Join-Path $programData "fivenines_agent"' in script
+    assert '$logsDirectory = Join-Path $programData "fivenines_agent\\logs"' in script
+    assert "$agentDirectories = @($configDirectory, $logsDirectory)" in script
+    # Only the log directory may be a link left as it is, and only one whose
+    # target already carries the grant.
+    assert script.count("-AllowLinked") == 1
+    assert "TargetHasGrant(path, account)" in helper
+    # Securing shares reading only (a writer holding the directory is
+    # refused); the checks beside the running service share writing too.
+    assert (
+        "OpenChain(path, root, READ_CONTROL | WRITE_DAC | WRITE_OWNER,"
+        " FILE_SHARE_READ, DirectoryDescriptor(account)" in helper
+    )
+    assert (
+        "OpenChain(path, root, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE,"
+        in helper
+    )
+    # The files are updated on every run, not only when the directory's own
+    # security changed.
+    start = helper.index(
+        "public static FiveninesDirectoryOutcome Secure(string path,"
+        " string root, string sid, bool"
+    )
+    secure = helper[start:]
+    write = secure.index(
+        "if (outcome.TookOwnership || outcome.Protected || outcome.Granted"
+        " || autoInherit) {"
+    )
+    assert "!autoInherit) { return outcome; }" not in secure
+    assert secure.index("// Every run") > write
+    assert secure.index("UpdateFiles(leaf, written.DiscretionaryAcl") > write
+    # The TOKEN rename is retried while a reader holds the old file.
+    assert (
+        "status == STATUS_SHARING_VIOLATION || status == STATUS_ACCESS_DENIED" in helper
+    )
     main = _main(CREATE_ACCOUNT)
     grant = main.index("Grant-AgentDirectory -Path $d")
     token = main.index(
         "Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData"
         " -Token $Token"
     )
-    assert grant < token < main.index('"config", "fivenines-agent", "obj="')
+    # TOKEN last: after the directories, the service's account and its
+    # read-back.
+    assert (
+        grant
+        < main.index('"config", "fivenines-agent", "obj="')
+        < main.index("after sc.exe config, not as")
+        < token
+    )
     # An install without TOKEN fails before anything changes.
     empty = main.index("TOKEN is empty")
     assert empty < main.index("Get-AccountPlan")

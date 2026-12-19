@@ -660,6 +660,63 @@ jobs:
           if ($refusal -notmatch ("^" + [regex]::Escape($dangling) + " is a junction or a symbolic link")) { throw "a dangling junction was not refused: $refusal" }
           Write-Host "Refused a junction, a directory under one, a hard link to a file and a dangling junction."
 
+          # Value: protects=a log directory an operator moved behind a junction and granted (as icacls /T did, which #265 kept working) is left as it is, nothing written through it, while a linked one whose target lacks the grant, or one with no account yet, is still refused, and so is any link without the carve-out (the config directory); fails_when=the carve-out is dropped (such an upgrade fails) or widened (a link without the grant is followed, or the config directory gets it); why_new=every other link here is refused outright; seam=none
+          $moved = Join-Path $root "moved-logs"
+          New-Item -ItemType Directory -Path $moved | Out-Null
+          $out = & icacls.exe $moved /grant "*$($sid):(OI)(CI)F" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /grant failed: $out" }
+          $linkParent = Join-Path $root "linked-parent"
+          New-Item -ItemType Directory -Path $linkParent | Out-Null
+          $linkedLogs = Join-Path $linkParent "logs"
+          New-Link "/J" $linkedLogs $moved
+          $movedSd = Get-Sd $moved
+          if ([FiveninesAgentDirectory]::Refusal($linkedLogs, $root, $sid, $true)) { throw "-PlanOnly refused a granted log directory behind a junction" }
+          $o = [FiveninesAgentDirectory]::Secure($linkedLogs, $root, $sid, $true)
+          if ($o.Refusal -or -not $o.LeftLinked) { throw "a granted log directory behind a junction was not left as it is: $($o.Refusal)" }
+          $o = Grant-AgentDirectory -Path $linkedLogs -Sid $sid -Root $root -AllowLinked
+          if (-not $o.LeftLinked) { throw "Grant-AgentDirectory -AllowLinked did not leave the granted junction" }
+          if ((Get-Sd $moved) -ne $movedSd) { throw "the junction's target was written through: $(Get-Sd $moved)" }
+          if (-not [FiveninesAgentDirectory]::Refusal($linkedLogs, $root, $null, $true)) { throw "-PlanOnly accepted a junction with no account to check its grant against" }
+          $refusal = Get-Refusal $linkedLogs $root
+          if ($refusal -notmatch ("^" + [regex]::Escape($linkedLogs) + " is a junction or a symbolic link, ")) { throw "a granted junction was accepted without the carve-out: $refusal" }
+          $plainTarget = Join-Path $root "plain-target"
+          New-Item -ItemType Directory -Path $plainTarget | Out-Null
+          $ungranted = Join-Path $linkParent "logs-ungranted"
+          New-Link "/J" $ungranted $plainTarget
+          $plainSd = Get-Sd $plainTarget
+          $plan = [FiveninesAgentDirectory]::Refusal($ungranted, $root, $sid, $true)
+          if ($plan -notmatch "whose target does not grant the service account FullControl") { throw "-PlanOnly accepted a junction whose target lacks the grant: $plan" }
+          $o = [FiveninesAgentDirectory]::Secure($ungranted, $root, $sid, $true)
+          if ($o.Refusal -notmatch "whose target does not grant the service account FullControl" -or $o.LeftLinked) { throw "a junction whose target lacks the grant was not refused: $($o.Refusal)" }
+          if ((Get-Sd $plainTarget) -ne $plainSd) { throw "the ungranted junction's target was changed" }
+          Write-Host "A granted log directory behind a junction is left as it is; an ungranted one is refused."
+
+          # Value: protects=a .env that is a hard link (here to a file an administrator owns, an owner the check accepts) in a directory that still inherits is refused, and the file it names is untouched; fails_when=EnvRefusal reads only the owner, which a hard link to any accepted owner's file passes; why_new=the planted .env above is refused by its owner; seam=none
+          $linkedEnvDir = Join-Path $root "linked-env"
+          New-Item -ItemType Directory -Path $linkedEnvDir | Out-Null
+          New-Link "/H" (Join-Path $linkedEnvDir ".env") $victimFile
+          $plan = [FiveninesAgentDirectory]::Refusal($linkedEnvDir, $root, $sid)
+          if ($plan -notmatch "\\\.env has \d+ names \(a hard link\)") { throw "-PlanOnly did not refuse a .env that is a hard link: $plan" }
+          $refusal = Get-Refusal $linkedEnvDir $root
+          if ($refusal -notmatch "\\\.env has \d+ names \(a hard link\)") { throw "the account step did not refuse a .env that is a hard link: $refusal" }
+          if ((Get-Acl -LiteralPath $linkedEnvDir).AreAccessRulesProtected) { throw "the refused directory was protected" }
+          Assert-VictimsUntouched
+          Write-Host "Refused: $refusal"
+
+          # Value: protects=a run that finds the directory already secured still updates its files (a run cut short after securing it is finished by the next); fails_when=Secure returns early when the directory itself needs nothing; why_new=every other case changes the directory in the same call; seam=none
+          $rerun = Join-Path $root "rerun"
+          New-Item -ItemType Directory -Path $rerun | Out-Null
+          $o = Get-Outcome $rerun $root
+          Assert-Secured $rerun
+          $late = Join-Path $rerun "MACHINE_ID"
+          Set-Content -LiteralPath $late -Value "id"
+          $out = & icacls.exe $late /setowner "*S-1-5-20" 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+          $o = Get-Outcome $rerun $root
+          if ($o.Refusal -or $o.Protected -or $o.Granted -or $o.TookOwnership) { throw "the secured directory was changed again: $($o.Refusal)" }
+          if (($o.FilesTakenBack -join "; ") -ne "MACHINE_ID (S-1-5-20)" -or (Get-Sd $late) -notmatch "^O:BA") { throw "the file of a secured directory was not updated: $($o.FilesTakenBack -join '; ') $(Get-Sd $late)" }
+          Write-Host "A secured directory's files are updated on a later run."
+
           # A directory already open for deleting: the open's share mode
           # refuses it (error 32), and it keeps its ACL.
           Add-Type -TypeDefinition @"
@@ -755,6 +812,29 @@ jobs:
           Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "over-a-symlink"
           Assert-Token "over-a-symlink"
           Assert-VictimsUntouched
+          # Value: protects=TOKEN is replaced even while a reader holds the old one open without sharing deletion for a few seconds; fails_when=the rename is tried once (the install fails whenever anything reads TOKEN at that moment); why_new=no other case holds TOKEN open; seam=a reader in another process, released after 3s
+          $opened = Join-Path $root "reader-opened"
+          $reader = Start-Job -ArgumentList $token, $opened -ScriptBlock {
+            param($Path, $Opened)
+            $f = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+            Set-Content -LiteralPath $Opened -Value "1"
+            Start-Sleep -Seconds 3
+            $f.Dispose()
+          }
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not (Test-Path -LiteralPath $opened)) {
+            if ((Get-Date) -gt $deadline -or $reader.State -eq "Failed") { throw "the reader did not open TOKEN: $(Receive-Job $reader 2>&1)" }
+            Start-Sleep -Milliseconds 100
+          }
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          Write-AgentToken -Directory $agent -Sid $sid -Root $root -Token "while-read"
+          $watch.Stop()
+          Wait-Job $reader | Out-Null
+          Receive-Job $reader
+          Remove-Job $reader
+          Assert-Token "while-read"
+          if ($watch.ElapsedMilliseconds -lt 500) { throw "TOKEN was replaced while the reader still held it ($($watch.ElapsedMilliseconds) ms): the test did not hold it" }
+          Write-Host "TOKEN replaced after the reader closed it ($($watch.ElapsedMilliseconds) ms)."
           $raised = $null
           try { Write-AgentToken -Directory $junction -Sid $sid -Root $root -Token "through-a-junction" } catch { $raised = $_.Exception.Message }
           if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was written through a junction: $raised" }
@@ -2211,7 +2291,7 @@ jobs:
           }
           # Neither was there before: the check before the account step
           # found nothing to refuse, and could run.
-          if ($log.Contains("Could not check")) { Write-Error "install.log says a directory could not be checked on a fresh install"; exit 1 }
+          if ($log.Contains("Could not compile the directory check")) { Write-Error "install.log says the directory check could not be compiled on a fresh install"; exit 1 }
 
       # The privileges the agent needs, measured: the installed agent reports
       # to a mock API (ci/windows_mock_api.py, through API_URL in its .env)
@@ -2652,8 +2732,16 @@ jobs:
           Remove-Item -LiteralPath $tokenPath -Force
           New-Link "/H" $tokenPath (Join-Path $victims "token-target.txt")
           # Value: protects=an update over a TOKEN replaced by a hard link changes nothing and leaves the agent running; fails_when=the update stops exiting on an unreadable TOKEN or reads it by name again; why_new=Read-AgentTokenFile is tested alone in the Tests job, never the script's own flow; seam=none; no_claim=TOKEN-grammar refusals
-          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl "http://127.0.0.1:9/never.msi" 2>&1 | Out-String
-          $code = $LASTEXITCODE
+          # Under "Stop", Windows PowerShell 5.1 turns a native command's
+          # stderr line into a terminating error once 2>&1 merges it.
+          $savedPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          try {
+            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl "http://127.0.0.1:9/never.msi" 2>&1 | Out-String
+            $code = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $savedPreference
+          }
           Write-Host $out
           if ($code -ne 1 -or $out -notmatch "has 2 names \(a hard link\)" -or $out -notmatch "Nothing was changed") { throw "fivenines_update.ps1 did not refuse a TOKEN replaced by a hard link (exit $code)" }
           if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the refused update stopped the agent" }
@@ -2936,7 +3024,8 @@ jobs:
             # The config directory as that release creates it.
             if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
 
-            Install-Msi $msi "upgrade-old-$v.log" "ci-old-$(Get-Random)"
+            $oldToken = "ci-old-$(Get-Random)"
+            Install-Msi $msi "upgrade-old-$v.log" $oldToken
             Wait-Running "v$v's install"
             $before = Get-StartType
             $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
@@ -2952,9 +3041,31 @@ jobs:
             if (-not ($oldAgent.privileges -match "^SeImpersonatePrivilege")) { throw "v$v's agent was expected to hold SeImpersonatePrivilege" }
 
             $since = Get-Date
-            $token = "ci-upgrade-$(Get-Random)"
-            # One patch version above the branch's: see "Build MSI".
-            Install-Msi fivenines-agent-next.msi "upgrade-$v.log" $token
+            # One patch version above the branch's: see "Build MSI". From
+            # v1.22.1 by msiexec with a new token; from v1.24.7 through
+            # fivenines_update.ps1, which reads TOKEN back through handles
+            # and passes it on, so the token must be the one installed.
+            if ($old.Plain) {
+              $token = "ci-upgrade-$(Get-Random)"
+              Install-Msi fivenines-agent-next.msi "upgrade-$v.log" $token
+            } else {
+              $token = $oldToken
+              $next = (Resolve-Path fivenines-agent-next.msi).Path
+              # This build is in no signed SHA256SUMS: its digest is pinned.
+              $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
+              $savedPreference = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              try {
+                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl ([System.Uri]$next).AbsoluteUri `
+                  -MsiPath (Join-Path $env:RUNNER_TEMP "update-next.msi") -LogFile (Join-Path (Get-Location).Path "upgrade-$v.log") 2>&1 | Out-String
+                $code = $LASTEXITCODE
+              } finally {
+                $ErrorActionPreference = $savedPreference
+                Remove-Item Env:FIVENINES_AGENT_SHA256
+              }
+              Write-Host $out
+              if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
+            }
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
                           Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
             if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq $v) {
@@ -2977,7 +3088,7 @@ jobs:
               }
             }
             $tokenPath = Join-Path $cfg "TOKEN"
-            if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not write the token it was given" }
+            if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not keep or write the token it was given" }
             if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the upgrade from v$v" }
             Wait-Running "the upgrade from v$v"
             # As after the fresh install: Running between SCM restarts is no

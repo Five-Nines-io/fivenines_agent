@@ -426,8 +426,9 @@ function Test-AgentToken {
 }
 
 # Reads the config directory's TOKEN through handles: the directory, opened
-# without following a link at it and shared for reading only (so it cannot be
-# renamed or replaced while the file is read), must be a plain directory at
+# without following a link at it and never shared for deletion (so it cannot
+# be renamed or replaced while the file is read; shared for writing, so the
+# running agent can still replace a file in it), must be a plain directory at
 # its own path under %ProgramData%, and TOKEN, opened without following a
 # link either, a plain file with one name, at most 4096 bytes, at its own
 # path in it. The service account can change anything in that directory, and
@@ -453,7 +454,7 @@ function Read-AgentTokenFile {
 
             public static class FiveninesTokenFile {
                 const uint GENERIC_READ = 0x80000000, FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80;
-                const uint FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
+                const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3;
                 const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
                 const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
                 const int MAX_BYTES = 4096;
@@ -504,7 +505,7 @@ function Read-AgentTokenFile {
                         if (top.IsInvalid) { throw Failure("cannot open " + rootFull, Marshal.GetLastWin32Error()); }
                         expected = FinalPath(top, rootFull) + full.Substring(rootFull.Length);
                     }
-                    using (SafeFileHandle dir = CreateFileW(full, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, IntPtr.Zero,
+                    using (SafeFileHandle dir = CreateFileW(full, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
                         if (dir.IsInvalid) {
                             int code = Marshal.GetLastWin32Error();
@@ -518,7 +519,10 @@ function Read-AgentTokenFile {
                             throw new InvalidOperationException(full + " sits under a junction or a symbolic link");
                         }
                         string path = full + "\\TOKEN";
-                        using (SafeFileHandle file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
+                        // Shared for deletion: the agent swapping its token
+                        // replaces TOKEN, and this handle reads the file it
+                        // checked whatever happens to the name.
+                        using (SafeFileHandle file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING,
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
                             if (file.IsInvalid) {
                                 int code = Marshal.GetLastWin32Error();

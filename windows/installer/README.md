@@ -89,11 +89,16 @@ This directory builds the Windows MSI installer for the fivenines agent.
   - every directory from the one below `%ProgramData%` down to the target is
     opened relative to its parent's handle (`NtCreateFile` with a root
     directory), without following a link at it, with the right to list it,
-    and shared for reading only, so none can be renamed, deleted or replaced
-    meanwhile (Windows applies a share mode only to a handle holding a data
-    right such as listing); a junction, a symbolic link or anything that is
-    not a directory (a hard link to a file) is refused, and so is a target
-    whose last handle's final path is not its own under `%ProgramData%`;
+    and never shared for deletion, so none can be renamed, deleted or
+    replaced meanwhile (Windows applies a share mode only to a handle
+    holding a data right such as listing); while they are secured they are
+    shared for reading only, so a directory another process holds open for
+    writing is refused; a junction, a symbolic link or anything that is not
+    a directory (a hard link to a file) is refused, and so is a target whose
+    last handle's final path is not its own under `%ProgramData%`, except a
+    `logs` that is a link whose target already grants the account
+    FullControl (moved elsewhere and granted by an operator), left as it is
+    with nothing written through it;
   - Windows Installer creates neither directory (no `CreateFolder`, no
     `util:PermissionEx`): a missing one is created by that same open, owned
     by Administrators with its protected DACL (Administrators, SYSTEM and
@@ -106,8 +111,11 @@ This directory builds the Windows MSI installer for the fivenines agent.
     rewrite its DACL, which taking it back cannot revoke from a handle
     opened earlier. Remove the directory and install again. So is a
     directory that still inherits `%ProgramData%`'s permissions (any local
-    user may create files in it) holding a `.env` such an owner owns, since
-    the service loads it into its environment: remove that `.env`;
+    user may create files in it) holding a `.env` such an owner owns, or a
+    `.env` that is a link or has more than one name, since the service
+    loads it into its environment: remove that `.env`. It is asked again
+    once the DACL is protected; a `.env` created in between puts the DACL
+    back and refuses the directory;
   - a DACL that still inherits is protected, and the account's grant added,
     through the checked handle with `SetKernelObjectSecurity`, which writes
     that one object: the propagation of `SetSecurityInfo`,
@@ -115,8 +123,10 @@ This directory builds the Windows MSI installer for the fivenines agent.
     hard link shares its security descriptor with the file it names (the
     write carries `SE_DACL_AUTO_INHERIT_REQ`, as the Win32 functions do:
     without it the directory loses `SE_DACL_AUTO_INHERITED` and what is
-    created in it later gets explicit ACEs). The existing files then get the directory's inheritable ACEs one by one,
-    each opened relative to the directory without following a link; a
+    created in it later gets explicit ACEs). The existing files then get
+    the directory's inheritable ACEs one by one, on every run (one cut short
+    is finished by the next), each opened relative to the directory without
+    following a link; a
     link, a subdirectory, a file with a DACL of its own or a file with more
     than one name is left as it is (and named in the log), except that any
     other file whose owner would be refused (another account, or the
@@ -125,11 +135,15 @@ This directory builds the Windows MSI installer for the fivenines agent.
   - TOKEN is written into a new file of a random name, created relative to
     the config directory's handle with its protected DACL in the call, then
     renamed over `TOKEN` relative to that handle, which replaces a hard link
-    or a symbolic link there without writing through it.
-  `-PlanOnly` refuses the same, before msiexec (a check it cannot run,
-  Add-Type blocked, is left to the account step). `fivenines_update.ps1`
-  reads TOKEN back the same way (`Read-AgentTokenFile`): a plain file with
-  one name in a plain directory, else it changes nothing.
+    or a symbolic link there without writing through it. That runs last,
+    once the service runs as the account, and is tried again for up to ten
+    seconds while a reader holds the old TOKEN open.
+  `-PlanOnly` refuses the same, before msiexec, and a directory it cannot
+  read too (a check that cannot be compiled, Add-Type blocked, is left to
+  the account step). `fivenines_update.ps1` reads TOKEN back the same way
+  (`Read-AgentTokenFile`, sharing writing and deletion so the running agent
+  is not refused a file it replaces): a plain file with one name in a plain
+  directory, else it changes nothing.
 - **Only the privileges the agent needs.** `ConfigureServicePrivileges`
   (`sc.exe privs`) gives the service a required-privileges list holding only
   `SeChangeNotifyPrivilege`, so its token drops the privileges its account
