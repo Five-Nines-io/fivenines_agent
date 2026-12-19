@@ -98,6 +98,15 @@ def _value_end(own=None):
     return rf"(?=[\s,;|)}}\]{other}]|\Z)"
 
 
+# The `=` and `:` a value's rest may hold: an `=` before another `=`, a blank,
+# a quote, a backslash or the text's end (base64 padding: `"Basic ZGVtbw=="`)
+# and a `:` before anything but a blank (`https://`, `12:30`). Any other is
+# the assignment of a later field (`error=EIO`, `error: EIO`), whose opening
+# quote could pass for the value's closing one (`token="cut error=EIO
+# path="..."`): the rest is not read past it.
+_NOT_AN_ASSIGNMENT = r"=(?=[=\s\"'\\]|\Z)|:(?=\S)"
+
+
 def _rest_of_value(quote, other="", escapes=True):
     """Regex for the rest of a value in `quote` opened with a bare quote, read
     WHOLE up to its closing quote: spaces included, and, with `escapes`,
@@ -107,14 +116,18 @@ def _rest_of_value(quote, other="", escapes=True):
     Python repr: `\\\\"`) cannot be told from a literal backslash; that
     over-redaction is the safe side. Without `escapes`, a backslash ends the
     read. It matches only a value whose closing quote (_value_end) comes
-    before `other`, a line's end and the text's end, and fails elsewhere,
+    before `other`, an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
+    text's end, and fails elsewhere,
     after reading at most up to the next quote or line's end, which no
     earlier such read passed (each starts after a quote), so it stays
     linear."""
     q, o = quote, other
     if not escapes:
-        return rf"[^{q}{o}\\\r\n]*{q}" + _value_end(q)
-    return rf"(?:[^{q}{o}\\\r\n]|\\+[^\\{o}\r\n])*{q}" + _value_end(q)
+        return rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*{q}" + _value_end(q)
+    return (
+        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+[^\\{o}\r\n])*{q}"
+        + _value_end(q)
+    )
 
 
 def _escaped_value(quote, run, other=""):
@@ -127,7 +140,8 @@ def _escaped_value(quote, run, other=""):
     value that does not close before a quote after fewer than N backslashes
     (which closes a string the value sits in:
     `{\\"msg\\": \\"token=\\\\\\"cut\\", \\"error\\": ...}`), a line's end, an
-    encoded one (a run of backslashes before `n` or `r`), the text's end and
+    encoded one (a run of backslashes before `n` or `r`), an assignment
+    (_NOT_AN_ASSIGNMENT), the text's end and
     `other` is masked up to its first blank, quote or backslash only. Each
     run is read whole, so its length is compared once; a read that fails
     stops at the first of those, or at a run of N before a quote, which no
@@ -139,7 +153,8 @@ def _escaped_value(quote, run, other=""):
     shallow = rf"(?!(?P={run}))\\*{q}"
     return (
         rf"(?P<{run}>\\{{7}}|\\{{3}}|\\){q}(?=[A-Za-z0-9])(?:"
-        rf"(?:[^{q}{o}\\\r\n]|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
+        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
+        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
         rf"{closing}{_value_end()}|[^\s\"'\\]*)"
     )
 

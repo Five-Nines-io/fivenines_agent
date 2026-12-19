@@ -496,6 +496,9 @@ def test_redact_blob_rule_runs_before_email_rule():
         ("{'a': None, 'secret': 'Rv8 Tw5Xy'}", "Tw5Xy"),
         ('{"a": true, "b": [1], "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
         ('{"a": {}, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        # Base64 padding and URLs are no assignments.
+        ('{"Authorization":["Basic ZGVtbw== Tw5Xy"]}', "Tw5Xy"),
+        ('{"token":"https://a.example:8443/x Tw5Xy"}', "Tw5Xy"),
         ('{"token":-12.5e3}', "12"),
         ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
         ('{"access_key":"Kp3\\"Vz9q"}', "Vz9q"),
@@ -709,6 +712,20 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             'request={"password":"my-token="} error=EBUSY path="/tmp"',
         ),
         ('token="cut error=EIO path="/tmp"', 'token="cut error=EBUSY path="/tmp"'),
+        # Nor is one after another field's assignment, whatever follows it.
+        (
+            'request={"password":"my-token="} error=EIO password="!sample"',
+            'request={"password":"my-token="} error=EBUSY password="!sample"',
+        ),
+        (
+            '{"msg": "token=\\"cut error=EIO path=\\"\\""}',
+            '{"msg": "token=\\"cut error=EBUSY path=\\"\\""}',
+        ),
+        (
+            'token="cut error=EIO detail="\'file\' missing"',
+            'token="cut error=EBUSY detail="\'file\' missing"',
+        ),
+        ('token="cut error: EIO detail=" x"', 'token="cut error: EBUSY detail=" x"'),
         # Nor is a field's opening quote that a backslash follows.
         (
             'request={"password":"my-token="} error=EIO path="\\\\server\\share"',
@@ -762,6 +779,10 @@ def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
         ('{"authorization":"Wq4 zRt8', "zRt8"),
         ('{"passwd":"Ab1 Cd2\\', "Cd2"),
         ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
+        # So does an assignment inside a quoted value (it could be the next
+        # field's: `token="cut error=EIO path="/tmp"`).
+        ('{"password":"abc token=one two three"}', "two three"),
+        ('password="ab cd token=x"', "cd"),
         # The other quote ends a quoted key's value too.
         ('{"password":"can\'t hide"}', "hide"),
         ("{'token': 'say \"hi\" now'}", "now"),
@@ -836,7 +857,7 @@ def test_redact_reads_a_backslash_after_a_bare_value_as_main_did():
         ('{"token": 7@a.example.org}', ["example"]),
         # Quoted values the change masks whole.
         ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
-        ('{"password":"abc token=one two three"}', ["one", "two", "three"]),
+        ('{"password":"abc token=one two three"}', ["one"]),
         ('{"password":"prefix token=\'inner\' suffix"}', ["inner"]),
         ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
         ('{"password":" sample value"}', ["sample", "value"]),
