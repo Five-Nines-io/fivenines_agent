@@ -115,7 +115,9 @@ then each pass reads its disks under one `READ_DEADLINE` (30s), every
 smartctl and nvme-cli call clipped to what is left, so a drive that hangs
 reading ATA Device Statistics (#230) or 24 slow disks behind a MegaRAID
 controller cost at most 64s; a pass starts one disk further each time, so each
-disk is read first once every N passes. NOT bounded by that deadline, as on
+disk is read first once every N passes. The JBOD dedup's sysfs read (#385)
+runs within what is left of that deadline, on a single-flight bounded worker.
+NOT bounded by that deadline, as on
 main: the sudo probes (`smartctl --version`, and `nvme version` on a host with
 an NVMe controller) go through `sudo_refusals.run_checked`, whose sudo calls
 are bounded (5s + 2s each, up to four) but whose own work is not -- the group

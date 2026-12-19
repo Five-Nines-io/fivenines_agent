@@ -107,11 +107,12 @@ for func in $SYSTEM_FUNCTIONS; do
 done
 
 # Ceph on Proxmox VE (fivenines_server#3011): the copy of the cluster's
-# client settings both system scripts write as root into the agent's config
+# client settings both system scripts and the background updater (at each
+# release switch and rollback, #410) write as root into the agent's config
 # directory. Checked on its own line rather than added to SYSTEM_FUNCTIONS.
 # The script list is deliberately word-split into separate arguments.
 # shellcheck disable=SC2086
-check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS
+check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS "$SCRIPT_DIR/fivenines_updater.sh"
 
 # The system uninstaller removes what the fivenines account owns in
 # /etc/fivenines_agent and /opt/fivenines the same way the installers remove

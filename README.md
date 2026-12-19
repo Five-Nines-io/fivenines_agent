@@ -957,7 +957,9 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
    as the `fivenines` account, before anything changes.
 3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
-   link swap) and restarts the agent.
+   link swap) and restarts the agent: it stops it, rewrites the copy of a
+   Proxmox VE node's Ceph configuration (see
+   [Proxmox VE](#proxmox-ve-ceph-managed-by-proxmox)), then starts it.
 4. It waits for the new agent to collect and send metrics (at least 5
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, the updater puts the previous release back and
@@ -1221,10 +1223,14 @@ verdict above, a SATA drive the SATA one. The smartctl rule above covers
 it, and so does a `smartctl *` rule.
 The controller's own virtual disks (`/dev/sda` on a PERC) have no SMART data
 of their own and are still listed with none. A drive the controller passes
-through to the system (JBOD, non-RAID, HBA mode) is reported twice for now,
-under its `/dev/sdX` name and behind the controller, each with the verdict
-its own read found
+through to the system (JBOD, non-RAID, HBA mode), which `smartctl --scan`
+lists twice, as `/dev/sdb` and behind the controller, is reported once,
+under its `/dev/sdX` name, with the worse of the two reads' verdicts
 ([#385](https://github.com/Five-Nines-io/fivenines_agent/issues/385)).
+It is reported under both names until the agent has proven them one drive
+(the same world wide name or serial number, with every drive on that
+controller read in the same collection), and again after a restart until it
+is proven anew.
 After listing the drives, the agent spends at most 30 seconds a collection
 reading them, whatever their number; a drive it had no time to read, or whose
 read failed, is reported without a verdict, so fivenines keeps the last one
@@ -2817,10 +2823,10 @@ On a Proxmox VE node whose Ceph was set up by Proxmox (`pveceph`, or the Ceph pa
 
 Do not add `fivenines` to the `www-data` group to work around it: that group also reads the private keys of every node's web certificate (`/etc/pve/nodes/*/pve-ssl.key`, `pveproxy-ssl.key`) and `/etc/pve/pve-www.key`.
 
-Instead, the [system installer](#standard-installation-linux) and every [update](#standard-update-with-sudoroot), which run as root, write `/etc/fivenines_agent/pve_ceph.conf` (owned by `fivenines`, mode 0600) with what a Ceph client reads from `/etc/pve/ceph.conf`: the `fsid`, the monitors (`mon_host`, or the `mon_addr` of each `[mon.<id>]` section on older nodes), and the `auth_*` and `ms_*` client settings. Nothing else is copied, in particular not the `keyring = /etc/pve/priv/$cluster.$name.keyring` line Proxmox writes, which would send `ceph` looking for the agent's key in `/etc/pve/priv` (root only). A `ceph.conf` holds no secret. When the dashboard sends no config path for the default `ceph` cluster, `CEPH_CONF` is not set in the agent's environment and `/etc/ceph/ceph.conf` cannot be read, the agent runs `ceph` with `--cluster ceph -c /etc/fivenines_agent/pve_ceph.conf` (`--cluster ceph` keeps the key at `/etc/ceph/ceph.client.fivenines.keyring`: `ceph` would otherwise name the cluster after the file, `pve_ceph`). There is nothing to configure: install or update the agent (the install creates the `fivenines` account the key is given to), then create the `client.fivenines` key with the commands [above](#authentication-no-sudo-required), which work on Proxmox VE as they are (`/etc/ceph` is a real directory there, only `ceph.conf` in it links to `/etc/pve`).
+Instead, the [system installer](#standard-installation-linux), every [update](#standard-update-with-sudoroot) and the [automatic updater](#automatic-updates-linux-system-installation), at each release it switches the agent to or rolls it back to, all of which run as root, write `/etc/fivenines_agent/pve_ceph.conf` (owned by `fivenines`, mode 0600) with what a Ceph client reads from `/etc/pve/ceph.conf`: the `fsid`, the monitors (`mon_host`, or the `mon_addr` of each `[mon.<id>]` section on older nodes), and the `auth_*` and `ms_*` client settings. Nothing else is copied, in particular not the `keyring = /etc/pve/priv/$cluster.$name.keyring` line Proxmox writes, which would send `ceph` looking for the agent's key in `/etc/pve/priv` (root only). A `ceph.conf` holds no secret. When the dashboard sends no config path for the default `ceph` cluster, `CEPH_CONF` is not set in the agent's environment and `/etc/ceph/ceph.conf` cannot be read, the agent runs `ceph` with `--cluster ceph -c /etc/fivenines_agent/pve_ceph.conf` (`--cluster ceph` keeps the key at `/etc/ceph/ceph.client.fivenines.keyring`: `ceph` would otherwise name the cluster after the file, `pve_ceph`). There is nothing to configure: install or update the agent (the install creates the `fivenines` account the key is given to), then create the `client.fivenines` key with the commands [above](#authentication-no-sudo-required), which work on Proxmox VE as they are (`/etc/ceph` is a real directory there, only `ceph.conf` in it links to `/etc/pve`).
 
-- **After a change of monitors** (one added, removed or given a new address), run the update again on each node with the agent: only an install or an update rewrites the copy. Until then, a copy whose monitors no longer answer reports the cluster as unreachable, with an error message that names the copy and says to run the update.
-- A node without `/etc/pve/ceph.conf` gets no copy, and an update removes the copy once the node no longer has one. While the Proxmox cluster file system is down (`pve-cluster` stopped), the copy is kept as it is, and so it is when `/etc/pve` does not answer within 10 seconds (the install or update goes on without it). A file of your own at that path (one whose first line is not the installer's) is never overwritten nor removed.
+- **After a change of monitors** (one added, removed or given a new address), run the update again on each node with the agent: only an install, an update or a release switch of the automatic updater rewrites the copy (the updater rewrites it only while the agent is stopped, so never between two switches). Until then, a copy whose monitors no longer answer reports the cluster as unreachable, with an error message that names the copy and says to run the update.
+- A node without `/etc/pve/ceph.conf` gets no copy, and an update removes the copy once the node no longer has one. While the Proxmox cluster file system is down (`pve-cluster` stopped), the copy is kept as it is, and so it is when `/etc/pve` does not answer within 10 seconds (the install or update goes on without it). A file of your own at that path (one whose first line is not the installer's) is never overwritten nor removed. If `/etc/fivenines_agent` is left owned by another account than `fivenines` (it is root's only while the copy is written), no agent can start: the updater gives a root-owned one back, otherwise it prints the `chown` and `chmod` to run, and puts the previous release back without counting the failure against the new one.
 - A [user-level installation](#user-level-installation-no-sudoroot-access) runs without root and writes no copy. Move it to the system installation first (`sudo bash fivenines_setup.sh --from-user`, see [Switching Between User-Level and System Installation](#switching-between-user-level-and-system-installation)).
 
 The `use_sudo` per-cluster option is accepted but **reserved**: this version always uses keyring auth (the agent logs a notice and proceeds). No sudoers entry is needed or honored for Ceph.

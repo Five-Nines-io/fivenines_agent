@@ -1,11 +1,14 @@
 import json
+import os
 import re
 import shutil
 import subprocess
 import time
+from collections import Counter
 from typing import NamedTuple, Optional
 
 from fivenines_agent import sudo_refusals
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import debug, log
 from fivenines_agent.scrub import log_safe
@@ -47,11 +50,13 @@ _passes = {"identification": 0, "health": 0}
 # identification pass refreshed, from its probe on, a scan that timed out
 # included: the two would not fit under WatchdogSec=90 together (at most one
 # tick in ten minutes). In turn, the identification pass does not refresh
-# before a health pass has reached its reads since its last refresh
+# before a health pass has reached its reads since its last refresh that did
 # (_health_read): under an interval of 600s or more its cache expires every
-# tick, which would otherwise keep health from ever reading; it sends its last entries meanwhile. A tick whose health
-# pass does not read sends [], which the server reads as a failed report: it
-# keeps every disk's verdict.
+# tick, which would otherwise keep health from ever reading; it sends its
+# last entries meanwhile. Each pass keeps the turn until its own scan lists
+# disks, so neither starves the other whatever scans time out. A tick whose
+# health pass does not read sends [], which the server reads as a failed
+# report: it keeps every disk's verdict.
 HEALTH_MIN_INTERVAL = 45
 _last_health_start: list = [None]
 _identified: list = [False]
@@ -553,10 +558,11 @@ def parse_scan_line(line):
     return device
 
 
-def _read_pass(kind, devices, read):
+def _read_pass(kind, devices, read, deadline=None):
     """Read each device (read(device, deadline): its entry, or None when the
     read failed) under one deadline, READ_DEADLINE seconds from the first
-    call (a one-item list, see _timeout): in name order, starting at the disk
+    call (a one-item list, see _timeout; the caller may pass its own to use
+    what is left of it after the reads): in name order, starting at the disk
     at this kind's pass count mod N (_passes).
 
     Returns one entry per device, in scan order. A device not read (its read
@@ -568,7 +574,8 @@ def _read_pass(kind, devices, read):
     order = sorted(devices, key=lambda device: device.name)
     start = _passes[kind] % len(order)
     _passes[kind] += 1
-    deadline: list = [None]
+    if deadline is None:
+        deadline = [None]
     entries = {}
     for step in range(len(order)):
         device = order[(start + step) % len(order)]
@@ -581,6 +588,526 @@ def _read_pass(kind, devices, read):
             break
         entries[device] = read(device, deadline)
     return [entries.get(device) or {"device": device.name} for device in devices]
+
+
+# One disk, two names (#385). A disk a MegaRAID controller passes through to
+# the system (JBOD, non-RAID, a controller in HBA mode: common on Dell PERC
+# H330/H730) is listed twice by `smartctl --scan`, as /dev/sdX and behind its
+# controller (/dev/bus/<H> -d megaraid,<N>; smartd drops the second as "same
+# identity"). The health pass reports such a disk once, under its /dev/sdX
+# name, what it was reported under before #376, so no disk changes name.
+#
+# The server keys disks by name, keeps the last verdict of a listed disk
+# whose verdict is blank, and reads a non-empty list as the whole set (a name
+# left out loses its verdict, and a host's smart_disk_health incident
+# resolves once no listed disk reads FAILED). A name dropped or a verdict
+# replaced is therefore where a FAILED gets lost, so (see _JbodPairs):
+# - two names are merged only on complete evidence: every disk on that
+#   controller, behind it and as /dev/sdX on its SCSI host, read with an
+#   identity in the same pass, and the two holding the same world wide name
+#   (else, when either has none, the same serial number), a value no other
+#   disk read in the pass holds and never an empty or placeholder one;
+# - the merged entry ships the worst of the two paths' verdicts, each path's
+#   the last a read through that path found in this process: a verdict
+#   changes only by a read through the path that found it, and a merge
+#   starts only once each path has one (else both names stay listed);
+# - a pairing stays until a read contradicts it, so a disk does not flap
+#   between one name and two from one pass to the next;
+# - after a restart (the agent no longer knows what the server stored under a
+#   /dev/sdX name), a /dev/sdX that may be such a disk ships no verdict but
+#   FAILED until every disk behind its controller that may be its twin has
+#   had a verdict read through it, which the server then holds under that
+#   disk's own name (_JbodPairs._held).
+# smartctl refuses a /dev/sdX that is the controller's own virtual disk with
+# this message (smartmontools os_linux.cpp linux_scsi_device::
+# autodetect_open, the same from 6.x to 7.5): no disk, so not one of the
+# disks the evidence needs.
+MEGARAID_VOLUME_REFUSAL = "DELL or MegaRaid controller"
+
+# The identity lines of -i (smartmontools ataprint.cpp and scsiprint.cpp):
+# an ATA drive's, also through the SAT layer behind a controller or a JBOD
+# /dev/sdX ("LU WWN Device Id: 5 000c50 0a1b2c3d4"), and a SCSI drive's
+# ("Logical Unit id: 0x5000c500a1b2c3d4", "Serial number:").
+IDENTITY_KEYS = {
+    "LU WWN Device Id": "wwn",
+    "Logical Unit id": "wwn",
+    "Serial Number": "serial",
+    "Serial number": "serial",
+}
+# Serial numbers that name no drive: smartctl's own word for an empty one,
+# and the fillers firmware writes. A value made only of 0, -, _, . and spaces
+# is one too (_disk_identity).
+_PLACEHOLDER_SERIALS = frozenset(
+    {
+        "[no information found]",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "not specified",
+        "default string",
+        "to be filled by o.e.m.",
+    }
+)
+
+# The /dev/sdX disks the scan lists (smartctl looks for /dev/sd[a-z],
+# /dev/sd[a-z][a-z]...): the only names a controller can also list.
+_SD_DISK = re.compile(r"/dev/sd[a-z]+")
+_MEGARAID_NAME = re.compile(r"bus([0-9]+)-megaraid[0-9]+")
+# A world wide name as _disk_identity normalizes it: an NAA name.
+_WWN = re.compile(r"[0-9a-f]{16}|[0-9a-f]{32}")
+# /sys/block/<sdX>/device links to its SCSI device, named H:C:T:L: H is the
+# SCSI host, the number smartctl puts in /dev/bus/<H> for a megaraid_sas
+# controller (os_linux.cpp get_dev_megasas).
+_SCSI_ADDRESS = re.compile(r"([0-9]+):[0-9]+:[0-9]+:[0-9]+")
+
+# The sysfs read runs after the reads, within what is left of READ_DEADLINE
+# and at most SYSFS_TIMEOUT, on a bounded.call_bounded worker abandoned when
+# it does not answer (a kernfs lookup can stall under memory pressure, which
+# is why io_topology bounds its walk too): no pass runs past what #376
+# bounds. Single flight: while an abandoned read is still blocked, no other
+# starts. Without its answer no disk is newly merged that pass.
+SYSFS_TIMEOUT = 2
+_SYSFS_MIN_SECONDS = 0.05
+_stalled_sysfs: list = [None]
+
+
+def _is_sd(device):
+    return device.smartctl_type is None and bool(_SD_DISK.fullmatch(device.path))
+
+
+def _megaraid_bus(name):
+    """The controller's SCSI host of a disk named bus<H>-megaraid<N>."""
+    return int(_MEGARAID_NAME.fullmatch(name).group(1))
+
+
+def _disk_identity(facts):
+    """(world wide name, serial number) a read found, each normalized (the
+    WWN as bare lowercase hex digits, the serial stripped), or None when
+    absent or a placeholder. A WWN is 16 or 32 hex digits (an NAA name),
+    never all zeros or all ones."""
+    wwn = (facts.get("wwn") or "").replace(" ", "").lower()
+    if wwn.startswith("0x"):
+        wwn = wwn[2:]
+    if set(wwn) in ({"0"}, {"f"}) or not _WWN.fullmatch(wwn):
+        wwn = ""
+    serial = (facts.get("serial") or "").strip()
+    if serial.lower() in _PLACEHOLDER_SERIALS:
+        serial = ""
+    return (
+        wwn or None,
+        serial if serial.strip("0-_. ") else None,
+    )
+
+
+def _verdict(entry):
+    verdict = entry.get("smart_overall_health")
+    return verdict if verdict and str(verdict).strip() else None
+
+
+def _verdict_rank(verdict):
+    """How bad a verdict is, read as the server reads it (any verdict
+    containing FAIL is FAILED, one containing PASS is PASSED): 3 failed, 2
+    any other word (a SAS drive's WARNING), 1 passed, 0 none."""
+    if not verdict:
+        return 0
+    upper = str(verdict).upper()
+    if "FAIL" in upper:
+        return 3
+    if "PASS" in upper:
+        return 1
+    return 2
+
+
+def _worst(first, second):
+    return first if _verdict_rank(first) >= _verdict_rank(second) else second
+
+
+def _two_drives(first, second):
+    """Whether two (wwn, serial) identities are two drives: two world wide
+    names, else (one has none) two serial numbers."""
+    if first[0] and second[0]:
+        return first[0] != second[0]
+    return bool(first[1] and second[1]) and first[1] != second[1]
+
+
+def _same(sd, mega, wwns, serials):
+    """Whether two identities read this pass are one drive: the same world
+    wide name, held by no third disk read this pass; else, when either has
+    none (absent or a placeholder) or the name is held by a third disk, the
+    same serial number on the same terms."""
+    sd_wwn, sd_serial = sd
+    mega_wwn, mega_serial = mega
+    if sd_wwn and mega_wwn:
+        if sd_wwn != mega_wwn:
+            return False
+        if wwns[sd_wwn] == 2:
+            return True
+    return bool(sd_serial) and sd_serial == mega_serial and serials[sd_serial] == 2
+
+
+def _scsi_host(name):
+    match = _SCSI_ADDRESS.fullmatch(
+        os.path.basename(os.path.realpath(f"/sys/block/{name}/device"))
+    )
+    return int(match.group(1)) if match else None
+
+
+def _scsi_hosts(names, deadline):
+    """{name: the SCSI host of /dev/<name>, or None when sysfs does not name
+    one}, or None when sysfs was not read: too little left of the read
+    deadline, an earlier read still blocked, no answer in time, or an
+    error."""
+    worker = _stalled_sysfs[0]
+    if worker is not None and worker.is_alive():
+        log(
+            "smartctl: an earlier sysfs read is still blocked: no disk merged this time",
+            "debug",
+        )
+        return None
+    left = READ_DEADLINE if deadline[0] is None else deadline[0] - time.monotonic()
+    timeout = min(SYSFS_TIMEOUT, left)
+    if timeout < _SYSFS_MIN_SECONDS:
+        log("smartctl: no time left to read sysfs: no disk merged this time", "debug")
+        return None
+    try:
+        return call_bounded(
+            lambda: {name: _scsi_host(name) for name in names},
+            timeout,
+            name="smart-sysfs",
+        )
+    except WorkerTimeout as e:
+        _stalled_sysfs[0] = e.worker
+        log(
+            f"smartctl: sysfs did not answer in {timeout:.1f}s: no disk merged this time",
+            "error",
+        )
+    except Exception as e:
+        log(f"smartctl: sysfs read failed: {e}: no disk merged this time", "error")
+    return None
+
+
+class _JbodPairs:
+    """The /dev/sdX disks the health pass reports merged with their twin
+    behind a MegaRAID controller (#385, see MEGARAID_VOLUME_REFUSAL above),
+    and what that takes: what this process has read through each name.
+
+    pairs: sdX name -> its twin's name, merged. verdicts: name -> the last
+    verdict a read through that name found. identities: name -> the
+    (wwn, serial) its last read found. known: the sdX names whose verdict on
+    the server this process accounts for (it shipped one, or merged them).
+    relisted: the twins split off a pair whose last verdict ships under
+    their own name until a read through them finds one. owed: shipped name
+    -> {path: the failing verdict a read through that path found, shipped
+    under that name}, each kept until a read through that path finds
+    another verdict or another drive than the failing one (failed_as: path
+    -> the identity its last failing read found, None when it found none);
+    while any is kept, that name ships it
+    (requirement 1, whatever else this pass decided). active: whether a
+    scan of this process listed a disk behind a controller. All in memory:
+    a restart starts empty (see _held).
+    """
+
+    def __init__(self):
+        self.pairs = {}
+        self.verdicts = {}
+        self.identities = {}
+        self.known = set()
+        self.relisted = set()
+        self.owed = {}
+        self.failed_as = {}
+        self.active = False
+        self._serials = Counter()
+
+    def apply(self, devices, entries, facts, hosts):
+        """The entries to ship for this pass's reads: devices and entries in
+        scan order, facts {device: what its read found, see get_storage_info}
+        for each read that succeeded, hosts as _scsi_hosts returns it."""
+        self.active = True
+        entry = {device.name: e for device, e in zip(devices, entries)}
+        read = {device.name: found for device, found in facts.items()}
+        # The identities this pass's reads found; a read that found none
+        # leaves the last one known.
+        now = {name: _disk_identity(found) for name, found in read.items()}
+        now = {name: identity for name, identity in now.items() if any(identity)}
+        for name, identity in now.items():
+            if _two_drives(self.identities.get(name, (None, None)), identity):
+                # Another drive under that name (a disk replaced): what was
+                # read through it was another drive's.
+                self.verdicts.pop(name, None)
+        # Each name's identity is what its last read found, never two reads
+        # put together: a WWN and a serial read apart may be two drives'.
+        self.identities.update(now)
+        self._serials = Counter(
+            identity[1] for identity in self.identities.values() if identity[1]
+        )
+        for name, e in entry.items():
+            if _verdict(e):
+                self.verdicts[name] = _verdict(e)
+        self._settle(entry, now)
+        megas = [device for device in devices if device.smartctl_type is not None]
+        sds = [device for device in devices if _is_sd(device)]
+        proven, complete = self._proof(megas, sds, read, now, hosts)
+
+        for sd, mega in list(self.pairs.items()):
+            if sd not in entry or self._contradicted(
+                sd, mega, now, hosts, proven, complete
+            ):
+                del self.pairs[sd]
+                log(
+                    f"smartctl: {sd} and {mega} are no longer known as one disk: reported apart",
+                    "info",
+                )
+                self.relisted.add(mega)
+        for sd, mega in sorted(proven):
+            if (
+                sd not in self.pairs
+                and mega not in self.pairs.values()
+                and self.verdicts.get(sd)
+                and self.verdicts.get(mega)
+            ):
+                self.pairs[sd] = mega
+                log(f"smartctl: {sd} and {mega} are one disk: reported as {sd}", "info")
+        merged = set(self.pairs.values())
+        self.relisted -= merged
+
+        shipped = {}
+        for device in devices:
+            name = device.name
+            if name in merged:
+                continue
+            if name in self.pairs:
+                shipped[name] = self._merged(name, entry)
+            elif name in self.relisted and not _verdict(entry[name]):
+                # Split off its pair: the server may hold nothing under this
+                # name (the FAILED it found lived under the sdX name), so its
+                # last verdict ships until a read through it finds one.
+                shipped[name] = {**entry[name]}
+                if self.verdicts.get(name):
+                    shipped[name]["smart_overall_health"] = self.verdicts[name]
+            else:
+                self.relisted.discard(name)
+                shipped[name] = entry[name]
+        for device in sds:
+            if device.name in shipped and device.name not in self.pairs:
+                shipped[device.name] = self._held(device.name, shipped, megas, hosts)
+        for name, e in shipped.items():
+            self._owe(name, e)
+        # A failing verdict owed to a path that ships one under its own name
+        # this pass is not lost (a pair split): the name it lived under
+        # ships its own verdict meanwhile.
+        failing = {
+            name
+            for name, e in shipped.items()
+            if _verdict_rank(_verdict(e)) == 3 or name in self.owed.get(name, {})
+        }
+        for name, e in shipped.items():
+            owed = {
+                path: verdict
+                for path, verdict in self.owed.get(name, {}).items()
+                if path == name or path not in failing
+            }
+            if owed and _verdict_rank(_verdict(e)) < 3:
+                shipped[name] = {**e, "smart_overall_health": owed[min(owed)]}
+        return [shipped[device.name] for device in devices if device.name in shipped]
+
+    def _settle(self, entry, now):
+        """Forget each failing verdict owed that a read through the path
+        that found it settles this pass: another verdict, or another drive
+        than the one its failing read found (a disk replaced, when that read
+        found an identity: what is remembered through that path was the
+        other drive's), then note what each failing read of this pass
+        found."""
+        for owed in self.owed.values():
+            for path in list(owed):
+                verdict = _verdict(entry.get(path, {}))
+                failed = self.failed_as.get(path)
+                if 0 < _verdict_rank(verdict) < 3:
+                    del owed[path]
+                elif path in now and failed and _two_drives(failed, now[path]):
+                    del owed[path]
+                    if not verdict:
+                        self.verdicts.pop(path, None)
+        self.owed = {name: owed for name, owed in self.owed.items() if owed}
+        for name, e in entry.items():
+            if _verdict_rank(_verdict(e)) == 3:
+                self.failed_as[name] = now.get(name)
+
+    def _owe(self, name, e):
+        """A failing verdict shipped under a name is owed to the paths whose
+        last verdict it is (that name, its twin when merged) until they
+        settle it (_settle): while one is owed, that name ships it."""
+        if _verdict_rank(_verdict(e)) < 3:
+            return
+        owed = self.owed.setdefault(name, {})
+        for path in [name, self.pairs[name]] if name in self.pairs else [name]:
+            if _verdict_rank(self.verdicts.get(path)) == 3:
+                owed.setdefault(path, self.verdicts[path])
+
+    def _proof(self, megas, sds, read, now, hosts):
+        """(the (sdX, twin) pairs this pass proves, the controllers it read
+        whole). A controller is read whole when every disk behind it and
+        every /dev/sdX on its SCSI host (but the virtual disks smartctl
+        refuses) was read with an identity this pass; nothing is proven
+        without sysfs naming the host of every /dev/sdX listed, and nothing
+        by a serial unless every disk there was read with one."""
+        if (
+            not megas
+            or hosts is None
+            or any(hosts.get(device.name) is None for device in sds)
+        ):
+            return set(), set()
+        wwns = Counter(identity[0] for identity in now.values())
+        serials = Counter(identity[1] for identity in now.values())
+        candidates = {}
+        complete = set()
+        for bus in sorted({_megaraid_bus(device.name) for device in megas}):
+            behind = [
+                device.name for device in megas if _megaraid_bus(device.name) == bus
+            ]
+            beside = [
+                device.name
+                for device in sds
+                if hosts[device.name] == bus
+                and not read.get(device.name, {}).get("volume")
+            ]
+            if not all(name in now for name in behind + beside):
+                continue
+            complete.add(bus)
+            # A serial proves a pair only when this pass read the serial of
+            # every disk there: one read without it may hold it too.
+            known = all(now[name][1] for name in behind + beside)
+            by_serial = serials if known else Counter()
+            for mega in behind:
+                candidates[mega] = [
+                    sd for sd in beside if _same(now[sd], now[mega], wwns, by_serial)
+                ]
+        # A pair is proven when each is the other's only match: an sdX two
+        # controller disks would each be one drive with (a WWN match beside
+        # a serial match) proves neither, nor does a controller disk
+        # matching two.
+        claimed = Counter(sd for twins in candidates.values() for sd in twins)
+        proven = {
+            (twins[0], mega)
+            for mega, twins in candidates.items()
+            if len(twins) == 1 and claimed[twins[0]] == 1
+        }
+        return proven, complete
+
+    def _contradicted(self, sd, mega, now, hosts, proven, complete):
+        """Whether this pass shows a merged pair is not one disk: sysfs puts
+        the sdX on another host, the controller was read whole and the pair
+        is not proven (unless the scan left the twin out and the sdX read
+        found its drive), or a read this pass found another identity than
+        its twin's last one."""
+        bus = _megaraid_bus(mega)
+        if hosts is not None and hosts.get(sd) not in (None, bus):
+            return True
+        if bus in complete and (sd, mega) not in proven:
+            # The scan left the twin out: the pair stays only when this
+            # pass's sdX read found the twin's drive and proves the sdX
+            # with no other disk (a volume reusing the name, or the drive
+            # moved to another device id, splits it).
+            kept = (
+                mega not in now
+                and sd in now
+                and self._twin_of(sd, mega)
+                and not any(other == sd for other, _ in proven)
+            )
+            if not kept:
+                return True
+        return (sd in now or mega in now) and self._differ(sd, mega)
+
+    def _differ(self, first, second):
+        """Whether the last reads of two names found two drives."""
+        return _two_drives(
+            self.identities.get(first, (None, None)),
+            self.identities.get(second, (None, None)),
+        )
+
+    def _twin_of(self, first, second):
+        """Whether the last reads of two names found one drive beyond doubt:
+        one world wide name, else (neither has one) one serial number no
+        other name's last read holds. A WWN on one side only proves
+        nothing: the serial it would fall back on may be another drive's."""
+        first_wwn, first_serial = self.identities.get(first, (None, None))
+        second_wwn, second_serial = self.identities.get(second, (None, None))
+        if first_wwn or second_wwn:
+            return first_wwn == second_wwn
+        return (
+            bool(first_serial)
+            and first_serial == second_serial
+            and self._serials[first_serial] == 2
+        )
+
+    def _merged(self, sd, entry):
+        """The merged entry, under the sdX name: the sdX read's data (else
+        its twin's, else nothing but the name), with the worst of the two
+        paths' last verdicts, also when neither was read this pass (on the
+        first merge the server holds the sdX path's verdict alone)."""
+        twin = entry.get(self.pairs[sd], {"device": sd})
+        base = entry[sd] if len(entry[sd]) > 1 else twin
+        self.known.add(sd)
+        merged = {**base, "device": sd}
+        worst = _worst(self.verdicts.get(sd), self.verdicts.get(self.pairs[sd]))
+        if worst:
+            merged["smart_overall_health"] = worst
+        return merged
+
+    def _held(self, sd, shipped, megas, hosts):
+        """An unmerged sdX's entry. Until this process has shipped a verdict
+        under that name, the server may hold one a merged entry of an
+        earlier process shipped, the worst of both paths, where a FAILED
+        found behind the controller may live: it ships no verdict but a
+        failing one, unless each disk behind its controller (behind any,
+        when sysfs did not name its host) that may be its twin has had a
+        verdict read through it in this process (the server then holds it
+        under that disk's own name, listed in this payload, or in its
+        merged entry). When the last reads found its identity behind the
+        controller, those disks are its twin; else any disk there is, but
+        one whose last read found another drive (_differ). A /dev/sdX behind
+        no controller of the scan never holds one: after a restart, a FAILED
+        an earlier process found only behind the controller is replaced by
+        the sdX read when the scan lists no disk behind it (a known limit,
+        since nothing remembered survives a restart; holding every /dev/sdX
+        of a MegaRAID host instead would hold a disk whose scan never lists
+        its twin for good). The hold lasts as long as a disk that may be the
+        twin gets no verdict, so a controller disk whose read always fails
+        keeps a possible twin's PASSED out of the payload for the life of
+        the process (requirement 1: the sdX path alone never clears what the
+        other path may have found)."""
+        e = shipped[sd]
+        verdict = _verdict(e)
+        if sd in self.known:
+            return e
+        host = hosts.get(sd) if hosts else None
+        twins = [
+            device.name
+            for device in megas
+            if host is None or _megaraid_bus(device.name) == host
+        ]
+        matching = [name for name in twins if self._twin_of(sd, name)]
+        # A serial alone names the twin only when the last read of every
+        # disk there found its serial: one whose serial is unknown may hold
+        # it too.
+        if matching and (
+            self.identities.get(sd, (None, None))[0]
+            or all(self.identities.get(name, (None, None))[1] for name in twins)
+        ):
+            twins = matching
+        if all(self.verdicts.get(name) or self._differ(sd, name) for name in twins):
+            if verdict:
+                self.known.add(sd)
+            return e
+        if _verdict_rank(verdict) == 3:
+            # A failing verdict always ships, but proves nothing about what
+            # the twin found: the hold stays.
+            return e
+        return {key: value for key, value in e.items() if key != "smart_overall_health"}
+
+
+_jbod = _JbodPairs()
 
 
 def list_storage_devices():
@@ -640,7 +1167,7 @@ def get_nvme_enhanced_info(device, timeout=_DATA_SUBPROCESS_TIMEOUT):
         log(f"Error fetching NVMe enhanced info for device: {device}: {e}", 'error')
         return {}
 
-def get_storage_info(device, nvme_available=lambda: False, deadline=None):
+def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=None):
     """Get a disk's health (device: a StorageDevice) using smartctl and
     optionally nvme-cli.
 
@@ -668,10 +1195,17 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None):
 
     Every call of the read ends by deadline (see _timeout); None when too
     little is left before it to start the smartctl read.
+
+    facts, when given, is filled once the read succeeded with what the JBOD
+    dedup (#385, see _JbodPairs) needs and the entry never ships: "wwn" and
+    "serial" (the drive's own identity, read from the INFORMATION section,
+    see _disk_identity) and "volume" (smartctl refused the device as a
+    MegaRAID or PERC virtual disk). A read that failed fills nothing.
     """
     timeout = _timeout(deadline)
     if timeout is None:
         return None
+    read_facts = {"wwn": None, "serial": None, "volume": False}
     try:
         results = {
             "device": device.name
@@ -692,6 +1226,8 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None):
         found_section = False
         current_section = None
         for stats in storage_stats:
+            if MEGARAID_VOLUME_REFUSAL in stats:
+                read_facts["volume"] = True
             if "=== START OF INFORMATION SECTION ===" in stats:
                 current_section = "info"
                 continue
@@ -708,6 +1244,8 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None):
             if current_section == "info":
                 key, sep, value = stats.partition(":")
                 key = key.strip()
+                if sep and key in IDENTITY_KEYS:
+                    read_facts[IDENTITY_KEYS[key]] = value.strip()
                 if sep and key in STORAGE_IDENTIFICATION_ATTRIBUTES:
                     identity[STORAGE_IDENTIFICATION_ATTRIBUTES[key]] = value.strip()
                 elif sep and key in SCSI_INFORMATION_KEYS:
@@ -795,17 +1333,19 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None):
                 results.update(get_nvme_enhanced_info(device.path, timeout))
 
         # Calculate unified percentage_used
-        facts = {**identity, **results}
+        drive = {**identity, **results}
         percentage_used = calculate_percentage_used(
-            facts,
-            model_family=facts.get('model_family'),
-            device_model=facts.get('device_model'),
+            drive,
+            model_family=drive.get('model_family'),
+            device_model=drive.get('device_model'),
             endurance_used=endurance_used,
             attribute_names=attribute_names,
         )
         if percentage_used is not None:
             results['percentage_used'] = percentage_used
 
+        if facts is not None:
+            facts.update(read_facts)
         return results
 
     except Exception as e:
@@ -936,7 +1476,6 @@ def _compute_storage_identification():
     # From here on this tick's health pass does not read (see
     # HEALTH_MIN_INTERVAL), whatever the probe and the scan do.
     _identified[0] = True
-    _health_read[0] = False
     # Preserve the prior failure contract: if smartctl's version is unreadable,
     # emit nothing rather than a partial payload (the backend reads this shape).
     # get_smartctl_version() self-checks via `sudo -n`, so it doubles as the
@@ -944,12 +1483,24 @@ def _compute_storage_identification():
     smartctl_version = get_smartctl_version()
     if smartctl_version is None:
         log("smartctl unavailable (not installed or no sudo permissions)", 'debug')
+        # Identification cannot read at all: keeping the turn would leave
+        # the health pass none under a long interval, and the deferred
+        # passes until its next refresh send what it read now: nothing.
+        _health_read[0] = False
+        _last_identification[0] = []
         return []
 
     devices = list_storage_devices()
     if not devices:
         log("No storage devices found", 'error')
         return []
+    # Only an identification pass that reaches its reads hands the turn to
+    # the health pass (see HEALTH_MIN_INTERVAL), as only a health pass that
+    # reaches its reads hands it back: each pass keeps its turn until its
+    # own scan lists disks. Handed over before the scan, under a 900s
+    # interval with scans that answer, time out, time out, identification
+    # met a timed-out scan at every refresh after its first.
+    _health_read[0] = False
 
     # Fetch the nvme-cli version only when an NVMe device is present, so
     # ATA-only hosts never shell out to `nvme version`. Identification
@@ -1025,6 +1576,24 @@ def _compute_storage_health():
     nvme_probe = _memoized_nvme_probe()
     if any(_NVME_CONTROLLER.fullmatch(dev.path) for dev in devices):
         nvme_probe()
-    return _read_pass(
-        "health", devices, lambda dev, deadline: get_storage_info(dev, nvme_probe, deadline)
-    )
+    facts = {}
+
+    def read(device, deadline):
+        found = {}
+        entry = get_storage_info(device, nvme_probe, deadline, found)
+        if found:
+            facts[device] = found
+        return entry
+
+    deadline: list = [None]
+    entries = _read_pass("health", devices, read, deadline)
+    if not _jbod.active and not any(dev.smartctl_type is not None for dev in devices):
+        # A host whose scan never listed a disk behind a controller: nothing
+        # to merge, nothing remembered to keep current.
+        return entries
+    # A disk a MegaRAID controller passes through is listed twice (#385, see
+    # _JbodPairs): sysfs names the SCSI host of each /dev/sdX, read within
+    # what is left of the read deadline.
+    sds = [dev.name for dev in devices if _is_sd(dev)]
+    hosts = _scsi_hosts(sds, deadline) if sds else None
+    return _jbod.apply(devices, entries, facts, hosts)
