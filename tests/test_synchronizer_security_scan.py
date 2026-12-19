@@ -18,6 +18,7 @@ import pytest
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import state_file
+from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN
 from fivenines_agent.synchronizer import Synchronizer, serialize_payload, valid_token
 
 
@@ -154,7 +155,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
     "body, complete, shown",
     [
         (b"", True, "(empty body)"),
-        (b'  {"error":\n "rate limited"}\r\n', True, '{"error": "rate limited"}'),
+        (b'  {"error":\n "rate limited"}\r\n', True, '{error: "rate limited"}'),
         # Not UTF-8: still the status, never a UnicodeDecodeError in its place.
         (b"\xff\xfeoops", True, "\\ufffd\\ufffdoops"),
         # Only the scan's first bytes are read; past them the length says so.
@@ -177,10 +178,24 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         # A value with a backslash, a space, or cut before its closing quote
         # loses all of it.
         (b'{"password":"ab\\cd ef"}', True, "{password=[REDACTED]"),
-        (b'{"Api_Key" : "a b c", "n": 1}', True, '{Api_Key=[REDACTED] "n": 1}'),
+        (b'{"Api_Key" : "a b c", "n": 1}', True, "{Api_Key=[REDACTED] n: 1}"),
         (b'{"secret":"abc def', True, "{secret=[REDACTED]"),
-        # The token the request carried, across the scan's end.
+        (b"password='a b c' rest", True, "password=[REDACTED] rest"),
+        # A bare value, single quotes, and a quoted key redact() knows only
+        # unquoted (cephx).
+        (b'{"token":123456, "n": 1}', True, "{token=[REDACTED] n: 1}"),
+        (b"{'password': 'example'}", True, "{password=[REDACTED]"),
+        (b'{"key":"ABCDEFGHIJKLMNOPQRSTUVWX"}', True, '{key=[REDACTED]"}'),
+        # A key that only starts like one is not a credential.
+        (b'{"secret_name":"visible"}', True, '{secret_name:"visible"}'),
+        # The token the request carried, across the scan's end: whole, and
+        # nothing of it once it starts past the scan.
         (b" " * 4080 + TOKEN.encode(), True, "[REDACTED]... (4116 bytes)"),
+        (
+            b" " * 4096 + TOKEN.encode(),
+            True,
+            "(no text in its first 4096 bytes, 4132 bytes)",
+        ),
         (f"echo {TOKEN} back".encode(), True, "echo [REDACTED] back"),
         # Redacted BEFORE the cut: a credential across it is still caught.
         # (Cut first, it read postgres://user:hunt.)
@@ -198,7 +213,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         (
             b'{"msg":"{\\"password\\":\\"hun\\\\ter2\\"}"}',
             True,
-            '{"msg":"{password=[REDACTED]',
+            '{msg:"{password=[REDACTED]',
         ),
         # Whitespace is collapsed before log_safe's caps: an indented page
         # still shows its text (whole here: nothing was cut).
@@ -225,7 +240,13 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "backslash-value",
         "spaced-value",
         "cut-value",
+        "single-quoted-value",
+        "bare-value",
+        "single-quoted-key",
+        "quoted-cephx-key",
+        "key-prefix",
         "token-across-scan-end",
+        "token-past-scan-end",
         "own-token",
         "across-the-cut",
         "apostrophe-user",
@@ -237,6 +258,30 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
 )
 def test_error_body_excerpt_shapes(body, complete, shown):
     assert synchronizer_module._body_excerpt(body, complete, TOKEN) == shown
+
+
+@pytest.mark.parametrize("cut", range(-12, 12))
+def test_a_credential_cut_by_the_redaction_bound_shows_none_of_it(cut):
+    """The text is cut at ERROR_PRE_REDACT_MAX_LEN before it is redacted:
+    a credential value cut there, an escape included, still loses all of
+    it."""
+    value = "abcdefgh\\nijklmnop"
+    prefix = '{"x":"' + "y" * (ERROR_PRE_REDACT_MAX_LEN - 26 + cut) + '","password":"'
+    body = (prefix + value + '"}').encode()
+    excerpt = synchronizer_module._body_excerpt(body, True, TOKEN)
+    assert "abcd" not in excerpt and "ijkl" not in excerpt and "mnop" not in excerpt
+
+
+@pytest.mark.parametrize("start", range(4080, 4100))
+@pytest.mark.parametrize("lead", [b" ", b"a", "\u63a5".encode()])
+def test_no_part_of_the_token_shows_near_the_scan_end(start, lead):
+    """Whatever comes before it (a multi-byte character cut by the scan
+    included), the token the request carried never shows, not even a
+    part of it."""
+    body = lead * (start // len(lead)) + TOKEN.encode() + b" tail"
+    excerpt = synchronizer_module._body_excerpt(body, True, TOKEN)
+    parts = {TOKEN[i:][:4] for i in range(len(TOKEN) - 3)}
+    assert not any(part in excerpt for part in parts)
 
 
 @patch.object(Synchronizer, "get_conn")

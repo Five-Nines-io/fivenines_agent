@@ -231,16 +231,43 @@ ERROR_BODY_SCAN = 4096
 ERROR_BODY_READ_MAX = 65536
 
 
-# A JSON member whose key redact()'s generic rule names, quoted or with
-# escaped quotes (JSON inside a JSON string), its whole string value
-# included, up to the end of the text when the value was cut: redact()
-# reads `key=value` and `key: value`, and the quote between a JSON key and
-# its colon hides the member from it. No nested quantifier: linear on the
-# bounded text.
-_JSON_SECRET = re.compile(
-    r"(?i)\\?\"(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-    r"access[_-]?key|authorization)\\?\"\s*:\s*\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\Z)"
+# The keys redact()'s generic rule names (logs._REDACTIONS).
+_CREDENTIAL_LABELS = (
+    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
+    r"authorization"
 )
+# A credential member with its WHOLE value: its key bare or quoted (single,
+# double or escaped quotes: JSON inside a JSON string), then `:` or `=`, then
+# a quoted string, escapes included and up to the text's end when the value
+# was cut (a dangling backslash too), or a bare value (a number, a word).
+# redact()'s generic rule stops a value at its first space or quote, and a
+# quote between a JSON key and its colon hides the member from it. No nested
+# quantifier: linear on the bounded text.
+_SECRET_MEMBER = re.compile(
+    r"(?i)(?:\\?[\"'])?\b(" + _CREDENTIAL_LABELS + r")\b(?:\\?[\"'])?\s*[:=]\s*"
+    r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
+    r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
+    r"|[^\s,;}\]\"'\\]+)"
+)
+# A quoted JSON key: its quotes dropped (never a value's), so redact()'s own
+# `key: value` rules (the cephx one included) see the member.
+_QUOTED_KEY = re.compile(r"\\?[\"']([A-Za-z_][\w.-]*)\\?[\"']\s*:")
+
+
+def _without_secret(data, secret, limit):
+    """data[:limit] with each occurrence of *secret* (bytes) that STARTS
+    before *limit* replaced, the whole of it, even one that runs past
+    *limit*: *data* holds limit + len(secret) bytes, so such an occurrence is
+    whole in it, and nothing past *limit* is kept."""
+    parts, at = [], 0
+    while True:
+        found = data.find(secret, at)
+        if found < 0 or found >= limit:
+            parts.append(data[at:limit])
+            return b"".join(parts)
+        parts.append(data[at:found])
+        parts.append(b"[REDACTED]")
+        at = found + len(secret)
 
 
 def _body_excerpt(body, complete=True, secret=None):
@@ -249,21 +276,24 @@ def _body_excerpt(body, complete=True, secret=None):
     A proxy or CDN error page is KBs of HTML, and the body may echo anything
     sent to it: logged whole on every attempt of every send, it filled the
     journal one physical line per line of HTML, unredacted (#288). *secret*
-    (the token the request carried) is removed whatever labels it, from a
-    window that holds it whole even across the scan's end; whitespace runs
-    are collapsed first, so an indented page still shows text; a JSON
-    member naming a credential loses its whole value (_JSON_SECRET), then
-    log_safe redacts the rest; only then is it cut, so a credential across
+    (the token the request carried) is removed whatever labels it, whole even
+    across the scan's end (_without_secret); whitespace runs are collapsed
+    first, so an indented page still shows text; a member naming a
+    credential loses its whole value (_SECRET_MEMBER), quoted keys lose
+    their quotes (_QUOTED_KEY), then log_safe redacts the rest; only then is it cut, so a credential across
     the cut is still caught. *complete* is False when only part of the body
     was read.
     """
-    window = ERROR_BODY_SCAN + (len(secret.encode("utf-8")) if secret else 0)
-    text = body[:window].decode("utf-8", errors="replace")
+    head = body[:ERROR_BODY_SCAN]
     if secret:
-        text = text.replace(secret, "[REDACTED]")
-    text = " ".join(text.split())
+        secret = secret.encode("utf-8")
+        head = _without_secret(
+            body[: ERROR_BODY_SCAN + len(secret)], secret, ERROR_BODY_SCAN
+        )
+    text = " ".join(head.decode("utf-8", errors="replace").split())
     clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
-    text = _JSON_SECRET.sub(r"\1=[REDACTED]", text[:ERROR_PRE_REDACT_MAX_LEN])
+    text = _SECRET_MEMBER.sub(r"\1=[REDACTED]", text[:ERROR_PRE_REDACT_MAX_LEN])
+    text = _QUOTED_KEY.sub(r"\1:", text)
     excerpt = " ".join(log_safe(text).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
