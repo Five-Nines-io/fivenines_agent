@@ -458,7 +458,7 @@ as `LocalSystem` and never as an administrator:
 #### Windows-specific collectors
 
 Core metrics (CPU, memory, disk I/O, network, partitions, ports, processes) and
-every HTTP-based application integration behave the same as on Linux. Four
+every HTTP-based application integration behave the same as on Linux. Five
 things differ:
 
 - **Disk health** (the Windows counterpart to SMART) reads `MSFT_PhysicalDisk`
@@ -485,6 +485,14 @@ things differ:
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall` **and** the 32-bit
   `WOW6432Node` view, so 32-bit applications on a 64-bit host are not missed.
   This feeds the same vulnerability scanner as the Linux package inventory.
+- **Windows Update state**, when the server asks for it: the OS build and
+  update revision, the update source (Windows Update or a WSUS, named by its
+  host and port only, never its path or credentials) and its policies, the
+  last successful searches and the search failures with their error codes,
+  the restart signals (Windows Update's, the servicing stack's, pending file
+  renames as a count, a pending computer rename) and the installed KBs. It is
+  read hourly on a thread of its own, as the service account: what Windows
+  Update would offer needs an administrator and is not read.
 - **No load average**, and **handle count instead of file handles**. Windows has
   no load-average equivalent and psutil's emulation reads zero on an idle system,
   so the metric is omitted rather than faked. Likewise there is no
@@ -1371,6 +1379,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | Windows disk health | WMI `root\Microsoft\Windows\Storage` read access (delegated by the MSI); reliability counters (temperature, wear) need an administrator account |
 | Windows services | Service Control Manager connect + enumerate access; a service whose security settings deny the account the status read is left out of the list |
 | Windows software inventory | `HKLM\...\Uninstall` registry read access |
+| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
 
 ### Capabilities by Permission Level
 
@@ -1656,6 +1665,7 @@ storage, services and security ones:
 
   Inventory:
     [+] Software Inventory
+    [+] Windows Update
 ```
 
 ## Security evidence
