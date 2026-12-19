@@ -1360,12 +1360,30 @@ own_agent_pids() {
     installation_agents "$INSTALL_DIR"
 }
 
+# --lock-held: the installer gone, another run may take the lock; this run
+# takes it first (keep_lock) or, when another holds it, ends at once and
+# changes nothing more: that run owns the installation now, starting its
+# agent included.
+hold_lock_or_end() {
+    if ! keep_lock; then
+        log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
+        exit 1
+    fi
+}
+
 # User mode: stop the installation's agent with its stop.sh (and a TERM to
 # each agent process found, should stop.sh not know the layout), wait for
 # every one to EXIT (USER_STOP_WAIT seconds: an agent holds agent.lock for
 # its whole life, and may first finish a synchronous send), then kill what
 # is left, as systemd does after its stop timeout. 0 once none runs.
+# keep-lock (the switch's stop): the lock checked before stop.sh, after it
+# and every second of the waits (hold_lock_or_end), so an installer gone
+# during that minute leaves the lock to this run, not to another one.
 stop_user_agent() {
+    sua_keep=${1:-}
+    if [ -n "$sua_keep" ]; then
+        hold_lock_or_end
+    fi
     if [ -f "${INSTALL_DIR}/stop.sh" ]; then
         # The signals this run holds ignored (hold_user_signals) stay
         # ignored here: put back, a signal to the run's process group ended
@@ -1377,6 +1395,9 @@ stop_user_agent() {
             cd "$INSTALL_DIR" && timeout -s KILL 30 sh "${INSTALL_DIR}/stop.sh"
         ) < /dev/null > /dev/null 2>&1 || true
     fi
+    if [ -n "$sua_keep" ]; then
+        hold_lock_or_end
+    fi
     # Found after stop.sh (which may take its 30 seconds): a PID found
     # before could be another process's by now.
     for sua_pid in $(own_agent_pids); do
@@ -1386,6 +1407,9 @@ stop_user_agent() {
     while [ -n "$(own_agent_pids)" ] && [ "$sua_i" -lt "$USER_STOP_WAIT" ]; do
         sleep 1
         sua_i=$((sua_i + 1))
+        if [ -n "$sua_keep" ]; then
+            hold_lock_or_end
+        fi
     done
     sua_left=$(own_agent_pids | tr '\n' ' ')
     if [ -n "$sua_left" ]; then
@@ -1397,7 +1421,13 @@ stop_user_agent() {
         while [ -n "$(own_agent_pids)" ] && [ "$sua_i" -lt 10 ]; do
             sleep 1
             sua_i=$((sua_i + 1))
+            if [ -n "$sua_keep" ]; then
+                hold_lock_or_end
+            fi
         done
+    fi
+    if [ -n "$sua_keep" ]; then
+        hold_lock_or_end
     fi
     [ -z "$(own_agent_pids)" ]
 }
@@ -2165,6 +2195,9 @@ switch_to_target() {
     # The interval the running agent reports sizes the health window.
     read_progress || true
     J_FROM_LINK=$(live_target)
+    # What current names when the switch starts: an installer's install as
+    # before moves it without touching the journal (keep_lock).
+    LAST_LAUNCHER="$J_FROM_LINK"
     if [ -z "$J_FROM_LINK" ] && legacy_launcher; then
         # The single binary of the oldest releases, moved aside by the
         # installer: what a rollback puts back.
@@ -2185,20 +2218,11 @@ switch_to_target() {
         # waited for) before the launcher moves, so the version started
         # below is the only one. One that cannot be stopped leaves the
         # switch undone (3): nothing live changed.
-        if ! stop_user_agent; then
+        # The stop can take a minute: the lock is held through it (an
+        # installer gone meanwhile leaves it to this run), and checked last
+        # after it, a stop that failed included, before anything moves.
+        if ! stop_user_agent keep-lock; then
             return 3
-        fi
-        # The stop can take a minute: an installer gone meanwhile left the
-        # lock to another run, which may have reconciled this journal and
-        # discarded the staged release. This run then moves nothing; it
-        # starts the agent it stopped when none runs (a second one would
-        # wait for agent.lock) and ends.
-        if ! keep_lock; then
-            log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
-            if [ -z "$(own_agent_pids)" ]; then
-                start_user_agent || log "the agent did not start"
-            fi
-            exit 1
         fi
     fi
     if ! swap_launcher "${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/${BINARY_NAME}"; then

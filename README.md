@@ -25,7 +25,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Cloning VMs or building golden images](#cloning-vms-or-building-golden-images)
   - [Verifying a release artifact](#verifying-a-release-artifact)
     ([build provenance](#build-provenance))
-- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation)) / [Remove](#remove) / [Debug](#debug)
+- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation), [user-level](#automatic-updates-linux-user-level-installation)) / [Remove](#remove) / [Debug](#debug)
 - [Permissions](#permissions)
 - [Security evidence](#security-evidence) (see also [SECURITY.md](SECURITY.md))
 - **Host and platform monitoring**
@@ -1012,8 +1012,36 @@ works with automatic updates off, and also retries a release that failed
 before. `fivenines_update.sh` installs through the updater too, so a
 manual update gets the same checks and the same rollback.
 
-User-level installations, UNRAID, Synology and Windows are not updated
-automatically yet.
+UNRAID, Synology and Windows are not updated automatically yet.
+
+### Automatic updates (Linux user-level installation)
+
+A user-level installation updates itself the same way, with no sudo: the
+installer puts the same updater script at `~/.local/fivenines/fivenines_updater.sh`,
+and the agent starts it itself, in the background, when the server asks for
+another release (and hourly while an update is pending). No cron entry or
+timer is added. The updater checks the release as above, as your user,
+unpacks it under `~/.local/fivenines/releases/`, points
+`~/.local/fivenines/current` (which `start.sh` runs) at it, stops the agent
+with `stop.sh`, starts the new one with `start.sh`, and puts the previous
+release back if the new one does not collect and send metrics. Its state and
+status are in `~/.local/fivenines/updater/`, its log in
+`~/.local/fivenines/updater.log`.
+
+To install with automatic updates turned off, pass `--no-auto-update` to
+`fivenines_setup_user.sh` or `fivenines_update_user.sh`. On an installed
+host, as your user:
+
+```bash
+sh ~/.local/fivenines/fivenines_updater.sh --disable   # or --enable
+sh ~/.local/fivenines/fivenines_updater.sh --status
+sh ~/.local/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
+```
+
+`--disable` writes `enabled=0` to `~/.local/fivenines/updater.conf`.
+`fivenines_update_user.sh` installs through the updater too. An installation
+made before the updater is moved to this layout by its next
+`fivenines_update_user.sh` run.
 
 ### User-Level Update (no sudo/root)
 

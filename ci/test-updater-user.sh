@@ -331,7 +331,7 @@ echo "=== releases ==="
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 crash" \
     "1.31.0 healthy" "1.32.0 healthy" "1.45.5 slow" \
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
-    "1.45.0 healthy" "1.45.2 slow" "1.46.0 healthy"; do
+    "1.45.0 healthy" "1.45.2 slow" "1.45.3 healthy" "1.46.0 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -612,6 +612,46 @@ done
 cp "$SBX/orphan.log" "$SBX/last.log"
 check "the orphaned run commits 1.45.2 and releases the lock, one agent" "grep -q 'this run holds it now' '$SBX/last.log' && live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L '$INST/updater.lock' ]"
 
+echo "=== an installer gone during the switch's stop, the lock taken meanwhile ==="
+# The installer dies while the run stops the agent (a slow stop.sh), and
+# another run takes the lock: the orphaned run moves nothing and starts
+# nothing (the holder owns the installation), and the next run reconciles.
+cp "$INST/stop.sh" "$SBX/stop.sh.saved"
+{ printf 'sleep 4\n'; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
+cat > "$SBX/holder2.sh" << 'EOF'
+ln -s "$$:$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)" "$1/updater.lock" || exit 1
+sh "$1/fivenines_updater.sh" --install-tarball "$2" --lock-held --version 1.45.3 > "$3" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "$4"
+h_i=0
+while [ "$h_i" -lt 240 ] && ! grep -q '^phase=switching' "$1/updater/journal" 2> /dev/null; do
+    sleep 0.25
+    h_i=$((h_i + 1))
+done
+# Inside stop.sh's 4 seconds, which the run does not interrupt.
+sleep 1
+rm -f "$1/updater.lock"
+# Another run's lock, at once.
+sleep 120 < /dev/null > /dev/null 2>&1 &
+ln -s "$!:$(sed 's/.*) //' "/proc/$!/stat" | cut -d' ' -f20)" "$1/updater.lock"
+printf '%s\n' "$!" > "$5"
+EOF
+timeout 120 sh "$SBX/holder2.sh" "$INST" "$MIRROR/r2/v1.45.3/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid" "$SBX/other.pid"
+ORPHAN=$(cat "$SBX/orphan.pid")
+OTHER=$(cat "$SBX/other.pid")
+o_i=0
+while [ "$o_i" -lt 120 ] && kill -0 "$ORPHAN" 2> /dev/null; do
+    sleep 0.5
+    o_i=$((o_i + 1))
+done
+cp "$SBX/stop.sh.saved" "$INST/stop.sh"
+cp "$SBX/orphan.log" "$SBX/last.log"
+check "the orphaned run ends without moving current or starting an agent" "grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
+check "the other run's lock is untouched" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$OTHER' ]"
+kill "$OTHER" 2> /dev/null
+rm -f "$INST/updater.lock"
+run_updater
+check "the next run closes the switch as interrupted and starts 1.45.2, one agent" "live_is 1.45.2 && [ \"\$(status_of last_reason)\" = interrupted ]"
+
 echo "=== a manual update through the installer ==="
 publish_latest 1.46.0
 run_installer fivenines_update_user.sh
@@ -725,6 +765,7 @@ ulw_case() {
     check "a journal holding a byte past ASCII is open" '[ "$(ulw_case "phase=closed\nreason=\0351\n")" = open ]'
     check "finished=1 followed by a NUL is open" '[ "$(ulw_case "phase=committed\nfinished=1\0000\n")" = open ]'
     check "a NUL in another line leaves it closed" '[ "$(ulw_case "reason=a\0000b\nphase=committed\nfinished=1\n")" = closed ]'
+    check "a NUL never ends a line" '[ "$(ulw_case "phase=committed\nreason=a\0000finished=1\nfinished=0\n")" = open ]'
     check "a carriage return ends a line" '[ "$(ulw_case "phase=committed\rfinished=1\n")" = closed ]'
 }
 

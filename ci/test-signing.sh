@@ -5051,6 +5051,7 @@ check "updater_left_work: over 4096 bytes: left" "$(ulw "phase=closed\\n$(printf
 check "updater_left_work: a byte past ASCII: left" "$(ulw 'phase=rolled_back\nfinished=1\nreason=\0351\n')" "0"
 check "updater_left_work: finished=1 followed by a NUL: left" "$(ulw 'phase=committed\nfinished=1\0000\n')" "0"
 check "updater_left_work: a NUL in another line: nothing left" "$(ulw 'reason=a\0000b\nphase=committed\nfinished=1\n')" "1"
+check "updater_left_work: a NUL never ends a line" "$(ulw 'phase=committed\nreason=a\0000finished=1\nfinished=0\n')" "0"
 check "updater_left_work: a carriage return ends a line" "$(ulw 'phase=committed\rfinished=1\n')" "1"
 check "updater_left_work: a form feed ends a line" "$(ulw 'phase=committed\ffinished=0\n')" "0"
 

@@ -1316,16 +1316,14 @@ updater_left_work() {
     # A read that fails counts as open.
     ulw_size=$(wc -c < "$ulw_journal" 2> /dev/null) || return 0
     [ "$ulw_size" -le 4096 ] 2> /dev/null || return 0
-    if [ -n "$(LC_ALL=C tr -d '\000-\177' < "$ulw_journal" 2> /dev/null)" ]; then
-        return 0
-    fi
-    # shellcheck disable=SC2020 # six characters, each to a newline
-    ulw_values=$({ LC_ALL=C tr '\r\013\014\034\035\036' '\n\n\n\n\n\n' < "$ulw_journal" 2> /dev/null \
-        || echo ULW_READ_FAILED; } | LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p' -e '/^ULW_READ_FAILED$/p' \
-        | LC_ALL=C tr '\000' '?')
-    case "$ulw_values" in
-        *ULW_READ_FAILED*) return 0 ;;
-    esac
+    ulw_high=$(LC_ALL=C tr -d '\000-\177' < "$ulw_journal" 2> /dev/null) || return 0
+    [ -z "$ulw_high" ] || return 0
+    # One read, its status kept; the NUL made a character before sed sees
+    # it (BusyBox sed ends a line at a NUL).
+    # shellcheck disable=SC2020 # seven characters, one by one
+    ulw_text=$(LC_ALL=C tr '\000\r\013\014\034\035\036' '?\n\n\n\n\n\n' < "$ulw_journal" 2> /dev/null) \
+        || return 0
+    ulw_values=$(printf '%s\n' "$ulw_text" | LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p')
     ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
     case "$ulw_phase" in
         staged | switching | restarted | rolling_back) return 0 ;;
