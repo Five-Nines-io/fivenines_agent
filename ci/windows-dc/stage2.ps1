@@ -242,6 +242,8 @@ function Test-Installed {
             ForEach-Object { "{0}/{1}" -f [BitConverter]::ToUInt32($bin, 20 + 8 * $_), [BitConverter]::ToUInt32($bin, 24 + 8 * $_) }) -join " ")
     }
     Check ($actions -eq "reset=3600 1/10000 1/30000 1/60000") "$Label service restarts on failure (FailureActions: $actions)"
+    $privileges = @($key.RequiredPrivileges) -join ","
+    Check ($privileges -eq "SeChangeNotifyPrivilege") "$Label service keeps only SeChangeNotifyPrivilege (RequiredPrivileges: '$privileges')"
 
     foreach ($group in @("S-1-5-32-558", "S-1-5-32-545")) {
         $members = @(Get-ADGroupMember -Identity $group | ForEach-Object { $_.SID.Value })
@@ -253,6 +255,16 @@ function Test-Installed {
                  ForEach-Object { $_.IdentityReference.Value })
     foreach ($want in @($sid, "S-1-5-32-544", "S-1-5-18")) {
         Check ($granted -contains $want) "$Label TOKEN ACL grants $want"
+    }
+    Check $acl.AreAccessRulesProtected "$Label TOKEN ACL is protected"
+    # The account step creates or secures both directories through handles:
+    # protected, owned by SYSTEM or Administrators, granting the account.
+    foreach ($dir in @("fivenines_agent", "fivenines_agent\logs")) {
+        $dirAcl = Get-Acl (Join-Path $env:ProgramData $dir)
+        $owner = $dirAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        $dirGrants = @($dirAcl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
+                       Where-Object { $_.IdentityReference.Value -eq $sid -and ([int]$_.InheritanceFlags -eq 3) })
+        Check ($dirAcl.AreAccessRulesProtected -and $dirGrants.Count -ge 1 -and @("S-1-5-32-544", "S-1-5-18") -contains $owner) "$Label $dir is protected, owned by $owner and grants the account"
     }
 
     $grants = @(Get-WmiStorageAces | Where-Object { $_.SecurityIdentifier.Value -eq $sid })
