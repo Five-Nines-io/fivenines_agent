@@ -536,6 +536,41 @@ if [ "$CONFINED_OK" != true ]; then
   vm_sudo "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts $PERMISSIVE_TS 2>/dev/null | grep fivenines_agent_t" || true
   echo "--- As audit2allow rules ---"
   vm_sudo "ausearch -m AVC,USER_AVC -ts $PERMISSIVE_TS --raw 2>/dev/null | grep fivenines_agent_t | audit2allow" || true
+  # EXPERIMENT (repro branch only): why the binary keeps usr_t, then the
+  # denials once the module's types can label files.
+  echo "--- restorecon on the binary, stderr kept ---"
+  EXP_TS=$(vm_sudo "date +%H:%M:%S")
+  vm_sudo "restorecon -v \$(readlink -f /opt/fivenines/fivenines_agent)" 2>&1 || true
+  vm_sudo "ls -Z \$(readlink -f /opt/fivenines/fivenines_agent)" || true
+  vm_sudo "ausearch -m AVC -ts $EXP_TS 2>/dev/null" || true
+  vm_sudo "seinfo -t fivenines_agent_exec_t -x" 2>&1 || true
+  vm_sudo "seinfo -t bin_t -x" 2>&1 | head -12 || true
+  cat > "$WORK_DIR/fivenines_filetypes.te" << 'EXPTE'
+policy_module(fivenines_filetypes, 1.0)
+gen_require(`
+	type fivenines_agent_exec_t, fivenines_agent_config_t, fivenines_agent_log_t, fivenines_agent_updater_state_t;
+	attribute file_type, non_security_file_type, non_auth_file_type;
+')
+typeattribute { fivenines_agent_exec_t fivenines_agent_config_t fivenines_agent_log_t fivenines_agent_updater_state_t } file_type, non_security_file_type, non_auth_file_type;
+EXPTE
+  # shellcheck disable=SC2086
+  scp $SCP_OPTS "$WORK_DIR/fivenines_filetypes.te" testuser@127.0.0.1:/tmp/fivenines_filetypes.te
+  vm_sudo "sh -c 'rm -rf /root/exp && mkdir /root/exp && cp /tmp/fivenines_filetypes.te /root/exp/ && cd /root/exp && make -f /usr/share/selinux/devel/Makefile fivenines_filetypes.pp >/dev/null && semodule -i fivenines_filetypes.pp'" 2>&1 || true
+  vm_sudo "restorecon -Rv /opt/fivenines /etc/fivenines_agent" 2>&1 | tail -3 || true
+  vm_sudo "ls -Z \$(readlink -f /opt/fivenines/fivenines_agent) /etc/fivenines_agent/TOKEN" || true
+  EXP2_TS=$(vm_sudo "date +%H:%M:%S")
+  vm_sudo "semanage permissive -a fivenines_agent_t" || true
+  vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-exp.out" 2>&1 | grep -v '^transitions\|^type_transition' || true
+  vm_sudo "python3 /tmp/check_dnf_state.py /var/tmp/fivenines-exp.out" | grep -v "^apt_state\|^repositories" || true
+  vm_sudo "semanage permissive -d fivenines_agent_t" || true
+  echo "--- EXPERIMENT denials (types as file types, domain permissive) ---"
+  vm_sudo "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts $EXP2_TS 2>/dev/null | grep fivenines_agent_t" || true
+  echo "--- EXPERIMENT as audit2allow rules ---"
+  vm_sudo "ausearch -m AVC,USER_AVC -ts $EXP2_TS --raw 2>/dev/null | grep fivenines_agent_t | audit2allow" || true
+  echo "--- EXPERIMENT enforcing run (types as file types) ---"
+  vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-exp2.out" 2>&1 | grep -v '^transitions\|^type_transition' || true
+  vm_sudo "python3 /tmp/check_dnf_state.py /var/tmp/fivenines-exp2.out" | grep -v "^repositories" || true
+  vm_sudo "grep -i 'capabilit\|unavailable\|\\[x\\]\|not in PATH\|not found' /var/tmp/fivenines-exp2.out | head -60" || true
   exit 1
 fi
 
