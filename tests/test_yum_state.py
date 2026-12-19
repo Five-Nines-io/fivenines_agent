@@ -1740,3 +1740,18 @@ def test_parse_seconds_past_a_float_is_rejected():
     assert yum_state.parse_seconds("1e308d", 1) is None
     assert yum_state.parse_seconds("1e300", 1) == int(1e300)
 
+
+def test_at_most_max_repositories_are_disabled(root, monkeypatch):
+    """P1's count bound: 65 cacheless repositories, the first 64 by id
+    disabled (one argv element each); the 65th stays enabled."""
+    many = "".join(f"[r{i:02d}]\nbaseurl=https://r{i}/\nenabled=1\n" for i in range(65))
+    host(root, monkeypatch, REPO_FILE + many)
+    ids = sorted(["base"] + [f"r{i:02d}" for i in range(65)])
+    disabled = [i for i in ids[: yum_state.MAX_REPOSITORIES] if i != "base"]
+    reply = answers(disabled=disabled)
+    reader = FakeReader(reply)
+    read(reader)
+    call = listing_call(reader)
+    assert call == " ".join(yum_state.listing_argv(disabled))
+    assert call.count("--disablerepo=") == yum_state.MAX_REPOSITORIES - 1
+    assert "--disablerepo=r64" not in call

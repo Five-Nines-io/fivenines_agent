@@ -642,9 +642,12 @@ def _read_once(reader, provided):
         # agent's query failed: a literal $releasever would disable every
         # repository and change every key.
         raise YumStateError("command_failed")
+    # P1's bound: at most MAX_REPOSITORIES ids, the first by id as the rows;
+    # a cacheless one past them stays enabled (yum then fails: yum_failed,
+    # an error, never a short list).
     disabled = [
         repo_id
-        for repo_id in sorted(state.configured)
+        for repo_id in sorted(state.configured)[:MAX_REPOSITORIES]
         if _REPO_ID.fullmatch(repo_id) and _missing_cache(state.cache_dir, repo_id)
     ]
     state.listed, state.unknown_stderr = read_listing(reader, disabled)
