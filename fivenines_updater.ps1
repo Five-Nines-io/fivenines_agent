@@ -1679,6 +1679,12 @@ function Confirm-RollbackTarget {
         if ($entry.Code -ne $Installed.ProductCode) {
             Remove-KeptMsi $Installed.Version
         } else {
+            # The release installed here, whoever installed it (a copy this
+            # updater staged, then an operator's install of the same one).
+            if (-not $entry.Committed) {
+                Set-KeptMsiCommitted $Installed.Version
+                $entry.Committed = $true
+            }
             return $entry
         }
     }
@@ -1909,7 +1915,8 @@ function Resolve-FailedInstall {
     # A busy Windows Installer ran nothing of this package: whatever is
     # installed now (an operator's install that held it) is left as it is.
     if ($Code -eq 1601 -or $Code -eq 1618) {
-        Wait-AgentService | Out-Null
+        # Nor is the service started: this run stopped nothing, and an
+        # operator's upgrade may have stopped it.
         Clear-Journal
         Set-Backoff $target $DownloadBackoffMin
         Set-LastOutcome $target $from "failed" "locked"

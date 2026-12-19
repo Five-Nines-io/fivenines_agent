@@ -842,11 +842,18 @@ Check "msiexec failing with the earlier release in place" {
     $journal = @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
     Save-Journal $journal
     $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" }
+    # The copy this run staged, then an operator's install of that release.
+    $staged = Join-Path $root "staged-1.2.6.msi"
+    [System.IO.File]::WriteAllText($staged, "staged")
+    Add-KeptMsi -Version "1.2.6" -Source $staged -Sha (Get-Sha256 $staged) -Code (Get-TestCode "1.2.6") -Signed $false -Committed $false
     Resolve-FailedInstall $journal 1618
     Assert-Equal $script:Installs.Count 0 "an operator's install was rolled back"
     Assert-Equal $script:Installed.Version "1.2.5" "installed"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
     Assert-Last "1.2.6" "failed" "locked"
+    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
+    Confirm-RollbackTarget -Installed $script:Installed -Scratch (New-Scratch) | Out-Null
+    Assert-True ((Get-KeptMsis)["1.2.6"].Committed) "the installed release's staged copy is not kept as committed"
 }
 # Value: protects=a rollback whose msiexec fails stays open and is retried, nothing new starting; fails_when=the journal closes or a new request installs meanwhile; why_new=every other rollback succeeds; seam=none; no_claim=a real msiexec downgrade (scripted exit codes)
 Check "a rollback whose msiexec fails stays open, then is finished" {

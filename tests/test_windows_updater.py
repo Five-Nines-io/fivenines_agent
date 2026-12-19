@@ -115,6 +115,11 @@ def test_updater_never_passes_token_to_msiexec():
     )
     failed = _function(UPDATER, "Resolve-FailedInstall")
     assert failed.index("$Code -eq 1618") < failed.index("Get-InstalledAgent")
+    locked = failed.split("$Code -eq 1618", 1)[1].split("Get-InstalledAgent", 1)[0]
+    assert "Wait-AgentService" not in locked
+    assert "Set-KeptMsiCommitted $Installed.Version" in _function(
+        UPDATER, "Confirm-RollbackTarget"
+    )
 
 
 # Value: protects=the trust chain of an unattended install: one signed manifest, its VERSION equal to the target, the MSI's digest in it, its ProductVersion equal to VERSION, Authenticode valid when present (D8), the unattended marker; fails_when=a check is dropped or the MSI is read by Windows Installer before its digest is checked, or a refusal falls through to the other mirror (two manifests mixed); why_new=new script; seam=none; no_claim=that the checks behave, which smoke-msi's refusals prove
