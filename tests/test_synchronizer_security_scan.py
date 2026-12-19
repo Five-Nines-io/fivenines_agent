@@ -154,7 +154,7 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
     "body, complete, shown",
     [
         (b"", True, "(empty body)"),
-        (b'  {"error":\n "rate limited"}\r\n', True, "{ error : rate limited }"),
+        (b'  {"error":\n "rate limited"}\r\n', True, '{"error": "rate limited"}'),
         # Not UTF-8: still the status, never a UnicodeDecodeError in its place.
         (b"\xff\xfeoops", True, "\\ufffd\\ufffdoops"),
         # Only the scan's first bytes are read; past them the length says so.
@@ -173,7 +173,14 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         # Escaped BEFORE the cut: a long non-ASCII body keeps its suffix.
         ("\u63a5".encode() * 3000, True, "\\u63a5" * 33 + "\\u... (9000 bytes)"),
         # A JSON-quoted credential and the agent's own token, labelled or not.
-        (b'{"token":"s3cr3t-v4lue"}', True, "{ token=[REDACTED] }"),
+        (b'{"token":"s3cr3t-v4lue"}', True, "{token=[REDACTED]"),
+        # A value with a backslash, a space, or cut before its closing quote
+        # loses all of it.
+        (b'{"password":"ab\\cd ef"}', True, "{password=[REDACTED]"),
+        (b'{"Api_Key" : "a b c", "n": 1}', True, '{Api_Key=[REDACTED] "n": 1}'),
+        (b'{"secret":"abc def', True, "{secret=[REDACTED]"),
+        # The token the request carried, across the scan's end.
+        (b" " * 4080 + TOKEN.encode(), True, "[REDACTED]... (4116 bytes)"),
         (f"echo {TOKEN} back".encode(), True, "echo [REDACTED] back"),
         # Redacted BEFORE the cut: a credential across it is still caught.
         # (Cut first, it read postgres://user:hunt.)
@@ -182,14 +189,16 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
             True,
             "x " * 90 + "postgres://user:[RED... (208 bytes)",
         ),
-        # Redacted before the quotes are dropped: a connection string whose
-        # user holds an apostrophe still loses its password.
-        (b"postgres://o'neil:hunter2@db/x", True, "postgres://o neil:[REDACTED]@db/x"),
-        # Escaped JSON inside JSON: backslashes are dropped too.
+        # A connection string whose user holds an apostrophe still loses its
+        # password.
+        (b"postgres://o'neil:hunter2@db/x", True, "postgres://o'neil:[REDACTED]@db/x"),
+        # Escaped JSON inside JSON: the escaped quotes are matched too (the
+        # value's end reads as an escape, so the match runs to the outer
+        # quote: more is redacted, never less).
         (
-            b'{"msg":"{\\"password\\":\\"hunter2\\"}"}',
+            b'{"msg":"{\\"password\\":\\"hun\\\\ter2\\"}"}',
             True,
-            "{ msg : { password=[REDACTED] } }",
+            '{"msg":"{password=[REDACTED]',
         ),
         # Whitespace is collapsed before log_safe's caps: an indented page
         # still shows its text (whole here: nothing was cut).
@@ -213,6 +222,10 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "partial",
         "non-ascii",
         "json-key",
+        "backslash-value",
+        "spaced-value",
+        "cut-value",
+        "token-across-scan-end",
         "own-token",
         "across-the-cut",
         "apostrophe-user",

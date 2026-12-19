@@ -17,7 +17,6 @@ from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
-from fivenines_agent.logs import redact
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.state_file import replace_file
 
@@ -232,28 +231,39 @@ ERROR_BODY_SCAN = 4096
 ERROR_BODY_READ_MAX = 65536
 
 
+# A JSON member whose key redact()'s generic rule names, quoted or with
+# escaped quotes (JSON inside a JSON string), its whole string value
+# included, up to the end of the text when the value was cut: redact()
+# reads `key=value` and `key: value`, and the quote between a JSON key and
+# its colon hides the member from it. No nested quantifier: linear on the
+# bounded text.
+_JSON_SECRET = re.compile(
+    r"(?i)\\?\"(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+    r"access[_-]?key|authorization)\\?\"\s*:\s*\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\Z)"
+)
+
+
 def _body_excerpt(body, complete=True, secret=None):
     """A short, single-line, redacted excerpt of an HTTP error body (bytes).
 
     A proxy or CDN error page is KBs of HTML, and the body may echo anything
     sent to it: logged whole on every attempt of every send, it filled the
     journal one physical line per line of HTML, unredacted (#288). *secret*
-    (the token the request carried) is removed whatever labels it; whitespace
-    runs are collapsed first, so an indented page still shows text; the text
-    is redacted as it is, then again once quotes and backslashes are dropped,
-    so a JSON `"token": "..."` (escaped or not) reads as the `token: ...`
-    redact() knows without breaking a connection string the first pass
-    recognises; only then is it cut, so a credential across the cut is still
-    caught. *complete* is False when only part of the body was read.
+    (the token the request carried) is removed whatever labels it, from a
+    window that holds it whole even across the scan's end; whitespace runs
+    are collapsed first, so an indented page still shows text; a JSON
+    member naming a credential loses its whole value (_JSON_SECRET), then
+    log_safe redacts the rest; only then is it cut, so a credential across
+    the cut is still caught. *complete* is False when only part of the body
+    was read.
     """
-    text = body[:ERROR_BODY_SCAN].decode("utf-8", errors="replace")
+    window = ERROR_BODY_SCAN + (len(secret.encode("utf-8")) if secret else 0)
+    text = body[:window].decode("utf-8", errors="replace")
     if secret:
         text = text.replace(secret, "[REDACTED]")
     text = " ".join(text.split())
     clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
-    text = redact(text[:ERROR_PRE_REDACT_MAX_LEN])
-    for quote in ("\\", '"', "'"):
-        text = text.replace(quote, " ")
+    text = _JSON_SECRET.sub(r"\1=[REDACTED]", text[:ERROR_PRE_REDACT_MAX_LEN])
     excerpt = " ".join(log_safe(text).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
