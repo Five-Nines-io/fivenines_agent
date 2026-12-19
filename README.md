@@ -1290,7 +1290,7 @@ controller `/sys/class/nvme` lists, on the line without patterns. An array
 created later needs the command run again when its name is not
 `md0`-`md999`, and under sudo-rs whatever its name, as does a controller
 under sudo-rs; otherwise the agent's read of it is refused, which on Debian
-and Ubuntu mails root. Under sudo-rs it writes no `!requiretty` line and no `[0-9]` line (the exact
+and Ubuntu mails root, and that array is not reported (the others still are). Under sudo-rs it writes no `!requiretty` line and no `[0-9]` line (the exact
 entries above are all sudo-rs can match), keeps `fail2ban-client status *`,
 and writes the WireGuard rule without `NOLOG_OUTPUT` when its `visudo`
 refuses the tag; under sudo a refused tag means no WireGuard rule, never one
