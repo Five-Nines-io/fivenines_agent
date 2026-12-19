@@ -51,8 +51,32 @@ SANITIZE_ENV_VARS = [
 # runs, since "C" contains no '/' or '%'.
 CHILD_LOCALE = 'C'
 
+# The one exception (#212): programs that run on Python 3.6 on some supported
+# hosts get CHILD_UTF8_LOCALE instead. Python 3.7+ switches to UTF-8 mode under
+# C, 3.6 does not (and PEP 538 coercion, which EL8 backported, is skipped when
+# LC_ALL is set), so under C a 3.6 child writes ASCII and print() of any
+# non-ASCII str raises. MEASURED with fail2ban-client from Ubuntu 18.04
+# (fail2ban 0.10.2, Python 3.6.9) and Rocky 8 EPEL (1.0.2, platform-python
+# 3.6.8), the server started under C.UTF-8: under LC_ALL=C, `status` with a
+# jail named "jail<e-acute>", and `status <jail>` with a log path holding one,
+# exit 255 ("'ascii' codec can't encode character"), so the jail list, that
+# jail, and the capability probe (the same `status`) failed; `status
+# <non-ASCII jail>` answered "does not exist" (the argv decoded as
+# surrogates). PYTHONIOENCODING does not help: sudo's env_reset drops it
+# (measured, and so is PYTHONUTF8, which 3.6 does not read anyway). Under
+# LC_ALL=C.UTF-8 every one answers, with output byte-identical to C for an
+# ASCII jail, and sudo passes the value on (env_check refuses only a '/' or a
+# '%'). C.UTF-8 exists on both (EL8 ships C.utf8, which glibc also finds under
+# that spelling); where it does not (glibc < 2.35 without a distro patch, CentOS
+# 7) setlocale() fails, the program runs in C and nothing changes. LANGUAGE is
+# dropped either way, so a translated program still answers in English; the
+# programs here translate nothing. Not measured: the ceph CLI on EL8, which
+# writes its JSON as bytes, and fail2ban on Python 2 (EL7).
+CHILD_UTF8_LOCALE = 'C.UTF-8'
+UTF8_PROGRAMS = frozenset({'fail2ban-client'})
 
-def get_clean_env() -> dict:
+
+def get_clean_env(utf8: bool = False) -> dict:
     """
     Return a sanitized copy of the environment for subprocess calls.
 
@@ -63,16 +87,33 @@ def get_clean_env() -> dict:
     from libvirt) that can conflict with system utilities when they inherit
     LD_LIBRARY_PATH from the parent process.
 
-    Also pins LC_ALL to CHILD_LOCALE and drops LANGUAGE, so command output is
-    the same on every host whatever its language. The agent's own locale is
+    Also pins LC_ALL to CHILD_LOCALE (CHILD_UTF8_LOCALE with utf8=True, for
+    the UTF8_PROGRAMS: use clean_env_for) and drops LANGUAGE, so command output
+    is the same on every host whatever its language. The agent's own locale is
     untouched.
     """
     env = os.environ.copy()
     for var in SANITIZE_ENV_VARS:
         env.pop(var, None)
-    env['LC_ALL'] = CHILD_LOCALE
+    env['LC_ALL'] = CHILD_UTF8_LOCALE if utf8 else CHILD_LOCALE
     env.pop('LANGUAGE', None)
     return env
+
+
+def _program(argv) -> str:
+    """The program argv runs, past a leading sudo and its options."""
+    words = list(argv)
+    if words and os.path.basename(words[0]) == 'sudo':
+        words = words[1:]
+        while words and words[0].startswith('-'):
+            words = words[1:]
+    return os.path.basename(words[0]) if words else ''
+
+
+def clean_env_for(argv) -> dict:
+    """get_clean_env() for the command argv, a sudo argv included: in the
+    UTF-8 locale for the UTF8_PROGRAMS (#212), in C for everything else."""
+    return get_clean_env(utf8=_program(argv) in UTF8_PROGRAMS)
 
 
 # Extra seconds the caller waits past a privileged command's own timeout before
@@ -100,16 +141,33 @@ def run_privileged(cmd: List[str], timeout: float, **kwargs):
     in a daemon worker, gives up at the deadline, and lets the wedged child and
     its thread finish in the background whenever sudo returns.
 
-    Returns the CompletedProcess. When the deadline passes it raises
-    subprocess.TimeoutExpired -- the same exception the caller would have seen
+    Returns the CompletedProcess. When the command outlives its timeout it
+    raises subprocess.TimeoutExpired, whether it then ends within the grace
+    (the kill's PermissionError is not what the caller sees, #420) or not.
+    When the deadline passes it raises subprocess.TimeoutExpired -- the same exception the caller would have seen
     from a bounded command, so every existing handler treats it correctly
     without a None check at ten call sites. The difference from a normal
     timeout is only that the child is still out there.
     """
-    kwargs.setdefault("env", get_clean_env())
+    kwargs.setdefault("env", clean_env_for(cmd))
+
+    def bounded_run():
+        try:
+            return subprocess.run(cmd, timeout=timeout, **kwargs)
+        except PermissionError as e:
+            # The kill subprocess.run makes after the timeout failed (EPERM,
+            # a root-owned sudo child), then the command ended within the
+            # grace, so Popen.__exit__'s wait returned and this
+            # PermissionError reached us (#420). The command DID time out:
+            # raise the TimeoutExpired subprocess.run was raising, with its
+            # timeout and the output read until then.
+            if isinstance(e.__context__, subprocess.TimeoutExpired):
+                raise e.__context__ from None
+            raise
+
     try:
         return call_bounded(
-            lambda: subprocess.run(cmd, timeout=timeout, **kwargs),
+            bounded_run,
             timeout + _ABANDON_GRACE,
             name="run-privileged",
         )

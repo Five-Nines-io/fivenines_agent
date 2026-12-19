@@ -17,7 +17,7 @@ try:
 except ImportError:
     systemd_watchdog = None
 
-from fivenines_agent import journal_policy
+from fivenines_agent import journal_policy, shutdown
 from fivenines_agent.agent_update import HealthRecords, UpdateRequest, updater_status
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
@@ -84,16 +84,6 @@ load_dotenv(dotenv_path=env_file())
 exit_event = Event()
 # Event to signal permission refresh needed
 refresh_permissions_event = Event()
-
-# Seconds to wait for the image-inventory uploader at shutdown before
-# abandoning it. Bounded so a wedged/slow Docker daemon cannot hold the agent
-# past systemd's stop timeout (which would escalate SIGTERM to SIGKILL).
-IMAGE_INVENTORY_JOIN_TIMEOUT = 10
-
-# Seconds to wait for the apt state worker at shutdown. Shorter than the
-# image-inventory bound: it is a daemon thread whose read in progress is
-# bounded by its own command timeouts, so shutdown need not wait for it.
-APT_STATE_JOIN_TIMEOUT = 5
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
 # observation (including a real token already set when the agent restarts)
@@ -303,7 +293,7 @@ class Agent:
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
-            # Skip the synchronizer entirely. The synchronizer is a non-daemon
+            # Skip the synchronizer entirely. The synchronizer is a
             # Thread that fetches config from the API at startup and would
             # otherwise block --dry-run on retries (especially with an invalid
             # token), preventing the main loop from ever reaching the
@@ -987,35 +977,46 @@ class Agent:
 
     def _cleanup(self, exit_code=0):
         log("fivenines agent shutting down. Please wait...")
+        # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
+        # exits with exit_code (#284): a sender stuck in a response that
+        # trickles in, MQTT's teardown, a non-daemon thread the interpreter
+        # would join.
+        shutdown.arm_exit_deadline(exit_code)
         self.queue.clear()
+        # Stop every worker first, then wait for them under one deadline.
+        # Each is a daemon thread (#287), so one still running is abandoned:
+        # its upload in flight is lost, retried by the next agent for the log
+        # bundles and image inventories (see shutdown.py).
         if self.synchronizer is not None:
             self.synchronizer.stop()
             self.queue.put(None)
-            self.synchronizer.join()
         if self.log_uploader is not None:
             self.log_uploader.stop()
             self.log_queue.put(None)
-            self.log_uploader.join()
         if self.image_inventory_uploader is not None:
             self.image_inventory_uploader.stop()
             self.image_inventory_queue.put(None)
-            # Bounded join: this thread can be parked inside container.get_archive
-            # streaming from the daemon (docker-py's default client timeout is 60s
-            # per request, and one extraction makes several calls). An unbounded
-            # join would let a degraded daemon hold shutdown past systemd's stop
-            # timeout and turn a clean SIGTERM into a SIGKILL.
-            self.image_inventory_uploader.join(IMAGE_INVENTORY_JOIN_TIMEOUT)
-            if self.image_inventory_uploader.is_alive():
-                log(
-                    "Image inventory uploader still running at shutdown; "
-                    "abandoning it (extraction will not resume)",
-                    "info",
-                )
         if self.apt_state_worker is not None:
             self.apt_state_worker.stop()
-            self.apt_state_worker.join(APT_STATE_JOIN_TIMEOUT)
+        alive = shutdown.join_all(
+            [
+                self.synchronizer,
+                self.log_uploader,
+                self.image_inventory_uploader,
+                self.apt_state_worker,
+            ]
+        )
+        if alive:
+            log(
+                "Still running at shutdown, abandoned: "
+                + ", ".join(str(thread.name) for thread in alive),
+                "info",
+            )
         # Tear down the persistent MQTT clients (loop_stop + disconnect) so no
         # paho network threads leak past shutdown. No-op when MQTT was never
         # configured (the manager singleton is still None).
         shutdown_mqtt()
+        if alive:
+            # Not the interpreter's exit beside a live daemon thread.
+            shutdown.exit_now(exit_code)
         sys.exit(exit_code)

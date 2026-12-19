@@ -30,6 +30,7 @@ import fivenines_agent.mysql as mysql_module
 import fivenines_agent.packages as packages_module
 import fivenines_agent.qemu as qemu_module
 import fivenines_agent.raid_storage as raid_module
+import fivenines_agent.shutdown as shutdown_module
 import fivenines_agent.sudo_refusals as sudo_refusals
 import fivenines_agent.synchronizer as synchronizer_module
 from fivenines_agent import cli
@@ -173,3 +174,16 @@ def quiet_qemu_log():
     level, which would otherwise print during the run); yields the mock."""
     with patch("fivenines_agent.qemu.log") as mock_log:
         yield mock_log
+
+
+@pytest.fixture(autouse=True)
+def _no_exit_deadline(request, monkeypatch):
+    """Agent._cleanup arms a timer that ends the process with os._exit() a few
+    seconds later, and exits with os._exit() at once when it abandoned a
+    worker -- which a mock worker always looks like (#284). Every test that
+    calls _cleanup would otherwise kill the pytest run itself;
+    tests/test_shutdown.py tests both directly."""
+    if request.module.__name__.endswith("test_shutdown"):
+        return
+    monkeypatch.setattr(shutdown_module, "arm_exit_deadline", MagicMock())
+    monkeypatch.setattr(shutdown_module, "exit_now", MagicMock())

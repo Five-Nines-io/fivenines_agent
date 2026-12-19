@@ -378,6 +378,32 @@ def test_run_checked_asks_the_account_then_the_command_then_runs(policy):
     assert calls[2][1]["stdout"] == subprocess.PIPE
 
 
+# Value: protects=the fail2ban capability probe runs fail2ban-client in the
+# UTF-8 locale like the collector (#212: under C a Python 3.6 fail2ban-client
+# exits 255 on a non-ASCII jail and the probe read the capability False),
+# while sudo's own questions stay in C; fails_when=the run gets get_clean_env()
+# or a question gets the UTF-8 locale; why_new=only a C-locale program was
+# probed here; seam=run_privileged; no_claim=the real sudo.
+def test_run_checked_runs_fail2ban_client_in_the_utf8_locale(policy):
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append((argv, kwargs["env"]["LC_ALL"]))
+        return _completed(0, b"Status\n")
+
+    with patch.object(sudo_refusals, "run_privileged", side_effect=fake):
+        result, refusal = sudo_refusals.run_checked(
+            ["fail2ban-client", "status"], timeout=5
+        )
+
+    assert refusal is None
+    assert calls == [
+        (["sudo", "-n", "-v"], "C"),
+        (["sudo", "-n", "-l", "fail2ban-client", "status"], "C"),
+        (["sudo", "-n", "fail2ban-client", "status"], "C.UTF-8"),
+    ]
+
+
 def test_run_checked_asks_the_account_once_per_policy(policy):
     with patch.object(
         sudo_refusals, "run_privileged", return_value=_completed(0)

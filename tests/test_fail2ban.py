@@ -250,3 +250,46 @@ def test_jail_status_none_and_logged_when_call_raises():
     message, level = log.call_args.args
     assert level == "error"
     assert "sshd" in message
+
+
+# --- #212: the UTF-8 locale, and output read as UTF-8 ----------------------
+
+
+def _fake_run(seen, raw):
+    """subprocess.run as it decodes: the output bytes through the encoding and
+    errors the call asked for (strictly, by the agent's locale, for text=True)."""
+    import locale
+    import subprocess
+
+    def fake(cmd, **kwargs):
+        seen.append((cmd, kwargs))
+        if kwargs.get("text"):
+            out = raw.decode(locale.getpreferredencoding(False))
+        else:
+            out = raw.decode(kwargs["encoding"], kwargs["errors"])
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    return fake
+
+
+# Value: protects=fail2ban-client runs in C.UTF-8 behind sudo (Python 3.6 on
+# Ubuntu 18.04/EL8 exits 255 under C on a non-ASCII jail name or log path,
+# measured) and its output is read as UTF-8 with replacement, never by the
+# agent's locale codec strictly; fails_when=a call passes the C env or reads
+# text=True; why_new=the other tests replace run_privileged whole;
+# seam=subprocess.run, behind the real run_privileged; no_claim=the real
+# fail2ban-client (measured on GitHub runners, see subprocess_utils).
+def test_every_call_runs_in_the_utf8_locale_and_reads_utf8(monkeypatch):
+    import subprocess
+
+    seen = []
+    raw = "Status\n`- Jail list:\tjail\u00e9, sshd\n".encode("utf-8") + b"\xff\n"
+    monkeypatch.setattr(subprocess, "run", _fake_run(seen, raw))
+    assert get_jail_list() == ["jail\u00e9", "sshd"]
+    get_jail_status("jail\u00e9")
+    get_fail2ban_version()
+    assert [cmd[:3] for cmd, _ in seen] == [["sudo", "-n", "fail2ban-client"]] * 3
+    for _, kwargs in seen:
+        assert kwargs["env"]["LC_ALL"] == "C.UTF-8"
+        assert "LANGUAGE" not in kwargs["env"]
+        assert (kwargs["encoding"], kwargs["errors"]) == ("utf-8", "replace")

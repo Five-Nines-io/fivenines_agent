@@ -328,7 +328,9 @@ def test_run_exits_non_zero_when_stdout_fails_during_the_crash(
 
     assert exc_info.value.code == 1
     agent.synchronizer.stop.assert_called_once_with()
-    agent.synchronizer.join.assert_called_once_with()
+    # Joined under the shared shutdown bound (#284), never without one.
+    (timeout,) = agent.synchronizer.join.call_args.args
+    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT
     agent.queue.put.assert_called_with(None)
 
 
@@ -451,3 +453,84 @@ def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
     ]
     # The sliced wait feeds the same watchdog run() made ready.
     assert agent._watchdog is wd
+
+
+# --- _cleanup's exit is bounded (#284, #287) ---
+
+
+# Value: protects=_cleanup arms the hard exit with the loop's exit code before
+# anything that can block, stops every worker before waiting for any (a stuck
+# one cannot delay another's stop), waits under one shared bound and names
+# the workers it abandons; fails_when=the deadline is armed late or with
+# another code, a worker is joined before the next is stopped, or the joins
+# get a timeout each; why_new=the per-thread tests check one worker each;
+# seam=the workers are mocks, shutdown.join_all reports one still alive;
+# no_claim=that the abandoned thread ends (tests/test_shutdown.py runs it).
+def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
+    events = MagicMock()
+    agent = Agent.__new__(Agent)
+    agent.queue = events.queue
+    agent.synchronizer = events.synchronizer
+    agent.log_uploader = events.log_uploader
+    agent.log_queue = events.log_queue
+    agent.image_inventory_uploader = events.image_inventory_uploader
+    agent.image_inventory_uploader.name = "ImageInventoryUploader"
+    agent.image_inventory_queue = events.image_inventory_queue
+    agent.apt_state_worker = events.apt_state_worker
+    events.join_all.return_value = [agent.image_inventory_uploader]
+    with patch.object(
+        agent_module.shutdown, "arm_exit_deadline", events.arm_exit_deadline
+    ), patch.object(agent_module.shutdown, "join_all", events.join_all), patch.object(
+        agent_module.shutdown, "exit_now", events.exit_now
+    ), patch(
+        "fivenines_agent.agent.shutdown_mqtt", events.shutdown_mqtt
+    ), patch(
+        "fivenines_agent.agent.log", events.log
+    ), pytest.raises(
+        SystemExit
+    ) as exc_info:
+        agent._cleanup(1)
+
+    assert exc_info.value.code == 1
+    names = [c[0] for c in events.mock_calls]
+    assert names[:3] == ["log", "arm_exit_deadline", "queue.clear"]
+    events.arm_exit_deadline.assert_called_once_with(1)
+    assert names.index("join_all") > max(
+        names.index(n)
+        for n in (
+            "synchronizer.stop",
+            "log_uploader.stop",
+            "image_inventory_uploader.stop",
+            "apt_state_worker.stop",
+        )
+    )
+    events.join_all.assert_called_once_with(
+        [
+            agent.synchronizer,
+            agent.log_uploader,
+            agent.image_inventory_uploader,
+            agent.apt_state_worker,
+        ]
+    )
+    events.log.assert_called_with(
+        "Still running at shutdown, abandoned: ImageInventoryUploader", "info"
+    )
+    assert names.index("shutdown_mqtt") > names.index("join_all")
+    # A worker was abandoned: the process ends at once with the code, after
+    # MQTT's teardown, not through the interpreter's exit beside it.
+    events.exit_now.assert_called_once_with(1)
+    assert names.index("exit_now") > names.index("shutdown_mqtt")
+
+
+def test_cleanup_with_every_worker_finished_exits_through_the_interpreter():
+    agent = Agent.__new__(Agent)
+    agent.queue = MagicMock()
+    agent.synchronizer = None
+    agent.log_uploader = None
+    agent.image_inventory_uploader = None
+    with patch.object(agent_module.shutdown, "join_all", return_value=[]), patch(
+        "fivenines_agent.agent.shutdown_mqtt"
+    ), pytest.raises(SystemExit) as exc_info:
+        agent._cleanup(0)
+    assert exc_info.value.code == 0
+    agent_module.shutdown.exit_now.assert_not_called()
