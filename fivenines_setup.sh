@@ -3355,6 +3355,15 @@ remove_user_installation() {
       rm -f -- "${1:?}/${name:?}" || rc=1
     done
     for agent_dir in "$1"/fivenines-agent-* "$1/releases" "$1/updater"; do
+      case "$agent_dir" in
+        "$1/releases" | "$1/updater")
+          # Only when the user updater made it (its marker file), never a
+          # directory of that name the user made.
+          if [ ! -f "$agent_dir/.fivenines-updater" ] || [ -L "$agent_dir/.fivenines-updater" ]; then
+            continue
+          fi
+          ;;
+      esac
       if [ -d "$agent_dir" ] && [ ! -L "$agent_dir" ]; then
         rm -rf -- "${agent_dir:?}" || rc=1
       fi

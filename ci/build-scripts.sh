@@ -199,11 +199,15 @@ for script in fivenines_setup_user.sh fivenines_update_user.sh; do
     fi
 done
 for func in stop_installation_agents acquire_user_lock release_user_lock write_start_script \
-    point_current active_user_updater_version install_user_updater_files \
-    restore_user_updater_files run_user_updater; do
+    point_current active_user_updater_version updater_made install_user_updater_files \
+    restore_user_updater_files updater_left_work run_user_updater; do
     check_function_pair "$func" \
         "$SCRIPT_DIR/fivenines_setup_user.sh" "$SCRIPT_DIR/fivenines_update_user.sh"
 done
+
+# The uninstaller removes releases/ and updater/ by the same rule.
+check_function_pair updater_made \
+    "$SCRIPT_DIR/fivenines_setup_user.sh" "$SCRIPT_DIR/fivenines_uninstall_user.sh"
 
 # The setup lock (#322): one run at a time of the three scripts that change
 # the system installation. The script that takes it runs as root (through

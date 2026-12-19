@@ -1011,6 +1011,32 @@ def test_user_updater_log_cannot_be_opened(tmp_path, monkeypatch):
     assert starts == []
 
 
+def test_user_updater_reaps_an_ended_child_at_every_pass(tmp_path, monkeypatch):
+    updater, clock, starts, children = _user_updater(tmp_path, monkeypatch)
+    assert updater.poll(True) is True
+    children[0].running = False
+    # Nothing wanted: the ended child is still reaped, never left a zombie.
+    assert updater.poll() is False
+    assert updater._child is None
+
+
+@posix_only
+@pytest.mark.parametrize("kind", ["fifo", "hard_link"])
+def test_user_updater_log_must_be_a_regular_file_of_its_own(
+    tmp_path, monkeypatch, kind
+):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    log_path = tmp_path / "updater.log"
+    if kind == "fifo":
+        os.mkfifo(log_path)
+    else:
+        (tmp_path / "other").write_text("")
+        os.link(tmp_path / "other", log_path)
+    # Refused at once (a FIFO never blocks the loop), nothing started.
+    assert updater.poll(True) is False
+    assert starts == []
+
+
 def test_user_updater_log_is_rotated(tmp_path, monkeypatch):
     updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
     (tmp_path / "updater.log").write_bytes(

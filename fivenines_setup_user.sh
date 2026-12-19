@@ -951,7 +951,11 @@ install_agent_files() {
         exit_with_error "Could not install the updater. Any existing installation is untouched."
     fi
     if [ "$iaf_rc" -eq 0 ]; then
+        iaf_current=$(readlink "$INSTALL_DIR/current" 2> /dev/null) || iaf_current=""
         if ! run_user_updater "$AGENT_TARBALL" no-service; then
+            if updater_left_work "$iaf_current"; then
+                exit_with_error "The installation did not finish (see the updater's messages above): re-run this script, or the updater finishes it when the agent next starts."
+            fi
             restore_user_updater_files
             exit_with_error "The updater could not install the agent (see its messages above). Any existing installation is untouched."
         fi
@@ -961,6 +965,11 @@ install_agent_files() {
         return 0
     fi
 
+    # current must be a link point_current can move: checked before the
+    # previous tree goes.
+    if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
+        exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Any existing installation is untouched."
+    fi
     # Remove the old installation only once the replacement has been verified,
     # so a rejected tarball cannot leave the user with no agent at all.
     if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
@@ -1224,10 +1233,13 @@ installation_agents() {
 # installation in $1 (resolved): <install>/releases/<dir>/<binary>/<binary>
 # or <install>/<binary>/<binary>, each one directory deep, so an
 # installation nested in this one, or a sibling sharing its prefix, is not.
+# A live tree an installer's re-install renamed to
+# releases/.replaced-*/tree still runs its agent until the restart.
 is_installation_exe() {
     iie_rel=${2#"$1"/}
     [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
     case "$iie_rel" in
+        releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         releases/*/*/*/*) return 1 ;;
         releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         */*/*) return 1 ;;
@@ -1273,13 +1285,29 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
         *[!0-9:]* | :* | *: | *:*:*) ;;
         *)
             if [ "$lock_tries" -le 1 ] \
-                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ] \
-                && ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
-                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
-                    rm -f "$lock_path"
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
+                # A taker that died between its two links left its own:
+                # removed while it still names that dead taker, or no lock
+                # could ever be taken over again.
+                lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
+                case "$lock_taker" in
+                    "" | *[!0-9:]* | :* | *: | *:*:*) ;;
+                    *)
+                        if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
+                            && [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
+                            rm -f "$lock_path.takeover"
+                        fi
+                        ;;
+                esac
+                if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                    if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
+                        if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                            rm -f "$lock_path"
+                        fi
+                        rm -f "$lock_path.takeover"
+                    fi
+                    continue
                 fi
-                rm -f "$lock_path.takeover"
-                continue
             fi
             ;;
     esac
@@ -1402,6 +1430,14 @@ active_user_updater_version() {
     sed -n 's/^version=//p' "$INSTALL_DIR/updater/updater_version" 2> /dev/null | head -n 1
 }
 
+# Whether $1 is a directory the user updater made: it holds the marker
+# file the updater writes in releases/ and updater/ (claim_user_dir). The
+# two are removed whole only then, never a directory of the user's own
+# that shares the name (an install directory of $HOME/bin).
+updater_made() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.fivenines-updater" ] && [ ! -L "$1/.fivenines-updater" ]
+}
+
 # Install the updater $1 (the agent tarball) carries as
 # <install>/fivenines_updater.sh, the local veto ($2: 1 on in a new
 # configuration, 0 off, --no-auto-update) and, for an installation of the
@@ -1455,8 +1491,8 @@ install_user_updater_files() {
             ;;
     esac
     if { [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; } \
-        || [ -L "$INSTALL_DIR/releases" ] || { [ -e "$INSTALL_DIR/releases" ] && [ ! -d "$INSTALL_DIR/releases" ]; } \
-        || [ -L "$INSTALL_DIR/updater" ] || { [ -e "$INSTALL_DIR/updater" ] && [ ! -d "$INSTALL_DIR/updater" ]; } \
+        || [ -L "$INSTALL_DIR/releases" ] || { [ -e "$INSTALL_DIR/releases" ] && ! updater_made "$INSTALL_DIR/releases"; } \
+        || [ -L "$INSTALL_DIR/updater" ] || { [ -e "$INSTALL_DIR/updater" ] && ! updater_made "$INSTALL_DIR/updater"; } \
         || [ -L "$INSTALL_DIR/fivenines_updater.sh" ] \
         || { [ -e "$INSTALL_DIR/fivenines_updater.sh" ] && [ ! -f "$INSTALL_DIR/fivenines_updater.sh" ]; }; then
         print_warning "$INSTALL_DIR/current, releases, updater or fivenines_updater.sh is not what the updater makes there: installing without automatic updates."
@@ -1522,6 +1558,33 @@ restore_user_updater_files() {
         rm -f "$INSTALL_DIR/fivenines_updater.sh"
     fi
     IUU_PLACED=0
+}
+
+# After a failed run_user_updater: did the updater leave work behind (its
+# journal open, a run killed mid-way, or current moved from $1, what it
+# read before)? The updater it installed must then finish that work, at
+# the agent's next start (UserUpdater), and stays: the previous one may not
+# read its journal. An unreadable journal counts as open, as the agent
+# reads it.
+updater_left_work() {
+    if [ "$(readlink "$INSTALL_DIR/current" 2> /dev/null)" != "$1" ]; then
+        return 0
+    fi
+    ulw_journal="$INSTALL_DIR/updater/journal"
+    if [ ! -e "$ulw_journal" ] && [ ! -L "$ulw_journal" ]; then
+        return 1
+    fi
+    [ -r "$ulw_journal" ] || return 0
+    ulw_values=$(grep -E '^(phase|finished)=' "$ulw_journal" 2> /dev/null) || ulw_values=""
+    ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
+    case "$ulw_phase" in
+        staged | switching | restarted | rolling_back) return 0 ;;
+        committed | rolled_back)
+            [ "$(printf '%s\n' "$ulw_values" | sed -n 's/^finished=//p' | head -n 1)" != "1" ]
+            return
+            ;;
+    esac
+    return 1
 }
 
 # Hand the verified tarball $1 to the updater, which unpacks it into
@@ -2057,7 +2120,12 @@ check_agent_runs() {
     # it made, once empty, so a re-run elsewhere leaves nothing behind here.
     # The destination held no installation (preflight_system_takeover): the
     # releases and the updater's state are this run's too.
-    rm -rf -- "${INSTALL_DIR:?}/${BINARY_NAME:?}" "${INSTALL_DIR:?}/releases" "${INSTALL_DIR:?}/updater"
+    rm -rf -- "${INSTALL_DIR:?}/${BINARY_NAME:?}"
+    for car_dir in "${INSTALL_DIR:?}/releases" "${INSTALL_DIR:?}/updater"; do
+        if updater_made "$car_dir"; then
+            rm -rf -- "$car_dir"
+        fi
+    done
     release_user_lock
     USER_LOCK=""
     for install_file in $USER_INSTALL_FILES; do

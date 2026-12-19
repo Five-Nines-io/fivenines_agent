@@ -618,6 +618,24 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     assert main_module._agent_lock is LOCK
 
 
+def test_start_puts_back_the_default_action_of_a_term_inherited_ignored(monkeypatch):
+    _start_with(
+        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
+    )
+    handlers = []
+    monkeypatch.setattr(
+        main_module.signal, "getsignal", lambda sig: main_module.signal.SIG_IGN
+    )
+    monkeypatch.setattr(
+        main_module.signal,
+        "signal",
+        lambda sig, handler: handlers.append((sig, handler)),
+    )
+    main_module.start()
+    # stop.sh's TERM ends an agent waiting for agent.lock.
+    assert (signal.SIGTERM, signal.SIG_DFL) in handlers
+
+
 def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
     agent_cls, _ = _start_with(
         monkeypatch, Namespace(dry_run=False, check_imports=None), ("busy", None)

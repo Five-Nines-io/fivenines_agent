@@ -133,9 +133,14 @@ stop_user_updater() {
         exit 1
     fi
     echo "Stopping the automatic updater (PID $suu_pid)..."
-    kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+    # TERM again every 5 seconds: between the agent's stop and its start
+    # the updater ignores it (an agent must run again first), up to about
+    # two minutes (its stop's bound and the new agent's start).
     suu_waited=0
-    while lock_holder > /dev/null && [ "$suu_waited" -lt 30 ]; do
+    while lock_holder > /dev/null && [ "$suu_waited" -lt 120 ]; do
+        if [ $((suu_waited % 5)) -eq 0 ]; then
+            kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+        fi
         sleep 1
         suu_waited=$((suu_waited + 1))
     done
@@ -145,6 +150,20 @@ stop_user_updater() {
     fi
 }
 
+# Only this installation's agent: the binary name alone also matched any
+# shell or tail -f naming it. Its path, before the user updater; current
+# (the link start.sh runs) or a release's, since. 0 when one was found.
+kill_installation_agents() {
+  kia_found=1
+  for kia_pattern in "$(agent_pattern "$INSTALL_DIR")" "$(agent_pattern "$INSTALL_DIR" 'current$')" \
+      "$(agent_pattern "$INSTALL_DIR" releases/)"; do
+    if pkill -f "$kia_pattern" 2>/dev/null; then
+      kia_found=0
+    fi
+  done
+  return "$kia_found"
+}
+
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   stop_user_updater
@@ -152,12 +171,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   if [ -f "$INSTALL_DIR/stop.sh" ]; then
       sh "$INSTALL_DIR/stop.sh" 2>/dev/null || true
   fi
-  # Only this installation's agent: the binary name alone also matched any
-  # shell or tail -f naming it. Its path, before the user updater; current
-  # (the link start.sh runs) or a release's, since.
-  pkill -f "$(agent_pattern "$INSTALL_DIR")" 2>/dev/null || true
-  pkill -f "$(agent_pattern "$INSTALL_DIR" 'current$')" 2>/dev/null || true
-  pkill -f "$(agent_pattern "$INSTALL_DIR" releases/)" 2>/dev/null || true
+  kill_installation_agents
   sleep 1
   print_success "Agent stopped"
 else
@@ -178,6 +192,14 @@ if CRON_ENTRIES=$(crontab -l 2>/dev/null) \
     print_success "Crontab entry removed"
 fi
 
+# Whether $1 is a directory the user updater made: it holds the marker
+# file the updater writes in releases/ and updater/ (claim_user_dir). The
+# two are removed whole only then, never a directory of the user's own
+# that shares the name (an install directory of $HOME/bin).
+updater_made() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.fivenines-updater" ] && [ ! -L "$1/.fivenines-updater" ]
+}
+
 # Only the files the installers and the agent write, then each directory once
 # nothing else is left in it (it holds start.sh, checked above).
 echo "Removing the installation's files..."
@@ -186,6 +208,13 @@ for name in $USER_INSTALL_FILES; do
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
 for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
+    case "$agent_dir" in
+        "$INSTALL_DIR/releases" | "$INSTALL_DIR/updater")
+            # Only the updater's (its marker), never a directory of the
+            # user's own of that name.
+            updater_made "$agent_dir" || continue
+            ;;
+    esac
     if [ -d "$agent_dir" ] && [ ! -L "$agent_dir" ]; then
         rm -rf -- "${agent_dir:?}" || REMOVE_FAILED=1
     fi
@@ -193,6 +222,15 @@ done
 for name in $USER_CONFIG_FILES .env .env.system; do
     rm -f -- "${CONFIG_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
+# An agent a killed updater was starting may come up only now: stopped
+# again until none is found (its files are gone, it would not run long).
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  kia_round=0
+  while kill_installation_agents && [ "$kia_round" -lt 10 ]; do
+    sleep 1
+    kia_round=$((kia_round + 1))
+  done
+fi
 for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.TOKEN.fivenines-tmp.???????? "$CONFIG_DIR"/.MACHINE_ID.fivenines-tmp.???????? \

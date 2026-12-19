@@ -45,8 +45,8 @@ import time
 
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir, is_windows, restrict_to_owner
-from fivenines_agent.subprocess_utils import get_clean_env
 from fivenines_agent.state_file import replace_file
+from fivenines_agent.subprocess_utils import get_clean_env
 
 # The release grammar the server sends and the updater accepts: X.Y.Z, each
 # part 0 or 1-4 digits without a leading zero. Never a pre-release.
@@ -432,6 +432,10 @@ class UserUpdater:
     def poll(self, request_written=False):
         """One look, each loop pass; True when the updater was started."""
         now = self._clock()
+        # Reaped as soon as it ended, whatever else this pass does: never a
+        # zombie left until the next request.
+        if self._child is not None and self._child.poll() is not None:
+            self._child = None
         if request_written:
             self._wanted = True
         if self._looked_at is None or now - self._looked_at >= USER_UPDATER_RECHECK:
@@ -441,9 +445,7 @@ class UserUpdater:
         if not self._wanted:
             return False
         if self._child is not None:
-            if self._child.poll() is None:
-                return False
-            self._child = None
+            return False
         if self._started_at is not None and now - self._started_at < USER_UPDATER_GAP:
             return False
         self._started_at = now
@@ -459,7 +461,18 @@ class UserUpdater:
                 os.replace(self.log_path, self.log_path + ".1")
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-        return os.open(self.log_path, flags, 0o600)
+        # Non-blocking for the open: a FIFO there would otherwise hold the
+        # collection loop until something reads it.
+        fd = os.open(self.log_path, flags | getattr(os, "O_NONBLOCK", 0), 0o600)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise OSError(errno.EINVAL, "not a regular file of its own")
+            os.set_blocking(fd, True)
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
 
     def _start(self):
         env = get_clean_env()

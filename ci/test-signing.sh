@@ -1566,7 +1566,7 @@ rm -rf "$MOVE/units"
 #   why_new=test-distro runs the move in test mode, which never starts the agent; seam=a script and a copy of sleep stand for the binary;
 #   no_claim=a real noexec mount
 sed -n '/^USER_INSTALL_FILES=/p;/^exit_with_error()/,/^}/p;/^first_missing_dir()/,/^}/p;/^remove_made_dirs()/,/^}/p
-        /^check_agent_runs()/,/^}/p;/^agent_started()/,/^}/p;/^release_user_lock()/,/^}/p' \
+        /^check_agent_runs()/,/^}/p;/^agent_started()/,/^}/p;/^release_user_lock()/,/^}/p;/^updater_made()/,/^}/p' \
   "$ROOT/fivenines_setup_user.sh" > "$MOVE/agent_runs.sh"
 AR_DIR="$MOVE/arinst"
 mkdir -p "$AR_DIR/fivenines-agent-linux-amd64"
@@ -1612,6 +1612,8 @@ for _ar in "$MOVE/arbase/armade/sub/inst" "$MOVE/arkeep" "$MOVE/arshared/inst"; 
   : > "$_ar/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
   ln -s "$_ar/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64" "$_ar/current"
   mkdir -p "$_ar/releases/1.25.0-0123456789ab" "$_ar/updater"
+  : > "$_ar/releases/.fivenines-updater"
+  : > "$_ar/updater/.fivenines-updater"
   for _f in start.sh stop.sh status.sh logs.sh refresh.sh fivenines_updater.sh updater.conf; do : > "$_ar/$_f"; done
 done
 : > "$MOVE/arkeep/notes.txt"
@@ -4922,7 +4924,8 @@ IUU="$WORK/iuu"
 mkdir -p "$IUU"
 sed -n '/^print_warning()/,/^}/p;/^print_error()/,/^}/p;/^is_release_version()/,/^}/p
         /^release_version_older()/,/^}/p;/^point_current()/,/^}/p;/^active_user_updater_version()/,/^}/p
-        /^install_user_updater_files()/,/^}/p;/^restore_user_updater_files()/,/^}/p' \
+        /^updater_made()/,/^}/p;/^install_user_updater_files()/,/^}/p;/^restore_user_updater_files()/,/^}/p
+        /^updater_left_work()/,/^}/p' \
   "$ROOT/fivenines_setup_user.sh" > "$IUU/fns.sh"
 printf 'RED=""; GREEN=""; YELLOW=""; NC=""\n' >> "$IUU/fns.sh"
 IUU_BIN=fivenines-agent-linux-amd64
@@ -4980,15 +4983,24 @@ check "a directory at current: rc 2, nothing installed" \
 check "a link at releases: rc 2, nothing installed" \
   "$(iuu_run 'ln -s /tmp "$INSTALL_DIR/releases"' "$IUU/with.tar.gz" 1)" "2|1||"
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a releases directory the updater did not make (no marker): rc 2, nothing installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/releases"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an updater directory the updater did not make (no marker): rc 2, nothing installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/updater"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "directories the updater made (their marker): installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/releases/.fivenines-updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"' "$IUU/with.tar.gz" 1)" "0|1|# the release updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "an install directory with a quote: rc 2" \
   "$(iuu_run 'INSTALL_DIR="$IUU/inst/a\"b"; mkdir -p "$INSTALL_DIR"' "$IUU/with.tar.gz" 1 | cut -d'|' -f1)" "2"
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "an active updater newer than the release is kept" \
-  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.29.0)" \
+  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.29.0)" \
   "0|1|# the active updater|"
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "an active updater older than the release is replaced" \
-  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.31.0)" \
+  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.31.0)" \
   "0|1|# the release updater|"
 # The replaced updater comes back when the updater does not install the release.
 IUU_RESTORE=$(
@@ -5007,6 +5019,32 @@ IUU_RESTORE=$(
   sed -n 2p "$INSTALL_DIR/fivenines_updater.sh"
 )
 check "restore_user_updater_files puts the replaced updater back" "$IUU_RESTORE" "# the active updater"
+# updater_left_work: after a failed run, the updater it installed stays
+# when the run left a transaction open or moved current.
+# Value: protects=an installer whose updater run died mid-switch keeps the updater that must reconcile its journal;
+#   fails_when=the installer puts the previous updater back over an open transaction, or keeps the new one after a clean failure;
+#   why_new=the pass-2 review of step 4; seam=the function extracted, journals written here; no_claim=the installer flow (ci/test-updater-user.sh)
+ulw() {
+  (
+    rm -rf "$IUU/inst"
+    mkdir -p "$IUU/inst/updater"
+    INSTALL_DIR="$IUU/inst"
+    # shellcheck source=/dev/null
+    . "$IUU/fns.sh"
+    ln -s "$IUU/inst/releases/a/bin" "$INSTALL_DIR/current"
+    if [ -n "$1" ]; then
+      printf '%b' "$1" > "$INSTALL_DIR/updater/journal"
+    fi
+    updater_left_work "${2:-$IUU/inst/releases/a/bin}"
+    echo "$?"
+  )
+}
+check "updater_left_work: no journal, current unchanged: nothing left" "$(ulw '')" "1"
+check "updater_left_work: closed: nothing left" "$(ulw 'phase=closed\n')" "1"
+check "updater_left_work: a phase still open: left" "$(ulw 'phase=switching\nfinished=0\n')" "0"
+check "updater_left_work: committed, not finished: left" "$(ulw 'phase=committed\nfinished=0\n')" "0"
+check "updater_left_work: rolled back and finished: nothing left" "$(ulw 'phase=rolled_back\nfinished=1\n')" "1"
+check "updater_left_work: current moved: left" "$(ulw 'phase=closed\n' "$IUU/inst/releases/b/bin")" "0"
 
 # Where the installers run it: the lock before anything of the installation
 # changes, the token only once the release verified, start.sh before the

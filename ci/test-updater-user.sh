@@ -134,6 +134,14 @@ agent_env() {
     tr '\000' '\n' < "/proc/$ae_pid/environ" 2> /dev/null | grep "^$1=" || true
 }
 
+# Whether process $1 ignores TERM (signal 15: bit 14 of SigIgn).
+ignores_term() {
+    it_mask=$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$1/status" 2> /dev/null)
+    [ -n "$it_mask" ] || return 1
+    it_low=${it_mask#"${it_mask%????}"}
+    [ $((0x$it_low & 0x4000)) -ne 0 ]
+}
+
 kill_agents() {
     for ka_pid in $(agent_pids); do
         kill -KILL "$ka_pid" 2> /dev/null
@@ -323,7 +331,7 @@ echo "=== releases ==="
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 crash" \
     "1.31.0 healthy" "1.32.0 healthy" "1.45.5 slow" \
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
-    "1.45.0 healthy" "1.46.0 healthy"; do
+    "1.45.0 healthy" "1.45.2 slow" "1.46.0 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -421,12 +429,15 @@ for kind in fifo symlink hardlink big grammar dir; do
 done
 
 echo "=== the local veto ==="
+st_run=$(status_of last_run)
 sh "$INST/fivenines_updater.sh" --disable > /dev/null 2>&1
 check "--disable writes enabled=0" "grep -qx 'enabled=0' '$INST/updater.conf'"
+check "--disable: the status says so at once, its last run kept" "[ \"\$(status_of enabled)\" = 0 ] && [ \"\$(status_of last_run)\" = '$st_run' ]"
 request 1.31.0
 run_updater
 check "enabled=0: the request waits" "live_is 1.30.1 && [ \"\$(status_of enabled)\" = 0 ]"
 sh "$INST/fivenines_updater.sh" --enable > /dev/null 2>&1
+check "--enable: the status says so at once" "[ \"\$(status_of enabled)\" = 1 ]"
 chmod 666 "$INST/updater.conf"
 run_updater
 check "a configuration others can write reads as off" "live_is 1.30.1 && [ \"\$(status_of enabled)\" = 0 ]"
@@ -454,8 +465,10 @@ rc=$?
 check "an installer refuses while the lock is held, nothing changed" "[ $rc -ne 0 ] && grep -q 'works on this installation' '$SBX/last.log' && live_is 1.31.0"
 kill "$HOLDER"
 wait "$HOLDER" 2> /dev/null
+# A taker that died mid-takeover left its link too.
+ln -s "$HOLDER:$HOLDER_START" "$INST/updater.lock.takeover"
 run_updater
-check "a dead holder's lock is taken over: the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ]"
+check "a dead holder's lock is taken over (and a dead taker's link): the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ]"
 
 echo "=== a crash at each journal phase, reconciled by the next run ==="
 : > "$SBX/crash_at_staged"
@@ -521,8 +534,9 @@ check "stop.sh and start.sh still drive the agent" "live_is 1.44.5"
 
 echo "=== a signal during the switch ==="
 # A TERM (an installer's Ctrl-C reaches its whole process group) between
-# the agent's stop and its start is held: the new version is started, then
-# the run ends; the next run finishes the transaction.
+# the agent's stop and its start is ignored: the run goes on, starts the
+# new version and judges it. The stop.sh and the agent it starts get the
+# default actions back: the agent still stops on TERM.
 cp "$INST/stop.sh" "$SBX/stop.sh.saved"
 { printf 'sleep 3\n'; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
 request 1.45.0
@@ -539,10 +553,41 @@ wait "$BG"
 rc=$?
 cp "$SBX/stop.sh.saved" "$INST/stop.sh"
 cp "$SBX/bg.log" "$SBX/last.log"
-check "TERM during the switch: the run ends, one agent on 1.45.0" "[ $rc -ne 0 ] && grep -q 'interrupted: the run ends' '$SBX/last.log' && live_is 1.45.0"
-check "TERM during the switch: the journal is left at restarted" "grep -q '^phase=restarted' '$INST/updater/journal'"
+check "TERM during the switch: ignored, the run commits 1.45.0, one agent" "[ $rc -eq 0 ] && live_is 1.45.0 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.45.0 ]"
+sig_pid=$(agent_pids)
+check "the agent the switch started does not ignore TERM" "[ -n '$sig_pid' ] && ! ignores_term '$sig_pid'"
+
+echo "=== an installer gone during the health window ==="
+# An installer runs the updater with --lock-held, then dies (its EXIT trap
+# releases the lock) while the run judges the new version: the run takes
+# the lock itself, so no automatic run starts beside it, and goes on (a
+# slow release: its health window outlasts the installer).
+cat > "$SBX/holder.sh" << 'EOF'
+ln -s "$$:$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)" "$1/updater.lock" || exit 1
+sh "$1/fivenines_updater.sh" --install-tarball "$2" --lock-held --version 1.45.2 > "$3" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "$4"
+h_i=0
+while [ "$h_i" -lt 240 ] && ! grep -q '^phase=restarted' "$1/updater/journal" 2> /dev/null; do
+    sleep 0.25
+    h_i=$((h_i + 1))
+done
+rm -f "$1/updater.lock"
+EOF
+rm -f "$CFG/update_request"
+timeout 120 sh "$SBX/holder.sh" "$INST" "$MIRROR/r2/v1.45.2/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid"
+ORPHAN=$(cat "$SBX/orphan.pid")
+sleep 3
+check "the orphaned run holds the installation's lock" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$ORPHAN' ]"
 run_updater
-check "TERM during the switch: the next run commits 1.45.0" "live_is 1.45.0 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.45.0 ]"
+rc=$?
+check "an automatic run meanwhile leaves the installation alone" "[ $rc -eq 0 ] && kill -0 '$ORPHAN' 2> /dev/null"
+o_i=0
+while [ "$o_i" -lt 120 ] && kill -0 "$ORPHAN" 2> /dev/null; do
+    sleep 0.5
+    o_i=$((o_i + 1))
+done
+cp "$SBX/orphan.log" "$SBX/last.log"
+check "the orphaned run commits 1.45.2 and releases the lock, one agent" "grep -q 'this run holds it now' '$SBX/last.log' && live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L '$INST/updater.lock' ]"
 
 echo "=== a manual update through the installer ==="
 publish_latest 1.46.0

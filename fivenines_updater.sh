@@ -115,6 +115,8 @@ SMOKE_TIMEOUT=120
 # (nothing restarts one: it crashed).
 USER_STOP_WAIT=60
 USER_GONE_GRACE=20
+# The marker file of the directories the user updater makes (claim_user_dir).
+USER_DIR_MARKER=".fivenines-updater"
 
 # The PATH the caller ran this with: in user mode, start.sh starts the agent
 # with it (the user's own tools: the agent finds docker, smartctl... as
@@ -1159,9 +1161,18 @@ restart_agent() {
     esac
     ra_rc=0
     ra_signal=""
-    # PIPE too: a closed output (an installer's pipe) must not end the run
-    # with the agent stopped.
-    trap 'ra_signal=1' INT TERM HUP PIPE
+    ra_held=""
+    if [ "$INIT" = "user" ]; then
+        # Ignored, not caught (hold_user_signals), unless a caller already
+        # holds them.
+        if hold_user_signals; then
+            ra_held=1
+        fi
+    else
+        # PIPE too: a closed output (an installer's pipe) must not end the
+        # run with the agent stopped.
+        trap 'ra_signal=1' INT TERM HUP PIPE
+    fi
     if stop_agent; then
         if [ "$INIT" != "user" ]; then
             refresh_pve_ceph_conf || ra_rc=2
@@ -1185,12 +1196,66 @@ restart_agent() {
                 ;;
         esac
     fi
+    if [ "$INIT" = "user" ]; then
+        if [ -n "$ra_held" ]; then
+            release_user_signals
+        fi
+        return "$ra_rc"
+    fi
     trap 'exit 1' INT TERM HUP
     trap - PIPE
     if [ -n "$ra_signal" ]; then
         exit 1
     fi
     return "$ra_rc"
+}
+
+# User mode: nothing restarts a user's agent, so a signal between its stop
+# and its start (an installer's Ctrl-C or hangup reaches this run, in its
+# process group) must not end the run with none running, and nothing would
+# then run the updater again to reconcile. A trap is not enough: the
+# subshells and commands doing the stop and the start ($(...), stop.sh,
+# start.sh) take the default action, and die. So the signals are IGNORED,
+# which they inherit, from before the stop until an agent runs again (0:
+# held by this call, 1: already held or not user mode). Nothing is
+# re-raised: a run whose installer is gone meanwhile takes the
+# installation's lock itself (keep_lock). stop.sh and start.sh get the
+# default actions back (stop_user_agent, start_user_agent), so neither
+# timeout's TERM nor the agent's own stop is ever ignored.
+hold_user_signals() {
+    if [ "$INIT" = "user" ] && [ -z "${USER_SIGNALS_HELD:-}" ]; then
+        trap '' INT TERM HUP PIPE
+        USER_SIGNALS_HELD=1
+        return 0
+    fi
+    return 1
+}
+
+release_user_signals() {
+    trap 'exit 1' INT TERM HUP
+    trap - PIPE
+    USER_SIGNALS_HELD=""
+}
+
+# User mode, --lock-held: the installer holding the installation's lock for
+# this run may die meanwhile (an interrupt, a closed terminal), and its exit
+# releases the lock, which the agent's next updater would take beside this
+# run. 0 while the caller still holds it, or once this run took it itself;
+# 1 when another run holds it (this one must then end).
+keep_lock() {
+    if [ "$USER_MODE" != "1" ] || [ "${LOCK_HELD:-0}" != "1" ]; then
+        return 0
+    fi
+    if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ] \
+        && [ "${LOCK_CALLER%%:*}:$(proc_start "${LOCK_CALLER%%:*}")" = "$LOCK_CALLER" ]; then
+        return 0
+    fi
+    LOCK_ME="$$:$(proc_start "$$")"
+    kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
+    SETUP_LOCK="$kl_out"
+    LOCK_HELD=0
+    log "the installer that held the installation's lock is gone: this run holds it now"
+    return 0
 }
 
 # 0 once the agent's service is stopped: systemd and OpenRC wait for its
@@ -1257,10 +1322,13 @@ installation_agents() {
 # installation in $1 (resolved): <install>/releases/<dir>/<binary>/<binary>
 # or <install>/<binary>/<binary>, each one directory deep, so an
 # installation nested in this one, or a sibling sharing its prefix, is not.
+# A live tree an installer's re-install renamed to
+# releases/.replaced-*/tree still runs its agent until the restart.
 is_installation_exe() {
     iie_rel=${2#"$1"/}
     [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
     case "$iie_rel" in
+        releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         releases/*/*/*/*) return 1 ;;
         releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
         */*/*) return 1 ;;
@@ -1280,11 +1348,17 @@ own_agent_pids() {
 # its whole life, and may first finish a synchronous send), then kill what
 # is left, as systemd does after its stop timeout. 0 once none runs.
 stop_user_agent() {
-    sua_pids=$(own_agent_pids | tr '\n' ' ')
     if [ -f "${INSTALL_DIR}/stop.sh" ]; then
-        (cd "$INSTALL_DIR" && timeout 30 sh "${INSTALL_DIR}/stop.sh") < /dev/null > /dev/null 2>&1 || true
+        # The signals this run holds ignored (hold_user_signals) are put
+        # back for stop.sh, which timeout must be able to end.
+        (
+            trap - INT TERM HUP PIPE
+            cd "$INSTALL_DIR" && timeout 30 sh "${INSTALL_DIR}/stop.sh"
+        ) < /dev/null > /dev/null 2>&1 || true
     fi
-    for sua_pid in $sua_pids; do
+    # Found after stop.sh (which may take its 30 seconds): a PID found
+    # before could be another process's by now.
+    for sua_pid in $(own_agent_pids); do
         kill -TERM "$sua_pid" 2> /dev/null || true
     done
     sua_i=0
@@ -1313,6 +1387,8 @@ stop_user_agent() {
 start_user_agent() {
     [ -f "${INSTALL_DIR}/start.sh" ] || return 1
     (
+        # The agent never inherits the signals this run holds ignored.
+        trap - INT TERM HUP PIPE
         cd "$INSTALL_DIR" || exit 1
         if [ -n "$INHERITED_TMPDIR_SET" ]; then
             TMPDIR="$INHERITED_TMPDIR"
@@ -1885,6 +1961,10 @@ await_health() {
         if await_health_once "$@"; then
             return 0
         fi
+        if ! keep_lock; then
+            log "another run holds the installation's lock: this one ends, the next run resumes the transaction"
+            exit 1
+        fi
         ah_up=$(uptime_s)
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
             # Nothing restarts a user agent: once none of the installation
@@ -2105,7 +2185,7 @@ roll_back() {
     # release changed and closes the transaction.
     journal_save || log "could not write the journal: rolling back all the same"
     rb_ok=1
-    if [ -n "$J_FROM_LINK" ]; then
+    if [ -n "$J_FROM_LINK" ] && [ "$(live_target)" != "$J_FROM_LINK" ]; then
         swap_launcher "$J_FROM_LINK" || {
             log "could not restore the launcher"
             rb_ok=0
@@ -2122,6 +2202,11 @@ roll_back() {
     fi
     if [ "$rb_ok" != "1" ]; then
         log "the previous installation is not back in place: the next run tries again"
+        if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ] && [ -z "$(own_agent_pids)" ]; then
+            # Nothing else would start one: whatever current names runs
+            # until the next run (which the agent starts) puts it back.
+            start_user_agent || log "the agent did not start"
+        fi
         return 1
     fi
     rb_dir=$(release_dir_of "$J_FROM_LINK")
@@ -2246,6 +2331,13 @@ prune_releases() {
         if [ "$pr_name" = "$pr_live" ]; then
             continue
         fi
+        case "$pr_name" in
+            .staging-* | .replaced-*) ;;
+            *)
+                # Only the names the updater gives its trees.
+                valid_release_dir "$pr_name" || continue
+                ;;
+        esac
         case " $pr_keep " in
             *" $pr_name "*) continue ;;
         esac
@@ -2594,7 +2686,10 @@ run_switch() {
     write_status
     load_release_policy "$J_DIR"
     rs_rc=0
-    hold_switch_signals
+    rs_held=""
+    if [ "$J_MODE" != "no-service" ] && hold_user_signals; then
+        rs_held=1
+    fi
     switch_to_target || rs_rc=$?
     if [ "$rs_rc" -eq 2 ]; then
         # Nothing live changed (the host's disk): closed, the release not
@@ -2609,7 +2704,7 @@ run_switch() {
         switch_back_off
         J_PHASE=closed
         journal_save || true
-        release_switch_signals
+        end_switch_hold
         return 1
     fi
     if [ "$rs_rc" -eq 3 ]; then
@@ -2623,7 +2718,7 @@ run_switch() {
         switch_back_off
         J_PHASE=closed
         journal_save || true
-        release_switch_signals
+        end_switch_hold
         return 1
     fi
     if [ "$rs_rc" -ne 0 ]; then
@@ -2634,35 +2729,19 @@ run_switch() {
         switch_back_off
         J_REASON=interrupted
         roll_back || true
-        release_switch_signals
+        end_switch_hold
         return 1
     fi
-    release_switch_signals
+    end_switch_hold
     judge_target
 }
 
-# User mode: nothing restarts a user's agent, so a signal between its stop
-# and its start (an installer's Ctrl-C, a hangup: this run is in its process
-# group) would leave none running, and nothing would run the updater again
-# to reconcile. From before the stop until an agent was started again (or
-# the rollback's restart), a signal is held; release_switch_signals then
-# ends the run, its journal resumed by the next one, which the agent starts.
-# restart_agent, which a rollback runs, holds and re-raises on its own.
-hold_switch_signals() {
-    rs_signal=""
-    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
-        trap 'rs_signal=1' INT TERM HUP PIPE
-    fi
-}
-
-release_switch_signals() {
-    if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
-        trap 'exit 1' INT TERM HUP
-        trap - PIPE
-        if [ -n "$rs_signal" ]; then
-            log "interrupted: the run ends, the agent running"
-            exit 1
-        fi
+# The end of run_switch's hold (hold_user_signals): an agent runs again (or
+# the rollback's restart ran).
+end_switch_hold() {
+    if [ -n "$rs_held" ]; then
+        release_user_signals
+        rs_held=""
     fi
 }
 
@@ -2834,8 +2913,10 @@ updater_enabled() {
         return 0
     fi
     if [ "$USER_MODE" = "1" ]; then
-        # The user's own file, which no other account can change.
-        if [ -L "$UPDATER_CONF" ] || [ ! -f "$UPDATER_CONF" ] || ! owner_only_path "$UPDATER_CONF"; then
+        # The user's own file, which no other account can change (its
+        # group's members included: the installers write it 0644).
+        if [ -L "$UPDATER_CONF" ] || [ ! -f "$UPDATER_CONF" ] || ! owner_only_path "$UPDATER_CONF" \
+            || [ -n "$(find "$UPDATER_CONF" -prune -perm -020 2> /dev/null)" ]; then
             return 1
         fi
     elif [ -L "$UPDATER_CONF" ] || ! root_only_chain "$UPDATER_CONF"; then
@@ -2857,6 +2938,26 @@ set_enabled() {
         rm -f "$se_tmp"
         return 1
     fi
+}
+
+# User mode: the status the agent reports says at once what --enable or
+# --disable decided (no timer runs the updater: the agent starts it only
+# when there is work, so the next run could be far off). Only its enabled
+# line changes; last_run stays the last run's. A status that is not a
+# regular file of this installation's is left to the next run.
+refresh_status_enabled() {
+    [ "$USER_MODE" = "1" ] || return 0
+    rse_file="${STATE_DIR}/status"
+    if [ -L "$rse_file" ] || [ ! -f "$rse_file" ] || [ -L "$STATE_DIR" ]; then
+        return 0
+    fi
+    # Before prepare_user: the owner updater_enabled checks the file for.
+    OWNER_UID=$(id -u) || return 0
+    rse_on=1
+    updater_enabled || rse_on=0
+    rse_new=$(sed "s/^enabled=.*/enabled=${rse_on}/" "$rse_file" 2> /dev/null) || return 0
+    state_write status 640 "${rse_new}
+" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -2933,13 +3034,29 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
         *[!0-9:]* | :* | *: | *:*:*) ;;
         *)
             if [ "$lock_tries" -le 1 ] \
-                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ] \
-                && ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
-                if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
-                    rm -f "$lock_path"
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
+                # A taker that died between its two links left its own:
+                # removed while it still names that dead taker, or no lock
+                # could ever be taken over again.
+                lock_taker=$(readlink "$lock_path.takeover" 2> /dev/null)
+                case "$lock_taker" in
+                    "" | *[!0-9:]* | :* | *: | *:*:*) ;;
+                    *)
+                        if [ "${lock_taker%%:*}:$(lock_start "${lock_taker%%:*}")" != "$lock_taker" ] \
+                            && [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_taker" ]; then
+                            rm -f "$lock_path.takeover"
+                        fi
+                        ;;
+                esac
+                if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                    if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
+                        if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                            rm -f "$lock_path"
+                        fi
+                        rm -f "$lock_path.takeover"
+                    fi
+                    continue
                 fi
-                rm -f "$lock_path.takeover"
-                continue
             fi
             ;;
     esac
@@ -2953,6 +3070,31 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
 fi
 printf '%s\n' "$lock_path"
 USER_LOCK_EOF
+}
+
+# User mode: releases/ and updater/ hold a marker file (USER_DIR_MARKER)
+# written when the updater made them. The uninstallers remove the two
+# whole, so only with it: a directory of the user's own that shares the
+# name (an install directory of $HOME/bin) is refused here and left alone
+# there.
+claim_user_dir() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+        print_error "${1} is not a directory."
+        return 1
+    fi
+    if [ ! -d "$1" ]; then
+        mkdir "$1" || return 1
+        if ! printf 'Made by the fivenines agent updater: its uninstaller removes this directory whole.\n' > "${1}/${USER_DIR_MARKER}"; then
+            rm -f "${1}/${USER_DIR_MARKER}"
+            rmdir "$1" 2> /dev/null
+            return 1
+        fi
+        return 0
+    fi
+    if [ -L "${1}/${USER_DIR_MARKER}" ] || [ ! -f "${1}/${USER_DIR_MARKER}" ]; then
+        print_error "${1} was not made by the updater: refusing to act there."
+        return 1
+    fi
 }
 
 # User mode: the installation is this user's, its config directory the one
@@ -2985,24 +3127,12 @@ prepare_user() {
         print_error "The agent's config directory (${AGENT_CONFIG_DIR}) is not a directory."
         return 1
     fi
-    if [ -L "$STATE_DIR" ] || { [ -e "$STATE_DIR" ] && [ ! -d "$STATE_DIR" ]; }; then
-        print_error "${STATE_DIR} is not a directory."
-        return 1
-    fi
-    if [ ! -d "$STATE_DIR" ]; then
-        mkdir "$STATE_DIR" || return 1
-    fi
+    claim_user_dir "$STATE_DIR" || return 1
     chmod 700 "$STATE_DIR" || return 1
     TMPDIR="$STATE_DIR"
     export TMPDIR
     find "$STATE_DIR" -maxdepth 1 -type d -name 'tmp.*' -mmin +120 -exec rm -rf {} \; 2> /dev/null || true
-    if [ -L "$RELEASES_DIR" ] || { [ -e "$RELEASES_DIR" ] && [ ! -d "$RELEASES_DIR" ]; }; then
-        print_error "${RELEASES_DIR} is not a directory."
-        return 1
-    fi
-    if [ ! -d "$RELEASES_DIR" ]; then
-        mkdir "$RELEASES_DIR" || return 1
-    fi
+    claim_user_dir "$RELEASES_DIR" || return 1
     chmod 755 "$RELEASES_DIR" && chmod g-s "$RELEASES_DIR" || return 1
     if [ ! -L "$LAUNCHER" ] && [ -e "$LAUNCHER" ]; then
         print_error "${LAUNCHER} is not a link."
@@ -3109,7 +3239,8 @@ prepare() {
 take_lock() {
     if [ "$USER_MODE" = "1" ]; then
         if [ "${LOCK_HELD:-0}" = "1" ]; then
-            if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "${PPID}:$(proc_start "$PPID")" ]; then
+            LOCK_CALLER="${PPID}:$(proc_start "$PPID")"
+            if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ]; then
                 SETUP_LOCK=""
                 return 0
             fi
@@ -3369,6 +3500,8 @@ start_left_stopped() {
 updater_main() {
     detect_user_mode
     LOCK_ME=""
+    LOCK_CALLER=""
+    USER_SIGNALS_HELD=""
     MODE=auto
     UPDATE_TO=""
     LOCK_HELD=0
@@ -3446,6 +3579,7 @@ updater_main() {
                 set_enabled 0 || return 1
                 print_success "Automatic agent updates are off: the server can no longer start one."
             fi
+            refresh_status_enabled
             return 0
             ;;
         --update-now)
