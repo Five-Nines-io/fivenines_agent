@@ -2000,7 +2000,9 @@ jobs:
             # An MSI that does not name DOWNGRADEPROPERTY (a release built
             # before its downgrade gate) cannot replace a newer release: the
             # override refuses it rather than run a msiexec bound to fail.
-            $ungated = Join-Path $root "ungated.msi"
+            # [string]: Join-Path's output is a PSObject, which a COM call
+            # made through InvokeMember refuses (DISP_E_TYPEMISMATCH).
+            $ungated = [string](Join-Path $root "ungated.msi")
             Copy-Item -LiteralPath $msiFile -Destination $ungated -Force
             $installer = New-Object -ComObject WindowsInstaller.Installer
             $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($ungated, 1))
