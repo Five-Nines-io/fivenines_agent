@@ -237,21 +237,27 @@ NOT_WEAR_ATTRIBUTE_NAMES = frozenset({
     'SandForce_Internal', 'Total_LBAs_Written', 'Total_NAND_Writes_GiB',
 })
 
-# Standard SMART attribute names by ID
+# Standard SMART attribute names by ID: the generic names of smartmontools'
+# drive database (drivedb.h, its DEFAULT entry), lowercased. Up to 1.24.7 ids
+# 6-10 were shifted by one (power-on hours shipped as spin_retry_count, #229)
+# and 13 shared 201's key. smartctl itself gives 221 and 225 the names of 191
+# (G-Sense_Error_Rate) and 193 (Load_Cycle_Count): their keys carry the id, so
+# a drive reporting both ships both. The server reads none of these keys (it
+# stores the verdict, and reads the temperature and wear keys below).
 SMART_ATTRIBUTE_NAMES = {
     '1': 'raw_read_error_rate',
     '2': 'throughput_performance',
     '3': 'spin_up_time',
     '4': 'start_stop_count',
     '5': 'reallocated_sector_ct',
-    '6': 'seek_error_rate',
-    '7': 'seek_time_performance',
-    '8': 'power_on_hours',
-    '9': 'spin_retry_count',
-    '10': 'calibration_retry_count',
+    '6': 'read_channel_margin',
+    '7': 'seek_error_rate',
+    '8': 'seek_time_performance',
+    '9': 'power_on_hours',
+    '10': 'spin_retry_count',
     '11': 'recalibration_retries',
     '12': 'power_cycle_count',
-    '13': 'soft_read_error_rate',
+    '13': 'read_soft_error_rate',
     '177': 'wear_leveling_count',
     '183': 'runtime_bad_block',
     '184': 'end_to_end_error',
@@ -281,11 +287,11 @@ SMART_ATTRIBUTE_NAMES = {
     '211': 'vibration_during_write',
     '212': 'shock_during_write',
     '220': 'disk_shift',
-    '221': 'g_sense_error_rate',
+    '221': 'g_sense_error_rate_221',
     '222': 'loaded_hours',
     '223': 'load_retry_count',
     '224': 'load_friction',
-    '225': 'load_cycle_count',
+    '225': 'load_cycle_count_225',
     '226': 'load_in_time',
     '227': 'torque_amplification_count',
     '228': 'power_off_retract_cycle',
@@ -407,6 +413,43 @@ NVME_ATTRIBUTE_NAMES = {
     'Warning Composite Temperature Time': 'warning_temp_time',
     'Critical Composite Temperature Time': 'critical_comp_time'
 }
+
+# Why a disk's health read failed (#252): the entry of such a disk carries
+# `read_error`, one of these words, and no verdict of this read. Before, it
+# carried nothing but its name, which the server reads as "no news" (it keeps
+# the disk's last verdict): a disk that died or vanished kept its PASSED. The
+# server keeps reading an entry without a verdict that way (a FAILED stays
+# stored, its incident open); read_error is what tells it the read failed.
+# - timeout: smartctl did not answer in the TIMEOUT_READ_ERROR_SECONDS or
+#   more the read had (a read the pass deadline left less time is not read:
+#   see get_storage_info);
+# - refused: sudo did not run smartctl (no rule for the argv, a rule pinning
+#   other arguments, requiretty, smartctl gone): its output has no smartctl
+#   banner;
+# - open_failed: smartctl could not open the disk, or the disk did not answer
+#   its IDENTIFY (exit status bit 1: a disk pulled, dead, or gone from the
+#   controller, "Smartctl open device: /dev/sdb failed: No such device");
+# - no_smart_data: smartctl ran and printed no SMART data section (a USB
+#   bridge it does not know, a device without SMART).
+# A disk the pass deadline left unread, and a MegaRAID or PERC virtual disk
+# smartctl refuses (MEGARAID_VOLUME_REFUSAL), still ship their name alone.
+READ_ERROR_TIMEOUT = "timeout"
+READ_ERROR_REFUSED = "refused"
+READ_ERROR_OPEN_FAILED = "open_failed"
+READ_ERROR_NO_SMART_DATA = "no_smart_data"
+# A healthy disk answers smartctl in well under a second, a slow one within a
+# few: one that did not in 15s is a failed read. A read the pass deadline gave
+# less (_timeout, after slow reads of other disks) is not one: the rotation
+# gives each disk its full time once every N passes (_read_pass).
+TIMEOUT_READ_ERROR_SECONDS = 15
+# smartctl's exit status is a bit mask (smartctl(8) RETURN VALUES): bit 1 is
+# "device open failed, or device did not return an IDENTIFY DEVICE
+# structure". Bits 3-7 report a failing disk or logged errors on a read that
+# still printed its data, which is parsed as any other.
+SMARTCTL_OPEN_FAILED_BIT = 0x02
+# The banner smartctl prints first on every run ("smartctl 7.1 2020-04-05
+# r5049 [x86_64-linux-...] (local build)"): output without it is sudo's.
+_SMARTCTL_BANNER = re.compile(r"^smartctl [0-9]", re.MULTILINE)
 
 # The NVMe controllers `smartctl --scan` lists (it looks for /dev/nvme[0-9] and
 # /dev/nvme[1-9][0-9]): the only devices nvme-cli is given, and the shape the
@@ -1047,7 +1090,12 @@ class _JbodPairs:
         paths' last verdicts, also when neither was read this pass (on the
         first merge the server holds the sdX path's verdict alone)."""
         twin = entry.get(self.pairs[sd], {"device": sd})
-        base = entry[sd] if len(entry[sd]) > 1 else twin
+        # A path read this pass (not merely its name, or a read_error, #252):
+        # the disk was read through the other path when only it was.
+        base = next(
+            (e for e in (entry[sd], twin) if len(e) > 1 and "read_error" not in e),
+            entry[sd],
+        )
         self.known.add(sd)
         merged = {**base, "device": sd}
         worst = _worst(self.verdicts.get(sd), self.verdicts.get(self.pairs[sd]))
@@ -1196,11 +1244,17 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
     Every call of the read ends by deadline (see _timeout); None when too
     little is left before it to start the smartctl read.
 
-    facts, when given, is filled once the read succeeded with what the JBOD
+    A read that found no SMART data section returns the disk's name and its
+    read_error (see READ_ERROR_TIMEOUT), never a verdict: the server keeps
+    the last one it stored. So does a read smartctl did not answer in the
+    TIMEOUT_READ_ERROR_SECONDS or more it had; one the pass deadline gave
+    less time to is None (not read), and so is an error of the agent's own.
+
+    facts, when given, is filled once smartctl answered with what the JBOD
     dedup (#385, see _JbodPairs) needs and the entry never ships: "wwn" and
     "serial" (the drive's own identity, read from the INFORMATION section,
     see _disk_identity) and "volume" (smartctl refused the device as a
-    MegaRAID or PERC virtual disk). A read that failed fills nothing.
+    MegaRAID or PERC virtual disk). A read that raised fills nothing.
     """
     timeout = _timeout(deadline)
     if timeout is None:
@@ -1314,6 +1368,11 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
                 scsi = True
                 endurance_used = safe_int_conversion(value)
 
+        if not found_section and not read_facts["volume"]:
+            if facts is not None:
+                facts.update(read_facts)
+            return _failed_read(device, proc_result)
+
         # smartctl's SCSI printer writes the ATA header too: name it for what
         # it is. Only percentage_used read device_type here, and the server
         # reads none of it (it keys on the device name).
@@ -1348,9 +1407,38 @@ def get_storage_info(device, nvme_available=lambda: False, deadline=None, facts=
             facts.update(read_facts)
         return results
 
+    except subprocess.TimeoutExpired:
+        if timeout < TIMEOUT_READ_ERROR_SECONDS:
+            log(
+                f"smartctl: {device.name} did not answer in the {timeout:.0f}s left"
+                " of this pass: not read this time",
+                'error',
+            )
+            return None
+        log(f"smartctl: {device.name} did not answer in {timeout:.0f}s: read failed", 'error')
+        return {"device": device.name, "read_error": READ_ERROR_TIMEOUT}
     except Exception as e:
         log(f"Error fetching storage info for device: {device.name}: {e}", 'error')
         return None
+
+
+def _failed_read(device, proc_result):
+    """The entry of a disk whose smartctl read printed no SMART data section
+    (#252): its name and why (see READ_ERROR_TIMEOUT), logged."""
+    if not _SMARTCTL_BANNER.search(proc_result.stdout):
+        reason = READ_ERROR_REFUSED
+    elif proc_result.returncode & SMARTCTL_OPEN_FAILED_BIT:
+        reason = READ_ERROR_OPEN_FAILED
+    else:
+        reason = READ_ERROR_NO_SMART_DATA
+    said = (proc_result.stdout.strip() or proc_result.stderr.strip()).splitlines()
+    log(
+        f"smartctl: no SMART data read from {device.name} ({reason}, exit status"
+        f" {proc_result.returncode}): {log_safe(said[-1] if said else '')}",
+        'error',
+    )
+    return {"device": device.name, "read_error": reason}
+
 
 def scsi_exception_verdict(asc, ascq):
     """FAILED for a failure the drive predicts (asc 0x5D), WARNING for any

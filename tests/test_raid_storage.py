@@ -42,19 +42,65 @@ def test_health_no_devices_returns_empty(clock):
         assert raid_storage.raid_storage_health() == []
 
 
-def test_health_happy_filters_none_and_adds_version(clock):
-    def fake_info(dev):
-        return None if dev == "/dev/md1" else {"device": "md0"}
-
+def test_health_adds_the_mdadm_version_to_every_array(clock):
     with patch.multiple(
         raid_storage,
         get_mdadm_version=lambda: "4.1",
         list_raid_devices=lambda: ["/dev/md0", "/dev/md1"],
-        get_raid_info=fake_info,
+        get_raid_info=lambda dev: {"device": dev.split("/")[-1]},
     ):
         result = raid_storage.raid_storage_health()
 
-    assert result == [{"device": "md0", "mdadm_version": "4.1"}]
+    assert result == [
+        {"device": "md0", "mdadm_version": "4.1"},
+        {"device": "md1", "mdadm_version": "4.1"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.TimeoutExpired(["mdadm"], 30),
+        subprocess.CalledProcessError(1, ["mdadm"]),
+    ],
+    ids=["timeout", "mdadm failed"],
+)
+@pytest.mark.parametrize(
+    "failing",
+    [("/dev/md1",), ("/dev/md0", "/dev/md1")],
+    ids=["one array", "every array"],
+)
+def test_an_array_whose_read_fails_fails_the_collection(
+    clock, monkeypatch, failure, failing
+):
+    """Value: protects=when the read of an array /proc/mdstat lists fails
+    (a timeout, mdadm or sudo exiting non-zero), the collection fails (null),
+    which the server reads as "keep every array", and nothing is cached, so
+    the next tick reads again; fails_when=the array is left out of the list
+    (the server deletes it and resolves its raid_status incident: a dying
+    array is exactly the one whose read fails), or every array is and []
+    ships (the server deletes them all); why_new=#329; seam=run_privileged;
+    no_claim=the server side (null keeps the rows since server #1837)."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    failing = list(failing)
+
+    def run(cmd, **_kwargs):
+        if cmd[-1] in failing:
+            raise failure
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.1")
+    monkeypatch.setattr(
+        raid_storage, "list_raid_devices", lambda: ["/dev/md0", "/dev/md1"]
+    )
+
+    with pytest.raises(type(failure)):
+        raid_storage.raid_storage_health()
+    assert raid_storage._cache._entries == {}
+
+    failing.clear()
+    assert [r["device"] for r in raid_storage.raid_storage_health()] == ["md0", "md1"]
 
 
 def test_health_cache_hit_within_ttl(clock):
@@ -245,9 +291,9 @@ def test_list_raid_devices_reads_array_names_from_mdstat(monkeypatch):
     fake_open.assert_called_once_with("/proc/mdstat", "r")
 
 
-def test_list_raid_devices_empty_and_logged_when_mdstat_unreadable(monkeypatch):
-    """No /proc/mdstat (md module not loaded) reads as zero arrays, with an
-    error line, instead of raising out of the collector."""
+def test_list_raid_devices_empty_without_mdstat(monkeypatch):
+    """No /proc/mdstat (md module not loaded) reads as zero arrays, the
+    server's "no array"."""
     missing = FileNotFoundError(2, "No such file or directory", "/proc/mdstat")
     monkeypatch.setattr(
         raid_storage, "open", MagicMock(side_effect=missing), raising=False
@@ -256,7 +302,26 @@ def test_list_raid_devices_empty_and_logged_when_mdstat_unreadable(monkeypatch):
     monkeypatch.setattr(raid_storage, "log", log)
 
     assert raid_storage.list_raid_devices() == []
-    log.assert_called_once()
+    message, level = log.call_args.args
+    assert level == "debug"
+    assert "/proc/mdstat" in message
+
+
+def test_an_unreadable_mdstat_fails_the_collection(clock, monkeypatch):
+    """Value: protects=a /proc/mdstat that exists but cannot be read (an
+    SELinux denial, an I/O error) fails the collection (null, every array
+    kept) with an error line; fails_when=it reads as zero arrays and [] ships,
+    which the server reads as "no array" and deletes every array; why_new=
+    #329; seam=open; no_claim=none beyond protects."""
+    denied = PermissionError(13, "Permission denied", "/proc/mdstat")
+    monkeypatch.setattr(
+        raid_storage, "open", MagicMock(side_effect=denied), raising=False
+    )
+    log = MagicMock()
+    monkeypatch.setattr(raid_storage, "log", log)
+
+    with pytest.raises(PermissionError):
+        raid_storage.raid_storage_health()
     message, level = log.call_args.args
     assert level == "error"
     assert "/proc/mdstat" in message
@@ -466,9 +531,9 @@ def test_get_raid_info_legacy_and_container_fields(monkeypatch):
     ]
 
 
-def test_get_raid_info_none_and_logged_when_mdadm_fails(monkeypatch):
-    """A non-zero mdadm exit (check=True) drops that one array with an error
-    line; only a TIMEOUT fails the whole collection."""
+def test_get_raid_info_raises_and_logs_when_mdadm_fails(monkeypatch):
+    """A non-zero mdadm exit (check=True) fails the read with an error line,
+    like a timeout (#329): the array is never left out of the list."""
     failed = subprocess.CalledProcessError(
         1, ["sudo", "-n", "mdadm", "--detail", "/dev/md9"]
     )
@@ -476,22 +541,24 @@ def test_get_raid_info_none_and_logged_when_mdadm_fails(monkeypatch):
     log = MagicMock()
     monkeypatch.setattr(raid_storage, "log", log)
 
-    assert raid_storage.get_raid_info("/dev/md9") is None
+    with pytest.raises(subprocess.CalledProcessError):
+        raid_storage.get_raid_info("/dev/md9")
     message, level = log.call_args.args
     assert level == "error"
     assert "/dev/md9" in message
 
 
-def test_get_raid_info_none_when_a_count_is_not_an_integer(monkeypatch):
-    """An unparseable count fails that array's read (None) rather than
-    shipping a half-parsed record."""
+def test_get_raid_info_raises_when_a_count_is_not_an_integer(monkeypatch):
+    """An unparseable count fails that array's read (and so the collection,
+    #329) rather than shipping a half-parsed record."""
     detail = "/dev/md0:\n    Active Devices : two\n"
     monkeypatch.setattr(
         raid_storage, "run_privileged", MagicMock(return_value=_completed(detail))
     )
     monkeypatch.setattr(raid_storage, "log", MagicMock())
 
-    assert raid_storage.get_raid_info("/dev/md0") is None
+    with pytest.raises(ValueError):
+        raid_storage.get_raid_info("/dev/md0")
 
 
 # --- raid_storage_health end to end ----------------------------------------
@@ -499,8 +566,8 @@ def test_get_raid_info_none_when_a_count_is_not_an_integer(monkeypatch):
 
 def test_health_end_to_end_from_mdstat_and_mdadm(clock, monkeypatch):
     """mdstat lists two arrays; mdadm answers the version once and --detail
-    per array; an array whose --detail fails is dropped, the other ships
-    with the mdadm version stamped on it."""
+    per array, each shipped with the mdadm version stamped on it; when an
+    array's --detail fails, the collection fails (#329)."""
     monkeypatch.setattr(
         raid_storage, "open", mock_open(read_data=MDSTAT), raising=False
     )
@@ -511,20 +578,29 @@ def test_health_end_to_end_from_mdstat_and_mdadm(clock, monkeypatch):
         calls.append(cmd)
         if cmd == ["sudo", "-n", "mdadm", "--version"]:
             return _completed("mdadm - v4.2 - 2021-12-30\n")
-        if cmd[-1] == "/dev/md0":
+        if cmd[-1] == "/dev/md0" or not failing:
             return _completed(DETAIL_RAID1_REBUILDING)
         raise subprocess.CalledProcessError(1, cmd)
 
     monkeypatch.setattr(raid_storage, "run_privileged", fake_run)
+    failing = True
 
-    result = raid_storage.raid_storage_health()
-
-    assert len(result) == 1
-    assert result[0]["device"] == "md0"
-    assert result[0]["mdadm_version"] == "mdadm - v4.2 - 2021-12-30"
-    assert result[0]["rebuild_status_percent"] == 21
+    with pytest.raises(subprocess.CalledProcessError):
+        raid_storage.raid_storage_health()
     assert calls == [
         ["sudo", "-n", "mdadm", "--version"],
+        ["sudo", "-n", "mdadm", "--detail", "/dev/md127"],
+    ]
+
+    calls.clear()
+    failing = False
+    result = raid_storage.raid_storage_health()
+
+    assert len(result) == 2
+    assert result[1]["device"] == "md0"
+    assert result[1]["mdadm_version"] == "mdadm - v4.2 - 2021-12-30"
+    assert result[1]["rebuild_status_percent"] == 21
+    assert calls == [
         ["sudo", "-n", "mdadm", "--detail", "/dev/md127"],
         ["sudo", "-n", "mdadm", "--detail", "/dev/md0"],
     ]

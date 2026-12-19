@@ -44,18 +44,27 @@ def get_mdadm_version():
         return None
 
 def list_raid_devices():
-    """List all RAID devices using mdadm."""
+    """List the md devices /proc/mdstat names.
+
+    [] when there is no /proc/mdstat (the md driver is not loaded: no md
+    device). Any other failure to read it raises (#329): the server reads []
+    as "no array", and deletes every array it stored, its raid_status
+    incident resolved, while a failed collection (null) keeps them."""
     devices = []
     try:
         with open('/proc/mdstat', 'r') as f:
             content = f.read()
-
-        for line in content.split('\n'):
-            if line.startswith('md'):
-                device = '/dev/' + line.split()[0]
-                devices.append(device)
+    except FileNotFoundError:
+        log("No /proc/mdstat: the md driver is not loaded", 'debug')
+        return devices
     except Exception as e:
-        log(f"Error reading /proc/mdstat: {e}", 'error')
+        log(f"Error reading /proc/mdstat: {e}; failing collection", 'error')
+        raise
+
+    for line in content.split('\n'):
+        if line.startswith('md'):
+            device = '/dev/' + line.split()[0]
+            devices.append(device)
     return devices
 
 def _parse_size_with_units(size_str):
@@ -82,7 +91,9 @@ def _parse_timestamp(timestamp_str):
         return None
 
 def get_raid_info(device):
-    """Get comprehensive RAID device information using mdadm."""
+    """Get comprehensive RAID device information using mdadm.
+
+    Raises when the read fails (#329): see the except clause below."""
     try:
         raid_info = {
             "device": device.split('/')[-1],
@@ -217,19 +228,23 @@ def get_raid_info(device):
         return raid_info
 
     except subprocess.TimeoutExpired:
-        # A wedged array (member disk in uninterruptible I/O -- the state this
-        # collector exists to report) must fail the WHOLE collection rather
-        # than be silently dropped from an otherwise-healthy list: the dying
-        # array would read as removed exactly when its data matters. The
-        # raise propagates out of the cache compute (nothing is cached) and
-        # surfaces as a collection failure (null payload) for this tick; the
-        # next tick retries. Same honesty contract as docker's
-        # COLLECT_DEADLINE.
         log(f"mdadm --detail timed out for {device}; failing collection", 'error')
         raise
     except Exception as e:
-        log(f"Error fetching RAID info for device {device}: {e}", 'error')
-        return None
+        # An array whose read fails -- a timeout (a member disk in
+        # uninterruptible I/O, the state this collector exists to report),
+        # mdadm exiting non-zero, sudo refusing the argv, a count that does
+        # not parse -- fails the WHOLE collection rather than be left out of
+        # an otherwise-healthy list (#329): the server reads a list as every
+        # array the host has, so the array left out would be deleted and its
+        # raid_status incident resolved, exactly when its data matters (and
+        # with every array's read failing, [] deleted them all). The raise
+        # propagates out of the cache compute (nothing is cached) and
+        # surfaces as a collection failure (null payload), which the server
+        # reads as "keep every array"; the next tick retries. Same honesty
+        # contract as docker's COLLECT_DEADLINE.
+        log(f"Error fetching RAID info for device {device}: {e}; failing collection", 'error')
+        raise
 
 def _parse_device_table(table_lines):
     """Parse the device table section from mdadm output."""
@@ -284,9 +299,8 @@ def _compute_raid_storage_health():
 
     mdadm_version = get_mdadm_version()
 
+    # Every array or none (#329): get_raid_info raises when a read fails.
     data = [get_raid_info(dev) for dev in devices]
-    # Remove None values and add mdadm version
-    data = [d for d in data if d is not None]
     for raid_info in data:
         raid_info["mdadm_version"] = mdadm_version
     return data

@@ -68,10 +68,11 @@ def _dev(path):
     return smart_storage.plain_device(path)
 
 
-def _proc(returncode=0, stdout=""):
+def _proc(returncode=0, stdout="", stderr=""):
     proc = mock.Mock()
     proc.returncode = returncode
     proc.stdout = stdout
+    proc.stderr = stderr
     return proc
 
 
@@ -710,7 +711,9 @@ def test_identification_runs_smartctl_in_the_c_locale(monkeypatch):
 
 
 def test_data_path_degrades_on_timeout(monkeypatch):
-    """A timed-out data call degrades to a safe value instead of propagating."""
+    """A timed-out data call degrades to a safe value instead of propagating:
+    the health read of a disk that did not answer in its full 30s is a
+    failed read (#252), named as such."""
 
     def boom(*_a, **_k):
         raise smart_storage.subprocess.TimeoutExpired(cmd="smartctl", timeout=30)
@@ -718,7 +721,10 @@ def test_data_path_degrades_on_timeout(monkeypatch):
     monkeypatch.setattr(smart_storage.subprocess, "run", boom)
 
     assert smart_storage.list_storage_devices() == []
-    assert smart_storage.get_storage_info(_dev("/dev/sda")) is None
+    assert smart_storage.get_storage_info(_dev("/dev/sda")) == {
+        "device": "sda",
+        "read_error": "timeout",
+    }
     assert smart_storage.get_storage_identification(_dev("/dev/sda")) is None
     assert smart_storage.get_nvme_enhanced_info("/dev/nvme0") == {}
 
@@ -1000,16 +1006,15 @@ def test_get_storage_info_parses_ata_attribute_table(monkeypatch):
     cmd = run.call_args.args[0]
     assert cmd[0] == "sudo"
     assert cmd[-7:] == ["smartctl", "-i", "-A", "-H", "-l", "ssd", "/dev/sda"]
-    # Wire names are spelled out. Row 9 pins TODAY's bug: SMART_ATTRIBUTE_NAMES
-    # is shifted by one for ids 6-10 against smartmontools (9 is
-    # Power_On_Hours, 10 Spin_Retry_Count), so power-on hours ship as
-    # spin_retry_count (#229). A fix must change this line.
+    # Wire names are spelled out. Row 9 is Power_On_Hours (#229: up to 1.24.7
+    # the table was shifted by one for ids 6-10 and it shipped as
+    # spin_retry_count).
     assert info == {
         "device": "sda",
         "device_type": "ata",
         "smart_overall_health": "PASSED",
         "reallocated_sector_ct": 0,
-        "spin_retry_count": 21567,
+        "power_on_hours": 21567,
         "power_cycle_count": 512,
         "wear_leveling_count": 42,
         "wear_leveling_count_pct": 97,
@@ -1590,8 +1595,12 @@ def test_nvme_probe_refused_once_is_not_asked_every_tick(monkeypatch, tmp_path):
             lambda *_: smart_storage.get_storage_identification(_dev("/dev/sda")),
             ["sudo", "-n", "smartctl", "-i", "/dev/sda"],
         ),
+        (
+            lambda *_: smart_storage.get_storage_info(_dev("/dev/sda")),
+            ["sudo", "-n", "smartctl", "-i", "-A", "-H", "-l", "ssd", "/dev/sda"],
+        ),
     ],
-    ids=["scan", "nvme-smart-log", "identification"],
+    ids=["scan", "nvme-smart-log", "identification", "health"],
 )
 def test_data_reads_never_prompt(monkeypatch, collect, argv):
     """Every data read passes -n: without it a refusal goes through sudo's
@@ -1888,7 +1897,8 @@ def test_one_scsi_data_line_alone_names_the_drive_scsi(monkeypatch, fixture, mar
 
 def test_scsi_information_without_a_data_section_names_no_type(monkeypatch):
     """smartctl stopped after the information section: no data section, so
-    no device_type at all (as for an ATA drive in the same case)."""
+    no device_type at all (as for an ATA drive in the same case), and the
+    read is a failed one (#252)."""
     info, _ = _run_sas(
         monkeypatch,
         SMARTCTL_74_BANNER + "=== START OF INFORMATION SECTION ===\n"
@@ -1896,7 +1906,7 @@ def test_scsi_information_without_a_data_section_names_no_type(monkeypatch):
         "Product:              ST4000NM0025\n",
     )
 
-    assert info == {"device": "sdc"}
+    assert info == {"device": "sdc", "read_error": "no_smart_data"}
 
 
 def test_ata_and_nvme_reads_stay_ata_and_nvme(monkeypatch):
@@ -2556,7 +2566,11 @@ def test_when_every_read_times_out_a_pass_ends_within_64s(
             assert started + timeout + 2 <= start + bound
         if tick and scan_seconds < 30:
             assert [entry["device"] for entry in health] == TWO_CONTROLLERS_NAMES
-            assert all(len(entry) == 1 for entry in health)
+            # The disk read first had its full 30s: a failed read (#252);
+            # the deadline left the others unread, listed by name alone.
+            assert [entry for entry in health if len(entry) > 1] == [
+                {"device": TWO_CONTROLLERS_ORDER[tick - 1], "read_error": "timeout"}
+            ]
         clock.t = start + 60
 
 
@@ -3476,8 +3490,13 @@ def test_a_pairing_stays_across_passes_that_cannot_prove_it(monkeypatch):
 
     both_failed = host.run(_jbod_reads(sdb=_timeout_error(), m0=READ_FAILED))
     assert [name for name, _ in both_failed] == JBOD_NAMES
-    # Neither path read: the worst verdict the two last found ships.
-    assert host.entries[1] == {"device": "sdb", "smart_overall_health": "PASSED"}
+    # Neither path read: the worst verdict the two last found ships, beside
+    # the /dev/sdb read's failure (#252).
+    assert host.entries[1] == {
+        "device": "sdb",
+        "read_error": "timeout",
+        "smart_overall_health": "PASSED",
+    }
 
     monkeypatch.setattr(
         smart_storage, "_scsi_host", mock.Mock(side_effect=OSError("EIO"))
@@ -4291,3 +4310,252 @@ def test_every_jbod_fixture_names_its_source():
     assert len(outputs) == 6
     for name in outputs:
         assert f"| `{name}` |" in readme
+
+
+# --- Attribute names (#229) -------------------------------------------------
+
+
+def test_a_real_ata_read_ships_power_on_hours_under_its_name(monkeypatch):
+    """Value: protects=a real smartctl read (the Micron SSD behind a PERC,
+    fixtures/smartctl_megaraid) ships attribute 9 Power_On_Hours as
+    power_on_hours and 13 Read_Soft_Error_Rate as read_soft_error_rate;
+    fails_when=the id table is shifted again (up to 1.24.7 power-on hours
+    shipped as spin_retry_count); why_new=#229; seam=run_privileged;
+    no_claim=the server, which reads none of these keys."""
+    monkeypatch.setattr(
+        smart_storage,
+        "run_privileged",
+        mock.Mock(return_value=_proc(0, _megaraid_output("sata_ssd_perc_h730p.out"))),
+    )
+
+    info = smart_storage.get_storage_info(_megaraid(0, 0))
+
+    assert info["power_on_hours"] == 7129
+    assert info["read_soft_error_rate"] == 0
+    assert info["power_cycle_count"] == 21
+    assert "spin_retry_count" not in info
+
+
+def test_attribute_names_follow_smartmontools_generic_names():
+    """The ids 1-13 carry smartmontools' generic names (drivedb.h DEFAULT,
+    lowercased; 11 keeps the key it always had), and no two ids share a key:
+    a later row would overwrite an earlier one (13 and 201, 191 and 221, 193
+    and 225 did)."""
+    names = smart_storage.SMART_ATTRIBUTE_NAMES
+    assert [names[str(i)] for i in range(1, 14)] == [
+        "raw_read_error_rate",
+        "throughput_performance",
+        "spin_up_time",
+        "start_stop_count",
+        "reallocated_sector_ct",
+        "read_channel_margin",
+        "seek_error_rate",
+        "seek_time_performance",
+        "power_on_hours",
+        "spin_retry_count",
+        "recalibration_retries",
+        "power_cycle_count",
+        "read_soft_error_rate",
+    ]
+    assert names["201"] == "soft_read_error_rate"
+    assert (names["191"], names["221"]) == (
+        "g_sense_error_rate",
+        "g_sense_error_rate_221",
+    )
+    assert (names["193"], names["225"]) == ("load_cycle_count", "load_cycle_count_225")
+    assert len(set(names.values())) == len(names)
+
+
+# --- Failed reads (#252) ------------------------------------------------------
+
+DISK_GONE = SMARTCTL_74_BANNER + (
+    "Smartctl open device: /dev/sdb failed: No such device\n"
+)
+SUDO_REFUSED = "sudo: a password is required\n"
+SUDO_ARGV_NOT_ALLOWED = (
+    "Sorry, user fivenines is not allowed to execute '/usr/sbin/smartctl -i -A"
+    " -H -l ssd /dev/sdb' as root on host.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "returncode, stdout, stderr, reason",
+    [
+        (2, DISK_GONE, "", "open_failed"),
+        (2, READ_FAILED, "", "open_failed"),
+        (1, "", SUDO_REFUSED, "refused"),
+        (1, "", SUDO_ARGV_NOT_ALLOWED, "refused"),
+        (1, "", "sudo: smartctl: command not found\n", "refused"),
+        (1, NO_DEVICE_TYPE, "", "no_smart_data"),
+        (0, SMARTCTL_74_BANNER, "", "no_smart_data"),
+    ],
+    ids=[
+        "disk gone",
+        "controller disk gone",
+        "sudo refused",
+        "argv not allowed",
+        "smartctl gone",
+        "unknown usb bridge",
+        "nothing printed",
+    ],
+)
+def test_a_read_that_found_no_smart_data_says_why(
+    monkeypatch, returncode, stdout, stderr, reason
+):
+    """Value: protects=a disk whose smartctl read printed no SMART data
+    section (pulled, dead, refused by sudo, a bridge smartctl cannot read)
+    ships its name and read_error, never a verdict, with the cause logged;
+    fails_when=it ships its name alone, which the server reads as no news
+    and keeps the dead disk's PASSED, or ships a made-up verdict, which
+    would replace a stored FAILED; why_new=#252 (founder decision: a closed
+    read_error set, no verdict); seam=run_privileged; no_claim=the server's
+    reading of read_error (to be done there)."""
+    run = mock.Mock(return_value=_proc(returncode, stdout, stderr))
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    log = mock.Mock()
+    monkeypatch.setattr(smart_storage, "log", log)
+
+    assert smart_storage.get_storage_info(_dev("/dev/sdb")) == {
+        "device": "sdb",
+        "read_error": reason,
+    }
+    message, level = log.call_args.args
+    assert level == "error"
+    assert f"sdb ({reason}, exit status {returncode})" in message
+    assert (stdout.strip() or stderr.strip()).splitlines()[-1] in message
+
+
+def test_a_failed_read_that_printed_nothing_is_still_logged(monkeypatch):
+    monkeypatch.setattr(
+        smart_storage, "run_privileged", mock.Mock(return_value=_proc(1, "", ""))
+    )
+    log = mock.Mock()
+    monkeypatch.setattr(smart_storage, "log", log)
+
+    assert smart_storage.get_storage_info(_dev("/dev/sdb"))["read_error"] == "refused"
+    assert log.call_args.args[0].endswith("exit status 1): ")
+
+
+def test_a_failing_disk_is_read_whatever_smartctl_exits_with(monkeypatch):
+    """smartctl's exit status is a bit mask: a read that printed its data
+    section (bit 3, DISK FAILING; bit 2, a SMART command failed) is a read,
+    with its verdict, never a read_error."""
+    failing = FAILED_SATA_SSD
+    monkeypatch.setattr(
+        smart_storage,
+        "run_privileged",
+        mock.Mock(return_value=_proc(0x08 | 0x04, failing)),
+    )
+
+    info = smart_storage.get_storage_info(_megaraid(0, 0))
+
+    assert info["smart_overall_health"] == "FAILED!"
+    assert "read_error" not in info
+
+
+def test_a_perc_virtual_disk_ships_its_name_alone(monkeypatch):
+    """smartctl refuses a PERC virtual disk (exit 2, an open failure): not a
+    disk, so not a failed read either; listed by name as before #252."""
+    monkeypatch.setattr(
+        smart_storage,
+        "run_privileged",
+        mock.Mock(return_value=_proc(2, PERC_VIRTUAL_DISK)),
+    )
+    facts = {}
+
+    assert smart_storage.get_storage_info(_dev("/dev/sda"), facts=facts) == {
+        "device": "sda"
+    }
+    assert facts["volume"] is True
+
+
+def test_a_failed_read_still_tells_the_jbod_dedup_what_it_found(monkeypatch):
+    """facts are filled whenever smartctl answered (as before #252), so the
+    JBOD dedup (#385) sees a read without identity."""
+    monkeypatch.setattr(
+        smart_storage, "run_privileged", mock.Mock(return_value=_proc(2, DISK_GONE))
+    )
+    facts = {}
+
+    smart_storage.get_storage_info(_dev("/dev/sdb"), facts=facts)
+
+    assert facts == {"wwn": None, "serial": None, "volume": False}
+
+
+@pytest.mark.parametrize(
+    "left, expected",
+    [
+        (14.5, None),
+        (15, {"device": "sdb", "read_error": "timeout"}),
+    ],
+    ids=["cut short by the pass", "15s"],
+)
+def test_a_timeout_is_a_failed_read_only_with_15s_or_more(
+    monkeypatch, clock, left, expected
+):
+    """Value: protects=a disk that did not answer in 15s or more is a failed
+    read, while one the pass deadline gave less time (other disks were slow)
+    is not read this time, listed by name alone; fails_when=a disk read with
+    a sliver of the deadline is reported unreadable, or a dead disk's
+    timeout ships its name alone (its PASSED kept); why_new=#252;
+    seam=run_privileged; no_claim=none beyond protects."""
+    seen = []
+
+    def run(cmd, timeout, **_kwargs):
+        seen.append(timeout)
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    monkeypatch.setattr(smart_storage, "log", mock.Mock())
+
+    assert (
+        smart_storage.get_storage_info(_dev("/dev/sdb"), deadline=[clock.t + left])
+        == expected
+    )
+    assert seen == [left]
+
+
+def test_a_dead_disk_ships_its_read_error_through_the_collector(monkeypatch):
+    """End to end through smart_storage_health: the disk smartctl can no
+    longer open is listed with its read_error, the others with their reads,
+    in scan order."""
+
+    def run(cmd, **_kwargs):
+        if cmd[-1] == "--scan":
+            return _proc(
+                0,
+                b"/dev/sda -d scsi # /dev/sda, SCSI device\n"
+                b"/dev/sdb -d scsi # /dev/sdb, SCSI device\n",
+            )
+        if cmd[-1] == "/dev/sdb":
+            return _proc(2, DISK_GONE)
+        return _proc(0, SMARTCTL_AH_SAMSUNG_SSD)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    monkeypatch.setattr(smart_storage, "log", mock.Mock())
+
+    health = smart_storage.smart_storage_health()
+
+    assert [e["device"] for e in health] == ["sda", "sdb"]
+    assert health[0]["smart_overall_health"] == "PASSED"
+    assert health[1] == {"device": "sdb", "read_error": "open_failed"}
+
+
+def test_a_merged_disk_whose_sdx_read_failed_ships_the_controller_read(
+    monkeypatch,
+):
+    """Value: protects=a JBOD disk (#385) whose /dev/sdb read failed but whose
+    read through the controller worked ships that read's data, with no
+    read_error: the disk was read; fails_when=the merged entry takes the
+    failed /dev/sdb entry for a read (it has more than its name since
+    #252) and reports a readable disk unreadable, without its temperature;
+    why_new=#252; seam=run_privileged; no_claim=none beyond protects."""
+    host = _jbod_host(monkeypatch)
+    assert [name for name, _ in host.run()] == JBOD_NAMES
+
+    host.run(_jbod_reads(sdb=_timeout_error()))
+
+    assert host.entries[1]["device"] == "sdb"
+    assert host.entries[1]["temperature_celsius"] == 27
+    assert host.entries[1]["smart_overall_health"] == "PASSED"
+    assert "read_error" not in host.entries[1]
