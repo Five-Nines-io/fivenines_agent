@@ -1699,7 +1699,11 @@ def _ca_bundle(settings):
 
 def _fetch(url, headers, proxy, timeout, verify):
     """One GET without redirects: (status, lowercased headers, the first
-    CHECK_READ_BYTES of the body read within timeout). Raises CheckFailure."""
+    CHECK_READ_BYTES of the body read within timeout, whole: False when the
+    body was cut, by that cap or that deadline, so it may end anywhere, a
+    line included; nothing past the cap is read, a read that could wait on
+    a stalled server and lose what was read, so a body that reaches the cap
+    is cut, even one that ends there). Raises CheckFailure."""
     import requests
     from urllib3.exceptions import NameResolutionError
 
@@ -1734,10 +1738,12 @@ def _fetch(url, headers, proxy, timeout, verify):
             raise CheckFailure("protocol")
         try:
             body = bytearray()
+            whole = True
             if response.status_code == 200:
                 for chunk in response.iter_content(chunk_size=8192):
                     body += chunk
                     if len(body) >= CHECK_READ_BYTES or time.monotonic() > deadline:
+                        whole = False
                         break
         except requests.exceptions.Timeout:
             raise CheckFailure("timeout")
@@ -1746,7 +1752,12 @@ def _fetch(url, headers, proxy, timeout, verify):
         finally:
             response.close()
         headers_out = {k.lower(): v for k, v in response.headers.items()}
-        return response.status_code, headers_out, bytes(body[:CHECK_READ_BYTES])
+        return (
+            response.status_code,
+            headers_out,
+            bytes(body[:CHECK_READ_BYTES]),
+            whole and len(body) <= CHECK_READ_BYTES,
+        )
     finally:
         session.close()
 
@@ -1840,7 +1851,7 @@ def check_suite(url, mtime, settings, now, run_deadline=None, key=None):
                 return _check_result("skipped", final, reason="budget")
             return _check_result("error", final, reason="timeout")
         try:
-            status, response_headers, body = _bounded_fetch(
+            status, response_headers, body, whole = _bounded_fetch(
                 url, headers, proxy, remaining, verify, key
             )
         except FetchStalled:
@@ -1861,8 +1872,22 @@ def check_suite(url, mtime, settings, now, run_deadline=None, key=None):
             return _check_result("not_modified", final, status=304)
         if status != 200:
             return _check_result("http_error", final, status=status)
-        fields, _listed = parse_release(body.decode("utf-8", "replace"))
+        text = body.decode("utf-8", "replace")
+        if not whole:
+            # A cut body may end inside a line, and a cut Date reads as
+            # another date (10:42:17 as 10:04:00, #407): its fields are read
+            # from its whole lines only.
+            text = text[: text.rfind("\n") + 1]
+        fields, _listed = parse_release(text)
         remote = _iso_date(fields.get("date"))
+        if "date" not in fields and not whole and len(body) < CHECK_READ_BYTES:
+            # The deadline cut it before the end of its Date line (the cap
+            # cannot: the Date is in the header, far inside it). A whole Date
+            # line that does not parse is no_date, cut or not.
+            if run_deadline is not None and run_deadline <= deadline:
+                # The run's remainder cut it, not the repository.
+                return _check_result("skipped", final, reason="budget")
+            return _check_result("rejected", final, status=200, reason="truncated")
         if remote is None:
             return _check_result("rejected", final, status=200, reason="no_date")
         if _epoch(remote) > now + FUTURE_DATE_TOLERANCE:

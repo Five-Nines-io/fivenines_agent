@@ -1613,7 +1613,12 @@ def test_fetch_reads_a_bounded_prefix(monkeypatch):
     response = FakeResponse(
         200, [b"12345", b"", b"67890", b"abc", b"never"], {"X-A": "1"}
     )
-    assert fetch_with(monkeypatch, response) == (200, {"x-a": "1"}, b"1234567890")
+    assert fetch_with(monkeypatch, response) == (
+        200,
+        {"x-a": "1"},
+        b"1234567890",
+        False,
+    )
     session = FakeSession.instances[0]
     assert session.trust_env is False
     assert session.closed and response.closed
@@ -1631,13 +1636,36 @@ def test_fetch_without_proxy_and_without_body(monkeypatch):
     FakeSession.instances = []
     response = FakeResponse(304, [b"ignored"])
     monkeypatch.setattr(requests, "Session", lambda: FakeSession(response))
-    assert apt_state._fetch("https://h/x", {}, None, 5, True) == (304, {}, b"")
+    assert apt_state._fetch("https://h/x", {}, None, 5, True) == (304, {}, b"", True)
     assert FakeSession.instances[0].kwargs["proxies"] == {}
 
 
 def test_fetch_stops_reading_at_its_deadline(monkeypatch):
     response = FakeResponse(200, [b"a", b"b"])
-    assert fetch_with(monkeypatch, response, timeout=-1) == (200, {}, b"a")
+    assert fetch_with(monkeypatch, response, timeout=-1) == (200, {}, b"a", False)
+
+
+@pytest.mark.parametrize(
+    "chunks,body,whole",
+    [
+        # Read to its end, under the cap.
+        ([b"12345", b"67"], b"1234567", True),
+        # A read that reaches the cap stops there, nothing past it read (the
+        # response raises if it is): cut, even at its exact size, whatever
+        # its headers say.
+        ([b"12345", b"67890"], b"1234567890", False),
+        ([b"1234567890ab"], b"1234567890", False),
+    ],
+)
+def test_fetch_says_whether_it_read_the_whole_body(monkeypatch, chunks, body, whole):
+    monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", 10)
+    # A body that reaches the cap must not be read on: the response raises.
+    past = AssertionError("read past the cap")
+    reaches = sum(map(len, chunks)) >= 10
+    response = FakeResponse(
+        200, chunks, {"Content-Length": "10"}, error=past if reaches else None
+    )
+    assert fetch_with(monkeypatch, response)[2:] == (body, whole)
 
 
 @pytest.mark.parametrize(
@@ -1695,7 +1723,8 @@ def answering(monkeypatch, answers):
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        # (status, headers, body) reads as a body the fetch read whole.
+        return answer if len(answer) == 4 else (*answer, True)
 
     monkeypatch.setattr(apt_state, "_fetch", fetch)
     monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
@@ -1728,6 +1757,102 @@ def test_check_suite_modified_and_rejected(monkeypatch):
     within = b"Date: Tue, 01 Dec 2026 22:59:59 UTC\n"
     answering(monkeypatch, [(200, {}, within)])
     assert apt_state.check_suite(URL, 1000, {}, NOW)["outcome"] == "modified"
+
+
+class SlowHead(FakeResponse):
+    """A release file whose head arrives slowly: each chunk after the first
+    comes `pause` seconds (on the fake clock) after the one before it."""
+
+    def __init__(self, chunks, pause, clock):
+        super().__init__(200, chunks)
+        self.pause = pause
+        self.clock = clock
+
+    def iter_content(self, chunk_size):
+        for i, chunk in enumerate(self.chunks):
+            if i:
+                self.clock[0] += self.pause
+            yield chunk
+
+
+@pytest.mark.parametrize(
+    "head,cut,run_left,outcome,reason",
+    [
+        # The check's own 10 s ran out inside the Date line (#407): the date it
+        # holds is another one (10:42:17 read as 10:04:00).
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:4",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:42:1",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:42:17 +01",
+            None,
+            "rejected",
+            "truncated",
+        ),
+        # No whole line at all: nothing is read.
+        (b"", b"Date: Fri, 18 Dec 2026 10:4", None, "rejected", "truncated"),
+        # The run's remainder cut it: the run's time, not the repository's.
+        (b"Origin: Debian\n", b"Date: Fri, 18 Dec 2026 10:4", 5, "skipped", "budget"),
+        # A run deadline later than the check's own: the repository's.
+        (
+            b"Origin: Debian\n",
+            b"Date: Fri, 18 Dec 2026 10:4",
+            30,
+            "rejected",
+            "truncated",
+        ),
+        # A whole Date line that does not parse is no Date, cut or not.
+        (b"Origin: Debian\n", b"Date: bad\nLabel: De", None, "rejected", "no_date"),
+    ],
+)
+def test_check_suite_never_reads_a_date_its_deadline_cut(
+    monkeypatch, head, cut, run_left, outcome, reason
+):
+    clock = [1000.0]
+    monkeypatch.setattr(apt_state.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
+    response = SlowHead([head, cut, b"2:17 UTC\nLabel: x\n"], 11, clock)
+    monkeypatch.setattr(requests, "Session", lambda: FakeSession(response))
+    run_deadline = None if run_left is None else clock[0] + run_left
+    result = apt_state.check_suite(URL, 1000, {}, NOW + 20 * 86400, run_deadline)
+    assert (result["outcome"], result["reason"], result["remote_date"]) == (
+        outcome,
+        reason,
+        None,
+    )
+
+
+def test_check_suite_reads_a_cut_body_from_its_whole_lines(monkeypatch):
+    # Cut past the Date line (the 64 KB cap does so on every large InRelease):
+    # the date is read, the partial last line is not.
+    cut = b"Origin: Debian\nDate: Fri, 18 Dec 2026 10:42:17 UTC\nLabel: Deb"
+    answering(monkeypatch, [(200, {}, cut, False)])
+    assert apt_state.check_suite(URL, 1000, {}, NOW + 20 * 86400) == (
+        apt_state._check_result(
+            "modified", "https", status=200, remote_date="2026-12-18T10:42:17Z"
+        )
+    )
+    # A whole body's last line counts, newline or not.
+    whole = b"Origin: Debian\nDate: Fri, 18 Dec 2026 10:42:17 UTC"
+    answering(monkeypatch, [(200, {}, whole, True)])
+    result = apt_state.check_suite(URL, 1000, {}, NOW + 20 * 86400)
+    assert result["remote_date"] == "2026-12-18T10:42:17Z"
+    # Cut at the cap with no Date before it: no Date, as before.
+    monkeypatch.setattr(apt_state, "CHECK_READ_BYTES", 16)
+    answering(monkeypatch, [(200, {}, b"Origin: Debian\nX", False)])
+    assert apt_state.check_suite(URL, 1000, {}, NOW)["reason"] == "no_date"
 
 
 def test_check_suite_http_error_and_failure(monkeypatch):
@@ -2463,7 +2588,7 @@ def test_check_suite_is_bounded_by_the_run(monkeypatch):
 
     def fetch(url, headers, proxy, timeout, verify, key=None):
         seen.append(timeout)
-        return 304, {}, b""
+        return 304, {}, b"", True
 
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
     monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
@@ -2592,7 +2717,7 @@ def test_one_stuck_suite_never_blocks_the_others(monkeypatch):
         asked.append(url)
         if "stuck" in url:
             release.wait(5)
-        return 304, {}, b""
+        return 304, {}, b"", True
 
     stuck = "https://stuck.example/debian/dists/a/InRelease"
     healthy = "https://ok.example/debian/dists/b/InRelease"
@@ -2626,9 +2751,9 @@ def test_one_stuck_suite_never_blocks_the_others(monkeypatch):
 
 
 def test_bounded_fetch_defaults_its_key_to_the_url(monkeypatch):
-    monkeypatch.setattr(apt_state, "_fetch", lambda *a: (304, {}, b""))
+    monkeypatch.setattr(apt_state, "_fetch", lambda *a: (304, {}, b"", True))
     monkeypatch.setattr(apt_state, "_stalled_fetches", {})
-    assert apt_state._bounded_fetch("u", {}, None, 1, True) == (304, {}, b"")
+    assert apt_state._bounded_fetch("u", {}, None, 1, True) == (304, {}, b"", True)
 
 
 # Value: protects=no command can hold the worker thread past the read's
