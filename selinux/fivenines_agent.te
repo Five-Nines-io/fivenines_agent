@@ -1,5 +1,10 @@
 # SELinux policy module for fivenines_agent (Rocky Linux / RHEL 8/9)
-# Confines the monitoring agent under SELinux Enforcing mode.
+# Meant to confine the monitoring agent under SELinux Enforcing mode, but it
+# does not today (#424): the types below are declared without file_type (or
+# domain) attributes, so restorecon cannot apply the .fc labels, the binary
+# keeps usr_t, the type_transition below never matches, and systemd starts the
+# agent as unconfined_service_t. The rules below describe what the module
+# would allow, not what the running agent is held to.
 #
 # Build:   make -f /usr/share/selinux/devel/Makefile
 # Install: semodule -r fivenines_agent 2>/dev/null; \

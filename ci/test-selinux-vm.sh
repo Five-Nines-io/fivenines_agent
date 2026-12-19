@@ -284,9 +284,9 @@ print_warning() { printf '%b\n' "${YELLOW}[!]${NC} $1"; }
 setup_selinux_contexts
 WRAPPER
 
-# Extract just the setup_selinux_contexts function, and make_work_dir it
-# builds in, from the setup script
-sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
+# Extract setup_selinux_contexts and the two functions it calls from the setup
+# script: make_work_dir, where it builds, and restore_agent_labels (#419)
+sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p;/^restore_agent_labels()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
 
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/run_selinux_setup.sh" testuser@127.0.0.1:/tmp/run_selinux_setup.sh
@@ -377,33 +377,160 @@ else
 fi
 
 # ---------------------------------------------------------------
-# Step 11: Test agent dry-run under SELinux
+# Step 11: The agent's dry run under Enforcing, as its unit starts it
 # ---------------------------------------------------------------
+# A dry run started by systemd as the packaged unit is (a dry run through sudo
+# would run as unconfined_t and say nothing of what systemd starts). On Rocky 9
+# the dry run reads the dnf state (_DRY_RUN_CONFIG carries `dnf`), and that
+# read runs dnf, rpm and `systemctl show` (#406): its dnf read must be whole,
+# with no AVC logged for the agent's domain. The domain is printed, not
+# required: the policy module does not confine the agent today (its types have
+# no file_type, so restorecon cannot label the binary, which keeps usr_t, and
+# systemd starts it as unconfined_service_t, #424). Should a later module
+# confine it, these checks hold it to the same dnf read.
 echo ""
-echo "=== Test 5: Agent dry-run under SELinux ==="
+echo "=== Test 5: The agent's dry run under Enforcing (dnf state) ==="
 
-# Create a mock TOKEN
-vm_sudo "sh -c 'mkdir -p /etc/fivenines_agent && echo -n test-token > /etc/fivenines_agent/TOKEN && chmod 600 /etc/fivenines_agent/TOKEN && chown root:root /etc/fivenines_agent/TOKEN'"
-
-# Try running the agent binary with --dry-run
-AGENT_BIN=$(vm_run "find /opt/fivenines -type f -name 'fivenines-agent-*' ! -name '*.so' | head -1")
-if [ -n "$AGENT_BIN" ]; then
-  DRYRUN_OUTPUT=$(vm_sudo "timeout 60 $AGENT_BIN --dry-run 2>&1" || true)
-  DRYRUN_EXIT=$?
-
-  # Check for new AVC denials after dry-run
-  AVC_AFTER=$(vm_sudo "ausearch -m AVC -ts recent 2>/dev/null | grep fivenines" || true)
-  if [ -z "$AVC_AFTER" ]; then
-    echo "[PASS] No AVC denials during dry-run"
-  else
-    echo "[WARN] AVC denials during dry-run:"
-    echo "$AVC_AFTER"
+cat > "$WORK_DIR/confined_dry_run.sh" << 'CONFINED'
+#!/bin/sh
+# As root in the VM: one dry run of the agent as a transient service, its
+# stdout in $1. Prints the domain the agent ran in and its exit status.
+set -u
+unit=fivenines-confined-dry-run
+out=$1
+rm -f "$out"
+systemctl reset-failed "$unit" > /dev/null 2>&1 || true
+systemd-run --unit="$unit" --wait --collect --quiet \
+  -p User=fivenines -p Group=fivenines -p SupplementaryGroups=systemd-journal \
+  -p PrivateTmp=true -p ProtectHome=read-only -p UMask=0077 \
+  -p Environment=LOG_LEVEL=debug -p Environment=PYTHONUNBUFFERED=1 \
+  -p StandardOutput=truncate:"$out" -p StandardError=journal \
+  /opt/fivenines/fivenines_agent --dry-run &
+run_pid=$!
+# The main process is init_t until it executes the agent: read its label
+# until it is the agent's, or the run ends.
+label=""
+i=0
+while [ "$i" -lt 600 ] && kill -0 "$run_pid" 2> /dev/null; do
+  pid=$(systemctl show -p MainPID --value "$unit" 2> /dev/null || true)
+  if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+    seen=$(tr -d '\000' < "/proc/$pid/attr/current" 2> /dev/null || true)
+    [ -n "$seen" ] && label=$seen
+    case "$label" in *:fivenines_agent_t:*) break ;; esac
   fi
+  sleep 0.1
+  i=$((i + 1))
+done
+status=0
+wait "$run_pid" || status=$?
+echo "domain=$label"
+echo "exit=$status"
+CONFINED
 
-  # Check what domain the process ran as
-  echo "  Agent process context during run would be fivenines_agent_t (if started via systemd)"
+cat > "$WORK_DIR/check_dnf_state.py" << 'CHECKER'
+"""Reads the dry run's debug payload dump and checks its dnf state: every
+part of it read through dnf, rpm or systemctl must be there."""
+import json
+import sys
+
+lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+start = next(
+    i for i, line in enumerate(lines) if line.startswith("[DEBUG]") and line.endswith("] {")
+)
+end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+data = json.loads("{" + "\n".join(lines[start + 1 : end + 1]))
+state = data.get("apt_state")
+summary = dict(state or {})
+summary.pop("repositories", None)
+print("apt_state (repositories left out): " + json.dumps(summary)[:3000])
+problems = []
+if not isinstance(state, dict) or state.get("status") != "ok":
+    problems.append("the dnf read is not ok")
+    state = {}
+if state.get("manager") != "dnf":
+    problems.append("not a dnf read")
+repositories = state.get("repositories") or []
+print("repositories: " + json.dumps(
+    [{k: r.get(k) for k in ("id", "loaded", "has_metadata", "release_package")}
+     for r in repositories]))
+if not repositories:
+    problems.append("no repository (dnf repolist)")
+for r in repositories:
+    if r.get("loaded") is not True or r.get("has_metadata") is not True:
+        problems.append("repository %s not loaded from the cache (dnf -C)" % r.get("id"))
+    if not r.get("release_package"):
+        problems.append("repository %s without its package (rpm -qf)" % r.get("id"))
+kernel = (state.get("reboot") or {}).get("kernel") or {}
+if not kernel.get("owner"):
+    problems.append("no kernel owner (rpm -qf)")
+if not kernel.get("installed"):
+    problems.append("no installed kernel (rpm -qa)")
+periodic = state.get("periodic") or {}
+if periodic.get("timer_unit_file_state") is None:
+    problems.append("no dnf-makecache.timer state (systemctl show)")
+if periodic.get("boot_age_s") is None:
+    problems.append("no boot time (systemctl show)")
+if state.get("repo_errors") is None:
+    problems.append("repo_errors null (/var/log/dnf.log)")
+for p in problems:
+    print("PROBLEM: " + p)
+sys.exit(1 if problems else 0)
+CHECKER
+
+# shellcheck disable=SC2086
+scp $SCP_OPTS "$WORK_DIR/confined_dry_run.sh" "$WORK_DIR/check_dnf_state.py" testuser@127.0.0.1:/tmp/
+
+# An empty audit search proves nothing unless the audit daemon records.
+if vm_sudo "getenforce" | grep -qx Enforcing; then
+  echo "[PASS] SELinux is Enforcing"
 else
-  echo "[SKIP] Agent binary not found for this architecture"
+  echo "[FAIL] SELinux is not Enforcing"
+  exit 1
+fi
+if vm_sudo "systemctl is-active auditd" > /dev/null && vm_sudo "auditctl -s" | grep -qx 'enabled 1'; then
+  echo "[PASS] The audit daemon records"
+else
+  echo "[FAIL] The audit daemon does not record: an AVC search would find nothing"
+  exit 1
+fi
+
+CONFINED_TS=$(vm_sudo "date +%H:%M:%S")
+CONFINED_RUN=$(vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-confined.out" 2>&1 || true)
+echo "$CONFINED_RUN"
+CONFINED_OK=true
+AGENT_DOMAIN=$(echo "$CONFINED_RUN" | sed -n 's/^domain=[^:]*:[^:]*:\([^:]*\):.*/\1/p')
+if [ -n "$AGENT_DOMAIN" ]; then
+  echo "[INFO] The agent ran as $AGENT_DOMAIN (unconfined_service_t while the module does not confine it, #424)"
+else
+  echo "[FAIL] The agent's domain was not read"
+  CONFINED_OK=false
+fi
+if echo "$CONFINED_RUN" | grep -q '^exit=0$'; then
+  echo "[PASS] The dry run exited 0"
+else
+  echo "[FAIL] The dry run failed"
+  vm_sudo "tail -40 /var/tmp/fivenines-confined.out" || true
+  CONFINED_OK=false
+fi
+if vm_sudo "python3 /tmp/check_dnf_state.py /var/tmp/fivenines-confined.out"; then
+  echo "[PASS] The dnf state reads whole under Enforcing"
+else
+  echo "[FAIL] The dnf state does not read whole under Enforcing"
+  CONFINED_OK=false
+fi
+# Every AVC since the run started whose source is the agent's domain or names
+# the agent (a child it ran, a file of its own).
+AVC_CONFINED=$(vm_sudo "ausearch -m AVC,USER_AVC,SELINUX_ERR -ts $CONFINED_TS 2>/dev/null" \
+  | grep -E "fivenines|scontext=[^ ]*:${AGENT_DOMAIN:-fivenines_agent_t}:" || true)
+if [ -z "$AVC_CONFINED" ]; then
+  echo "[PASS] No AVC denial for the agent during the dry run"
+else
+  echo "[FAIL] AVC denials for the agent during the dry run:"
+  echo "$AVC_CONFINED"
+  CONFINED_OK=false
+fi
+if [ "$CONFINED_OK" != true ]; then
+  exit 1
 fi
 
 # ---------------------------------------------------------------
