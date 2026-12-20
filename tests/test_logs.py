@@ -496,6 +496,8 @@ def test_redact_blob_rule_runs_before_email_rule():
         ("{'a': None, 'secret': 'Rv8 Tw5Xy'}", "Tw5Xy"),
         ('{"a": true, "b": [1], "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
         ('{"a": {}, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        # An escaped closing quote before an encoded newline.
+        ('{"msg": "{\\"Authorization\\":\\"Basic Tw5Xy\\"\\n}"}', "Tw5Xy"),
         # Base64 padding and URLs are no assignments.
         ('{"Authorization":["Basic ZGVtbw== Tw5Xy"]}', "Tw5Xy"),
         ('{"token":"https://a.example:8443/x Tw5Xy"}', "Tw5Xy"),
@@ -731,6 +733,11 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
         (
             '{"msg":"token=\\"cut EIO path=\\"\\""}',
             '{"msg":"token=\\"cut EBUSY path=\\"\\""}',
+        ),
+        # An encoded line end ends a quoted key's value.
+        (
+            json.dumps({"msg": "{'token':'cut\n EIO reading users' files"}),
+            json.dumps({"msg": "{'token':'cut\n EBUSY reading users' files"}),
         ),
         # A quoted key's escaped value ends at the other quote too.
         (

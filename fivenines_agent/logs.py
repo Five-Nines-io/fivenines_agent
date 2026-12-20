@@ -119,7 +119,8 @@ def _rest_of_value(quote, other="", escapes=True):
     Python repr: `\\\\"`) cannot be told from a literal backslash; that
     over-redaction is the safe side. Without `escapes`, a backslash ends the
     read. It matches only a value whose closing quote (_value_end) comes
-    before `other`, an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
+    before `other`, an encoded line end (with `escapes`: a run of
+    backslashes before `n` or `r`), an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
     text's end, and fails elsewhere,
     after reading at most up to the next quote or line's end, which no
     earlier such read passed (each starts after a quote), so it stays
@@ -130,7 +131,7 @@ def _rest_of_value(quote, other="", escapes=True):
         loop = rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*"
         return loop + rf"(?={q}" + _value_end(q) + ")"
     return (
-        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+[^\\{o}\r\n])*{q}"
+        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+[^\\{o}\r\nnr])*{q}"
         + _value_end(q)
     )
 
@@ -140,7 +141,8 @@ def _escaped_value(quote, run, other=""):
     being 1, 3 or 7 (JSON quoted inside a string once, twice or three
     times), the run in group `run`, read WHOLE up to its closing quote
     (_value_end, where a backslash may also follow it as part of a shorter
-    run before a quote, which closes a string the value sits in:
+    run before a quote, which closes a string the value sits in, or before
+    an encoded `n`, `r` or `t` (pretty-printed JSON inside a string):
     `\\\\\\"a b\\\\\\"\\"}`, but not `path=\\"\\"`): a quote after a run of N + k * (2N + 2) backslashes, the
     run that decodes, level by level, to the same closing quote (a literal
     quote or backslash in the value has another length: 3 or 5 at N = 1). A
@@ -162,7 +164,8 @@ def _escaped_value(quote, run, other=""):
         rf"(?P<{run}>\\{{7}}|\\{{3}}|\\){q}(?=[A-Za-z0-9])(?:"
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
         rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
-        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|\Z)|[^\s\"'\\]*)"
+        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|\\+[nrt]|\Z)"
+        rf"|[^\s\"'\\]*)"
     )
 
 
