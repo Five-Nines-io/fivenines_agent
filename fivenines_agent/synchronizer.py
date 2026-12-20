@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import certifi
 
+from fivenines_agent import payload_json
 from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
@@ -185,8 +186,13 @@ def serialize_payload(data):
     object graphs during an API outage (dict overhead is ~5-10x the JSON
     size), while the same backlog compressed is a few MB. _post sends bytes
     input as-is instead of re-serializing.
+
+    payload_json.encode sends a non-finite float as null (#447): Infinity
+    or NaN would make the server reject the whole tick.
     """
-    return gzip.compress(json.dumps(data).encode("utf-8"), compresslevel=GZIP_LEVEL)
+    return gzip.compress(
+        payload_json.encode(data, "metrics payload"), compresslevel=GZIP_LEVEL
+    )
 
 
 # What a token the server hands out looks like: a host's per-host token is a
@@ -516,7 +522,7 @@ class Synchronizer(Thread):
                 log(f"Sending request to {endpoint}: {data}", "debug")
 
             with debug("json_serialize") as d:
-                json_data = json.dumps(data).encode("utf-8")
+                json_data = payload_json.encode(data, f"{endpoint} payload")
                 d.result = f"{len(json_data)} bytes"
 
             with debug("gzip_compress") as d:

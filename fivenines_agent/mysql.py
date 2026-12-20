@@ -696,11 +696,10 @@ def _to_float(value):
     """float(value) or None -- absorbs NULL/blank/None/garbage and non-finite.
 
     inf/-inf/nan (and overflowing magnitudes like "1e999" that float() rounds to
-    inf) are valid Python floats but serialize as the non-RFC-8259 tokens
-    Infinity/NaN under the synchronizer's json.dumps (default allow_nan=True),
-    which a strict backend JSON parser rejects -- poisoning the WHOLE tick
-    payload (every collector), not just this key. Rejecting them to None omits
-    the gauge (no-data) and keeps a bad wsrep value isolated, matching the
+    inf) are valid Python floats but not JSON: payload_json.encode would send
+    them as null and log the key path at error (#447; before it, json.dumps
+    wrote Infinity/NaN and the server refused the WHOLE tick). Rejecting them
+    to None here omits the gauge (no-data) without that line, matching the
     collector's omit-not-fabricate discipline.
     """
     try:

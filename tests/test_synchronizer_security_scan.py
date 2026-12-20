@@ -1363,6 +1363,32 @@ def test_post_http_error_on_reused_connection_counts_as_retry(mock_get_conn):
 
 
 @patch.object(Synchronizer, "get_conn")
+def test_a_non_finite_float_is_sent_as_null_on_every_path(mock_get_conn):
+    """#447: a dict payload gzipped here (logs, image packages, apt state,
+    the config fetch) and a tick serialize_payload queued both send an inf
+    or nan as null: json.dumps wrote Infinity/NaN, which the server's strict
+    parser refuses, losing the whole payload."""
+    # Value: protects=both synchronizer encoders send strict JSON; fails_when=either path keeps json.dumps' default allow_nan; why_new=the agent-loop test covers serialize_payload alone; seam=get_conn; no_claim=the server's parser
+    sync = make_synchronizer()
+    conn = _ok_conn()
+    mock_get_conn.return_value = conn
+
+    def refuse(token):
+        raise AssertionError(f"not JSON: {token}")
+
+    def sent(call):
+        body = gzip.decompress(call[0][2]).decode("utf-8")
+        return json.loads(body, parse_constant=refuse)
+
+    with patch("fivenines_agent.payload_json.log"):
+        assert sync._post("/apt_state", {"a": float("nan"), "b": 1.5}) == {"ok": True}
+        sync._post("/collect", serialize_payload({"c": [float("-inf"), 2]}))
+    first, second = conn.request.call_args_list
+    assert sent(first) == {"a": None, "b": 1.5}
+    assert sent(second) == {"c": [None, 2]}
+
+
+@patch.object(Synchronizer, "get_conn")
 def test_post_sends_precompressed_bytes_verbatim(mock_get_conn):
     """bytes input (serialize_payload output) is sent as-is: no re-serialization,
     and the body decompresses back to the original payload."""

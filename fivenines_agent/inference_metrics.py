@@ -438,8 +438,8 @@ def _parse_metric_line(line):
     """Parse one exposition line into ``(name, labels, value)`` or ``None``.
 
     ``value`` is a float, or ``None`` for NaN / +Inf / -Inf (which the caller
-    skips -- a non-finite value must never reach the payload, where json.dumps
-    would emit invalid Infinity/NaN JSON and poison the whole tick).
+    skips -- a non-finite value is no reading; payload_json.encode would send
+    it as null with an error line, #447).
     ``# HELP`` / ``# TYPE`` comments, blanks and unparseable lines return None.
     """
     line = line.strip()
