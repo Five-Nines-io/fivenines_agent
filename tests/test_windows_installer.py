@@ -1363,6 +1363,84 @@ def test_msi_does_not_use_the_restart_manager():
     assert found == ["Disable"]
 
 
+# Value: protects=the Windows updater's rollback, which reinstalls the previous release's MSI over the release it rolls back: an MSI decides with its own Upgrade table whether it may replace a newer product, so a release without AllowDowngrades can never be rolled back to; fails_when=AllowDowngrades goes or is not "yes", DowngradeErrorMessage comes back (WiX refuses the two together), the NEWERPRODUCTDETECTED row or its launch condition goes or stops asking for ALLOWDOWNGRADE=1 (a deployment tool reinstalling an assigned MSI would take back every host an update moved forward), DOWNGRADEPROPERTY stops naming it, the bootstraps pass ALLOWDOWNGRADE=1 without their override or stop refusing an MSI that does not name it, the removal is rescheduled after the install (a downgrade would then meet files of the newer release), or smoke-msi stops downgrading this build over the next version, by hand, or stops checking that v1.24.7's MSI, and this build without ALLOWDOWNGRADE=1, refuse and leave the newer release running; why_new=only the Windows E2E installs an MSI over a newer one; seam=none; no_claim=that Windows Installer replaces the newer release and keeps the account, TOKEN and service configuration, which the E2E's downgrade step checks
+def test_msi_replaces_a_newer_release():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    majors = re.findall(r"<MajorUpgrade\s([^>]*)/>", wxs)
+    assert len(majors) == 1, majors
+    attributes = dict(re.findall(r'(\w+)="([^"]*)"', majors[0]))
+    assert attributes == {"AllowDowngrades": "yes"}, attributes
+    # Asked for, never implied: a newer release found (an OnlyDetect row of
+    # the package's own UpgradeCode, above its own version) refuses the
+    # install at LaunchConditions, before anything changes, unless
+    # ALLOWDOWNGRADE=1.
+    code = re.search(r'UpgradeCode="([^"]+)"', wxs).group(1)
+    upgrade = re.search(r'<Upgrade Id="([^"]+)">(.*?)</Upgrade>', wxs, re.S)
+    assert upgrade and upgrade.group(1) == code
+    rows = re.findall(r"<UpgradeVersion\s([^>]*)/>", upgrade.group(2))
+    assert len(rows) == 1, rows
+    row = dict(re.findall(r'(\w+)="([^"]*)"', rows[0]))
+    assert row == {
+        "Minimum": "$(var.Version)",
+        "IncludeMinimum": "no",
+        "OnlyDetect": "yes",
+        "Property": "NEWERPRODUCTDETECTED",
+    }, row
+    assert re.search(r'<Property Id="ALLOWDOWNGRADE" Secure="yes" />', wxs)
+    assert re.search(r'<Property Id="DOWNGRADEPROPERTY" Value="ALLOWDOWNGRADE" />', wxs)
+    launches = re.findall(
+        r'<Launch\s+Condition="([^"]*)"\s+Message="([^"]*)"\s*/>', wxs
+    )
+    gates = [launch for launch in launches if "NEWERPRODUCTDETECTED" in launch[0]]
+    assert gates == [
+        (
+            "Installed OR NOT NEWERPRODUCTDETECTED OR ALLOWDOWNGRADE = &quot;1&quot;",
+            gates[0][1] if gates else "",
+        )
+    ], launches
+    assert "pass ALLOWDOWNGRADE=1 to msiexec" in gates[0][1]
+    assert not re.search(r"[\[\]{}]", gates[0][1]), "MSI formatting would read it"
+    # The bootstraps pass it only under their override, which
+    # Confirm-ReleaseMsi refuses for an MSI that does not name it.
+    for path in (SETUP, UPDATE):
+        text = _read(path)
+        assert re.search(
+            r'if \(\$env:FIVENINES_ALLOW_DOWNGRADE -eq "1"\) \{\s*\$msiArgs \+= "ALLOWDOWNGRADE=1"\s*\}\s*\$exitCode = Invoke-Msiexec -Arguments \$msiArgs',
+            text,
+        ), path
+        assert (
+            '(Get-MsiProperty -MsiPath $MsiPath -Name "DOWNGRADEPROPERTY") -cne "ALLOWDOWNGRADE"'
+            in text
+        ), path
+    smoke = _job(_read(WINDOWS_WORKFLOW), "smoke-msi")
+    start = smoke.index("      - name: Downgrade from the next version")
+    end = smoke.index("      - name: ", start + 1)
+    step = smoke[start:end]
+    next_install = step.index('"/i fivenines-agent-next.msi TOKEN=$token /qn')
+    refused = step.index('"/i old-1.24.7.msi TOKEN=$token /qn')
+    unasked = step.index('"/i fivenines-agent.msi TOKEN=$token /qn')
+    downgrade = step.index('"/i fivenines-agent.msi TOKEN=$token ALLOWDOWNGRADE=1 /qn')
+    assert next_install < refused < unasked < downgrade
+    assert "A newer version of Fivenines Agent is already installed" in step
+    assert '-Pattern "pass ALLOWDOWNGRADE=1 to msiexec"' in step
+    assert 'throw "the refused downgrade stopped the agent' in step
+    assert 'throw "the refused downgrade changed the service' in step
+    assert "FailureActions={4}" in step
+    # A function returning one product returns it unwrapped, whose .Count
+    # Windows PowerShell 5.1 does not have.
+    assert not re.search(r"[^@]\(Get-Products\)|= Get-Products", step)
+    assert '-Pattern "fivenines-agent: Stopped"' in step
+    for check in (
+        'if ($after -ne $before) { throw "the downgrade changed the service',
+        'throw "the downgrade replaced the account"',
+        'throw "the downgrade did not keep TOKEN"',
+        'throw "the downgraded agent did not keep running on one process"',
+    ):
+        assert check in step, check
+    # old-1.24.7.msi is the upgrade step's, pinned by its digest.
+    assert smoke.index("- name: Upgrade from v1.22.1 and v1.24.7") < start
+
+
 # Value: protects=the first start of an agent upgraded from a release whose package still uses the Restart Manager (every release up to 1.24.2): that release's own removal registers the files the running agent holds unless the service is already stopped; fails_when=the stop moves into the deferred script (which runs after RemoveExistingProducts), after RemoveExistingProducts, off upgrades, fails the install when it fails, stops waiting or waits without a bound, no longer waits for the WinSW and agent processes to exit (the SCM reads Stopped before they have), loads a cmdlet before PSModulePath is reset to PowerShell's own modules (the action runs as the installing user, elevated), names another service, or carries a square bracket or brace MSI's formatting would read; why_new=only the Windows E2E upgrades from v1.22.1, and loses the race only some of the time; seam=none; no_claim=that PowerShell stops the service, which the E2E's upgrade.log ("fivenines-agent: Stopped") and its no-unexpected-stop check show
 def test_upgrade_stops_the_old_agent_before_removing_its_release():
     wxs = _xml_without_comments(PRODUCT_WXS)
@@ -1627,7 +1705,7 @@ def test_bootstrap_validates_the_token_before_msiexec(path, variable):
     assert pattern.group(1) == TOKEN_PATTERN.pattern
 
 
-# Value: protects=the MSI the bootstraps install being the release they were served, not any earlier one: every earlier release's SHA256SUMS is genuinely signed too, so on a fresh install (or an installed version that does not parse) a mirror could serve an older release's manifest and MSI, which the signature and digest checks accept (every release up to 1.24.6 registers an automatic LocalSystem placeholder); fails_when=Confirm-ReleaseMsi stops requiring VERSION in the manifest, stops checking VERSION's digest or its MAJOR.MINOR.PATCH shape, stops comparing it with the MSI's ProductVersion, lets a missing ProductVersion through on any path, lets an installed agent whose version does not parse through without FIVENINES_ALLOW_DOWNGRADE=1, or a bootstrap stops saying whether an agent is installed; why_new=windows.yml runs the refusals on a Windows runner after the MSI build only; seam=none; no_claim=that the comparison is right on Windows, which windows.yml's "Verify the bootstraps' MSI check against a signed release" step runs
+# Value: protects=the MSI the bootstraps install being the release they were served, not any earlier one: every earlier release's SHA256SUMS is genuinely signed too, so on a fresh install (or an installed version that does not parse) a mirror could serve an older release's manifest and MSI, which the signature and digest checks accept (every release up to 1.24.6 registers an automatic LocalSystem placeholder); fails_when=Confirm-ReleaseMsi stops requiring VERSION in the manifest, stops checking VERSION's digest or its MAJOR.MINOR.PATCH shape, stops comparing it with the MSI's ProductVersion, lets a missing ProductVersion through on any path, lets an installed agent whose version does not parse, or an MSI older than the installed agent, through without FIVENINES_ALLOW_DOWNGRADE=1, or a bootstrap stops saying whether an agent is installed; why_new=windows.yml runs the refusals on a Windows runner after the MSI build only; seam=none; no_claim=that the comparison is right on Windows, which windows.yml's "Verify the bootstraps' MSI check against a signed release" step runs
 @pytest.mark.parametrize("path", [SETUP, UPDATE])
 def test_bootstrap_requires_the_signed_version_of_the_msi(path):
     helper = _strip_comments(_function(path, "Confirm-ReleaseMsi"))
@@ -1660,14 +1738,17 @@ def test_bootstrap_requires_the_signed_version_of_the_msi(path):
     )
     # A missing fourth component reads as 0, as Windows Installer reads it.
     assert "[Math]::Max($parsed.Build, 0), [Math]::Max($parsed.Revision, 0)" in helper
-    # An installed agent: never older, and an unparsable version only with
-    # the Linux installers' override.
+    # An installed agent: neither an older MSI nor an unparsable installed
+    # version without the Linux installers' override.
     installed = helper.split("if ($Installed) {", 1)[1]
     assert re.search(
         r'if \(-not \$old\) \{\s*if \(\$env:FIVENINES_ALLOW_DOWNGRADE -ne "1"\) \{\s*throw ',
         installed,
     )
-    assert re.search(r"\} elseif \(\$msiVersion -lt \$old\) \{\s*throw ", installed)
+    assert re.search(
+        r'\} elseif \(\$msiVersion -lt \$old\) \{\s*if \(\$env:FIVENINES_ALLOW_DOWNGRADE -ne "1"\) \{\s*throw ',
+        installed,
+    )
     call = re.search(r"\$msiVersion = Confirm-ReleaseMsi ([^\n]+)", _main(path))
     assert call and " -Installed " in call.group(
         1
@@ -1680,8 +1761,9 @@ def test_msi_refuses_a_repair():
     launches = re.findall(
         r'<Launch\s+Condition="([^"]*)"\s+Message="([^"]*)"\s*/>', wxs
     )
-    assert len(launches) == 1, launches
-    condition, message = launches[0]
+    repairs = [launch for launch in launches if "REINSTALL" in launch[0]]
+    assert len(repairs) == 1, launches
+    condition, message = repairs[0]
     assert condition == "NOT REINSTALL"
     assert "fivenines_setup.ps1" in message
     assert not re.search(r"[\[\]{}]", message), "MSI formatting would read it"

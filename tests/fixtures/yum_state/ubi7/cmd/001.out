@@ -1,0 +1,67 @@
+Loading "ovl" plugin
+Loading "product-id" plugin
+Loading "search-disabled-repos" plugin
+Loading "subscription-manager" plugin
+Not root, Subscription Management repositories not updated
+Config time: 0.066
+rpmdb time: 0.000
+Yum version: 3.4.3
+Setting up Package Sacks
+pkgsack time: 0.001
+Repo-id      : ubi-7/x86_64
+Repo-name    : Red Hat Universal Base Image 7 Server (RPMs)
+Repo-revision: 1787589897
+Repo-updated : Mon Aug 24 16:44:57 2026
+Repo-pkgs    : 144
+Repo-size    : 275 M
+Repo-baseurl : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/os
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:09 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/ubi.repo
+
+Repo-id      : ubi-7-rhah/x86_64
+Repo-name    : Red Hat Universal Base Image Atomic Host (RPMs)
+Repo-revision: 1787589890
+Repo-updated : Mon Aug 24 16:44:50 2026
+Repo-pkgs    : 0
+Repo-size    : 0
+Repo-baseurl : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/atomic/7/7Server/x86_64/os
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:09 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/ubi.repo
+
+Repo-id      : ubi-7-server-extras-rpms/x86_64
+Repo-name    : Red Hat Universal Base Image 7 Server - Extras (RPMs)
+Repo-revision: 1787589891
+Repo-updated : Mon Aug 24 16:44:51 2026
+Repo-pkgs    : 1
+Repo-size    : 208 k
+Repo-baseurl : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/extras/os
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:09 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/ubi.repo
+
+Repo-id      : ubi-7-server-optional-rpms/x86_64
+Repo-name    : Red Hat Universal Base Image 7 Server - Optional (RPMs)
+Repo-revision: 1787589890
+Repo-updated : Mon Aug 24 16:44:50 2026
+Repo-pkgs    : 1
+Repo-size    : 19 k
+Repo-baseurl : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/optional/os
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:09 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/ubi.repo
+
+Repo-id      : ubi-server-rhscl-7-rpms/x86_64
+Repo-name    : Red Hat Software Collections RPMs for Red Hat Universal Base
+             : Image 7 Server
+Repo-revision: 1787589893
+Repo-updated : Mon Aug 24 16:44:53 2026
+Repo-pkgs    : 94
+Repo-size    : 101 M
+Repo-baseurl : https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi/server/7/7Server/x86_64/rhscl/1/os
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:49:09 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/ubi.repo
+
+repolist: 240

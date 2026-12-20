@@ -1,0 +1,230 @@
+{
+ "about": "centos7_cookieless, then deadprobe removed and a root `yum makecache fast`: the cookies are back (confirmed_age_s), and nocacheprobe now has metadata, under the key it had without it (Y6).",
+ "checks_enabled": false,
+ "commands": {
+  "rpm -q --provides centos-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/013.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-Base.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-CR.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-Debuginfo.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-Media.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-Sources.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-Vault.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-fasttrack.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/CentOS-x86_64-kernel.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/zz-nocache.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "rpm -qf --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n /boot/vmlinuz-7.0.0-1018-aws": {
+   "rc": 1,
+   "stderr": "error: file /boot/vmlinuz-7.0.0-1018-aws: No such file or directory\n",
+   "stdout": ""
+  },
+  "yum -C -d 0 --setopt=usercache=0 --setopt=*.skip_if_unavailable=1 repolist -v enabled": {
+   "rc": 0,
+   "stderr": "ovl: Error while doing RPMdb copy-up:\n[Errno 13] Permission denied: '/var/lib/rpm/__db.001'\n",
+   "stdout_file": "cmd/001.out"
+  }
+ },
+ "ctimes": {
+  "/var/cache/yum/x86_64/7/base/6d0c3a488c282fe537794b5946b01e28c7f44db79097bb06826e1c0c88bad5ef-primary.sqlite.bz2": 1797690753754625536,
+  "/var/cache/yum/x86_64/7/base/a4e2b46586aa556c3b6f814dad5b16db5a669984d66b68e873586cd7c7253301-c7-x86_64-comps.xml.gz": 1797690753686624768,
+  "/var/cache/yum/x86_64/7/base/cachecookie": 1797690765043726592,
+  "/var/cache/yum/x86_64/7/base/gen/groups.xml": 1797690757381658112,
+  "/var/cache/yum/x86_64/7/base/gen/primary_db.sqlite": 1797690754480632064,
+  "/var/cache/yum/x86_64/7/base/repomd.xml": 1797690765043726592,
+  "/var/cache/yum/x86_64/7/extras/cachecookie": 1797690765056726784,
+  "/var/cache/yum/x86_64/7/extras/e12dbf10e94bc2b33b1f45e026559bc8685728b139dddae0654d96bc624c5602-primary.sqlite.bz2": 1797690753786625792,
+  "/var/cache/yum/x86_64/7/extras/gen/primary_db.sqlite": 1797690754507632128,
+  "/var/cache/yum/x86_64/7/extras/repomd.xml": 1797690765056726784,
+  "/var/cache/yum/x86_64/7/nocacheprobe/5dc1e6e73c84803f059bb3065e684e56adfc289a7e398946574d79dac6643945-primary.sqlite.bz2": 1797690765249007104,
+  "/var/cache/yum/x86_64/7/nocacheprobe/cachecookie": 1797690765088491008,
+  "/var/cache/yum/x86_64/7/nocacheprobe/gen/primary_db.sqlite": 1797690765254360576,
+  "/var/cache/yum/x86_64/7/nocacheprobe/repomd.xml": 1797690765088491008,
+  "/var/cache/yum/x86_64/7/timedhosts": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/timedhosts.txt": 1797690753250621184,
+  "/var/cache/yum/x86_64/7/updates/cachecookie": 1797690765099606272,
+  "/var/cache/yum/x86_64/7/updates/f19044932626155f0cd849e88972b84875fc85e3308b4d622844a911c4ef54d0-primary.sqlite.bz2": 1797690753868626688,
+  "/var/cache/yum/x86_64/7/updates/gen/primary_db.sqlite": 1797690757378658048,
+  "/var/cache/yum/x86_64/7/updates/repomd.xml": 1797690765099606272
+ },
+ "dirs": {
+  "/etc/yum.repos.d": 1797690762851706880,
+  "/etc/yum/vars": 1601571824000000000,
+  "/var/cache/yum": 1797690753250233088,
+  "/var/cache/yum/x86_64": 1797690753250233088,
+  "/var/cache/yum/x86_64/7": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/base": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/base/gen": 1797690757378658048,
+  "/var/cache/yum/x86_64/7/base/packages": 1797690757378658048,
+  "/var/cache/yum/x86_64/7/deadprobe": 1797690759980681216,
+  "/var/cache/yum/x86_64/7/deadprobe/gen": 1797690759967681280,
+  "/var/cache/yum/x86_64/7/deadprobe/packages": 1797690759967681280,
+  "/var/cache/yum/x86_64/7/extras": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/extras/gen": 1797690754480632064,
+  "/var/cache/yum/x86_64/7/extras/packages": 1797690754480632064,
+  "/var/cache/yum/x86_64/7/nocacheprobe": 1797690765122727424,
+  "/var/cache/yum/x86_64/7/nocacheprobe/gen": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/nocacheprobe/packages": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/updates": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/updates/gen": 1797690754508632064,
+  "/var/cache/yum/x86_64/7/updates/packages": 1797690754508632064
+ },
+ "empty": {
+  "/.dockerenv": 0,
+  "/etc/pki/tls/certs/ca-bundle.crt": 0,
+  "/usr/bin/yum": 0,
+  "/var/cache/yum/x86_64/7/base/6d0c3a488c282fe537794b5946b01e28c7f44db79097bb06826e1c0c88bad5ef-primary.sqlite.bz2": 1604001780000000000,
+  "/var/cache/yum/x86_64/7/base/a4e2b46586aa556c3b6f814dad5b16db5a669984d66b68e873586cd7c7253301-c7-x86_64-comps.xml.gz": 1604001780000000000,
+  "/var/cache/yum/x86_64/7/base/cachecookie": 1797690765043726592,
+  "/var/cache/yum/x86_64/7/base/gen/groups.xml": 1604001780000000000,
+  "/var/cache/yum/x86_64/7/base/gen/primary_db.sqlite": 1604001780000000000,
+  "/var/cache/yum/x86_64/7/extras/cachecookie": 1797690765056726784,
+  "/var/cache/yum/x86_64/7/extras/e12dbf10e94bc2b33b1f45e026559bc8685728b139dddae0654d96bc624c5602-primary.sqlite.bz2": 1712079709000000000,
+  "/var/cache/yum/x86_64/7/extras/gen/primary_db.sqlite": 1712079709000000000,
+  "/var/cache/yum/x86_64/7/nocacheprobe/5dc1e6e73c84803f059bb3065e684e56adfc289a7e398946574d79dac6643945-primary.sqlite.bz2": 1605187755000000000,
+  "/var/cache/yum/x86_64/7/nocacheprobe/cachecookie": 1797690765088491008,
+  "/var/cache/yum/x86_64/7/nocacheprobe/gen/primary_db.sqlite": 1605187755000000000,
+  "/var/cache/yum/x86_64/7/timedhosts": 1797690765253315840,
+  "/var/cache/yum/x86_64/7/timedhosts.txt": 1797690753250621184,
+  "/var/cache/yum/x86_64/7/updates/cachecookie": 1797690765099606272,
+  "/var/cache/yum/x86_64/7/updates/f19044932626155f0cd849e88972b84875fc85e3308b4d622844a911c4ef54d0-primary.sqlite.bz2": 1718987450000000000,
+  "/var/cache/yum/x86_64/7/updates/gen/primary_db.sqlite": 1718987450000000000,
+  "/var/lib/rpm/Packages": 1605232552000000000
+ },
+ "files": {
+  "/etc/yum.conf": {
+   "from": "files/etc/yum.conf",
+   "mtime_ns": 1605232552000000000
+  },
+  "/etc/yum.repos.d/CentOS-Base.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-Base.repo",
+   "mtime_ns": 1797690753278991104
+  },
+  "/etc/yum.repos.d/CentOS-CR.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-CR.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-Debuginfo.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-Debuginfo.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-Media.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-Media.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-Sources.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-Sources.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-Vault.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-Vault.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-fasttrack.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-fasttrack.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/CentOS-x86_64-kernel.repo": {
+   "from": "files/etc/yum.repos.d/CentOS-x86_64-kernel.repo",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum.repos.d/zz-nocache.repo": {
+   "from": "files/etc/yum.repos.d/zz-nocache.repo",
+   "mtime_ns": 1797690757394658048
+  },
+  "/etc/yum/vars/contentdir": {
+   "from": "files/etc/yum/vars/contentdir",
+   "mtime_ns": 1603464839000000000
+  },
+  "/etc/yum/vars/infra": {
+   "from": "files/etc/yum/vars/infra",
+   "mtime_ns": 1605232553000000000
+  },
+  "/proc/stat": {
+   "content": "btime 1797688781\n",
+   "mtime_ns": 0
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1603464839000000000
+  },
+  "/var/cache/yum/x86_64/7/base/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7/base/repomd.xml",
+   "mtime_ns": 1604001780000000000
+  },
+  "/var/cache/yum/x86_64/7/extras/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7/extras/repomd.xml",
+   "mtime_ns": 1712079709000000000
+  },
+  "/var/cache/yum/x86_64/7/nocacheprobe/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7/nocacheprobe/repomd.xml",
+   "mtime_ns": 1605187755000000000
+  },
+  "/var/cache/yum/x86_64/7/updates/repomd.xml": {
+   "from": "files/var/cache/yum/x86_64/7/updates/repomd.xml",
+   "mtime_ns": 1718987450000000000
+  },
+  "/var/lib/yum/uuid": {
+   "from": "files/var/lib/yum/uuid",
+   "mtime_ns": 1605232413000000000
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797690767,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC",
+  "/etc/os-release": "../usr/lib/os-release"
+ },
+ "uname_release": "7.0.0-1018-aws",
+ "version": 3
+}
