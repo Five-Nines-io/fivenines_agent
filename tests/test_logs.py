@@ -743,6 +743,20 @@ def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
             json.dumps({"msg": "{'token':'cut\n EIO reading users' files"}),
             json.dumps({"msg": "{'token':'cut\n EBUSY reading users' files"}),
         ),
+        # An uppercase letter after a backslash is no encoded blank.
+        (
+            '{"msg": "token=\\"cut | EIO | path=\\"\\\\Temp\\\\file\\""}',
+            '{"msg": "token=\\"cut | EBUSY | path=\\"\\\\Temp\\\\file\\""}',
+        ),
+        (
+            'token=\\"cut | EIO | path=\\"\\Temp\\file\\"',
+            'token=\\"cut | EBUSY | path=\\"\\Temp\\file\\"',
+        ),
+        # The generic rule's first word holding an encoded line end.
+        (
+            json.dumps({"msg": "token='cut\n EIO reading users' files"}),
+            json.dumps({"msg": "token='cut\n EBUSY reading users' files"}),
+        ),
         # A literal backslash after an escaped quote: no encoded newline.
         (
             '{"msg": "token=\\"cut EIO path=\\"\\\\\\\\nas\\\\share\\""}',

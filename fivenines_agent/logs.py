@@ -50,8 +50,10 @@ _CREDENTIAL_LABELS = (
     r"authorization"
 )
 # What may stand between a quoted key and its value: blanks (also the escaped
-# \t \n \r of a nested JSON document, when no letter follows), then `=` or `:`.
-_BLANKS = r"(?:\s|\\+[tnr](?!\w))*"
+# \t \n \r of a nested JSON document, lowercase, when no letter follows),
+# then `=` or `:`. Every encoded `n`, `r` or `t` is matched case-sensitively
+# under the rules' `(?i)`: `\Temp` is a path, not an encoded tab.
+_BLANKS = r"(?:\s|\\+(?-i:[tnr])(?!\w))*"
 # A quoted key is a member of a structure: its opening quote, behind 0, 1, 3
 # or 7 backslashes (JSON quoted 0 to 3 times), follows at most 12 blanks
 # after `{`, or after a comma that ends a value (a quote, a digit, `}`, `]`,
@@ -131,7 +133,7 @@ def _rest_of_value(quote, other="", escapes=True):
         loop = rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*"
         return loop + rf"(?={q}" + _value_end(q) + ")"
     return (
-        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+[^\\{o}\r\nnr])*{q}"
+        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+(?-i:[^\\{o}\r\nnr]))*{q}"
         + _value_end(q)
     )
 
@@ -169,8 +171,8 @@ def _escaped_value(quote, run, other=""):
         rf"(?P<{run}>(?P<{run}_7>\\{{7}})|(?P<{run}_3>\\{{3}})|\\){q}"
         rf"(?=[A-Za-z0-9])(?:"
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
-        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
-        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}[nrt]|\Z)"
+        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{o}\r\nnr]))))*"
+        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}(?-i:[nrt])|\Z)"
         rf"|[^\s\"'\\]*)"
     )
 
@@ -202,14 +204,17 @@ _REDACTIONS = [
     # generic secret assignment: key=value / key: value, as it always was,
     # but the opening quote of a value it masks is kept when a letter, a
     # digit or a marker of the rules above (`"[REDACTED_BLOB]`, which a long
-    # token is by now) follows it (group 2), so the quoted rule below can
-    # read the rest of it; a value made only of the backslashes of an
-    # escaped opening quote (`password=\"...`) is left to that rule.
+    # token is by now) follows it (group 2) and its first word holds no
+    # backslash (an encoded line end the quoted rule could no longer see),
+    # so the quoted rule below can read the rest of it; a value made only of
+    # the backslashes of an escaped opening quote (`password=\"...`) is left
+    # to that rule.
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
             r"access[_-]?key|authorization)\b\s*[=:]\s*"
-            r"(?:([\"'])(?=[A-Za-z0-9]|\[REDACTED)[^\s\"']+|(?!\\+[\"'])\"?'?[^\s\"']+)"
+            r"(?:([\"'])(?=[A-Za-z0-9]|\[REDACTED)[^\s\"'\\]+(?![^\s\"'])"
+            r"|(?!\\+[\"'])\"?'?[^\s\"']+)"
         ),
         r"\1=\2[REDACTED]",
     ),
