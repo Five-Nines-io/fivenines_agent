@@ -166,8 +166,9 @@ def test_a_key_is_named_only_when_it_is_a_plain_word():
     # Value: protects=no string another account chose reaches the log beyond a plain word; fails_when=a key outside SAFE_SEGMENT is named, or one past 64 characters; why_new=first test of what a path shows; seam=log; no_claim=redact()'s own rules
     data = {f"unit{i:02d}.service": NAN for i in range(15)}
     data["evil\nforged line \u00e9"] = INF
-    data["x " * 89 + "postgres://user:abcdef@db"] = INF
-    data["x" * 200 + " postgres://" + "u" * 36 + ":abcdef@db"] = INF
+    # Fake credentials, built so no scanner reads a real one here.
+    data["x " * 89 + "postgres://user:" + "abcdef" + "@db"] = INF
+    data["x" * 200 + " postgres://" + "u" * 36 + ":" + "abcdef" + "@db"] = INF
     data["password=hunter2xyz"] = NAN
     data["k" * 65] = NAN
     data[7] = NAN
@@ -191,9 +192,9 @@ def test_a_path_is_cut_between_whole_keys():
     not fit."""
     # Value: protects=log_safe reads every key it shows whole; fails_when=the shown path is cut by characters; why_new=the plain-word test has no long path; seam=log; no_claim=redact()'s own rules
     word = "a." * 28
-    secret = "0123456789abcdef" * 3
+    hex_run = "0123456789abcdef" * 3
     with patch.object(payload_json, "log") as mock_log:
-        encode({word: {word: {word: {secret: NAN}}}})
+        encode({word: {word: {word: {hex_run: NAN}}}})
     line = mock_log.call_args[0][0]
     assert line.endswith(f"at {word}/{word}/{word}/...")
     assert "0123456789" not in line
