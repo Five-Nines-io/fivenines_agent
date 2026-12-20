@@ -96,6 +96,12 @@ def start():
         # handler.
         if hasattr(signal, "SIGHUP"):
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        # A TERM inherited ignored (a launcher that held it ignored, as the
+        # user updater does while it switches) would leave stop.sh unable to
+        # end the agent while it waits: its default action, until Agent()
+        # installs its handler.
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_IGN:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
         state, _agent_lock = acquire_agent_lock(CONFIG_DIR, wait=LOCK_WAIT)
         if state == "busy":
             log("Another agent of this installation is running; exiting", "error")

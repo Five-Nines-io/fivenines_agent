@@ -6,14 +6,19 @@
  * tree (a script's /proc/PID/exe is its interpreter). This one runs the
  * fake_agent.sh beside it, passing its own PID first, and waits for it:
  * fake_agent.sh answers --version and --check-imports and writes the
- * progress and acked records in the agent's name.
+ * progress and acked records in the agent's name. The script dies with
+ * this process (PR_SET_PDEATHSIG): a user installation's stop signals the
+ * binary alone, and a script left behind would go on writing the records in
+ * a dead agent's name.
  *
  * Build: gcc -static -O2 -o fake-agent ci/fake-agent.c
  */
 #include <libgen.h>
 #include <limits.h>
 #include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,6 +31,7 @@ int main(int argc, char **argv)
     char **args;
     ssize_t n;
     pid_t child;
+    pid_t parent;
     int status;
     int i;
 
@@ -35,7 +41,8 @@ int main(int argc, char **argv)
     }
     exe[n] = '\0';
     snprintf(script, sizeof(script), "%s/fake_agent.sh", dirname(exe));
-    snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+    parent = getpid();
+    snprintf(pid, sizeof(pid), "%ld", (long)parent);
     args = calloc((size_t)argc + 4, sizeof(*args));
     if (args == NULL) {
         return 71;
@@ -51,6 +58,9 @@ int main(int argc, char **argv)
         return 72;
     }
     if (child == 0) {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
+            _exit(0);
+        }
         execv("/bin/sh", args);
         _exit(127);
     }

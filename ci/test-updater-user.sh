@@ -1,0 +1,780 @@
+#!/bin/sh
+# fivenines_updater.sh in user mode, with the user installers, against a
+# fake mirror and a fake agent, as a user without any privilege, in a
+# throwaway container:
+#
+#   gcc -static -O2 -o fake-agent ci/fake-agent.c
+#   docker run --rm -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
+#     debian:12 sh /src/ci/test-updater-user.sh /fake-agent
+#
+# As root it installs the tools and makes the user, then runs itself as that
+# user. Everything the user installers make lives where they put it
+# ($HOME/.local/fivenines, $HOME/.config/fivenines_agent); the updater, the
+# installers and the uninstaller are copies with their signing key (a
+# throwaway one made here; never the release key), their mirrors (a local
+# HTTP server) and the updater's health timings replaced. Nothing restarts
+# a user's agent: the updater stops and starts it itself, so after every
+# step exactly one agent runs (invariant I6), which each check asserts.
+# Covered: a first install, an update A->B, a forced rollback, a crash loop,
+# refusals (signature, mixed manifests, a tampered tarball, a release below
+# the high-water mark, an older release refused by the installer), hostile
+# requests (FIFO, symlink, hard link, oversized, bad grammar), the local
+# veto, the installation's lock, a crash at each journal phase reconciled by
+# the next run, stop.sh never stopping the updater, the move of an existing
+# user installation to the releases layout, a release without the updater,
+# and the uninstaller.
+set -u
+
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+FAKE_BIN="${1:?usage: test-updater-user.sh FAKE_AGENT_BINARY}"
+TEST_USER=fivenines-test
+
+if [ "$(id -u)" -eq 0 ]; then
+    if command -v apk > /dev/null 2>&1; then
+        apk add --no-cache openssl python3 procps > /dev/null
+    elif command -v apt-get > /dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    elif command -v dnf > /dev/null 2>&1; then
+        dnf install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
+    else
+        echo "no package manager known here"
+        exit 2
+    fi
+    if ! id "$TEST_USER" > /dev/null 2>&1; then
+        if command -v useradd > /dev/null 2>&1; then
+            useradd --create-home --shell /bin/sh "$TEST_USER"
+        else
+            adduser -D -s /bin/sh "$TEST_USER"
+        fi
+    fi
+    cp "$FAKE_BIN" /tmp/fake-agent-user
+    chmod 755 /tmp/fake-agent-user
+    # shellcheck disable=SC2016 # expanded by the user's shell
+    exec su -s /bin/sh -c 'exec sh "$1" "$2"' "$TEST_USER" sh "$SRC/ci/test-updater-user.sh" /tmp/fake-agent-user
+fi
+
+# FIVENINES_TEST_HOME: a directory standing for the home (a run outside a
+# container, never in a real home: the uninstaller runs at the end).
+HOME=${FIVENINES_TEST_HOME:-$(awk -F: -v u="$(id -un)" '$1 == u { print $6 }' /etc/passwd)}
+export HOME
+cd "$HOME" || exit 2
+SBX="$HOME/sbx"
+INST="$HOME/.local/fivenines"
+CFG="$HOME/.config/fivenines_agent"
+PASS=0
+FAIL=0
+
+pass() {
+    PASS=$((PASS + 1))
+    echo "PASS: $1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    echo "FAIL: $1"
+    if [ -f "$SBX/last.log" ]; then
+        sed 's/^/    | /' "$SBX/last.log"
+    fi
+    echo "    agents: $(agent_pids | tr '\n' ' ')"
+}
+
+check() {
+    if eval "$2"; then pass "$1"; else fail "$1"; fi
+}
+
+if command -v apk > /dev/null 2>&1; then
+    LIBC=alpine
+else
+    LIBC=linux
+fi
+case "$(uname -m)" in
+    x86_64) ARCH=amd64 ;;
+    aarch64) ARCH=arm64 ;;
+    *) echo "unsupported architecture"; exit 2 ;;
+esac
+BIN="fivenines-agent-${LIBC}-${ARCH}"
+
+# ---------------------------------------------------------------------------
+# A signing key, a mirror.
+
+rm -rf "$SBX"
+mkdir -p "$SBX"
+KEYS="$SBX/keys"
+mkdir -p "$KEYS"
+openssl ecparam -name prime256v1 -genkey -noout -out "$KEYS/test.key" 2> /dev/null
+openssl ec -in "$KEYS/test.key" -pubout -out "$KEYS/test.pub" 2> /dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out "$KEYS/other.key" 2> /dev/null
+
+MIRROR="$SBX/mirror"
+mkdir -p "$MIRROR/r2" "$MIRROR/gh"
+PORT=18556
+(cd "$MIRROR" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 > /dev/null 2>&1) &
+HTTP_PID=$!
+
+# The PIDs of the processes running an agent binary of the installation
+# (by /proc/PID/exe), whatever their command line.
+agent_pids() {
+    ap_inst=$(cd "$INST" 2> /dev/null && pwd -P) || return 0
+    for ap_proc in /proc/[0-9]*; do
+        ap_exe=$(readlink "$ap_proc/exe" 2> /dev/null) || continue
+        case "$ap_exe" in
+            "$ap_inst"/*/"$BIN" | "$ap_inst"/*/"$BIN"" (deleted)") printf '%s\n' "${ap_proc#/proc/}" ;;
+        esac
+    done
+}
+
+# The NAME=value entries of the agent's environment (none when no agent, or
+# more than one, runs).
+agent_env() {
+    ae_pid=$(agent_pids)
+    case "$ae_pid" in
+        "" | *[!0-9]*) return 0 ;;
+    esac
+    tr '\000' '\n' < "/proc/$ae_pid/environ" 2> /dev/null | grep "^$1=" || true
+}
+
+# Whether process $1 ignores TERM (signal 15: bit 14 of SigIgn).
+ignores_term() {
+    it_mask=$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$1/status" 2> /dev/null)
+    [ -n "$it_mask" ] || return 1
+    it_low=${it_mask#"${it_mask%????}"}
+    [ $((0x$it_low & 0x4000)) -ne 0 ]
+}
+
+kill_agents() {
+    for ka_pid in $(agent_pids); do
+        kill -KILL "$ka_pid" 2> /dev/null
+    done
+    sleep 0.5
+}
+
+trap 'kill "$HTTP_PID" 2> /dev/null; kill_agents' EXIT
+sleep 1
+
+# The updater with its key, mirrors and timings replaced, and a crash hook:
+# journal_save kills the run once the file crash_at_<phase> exists.
+UPDATER="$SBX/updater.sh"
+replace_key() {
+    awk -v pub="$KEYS/test.pub" '
+        /^release_signing_pubkey\(\) \{/ {
+            print
+            print "    cat <<'"'"'PUBKEY'"'"'"
+            while ((getline line < pub) > 0) print line
+            print "PUBKEY"
+            print "}"
+            skip = 1
+            next
+        }
+        skip && /^}/ { skip = 0; next }
+        skip { next }
+        { print }
+    ' "$1"
+}
+replace_key "$SRC/fivenines_updater.sh" | sed \
+    -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
+    -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
+    -e "s|^HEALTH_MIN=.*|HEALTH_MIN=8|" \
+    -e "s|^HEALTH_MAX=.*|HEALTH_MAX=20|" \
+    -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
+    -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
+    -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
+    -e "s|^USER_STOP_WAIT=.*|USER_STOP_WAIT=10|" \
+    -e "s|^USER_GONE_GRACE=.*|USER_GONE_GRACE=5|" \
+    -e "s|^journal_save() {|journal_save_real() {|" \
+    | sed '$d' > "$UPDATER"
+cat >> "$UPDATER" << EOF
+journal_save() {
+    journal_save_real || return 1
+    if [ -f "$SBX/crash_at_\${J_PHASE}" ]; then
+        rm -f "$SBX/crash_at_\${J_PHASE}"
+        kill -9 \$\$
+    fi
+}
+
+updater_main "\$@"
+EOF
+
+# The installers with their key and mirror replaced (latest/ on the mirror),
+# no connectivity test, a fresh copy each run (they delete themselves).
+installer() {
+    replace_key "$SRC/$1" | sed \
+        -e "s|^R2_BASE_URL=.*|R2_BASE_URL=\"http://127.0.0.1:$PORT/r2/latest\"|" \
+        -e "s|^GITHUB_RELEASES_URL=.*|GITHUB_RELEASES_URL=\"http://127.0.0.1:$PORT/gh/latest\"|" \
+        -e 's|^test_connectivity() {$|test_connectivity() { return 0|' > "$SBX/$1"
+    printf '%s' "$SBX/$1"
+}
+
+run_installer() {
+    ri_script=$(installer "$1")
+    shift
+    timeout 300 sh "$ri_script" "$@" > "$SBX/last.log" 2>&1 < /dev/null
+}
+
+sha() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# make_release VERSION BEHAVIOR [checkfail|noupdater] [printed-version]: a
+# signed release on both mirrors.
+make_release() {
+    mr_dir="$MIRROR/r2/v$1"
+    rm -rf "$mr_dir" "$MIRROR/gh/v$1"
+    mkdir -p "$mr_dir"
+    mr_tree=$(mktemp -d)
+    mkdir -p "$mr_tree/$BIN/updater" "$mr_tree/$BIN/_internal"
+    cp "$FAKE_BIN" "$mr_tree/$BIN/$BIN"
+    cp "$SRC/ci/fake_agent.sh" "$mr_tree/$BIN/fake_agent.sh"
+    printf '%s\n' "${4:-$1}" > "$mr_tree/$BIN/FAKE_VERSION"
+    printf '%s\n' "$2" > "$mr_tree/$BIN/FAKE_BEHAVIOR"
+    printf 'pymongo pymysql\n' > "$mr_tree/$BIN/CHECK_IMPORTS"
+    printf 'library\n' > "$mr_tree/$BIN/_internal/base_library.zip"
+    case "${3:-}" in
+        checkfail) : > "$mr_tree/$BIN/FAKE_CHECK_FAIL" ;;
+    esac
+    if [ "${3:-}" = noupdater ]; then
+        rmdir "$mr_tree/$BIN/updater"
+    else
+        cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    fi
+    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    rm -rf "$mr_tree"
+    printf '%s\n' "$1" > "$mr_dir/VERSION"
+    sign_release "$1" test
+    cp -R "$mr_dir" "$MIRROR/gh/v$1"
+}
+
+# sign_release VERSION KEY: SHA256SUMS over what v<VERSION> holds.
+sign_release() {
+    sr_dir="$MIRROR/r2/v$1"
+    : > "$sr_dir/SHA256SUMS"
+    for sr_f in "$BIN.tar.gz" VERSION; do
+        if [ -f "$sr_dir/$sr_f" ]; then
+            printf '%s  %s\n' "$(sha "$sr_dir/$sr_f")" "$sr_f" >> "$sr_dir/SHA256SUMS"
+        fi
+    done
+    openssl dgst -sha256 -sign "$KEYS/$2.key" -out "$sr_dir/SHA256SUMS.sig" "$sr_dir/SHA256SUMS"
+}
+
+# The release the installers fetch (latest/ on both mirrors).
+publish_latest() {
+    rm -rf "$MIRROR/r2/latest" "$MIRROR/gh/latest"
+    cp -R "$MIRROR/r2/v$1" "$MIRROR/r2/latest"
+    cp -R "$MIRROR/gh/v$1" "$MIRROR/gh/latest"
+}
+
+# The request, as the agent writes it.
+request() {
+    rm -f "$CFG/update_request"
+    (
+        umask 077
+        if [ -n "${2:-}" ]; then
+            printf 'version=%s\nretry=%s\n' "$1" "$2" > "$CFG/update_request.tmp"
+        else
+            printf 'version=%s\n' "$1" > "$CFG/update_request.tmp"
+        fi
+        mv "$CFG/update_request.tmp" "$CFG/update_request"
+    )
+}
+
+# What the agent starts: the installed updater, --once.
+run_updater() {
+    if [ "$#" -eq 0 ]; then
+        set -- --once
+    fi
+    timeout 180 sh "$INST/fivenines_updater.sh" "$@" > "$SBX/last.log" 2>&1 < /dev/null
+}
+
+status_of() {
+    sed -n "s/^${1}=//p" "$INST/updater/status" 2> /dev/null | head -n 1
+}
+
+live_version() {
+    readlink "$INST/current" | sed "s|^$INST/releases/||; s|-.*||"
+}
+
+# The version the one agent running reports, "none" when none runs, "many"
+# when more than one does (I6).
+running_version() {
+    rv_i=0
+    while [ "$rv_i" -lt 20 ]; do
+        rv_pids=$(agent_pids)
+        rv_count=$(printf '%s' "$rv_pids" | grep -c .)
+        if [ "$rv_count" -gt 1 ]; then
+            sleep 0.5
+            rv_i=$((rv_i + 1))
+            continue
+        fi
+        rv=$(sed -n 's/^version=//p' "$CFG/progress" 2> /dev/null)
+        rv_pid=$(sed -n 's/^pid=//p' "$CFG/progress" 2> /dev/null)
+        if [ "$rv_count" -eq 1 ] && [ "$rv_pid" = "$rv_pids" ]; then
+            printf '%s' "$rv"
+            return 0
+        fi
+        sleep 0.5
+        rv_i=$((rv_i + 1))
+    done
+    if [ "$(agent_pids | grep -c .)" -gt 1 ]; then
+        printf 'many'
+    else
+        printf 'none'
+    fi
+}
+
+# Exactly one agent runs, on the live release, which is $1.
+live_is() {
+    [ "$(live_version)" = "$1" ] && [ "$(running_version)" = "$1" ]
+}
+
+# ---------------------------------------------------------------------------
+echo "=== releases ==="
+for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 crash" \
+    "1.31.0 healthy" "1.32.0 healthy" "1.45.5 slow" \
+    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
+    "1.45.0 healthy" "1.45.2 slow" "1.45.3 healthy" "1.46.0 healthy"; do
+    # shellcheck disable=SC2086 # two words
+    make_release $spec
+done
+make_release 1.30.4 healthy checkfail
+make_release 1.30.5 healthy
+sign_release 1.30.5 other
+cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
+make_release 1.30.6 healthy
+printf 'tampered' >> "$MIRROR/r2/v1.30.6/$BIN.tar.gz"
+cp "$MIRROR/r2/v1.30.6/$BIN.tar.gz" "$MIRROR/gh/v1.30.6/$BIN.tar.gz"
+# Mixed: v1.30.9 serves 1.30.1's genuine manifest, signature and files.
+mkdir -p "$MIRROR/r2/v1.30.9" "$MIRROR/gh/v1.30.9"
+cp "$MIRROR/r2/v1.30.1/"* "$MIRROR/r2/v1.30.9/"
+cp "$MIRROR/r2/v1.30.1/"* "$MIRROR/gh/v1.30.9/"
+# Mixed the other way: 1.31.1's genuine manifest and VERSION, 1.30.1's tarball.
+make_release 1.31.1 healthy
+cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/r2/v1.31.1/$BIN.tar.gz"
+cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/gh/v1.31.1/$BIN.tar.gz"
+make_release 1.47.0 healthy noupdater
+
+# ---------------------------------------------------------------------------
+echo "=== a first install ==="
+publish_latest 1.30.0
+run_installer fivenines_setup_user.sh test-token-0123456789
+rc=$?
+check "the user setup succeeds" "[ $rc -eq 0 ]"
+check "first install: one agent on 1.30.0, through current" "live_is 1.30.0"
+check "start.sh runs current, with the config directory" "grep -qF 'nohup \"$INST/current\"' '$INST/start.sh' && grep -qxF 'export CONFIG_DIR=\"$CFG\"' '$INST/start.sh'"
+check "the updater is installed, on by default" "[ -f '$INST/fivenines_updater.sh' ] && grep -qx 'enabled=1' '$INST/updater.conf'"
+check "status: updater=user, committed 1.30.0" "[ \"\$(status_of updater)\" = user ] && [ \"\$(status_of high_water)\" = 1.30.0 ] && [ \"\$(status_of last_result)\" = installed ]"
+check "the release record is written" "[ \"\$(cat '$INST/release_version')\" = 1.30.0 ]"
+check "the state directory is the user's alone" "[ \"\$(stat -c '%a' '$INST/updater')\" = 700 ]"
+check "the installer's lock is released" "[ ! -L '$INST/updater.lock' ]"
+run_updater
+check "no request: a run changes nothing" "live_is 1.30.0"
+
+echo "=== update A -> B ==="
+request 1.30.1
+# The run's own TMPDIR (its state directory) is never the new agent's: it
+# gets the one the run inherited.
+TMPDIR="$SBX" run_updater
+check "1.30.0 -> 1.30.1 installed, one agent" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of last_from)\" = 1.30.0 ]"
+check "the agent the updater started has the TMPDIR the run inherited" "[ \"\$(agent_env TMPDIR)\" = 'TMPDIR=$SBX' ]"
+check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
+check "the release's updater is the active one" "cmp -s '$UPDATER' '$INST/fivenines_updater.sh' && grep -q '^version=1.30.1' '$INST/updater/updater_version'"
+run_updater
+check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'committed' '$SBX/last.log'"
+
+echo "=== forced rollback: the API refuses every send ==="
+request 1.30.2
+run_updater
+check "1.30.2 rolled back: api_error, one agent on 1.30.1" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
+check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$INST/updater/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
+run_updater
+check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = failed_before ]"
+
+echo "=== a crash loop: the new agent exits at once ==="
+request 1.30.3
+run_updater
+check "1.30.3 rolled back: crash_loop, one agent on 1.30.1" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.30.3 ' '$INST/updater/failed'"
+check "the rolled-back release's tree is gone" "! ls '$INST/releases' | grep -q '^1.30.3-'"
+
+echo "=== refusals ==="
+for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.9 version_mismatch" "1.31.1 hash"; do
+    # shellcheck disable=SC2086 # two words
+    set -- $case
+    request "$1"
+    run_updater
+    check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+done
+check "no staging directory is left behind" "! ls -A '$INST/releases' | grep -q '^\.staging'"
+request 1.29.0
+run_updater
+check "1.29.0, below the high-water mark: refused" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = below_high_water ]"
+rm -f "$CFG/update_request"
+
+echo "=== hostile requests ==="
+for kind in fifo symlink hardlink big grammar dir; do
+    rm -rf "$CFG/update_request"
+    case "$kind" in
+        fifo) mkfifo "$CFG/update_request" ;;
+        symlink)
+            printf 'version=1.31.0\n' > "$SBX/req"
+            ln -s "$SBX/req" "$CFG/update_request"
+            ;;
+        hardlink) printf 'version=1.31.0\n' > "$CFG/req2" && ln "$CFG/req2" "$CFG/update_request" ;;
+        big) { printf 'version=1.31.0\n'; yes a | head -c 300; } > "$CFG/update_request" ;;
+        grammar) printf 'version=1.31.0;x\n' > "$CFG/update_request" ;;
+        dir) mkdir "$CFG/update_request" ;;
+    esac
+    run_updater
+    rc=$?
+    check "a $kind request is refused, unread" "[ $rc -eq 0 ] && live_is 1.30.1 && grep -q 'refusing' '$SBX/last.log'"
+    rm -rf "$CFG/update_request" "$CFG/req2" "$SBX/req"
+done
+
+echo "=== the local veto ==="
+st_run=$(status_of last_run)
+sh "$INST/fivenines_updater.sh" --disable > /dev/null 2>&1
+check "--disable writes enabled=0" "grep -qx 'enabled=0' '$INST/updater.conf'"
+check "--disable: the status says so at once, its last run kept" "[ \"\$(status_of enabled)\" = 0 ] && [ \"\$(status_of last_run)\" = '$st_run' ]"
+request 1.31.0
+run_updater
+check "enabled=0: the request waits" "live_is 1.30.1 && [ \"\$(status_of enabled)\" = 0 ]"
+sh "$INST/fivenines_updater.sh" --enable > /dev/null 2>&1
+check "--enable: the status says so at once" "[ \"\$(status_of enabled)\" = 1 ]"
+chmod 666 "$INST/updater.conf"
+run_updater
+check "a configuration others can write reads as off" "live_is 1.30.1 && [ \"\$(status_of enabled)\" = 0 ]"
+chmod 644 "$INST/updater.conf"
+(
+    unset TMPDIR
+    run_updater
+)
+check "--enable: the request is acted on" "live_is 1.31.0 && grep -qx 'enabled=1' '$INST/updater.conf'"
+check "a run without TMPDIR starts the agent without one" "[ -z \"\$(agent_env TMPDIR)\" ]"
+
+echo "=== the installation's lock ==="
+sleep 600 &
+HOLDER=$!
+HOLDER_START=$(sed 's/.*) //' "/proc/$HOLDER/stat" | cut -d' ' -f20)
+ln -s "$HOLDER:$HOLDER_START" "$INST/updater.lock"
+request 1.32.0
+run_updater
+rc=$?
+check "an automatic run leaves the request to the next one while the lock is held" "[ $rc -eq 0 ] && live_is 1.31.0"
+check "--lock-held without the lock is refused" "! run_updater --install-tarball '$MIRROR/r2/v1.32.0/$BIN.tar.gz' --lock-held"
+publish_latest 1.32.0
+run_installer fivenines_update_user.sh
+rc=$?
+check "an installer refuses while the lock is held, nothing changed" "[ $rc -ne 0 ] && grep -q 'works on this installation' '$SBX/last.log' && live_is 1.31.0"
+kill "$HOLDER"
+wait "$HOLDER" 2> /dev/null
+# A taker that died mid-takeover left its link too: never removed by another
+# run, the lock waits to be freed by hand (the installers say where).
+ln -s "$HOLDER:$HOLDER_START" "$INST/updater.lock.takeover"
+run_updater
+check "a dead taker's link holds the lock: the request waits, both links left" "live_is 1.31.0 && [ -L '$INST/updater.lock' ] && [ -L '$INST/updater.lock.takeover' ]"
+run_installer fivenines_update_user.sh
+rc=$?
+check "an installer then says which links to remove" "[ $rc -ne 0 ] && grep -q 'updater.lock.takeover, if there is one' '$SBX/last.log' && live_is 1.31.0"
+rm -f "$INST/updater.lock.takeover"
+run_updater
+check "a dead holder's lock is taken over: the request is acted on" "live_is 1.32.0 && [ ! -L '$INST/updater.lock' ] && [ ! -L '$INST/updater.lock.takeover' ]"
+
+echo "=== a crash at each journal phase, reconciled by the next run ==="
+# A holder killed and not reaped yet (a zombie) holds nothing: its parent
+# here execs a sleep that never waits for it.
+# (A foreground command in that shell would reap it: the exec comes first.)
+sh -c 'sleep 1 & echo "$!" > "$1/zpid"; exec sleep 120' sh "$SBX" < /dev/null > /dev/null 2>&1 &
+ZPARENT=$!
+sleep 3
+ZPID=$(cat "$SBX/zpid")
+ZSTAT=$(sed 's/.*) //' "/proc/$ZPID/stat" 2> /dev/null)
+ln -s "$ZPID:$(printf '%s\n' "$ZSTAT" | cut -d' ' -f20)" "$INST/updater.lock"
+: > "$SBX/crash_at_staged"
+request 1.44.0
+run_updater
+check "a zombie's lock is taken over" "[ \"\${ZSTAT%% *}\" = Z ] && [ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" != '$ZPID' ]"
+kill "$ZPARENT" 2> /dev/null
+wait "$ZPARENT" 2> /dev/null
+# Left by a failed takeover, the zombie's lock would hold every check below.
+if [ "$(readlink "$INST/updater.lock" 2> /dev/null | cut -d: -f1)" = "$ZPID" ]; then
+    rm -f "$INST/updater.lock"
+fi
+check "crash at staged: the run died there, one agent on 1.32.0" "grep -q '^phase=staged' '$INST/updater/journal' && live_is 1.32.0"
+run_updater
+check "crash at staged: the next run installs it, taking the dead run's lock" "live_is 1.44.0 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L '$INST/updater.lock' ]"
+: > "$SBX/crash_at_switching"
+request 1.44.1
+run_updater
+check "crash at switching: the run died there, one agent" "grep -q '^phase=switching' '$INST/updater/journal' && [ \"\$(running_version)\" = 1.44.0 ]"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at switching: put back, failed (interrupted), one agent on 1.44.0" "live_is 1.44.0 && [ \"\$(status_of last_result)\" = failed ] && [ \"\$(status_of last_reason)\" = interrupted ]"
+: > "$SBX/crash_at_restarted"
+request 1.44.2
+run_updater
+check "crash at restarted: the run died there, one agent on 1.44.2" "grep -q '^phase=restarted' '$INST/updater/journal' && live_is 1.44.2"
+sleep 10
+run_updater
+check "crash at restarted: the health check resumed and committed" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.2 ]"
+: > "$SBX/crash_at_rolling_back"
+request 1.44.3
+run_updater
+check "crash at rolling_back: the run died there, one agent" "grep -q '^phase=rolling_back' '$INST/updater/journal' && case \"\$(running_version)\" in 1.44.2 | 1.44.3) true ;; *) false ;; esac"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at rolling_back: the rollback finished, one agent on 1.44.2" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = rolled_back ] && grep -q '^1.44.3 ' '$INST/updater/failed'"
+: > "$SBX/crash_at_rolled_back"
+request 1.44.4
+run_updater
+check "crash at rolled_back: the run died there, one agent on 1.44.2" "grep -q '^phase=rolled_back' '$INST/updater/journal' && live_is 1.44.2"
+rm -f "$CFG/update_request"
+run_updater
+check "crash at rolled_back: its record is written" "live_is 1.44.2 && [ \"\$(status_of last_version)\" = 1.44.4 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
+: > "$SBX/crash_at_committed"
+request 1.44.5
+run_updater
+check "crash at committed: the run died there, one agent on 1.44.5" "grep -q '^phase=committed' '$INST/updater/journal' && live_is 1.44.5"
+run_updater
+check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
+
+echo "=== stop.sh never stops the updater ==="
+# 1.45.5 ticks every 10 s: its health window is still open when stop.sh runs.
+request 1.45.5
+timeout 180 sh "$INST/fivenines_updater.sh" --once > "$SBX/bg.log" 2>&1 < /dev/null &
+BG=$!
+bg_i=0
+while [ "$bg_i" -lt 60 ] && [ "$(live_version)" != 1.45.5 ]; do
+    sleep 0.5
+    bg_i=$((bg_i + 1))
+done
+sleep 2
+sh "$INST/stop.sh" > /dev/null 2>&1
+check "stop.sh stopped the agent, not the updater" "[ -z \"\$(agent_pids)\" ] && kill -0 '$BG' 2> /dev/null"
+wait "$BG"
+cp "$SBX/bg.log" "$SBX/last.log"
+check "the agent gone: rolled back as a crash loop, one agent on 1.44.5" "live_is 1.44.5 && [ \"\$(status_of last_version)\" = 1.45.5 ] && [ \"\$(status_of last_reason)\" = crash_loop ]"
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+check "stop.sh and start.sh still drive the agent" "live_is 1.44.5"
+
+echo "=== a signal during the switch ==="
+# A TERM (an installer's Ctrl-C reaches its whole process group) between
+# the agent's stop and its start is ignored: the run goes on, starts the
+# new version and judges it. The stop.sh and the agent it starts get the
+# default actions back: the agent still stops on TERM.
+cp "$INST/stop.sh" "$SBX/stop.sh.saved"
+{ printf 'sleep 3\n'; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
+request 1.45.0
+timeout 180 sh "$INST/fivenines_updater.sh" --once > "$SBX/bg.log" 2>&1 < /dev/null &
+BG=$!
+bg_i=0
+while [ "$bg_i" -lt 120 ] && ! grep -q '^phase=switching' "$INST/updater/journal" 2> /dev/null; do
+    sleep 0.25
+    bg_i=$((bg_i + 1))
+done
+sleep 1
+kill -TERM "$BG" 2> /dev/null
+wait "$BG"
+rc=$?
+cp "$SBX/stop.sh.saved" "$INST/stop.sh"
+cp "$SBX/bg.log" "$SBX/last.log"
+check "TERM during the switch: ignored, the run commits 1.45.0, one agent" "[ $rc -eq 0 ] && live_is 1.45.0 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.45.0 ]"
+sig_pid=$(agent_pids)
+check "the agent the switch started does not ignore TERM" "[ -n '$sig_pid' ] && ! ignores_term '$sig_pid'"
+
+echo "=== an installer gone during the health window ==="
+# An installer runs the updater with --lock-held, then dies (its EXIT trap
+# releases the lock) while the run judges the new version: the run takes
+# the lock itself, so no automatic run starts beside it, and goes on (a
+# slow release: its health window outlasts the installer).
+cat > "$SBX/holder.sh" << 'EOF'
+ln -s "$$:$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)" "$1/updater.lock" || exit 1
+sh "$1/fivenines_updater.sh" --install-tarball "$2" --lock-held --version 1.45.2 > "$3" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "$4"
+h_i=0
+while [ "$h_i" -lt 240 ] && ! grep -q '^phase=restarted' "$1/updater/journal" 2> /dev/null; do
+    sleep 0.25
+    h_i=$((h_i + 1))
+done
+rm -f "$1/updater.lock"
+EOF
+rm -f "$CFG/update_request"
+timeout 120 sh "$SBX/holder.sh" "$INST" "$MIRROR/r2/v1.45.2/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid"
+ORPHAN=$(cat "$SBX/orphan.pid")
+sleep 3
+check "the orphaned run holds the installation's lock" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$ORPHAN' ]"
+run_updater
+rc=$?
+check "an automatic run meanwhile leaves the installation alone" "[ $rc -eq 0 ] && kill -0 '$ORPHAN' 2> /dev/null"
+o_i=0
+while [ "$o_i" -lt 120 ] && kill -0 "$ORPHAN" 2> /dev/null; do
+    sleep 0.5
+    o_i=$((o_i + 1))
+done
+cp "$SBX/orphan.log" "$SBX/last.log"
+check "the orphaned run commits 1.45.2 and releases the lock, one agent" "grep -q 'this run holds it now' '$SBX/last.log' && live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ] && [ ! -L '$INST/updater.lock' ]"
+
+echo "=== an installer gone during the switch's stop, the lock taken meanwhile ==="
+# The installer dies while the run stops the agent (a slow stop.sh), and
+# another run takes the lock: the orphaned run moves nothing and starts
+# nothing (the holder owns the installation), and the next run reconciles.
+cp "$INST/stop.sh" "$SBX/stop.sh.saved"
+rm -f "$SBX/stop.entered"
+{ printf ': > "%s"\nsleep 4\n' "$SBX/stop.entered"; cat "$SBX/stop.sh.saved"; } > "$INST/stop.sh"
+cat > "$SBX/holder2.sh" << 'EOF'
+ln -s "$$:$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)" "$1/updater.lock" || exit 1
+sh "$1/fivenines_updater.sh" --install-tarball "$2" --lock-held --version 1.45.3 > "$3" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "$4"
+h_i=0
+# Inside stop.sh's 4 seconds, which the run does not interrupt.
+while [ "$h_i" -lt 240 ] && [ ! -e "$6" ]; do
+    sleep 0.25
+    h_i=$((h_i + 1))
+done
+rm -f "$1/updater.lock"
+# Another run's lock, at once.
+sleep 120 < /dev/null > /dev/null 2>&1 &
+ln -s "$!:$(sed 's/.*) //' "/proc/$!/stat" | cut -d' ' -f20)" "$1/updater.lock"
+printf '%s\n' "$!" > "$5"
+EOF
+timeout 120 sh "$SBX/holder2.sh" "$INST" "$MIRROR/r2/v1.45.3/$BIN.tar.gz" "$SBX/orphan.log" "$SBX/orphan.pid" "$SBX/other.pid" "$SBX/stop.entered"
+ORPHAN=$(cat "$SBX/orphan.pid")
+OTHER=$(cat "$SBX/other.pid")
+# Gone, or a zombie: in a container the orphan is reparented to this
+# script, PID 1, which reaps nothing it did not start.
+run_gone() {
+    ! kill -0 "$1" 2> /dev/null || [ "$(sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -c1)" = Z ]
+}
+o_i=0
+while [ "$o_i" -lt 120 ] && ! run_gone "$ORPHAN"; do
+    sleep 0.5
+    o_i=$((o_i + 1))
+done
+cp "$SBX/stop.sh.saved" "$INST/stop.sh"
+cp "$SBX/orphan.log" "$SBX/last.log"
+check "the orphaned run ends without moving current or starting an agent" "run_gone '$ORPHAN' && grep -q 'another run holds the installation' '$SBX/last.log' && [ \"\$(live_version)\" = 1.45.2 ] && [ -z \"\$(agent_pids)\" ] && grep -q '^phase=switching' '$INST/updater/journal'"
+check "the other run's lock is untouched" "[ \"\$(readlink '$INST/updater.lock' | cut -d: -f1)\" = '$OTHER' ]"
+kill "$OTHER" 2> /dev/null
+rm -f "$INST/updater.lock"
+run_updater
+rc=$?
+check "the next run closes the switch as interrupted and starts 1.45.2, one agent" "[ $rc -eq 0 ] && live_is 1.45.2 && [ \"\$(status_of last_reason)\" = interrupted ] && ! grep -q '^finished=0' '$INST/updater/journal'"
+
+echo "=== a manual update through the installer ==="
+publish_latest 1.46.0
+run_installer fivenines_update_user.sh
+rc=$?
+check "fivenines_update_user.sh installs 1.46.0 through the updater, one agent" "[ $rc -eq 0 ] && live_is 1.46.0 && [ \"\$(status_of last_result)\" = installed ]"
+check "it keeps the config directory start.sh exports" "grep -qxF 'export CONFIG_DIR=\"$CFG\"' '$INST/start.sh'"
+publish_latest 1.30.1
+run_installer fivenines_update_user.sh
+rc=$?
+check "an older signed release is refused by the installer, nothing changed" "[ $rc -ne 0 ] && grep -q 'older release' '$SBX/last.log' && live_is 1.46.0"
+publish_latest 1.46.0
+run_installer fivenines_update_user.sh --no-auto-update
+check "--no-auto-update turns the updater off" "grep -qx 'enabled=0' '$INST/updater.conf' && live_is 1.46.0"
+
+echo "=== the uninstaller ==="
+# An updater run by hand from the install directory (its command line
+# names the script without a directory) holds the lock: the uninstaller
+# ends it as the updater, never mistaking it for an installer.
+mkdir -p "$SBX/by_hand"
+printf 'sleep 600\n' > "$SBX/by_hand/fivenines_updater.sh"
+(cd "$SBX/by_hand" && exec setsid sh fivenines_updater.sh --once) < /dev/null > /dev/null 2>&1 &
+BY_HAND=$!
+sleep 1
+ln -s "$BY_HAND:$(sed 's/.*) //' "/proc/$BY_HAND/stat" | cut -d' ' -f20)" "$INST/updater.lock"
+printf 'y\n' > "$SBX/yes"
+un=$(installer fivenines_uninstall_user.sh)
+timeout 120 sh "$un" < "$SBX/yes" > "$SBX/last.log" 2>&1
+check "the uninstaller ends an updater run by hand" "! kill -0 '$BY_HAND' 2> /dev/null && grep -q 'Stopping the automatic updater' '$SBX/last.log'"
+check "the uninstaller stops the agent and removes the installation" "[ -z \"\$(agent_pids)\" ] && [ ! -e '$INST' ] && [ ! -e '$CFG' ]"
+
+echo "=== an existing user installation, moved to the releases layout ==="
+# The layout before the user updater, as fivenines_setup_user.sh made it.
+mkdir -p "$INST" "$CFG"
+printf 'test-token-0123456789' > "$CFG/TOKEN"
+tar -xzf "$MIRROR/r2/v1.30.0/$BIN.tar.gz" -C "$INST"
+printf '1.30.0\n' > "$INST/release_version"
+cat > "$INST/start.sh" << EOF
+#!/bin/bash
+# Start the Fivenines agent
+export CONFIG_DIR="$CFG"
+cd "$INST"
+nohup "$INST/$BIN/$BIN" >> "$INST/agent.log" 2>&1 &
+echo \$! > "$INST/agent.pid"
+echo "Agent started (PID: \$(cat "$INST/agent.pid"))"
+EOF
+chmod +x "$INST/start.sh"
+sh "$INST/start.sh" > /dev/null 2>&1
+check "the old layout's agent runs" "[ \"\$(running_version)\" = 1.30.0 ]"
+publish_latest 1.31.0
+# A regular file at current (the name start.sh runs since the user updater)
+# is refused by both installers before anything changes.
+printf 'not the agent\n' > "$INST/current"
+cp "$INST/start.sh" "$SBX/start.sh.before"
+PIDS_BEFORE=$(agent_pids)
+run_installer fivenines_setup_user.sh test-token-0123456789
+rc=$?
+check "the setup refuses a current that is not a link, start.sh and the agent untouched" \
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ -n '$PIDS_BEFORE' ] && [ \"\$(agent_pids)\" = '$PIDS_BEFORE' ]"
+run_installer fivenines_update_user.sh
+rc=$?
+check "the update refuses it too, the agent still running" \
+    "[ $rc -ne 0 ] && grep -q 'current is not a link' '$SBX/last.log' && cmp -s '$SBX/start.sh.before' '$INST/start.sh' && [ -n '$PIDS_BEFORE' ] && [ \"\$(agent_pids)\" = '$PIDS_BEFORE' ]"
+rm -f "$INST/current"
+run_installer fivenines_update_user.sh
+rc=$?
+check "the update moves it to releases/ + current, one agent on 1.31.0" "[ $rc -eq 0 ] && live_is 1.31.0 && [ \"\$(status_of last_from)\" = 1.30.0 ]"
+check "start.sh runs current now, with the same config directory" "grep -qF 'nohup \"$INST/current\"' '$INST/start.sh' && grep -qxF 'export CONFIG_DIR=\"$CFG\"' '$INST/start.sh'"
+check "the old tree is removed once the release is committed" "[ ! -e '$INST/$BIN' ]"
+check "the updater is on by default after the move" "grep -qx 'enabled=1' '$INST/updater.conf'"
+request 1.32.0
+run_updater
+check "the moved installation updates itself" "live_is 1.32.0"
+
+echo "=== a release without the updater ==="
+publish_latest 1.47.0
+run_installer fivenines_update_user.sh
+rc=$?
+check "installed as before, current pointing at its tree, one agent" "[ $rc -eq 0 ] && [ \"\$(readlink '$INST/current')\" = '$INST/$BIN/$BIN' ] && [ \"\$(running_version)\" = 1.47.0 ]"
+
+echo "=== a first install with --no-auto-update ==="
+timeout 120 sh "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
+publish_latest 1.30.0
+run_installer fivenines_setup_user.sh --no-auto-update test-token-0123456789
+rc=$?
+check "installed with automatic updates off" "[ $rc -eq 0 ] && live_is 1.30.0 && grep -qx 'enabled=0' '$INST/updater.conf'"
+request 1.30.1
+run_updater
+check "a request waits" "live_is 1.30.0"
+timeout 120 sh "$(installer fivenines_uninstall_user.sh)" < "$SBX/yes" > "$SBX/last.log" 2>&1
+
+echo "=== the installers read a journal as the agent does ==="
+# This image's own sed, tr and wc (BusyBox on Alpine) against the agent's
+# rule: over 4096 bytes or not ASCII is open, a NUL is a character.
+sed -n '/^updater_left_work()/,/^}/p' "$SRC/fivenines_update_user.sh" > "$SBX/ulw.sh"
+mkdir -p "$SBX/ulw/updater"
+ln -sfn /nowhere "$SBX/ulw/current"
+ulw_case() {
+    printf '%b' "$1" > "$SBX/ulw/updater/journal"
+    (
+        INSTALL_DIR="$SBX/ulw"
+        # shellcheck source=/dev/null
+        . "$SBX/ulw.sh"
+        if updater_left_work /nowhere; then echo open; else echo closed; fi
+    )
+}
+# The checks are eval'd: their $ are expanded there.
+# shellcheck disable=SC2016
+{
+    check "a finished journal is closed" '[ "$(ulw_case "phase=committed\nfinished=1\n")" = closed ]'
+    check "a journal over 4096 bytes is open" '[ "$(ulw_case "phase=closed\n$(printf %04100d 0)\n")" = open ]'
+    check "a journal holding a byte past ASCII is open" '[ "$(ulw_case "phase=closed\nreason=\0351\n")" = open ]'
+    check "finished=1 followed by a NUL is open" '[ "$(ulw_case "phase=committed\nfinished=1\0000\n")" = open ]'
+    check "a NUL in another line leaves it closed" '[ "$(ulw_case "reason=a\0000b\nphase=committed\nfinished=1\n")" = closed ]'
+    check "a NUL never ends a line" '[ "$(ulw_case "phase=committed\nreason=a\0000finished=1\nfinished=0\n")" = open ]'
+    check "a carriage return ends a line" '[ "$(ulw_case "phase=committed\rfinished=1\n")" = closed ]'
+}
+
+echo ""
+echo "passed: $PASS, failed: $FAIL"
+[ "$FAIL" -eq 0 ]

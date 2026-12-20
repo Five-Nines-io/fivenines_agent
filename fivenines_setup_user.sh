@@ -3,8 +3,13 @@
 # Fivenines Agent User-Level Setup Script
 # For environments without root access (shared hosting, managed VPS, etc.)
 #
-# Usage: bash fivenines_setup_user.sh YOUR_TOKEN
-#        bash fivenines_setup_user.sh --from-system
+# Usage: bash fivenines_setup_user.sh [--no-auto-update] YOUR_TOKEN
+#        bash fivenines_setup_user.sh [--no-auto-update] --from-system
+#
+#   --no-auto-update  Install the user updater with automatic updates off (the
+#                  local veto, <install dir>/updater.conf; on by default).
+#                  fivenines_updater.sh --enable in the install directory turns
+#                  them on, --disable off.
 #
 #   --from-system  Move this host's system installation (fivenines_setup.sh) to a
 #                  user-level installation for the user running this script. The
@@ -44,6 +49,7 @@ R2_BASE_URL="https://releases.fivenines.io/latest"
 GITHUB_RELEASES_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download"
 
 INSTALL_DIR="${FIVENINES_INSTALL_DIR:-$HOME/.local/fivenines}"
+# pregate-literal: CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}" the default, unchanged (start.sh exports the value)
 CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 LOG_FILE="$INSTALL_DIR/agent.log"
 # Never inherited from the environment: ensure_work_dir creates it.
@@ -64,6 +70,10 @@ MANIFEST_SOURCE=""
 AGENT_RELEASE_VERSION=""
 CREATED_USER_INSTALL_TOP=""
 CREATED_USER_CONFIG_TOP=""
+# Never inherited either: the installation's lock once this run holds it
+# (acquire_user_lock), and the tarball download_agent verified.
+USER_LOCK=""
+AGENT_TARBALL=""
 
 # Colors for output
 RED='\033[0;31m'
@@ -855,6 +865,7 @@ save_token() {
 # password again, and the exit never waits for one (the lock is then taken
 # over as stale by the next run, and /tmp is cleaned at boot).
 cleanup_on_exit() {
+    release_user_lock
     if [ -n "${ROOT_STAGE:-}" ]; then
         # shellcheck disable=SC2016
         sudo -n sh -c 'rm -rf -- "$1"' sh "$ROOT_STAGE" > /dev/null 2>&1 || true
@@ -921,24 +932,73 @@ download_agent() {
         exit_with_error "Refusing to replace the system installation with an older release. Nothing was changed."
     fi
 
+    # Installed only once start.sh is written (install_agent_files): the
+    # updater reads the installation's config directory there.
+    AGENT_TARBALL="$tarball_path"
+    print_success "Agent verified"
+
+    echo ""
+}
+
+# Install the verified tarball: through the updater it carries (unpacked in
+# releases/, checked as this user, current pointed at it, recorded), else,
+# for a release or a build without one, unpacked here as before, current
+# pointing at it. Neither starts the agent (start_agent).
+install_agent_files() {
+    iaf_rc=0
+    install_user_updater_files "$AGENT_TARBALL" "$AUTO_UPDATE" || iaf_rc=$?
+    if [ "$iaf_rc" -eq 1 ]; then
+        exit_with_error "Could not install the updater. Any existing installation is untouched."
+    fi
+    if [ "$iaf_rc" -eq 0 ]; then
+        iaf_current=$(readlink "$INSTALL_DIR/current" 2> /dev/null) || iaf_current=""
+        if ! run_user_updater "$AGENT_TARBALL" no-service; then
+            if updater_left_work "$iaf_current"; then
+                exit_with_error "The installation did not finish (see the updater's messages above): re-run this script, or the updater finishes it when the agent next starts."
+            fi
+            restore_user_updater_files
+            exit_with_error "The updater could not install the agent (see its messages above). Any existing installation is untouched."
+        fi
+        rm -f "$AGENT_TARBALL" 2>/dev/null || true
+        print_success "Agent installed in $INSTALL_DIR/releases (automatic updates: $(auto_update_word))"
+        echo ""
+        return 0
+    fi
+
+    # current must be a link point_current can move: checked before the
+    # previous tree goes.
+    if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
+        exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Any existing installation is untouched."
+    fi
     # Remove the old installation only once the replacement has been verified,
     # so a rejected tarball cannot leave the user with no agent at all.
     if [ -d "$INSTALL_DIR/$BINARY_NAME" ]; then
         rm -rf "${INSTALL_DIR:?}/${BINARY_NAME:?}"
     fi
 
-    tar -xzf "$tarball_path" -C "$INSTALL_DIR" || exit_with_error "Failed to extract agent"
+    tar -xzf "$AGENT_TARBALL" -C "$INSTALL_DIR" || exit_with_error "Failed to extract agent"
     print_success "Extracted to $INSTALL_DIR"
 
-    rm -f "$tarball_path" 2>/dev/null || true
+    rm -f "$AGENT_TARBALL" 2>/dev/null || true
 
     # Make executable
     chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
+    point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
+        || exit_with_error "Could not point $INSTALL_DIR/current at the agent."
     record_release_version "$INSTALL_DIR/release_version" \
         || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
     print_success "Agent installed"
 
     echo ""
+}
+
+# What updater.conf says, for the messages.
+auto_update_word() {
+    if grep -qx 'enabled=0' "$INSTALL_DIR/updater.conf" 2> /dev/null; then
+        printf 'off'
+    else
+        printf 'on'
+    fi
 }
 
 test_connectivity() {
@@ -970,8 +1030,11 @@ test_connectivity() {
 # agent's own path (start.sh runs it by that path), so neither another user's
 # agent nor a shell or a tail -f that merely names a file in that directory
 # ever matches, with the regex characters a path may hold (/home/a+b) escaped.
+# $2, what follows the directory: the agent tree of the layout before the
+# user updater (the default), current$ (the link start.sh runs since), or
+# releases/ (a release run by its own path).
 agent_pattern() {
-    printf '^%s/fivenines-agent-' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    printf '^%s/%s' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')" "${2:-fivenines-agent-}"
 }
 
 # stop.sh, status.sh, logs.sh and refresh.sh. They find the agent two ways:
@@ -997,8 +1060,10 @@ write_control_scripts() {
     control_dir="'$(printf '%s' "$INSTALL_DIR" | sed "s/'/'\\\\''/g")'"
     control_log="'$(printf '%s' "$INSTALL_DIR/agent.log" | sed "s/'/'\\\\''/g")'"
     control_pattern="'$(agent_pattern "$INSTALL_DIR" | sed "s/'/'\\\\''/g")'"
+    control_current="'$(agent_pattern "$INSTALL_DIR" 'current$' | sed "s/'/'\\\\''/g")'"
+    control_releases="'$(agent_pattern "$INSTALL_DIR" releases/ | sed "s/'/'\\\\''/g")'"
     control_find=$(cat << EOF
-PIDS=\$(pgrep -f $control_pattern 2>/dev/null)
+PIDS=\$(pgrep -f $control_pattern 2>/dev/null; pgrep -f $control_current 2>/dev/null; pgrep -f $control_releases 2>/dev/null)
 AGENT_PID=\$(cat $control_dir/agent.pid 2>/dev/null)
 case "\$AGENT_PID" in
     ''|*[!0-9]*) ;;
@@ -1007,7 +1072,8 @@ case "\$AGENT_PID" in
         AGENT_HOME=\$(cd $control_dir 2>/dev/null && pwd -P)
         if [ -n "\$AGENT_EXE" ] && [ -n "\$AGENT_HOME" ]; then
             case "\$AGENT_EXE" in
-                "\$AGENT_HOME"/fivenines-agent-*/fivenines-agent-*) PIDS="\$PIDS \$AGENT_PID" ;;
+                "\$AGENT_HOME"/fivenines-agent-*/fivenines-agent-* | "\$AGENT_HOME"/releases/*/fivenines-agent-*/fivenines-agent-*)
+                    PIDS="\$PIDS \$AGENT_PID" ;;
             esac
         fi
         ;;
@@ -1095,17 +1161,8 @@ start_spellings() {
 create_run_script() {
     echo "Creating helper scripts..."
 
-    # Create start script
-    cat > "$INSTALL_DIR/start.sh" << EOF
-#!/bin/bash
-# Start the Fivenines agent
-export CONFIG_DIR="$CONFIG_DIR"
-cd "$INSTALL_DIR"
-nohup "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" >> "$LOG_FILE" 2>&1 &
-echo \$! > "$INSTALL_DIR/agent.pid"
-echo "Agent started (PID: \$(cat "$INSTALL_DIR/agent.pid"))"
-EOF
-    chmod +x "$INSTALL_DIR/start.sh"
+    # The start script runs current (write_start_script).
+    write_start_script || exit_with_error "Could not write $INSTALL_DIR/start.sh"
     print_success "Created start.sh"
 
     write_control_scripts
@@ -1125,15 +1182,461 @@ agent_started() {
     esac
     started_exe=$(readlink -f "/proc/$started_pid/exe" 2> /dev/null) || return 1
     [ -n "$started_exe" ] \
-        && [ "$started_exe" = "$(readlink -f "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" 2> /dev/null)" ]
+        && [ "$started_exe" = "$(readlink -f "$INSTALL_DIR/current" 2> /dev/null)" ]
+}
+
+# ---------------------------------------------------------------------------
+# The user updater: fivenines_updater.sh in user mode, installed beside
+# start.sh from the agent tarball (<binary>/updater/, covered by its
+# signature), which unpacks each release into <install>/releases/ and points
+# <install>/current, the link start.sh runs, at it. The agent starts it when
+# the server asks for another version; these installers hand it the tarball
+# they verified (--install-tarball). Identical in fivenines_setup_user.sh and
+# fivenines_update_user.sh (ci/build-scripts.sh).
+
+# The PIDs of this user's processes that run an agent binary of the
+# installation in $1: <install>/releases/<dir>/<binary>/<binary>, or the
+# layout before the user updater, <install>/<binary>/<binary> (an update's
+# <binary>.old included), each one directory deep, by /proc/PID/exe as the
+# kernel writes it (no link in it, " (deleted)" once replaced) under $1
+# resolved. Never by a command line, which any process can make look like
+# the agent's. A process started under another group (newgrp, sg) hides its
+# exe link from its own user: for one named like the agent (comm: the
+# binary's name, or current, the link start.sh runs) its command line's
+# first word stands in, resolved, its owner checked again after the read.
+# Identical in the user installers and the updater (ci/build-scripts.sh).
+# test -O: dash, bash and BusyBox ash all have it.
+# shellcheck disable=SC3067
+installation_agents() {
+    ia_home=$(cd "$1" 2> /dev/null && pwd -P) || return 0
+    for ia_proc in /proc/[0-9]*; do
+        [ -O "$ia_proc" ] || continue
+        if ! ia_exe=$(readlink "${ia_proc}/exe" 2> /dev/null); then
+            case "$(cat "${ia_proc}/comm" 2> /dev/null)" in
+                fivenines-agent | current) ;;
+                *) continue ;;
+            esac
+            ia_arg0=$(tr '\000' '\n' 2> /dev/null < "${ia_proc}/cmdline" | head -n 1)
+            case "$ia_arg0" in
+                /*/*) ;;
+                *) continue ;;
+            esac
+            ia_exe=$(readlink -f "$ia_arg0" 2> /dev/null) || continue
+            [ -O "$ia_proc" ] || continue
+        fi
+        is_installation_exe "$ia_home" "${ia_exe% (deleted)}" || continue
+        printf '%s\n' "${ia_proc#/proc/}"
+    done
+}
+
+# Whether $2, a binary's resolved path, is an agent binary of the
+# installation in $1 (resolved): <install>/releases/<dir>/<binary>/<binary>
+# or <install>/<binary>/<binary>, each one directory deep, so an
+# installation nested in this one, or a sibling sharing its prefix, is not.
+# A live tree an installer's re-install renamed to
+# releases/.replaced-*/tree still runs its agent until the restart.
+is_installation_exe() {
+    iie_rel=${2#"$1"/}
+    [ -n "$1" ] && [ "$iie_rel" != "$2" ] || return 1
+    case "$iie_rel" in
+        # A case * matches a slash too: the depth is checked first.
+        releases/*/*/*/*/*) return 1 ;;
+        releases/.replaced-*/tree/fivenines-agent-*/fivenines-agent-*) return 0 ;;
+        releases/*/*/*/*) return 1 ;;
+        releases/*/fivenines-agent-*/fivenines-agent-*) return 0 ;;
+        */*/*) return 1 ;;
+        fivenines-agent-*/fivenines-agent-*) return 0 ;;
+    esac
+    return 1
+}
+
+# The lock a user installation's updater and its installers share: a link
+# at $1/updater.lock whose target is the holder's PID and start time, made
+# in one step by ln. One whose holder is gone (another process, or none,
+# has that PID now) is taken over once, under a second link made the same
+# way (.takeover), only while the lock still names that holder. Prints the
+# lock's path (exit 0), or its holder's PID and the path (exit 1). Identical
+# in the updater and the user installers (ci/build-scripts.sh).
+user_lock_script() {
+    cat << 'USER_LOCK_EOF'
+lock_path="$1/updater.lock"
+lock_start() {
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+}
+lock_me="$2:$(lock_start "$2")"
+case "$lock_me" in
+    *:)
+        printf 'unknown %s\n' "$lock_path"
+        exit 1
+        ;;
+esac
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_holder=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_holder" in
+        "")
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9:]* | :* | *: | *:*:*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] \
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
+                if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                    if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
+                        if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                            rm -f "$lock_path"
+                        fi
+                        rm -f "$lock_path.takeover"
+                    fi
+                    continue
+                fi
+            fi
+            ;;
+    esac
+    lock_pid=${lock_holder%%:*}
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+USER_LOCK_EOF
+}
+
+# User mode: stop the installation's agent, stop.sh first, and wait (60
+# seconds) for every one of its processes to exit (an agent holds agent.lock
+# for its whole life, and may first finish a synchronous send), then kill
+# what still runs, as systemd does after its stop timeout. Non-zero when one
+# is still there (stuck in the kernel: the next agent waits for its lock).
+stop_installation_agents() {
+    sia_pids=$(installation_agents "$INSTALL_DIR" | tr '\n' ' ')
+    if [ -f "$INSTALL_DIR/stop.sh" ]; then
+        sh "$INSTALL_DIR/stop.sh" > /dev/null 2>&1 < /dev/null || true
+    fi
+    for sia_pid in $sia_pids; do
+        kill -TERM "$sia_pid" 2> /dev/null || true
+    done
+    sia_waited=0
+    while [ -n "$(installation_agents "$INSTALL_DIR")" ] && [ "$sia_waited" -lt 60 ]; do
+        sleep 1
+        sia_waited=$((sia_waited + 1))
+    done
+    sia_left=$(installation_agents "$INSTALL_DIR" | tr '\n' ' ')
+    [ -n "$sia_left" ] || return 0
+    print_warning "The agent did not exit within 60 seconds: killed (PID: ${sia_left% })"
+    for sia_pid in $sia_left; do
+        kill -KILL "$sia_pid" 2> /dev/null || true
+    done
+    sia_waited=0
+    while [ -n "$(installation_agents "$INSTALL_DIR")" ] && [ "$sia_waited" -lt 10 ]; do
+        sleep 1
+        sia_waited=$((sia_waited + 1))
+    done
+    [ -z "$(installation_agents "$INSTALL_DIR")" ]
+}
+
+# The installation's lock (user_lock_script), taken before anything of the
+# installation changes: one installer, or the updater the agent started, at
+# a time. Released on exit (release_user_lock).
+acquire_user_lock() {
+    aul_rc=0
+    aul_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || aul_rc=$?
+    aul_out=$(printf '%s\n' "$aul_out" | tail -n 1)
+    if [ "$aul_rc" -ne 0 ]; then
+        case "$aul_out" in
+            [0-9]*" /"*)
+                exit_with_error "Another fivenines installer, or the automatic updater, works on this installation (PID ${aul_out%% *}): wait for it to end and re-run. If none runs, remove ${aul_out#* } (and ${aul_out#* }.takeover, if there is one)."
+                ;;
+            *)
+                exit_with_error "Could not take the installation's lock ${aul_out##* }: something other than a lock is there. Remove it and re-run."
+                ;;
+        esac
+    fi
+    USER_LOCK="$aul_out"
+}
+
+release_user_lock() {
+    if [ -n "${USER_LOCK:-}" ] \
+        && [ "$(readlink "$USER_LOCK" 2> /dev/null)" = "$$:$(sed 's/.*) //' "/proc/$$/stat" 2> /dev/null | cut -d' ' -f20)" ]; then
+        rm -f "$USER_LOCK"
+    fi
+}
+
+# start.sh: runs <install>/current, the link the updater moves (or, without
+# the updater, the tree these installers unpack), with the installation's
+# config directory. Written through a temp file renamed into place: the
+# updater may run it meanwhile.
+write_start_script() {
+    wss_tmp="$INSTALL_DIR/start.sh.fivenines-new"
+    rm -f "$wss_tmp"
+    cat > "$wss_tmp" << WSS_EOF
+#!/bin/bash
+# Start the Fivenines agent: the release $INSTALL_DIR/current points at.
+export CONFIG_DIR="$CONFIG_DIR"
+cd "$INSTALL_DIR"
+nohup "$INSTALL_DIR/current" >> "$LOG_FILE" 2>&1 &
+echo \$! > "$INSTALL_DIR/agent.pid"
+echo "Agent started (PID: \$(cat "$INSTALL_DIR/agent.pid"))"
+WSS_EOF
+    if ! chmod +x "$wss_tmp" || ! mv -f "$wss_tmp" "$INSTALL_DIR/start.sh"; then
+        rm -f "$wss_tmp"
+        return 1
+    fi
+}
+
+# Point <install>/current at $1, atomically: a link at a temp name, renamed
+# over (BusyBox's mv has no -T: a link is replaced as itself, never moved
+# into the directory it names, which current must not be).
+point_current() {
+    pc_tmp="$INSTALL_DIR/current.fivenines-new"
+    rm -f "$pc_tmp"
+    ln -s "$1" "$pc_tmp" || return 1
+    if mv -T "$pc_tmp" "$INSTALL_DIR/current" 2> /dev/null; then
+        return 0
+    fi
+    if [ -d "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
+        rm -f "$pc_tmp"
+        return 1
+    fi
+    if [ -L "$INSTALL_DIR/current" ]; then
+        rm -f "$INSTALL_DIR/current"
+    fi
+    mv -f "$pc_tmp" "$INSTALL_DIR/current"
+}
+
+# The version of the active user updater, as the one a committed release
+# installed recorded it.
+active_user_updater_version() {
+    sed -n 's/^version=//p' "$INSTALL_DIR/updater/updater_version" 2> /dev/null | head -n 1
+}
+
+# Whether $1 is a directory the user updater made: it holds the marker
+# file the updater writes in releases/ and updater/ (claim_user_dir). The
+# two are removed whole only then, never a directory of the user's own
+# that shares the name (an install directory of $HOME/bin).
+updater_made() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.fivenines-updater" ] && [ ! -L "$1/.fivenines-updater" ]
+}
+
+# Install the updater $1 (the agent tarball) carries as
+# <install>/fivenines_updater.sh, the local veto ($2: 1 on in a new
+# configuration, 0 off, --no-auto-update) and, for an installation of the
+# layout before it, <install>/current pointing at its tree. 2, having
+# changed nothing but the veto: the updater cannot run here (a tarball
+# without one, a release before it or a custom build; a host without the
+# tools it needs; a path of the installation of another type than it
+# makes), and the installer installs the tree itself, as before. The
+# updater it replaces is kept in the work directory (restore_user_updater_files).
+install_user_updater_files() {
+    iuu_tarball="$1"
+    iuu_auto="$2"
+    IUU_PLACED=0
+    iuu_conf="$INSTALL_DIR/updater.conf"
+    if [ -L "$iuu_conf" ] || { [ -e "$iuu_conf" ] && [ ! -f "$iuu_conf" ]; }; then
+        print_warning "$iuu_conf is not a regular file: installing without automatic updates."
+        return 2
+    fi
+    # The local veto first: --no-auto-update turns an installed updater
+    # off whatever follows.
+    iuu_enabled=""
+    if [ "$iuu_auto" = "0" ]; then
+        iuu_enabled=0
+    elif [ ! -e "$iuu_conf" ]; then
+        iuu_enabled=1
+    fi
+    if [ -n "$iuu_enabled" ]; then
+        rm -f "$iuu_conf.fivenines-new"
+        if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuu_enabled" > "$iuu_conf.fivenines-new" \
+            || ! chmod 644 "$iuu_conf.fivenines-new" || ! mv -f "$iuu_conf.fivenines-new" "$iuu_conf"; then
+            rm -f "$iuu_conf.fivenines-new"
+            print_error "Could not write $iuu_conf."
+            return 1
+        fi
+    fi
+    for iuu_tool in find timeout stat readlink awk gzip tar sed grep cut; do
+        if ! command -v "$iuu_tool" > /dev/null 2>&1; then
+            print_warning "No $iuu_tool on this host: installing without automatic updates."
+            return 2
+        fi
+    done
+    if ! tar -tzf "$iuu_tarball" 2> /dev/null | grep -qx "${BINARY_NAME}/updater/fivenines_updater.sh"; then
+        return 2
+    fi
+    # start.sh carries the config directory between double quotes, which
+    # the updater reads back: a path that cannot be written there as is.
+    case "$CONFIG_DIR$INSTALL_DIR" in
+        *'"'* | *'$'* | *'`'* | *\\*)
+            print_warning "The install or config directory holds a quote, a dollar sign or a backslash: installing without automatic updates."
+            return 2
+            ;;
+    esac
+    if { [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; } \
+        || [ -L "$INSTALL_DIR/releases" ] || { [ -e "$INSTALL_DIR/releases" ] && ! updater_made "$INSTALL_DIR/releases"; } \
+        || [ -L "$INSTALL_DIR/updater" ] || { [ -e "$INSTALL_DIR/updater" ] && ! updater_made "$INSTALL_DIR/updater"; } \
+        || [ -L "$INSTALL_DIR/fivenines_updater.sh" ] \
+        || { [ -e "$INSTALL_DIR/fivenines_updater.sh" ] && [ ! -f "$INSTALL_DIR/fivenines_updater.sh" ]; }; then
+        print_warning "$INSTALL_DIR/current, releases, updater or fivenines_updater.sh is not what the updater makes there: installing without automatic updates."
+        return 2
+    fi
+    iuu_src="$WORK_DIR/updater-files"
+    rm -rf "$iuu_src"
+    mkdir "$iuu_src" || return 1
+    if ! tar -xzf "$iuu_tarball" -C "$iuu_src" "${BINARY_NAME}/updater/fivenines_updater.sh" 2> /dev/null \
+        || [ ! -f "$iuu_src/${BINARY_NAME}/updater/fivenines_updater.sh" ] \
+        || [ -L "$iuu_src/${BINARY_NAME}/updater/fivenines_updater.sh" ]; then
+        print_error "Could not unpack the updater from the agent tarball."
+        return 1
+    fi
+    iuu_saved="$WORK_DIR/updater-previous"
+    rm -f "$iuu_saved"
+    # Never an older updater than the active one (the one a committed
+    # release installed): a manual install of an older release keeps it.
+    # The release's version is the tarball's (AGENT_RELEASE_VERSION, known
+    # only when it verified against the signed manifest).
+    iuu_active=$(active_user_updater_version)
+    if [ -f "$INSTALL_DIR/fivenines_updater.sh" ] && is_release_version "$iuu_active" \
+        && is_release_version "${AGENT_RELEASE_VERSION:-}" \
+        && release_version_older "$AGENT_RELEASE_VERSION" "$iuu_active"; then
+        print_warning "The active updater ($iuu_active) is newer than this release's ($AGENT_RELEASE_VERSION): kept."
+    else
+        if [ -f "$INSTALL_DIR/fivenines_updater.sh" ] && ! cp "$INSTALL_DIR/fivenines_updater.sh" "$iuu_saved"; then
+            print_error "Could not keep a copy of $INSTALL_DIR/fivenines_updater.sh."
+            return 1
+        fi
+        rm -f "$INSTALL_DIR/fivenines_updater.sh.fivenines-new"
+        if ! cp "$iuu_src/${BINARY_NAME}/updater/fivenines_updater.sh" "$INSTALL_DIR/fivenines_updater.sh.fivenines-new" \
+            || ! chmod 755 "$INSTALL_DIR/fivenines_updater.sh.fivenines-new" \
+            || ! mv -f "$INSTALL_DIR/fivenines_updater.sh.fivenines-new" "$INSTALL_DIR/fivenines_updater.sh"; then
+            rm -f "$INSTALL_DIR/fivenines_updater.sh.fivenines-new"
+            print_error "Could not install $INSTALL_DIR/fivenines_updater.sh."
+            return 1
+        fi
+        IUU_PLACED=1
+    fi
+    # The layout before the updater (<install>/<binary>/<binary>, which the
+    # running agent runs): current points at it, so the updater has the
+    # version it switches from, and rolls back to.
+    if [ ! -L "$INSTALL_DIR/current" ] && [ -f "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" ]; then
+        if ! point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"; then
+            print_error "Could not make $INSTALL_DIR/current."
+            restore_user_updater_files
+            return 1
+        fi
+    fi
+    return 0
+}
+
+# The updater install_user_updater_files replaced, back (the updater did not
+# install the release): the previous one, or none.
+restore_user_updater_files() {
+    if [ "${IUU_PLACED:-0}" != "1" ]; then
+        return 0
+    fi
+    if [ -f "$WORK_DIR/updater-previous" ]; then
+        mv -f "$WORK_DIR/updater-previous" "$INSTALL_DIR/fivenines_updater.sh" || true
+    else
+        rm -f "$INSTALL_DIR/fivenines_updater.sh"
+    fi
+    IUU_PLACED=0
+}
+
+# After a failed run_user_updater: did the updater leave work behind (its
+# journal open, a run killed mid-way, or current moved from $1, what it
+# read before)? The updater it installed must then finish that work, at
+# the agent's next start (UserUpdater), and stays: the previous one may not
+# read its journal. An unreadable journal counts as open, as the agent
+# reads it.
+updater_left_work() {
+    if [ "$(readlink "$INSTALL_DIR/current" 2> /dev/null)" != "$1" ]; then
+        return 0
+    fi
+    ulw_journal="$INSTALL_DIR/updater/journal"
+    if [ ! -e "$ulw_journal" ] && [ ! -L "$ulw_journal" ]; then
+        return 1
+    fi
+    # Not a regular file (a FIFO would hold grep), or unreadable: open.
+    if [ -L "$ulw_journal" ] || [ ! -f "$ulw_journal" ] || [ ! -r "$ulw_journal" ]; then
+        return 0
+    fi
+    # Read as the agent reads it (user_journal_open): over 4096 bytes
+    # (MAX_JOURNAL_BYTES) or not ASCII, open; lines split where Python's
+    # splitlines splits ASCII; a NUL kept as a character (the shell would
+    # drop it: "finished=1<NUL>" is not finished for either). sed, not
+    # grep, which reads a file holding a NUL as binary and prints no line.
+    # A read that fails counts as open.
+    ulw_size=$(wc -c < "$ulw_journal" 2> /dev/null) || return 0
+    [ "$ulw_size" -le 4096 ] 2> /dev/null || return 0
+    ulw_high=$(LC_ALL=C tr -d '\000-\177' < "$ulw_journal" 2> /dev/null) || return 0
+    [ -z "$ulw_high" ] || return 0
+    # One read, its status kept; the NUL made a character before sed sees
+    # it (BusyBox sed ends a line at a NUL).
+    # shellcheck disable=SC2020 # seven characters, one by one
+    ulw_text=$(LC_ALL=C tr '\000\r\013\014\034\035\036' '?\n\n\n\n\n\n' < "$ulw_journal" 2> /dev/null) \
+        || return 0
+    ulw_values=$(printf '%s\n' "$ulw_text" | LC_ALL=C sed -n -e '/^phase=/p' -e '/^finished=/p')
+    ulw_phase=$(printf '%s\n' "$ulw_values" | sed -n 's/^phase=//p' | head -n 1)
+    case "$ulw_phase" in
+        staged | switching | restarted | rolling_back) return 0 ;;
+        committed | rolled_back)
+            [ "$(printf '%s\n' "$ulw_values" | sed -n 's/^finished=//p' | head -n 1)" != "1" ]
+            return
+            ;;
+    esac
+    return 1
+}
+
+# Hand the verified tarball $1 to the updater, which unpacks it into
+# releases/, checks it (--version, --check-imports, as this user) and points
+# current at it. $2 no-service: the caller starts the agent (setup, and the
+# test mode); otherwise the updater stops the running agent and starts the
+# new one, rolling back should it not run. The installation's lock is this
+# run's (--lock-held, checked against the caller's PID).
+run_user_updater() {
+    ruu_tarball="$1"
+    ruu_service="$2"
+    set -- --install-tarball "$ruu_tarball" --lock-held
+    if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
+        set -- "$@" --version "$AGENT_RELEASE_VERSION"
+    fi
+    if [ "$ruu_service" = "no-service" ]; then
+        set -- "$@" --no-service
+    fi
+    sh "$INSTALL_DIR/fivenines_updater.sh" "$@"
 }
 
 # Non-zero when the agent is not running two seconds after start.sh: a plain
 # install only warns, --from-system fails (#315).
 start_agent() {
+    # A re-run over a running installation: its agent first, so the one
+    # start.sh starts never waits for the previous one's agent.lock.
+    if [ -n "$(installation_agents "$INSTALL_DIR")" ]; then
+        echo "Stopping the running agent..."
+        stop_installation_agents || print_warning "The previous agent did not exit; the new one waits for it"
+    fi
     echo "Starting agent..."
 
-    "$INSTALL_DIR/start.sh"
+    # Its content is POSIX: through sh, a host without bash (BusyBox) runs it.
+    sh "$INSTALL_DIR/start.sh"
 
     # Wait a moment and check if it's running
     sleep 2
@@ -1268,7 +1771,7 @@ SYSTEM_CONFIG_DIR="/etc/fivenines_agent"
 # What a user-level installation's directory holds (fivenines_setup.sh
 # removes the same after --from-user; ci/build-scripts.sh keeps the lines
 # equal): what check_agent_runs takes back when the agent cannot run here.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 
 # as_root SCRIPT [ARG...]: run SCRIPT with sh through sudo, with the ARGs as
 # $1, $2... They are never pasted into SCRIPT, so a path is never parsed as
@@ -1626,14 +2129,23 @@ abort_system_takeover() {
 # and a run that read as a success while the host no longer reported.
 # --version exits before the agent module is imported.
 check_agent_runs() {
-    if "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" --version > /dev/null 2>&1; then
+    if "$INSTALL_DIR/current" --version > /dev/null 2>&1; then
         return 0
     fi
     # Nothing of this installation can run here: what this run wrote of it
     # (the agent, the control scripts create_run_script wrote, never the
     # agent.pid and agent.log only an agent writes) goes, and each directory
     # it made, once empty, so a re-run elsewhere leaves nothing behind here.
+    # The destination held no installation (preflight_system_takeover): the
+    # releases and the updater's state are this run's too.
     rm -rf -- "${INSTALL_DIR:?}/${BINARY_NAME:?}"
+    for car_dir in "${INSTALL_DIR:?}/releases" "${INSTALL_DIR:?}/updater"; do
+        if updater_made "$car_dir"; then
+            rm -rf -- "$car_dir"
+        fi
+    done
+    release_user_lock
+    USER_LOCK=""
     for install_file in $USER_INSTALL_FILES; do
         case "$install_file" in
             agent.pid | agent.log) continue ;;
@@ -1645,7 +2157,7 @@ check_agent_runs() {
     # A directory made for both (a parent they share, or a config directory
     # inside the install one) is empty only now.
     remove_made_dirs "$INSTALL_DIR" "$CREATED_USER_INSTALL_TOP"
-    exit_with_error "The agent extracted to $INSTALL_DIR/$BINARY_NAME does not run as $(id -un) (is that file system mounted noexec?), so the system installation was not changed. Install it in a directory where this user may run programs (FIVENINES_INSTALL_DIR), and re-run."
+    exit_with_error "The agent installed in $INSTALL_DIR does not run as $(id -un) (is that file system mounted noexec?), so the system installation was not changed. Install it in a directory where this user may run programs (FIVENINES_INSTALL_DIR), and re-run."
 }
 
 # Once this installation is in place (not started).
@@ -1832,8 +2344,8 @@ fi
 print_banner
 
 usage() {
-    echo "Usage: bash $0 YOUR_TOKEN"
-    echo "       bash $0 --from-system"
+    echo "Usage: bash $0 [--no-auto-update] YOUR_TOKEN"
+    echo "       bash $0 [--no-auto-update] --from-system"
     echo ""
     echo "Get your token from https://fivenines.io"
     exit 1
@@ -1843,10 +2355,12 @@ usage() {
 # token may itself start with a dash.
 TOKEN=""
 FROM_SYSTEM=0
+AUTO_UPDATE=1
 POSITIONAL_COUNT=0
 for arg in "$@"; do
     case "$arg" in
         --from-system) FROM_SYSTEM=1 ;;
+        --no-auto-update) AUTO_UPDATE=0 ;;
         *)
             POSITIONAL_COUNT=$((POSITIONAL_COUNT + 1))
             if [ "$POSITIONAL_COUNT" -eq 1 ]; then
@@ -1888,6 +2402,16 @@ else
     hint_system_installation
 fi
 create_directories
+# The installation's lock, before anything of it changes: one installer, or
+# the updater its agent started, at a time (released on exit).
+ensure_work_dir
+acquire_user_lock
+# current (the link start.sh runs since the user updater) of another type is
+# refused before anything changes: create_run_script rewrites start.sh to run
+# it.
+if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
+    exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Any existing installation is untouched."
+fi
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   test_connectivity
 else
@@ -1901,6 +2425,7 @@ if [ "$FROM_SYSTEM" != "1" ]; then
     save_token "$TOKEN"
 fi
 create_run_script
+install_agent_files
 if [ "$FROM_SYSTEM" = "1" ]; then
     check_agent_runs
     take_over_system_install

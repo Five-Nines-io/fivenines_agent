@@ -25,7 +25,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Cloning VMs or building golden images](#cloning-vms-or-building-golden-images)
   - [Verifying a release artifact](#verifying-a-release-artifact)
     ([build provenance](#build-provenance))
-- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation)) / [Remove](#remove) / [Debug](#debug)
+- [Update](#update) ([automatic updates](#automatic-updates-linux-system-installation), [user-level](#automatic-updates-linux-user-level-installation)) / [Remove](#remove) / [Debug](#debug)
 - [Permissions](#permissions)
 - [Security evidence](#security-evidence) (see also [SECURITY.md](SECURITY.md))
 - **Host and platform monitoring**
@@ -163,6 +163,10 @@ This installs to `~/.local/fivenines` and creates helper scripts:
 ~/.local/fivenines/logs.sh     # Follow log output
 ~/.local/fivenines/refresh.sh  # Refresh capabilities (after permission changes)
 ```
+
+It also installs the automatic updater (see
+[Automatic updates (Linux user-level installation)](#automatic-updates-linux-user-level-installation));
+pass `--no-auto-update` to install it turned off.
 
 To auto-start on reboot, add to crontab (`crontab -e`):
 ```
@@ -1013,8 +1017,37 @@ works with automatic updates off, and also retries a release that failed
 before. `fivenines_update.sh` installs through the updater too, so a
 manual update gets the same checks and the same rollback.
 
-User-level installations, UNRAID and Synology are not updated
-automatically yet. Windows has its own updater, below.
+UNRAID and Synology are not updated automatically yet. Windows has
+its own updater, below.
+
+### Automatic updates (Linux user-level installation)
+
+A user-level installation updates itself the same way, with no sudo: the
+installer puts the same updater script at `~/.local/fivenines/fivenines_updater.sh`,
+and the agent starts it itself, in the background, when the server asks for
+another release (and hourly while an update is pending). No cron entry or
+timer is added. The updater checks the release as above, as your user,
+unpacks it under `~/.local/fivenines/releases/`, stops the agent with
+`stop.sh`, points `~/.local/fivenines/current` (which `start.sh` runs) at
+the new release, starts it with `start.sh`, and judges it as above: if it
+crashes, or the fivenines API rejects what it sends, the previous release
+goes back. Its state and status are in `~/.local/fivenines/updater/`, its
+log in `~/.local/fivenines/updater.log`.
+
+To install with automatic updates turned off, pass `--no-auto-update` to
+`fivenines_setup_user.sh` or `fivenines_update_user.sh`. On an installed
+host, as your user:
+
+```bash
+sh ~/.local/fivenines/fivenines_updater.sh --disable   # or --enable
+sh ~/.local/fivenines/fivenines_updater.sh --status
+sh ~/.local/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
+```
+
+`--disable` writes `enabled=0` to `~/.local/fivenines/updater.conf`.
+`fivenines_update_user.sh` installs through the updater too. An installation
+made before the updater is moved to this layout by its next
+`fivenines_update_user.sh` run.
 
 ### User-Level Update (no sudo/root)
 
@@ -1104,13 +1137,16 @@ directory (with the agent's token) or the `fivenines` account.
 wget -T 3 -q -O fivenines_uninstall_user.sh https://releases.fivenines.io/latest/fivenines_uninstall_user.sh && bash fivenines_uninstall_user.sh
 ```
 
-It stops only the agent run from its own installation directory and removes
-only the crontab lines that start it (with its path written as is, or under
-`~/` or `$HOME/`). It removes only the files the installer and the agent write
-(the helper scripts, the agent, its log, `TOKEN`, `MACHINE_ID` and the other
-state files, `.env`), then each directory if nothing else is left in it: one
-that holds other files (`FIVENINES_INSTALL_DIR=$HOME/bin`) is kept, and the
-script says what it still holds. An installation made with
+It first ends an automatic update in progress (and refuses while an installer
+runs on the installation), then stops only the agent run from its own
+installation directory and removes only the crontab lines that start it (with
+its path written as is, or under `~/` or `$HOME/`). It removes only the files
+the installer, the updater and the agent write (the helper scripts, the agent
+and its `releases/`, the updater with its state in `updater/`, the logs,
+`TOKEN`, `MACHINE_ID` and the other state files, `.env`), then each
+directory if nothing else is left in it: one that holds other files
+(`FIVENINES_INSTALL_DIR=$HOME/bin`) is kept, and the script says what it still
+holds. An installation made with
 `FIVENINES_INSTALL_DIR` or `FIVENINES_CONFIG_DIR` needs the same values here:
 without a `start.sh` where it looks, the script refuses rather than delete a
 config directory whose agent it cannot find.
@@ -1132,8 +1168,9 @@ If you need to debug the agent collected data, you can run the following command
 # Standard installation
 sudo -u fivenines /opt/fivenines/fivenines_agent --dry-run
 
-# User-level installation
-~/.local/fivenines/fivenines-agent-linux-*/fivenines-agent-linux-* --dry-run
+# User-level installation (one installed before automatic updates:
+# ~/.local/fivenines/fivenines-agent-linux-*/fivenines-agent-linux-* instead of current)
+CONFIG_DIR=~/.config/fivenines_agent ~/.local/fivenines/current --dry-run
 
 # UNRAID
 /usr/local/bin/fivenines_agent --dry-run

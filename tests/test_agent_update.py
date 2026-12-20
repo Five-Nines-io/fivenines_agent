@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -507,7 +508,7 @@ def test_status_uses_the_wall_clock_by_default(tmp_path, monkeypatch):
 
 
 def test_status_path_follows_the_platform(monkeypatch):
-    monkeypatch.setattr(agent_update, "status_path", lambda directory: None)
+    monkeypatch.setattr(agent_update, "status_path", lambda directory, install: None)
     assert updater_status() is None
 
 
@@ -553,7 +554,7 @@ def test_status_path_takes_the_agents_directory(monkeypatch):
     assert agent_update.status_path("/etc/x/../fivenines_agent") == LINUX_STATUS
     assert agent_update.status_path() is None
     seen = []
-    monkeypatch.setattr(agent_update, "status_path", lambda d: seen.append(d))
+    monkeypatch.setattr(agent_update, "status_path", lambda d, i: seen.append(d))
     assert updater_status(directory="/etc/fivenines_agent") is None
     assert seen == ["/etc/fivenines_agent"]
 
@@ -608,7 +609,14 @@ def test_lock_held_then_busy_for_another_process(tmp_path):
     finally:
         holder.kill()
         holder.wait()
+    # Windows releases a dead process's byte-range locks asynchronously
+    # ("depends upon available system resources"): the agent waits for the
+    # lock (LOCK_WAIT), so does this test, briefly.
+    deadline = time.monotonic() + 10
     state, fd = acquire_agent_lock(str(tmp_path))
+    while state == "busy" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        state, fd = acquire_agent_lock(str(tmp_path))
     try:
         assert state == "held"
         if sys.platform != "win32":
@@ -805,3 +813,264 @@ def test_a_state_file_follows_the_kernels_resolution(tmp_path):
     assert agent_update.write_state_file(path, "a=1\n") is True
     assert (tmp_path / "real" / "cfg" / "progress").read_bytes() == b"a=1\n"
     assert os.listdir(tmp_path / "real" / "cfg") == ["progress"]
+
+
+# --- the user installation's updater -------------------------------------------
+
+
+def _user_install(tmp_path, layout="releases"):
+    """A user installation in tmp_path/inst, and its agent binary's path."""
+    install = tmp_path / "inst"
+    install.mkdir()
+    (install / "fivenines_updater.sh").write_text("#!/bin/sh\n")
+    (install / "start.sh").write_text("#!/bin/sh\n")
+    if layout == "releases":
+        tree = (
+            install / "releases" / "1.30.0-0123456789ab" / "fivenines-agent-linux-amd64"
+        )
+    else:
+        tree = install / "fivenines-agent-linux-amd64"
+    tree.mkdir(parents=True)
+    binary = tree / "fivenines-agent-linux-amd64"
+    binary.write_text("")
+    return install, binary
+
+
+@posix_only
+@pytest.mark.parametrize("layout", ["releases", "legacy"])
+def test_user_install_dir_from_the_binary(tmp_path, layout):
+    install, binary = _user_install(tmp_path, layout)
+    assert agent_update.user_install_dir(str(binary)) == str(install)
+
+
+@posix_only
+def test_user_install_dir_through_the_current_link(tmp_path, monkeypatch):
+    install, binary = _user_install(tmp_path)
+    (install / "current").symlink_to(binary)
+    monkeypatch.setattr(agent_update.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(agent_update.sys, "executable", str(install / "current"))
+    assert agent_update.user_install_dir() == str(install)
+
+
+def test_user_install_dir_needs_a_release_binary(monkeypatch):
+    monkeypatch.delattr(agent_update.sys, "frozen", raising=False)
+    assert agent_update.user_install_dir() is None
+    monkeypatch.setattr(agent_update, "is_windows", lambda: True)
+    assert agent_update.user_install_dir("/x/y/z") is None
+
+
+@posix_only
+@pytest.mark.parametrize("missing", ["fivenines_updater.sh", "start.sh"])
+def test_user_install_dir_needs_the_updater_and_start_sh(tmp_path, missing):
+    install, binary = _user_install(tmp_path)
+    (install / missing).unlink()
+    assert agent_update.user_install_dir(str(binary)) is None
+
+
+@posix_only
+def test_user_install_dir_refuses_a_link_or_another_owner(tmp_path, monkeypatch):
+    install, binary = _user_install(tmp_path)
+    (install / "start.sh").unlink()
+    (install / "start.sh").symlink_to(install / "fivenines_updater.sh")
+    assert agent_update.user_install_dir(str(binary)) is None
+    (install / "start.sh").unlink()
+    (install / "start.sh").write_text("")
+    other = os.getuid() + 1
+    monkeypatch.setattr(agent_update.os, "getuid", lambda: other)
+    assert agent_update.user_install_dir(str(binary)) is None
+
+
+def _journal(install, text):
+    state = install / "updater"
+    state.mkdir(exist_ok=True)
+    (state / "journal").write_text(text)
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("phase=staged\n", True),
+        ("phase=switching\n", True),
+        ("phase=restarted\nfinished=0\n", True),
+        ("phase=rolling_back\n", True),
+        ("phase=committed\nfinished=0\n", True),
+        ("phase=rolled_back\nfinished=\n", True),
+        ("phase=committed\nfinished=1\n", False),
+        ("phase=rolled_back\nfinished=1\n", False),
+        ("phase=closed\n", False),
+        ("phase=\n", False),
+    ],
+)
+def test_user_journal_open(tmp_path, text, want):
+    _journal(tmp_path, text)
+    assert agent_update.user_journal_open(str(tmp_path)) is want
+
+
+def test_user_journal_absent_or_unreadable(tmp_path):
+    assert agent_update.user_journal_open(str(tmp_path)) is False
+    (tmp_path / "updater").mkdir()
+    (tmp_path / "updater" / "journal").write_bytes(b"x" * 5000)
+    # Not the updater's shape: its reconcile is the judge.
+    assert agent_update.user_journal_open(str(tmp_path)) is True
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class _Child:
+    def __init__(self):
+        self.running = True
+
+    def poll(self):
+        return None if self.running else 0
+
+
+def _user_updater(tmp_path, monkeypatch):
+    starts = []
+    children = []
+
+    def fake_popen(argv, **kwargs):
+        starts.append((argv, kwargs))
+        child = _Child()
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(agent_update.subprocess, "Popen", fake_popen)
+    clock = _Clock()
+    updater = agent_update.UserUpdater(
+        str(tmp_path), str(tmp_path / "update_request"), clock=clock
+    )
+    return updater, clock, starts, children
+
+
+def test_user_updater_starts_on_a_new_request(tmp_path, monkeypatch):
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "/old/_internal")
+    monkeypatch.setenv("_MEIPASS2", "/old")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/old/_internal")
+    updater, clock, starts, children = _user_updater(tmp_path, monkeypatch)
+    # Nothing to do at the first look: not started.
+    assert updater.poll() is False
+    assert updater.poll(True) is True
+    argv, kwargs = starts[0]
+    assert argv == ["/bin/sh", str(tmp_path / "fivenines_updater.sh"), "--once"]
+    assert kwargs["start_new_session"] is True
+    assert kwargs["cwd"] == str(tmp_path)
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    env = kwargs["env"]
+    assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert "_PYI_APPLICATION_HOME_DIR" not in env and "_MEIPASS2" not in env
+    assert "LD_LIBRARY_PATH" not in env
+    assert (tmp_path / "updater.log").exists()
+    # Never a second one while it runs, and never twice within the gap.
+    assert updater.poll(True) is False
+    children[0].running = False
+    assert updater.poll() is False
+    clock.now += agent_update.USER_UPDATER_GAP
+    assert updater.poll() is True
+    assert len(starts) == 2
+
+
+def test_user_updater_looks_for_work_at_start_then_hourly(tmp_path, monkeypatch):
+    updater, clock, starts, children = _user_updater(tmp_path, monkeypatch)
+    _journal(tmp_path, "phase=restarted\n")
+    assert updater.poll() is True
+    children[0].running = False
+    clock.now += 100
+    assert updater.poll() is False
+    clock.now += agent_update.USER_UPDATER_RECHECK
+    assert updater.poll() is True
+    children[1].running = False
+    _journal(tmp_path, "phase=closed\n")
+    (tmp_path / "update_request").write_text("version=9.9.9\nretry=\n")
+    clock.now += agent_update.USER_UPDATER_RECHECK
+    assert updater.poll() is True
+    children[2].running = False
+    (tmp_path / "update_request").unlink()
+    clock.now += agent_update.USER_UPDATER_RECHECK
+    assert updater.poll() is False
+    assert len(starts) == 3
+
+
+def test_user_updater_retries_a_failed_start(tmp_path, monkeypatch):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+
+    def refused(argv, **kwargs):
+        raise OSError("no /bin/sh")
+
+    monkeypatch.setattr(agent_update.subprocess, "Popen", refused)
+    assert updater.poll(True) is False
+    monkeypatch.setattr(agent_update.subprocess, "Popen", lambda argv, **kw: _Child())
+    assert updater.poll() is False
+    clock.now += agent_update.USER_UPDATER_GAP
+    assert updater.poll() is True
+
+
+@posix_only
+def test_user_updater_log_cannot_be_opened(tmp_path, monkeypatch):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    (tmp_path / "elsewhere").write_text("")
+    (tmp_path / "updater.log").symlink_to(tmp_path / "elsewhere")
+    assert updater.poll(True) is False
+    assert starts == []
+
+
+def test_user_updater_reaps_an_ended_child_at_every_pass(tmp_path, monkeypatch):
+    updater, clock, starts, children = _user_updater(tmp_path, monkeypatch)
+    assert updater.poll(True) is True
+    children[0].running = False
+    # Nothing wanted: the ended child is still reaped, never left a zombie.
+    assert updater.poll() is False
+    assert updater._child is None
+
+
+@posix_only
+@pytest.mark.parametrize("kind", ["fifo", "hard_link"])
+def test_user_updater_log_must_be_a_regular_file_of_its_own(
+    tmp_path, monkeypatch, kind
+):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    log_path = tmp_path / "updater.log"
+    if kind == "fifo":
+        os.mkfifo(log_path)
+    else:
+        (tmp_path / "other").write_text("")
+        os.link(tmp_path / "other", log_path)
+    # Refused at once (a FIFO never blocks the loop), nothing started.
+    assert updater.poll(True) is False
+    assert starts == []
+
+
+def test_user_updater_log_is_rotated(tmp_path, monkeypatch):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    (tmp_path / "updater.log").write_bytes(
+        b"x" * (agent_update.USER_UPDATER_LOG_MAX + 1)
+    )
+    assert updater.poll(True) is True
+    assert (
+        tmp_path / "updater.log.1"
+    ).stat().st_size > agent_update.USER_UPDATER_LOG_MAX
+    assert (tmp_path / "updater.log").stat().st_size == 0
+
+
+def test_status_path_of_a_user_installation(monkeypatch):
+    monkeypatch.setattr(agent_update, "is_windows", lambda: False)
+    assert agent_update.status_path(
+        "/home/u/.config/fivenines_agent", "/home/u/inst"
+    ) == (os.path.join("/home/u/inst", "updater", "status"))
+    # The system installation's config directory reads the system updater's.
+    assert (
+        agent_update.status_path("/etc/fivenines_agent", "/home/u/inst") == LINUX_STATUS
+    )
+
+
+def test_request_apply_says_when_it_wrote(tmp_path):
+    request = _request(tmp_path)
+    assert request.apply({"enabled": None}) is False
+    assert request.apply(_config({"version": "9.9.9"})) is True
+    assert request.apply(_config({"version": "9.9.9"})) is False
+    assert request.apply(_config()) is False

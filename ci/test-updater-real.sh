@@ -17,7 +17,12 @@
 #      updater rolls back to 9.0.1;
 #   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
 #      through the updater;
-#   5. fivenines_uninstall.sh removes everything, updater included.
+#   5. fivenines_uninstall.sh removes everything, updater included;
+#   6. a user installation, as an account made here: fivenines_setup_user.sh
+#      installs 9.1.0 with its updater, the mock API asks for 9.1.1, the
+#      agent writes the request and starts the user updater itself, which
+#      installs 9.1.1 (one agent at every step); fivenines_uninstall_user.sh
+#      removes it.
 #
 # From step 2 the host is a Proxmox VE node with Ceph (a /etc/pve/ceph.conf
 # as pmxcfs serves it): each switch the updater makes, step 4's included,
@@ -67,6 +72,24 @@ fail() {
 
 check() {
     if eval "$2"; then pass "$1"; else fail "$1"; show_state; fi
+}
+
+# The user installation's state (step 6).
+ucheck() {
+    if eval "$2"; then pass "$1"; else fail "$1"; show_user_state; fi
+}
+
+show_user_state() {
+    for sus_f in "$UINST/updater/status" "$UINST/updater/journal"; do
+        echo "    --- $sus_f"
+        sed 's/^/    | /' "$sus_f" 2> /dev/null
+    done
+    echo "    --- current: $(readlink "$UINST/current" 2> /dev/null)"
+    echo "    --- agents: $(user_agents | tr '\n' ' ')"
+    echo "    --- updater log"
+    tail -n 60 "$UINST/updater.log" 2> /dev/null | sed 's/^/    | /'
+    echo "    --- agent log"
+    tail -n 20 "$UINST/agent.log" 2> /dev/null | sed 's/^/    | /'
 }
 
 show_state() {
@@ -135,7 +158,17 @@ patch_script() {
 }
 
 mkdir -p "$T/scripts"
-for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh; do
+# A script missing from SRC (a copy that left it out) would be patched into
+# an empty file, which sh runs as a success.
+for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
+    fivenines_setup_user.sh fivenines_uninstall_user.sh; do
+    if [ ! -s "$SRC/$s" ]; then
+        echo "FAIL: $SRC/$s is missing"
+        exit 1
+    fi
+done
+for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
+    fivenines_setup_user.sh fivenines_uninstall_user.sh; do
     patch_script "$SRC/$s" "$T/scripts/$s"
 done
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
@@ -254,7 +287,9 @@ printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10
 chmod 700 /etc/pve
 echo "=== 2. the server asks for 9.0.1 ==="
 printf '9.0.1\n' > "$API/target"
-check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request'"
+# The path unit can start the updater, and the switch end, before a poll here
+# sees the request: the updater's record of a run toward 9.0.1 counts too.
+check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
@@ -305,6 +340,101 @@ check "fivenines_uninstall.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/uninstall.log"
 check "the updater is gone" "[ ! -e /usr/local/libexec/fivenines ] && [ ! -e /var/lib/fivenines-updater ] && [ ! -e /etc/fivenines_updater.conf ] && [ ! -e /etc/systemd/system/fivenines-agent-updater.path ] && [ ! -e /etc/init.d/fivenines-agent-updater ]"
 check "the agent is gone" "[ ! -e /opt/fivenines ] && ! id fivenines > /dev/null 2>&1"
+
+echo "=== 6. a user installation: 9.1.0, then 9.1.1 started by the agent ==="
+UUSER=fivenines-real-user
+if command -v useradd > /dev/null 2>&1; then
+    useradd --create-home --shell /bin/sh "$UUSER"
+else
+    adduser -D -s /bin/sh "$UUSER"
+fi
+UHOME=$(awk -F: -v u="$UUSER" '$1 == u { print $6 }' /etc/passwd)
+UINST="$UHOME/.local/fivenines"
+UCONF="$UHOME/.config/fivenines_agent"
+UUID=$(id -u "$UUSER")
+
+# as_user COMMAND...: a login-less shell of the account, its HOME and PATH.
+as_user() {
+    env -i HOME="$UHOME" PATH="$T/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        su -s /bin/sh -c "$*" "$UUSER" < /dev/null
+}
+
+# The account's agent processes: its own, running a binary of the installation.
+user_agents() {
+    for ua_p in /proc/[0-9]*; do
+        [ "$(stat -c %u "$ua_p" 2> /dev/null)" = "$UUID" ] || continue
+        case "$(readlink "$ua_p/exe" 2> /dev/null)" in
+            "$UINST"/releases/*/fivenines-agent-*/fivenines-agent-*) echo "${ua_p#/proc/}" ;;
+        esac
+    done
+}
+
+user_live_version() {
+    readlink "$UINST/current" | sed 's|^.*/releases/||; s|-.*||'
+}
+
+user_status_of() {
+    sed -n "s/^${1}=//p" "$UINST/updater/status" 2> /dev/null | head -n 1
+}
+
+user_reported_version() {
+    sed -n 's/^version=//p' "$UCONF/progress" 2> /dev/null
+}
+
+make_release 9.1.0 v9.1.0
+make_release 9.1.1 v9.1.1
+make_release 9.1.0 latest
+: > "$API/target"
+: > "$API/refuse"
+rm -f "$API/agent_update"
+UT="$UHOME/fivenines-test"
+mkdir -p "$UT" "$UCONF"
+printf 'API_URL=localhost:%s\n' "$PORT_API" > "$UCONF/.env"
+cp "$T/scripts/fivenines_setup_user.sh" "$UT/run-setup-user.sh"
+cp "$T/scripts/fivenines_uninstall_user.sh" "$UT/run-uninstall-user.sh"
+chown -R "$UUSER" "$UT" "$UHOME/.config"
+as_user "cd '$UT' && sh ./run-setup-user.sh test-token-user > '$UT/setup.log' 2>&1"
+rc=$?
+ucheck "fivenines_setup_user.sh succeeds" "[ $rc -eq 0 ]"
+[ "$rc" -eq 0 ] && [ -L "$UINST/current" ] || sed 's/^/    | /' "$UT/setup.log"
+ucheck "current points into releases/9.1.0-*" "[ \"\$(user_live_version)\" = 9.1.0 ]"
+ucheck "the user updater is installed, the account's, on" \
+    "[ \"\$(stat -c %u '$UINST/fivenines_updater.sh')\" = '$UUID' ] && grep -qx 'enabled=1' '$UINST/updater.conf'"
+ucheck "one agent runs, 9.1.0" "wait_for 90 '[ \"\$(user_reported_version)\" = 9.1.0 ]' && [ \"\$(user_agents | wc -l)\" -eq 1 ]"
+ucheck "the agent reports the user updater to the API" "wait_for 90 'grep -q \"\\\"updater\\\": \\\"user\\\"\" \"$API/agent_update\"'"
+
+if [ "$(user_live_version)" = 9.1.0 ]; then
+    printf '9.1.1\n' > "$API/target"
+    # The agent starts the updater the moment it writes the request, and the
+    # switch can end (the new agent removing the request) before a poll here
+    # sees it: the updater's record of a run toward 9.1.1 counts too.
+    ucheck "the agent relays the request" "wait_for 60 'grep -qx version=9.1.1 \"$UCONF/update_request\" 2> /dev/null || [ \"\$(user_status_of last_version)\" = 9.1.1 ]'"
+    ucheck "the agent started the updater, which installed and committed 9.1.1" \
+        "wait_for 420 '[ \"\$(user_status_of last_version)\" = 9.1.1 ] && [ \"\$(user_status_of last_result)\" = installed ]'"
+    ucheck "current points at 9.1.1" "[ \"\$(user_live_version)\" = 9.1.1 ]"
+    ucheck "one agent runs, 9.1.1" "wait_for 60 '[ \"\$(user_reported_version)\" = 9.1.1 ]' && [ \"\$(user_agents | wc -l)\" -eq 1 ]"
+    ucheck "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.1.1\\\"\" \"$API/agent_update\"'"
+    ucheck "the agent removed its request" "wait_for 60 '[ ! -e \"$UCONF/update_request\" ]'"
+    ucheck "the release tree is the account's" "[ -z \"\$(find '$UINST/releases' ! -user '$UUID' -print | head -n 1)\" ]"
+    : > "$API/target"
+else
+    echo "FAIL: the user update skipped, the user install failed"
+    FAIL=$((FAIL + 1))
+fi
+
+as_user "cd '$UT' && printf 'y\\n' | sh ./run-uninstall-user.sh > '$UT/uninstall.log' 2>&1"
+rc=$?
+ucheck "fivenines_uninstall_user.sh succeeds" "[ $rc -eq 0 ]"
+[ "$rc" -eq 0 ] || sed 's/^/    | /' "$UT/uninstall.log"
+ucheck "no agent of the account runs" "wait_for 30 '[ -z \"\$(user_agents)\" ]'"
+ucheck "the installation is gone" "[ ! -e '$UINST/releases' ] && [ ! -e '$UINST/updater' ] && [ ! -e '$UINST/fivenines_updater.sh' ] && [ ! -e '$UINST/current' ]"
+pkill -KILL -u "$UUSER" 2> /dev/null
+sleep 1
+if command -v userdel > /dev/null 2>&1; then
+    userdel -r "$UUSER" 2> /dev/null
+else
+    deluser --remove-home "$UUSER" 2> /dev/null
+fi
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

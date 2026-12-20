@@ -72,7 +72,9 @@ def test_an_enabled_tick_relays_the_request_and_records_progress(*_mocks):
     assert order[:2] == ["queued", ("progress", 60)]
     # The status file is the one for the directory the agent's state files
     # use (read before .env), not whatever config_dir() says later.
-    agent_module.updater_status.assert_called_with(directory=agent_module.CONFIG_DIR)
+    agent_module.updater_status.assert_called_with(
+        directory=agent_module.CONFIG_DIR, install=None
+    )
     agent.health_records.tick_idle.assert_not_called()
 
 
@@ -206,3 +208,33 @@ def test_a_dry_run_tick_leaves_the_services_request_alone(tmp_path):
         run_one_tick(agent)
     assert agent.config is agent_module._DRY_RUN_CONFIG
     assert request_file.read_text() == "version=9.9.9\nretry=\n"
+
+
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+@pytest.mark.parametrize("enabled", [False, None])
+def test_each_pass_gives_the_user_updater_a_look(_dr, enabled):
+    agent = make_agent({"enabled": enabled})
+    agent.update_request.apply.return_value = True
+    agent.user_updater = MagicMock()
+    run_one_tick(agent)
+    agent.user_updater.poll.assert_called_once_with(True)
+
+
+def test_init_starts_no_user_updater_outside_a_user_installation(tmp_path):
+    agent, _sync = _construct(tmp_path, dry=False)
+    assert agent.user_install is None and agent.user_updater is None
+
+
+def test_init_builds_the_user_updater_of_a_user_installation(tmp_path):
+    with patch("fivenines_agent.agent.user_install_dir", return_value="/home/u/inst"):
+        agent, _sync = _construct(tmp_path, dry=False)
+    assert agent.user_install == "/home/u/inst"
+    assert agent.user_updater.install == "/home/u/inst"
+    assert agent.user_updater.request_path == agent.update_request.path
+
+
+def test_init_starts_no_user_updater_in_dry_run(tmp_path):
+    with patch("fivenines_agent.agent.user_install_dir", return_value="/home/u/inst"):
+        agent, _sync = _construct(tmp_path, dry=True)
+    assert agent.user_install == "/home/u/inst"
+    assert agent.user_updater is None

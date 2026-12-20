@@ -717,28 +717,30 @@ check "--from-user removes the user-level installation under its own bound, and 
 # The $ are the scripts' own text.
 # shellcheck disable=SC2016
 check "fivenines_update_user.sh reads the agent it started by agent.pid and its binary, never by a pgrep of its path" \
-  "$(in_order "$ROOT/fivenines_update_user.sh" 'echo $! > "$INSTALL_DIR/agent.pid"' '  if agent_started; then')|$(grep -c 'pgrep -f "$(agent_pattern' "$ROOT/fivenines_update_user.sh")" "yes|0"
-# Value: protects=the user update SIGKILLs, after its 60s wait, only a process
-#   whose resolved binary is one of this installation's, one directory deep;
+  "$(in_order "$ROOT/fivenines_update_user.sh" 'acquire_user_lock' '  if agent_started; then')|$(grep -c 'pgrep -f "$(agent_pattern' "$ROOT/fivenines_update_user.sh")" "yes|0"
+# Value: protects=the user update, and the user updater, SIGKILL, after their
+#   60s wait, only a process whose resolved binary is one of this
+#   installation's, one directory deep in the layout before the updater or
+#   in releases/;
 #   fails_when=the check goes back to a case pattern whose * also matches a
 #   slash, so an installation nested in this one (or a sibling sharing its
 #   prefix) has its agent killed; why_new=Codex's fourth-pass finding;
 #   seam=the helper extracted from the script; no_claim=the wait loop itself
 #   (test mode skips the stop)
-sed -n '/^  is_own_agent_exe() {$/,/^  }$/p' "$ROOT/fivenines_update_user.sh" > "$WORK/own_exe.sh"
+sed -n '/^is_installation_exe() {$/,/^}$/p' "$ROOT/fivenines_update_user.sh" > "$WORK/own_exe.sh"
 OWN_EXE=$(
   # shellcheck source=/dev/null
   . "$WORK/own_exe.sh"
-  install_home=/opt/agent
   for _p in /opt/agent/fivenines-agent-x/fivenines-agent-x \
+    /opt/agent/releases/1.25.0-0123456789ab/fivenines-agent-x/fivenines-agent-x \
     /opt/agent/fivenines-agent-s/n/fivenines-agent-x/fivenines-agent-x \
+    /opt/agent/releases/1.25.0-0123456789ab/n/fivenines-agent-x/fivenines-agent-x \
     /opt/agentX/fivenines-agent-x/fivenines-agent-x /opt/agent/other/fivenines-agent-x ""; do
-    if is_own_agent_exe "$_p"; then printf y; else printf n; fi
+    if is_installation_exe /opt/agent "$_p"; then printf y; else printf n; fi
   done
-  install_home=""
-  if is_own_agent_exe /fivenines-agent-x/fivenines-agent-x; then printf y; else printf n; fi
+  if is_installation_exe "" /fivenines-agent-x/fivenines-agent-x; then printf y; else printf n; fi
 )
-check "fivenines_update_user.sh kills only its own installation's agent binaries" "$OWN_EXE" "ynnnnn"
+check "fivenines_update_user.sh kills only its own installation's agent binaries" "$OWN_EXE" "yynnnnnn"
 # Value: protects=a --from-user that fails takes back what it created: the records are made before each piece, the undo is armed from the preflight until the service runs, and a failed stop arms the rollback (#311, #316); a --from-system whose agent did not start ends in an error once its @reboot line is added (#315);
 #   fails_when=a record, an arming or a disarming moves or is dropped (test mode, which CI runs, skips the stop and the service);
 #   why_new=the functions are unit-tested, their call sites in the main flow are not; seam=none; no_claim=what each step does
@@ -911,14 +913,14 @@ EOS
 check "before the updater runs, a failure or an interrupt puts the updater files and the single binary back first" \
   "$(in_order "$ROOT/fivenines_update.sh" "trap 'undo_updater_handoff \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" 'install_updater_files "$TARBALL_PATH"' '  undo_updater_handoff "Could not install the updater' 'if [ "$UPDATER_RC" != "0" ]; then' "  trap 'restart_agent_and_exit \"The update was interrupted: the previous agent was left in place.\"' INT TERM HUP" '      || undo_updater_handoff "Could not put the previous service definition back' "  trap 'updater_interrupted' INT TERM HUP")|$(sh "$WORK/undo_handoff_run.sh")" \
   "yes|restore_updater_files;restore_legacy_launcher;restart:boom"
-# Value: protects=the updater's own removals and labels follow #398's rules: remove_tree goes through remove_as_owner (no root rm -rf of a tree another account can change, nor without find), restorecon -R only on trees root made, the uninstaller removes no tree by root rm -rf, the updater's OpenRC units start with SIGPIPE at its default;
+# Value: protects=the updater's own removals and labels follow #398's rules: remove_tree goes through remove_as_owner (no root rm -rf of a tree another account can change, nor without find; its one rm -rf is the user mode's, the user's own files), restorecon -R only on trees root made, the uninstaller removes no tree by root rm -rf, the updater's OpenRC units start with SIGPIPE at its default;
 #   fails_when=remove_tree gets its own root rm -rf back, restorecon -R covers releases/ whole, the uninstaller's rm -rf of /opt/fivenines or the updater's paths comes back;
 #   why_new=the merge of #398 into #384; seam=the scripts' text;
 #   no_claim=the removals themselves (ci/test-updater.sh, the remove_as_owner checks below)
 # shellcheck disable=SC2016
 check "the updater removes trees and labels them by #398's rules, and the uninstaller removes no tree by root rm -rf" \
-  "$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'remove_as_owner "$1"')|$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'rm -rf')|$(grep -c 'restorecon -R "$STATE_DIR" "$RELEASES_DIR"' "$ROOT/fivenines_updater.sh")|$(grep -c 'rm -rf /opt/fivenines\|rm -rf "$updater_path"' "$ROOT/fivenines_uninstall.sh")|$(sed -n '/^start_updater_units() {/,/^}/p' "$COMMON" | grep -c 'trap - PIPE')|$(sed -n '/^restore_agent_labels() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c 'restorecon -Rv "$INSTALL_DIR"')" \
-  "1|0|0|0|1|0"
+  "$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'remove_as_owner "$1"')|$(sed -n '/^remove_tree() {/,/^    fi$/p' "$ROOT/fivenines_updater.sh" | sed -n '/USER_MODE" = "1"/,$p' | grep -c 'rm -rf')$(sed -n '/^remove_tree() {/,/^}/p' "$ROOT/fivenines_updater.sh" | grep -c 'rm -rf')|$(grep -c 'restorecon -R "$STATE_DIR" "$RELEASES_DIR"' "$ROOT/fivenines_updater.sh")|$(grep -c 'rm -rf /opt/fivenines\|rm -rf "$updater_path"' "$ROOT/fivenines_uninstall.sh")|$(sed -n '/^start_updater_units() {/,/^}/p' "$COMMON" | grep -c 'trap - PIPE')|$(sed -n '/^restore_agent_labels() {/,/^}/p' "$ROOT/fivenines_setup.sh" | grep -c 'restorecon -Rv "$INSTALL_DIR"')" \
+  "1|11|0|0|1|0"
 # shellcheck disable=SC2016
 check "the update restores the new tree's SELinux labels before an interrupt can start it, and removes the previous tree only after the restart, its interrupt trap gone" \
   "$(in_order "$ROOT/fivenines_update.sh" 'install_agent_tree "$TARBALL_PATH"' '    restorecon -Rv "$AGENT_DIR"' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" 'systemctl restart fivenines-agent.service' 'trap - INT TERM HUP' 'remove_previous_agent_tree' 'Update Complete')|$(sed -n '/^install_agent_tree() {/,/^}/p' "$ROOT/fivenines_update.sh" | grep -v '^ *#' | grep -c remove_as_owner)" "yes|0"
@@ -1564,10 +1566,13 @@ rm -rf "$MOVE/units"
 #   why_new=test-distro runs the move in test mode, which never starts the agent; seam=a script and a copy of sleep stand for the binary;
 #   no_claim=a real noexec mount
 sed -n '/^USER_INSTALL_FILES=/p;/^exit_with_error()/,/^}/p;/^first_missing_dir()/,/^}/p;/^remove_made_dirs()/,/^}/p
-        /^check_agent_runs()/,/^}/p;/^agent_started()/,/^}/p' \
+        /^check_agent_runs()/,/^}/p;/^agent_started()/,/^}/p;/^release_user_lock()/,/^}/p;/^updater_made()/,/^}/p' \
   "$ROOT/fivenines_setup_user.sh" > "$MOVE/agent_runs.sh"
 AR_DIR="$MOVE/arinst"
 mkdir -p "$AR_DIR/fivenines-agent-linux-amd64"
+# start.sh runs current, the link to the release (here the layout before
+# the user updater's).
+ln -s "$AR_DIR/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64" "$AR_DIR/current"
 # Prints check_agent_runs's status and whether it said why, for the
 # installation in $1 (default AR_DIR) and its config directory ($AR_CFG, or
 # $1.cfg); $2 and $3, when given, are the topmost directories this run made
@@ -1605,7 +1610,11 @@ mkdir -p "$MOVE/arbase" "$MOVE/armade-cfg" "$MOVE/arkeep.cfg" "$MOVE/arshared/cf
 for _ar in "$MOVE/arbase/armade/sub/inst" "$MOVE/arkeep" "$MOVE/arshared/inst"; do
   mkdir -p "$_ar/fivenines-agent-linux-amd64"
   : > "$_ar/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
-  for _f in start.sh stop.sh status.sh logs.sh refresh.sh; do : > "$_ar/$_f"; done
+  ln -s "$_ar/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64" "$_ar/current"
+  mkdir -p "$_ar/releases/1.25.0-0123456789ab" "$_ar/updater"
+  : > "$_ar/releases/.fivenines-updater"
+  : > "$_ar/updater/.fivenines-updater"
+  for _f in start.sh stop.sh status.sh logs.sh refresh.sh fivenines_updater.sh updater.conf; do : > "$_ar/$_f"; done
 done
 : > "$MOVE/arkeep/notes.txt"
 : > "$MOVE/arkeep/agent.log"
@@ -1630,6 +1639,8 @@ if [ -n "$MOVE_SLEEP" ]; then
     echo "$?"
   }
   MOVE_AR=$(move_start agent "$AR_DIR")
+  # The refusal above took back what the run wrote, current included.
+  ln -sf "$AR_DIR/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64" "$AR_DIR/current"
   printf '%s\n' "$MOVE_AR" > "$AR_DIR/agent.pid"
   check "the agent start.sh recorded counts as started while it runs this installation's binary" "$(agent_started_status)" "0"
   MOVE_AR_TAIL=$(move_start tail "$MOVE/ar.log")
@@ -2363,9 +2374,17 @@ check "--from-user drops the crontab lines that start it, however spelled, and o
 # shellcheck disable=SC2016
 _written=$(grep -ho '\$INSTALL_DIR/[A-Za-z0-9_.-]*' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" \
   | sed 's|^\$INSTALL_DIR/||;s|\.*$||' | grep . | LC_ALL=C sort -u | tr '\n' ' ')
-_removed=$(sed -n 's/^USER_INSTALL_FILES="\(.*\)"$/\1/p' "$ROOT/fivenines_setup.sh" \
-  | tr ' ' '\n' | grep . | LC_ALL=C sort -u | tr '\n' ' ')
-check "--from-user removes every file the user-level scripts write in their install directory" "$_removed" "$_written"
+# The user updater's directories (releases/, updater/) go whole, by name; the
+# list also holds what the updater and the agent write there (updater.lock,
+# updater.log), which the installers do not name.
+_unremoved=$(for _w in $_written; do
+  case " $(sed -n 's/^USER_INSTALL_FILES="\(.*\)"$/\1/p' "$ROOT/fivenines_setup.sh") releases updater " in
+    *" $_w "*) ;;
+    *) printf '%s ' "$_w" ;;
+  esac
+done)
+# shellcheck disable=SC2016 # the script's own text
+check "--from-user removes every file the user-level scripts write in their install directory" "$_unremoved|$(grep -c '"\$1/releases" "\$1/updater"' "$ROOT/fivenines_setup.sh")" "|1"
 
 # --from-system: add_reboot_entry, the @reboot line that starts the moved
 # agent at boot, as the system service did.
@@ -4576,7 +4595,7 @@ check "a directory at the token's name fails the write, and the directory is giv
 #   fails_when=the extraction failure exits without moving .old back, leaves a partial new tree in its place, skips start.sh, or a tarball without the executable is taken as a success;
 #   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording that it ran, exit_with_error a function;
 #   no_claim=the real stop.sh, or that start.sh starts an agent
-sed -n '/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
+sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
 # Prints the block's status, the installed executable's content, whether a
 # .old tree is left, whether start.sh ran, and the error it ended with.
 user_extract_run() {
@@ -4590,6 +4609,9 @@ user_extract_run() {
     print_warning() { :; }
     # shellcheck disable=SC2317,SC2329
     record_release_version() { :; }
+    # start.sh is rewritten to run current (point_current, run for real).
+    # shellcheck disable=SC2317,SC2329
+    write_start_script() { :; }
     rm -rf "$ROOTDIRS/ux"
     INSTALL_DIR="$ROOTDIRS/ux/inst"
     BINARY_NAME=fivenines-agent-linux-amd64
@@ -4616,8 +4638,8 @@ check "a user-level tarball that does not unpack puts the previous agent back an
 check "a user-level tarball without the agent puts the previous agent back and starts it" \
   "$(user_extract_run "$ROOTDIRS/noexec.tar.gz")" \
   "1|previous||started|Extraction failed: the previous agent was put back."
-check "a user-level tarball that unpacks replaces the agent, with the previous one kept aside until the end" \
-  "$(user_extract_run "$ROOTDIRS/agent.tar.gz")" "0|#!/bin/sh|old-left||"
+check "a user-level tarball that unpacks replaces the agent, with the previous one kept aside until the end, current pointing at it" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz")|$(readlink "$ROOTDIRS/ux/inst/current")" "0|#!/bin/sh|old-left|||$ROOTDIRS/ux/inst/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
 
 # The UNRAID boot script (fivenines_script.sh): root writes TOKEN and
 # MACHINE_ID from flash into /etc/fivenines_agent, which the fivenines
@@ -4881,6 +4903,174 @@ check "a live installer's lock, with no holder named: refused" \
 check "no lock and no holder named: the uninstaller takes it" \
   "$(ulk_run none "" | cut -d'|' -f1,3)" "0|yes"
 
+
+# ---------------------------------------------------------------------------
+# The user updater, installer side: install_user_updater_files (identical in
+# both user installers, ci/build-scripts.sh) and where each installer runs it.
+# Value: protects=the local veto (D1: on by default, --no-auto-update off, an
+#   operator's choice kept), the fallback to the layout before the updater
+#   when it cannot run here (rc 2, nothing but the veto changed), the
+#   migration of an installation of that layout (current pointing at its
+#   tree), and an active updater newer than the release kept;
+#   fails_when=the veto is written after a refusal or overrides an operator's
+#   enabled=0, a refusal changes the installation, or an older release's
+#   updater replaces a newer one;
+#   why_new=the user updater (step 4); seam=the functions extracted from the
+#   script, the tarball built here; no_claim=the updater's run
+#   (ci/test-updater-user.sh)
+echo ""
+echo "=== the user updater: install_user_updater_files ==="
+IUU="$WORK/iuu"
+mkdir -p "$IUU"
+sed -n '/^print_warning()/,/^}/p;/^print_error()/,/^}/p;/^is_release_version()/,/^}/p
+        /^release_version_older()/,/^}/p;/^point_current()/,/^}/p;/^active_user_updater_version()/,/^}/p
+        /^updater_made()/,/^}/p;/^install_user_updater_files()/,/^}/p;/^restore_user_updater_files()/,/^}/p
+        /^updater_left_work()/,/^}/p' \
+  "$ROOT/fivenines_setup_user.sh" > "$IUU/fns.sh"
+printf 'RED=""; GREEN=""; YELLOW=""; NC=""\n' >> "$IUU/fns.sh"
+IUU_BIN=fivenines-agent-linux-amd64
+mkdir -p "$IUU/tree/$IUU_BIN/updater" "$IUU/bare/$IUU_BIN"
+printf '#!/bin/sh\n# the release updater\n' > "$IUU/tree/$IUU_BIN/updater/fivenines_updater.sh"
+printf 'agent\n' > "$IUU/tree/$IUU_BIN/$IUU_BIN"
+printf 'agent\n' > "$IUU/bare/$IUU_BIN/$IUU_BIN"
+(cd "$IUU/tree" && tar -czf "$IUU/with.tar.gz" "$IUU_BIN")
+(cd "$IUU/bare" && tar -czf "$IUU/without.tar.gz" "$IUU_BIN")
+# iuu_run SETUP TARBALL AUTO [RELEASE]: SETUP (a shell snippet) prepares the
+# installation in $INSTALL_DIR; prints the status, the veto, the updater's
+# first comment line and current's target (relative to the installation).
+iuu_run() {
+  (
+    rm -rf "$IUU/inst" "$IUU/work"
+    mkdir -p "$IUU/inst" "$IUU/work"
+    INSTALL_DIR="$IUU/inst"
+    CONFIG_DIR="$IUU/cfg"
+    WORK_DIR="$IUU/work"
+    BINARY_NAME=$IUU_BIN
+    AGENT_RELEASE_VERSION=${4:-}
+    # shellcheck source=/dev/null
+    . "$IUU/fns.sh"
+    eval "$1"
+    rc=0
+    install_user_updater_files "$2" "$3" > "$IUU/out" 2>&1 || rc=$?
+    printf '%s|%s|%s|%s' "$rc" "$(sed -n 's/^enabled=//p' "$INSTALL_DIR/updater.conf" 2> /dev/null)" \
+      "$(sed -n 2p "$INSTALL_DIR/fivenines_updater.sh" 2> /dev/null)" \
+      "$(readlink "$INSTALL_DIR/current" 2> /dev/null | sed "s|^$INSTALL_DIR/||")"
+  )
+}
+check "a new installation: the updater installed, on by default" \
+  "$(iuu_run : "$IUU/with.tar.gz" 1)" "0|1|# the release updater|"
+check "--no-auto-update: installed, off" \
+  "$(iuu_run : "$IUU/with.tar.gz" 0)" "0|0|# the release updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an operator's enabled=0 is kept by a plain update" \
+  "$(iuu_run 'printf "enabled=0\n" > "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 1)" "0|0|# the release updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "--no-auto-update turns an enabled updater off" \
+  "$(iuu_run 'printf "enabled=1\n" > "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)" "0|0|# the release updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an installation of the layout before the updater: current points at its tree" \
+  "$(iuu_run 'mkdir -p "$INSTALL_DIR/$BINARY_NAME" && : > "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"' "$IUU/with.tar.gz" 1)" \
+  "0|1|# the release updater|$IUU_BIN/$IUU_BIN"
+check "a tarball without the updater: rc 2, nothing but the veto written" \
+  "$(iuu_run : "$IUU/without.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a veto that is a link: rc 2, the link left" \
+  "$(iuu_run 'ln -s /dev/null "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(readlink "$IUU/inst/updater.conf")" "2||||/dev/null"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a directory at current: rc 2, nothing installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/current"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a link at releases: rc 2, nothing installed" \
+  "$(iuu_run 'ln -s /tmp "$INSTALL_DIR/releases"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a releases directory the updater did not make (no marker): rc 2, nothing installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/releases"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an updater directory the updater did not make (no marker): rc 2, nothing installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/updater"' "$IUU/with.tar.gz" 1)" "2|1||"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "directories the updater made (their marker): installed" \
+  "$(iuu_run 'mkdir "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/releases/.fivenines-updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"' "$IUU/with.tar.gz" 1)" "0|1|# the release updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an install directory with a quote: rc 2" \
+  "$(iuu_run 'INSTALL_DIR="$IUU/inst/a\"b"; mkdir -p "$INSTALL_DIR"' "$IUU/with.tar.gz" 1 | cut -d'|' -f1)" "2"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an active updater newer than the release is kept" \
+  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.29.0)" \
+  "0|1|# the active updater|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "an active updater older than the release is replaced" \
+  "$(iuu_run 'printf "#!/bin/sh\n# the active updater\n" > "$INSTALL_DIR/fivenines_updater.sh"; mkdir "$INSTALL_DIR/updater"; : > "$INSTALL_DIR/updater/.fivenines-updater"; printf "version=1.30.0\n" > "$INSTALL_DIR/updater/updater_version"' "$IUU/with.tar.gz" 1 1.31.0)" \
+  "0|1|# the release updater|"
+# The replaced updater comes back when the updater does not install the release.
+IUU_RESTORE=$(
+  rm -rf "$IUU/inst" "$IUU/work"
+  mkdir -p "$IUU/inst" "$IUU/work"
+  INSTALL_DIR="$IUU/inst"
+  CONFIG_DIR="$IUU/cfg"
+  WORK_DIR="$IUU/work"
+  BINARY_NAME=$IUU_BIN
+  AGENT_RELEASE_VERSION=""
+  # shellcheck source=/dev/null
+  . "$IUU/fns.sh"
+  printf '#!/bin/sh\n# the active updater\n' > "$INSTALL_DIR/fivenines_updater.sh"
+  install_user_updater_files "$IUU/with.tar.gz" 1 > /dev/null 2>&1
+  restore_user_updater_files
+  sed -n 2p "$INSTALL_DIR/fivenines_updater.sh"
+)
+check "restore_user_updater_files puts the replaced updater back" "$IUU_RESTORE" "# the active updater"
+# updater_left_work: after a failed run, the updater it installed stays
+# when the run left a transaction open or moved current.
+# Value: protects=an installer whose updater run died mid-switch keeps the updater that must reconcile its journal;
+#   fails_when=the installer puts the previous updater back over an open transaction, or keeps the new one after a clean failure;
+#   why_new=the pass-2 review of step 4; seam=the function extracted, journals written here; no_claim=the installer flow (ci/test-updater-user.sh)
+ulw() {
+  (
+    rm -rf "$IUU/inst"
+    mkdir -p "$IUU/inst/updater"
+    INSTALL_DIR="$IUU/inst"
+    # shellcheck source=/dev/null
+    . "$IUU/fns.sh"
+    ln -s "$IUU/inst/releases/a/bin" "$INSTALL_DIR/current"
+    if [ -n "$1" ]; then
+      printf '%b' "$1" > "$INSTALL_DIR/updater/journal"
+    fi
+    updater_left_work "${2:-$IUU/inst/releases/a/bin}"
+    echo "$?"
+  )
+}
+check "updater_left_work: no journal, current unchanged: nothing left" "$(ulw '')" "1"
+check "updater_left_work: closed: nothing left" "$(ulw 'phase=closed\n')" "1"
+check "updater_left_work: a phase still open: left" "$(ulw 'phase=switching\nfinished=0\n')" "0"
+check "updater_left_work: committed, not finished: left" "$(ulw 'phase=committed\nfinished=0\n')" "0"
+check "updater_left_work: rolled back and finished: nothing left" "$(ulw 'phase=rolled_back\nfinished=1\n')" "1"
+check "updater_left_work: current moved: left" "$(ulw 'phase=closed\n' "$IUU/inst/releases/b/bin")" "0"
+# Read as the agent's user_journal_open reads it: past 4096 bytes or not
+# ASCII it is open; a NUL stays a character; \r and \f end a line.
+check "updater_left_work: over 4096 bytes: left" "$(ulw "phase=closed\\n$(printf '%04100d' 0)\\n")" "0"
+check "updater_left_work: a byte past ASCII: left" "$(ulw 'phase=rolled_back\nfinished=1\nreason=\0351\n')" "0"
+check "updater_left_work: finished=1 followed by a NUL: left" "$(ulw 'phase=committed\nfinished=1\0000\n')" "0"
+check "updater_left_work: a NUL in another line: nothing left" "$(ulw 'reason=a\0000b\nphase=committed\nfinished=1\n')" "1"
+check "updater_left_work: a NUL never ends a line" "$(ulw 'phase=committed\nreason=a\0000finished=1\nfinished=0\n')" "0"
+check "updater_left_work: a carriage return ends a line" "$(ulw 'phase=committed\rfinished=1\n')" "1"
+check "updater_left_work: a form feed ends a line" "$(ulw 'phase=committed\ffinished=0\n')" "0"
+
+# Where the installers run it: the lock before anything of the installation
+# changes, the token only once the release verified, start.sh before the
+# updater reads it.
+# The $ are the scripts' own text.
+# shellcheck disable=SC2016
+check "fivenines_setup_user.sh: lock, verification, token, start.sh, then the updater (main flow)" \
+  "$(in_order "$ROOT/fivenines_setup_user.sh" '# Main execution' 'acquire_user_lock' 'download_agent' '    save_token "$TOKEN"' 'create_run_script' 'install_agent_files' '    check_agent_runs' '    take_over_system_install')" "yes"
+# shellcheck disable=SC2016
+check "fivenines_update_user.sh: verification, then the lock, then the updater, start.sh before its run" \
+  "$(in_order "$ROOT/fivenines_update_user.sh" 'if ! verify_agent_tarball "$TARBALL_PATH"' 'if ! refuse_older_release' 'acquire_user_lock' 'install_user_updater_files "$TARBALL_PATH" "$AUTO_UPDATE"' '    write_start_script ||' '    if ! run_user_updater "$TARBALL_PATH"')" "yes"
+# Only the exact word is an option: a token that is not it stays the token.
+# The $ are the scripts' own text.
+# shellcheck disable=SC2016
+check "--no-auto-update is an option word of both user installers, never the token" \
+  "$(grep -c '^        --no-auto-update) AUTO_UPDATE=0 ;;$' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | tr '\n' ' ')" \
+  "$ROOT/fivenines_setup_user.sh:1 $ROOT/fivenines_update_user.sh:1 "
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

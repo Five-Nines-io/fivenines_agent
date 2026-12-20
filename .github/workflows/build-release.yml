@@ -692,6 +692,7 @@ jobs:
             ci/bundle-updater.sh \
             ci/fake_agent.sh \
             ci/test-updater.sh \
+            ci/test-updater-user.sh \
             ci/test-updater-real.sh \
             ci/openrc-container-init.sh
 
@@ -765,6 +766,34 @@ jobs:
         run: |
           docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
             "$IMAGE" sh /src/ci/test-updater.sh /fake-agent
+
+  # The updater in user mode with the user installers, as a user without any
+  # privilege (the script makes one, then runs itself as that user), per
+  # userland: a first install, A->B, rollbacks, refusals, hostile requests, a
+  # crash at each journal phase with exactly one agent left running, the
+  # move of an existing user installation to the releases layout.
+  test-updater-user:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the fake agent
+        run: gcc -static -O2 -Wall -o "$RUNNER_TEMP/fake-agent" ci/fake-agent.c
+
+      - name: Run the user updater tests
+        timeout-minutes: 25
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
+            "$IMAGE" sh /src/ci/test-updater-user.sh /fake-agent
 
   # Distro regression testing
   test-distro-matrix:
@@ -1039,7 +1068,7 @@ jobs:
 
   # Pre-release for feature and release branches
   pre-release:
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, test-updater, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'push' &&
@@ -1280,7 +1309,7 @@ jobs:
     # every installer): a release must not publish scripts that failed them.
     # windows-e2e is the MSI's end-to-end test (above). The updater's own
     # tests too: every tarball carries the root updater the hosts install.
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, shellcheck-scripts, windows-e2e, test-updater, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, shellcheck-scripts, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # RELEASE_SIGNING_KEY and the R2 credentials are secrets of this GitHub
