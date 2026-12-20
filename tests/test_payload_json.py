@@ -1,6 +1,8 @@
 """Tests for payload_json.encode, the encoder of every payload sent (#447)."""
 
 import json
+import sys
+import tracemalloc
 from unittest.mock import patch
 
 import pytest
@@ -85,9 +87,14 @@ def test_a_non_finite_key_is_refused_like_any_value_json_cannot_encode():
     with patch.object(payload_json, "log") as mock_log:
         with pytest.raises(ValueError, match="Out of range"):
             encode({NAN: 1})
-        # An int json refuses (over 4300 digits) is refused as before.
-        with pytest.raises(ValueError, match="digits"):
-            encode(10**5000)
+        # An int json refuses (over its digit limit) is refused as before.
+        limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(4300)
+        try:
+            with pytest.raises(ValueError, match="digits"):
+                encode(10**5000)
+        finally:
+            sys.set_int_max_str_digits(limit)
     mock_log.assert_not_called()
 
 
@@ -178,21 +185,40 @@ def test_a_key_is_named_only_when_it_is_a_plain_word():
     )
 
 
-def test_a_long_path_is_cut_and_shares_its_prefix():
-    """A path is a tuple of its keys: a deep or wide payload under one long
-    key does not copy it per value (the review measured ~48 MiB for 68 KB
-    of output when it did)."""
-    data = leaf = {}
-    for _ in range(50):
-        leaf["word." * 12] = {}
-        leaf = leaf["word." * 12]
-    leaf.update({str(i): NAN for i in range(256)})
+def test_a_path_is_cut_between_whole_keys():
+    """Cut inside a key, a token there lost what redact() knows it by (a hex
+    run under its 38 characters): a path is cut before the key that would
+    not fit."""
+    # Value: protects=log_safe reads every key it shows whole; fails_when=the shown path is cut by characters; why_new=the plain-word test has no long path; seam=log; no_claim=redact()'s own rules
+    word = "a." * 28
+    secret = "0123456789abcdef" * 3
     with patch.object(payload_json, "log") as mock_log:
-        encode(data)
+        encode({word: {word: {word: {secret: NAN}}}})
     line = mock_log.call_args[0][0]
-    named = line.split(" at ", 1)[1].split(", ")[0]
-    assert named == "/".join(["word." * 12] * 4)[: payload_json.MAX_PATH_CHARS]
-    assert "256 value(s)" in line
+    assert line.endswith(f"at {word}/{word}/{word}/...")
+    assert "0123456789" not in line
+
+
+def test_long_or_deep_paths_cost_bounded_memory():
+    """A long key is not copied per value, nor a deep prefix per level (the
+    review measured ~48 MiB for 68 KB of output, then ~37 MB at depth
+    3000). A payload deeper than json encodes is refused as a ValueError,
+    never the RecursionError no caller catches."""
+    # Value: protects=the fallback walk's memory stays bounded on the watchdog-bounded loop; fails_when=a path keeps its full prefix per value or per level; why_new=the other tests check what is shown, not what is kept; seam=tracemalloc; no_claim=an exact allocation figure
+    wide = {"x" * 65536: {str(i): NAN for i in range(256)}}
+    deep = 1
+    for _ in range(3000):
+        deep = [deep]
+    with patch.object(payload_json, "log"):
+        tracemalloc.start()
+        try:
+            encode(wide)
+            with pytest.raises(ValueError, match="nested deeper"):
+                encode([NAN, deep])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < 4 * 2**20
 
 
 def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
@@ -212,21 +238,33 @@ def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
     assert levels == ["error", "error", "debug", "debug", "error", "error", "error"]
 
 
-def test_paths_that_only_read_alike_are_told_apart(monkeypatch):
-    """A dotted key and nested keys are two paths (`/` joins keys), and two
-    sets past MAX_TRACKED_PATHS that differ in a path not kept are two
-    sets."""
+def test_a_set_is_told_by_its_exact_keys_not_by_what_is_shown(monkeypatch):
+    """Two sets a line shows alike (keys written `*`, paths cut, past the
+    shown cap) are two sets; a dotted key and nested keys are shown apart
+    too. Past MAX_PATH_DIGESTS a set is told by its walk order."""
+    # Value: protects=a new set of non-finite values is said at error even when its line reads like an earlier one; fails_when=the set digest is taken over the shown paths; why_new=the alternation test uses plain keys only; seam=log; no_claim=which keys a host produces
     monkeypatch.setattr(payload_json, "MAX_TRACKED_PATHS", 3)
+    long = "w." * 30
     common = {str(i): NAN for i in range(3)}
     with patch.object(payload_json, "log") as mock_log:
         encode({"a.b": NAN})
         encode({"a": {"b": NAN}})
+        encode({"a/b": NAN})
+        encode({"b/c": NAN})
+        encode({long: {long: {long: {long: {"x": NAN}}}}})
+        encode({long: {long: {long: {long: {"y": NAN}}}}})
         encode({**common, "x": NAN})
         encode({**common, "y": NAN})
         encode({**common, "y": NAN})
+        monkeypatch.setattr(payload_json, "MAX_PATH_DIGESTS", 2)
+        encode({"p": NAN, "q": NAN, "r": NAN})
+        encode({"p": NAN, "q": NAN, "r": NAN})
+        encode({"p": NAN, "r": NAN, "q": NAN})
     levels = [c.args[1] for c in mock_log.call_args_list]
-    assert levels == ["error", "error", "error", "error", "debug"]
+    assert levels == ["error"] * 8 + ["debug", "error", "debug", "error"]
+    assert mock_log.call_args_list[0].args[0].endswith("at a.b")
     assert mock_log.call_args_list[1].args[0].endswith("at a/b")
+    assert mock_log.call_args_list[3].args[0].endswith("at *")
 
 
 def test_the_paths_kept_are_bounded_and_the_count_goes_on(monkeypatch):
