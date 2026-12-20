@@ -142,7 +142,9 @@ def _escaped_value(quote, run, other=""):
     times), the run in group `run`, read WHOLE up to its closing quote
     (_value_end, where a backslash may also follow it as part of a shorter
     run before a quote, which closes a string the value sits in, or before
-    an encoded `n`, `r` or `t` (pretty-printed JSON inside a string):
+    an encoded `n`, `r` or `t` of the value's own depth, (N + 1) / 2
+    backslashes (pretty-printed JSON inside a string; a longer run starts
+    with a literal backslash, a UNC path's):
     `\\\\\\"a b\\\\\\"\\"}`, but not `path=\\"\\"`): a quote after a run of N + k * (2N + 2) backslashes, the
     run that decodes, level by level, to the same closing quote (a literal
     quote or backslash in the value has another length: 3 or 5 at N = 1). A
@@ -160,11 +162,15 @@ def _escaped_value(quote, run, other=""):
     q, o = quote, other
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     shallow = rf"(?!(?P={run}))\\*{q}"
+    # an encoded `n`, `r` or `t` of the value's own depth: (N + 1) / 2
+    # backslashes, 1, 2 or 4 (a longer run holds a literal backslash)
+    line = rf"(?({run}_7)\\{{4}}|(?({run}_3)\\{{2}}|\\))"
     return (
-        rf"(?P<{run}>\\{{7}}|\\{{3}}|\\){q}(?=[A-Za-z0-9])(?:"
+        rf"(?P<{run}>(?P<{run}_7>\\{{7}})|(?P<{run}_3>\\{{3}})|\\){q}"
+        rf"(?=[A-Za-z0-9])(?:"
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
         rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?![\\{o}\r\nnr])))*"
-        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|\\+[nrt]|\Z)"
+        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}[nrt]|\Z)"
         rf"|[^\s\"'\\]*)"
     )
 
