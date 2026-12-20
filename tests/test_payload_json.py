@@ -85,6 +85,9 @@ def test_a_non_finite_key_is_refused_like_any_value_json_cannot_encode():
     with patch.object(payload_json, "log") as mock_log:
         with pytest.raises(ValueError, match="Out of range"):
             encode({NAN: 1})
+        # An int json refuses (over 4300 digits) is refused as before.
+        with pytest.raises(ValueError, match="digits"):
+            encode(10**5000)
     mock_log.assert_not_called()
 
 
@@ -127,12 +130,12 @@ def test_the_paths_are_logged_at_error_once_per_set_then_at_debug():
     assert messages == [
         (
             "Non-finite number(s) in the metrics payload sent as null: "
-            "3 value(s) at a, b[].c",
+            "3 value(s) at a, b/[]/c",
             "error",
         ),
         (
             "Non-finite number(s) in the metrics payload sent as null: "
-            "2 value(s) at a, b[].c",
+            "2 value(s) at a, b/[]/c",
             "debug",
         ),
         (
@@ -148,42 +151,48 @@ def test_the_paths_are_logged_at_error_once_per_set_then_at_debug():
     ]
 
 
-def test_the_logged_paths_are_bounded_and_made_safe():
-    """A key can be a unit or container name another account chose: each
-    path is cut, escaped and redacted, and only the first ones are named."""
-    data = {f"unit{i:02d}": NAN for i in range(15)}
+def test_a_key_is_named_only_when_it_is_a_plain_word():
+    """A key can be a unit, container, queue or database name another
+    account chose: one that is not a plain word is written `*`, so neither a
+    forged line nor a credential reaches the journal, whatever redact()
+    would have made of it (cut, it once showed a password)."""
+    # Value: protects=no string another account chose reaches the log beyond a plain word; fails_when=a key outside SAFE_SEGMENT is named, or one past 64 characters; why_new=first test of what a path shows; seam=log; no_claim=redact()'s own rules
+    data = {f"unit{i:02d}.service": NAN for i in range(15)}
     data["evil\nforged line \u00e9"] = INF
-    data["abc " * 100] = INF
+    data["x " * 89 + "postgres://user:abcdef@db"] = INF
+    data["x" * 200 + " postgres://" + "u" * 36 + ":abcdef@db"] = INF
+    data["password=hunter2xyz"] = NAN
+    data["k" * 65] = NAN
     data[7] = NAN
+    data[None] = {"ok-name_1.2": [INF]}
     with patch.object(payload_json, "log") as mock_log:
         encode(data)
     line = mock_log.call_args[0][0]
     assert "\n" not in line
-    assert line.isascii()
-    assert "18 value(s)" in line
-    assert "and 8 more" in line
-    # repr() names a key that is not a string; sorted, it comes first.
-    assert line.split(" at ", 1)[1].startswith("7, ")
-    assert "evil forged line \\xe9" in line
-    assert ", " + "abc " * 50 + "," in line  # cut at MAX_PATH_CHARS
+    for word in ("abcdef", "hunter2xyz", "evil", "postgres", "k" * 65):
+        assert word not in line
+    assert line.endswith(
+        "22 value(s) at *, 7, None/ok-name_1.2/[], unit00.service, "
+        "unit01.service, unit02.service, unit03.service, unit04.service, "
+        "unit05.service, unit06.service and 8 more"
+    )
 
 
-def test_a_credential_in_a_long_path_is_redacted_before_the_cut():
-    """Cut first, the `@` redact() reads a connection string by would be
-    gone and the password shown (the review's reproduction)."""
-    # Value: protects=a credential in a key path never reaches the journal; fails_when=the path is cut before log_safe, or log_safe is dropped; why_new=the bounds test holds no credential; seam=log; no_claim=redact()'s own rules
-    data = {
-        "x " * 89 + "postgres://user:abcdef@db": INF,
-        "password=hunter2xyz": NAN,
-        "y" * (payload_json.ERROR_PRE_REDACT_MAX_LEN + 1): NAN,
-    }
+def test_a_long_path_is_cut_and_shares_its_prefix():
+    """A path is a tuple of its keys: a deep or wide payload under one long
+    key does not copy it per value (the review measured ~48 MiB for 68 KB
+    of output when it did)."""
+    data = leaf = {}
+    for _ in range(50):
+        leaf["word." * 12] = {}
+        leaf = leaf["word." * 12]
+    leaf.update({str(i): NAN for i in range(256)})
     with patch.object(payload_json, "log") as mock_log:
         encode(data)
     line = mock_log.call_args[0][0]
-    assert "abcdef" not in line
-    assert "hunter2xyz" not in line
-    assert "[REDACTED]" in line
-    assert f"(a path of {payload_json.ERROR_PRE_REDACT_MAX_LEN + 1} characters)" in line
+    named = line.split(" at ", 1)[1].split(", ")[0]
+    assert named == "/".join(["word." * 12] * 4)[: payload_json.MAX_PATH_CHARS]
+    assert "256 value(s)" in line
 
 
 def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
@@ -203,6 +212,23 @@ def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
     assert levels == ["error", "error", "debug", "debug", "error", "error", "error"]
 
 
+def test_paths_that_only_read_alike_are_told_apart(monkeypatch):
+    """A dotted key and nested keys are two paths (`/` joins keys), and two
+    sets past MAX_TRACKED_PATHS that differ in a path not kept are two
+    sets."""
+    monkeypatch.setattr(payload_json, "MAX_TRACKED_PATHS", 3)
+    common = {str(i): NAN for i in range(3)}
+    with patch.object(payload_json, "log") as mock_log:
+        encode({"a.b": NAN})
+        encode({"a": {"b": NAN}})
+        encode({**common, "x": NAN})
+        encode({**common, "y": NAN})
+        encode({**common, "y": NAN})
+    levels = [c.args[1] for c in mock_log.call_args_list]
+    assert levels == ["error", "error", "error", "error", "debug"]
+    assert mock_log.call_args_list[1].args[0].endswith("at a/b")
+
+
 def test_the_paths_kept_are_bounded_and_the_count_goes_on(monkeypatch):
     monkeypatch.setattr(payload_json, "MAX_TRACKED_PATHS", 3)
     monkeypatch.setattr(payload_json, "MAX_LOGGED_PATHS", 2)
@@ -215,7 +241,7 @@ def test_the_paths_kept_are_bounded_and_the_count_goes_on(monkeypatch):
             "d": None,
             "e": None,
         }
-    assert mock_log.call_args[0][0].endswith("6 value(s) at a, b[] and 1+ more")
+    assert mock_log.call_args[0][0].endswith("6 value(s) at a, b/[] and 1+ more")
 
 
 def test_a_payload_as_deep_as_json_takes_is_still_sent():

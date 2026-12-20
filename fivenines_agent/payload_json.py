@@ -17,30 +17,36 @@ then, and the walk raises it for a circular reference, as json does: the
 callers drop that payload with an error line, as they did before for a
 value json cannot encode.
 
-The key paths replaced are logged at error once per distinct set (list
-indexes written `[]`; the last REMEMBERED_SETS sets per caller remembered,
-so two sets that alternate are each said once), then at debug. The line
-names at most MAX_LOGGED_PATHS of them, each through log_safe before it is
-cut (a key can be a unit or container name another account chose).
+The key paths replaced are logged at error once per distinct set, then at
+debug (the last REMEMBERED_SETS sets per caller remembered, so two sets that
+alternate are each said once). A path is its keys joined by `/`, a list
+index written `[]`; a key is named only when it is a plain word of
+SAFE_SEGMENT, else `*`: a key can be a unit, container, queue or database
+name another account chose, and a connection string or a `password=...`
+there must never reach the journal (redact() alone did not hide every
+shape once a path was cut). A line names at most MAX_LOGGED_PATHS paths,
+each cut to MAX_PATH_CHARS.
 """
 
 import hashlib
 import json
 import math
+import re
 import threading
 from collections import OrderedDict
 
 from fivenines_agent.debug import log
-from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
+from fivenines_agent.scrub import log_safe
 
-# How many distinct paths a log line names, and how long each may be once
-# redacted.
+# How many distinct paths a log line names, and how long each may be.
 MAX_LOGGED_PATHS = 10
 MAX_PATH_CHARS = 200
 # How many distinct paths one encoding keeps: the count goes on past it.
 MAX_TRACKED_PATHS = 256
 # How many path sets, per caller label, are remembered as already logged.
 REMEMBERED_SETS = 16
+# A key a log line names as it is; any other is `*`.
+SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 _logged_lock = threading.Lock()
 # Per caller label, the digests of the path sets logged at error, oldest
@@ -49,20 +55,34 @@ _logged_sets: dict = {}
 
 
 class _Replaced:
-    """The non-finite values one encoding replaced: how many, and their
-    distinct paths, at most MAX_TRACKED_PATHS of them."""
+    """The non-finite values one encoding replaced: how many, their distinct
+    paths (at most MAX_TRACKED_PATHS), and a digest of every path in the
+    order the walk met them, which names the set once there are more."""
 
     def __init__(self):
         self.count = 0
         self.paths = set()
         self.overflow = False
+        self._stream = hashlib.sha256()
 
     def add(self, path):
+        text = "/".join(path)[:MAX_PATH_CHARS]
         self.count += 1
-        if path in self.paths or len(self.paths) < MAX_TRACKED_PATHS:
-            self.paths.add(path)
+        self._stream.update(text.encode("ascii") + b"\n")
+        if text in self.paths or len(self.paths) < MAX_TRACKED_PATHS:
+            self.paths.add(text)
         else:
             self.overflow = True
+
+    def digest(self):
+        """Equal for two encodings that replaced the same set of paths. Past
+        MAX_TRACKED_PATHS it is the walk-order digest: a set that big is
+        told apart from any other, at the cost of a line when only its
+        order changed."""
+        if self.overflow:
+            return "stream:" + self._stream.hexdigest()
+        paths = "\n".join(sorted(self.paths)).encode("ascii")
+        return "set:" + hashlib.sha256(paths).hexdigest()
 
 
 def encode(data, label="payload"):
@@ -93,16 +113,20 @@ def _finite_copy(data, replaced):
     accepts, and a recursive walk takes more of the interpreter's recursion
     limit per level than it does (a RecursionError, which no caller
     catches). A container met again inside itself is refused as json
-    refuses it."""
+    refuses it. A path is a tuple of its keys, so a deep path shares its
+    prefix instead of copying it."""
     active = set()
-    result, frame = _enter(data, "", replaced, active)
+    result, frame = _enter(data, (), replaced, active)
     stack = [frame] if frame else []
     while stack:
         items, copy, path, ident = stack[-1]
         is_list = isinstance(copy, list)
         for key, item in items:
-            sub_path = path + "[]" if is_list else _key_path(path, key)
-            value, sub = _enter(item, sub_path, replaced, active)
+            if isinstance(item, (float, dict, list, tuple)):
+                segment = "[]" if is_list else _segment(key)
+                value, sub = _enter(item, path + (segment,), replaced, active)
+            else:
+                value, sub = item, None
             if is_list:
                 copy.append(value)
             else:
@@ -136,28 +160,13 @@ def _enter(value, path, replaced, active):
     return value, None
 
 
-def _key_path(path, key):
+def _segment(key):
     key = key if isinstance(key, str) else repr(key)
-    return f"{path}.{key}" if path else key
-
-
-def _shown(path):
-    """`path` as a log line may name it: redacted, then cut. Cut first, a
-    credential in it could lose what redact() knows it by (the `@` of a
-    connection string); a path longer than what log_safe redacts whole is
-    named by its length alone."""
-    if not path:
-        return "(the whole payload)"
-    if len(path) > ERROR_PRE_REDACT_MAX_LEN:
-        return f"(a path of {len(path)} characters)"
-    return log_safe(path)[:MAX_PATH_CHARS]
+    return key if SAFE_SEGMENT.fullmatch(key) else "*"
 
 
 def _log_replaced(label, replaced):
-    paths = sorted(replaced.paths)
-    digest = hashlib.sha256(
-        json.dumps([paths, replaced.overflow]).encode("utf-8")
-    ).hexdigest()
+    digest = replaced.digest()
     with _logged_lock:
         logged = _logged_sets.setdefault(label, OrderedDict())
         repeated = digest in logged
@@ -165,7 +174,11 @@ def _log_replaced(label, replaced):
         logged.move_to_end(digest)
         while len(logged) > REMEMBERED_SETS:
             logged.popitem(last=False)
-    shown = [_shown(path) for path in paths[:MAX_LOGGED_PATHS]]
+    paths = sorted(replaced.paths)
+    shown = [
+        log_safe(path) if path else "(the whole payload)"
+        for path in paths[:MAX_LOGGED_PATHS]
+    ]
     more = len(paths) - len(shown)
     where = ", ".join(shown)
     if more:
