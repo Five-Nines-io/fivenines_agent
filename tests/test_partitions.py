@@ -9,6 +9,8 @@ trigger misleading disk-full alerts on the dashboard.
 from collections import namedtuple
 from unittest.mock import patch
 
+import pytest
+
 from fivenines_agent.partitions import (
     IGNORED_FS,
     _should_ignore,
@@ -111,3 +113,82 @@ def test_partitions_usage_skips_a_mountpoint_it_may_not_read():
         "Error getting disk usage for /mnt/private: "
         "[Errno 13] Permission denied: '/mnt/private'"
     )
+
+
+# Value: protects=a mount that vanishes mid-tick, or a stale NFS handle,
+# costs only its own entry, never every partition's (#236); fails_when=the
+# loop catches PermissionError alone again; why_new=only a PermissionError
+# was tested; seam=psutil.disk_partitions/disk_usage; no_claim=what statvfs
+# returns on a real stale NFS mount.
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError(2, "No such file or directory", "/mnt/usb"),
+        OSError(116, "Stale file handle", "/mnt/usb"),
+    ],
+    ids=["unmounted", "stale_nfs"],
+)
+def test_partitions_usage_leaves_out_only_a_mount_it_cannot_stat(error):
+    fake = [
+        Partition(device="/dev/sda1", mountpoint="/", fstype="ext4", opts="rw"),
+        Partition(device="/dev/sdc1", mountpoint="/mnt/usb", fstype="vfat", opts="rw"),
+        Partition(device="/dev/sdb1", mountpoint="/data", fstype="xfs", opts="rw"),
+    ]
+
+    def disk_usage(mountpoint):
+        if mountpoint == "/mnt/usb":
+            raise error
+        return Usage(total=100, used=40, free=60, percent=40.0)
+
+    with patch("fivenines_agent.partitions.log") as mock_log, patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch("fivenines_agent.partitions.psutil.disk_usage", side_effect=disk_usage):
+        result = partitions_usage()
+
+    expected = {"total": 100, "used": 40, "free": 60, "percent": 40.0}
+    assert result == {"/": expected, "/data": expected}
+    mock_log.assert_called_once_with(f"Error getting disk usage for /mnt/usb: {error}")
+
+
+def test_partitions_usage_log_line_is_escaped():
+    """Any local user can name a FUSE mount: its control characters never
+    reach the journal raw."""
+    fake = [
+        Partition(device="x", mountpoint="/mnt/a\x1b[2Jb", fstype="fuse", opts="rw")
+    ]
+    with patch("fivenines_agent.partitions.log") as mock_log, patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch(
+        "fivenines_agent.partitions.psutil.disk_usage",
+        side_effect=FileNotFoundError(2, "gone"),
+    ):
+        assert partitions_usage() is None
+    (line,), _ = mock_log.call_args
+    assert "\x1b" not in line
+
+
+def test_partitions_usage_is_unknown_when_every_mount_fails():
+    """{} would read as a host with no mount to report: when every eligible
+    mount failed, the usage is unknown (None)."""
+    fake = [
+        Partition(device="/dev/sda1", mountpoint="/", fstype="ext4", opts="rw"),
+        Partition(device="tmpfs", mountpoint="/run", fstype="tmpfs", opts="rw"),
+        Partition(device="/dev/sdb1", mountpoint="/data", fstype="xfs", opts="rw"),
+    ]
+    with patch("fivenines_agent.partitions.log"), patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch(
+        "fivenines_agent.partitions.psutil.disk_usage",
+        side_effect=OSError(5, "Input/output error"),
+    ) as usage:
+        assert partitions_usage() is None
+    assert usage.call_count == 2  # tmpfs ignored, never asked
+
+
+def test_partitions_usage_with_no_eligible_mount_is_empty():
+    fake = [Partition(device="tmpfs", mountpoint="/run", fstype="tmpfs", opts="rw")]
+    with patch(
+        "fivenines_agent.partitions.psutil.disk_partitions", return_value=fake
+    ), patch("fivenines_agent.partitions.psutil.disk_usage") as usage:
+        assert partitions_usage() == {}
+    usage.assert_not_called()

@@ -1,0 +1,1251 @@
+{
+ "description": "Shared yum_state contract fixture between fivenines-agent and fivenines-server (YUM.1, epic fivenines_server#3246, design docs/designs/package-updates-rpm.md in the server repo, section 'yum 3: repositories and reboot only', decisions Y1 to Y54). Source of truth: fivenines-agent tests/fixtures/yum_state_contract_payload.json, asserted by tests/test_yum_state_contract.py; the server copies it byte for byte (YUM.2). Every rule this file does not state is rpm_state_contract_payload.json's (DNF.3), unchanged.",
+ "agent_min_version": null,
+ "_agent_min_version_note": "Unreleased: the first agent release carrying the yum reader (DNF.R's final one) sets it. An agent before it never reads the `yum` key: on a yum release it posts DNF.3's {status: 'unavailable', manager: 'yum'} once a day under `dnf`, 1.24.3's {status: 'unavailable'} under `apt` alone.",
+ "endpoint": "POST /apt_state, apt's endpoint and transport (gzip JSON, the same answers and retries), from the same worker thread as apt's and dnf's, never inside /collect.",
+ "config_contract": "The agent reads the TOP-LEVEL `yum` key of /collect's config, never nested (Y2): any truthy value turns the yum reader on, on a release of its set (runs_on, Y34: /etc/os-release ID 'amzn' with VERSION_ID '2', or ID 'rhel', 'centos', 'ol' or 'scientific' with major version 7, by ID alone) without apt-get on the PATH. The dispatch, in order (Y43): apt-get on the PATH reads apt whatever the other keys; then, on a yum release of the set under `yum`, the yum reader; then DNF.3's rules unchanged (under `dnf`, a yum release outside the set, EL 6 or one known only by ID_LIKE, posts {status: 'unavailable', manager: 'yum'} once a day; with neither `dnf` nor `apt` it posts nothing). The hash keys are apt's: `apt_state_hash`. The schedule is apt's: a read when the key first appears (the `yum` key appearing wakes the worker at once), then every hour, 10 minutes after a failed post.",
+ "messages": {
+  "full": "A payload as in the scenarios below: {hash, status: 'ok', manager: 'yum', os, basearch, repositories, checks, reboot, tz, [subscription], truncated}; no version field (yum 3 is the only yum). The server replaces what it stored for the host, child rows included (pruning what is gone), except a list named true in `truncated`: write its rows, prune nothing.",
+  "unchanged": {
+   "example": {
+    "hash": "<the stored hash>",
+    "unchanged": true,
+    "manager": "yum"
+   },
+   "rule": "apt's unchanged message, naming its manager (E26)."
+  },
+  "unavailable": {
+   "examples": [
+    {
+     "status": "unavailable",
+     "manager": "yum",
+     "reason": "root"
+    },
+    {
+     "status": "unavailable",
+     "manager": "yum",
+     "reason": "not_found"
+    }
+   ],
+   "rule": "Under `yum`, on a release of the yum reader's set: the agent runs as root (it reads yum as an unprivileged user only: a root read takes yum's lock, and one that fails deletes every cookie), or no `yum` on its clean PATH. Sent once a day, and at once when it changes. Only these carry a `reason` (Y20): DNF.3's {status, manager: 'yum'} (rpm_state_contract_payload.json) never does."
+  },
+  "error": {
+   "examples": [
+    {
+     "status": "error",
+     "reason": "busy",
+     "manager": "yum"
+    },
+    {
+     "status": "error",
+     "reason": "yum_failed",
+     "manager": "yum"
+    },
+    {
+     "status": "error",
+     "reason": "parse_failed",
+     "manager": "yum"
+    },
+    {
+     "status": "error",
+     "reason": "timeout",
+     "manager": "yum"
+    },
+    {
+     "status": "error",
+     "reason": "command_failed",
+     "manager": "yum"
+    }
+   ],
+   "rule": "A read the agent could not trust; it writes nothing to child rows, posted every hour while it lasts. busy: the rpm database, yum's cache directory or its configuration (yum.conf, the reposdir, /etc/yum/vars) moved during the read, twice in a row. yum_failed: the listing exited non-zero (a malformed .repo file, a broken rpm database). parse_failed: a listing the agent cannot parse (a Repo- field before the first Repo-id, a block without an id). timeout: a command outlived its 60 s, or the read its 240 s. command_failed: a command could not be run, or /etc/os-release could not be read."
+  }
+ },
+ "listing": "One yum command, as the agent's unprivileged user under LC_ALL=C TZ=UTC: `yum -C -d 0 --setopt=usercache=0 '--setopt=*.skip_if_unavailable=1' repolist -v enabled` (the Banner's, Y39), with one `--disablerepo=<id>` before `repolist` for each enabled configured repository whose <cachedir>/<id>, <id>/gen or <id>/packages does not exist (lstat ENOENT only; an id of yum's own characters, letters, digits and -_.: only): yum, run as that user, would have to create them and fails the whole listing (exit 1) instead of skipping the repository (controller ruling P1). Such a repository is sent without metadata. What yum prints before the first Repo-id is its header (plugins, timings) and is ignored; a wrapped value is joined. Any stderr line but the ovl plugin's two ('ovl: Error while doing RPMdb copy-up:' then \"[Errno 13] Permission denied: '/var/lib/rpm/<file>'\", every non-root read in a container) cuts the list (Y40).",
+ "key_contract": "rpm_state_contract_payload.json's key_contract, unchanged (E16, Y6): sha256 of 'dnf', the id and the canonical source joined by NUL ('dnf' is the rpm family's word, not the manager's). The source is the configured one (the metalink, else the mirror list, else the first base URL) with yum's variables expanded as yum expands every line of a .repo file: /etc/yum/vars (each file's first line, a link skipped) over the built-ins releasever (the system-release(releasever) provide), basearch (the machine), arch and uuid. One expansion whether or not yum has fetched the repository, so the key never moves when it does; it also gives the payload's releasever and basearch (Y21). A repository yum lists and no .repo file names (a plugin's) is read from the listing: its source as listed.",
+ "key_examples": [
+  {
+   "id": "amzn2-core",
+   "source": "http://amazonlinux.us-east-1.amazonaws.com/2/core/latest/x86_64/mirror.list",
+   "canonical": "amazonlinux.us-east-1.amazonaws.com/2/core/latest/x86_64/mirror.list",
+   "key": "eb2104b0450b63e4ef241a60093564f02f0e0260f39a813f31784f25a25f24fe",
+   "note": "Amazon Linux 2's mirror list with $awsregion us-east-1 (/etc/yum/vars on EC2)"
+  },
+  {
+   "id": "amzn2-core",
+   "source": "http://amazonlinux.default.amazonaws.com/2/core/latest/x86_64/mirror.list",
+   "canonical": "amazonlinux.default.amazonaws.com/2/core/latest/x86_64/mirror.list",
+   "key": "e9f74afbede4260789f50512d5cab4a0cc6b82497b29db218bc5978b58e9259a",
+   "note": "the same in a container, $awsregion 'default' (scenario al2): another region, another key"
+  },
+  {
+   "id": "base",
+   "source": "http://mirrorlist.centos.org/?release=7&arch=x86_64&repo=os&infra=container",
+   "canonical": "mirrorlist.centos.org",
+   "key": "8aadf0f986af551c7a9add48e90871fae191e856998845e9963da231f299f496",
+   "note": "CentOS 7's query mirror list: mirrorlist.centos.org is no MirrorManager host, its query dropped"
+  },
+  {
+   "id": "rhel-7-server-rpms",
+   "source": "https://cdn.redhat.com/content/dist/rhel/server/7/7Server/x86_64/os",
+   "canonical": "cdn.redhat.com/content/dist/rhel/server/7/7Server/x86_64/os",
+   "key": "f75e72327c28a8e35eabd3d18ed42837dbd289910ff8039c9ef68fed6d04bfda",
+   "note": "RHEL 7's CDN base URL, releasever 7Server"
+  }
+ ],
+ "field_contract": {
+  "hash": "apt's payload hash: every key ending in 'age_s' removed, plus the absolute times the ages are measured from (E31): each repository's newest metadata timestamp and cookie time, the boot time and the earliest install after it. An age that only grew keeps the hash; a confirmation (a root yum run rewriting a cookie) changes it.",
+  "status": "'ok' on a full payload.",
+  "manager": "'yum' on every message of the yum reader: full, unchanged, error, unavailable (E26).",
+  "os": "{id, version_id}: /etc/os-release's ID and VERSION_ID as written (E12).",
+  "basearch": "yum's $basearch: /etc/yum/vars/basearch, else the machine when it is x86_64 or aarch64, else null (Y21).",
+  "repositories": "List, sorted by id, capped at 64 (truncated.repositories): every repository enabled in the .repo files of yum.conf's reposdir (default /etc/yum.repos.d and /etc/yum/repos.d; an id's first definition in yum's order wins), and every one the listing shows that no file names. {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, check}, never `loaded` (Y48). name: yum's listed name (variables expanded, a wrapped name joined), else the configured one expanded; the id when it holds a URL or a secret (E13). release_package: the package owning the .repo file, null for none or a listing-only repository. has_metadata and date: the cache's repomd.xml (<cachedir>/<id>/, default /var/cache/yum/$basearch/$releasever) and its newest <timestamp>, only when the listing shows the repository and the cache is its source's: repomd.xml's ctime (the download) or the cookie's mtime newer than the configuration (Y22, Y35). confirmed_age_s: the age of <id>/cachecookie, yum's confirmation, when its mtime is newer than the configuration; null otherwise (a counted repomd.xml without a cookie is the refresh signal's trace, Y7). The configuration's time is the newest mtime of the .repo file and of each /etc/yum/vars file its source names (yum.conf's for a listing-only repository), mtime only (R6). metadata_expire_s: the listing's Repo-expire, else the repository's metadata_expire, else [main]'s, else 6 h; -1 never.",
+  "repositories[].check": "rpm_state_contract_payload.json's object and outcomes, with yum's mirror-list rule (Y8): a repository with no metalink and no base URL is checked against its mirror list fetched now over HTTPS (dnf's redirect rule), then its first HTTPS mirror's repomd.xml; never the cached mirrorlist.txt. A plain-HTTP list is skipped not_checkable plain_http (E32); a fetched list with no HTTPS mirror is skipped not_checkable no_mirror; a list cut before an HTTPS mirror is rejected truncated.",
+  "checks": "rpm_state_contract_payload.json's object (Y23).",
+  "reboot": "rpm_state_contract_payload.json's object, by yum-utils' needs-restarting -r (Y12): required when kernel, kernel-rt, glibc, linux-firmware, systemd, udev, openssl-libs, gnutls or dbus was installed after /proc/stat's btime; the kernel's owner is the package owning /boot/vmlinuz-<release> (EL 7 and Amazon Linux 2 ship no /lib/modules/<release>/vmlinuz). null when rpm or the boot time could not be read (Y49).",
+  "tz": "The IANA zone name (apt's rule), null when unknown.",
+  "subscription": "RHEL only, rpm_state_contract_payload.json's object; plugin_enabled reads yum's /etc/yum/pluginconf.d/subscription-manager.conf.",
+  "truncated": "{repositories, reboot_pkgs}: write the rows, prune nothing. repositories is true past 64, when a reposdir or a .repo file cannot be listed, read or parsed by the agent's user, or when yum wrote a stderr line the agent does not know (Y40: yum, as that user, may have missed a repository root's yum reads)."
+ },
+ "string_contract": "rpm_state_contract_payload.json's, unchanged.",
+ "recording": "Each scenario was recorded on a GitHub-hosted runner (branch probe/yum1-record, deleted once its output was committed here), in the distribution's official container image, or for the *_vm scenarios in the CentOS 7 GenericCloud 2211 image under QEMU/KVM: the system set up as root, then every command of the read run as an unprivileged user under LC_ALL=C TZ=UTC with its exact argv, its output, and every file it reads copied with its mtime and ctime (ctimes are replayed through the reader's one ctime read). The checks' HTTPS answers were fetched from the runner right after the recording. The check run id is zeroed. Stated limits: a host whose yum.conf distroverpkg names a package whose version differs from its system-release(releasever) provide expands releasever otherwise than yum; a .repo file replaced by a package update keeps the package's mtime, which can predate the old source's last fetch, so the old cache counts for the new source until yum's next root run (R6); a ctime change with no fetch (a chown, a relabel) after a .repo edit does the same (Y35).",
+ "scenarios": {
+  "al2": {
+   "about": "Amazon Linux 2 (amazonlinux:2, yum 3.4.3-158.amzn2.0.7). Set up as root on top of the image: shadow-utils and util-linux installed (which updated dbus and systemd), one refresh (yum makecache fast). The stock amzn2-core repository: its mirror list as /etc/yum/vars expands it (awsproto http, awsregion default), plain HTTP, so not checkable (Y8, E32), never its cached mirrorlist.txt; listed as amzn2-core/2/x86_64 (yum's ui_id), read as amzn2-core. A container: reboot.container 'docker', kernel null; dbus and systemd installed after the host's boot.",
+   "payload": {
+    "hash": "57cf2a3924440cfd71ac4cbe52c3c6184b3ed95e2eb222df41221bbbbe04c9ba",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "amzn",
+     "version_id": "2"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "e9f74afbede4260789f50512d5cab4a0cc6b82497b29db218bc5978b58e9259a",
+      "id": "amzn2-core",
+      "name": "Amazon Linux 2 core repository",
+      "host": "amazonlinux.default.amazonaws.com",
+      "scheme": "http",
+      "url_kind": "mirrorlist",
+      "release_package": "system-release",
+      "releasever": "2",
+      "has_metadata": true,
+      "date": "2026-12-17T19:59:12Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 300,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": true,
+     "since_age_s": 0,
+     "pkgs": [
+      "dbus",
+      "systemd"
+     ],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "al2_https_list": {
+   "about": "Amazon Linux 2 (amazonlinux:2) with checks on. Set up as root: the image's amzn2-core, plus amzn2-core-cdn, a hand-written .repo file whose mirror list is cdn.amazonlinux.com's HTTPS one, then one refresh. Y8: amzn2-core-cdn is checked against its mirror list fetched now (its first HTTPS mirror, a snapshot directory, then that mirror's repomd.xml), amzn2-core's plain-HTTP list is not checkable. The priorities plugin printed 45,324 ' --> <package> from amzn2-core-cdn excluded (priority)' lines (3.9 MB) before the listing; the replay keeps the first and last three.",
+   "payload": {
+    "hash": "17831c5c3c4d3383620327c26e5197c51fef29e2d5a713268d07a13789e046b8",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "amzn",
+     "version_id": "2"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "e9f74afbede4260789f50512d5cab4a0cc6b82497b29db218bc5978b58e9259a",
+      "id": "amzn2-core",
+      "name": "Amazon Linux 2 core repository",
+      "host": "amazonlinux.default.amazonaws.com",
+      "scheme": "http",
+      "url_kind": "mirrorlist",
+      "release_package": "system-release",
+      "releasever": "2",
+      "has_metadata": true,
+      "date": "2026-12-17T19:59:12Z",
+      "confirmed_age_s": 3,
+      "metadata_expire_s": 300,
+      "client_certificate": false,
+      "check": {
+       "outcome": "skipped",
+       "status": null,
+       "remote_date": null,
+       "alternate_dates": [],
+       "compared_date": "2026-12-17T19:59:12Z",
+       "reason": "not_checkable",
+       "detail": "plain_http"
+      }
+     },
+     {
+      "key": "79e31cc89770514fa8c8ac1d6f80ceac6f2329cb0afcd2283f30d3ecb8c01a2f",
+      "id": "amzn2-core-cdn",
+      "name": "Amazon Linux 2 core repository (CDN list)",
+      "host": "cdn.amazonlinux.com",
+      "scheme": "https",
+      "url_kind": "mirrorlist",
+      "release_package": null,
+      "releasever": "2",
+      "has_metadata": true,
+      "date": "2026-12-17T19:59:12Z",
+      "confirmed_age_s": 3,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-17T19:59:12Z",
+       "alternate_dates": [],
+       "compared_date": "2026-12-17T19:59:12Z",
+       "reason": null,
+       "detail": null
+      }
+     }
+    ],
+    "checks": {
+     "enabled": true,
+     "run_id": "00000000000000000000000000000000",
+     "age_s": 0
+    },
+    "reboot": {
+     "required": true,
+     "since_age_s": 5,
+     "pkgs": [
+      "dbus",
+      "systemd"
+     ],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_confirmed": {
+   "about": "centos7_cookieless, then deadprobe removed and a root `yum makecache fast`: the cookies are back (confirmed_age_s), and nocacheprobe now has metadata, under the key it had without it (Y6).",
+   "payload": {
+    "hash": "bf76da462760eb12204781bbe370e785146f39d2f6396a66cf98904ae414321a",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": 1,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": 1,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
+      "id": "nocacheprobe",
+      "name": "Never fetched probe",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-11-12T13:29:15Z",
+      "confirmed_age_s": 1,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": 1,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_cookieless": {
+   "about": "CentOS 7 on the vault (as centos7_vault, without checks), then deadprobe (a host that does not resolve) and a root `yum check-update`, which fails and deletes every repository's cachecookie: the metadata counts by repomd.xml's ctime (fetched after the configuration changed, Y35) and is sent with a null confirmed_age_s (the refresh signal's trace, Y7). deadprobe and nocacheprobe, whose cache directories that root run created, are dropped from the listing silently and sent without metadata.",
+   "payload": {
+    "hash": "0c7ff68fbfb2fda581cc069d2864dc28209be3a1950e5110a2e351019bf3c521",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "4439cb3b3313f71d69cc7f5e720bd58721f632ee5cd729f74a3265d7a44e2d44",
+      "id": "deadprobe",
+      "name": "Dead probe",
+      "host": "deadprobe.invalid",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
+      "id": "nocacheprobe",
+      "name": "Never fetched probe",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_stock": {
+   "about": "CentOS 7 (centos:7, yum 3.4.3-168.el7.centos) as the image ships it: its mirrorlist.centos.org lists answer nothing since 2024-07-01, so the setup's refresh failed and yum lists no repository at all ('repolist: 0', exit 0). The three enabled repositories come from the .repo files, without metadata, with releasever and basearch from the expansion (Y21); their plain-HTTP mirror lists are not checkable.",
+   "payload": {
+    "hash": "dcb19531c4cd7b727bb48da19a7987dedc42be96e7bf75803e92cdb629192d67",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "8aadf0f986af551c7a9add48e90871fae191e856998845e9963da231f299f496",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "mirrorlist.centos.org",
+      "scheme": "http",
+      "url_kind": "mirrorlist",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "7405916a6e8c30e2593c577b6c90b7610778271c51d7240f1654d5d1d2a67060",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "mirrorlist.centos.org",
+      "scheme": "http",
+      "url_kind": "mirrorlist",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "3885dd21207ecd5de5ce1772e7d6ed07be57a9b45a0881e8cd26c97ff4f26674",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "mirrorlist.centos.org",
+      "scheme": "http",
+      "url_kind": "mirrorlist",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_vault": {
+   "about": "CentOS 7 (centos:7) pointed at vault.centos.org over HTTPS (CentOS-Base.repo's commented base URLs), refreshed, with checks on. Then nocacheprobe configured after that refresh: no cache directory, so the agent passes --disablerepo=nocacheprobe (the controller's P1 ruling: without it the listing exits 1, scenario centos7_nocache_exit1 of the replays) and sends it without metadata (Y3); its key is the one centos7_confirmed sends once fetched (Y6). The ovl plugin's two stderr lines are known (Y40). A container.",
+   "payload": {
+    "hash": "e2e04435da92013a3db4106988a67aa71d7fbfa853c1c0dbaaa4f3e746e9ee56",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": 4,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2020-10-29T20:03:00Z",
+       "alternate_dates": [],
+       "compared_date": "2020-10-29T20:03:00Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": 4,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2024-04-02T17:41:49Z",
+       "alternate_dates": [],
+       "compared_date": "2024-04-02T17:41:49Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
+      "id": "nocacheprobe",
+      "name": "Never fetched probe",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2020-11-12T13:29:15Z",
+       "alternate_dates": [],
+       "compared_date": null,
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": 4,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2024-06-21T16:30:50Z",
+       "alternate_dates": [],
+       "compared_date": "2024-06-21T16:30:50Z",
+       "reason": null,
+       "detail": null
+      }
+     }
+    ],
+    "checks": {
+     "enabled": true,
+     "run_id": "00000000000000000000000000000000",
+     "age_s": 0
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_vm_booted": {
+   "about": "CentOS 7 GenericCloud 2211 under QEMU/KVM, pointed at the vault and refreshed: a real kernel (3.10.0-1160.80.1.el7, owned through /boot/vmlinuz-<release>, Y12), nothing installed since the boot.",
+   "payload": {
+    "hash": "fce38bd58dd1490f2681b50786eaa6e4a050df6c0672a8ac4d1a8dcc47bc1904",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": 8,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": 8,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": 8,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": null,
+     "kernel": {
+      "release": "3.10.0-1160.80.1.el7.x86_64",
+      "owner": {
+       "name": "kernel",
+       "arch": "x86_64",
+       "evr": "3.10.0-1160.80.1.el7"
+      },
+      "installed": [
+       "3.10.0-1160.80.1.el7"
+      ],
+      "installed_truncated": false
+     }
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_vm_pending": {
+   "about": "centos7_vm_booted after `yum update kernel glibc`: kernel 3.10.0-1160.119.1.el7, glibc and linux-firmware installed after the boot, not rebooted: reboot required, the running kernel's owner still the old one, both installed.",
+   "payload": {
+    "hash": "f0476c6818c9cb7bde5a500bee5f39201039c5361db1352f42e776614748af94",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": 66,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": 66,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": 66,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": true,
+     "since_age_s": 49,
+     "pkgs": [
+      "glibc",
+      "kernel",
+      "linux-firmware"
+     ],
+     "container": null,
+     "kernel": {
+      "release": "3.10.0-1160.80.1.el7.x86_64",
+      "owner": {
+       "name": "kernel",
+       "arch": "x86_64",
+       "evr": "3.10.0-1160.80.1.el7"
+      },
+      "installed": [
+       "3.10.0-1160.119.1.el7",
+       "3.10.0-1160.80.1.el7"
+      ],
+      "installed_truncated": false
+     }
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "centos7_vm_rebooted": {
+   "about": "centos7_vm_pending after a reboot: the new boot time, nothing installed since, the new kernel running.",
+   "payload": {
+    "hash": "100f44aac1f48e8722d668db8c9d01fe7662cbb000fc14ffc47b9f60e247055f",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "centos",
+     "version_id": "7"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
+      "id": "base",
+      "name": "CentOS-7 - Base",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2020-10-29T20:03:00Z",
+      "confirmed_age_s": 105,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "e37aa6edd1c6ab065bc300cecb7fecd8ec731de11b8aba96be5829c9b08e34f6",
+      "id": "extras",
+      "name": "CentOS-7 - Extras",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-04-02T17:41:49Z",
+      "confirmed_age_s": 105,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "168086ac5882d38db860213213ea4c05031c9e86e29badcdc8061cc0df70f841",
+      "id": "updates",
+      "name": "CentOS-7 - Updates",
+      "host": "vault.centos.org",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "centos-release",
+      "releasever": "7",
+      "has_metadata": true,
+      "date": "2024-06-21T16:30:50Z",
+      "confirmed_age_s": 105,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": null,
+     "kernel": {
+      "release": "3.10.0-1160.119.1.el7.x86_64",
+      "owner": {
+       "name": "kernel",
+       "arch": "x86_64",
+       "evr": "3.10.0-1160.119.1.el7"
+      },
+      "installed": [
+       "3.10.0-1160.119.1.el7",
+       "3.10.0-1160.80.1.el7"
+      ],
+      "installed_truncated": false
+     }
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "ol7": {
+   "about": "Oracle Linux 7.9 (oraclelinux:7: os-release ID ol, ID_LIKE fedora alone; Y34), refreshed, with checks on: ol7_latest at yum.oracle.com over HTTPS, its source expanded with the image's /etc/yum/vars ($ociregion empty, $ocidomain oracle.com), releasever 7Server. A container.",
+   "payload": {
+    "hash": "9ad8b49b3793cd8a7509a434c673f78efbe6f681459cf319ececb0dcda5d806e",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "ol",
+     "version_id": "7.9"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "1703e7277cfad471787fd4d093a5cc4999190a3d61520777dd457960ffe78df8",
+      "id": "ol7_latest",
+      "name": "Oracle Linux 7Server Latest (x86_64)",
+      "host": "yum.oracle.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": "oraclelinux-release-el7",
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-01-20T12:19:30Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-01-20T12:19:30Z",
+       "alternate_dates": [],
+       "compared_date": "2026-01-20T12:19:30Z",
+       "reason": null,
+       "detail": null
+      }
+     }
+    ],
+    "checks": {
+     "enabled": true,
+     "run_id": "00000000000000000000000000000000",
+     "age_s": 0
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "sl7": {
+   "about": "Scientific Linux 7.9 (sl:7, os-release ID scientific; Y34): the image's own mirrors answer 404 today, so its refresh failed and yum lists nothing; the four enabled repositories come from the .repo files without metadata, their plain-HTTP base URLs not checkable. A container.",
+   "payload": {
+    "hash": "0183191cf5d274c1e3fbb3e27525b8c8e16cce096a9bf7ac2594bbda9e813def",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "scientific",
+     "version_id": "7.9"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "1719e6f04b87765ea893c3fbaecc6e10dfadba35986e76b78bf0c2102c1f1718",
+      "id": "repos",
+      "name": "Scientific Linux repos - x86_64",
+      "host": "ftp.scientificlinux.org",
+      "scheme": "http",
+      "url_kind": "baseurl",
+      "release_package": "yum-conf-repos",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "f75dec384cccc57c85bc3799490ca080dd465412e79e8936b08f22811ada1bb1",
+      "id": "sl",
+      "name": "Scientific Linux 7 - x86_64",
+      "host": "ftp.scientificlinux.org",
+      "scheme": "http",
+      "url_kind": "baseurl",
+      "release_package": "sl-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "beeb46bf9a68d62682b332fad5680c1260ffa9cd78872b795b8de57fa6d73ff1",
+      "id": "sl-fastbugs",
+      "name": "Scientific Linux 7 - x86_64 - bugfix updates",
+      "host": "ftp.scientificlinux.org",
+      "scheme": "http",
+      "url_kind": "baseurl",
+      "release_package": "sl-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     },
+     {
+      "key": "5a83e4a1d744d12447ed850ab8663f770dd41979fcf6fa5d2a760d4753b7a6ca",
+      "id": "sl-security",
+      "name": "Scientific Linux 7 - x86_64 - security updates",
+      "host": "ftp.scientificlinux.org",
+      "scheme": "http",
+      "url_kind": "baseurl",
+      "release_package": "sl-release",
+      "releasever": "7",
+      "has_metadata": false,
+      "date": null,
+      "confirmed_age_s": null,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": null
+     }
+    ],
+    "checks": {
+     "enabled": false,
+     "run_id": null,
+     "age_s": null
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": null,
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  },
+  "ubi7": {
+   "about": "Red Hat Universal Base Image 7 (ubi7/ubi, RHEL 7.9, subscription-manager installed, not registered), refreshed, with checks on: the five enabled ubi.repo repositories (no package owns ubi.repo), releasever 7Server, each checked at cdn-ubi.redhat.com. subscription carries the certificate's absence and yum's plugin configuration (/etc/yum/pluginconf.d). A container.",
+   "payload": {
+    "hash": "bbd119f39ce7ae7a0ecdb8131c7091e2145b0f7fd5507b57d6907a4fff585299",
+    "status": "ok",
+    "manager": "yum",
+    "os": {
+     "id": "rhel",
+     "version_id": "7.9"
+    },
+    "basearch": "x86_64",
+    "repositories": [
+     {
+      "key": "6fa042a0eca41ed2a2ec207b88206d6917b39c8574ef19ab3a84d3b8efc6ec6b",
+      "id": "ubi-7",
+      "name": "Red Hat Universal Base Image 7 Server (RPMs)",
+      "host": "cdn-ubi.redhat.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-08-24T16:44:57Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-08-24T16:44:57Z",
+       "alternate_dates": [],
+       "compared_date": "2026-08-24T16:44:57Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "1ce409c761385f4a992f75a2ef65e97d6356b358620e4e3397a66a9868661d2f",
+      "id": "ubi-7-rhah",
+      "name": "Red Hat Universal Base Image Atomic Host (RPMs)",
+      "host": "cdn-ubi.redhat.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-08-24T16:44:50Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-08-24T16:44:50Z",
+       "alternate_dates": [],
+       "compared_date": "2026-08-24T16:44:50Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "cc231f3b450a4e658b2c6dd4029f3f412712ee1fc3c972984502dcd191ccb363",
+      "id": "ubi-7-server-extras-rpms",
+      "name": "Red Hat Universal Base Image 7 Server - Extras (RPMs)",
+      "host": "cdn-ubi.redhat.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-08-24T16:44:51Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-08-24T16:44:51Z",
+       "alternate_dates": [],
+       "compared_date": "2026-08-24T16:44:51Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "c404b99318fc9ce28d6234c9f6fc9479f8ee516efbacc94ede9262c155207309",
+      "id": "ubi-7-server-optional-rpms",
+      "name": "Red Hat Universal Base Image 7 Server - Optional (RPMs)",
+      "host": "cdn-ubi.redhat.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-08-24T16:44:50Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-08-24T16:44:50Z",
+       "alternate_dates": [],
+       "compared_date": "2026-08-24T16:44:50Z",
+       "reason": null,
+       "detail": null
+      }
+     },
+     {
+      "key": "84b2400ee9e383a7d2301cc3bf09bf5907ab8c9a0b70d9ccca78bd1fe8eeced0",
+      "id": "ubi-server-rhscl-7-rpms",
+      "name": "Red Hat Software Collections RPMs for Red Hat Universal Base Image 7 Server",
+      "host": "cdn-ubi.redhat.com",
+      "scheme": "https",
+      "url_kind": "baseurl",
+      "release_package": null,
+      "releasever": "7Server",
+      "has_metadata": true,
+      "date": "2026-08-24T16:44:53Z",
+      "confirmed_age_s": 0,
+      "metadata_expire_s": 21600,
+      "client_certificate": false,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-08-24T16:44:53Z",
+       "alternate_dates": [],
+       "compared_date": "2026-08-24T16:44:53Z",
+       "reason": null,
+       "detail": null
+      }
+     }
+    ],
+    "checks": {
+     "enabled": true,
+     "run_id": "00000000000000000000000000000000",
+     "age_s": 0
+    },
+    "reboot": {
+     "required": false,
+     "since_age_s": null,
+     "pkgs": [],
+     "container": "docker",
+     "kernel": null
+    },
+    "tz": "UTC",
+    "subscription": {
+     "manager_installed": true,
+     "consumer_certificate": "absent",
+     "plugin_enabled": true
+    },
+    "truncated": {
+     "repositories": false,
+     "reboot_pkgs": false
+    }
+   }
+  }
+ }
+}

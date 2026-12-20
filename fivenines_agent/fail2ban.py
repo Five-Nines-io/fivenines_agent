@@ -1,10 +1,22 @@
-"""Fail2ban metrics collector for fivenines agent."""
+"""Fail2ban metrics collector for fivenines agent.
+
+fail2ban-client runs in the UTF-8 locale (run_privileged's default env,
+subprocess_utils.UTF8_PROGRAMS, #212): on Python 3.6 (Ubuntu 18.04, EL8) it
+exits 255 under C as soon as a jail name or log path is not ASCII. Its output
+is read as UTF-8, whatever the agent's own locale, a byte that is not UTF-8
+replaced rather than failing the read. A jail name is the exception: it is
+read with surrogateescape and passed back to `status <jail>` as the exact
+bytes fail2ban printed (encoded by the agent, never by the filesystem
+encoding of its locale), so a name with a byte that is not UTF-8, or one the
+agent's locale cannot encode, still reads its jail; the payload ships it with
+that byte replaced.
+"""
 
 import subprocess
 import time
 import re
 from fivenines_agent.debug import debug, log
-from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
+from fivenines_agent.subprocess_utils import run_privileged
 
 _fail2ban_cache = {
     "timestamp": 0,
@@ -29,9 +41,9 @@ def get_fail2ban_version() -> str:
         result = run_privileged(
             ["sudo", "-n", "fail2ban-client", "version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
-            env=get_clean_env()
         )
         if result.returncode == 0:
             # Output is like "Fail2Ban v0.11.2" (or just "0.11.2"). Require at
@@ -66,12 +78,17 @@ def get_jail_list():
         result = run_privileged(
             ["sudo", "-n", "fail2ban-client", "status"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            # The names go back to fail2ban as the bytes it printed.
+            errors="surrogateescape",
             timeout=10,
-            env=get_clean_env()
         )
         if result.returncode != 0:
-            log(f"fail2ban-client status failed: {result.stderr}", 'error')
+            # Only the names keep their bytes: the line gets them replaced.
+            stderr = result.stderr.encode("utf-8", "surrogateescape").decode(
+                "utf-8", "replace"
+            )
+            log(f"fail2ban-client status failed: {stderr}", 'error')
             return None
 
         # Parse output like:
@@ -89,27 +106,55 @@ def get_jail_list():
         return None
 
 
+# The counter lines of `fail2ban-client status <jail>`, and their keys.
+_COUNTER_LABELS = (
+    ("Currently failed:", "currently_failed"),
+    ("Total failed:", "total_failed"),
+    ("Currently banned:", "currently_banned"),
+    ("Total banned:", "total_banned"),
+)
+
+_COUNTER_RE = re.compile(r"[0-9]{1,18}")
+
+
+def _counter(text):
+    """A counter's value, or None when it is not a whole number.
+
+    Plain digits only: int() would also take "+3", "-3" or "1_000", which
+    fail2ban never prints for a count. At most 18 of them: int() raises past
+    4300 digits, which would cost the whole jail, and no count is that long.
+    """
+    text = text.strip()
+    return int(text) if _COUNTER_RE.fullmatch(text) else None
+
+
 def get_jail_status(jail_name: str):
-    """Get detailed status for a specific jail."""
+    """Get detailed status for a specific jail (a name from get_jail_list,
+    which may carry surrogateescape'd bytes)."""
+    raw_name = jail_name.encode("utf-8", "surrogateescape")
+    name = raw_name.decode("utf-8", "replace")
     try:
         result = run_privileged(
-            ["sudo", "-n", "fail2ban-client", "status", jail_name],
+            ["sudo", "-n", "fail2ban-client", "status", raw_name],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
-            env=get_clean_env()
         )
         if result.returncode != 0:
-            log(f"fail2ban-client status {jail_name} failed: {result.stderr}", 'error')
+            log(f"fail2ban-client status {name} failed: {result.stderr}", 'error')
             return None
 
-        jail_info = {
-            "name": jail_name,
-            "currently_failed": 0,
-            "total_failed": 0,
-            "currently_banned": 0,
-            "total_banned": 0,
-            "banned_ips": []
+        # A counter or the IP list fail2ban-client did not print, or printed
+        # as something other than a whole number, is unknown: None, never 0,
+        # which reads as "nothing banned / nothing failed" (#235).
+        jail_info: dict = {
+            "name": name,
+            "currently_failed": None,
+            "total_failed": None,
+            "currently_banned": None,
+            "total_banned": None,
+            "banned_ips": None,
         }
 
         # Parse output like:
@@ -124,34 +169,18 @@ def get_jail_status(jail_name: str):
         #    `- Banned IP list:   1.2.3.4 5.6.7.8
         for line in result.stdout.split('\n'):
             line = line.strip()
-            if 'Currently failed:' in line:
-                try:
-                    jail_info["currently_failed"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Total failed:' in line:
-                try:
-                    jail_info["total_failed"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Currently banned:' in line:
-                try:
-                    jail_info["currently_banned"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Total banned:' in line:
-                try:
-                    jail_info["total_banned"] = int(line.split(':')[1].strip())
-                except ValueError:
-                    pass
-            elif 'Banned IP list:' in line:
-                ips_str = line.split(':', 1)[1].strip()
-                if ips_str:
-                    jail_info["banned_ips"] = ips_str.split()
+            for label, key in _COUNTER_LABELS:
+                if label in line:
+                    jail_info[key] = _counter(line.split(label, 1)[1])
+                    break
+            else:
+                if 'Banned IP list:' in line:
+                    ips_str = line.split(':', 1)[1].strip()
+                    jail_info["banned_ips"] = ips_str.split() if ips_str else []
 
         return jail_info
     except Exception as e:
-        log(f"Error getting jail status for {jail_name}: {e}", 'error')
+        log(f"Error getting jail status for {name}: {e}", 'error')
         return None
 
 

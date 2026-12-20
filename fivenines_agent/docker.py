@@ -140,6 +140,34 @@ def rootless_socket_url():
     return f"unix://{candidate}"
 
 
+def unix_socket_path(endpoint):
+    """The socket file docker-py opens for endpoint, or None for another kind.
+
+    The permission probe asks this so that it checks the file the collector
+    would open, read the way docker-py reads it, not a guess (#331):
+    docker.utils.parse_host, then UnixHTTPAdapter's own rule, which puts a
+    "/" in front of a path without one. So 'unix://var/run/docker.sock', the
+    server's old default, opens /var//run/docker.sock (docker-py reads the
+    host part as the first path component, lowercased); the probe read it as
+    the RELATIVE path var/run/docker.sock and, run from a user install's home
+    directory, kept Docker blocked while the collector could connect. None
+    for a tcp/ssh/npipe endpoint, which has no socket file. Raises
+    docker.errors.DockerException for an endpoint docker-py refuses (a bare
+    path such as '/var/run/docker.sock' among them), which the collector then
+    cannot open either, and for 'unix:///': parse_host makes it "http+unix:",
+    which docker-py's client does not read as a socket at all. parse_host also
+    raises ValueError (a port that is not a number or out of range, a broken
+    IPv6 address): the caller must catch every exception.
+    """
+    base_url = docker.utils.parse_host(endpoint, docker.constants.IS_WINDOWS_PLATFORM)
+    if not base_url.startswith("http+unix:"):
+        return None
+    if not base_url.startswith("http+unix://"):
+        raise docker.errors.DockerException("no socket path in a unix endpoint")
+    path = base_url.removeprefix("http+unix://")
+    return path if path.startswith("/") else f"/{path}"
+
+
 def get_docker_client(socket_url=None):
     key = _client_key(socket_url)
     cached = getattr(_local, "client", None)

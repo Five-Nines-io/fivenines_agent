@@ -547,11 +547,15 @@ function Get-ManifestDigest {
 #   * its ProductVersion cannot be read or is not a version number, whatever
 #     the overrides below say;
 #   * an agent is installed ($Installed) and the MSI is older than its
-#     DisplayVersion ($InstalledVersion): a downgrade, which the MSI's own
-#     MajorUpgrade refuses too;
+#     DisplayVersion ($InstalledVersion): a downgrade, unless
+#     FIVENINES_ALLOW_DOWNGRADE=1 (the Linux installers' override), and even
+#     then when the MSI cannot replace a newer release: only an MSI that
+#     names DOWNGRADEPROPERTY (ALLOWDOWNGRADE, which the script then passes
+#     to msiexec) does, while an earlier one refuses, so its msiexec would
+#     only fail;
 #   * an agent is installed and its DisplayVersion is not a version number,
 #     so whether the MSI would downgrade it is not known, unless
-#     FIVENINES_ALLOW_DOWNGRADE=1 (the Linux installers' override).
+#     FIVENINES_ALLOW_DOWNGRADE=1.
 # Versions are compared as Windows Installer reads them, a missing component
 # as 0: VERSION's 1.24.7 is ProductVersion 1.24.7 (what the build writes)
 # and 1.24.7.0 alike.
@@ -660,7 +664,13 @@ function Confirm-ReleaseMsi {
             }
             Write-Warning ("FIVENINES_ALLOW_DOWNGRADE=1 - installing {0} over an agent whose version ('{1}') is not a version number." -f $version, $InstalledVersion)
         } elseif ($msiVersion -lt $old) {
-            throw ("The downloaded MSI is version {0}, older than the installed {1}: refusing to downgrade the agent (the MSI refuses it too). To go back to an earlier release, uninstall the agent first (fivenines_uninstall.ps1 -KeepAccount), then run fivenines_setup.ps1 -Token <token> with that release's MSI." -f $version, $InstalledVersion)
+            if ($env:FIVENINES_ALLOW_DOWNGRADE -ne "1") {
+                throw ("The downloaded MSI is version {0}, older than the installed {1}: refusing to downgrade the agent. To go back to an earlier release, run this script again with FIVENINES_ALLOW_DOWNGRADE=1." -f $version, $InstalledVersion)
+            }
+            if ((Get-MsiProperty -MsiPath $MsiPath -Name "DOWNGRADEPROPERTY") -cne "ALLOWDOWNGRADE") {
+                throw ("The downloaded MSI ({0}) is from a release that cannot replace a newer one (the installed {1}): uninstall the agent first, fivenines_uninstall.ps1 -KeepAccount, then run fivenines_setup.ps1 -Token <token> with that release's MSI." -f $version, $InstalledVersion)
+            }
+            Write-Warning ("FIVENINES_ALLOW_DOWNGRADE=1 - downgrading the agent from {0} to {1}." -f $InstalledVersion, $version)
         }
     }
     return $version
@@ -942,6 +952,11 @@ if (-not $applied) {
     )
     if ($passwordArgument) {
         $msiArgs += $passwordArgument
+    }
+    # The MSI replaces a newer release only when asked (Product.wxs); the
+    # script has already decided, in Confirm-ReleaseMsi, that it may.
+    if ($env:FIVENINES_ALLOW_DOWNGRADE -eq "1") {
+        $msiArgs += "ALLOWDOWNGRADE=1"
     }
     $exitCode = Invoke-Msiexec -Arguments $msiArgs
     if ($exitCode -eq 3010) {
