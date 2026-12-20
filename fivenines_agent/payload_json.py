@@ -51,6 +51,10 @@ MAX_TRACKED_PATHS = 256
 MAX_PATH_DIGESTS = 4096
 # How many path sets, per caller label, are remembered as already logged.
 REMEMBERED_SETS = 16
+# The ValueError of a payload nested deeper than json encodes. json.dumps
+# is called right in encode, never through a helper of its own: one more
+# frame would refuse a payload one level shallower than json does.
+TOO_DEEP = "payload nested deeper than json encodes"
 # A key a log line names as it is; any other is `*`.
 SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -117,24 +121,23 @@ def encode(data, label="payload"):
     caller catches, as a ValueError).
     """
     try:
-        return _dumps(data)
+        return json.dumps(data, allow_nan=False).encode("utf-8")
+    except RecursionError as e:
+        # Not walked: nothing to replace makes it encodable.
+        raise ValueError(TOO_DEEP) from e
     except ValueError:
         replaced = _Replaced()
         cleaned = _finite_copy(data, replaced)
         if not replaced.count:
             raise
-    encoded = _dumps(cleaned)
+    try:
+        encoded = json.dumps(cleaned, allow_nan=False).encode("utf-8")
+    except RecursionError as e:
+        raise ValueError(TOO_DEEP) from e
     # Said only of a payload that goes: one refused here is the caller's
     # error line.
     _log_replaced(label, replaced)
     return encoded
-
-
-def _dumps(data):
-    try:
-        return json.dumps(data, allow_nan=False).encode("utf-8")
-    except RecursionError as e:
-        raise ValueError("payload nested deeper than json encodes") from e
 
 
 def _finite_copy(data, replaced):

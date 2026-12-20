@@ -209,14 +209,24 @@ def test_long_or_deep_paths_cost_bounded_memory():
     deep = 1
     for _ in range(3000):
         deep = [deep]
-    with patch.object(payload_json, "log"):
+    tracing = tracemalloc.is_tracing()  # python -X tracemalloc
+    if not tracing:
         tracemalloc.start()
-        try:
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        with patch.object(payload_json, "log") as mock_log:
             encode(wide)
             with pytest.raises(ValueError, match="nested deeper"):
                 encode([NAN, deep])
-            peak = tracemalloc.get_traced_memory()[1]
-        finally:
+            # Without a non-finite value it is refused before any walk.
+            mock_log.reset_mock()
+            with pytest.raises(ValueError, match="nested deeper"):
+                encode(deep)
+            mock_log.assert_not_called()
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        if not tracing:
             tracemalloc.stop()
     assert peak < 4 * 2**20
 
