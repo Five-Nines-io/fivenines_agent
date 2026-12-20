@@ -98,7 +98,7 @@ def _value_end(own):
     other quote, or the text's end; not its own quote (an empty field after
     it: `path=""`) nor a backslash (`path="\\\\host\\x"`). Any other character
     makes that quote the opening quote of another field
-    (`token="cut error=EIO path="/tmp"`), not the value's end."""
+    (`{"token":"cut error=EIO path="/tmp"`), not the value's end."""
     other = "\"'".replace(own, "")
     return rf"(?=[\s,;|)}}\]{other}]|\Z)"
 
@@ -107,31 +107,25 @@ def _value_end(own):
 # a quote, a backslash or the text's end (base64 padding: `"Basic ZGVtbw=="`)
 # and a `:` before anything but a blank (`https://`, `12:30`). Any other is
 # the assignment of a later field (`error=EIO`, `error: EIO`), whose opening
-# quote could pass for the value's closing one (`token="cut error=EIO
+# quote could pass for the value's closing one (`{"token":"cut error=EIO
 # path="..."`): the rest is not read past it.
 _NOT_AN_ASSIGNMENT = r"=(?=[=\s\"'\\]|\Z)|:(?=\S)"
 
 
-def _rest_of_value(quote, other="", escapes=True):
-    """Regex for the rest of a value in `quote` opened with a bare quote, read
-    WHOLE up to its closing quote: spaces included, and, with `escapes`,
-    escaped quotes too. A run of backslashes and the character after it, a
-    quote included, is then one escape whatever the run's length, since a
-    value written twice with different escapes (a JSON document inside a
-    Python repr: `\\\\"`) cannot be told from a literal backslash; that
-    over-redaction is the safe side. Without `escapes`, a backslash ends the
-    read. It matches only a value whose closing quote (_value_end) comes
-    before `other`, an encoded line end (with `escapes`: a run of
-    backslashes before `n` or `r`), an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
-    text's end, and fails elsewhere,
-    after reading at most up to the next quote or line's end, which no
-    earlier such read passed (each starts after a quote), so it stays
-    linear. Without `escapes` (after a bare key, whose closing quote main
-    leaves in place) the closing quote is left out of the match."""
+def _rest_of_value(quote, other=""):
+    """Regex for the value in `quote` of a quoted key, opened with a bare
+    quote, read WHOLE up to its closing quote: spaces and escaped quotes
+    included. A run of backslashes and the character after it, a quote
+    included, is one escape whatever the run's length, since a value written
+    twice with different escapes (a JSON document inside a Python repr:
+    `\\\\"`) cannot be told from a literal backslash; that over-redaction is
+    the safe side. It matches only a value whose closing quote (_value_end)
+    comes before `other`, an encoded line end (a run of backslashes before
+    `n` or `r`), an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
+    text's end, and fails elsewhere, after reading at most up to the next
+    quote or line's end, which no earlier such read passed (each starts
+    after a quote), so it stays linear."""
     q, o = quote, other
-    if not escapes:
-        loop = rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT})*"
-        return loop + rf"(?={q}" + _value_end(q) + ")"
     return (
         rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+(?-i:[^\\{o}\r\nnr]))*{q}"
         + _value_end(q)
@@ -201,22 +195,13 @@ _REDACTIONS = [
     # load-bearing: without it, `\w+://` re-tries the scheme match at every
     # offset of a long token (quadratic); with it, only at word starts.
     (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
-    # generic secret assignment: key=value / key: value, as it always was,
-    # but the opening quote of a value it masks is kept when a letter, a
-    # digit or a marker of the rules above (`"[REDACTED_BLOB]`, which a long
-    # token is by now) follows it (group 2) and its first word holds no
-    # backslash (an encoded line end the quoted rule could no longer see),
-    # so the quoted rule below can read the rest of it; a value made only of
-    # the backslashes of an escaped opening quote (`password=\"...`) is left
-    # to that rule.
+    # generic secret assignment: key=value / key: value
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\s*[=:]\s*"
-            r"(?:([\"'])(?=[A-Za-z0-9]|\[REDACTED)[^\s\"'\\]+(?![^\s\"'])"
-            r"|(?!\\+[\"'])\"?'?[^\s\"']+)"
+            r"access[_-]?key|authorization)\b\s*[=:]\s*\"?'?[^\s\"']+"
         ),
-        r"\1=\2[REDACTED]",
+        r"\1=[REDACTED]",
     ),
     # cephx keyring material: `key = AQ...` / `key: AQ...`. A bare "key" label
     # is too common for the generic rule above, so this one additionally
@@ -230,39 +215,21 @@ _REDACTIONS = [
         re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
         "[REDACTED_EMAIL]",
     ),
-    # Quoted values, after every rule above, on what they left: it only adds
-    # masking, so it never shows what they masked. The label is group 1,
-    # captured by a lookahead. Three shapes:
-    # - the rest of a quoted value the generic rule masked the start of
-    #   (`password="[REDACTED] words"`), only when its closing quote comes
-    #   before a backslash, the other quote (the value may sit in a string in
-    #   that quote: `{"msg":"token='cut...","error":"EIO"}`) and the line's
-    #   end; else only the quote the generic rule kept is dropped, so
-    #   `token="cut error=EIO` reads as it always did;
-    # - a value behind an escaped quote after a bare key
-    #   (`{"msg":"password=\"two words\""}`), when a letter or a digit
-    #   follows the quote;
-    # - a quoted key (_QUOTED_KEY) with a quoted value, also the first of a
-    #   list (`"Authorization": ["..."]`), or a JSON number (`{"token":null}`
-    #   keeps its null, and `"token": 7@host.example` is the email rule's);
-    #   a value opened with a bare quote and not closed on its line is masked
-    #   up to its first blank or quote only, as a bare key's is.
+    # Quoted keys, after every rule above, on what they left: it only adds
+    # masking, so it never shows what they masked (the generic rule never
+    # takes a quoted key: a quote stands between its label and the `=` or
+    # `:`). A quoted key (_QUOTED_KEY), also escaped in a JSON string, with a
+    # quoted value, also the first of a list (`"Authorization": ["..."]`), or
+    # a JSON number (`{"token":null}` keeps its null, and
+    # `"token": 7@host.example` is the email rule's); a value opened with a
+    # bare quote and not closed on its line is masked up to its first blank
+    # or quote only, as a bare key's is. The label is group 1, captured by a
+    # lookahead.
     (
         re.compile(
             r"(?i)\b(?=("
             + _CREDENTIAL_LABELS
-            + r")\b)(?:(?:"
-            + _CREDENTIAL_LABELS
-            + r")\b(?:=(?:\"\[REDACTED\]"
-            + r"(?:"
-            + _rest_of_value('"', "'", escapes=False)
-            + r")?|'\[REDACTED\](?:"
-            + _rest_of_value("'", '"', escapes=False)
-            + r")?)|\s*[=:]\s*(?:"
-            + _escaped_value('"', "bare_dq", "'")
-            + "|"
-            + _escaped_value("'", "bare_sq", '"')
-            + "))|"
+            + r")\b)"
             + _QUOTED_KEY
             + r"(?:\[\s*)?(?:\"(?:"
             + _rest_of_value('"', "'")
@@ -272,7 +239,7 @@ _REDACTIONS = [
             + _escaped_value('"', "key_dq", "'")
             + "|"
             + _escaped_value("'", "key_sq", '"')
-            + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-])))"
+            + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-]))"
         ),
         r"\1=[REDACTED]",
     ),
