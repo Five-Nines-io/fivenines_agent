@@ -140,3 +140,39 @@ def test_resolve_survives_a_server_list_that_cannot_be_read():
     ):
         assert DNSResolver("api.example.org").resolve("A") is None
     assert dns_resolver_module._resolver is None
+
+
+def test_forget_after_connect_failure_drops_the_resolver_and_says_so():
+    used = dns_resolver_module._resolver = MagicMock()
+    with patch.object(dns_resolver_module, "log") as log:
+        dns_resolver_module.forget_after_connect_failure("api.fivenines.io", used)
+    assert dns_resolver_module._resolver is None
+    log.assert_called_once_with(
+        "Forgetting the DNS answers for api.fivenines.io after a failed connect",
+        "debug",
+    )
+
+
+# Value: protects=a connect that failed on a STALE answer, after another
+# thread already forgot that resolver and looked the name up again, keeps the
+# fresh resolver; fails_when=the late failure clears whatever resolver is
+# current, so the lookup that recovered is thrown away; why_new=new
+# parameter; seam=none; no_claim=real thread scheduling.
+def test_forget_after_connect_failure_keeps_a_newer_resolver():
+    stale, fresh = MagicMock(), MagicMock()
+    dns_resolver_module._resolver = fresh
+    with patch.object(dns_resolver_module, "log") as log:
+        dns_resolver_module.forget_after_connect_failure("api.fivenines.io", stale)
+        assert dns_resolver_module._resolver is fresh
+        dns_resolver_module.forget_after_connect_failure("api.fivenines.io")
+    assert dns_resolver_module._resolver is None
+    assert log.call_count == 1
+
+
+def test_resolve_records_the_resolver_it_used():
+    fake = MagicMock()
+    with patch.object(dns_resolver_module, "_get_resolver", return_value=fake):
+        resolver = DNSResolver("api.fivenines.io")
+        assert resolver.used is None
+        assert resolver.resolve("A") is fake.resolve.return_value
+    assert resolver.used is fake

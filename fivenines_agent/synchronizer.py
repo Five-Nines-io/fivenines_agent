@@ -15,9 +15,10 @@ import certifi
 
 from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
-from fivenines_agent.dns_resolver import DNSResolver
+from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
-from fivenines_agent.scrub import log_safe
+from fivenines_agent.logs import redact_tracked
+from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.state_file import replace_file
 
 # gzip level for every POST body. The library default (9) is the slowest
@@ -220,11 +221,177 @@ class QueuedPayload(NamedTuple):
     waiting_since: float
 
 
+# How much of an error answer's body a log line quotes (#288): its first
+# ERROR_BODY_EXCERPT characters once redacted, escaped and whitespace runs
+# collapsed, taken from its first ERROR_BODY_SCAN bytes. Enough for a JSON
+# error or an error page's title; the length says how much more there was.
+ERROR_BODY_EXCERPT = 200
+ERROR_BODY_SCAN = 4096
+# At most this much of an error answer is read: a longer one leaves the
+# connection undrained, so it is discarded instead of kept.
+ERROR_BODY_READ_MAX = 65536
+
+
+# The keys redact()'s generic rule names (logs._REDACTIONS).
+_CREDENTIAL_LABELS = (
+    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
+    r"authorization"
+)
+# A credential member with its WHOLE value: its key bare or quoted (single,
+# double or escaped quotes: JSON inside a JSON string), then `:` or `=`, then
+# a quoted string, escapes included and up to the text's end when the value
+# was cut (a dangling backslash too), or a bare value (a number, a word).
+# redact()'s generic rule stops a value at its first space or quote, and a
+# quote between a JSON key and its colon hides the member from it. No nested
+# quantifier: linear on the bounded text.
+_SECRET_MEMBER = re.compile(
+    r"(?i)(?:\\?[\"'])?\b(" + _CREDENTIAL_LABELS + r")\b(?:\\?[\"'])?\s*[:=]\s*"
+    r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
+    r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
+    r"|(?:(?:bearer|basic|digest|negotiate|token)\s+)?[^\s,;}\]\"'\\]+)"
+)
+# A copy of a text with its quotes and backslashes blanked character for
+# character: what redact() finds in it is at the same positions in the text,
+# and a quote between a JSON key and its colon (`"token":123`,
+# `"key":"AQ..."`) no longer hides the member from redact().
+_UNQUOTED = str.maketrans({'"': " ", "'": " ", "\\": " "})
+
+
+def _redacted(text):
+    """*text* with the UNION of what every reading finds hidden, each run
+    of hidden characters shown as one [REDACTED]: what redact() drops from
+    the text and from its _UNQUOTED copy (logs.redact_tracked), and every
+    whole value _SECRET_MEMBER finds, overlapping matches included (an
+    `Authorization: Token token="a b"` holds two). One reading can never
+    undo what another hides, so a rule added to one never shows what
+    another used to catch (each rewriting pass broke one the previous
+    caught: an apostrophe user, a backslash in a value, a bare value)."""
+    hidden = [False] * len(text)
+    for reading in (text, text.translate(_UNQUOTED)):
+        for position in redact_tracked(reading)[1]:
+            hidden[position] = True
+    match = _SECRET_MEMBER.search(text)
+    while match:
+        value, end = match.end(1), match.end()
+        hidden[value:end] = [True] * (end - value)
+        match = _SECRET_MEMBER.search(text, match.start() + 1)
+    shown = []
+    for at, char in enumerate(text):
+        if not hidden[at]:
+            shown.append(char)
+        elif not at or not hidden[at - 1]:
+            shown.append("[REDACTED]")
+    return "".join(shown)
+
+
+def _cut(text, cut_inside):
+    """*text* without its last run of non-blank characters when the cut
+    that ended it fell inside that run (*cut_inside*): a credential cut
+    there no longer has the shape redact() recognises (a cephx key under 20
+    characters, a connection string before its `@`), so what is left of it
+    must not be shown. Only a blank ends the run (a password may hold any
+    other character). A loop, not a regex: a `\\S*\\Z` search is quadratic
+    on a long run."""
+    if not cut_inside:
+        return text
+    end = len(text)
+    while end and not _ends_run(text[end - 1]):
+        end -= 1
+    return text[:end]
+
+
+def _ends_run(char):
+    """A blank, or a character no credential holds (non-ASCII: a credential
+    is base64, hex, a connection string, a JWT), so a text in a script
+    written without blanks is still shown."""
+    return char.isspace() or char > "\x7f"
+
+
+_MARKER = b"[REDACTED]"
+
+
+def _without_secret(data, secret, limit):
+    """data[:limit] with each occurrence of *secret* (bytes) that STARTS
+    before *limit* replaced, the whole of it, even one that runs past
+    *limit*: *data* holds limit + len(secret) bytes, so such an occurrence is
+    whole in it, and nothing past *limit* is kept. Also says whether *limit*
+    fell inside a replaced occurrence: nothing is left of it to cut."""
+    parts, at = [], 0
+    while True:
+        found = data.find(secret, at)
+        if found < 0 or found >= limit:
+            parts.append(data[at:limit])
+            return b"".join(parts), at > limit
+        parts.append(data[at:found])
+        parts.append(_MARKER)
+        at = found + len(secret)
+
+
+def _body_excerpt(body, complete=True, secret=None):
+    """A short, single-line, redacted excerpt of an HTTP error body (bytes).
+
+    A proxy or CDN error page is KBs of HTML, and the body may echo anything
+    sent to it: logged whole on every attempt of every send, it filled the
+    journal one physical line per line of HTML, unredacted (#288). *secret*
+    (the token the request carried) is removed whatever labels it, whole even
+    across the scan's end (_without_secret); a run a cut falls inside is
+    dropped (_cut); whitespace runs are collapsed first, so an indented page
+    still shows text; then the union of what every reading finds is hidden
+    (_redacted) and log_safe runs; only then is it cut, so a credential
+    across the cut is still caught. *complete* is False when only part of
+    the body was read.
+    """
+    head, in_secret = body[:ERROR_BODY_SCAN], False
+    if secret:
+        secret = secret.encode("utf-8")
+        head, in_secret = _without_secret(
+            body[: ERROR_BODY_SCAN + len(secret)], secret, ERROR_BODY_SCAN
+        )
+    # Cut inside a run: the scan ended inside the request's token (gone,
+    # but what precedes it in its run may be a credential's start), or before
+    # an ASCII byte that does not end a run, or the read before the body's
+    # end with nothing known of what follows. The token's marker is kept.
+    marker = ""
+    if in_secret:
+        head, marker = head[: -len(_MARKER)], _MARKER.decode()
+        cut_inside = True
+    elif len(body) > ERROR_BODY_SCAN:
+        cut_inside = not _ends_run(chr(body[ERROR_BODY_SCAN]))
+    else:
+        cut_inside = not complete
+    text = _cut(head.decode("utf-8", errors="replace"), cut_inside) + marker
+    text = " ".join(text.split())
+    clipped = len(text) > ERROR_PRE_REDACT_MAX_LEN
+    if clipped:
+        cut_inside = not _ends_run(text[ERROR_PRE_REDACT_MAX_LEN])
+        text = _cut(text[:ERROR_PRE_REDACT_MAX_LEN], cut_inside)
+    text = _redacted(text)
+    excerpt = " ".join(log_safe(text).split())
+    size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
+    if not excerpt:
+        if complete and len(body) <= ERROR_BODY_SCAN and not body.strip():
+            return "(empty body)"
+        return f"(nothing to show in its first {ERROR_BODY_SCAN} bytes, {size})"
+    if (
+        len(excerpt) > ERROR_BODY_EXCERPT
+        or clipped
+        or len(body) > ERROR_BODY_SCAN
+        or not complete
+    ):
+        excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({size})"
+    return excerpt
+
+
 class _HTTPStatusError(Exception):
     """Non-200 HTTP response. Distinct from transport errors so a reused
     connection's stale-socket rebuild (free, no retry consumed) never applies
     to a real server-side error -- that would double every request against an
-    erroring API."""
+    erroring API. Its message is the status and _body_excerpt of the body;
+    *drained* says whether the whole body was read (the connection reusable)."""
+
+    def __init__(self, message, drained=True):
+        super().__init__(message)
+        self.drained = drained
 
 
 class Synchronizer(Thread):
@@ -268,15 +435,18 @@ class Synchronizer(Thread):
 
     def run(self):
         # We fetch the config from the server before starting to collect metrics
-        self._isolated(self._fetch_config_once)
+        self._isolated(
+            "startup config fetch failed (the collection loop fetches again)",
+            self._fetch_config_once,
+        )
 
         while not self._stop_event.is_set():
             data = self.queue.get()
             if data is not None:
-                self._isolated(self.send_metrics, data)
+                self._isolated("payload dropped", self.send_metrics, data)
                 self.queue.task_done()
 
-    def _isolated(self, fn, *args):
+    def _isolated(self, outcome, fn, *args):
         """Run fn, logging what it raises instead of letting it end run().
 
         This thread is the agent's only sender. An exception escaping run()
@@ -289,7 +459,11 @@ class Synchronizer(Thread):
         try:
             fn(*args)
         except Exception as e:
-            log(f"Synchronizer Error: {type(e).__name__}: {log_safe(e)}", "error")
+            # *outcome* words it apart from _post's per-attempt line (#288).
+            log(
+                f"Synchronizer Error: {outcome}: {type(e).__name__}: {log_safe(e)}",
+                "error",
+            )
 
     def stop(self):
         self._stop_event.set()
@@ -348,11 +522,15 @@ class Synchronizer(Thread):
             with debug("gzip_compress") as d:
                 compressed_data = gzip.compress(json_data, compresslevel=GZIP_LEVEL)
                 d.result = f"{len(json_data)} -> {len(compressed_data)} bytes ({100 - len(compressed_data) * 100 // len(json_data)}% reduction)"
+        # The token this request carries, read once: another thread may swap
+        # self.token meanwhile, and an error body echoing it must be scrubbed
+        # of this one (#288).
+        token = self.token
         headers = {
             "Content-Type": "application/json",
             "Content-Encoding": "gzip",
             "Content-Length": str(len(compressed_data)),
-            "Authorization": f"Bearer {self.token}",
+            "Authorization": f"Bearer {token}",
         }
 
         # The class of this request's last failure, read by send_metrics.
@@ -397,7 +575,11 @@ class Synchronizer(Thread):
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
                 status = res.status
-                body = res.read().decode("utf-8")
+                if res.status == 200:
+                    body = res.read()
+                else:
+                    # Bounded (#288): only its first bytes are ever logged.
+                    body = res.read(ERROR_BODY_READ_MAX + 1)
 
                 if res.status == 200:
                     log(
@@ -407,9 +589,21 @@ class Synchronizer(Thread):
                     # The API answered: a body that decodes to null (None to
                     # send_metrics) is an unusable answer, not a network one.
                     self._conn_local.failure = SEND_ANSWER
-                    return json.loads(body)
+                    return json.loads(body.decode("utf-8"))
                 else:
-                    raise _HTTPStatusError(f"HTTP {res.status}: {body}")
+                    drained = res.isclosed()
+                    # A body that ends at the connection's close is not
+                    # drained (isclosed() stays false) but was read whole
+                    # when the read came back short.
+                    complete = drained or (
+                        res.length is None
+                        and not res.chunked
+                        and len(body) <= ERROR_BODY_READ_MAX
+                    )
+                    raise _HTTPStatusError(
+                        f"HTTP {res.status}: {_body_excerpt(body, complete, token)}",
+                        drained,
+                    )
             except Exception as e:
                 if status is not None and status != 200:
                     # The API answered an error status, whatever then broke
@@ -417,7 +611,7 @@ class Synchronizer(Thread):
                     self._conn_local.failure = SEND_ANSWER
                 else:
                     self._conn_local.failure = _failure_class(e)
-                if isinstance(e, _HTTPStatusError):
+                if isinstance(e, _HTTPStatusError) and e.drained:
                     # The error body was fully drained (res.read() above), so
                     # the connection itself is healthy and reusable. Closing
                     # it here would make every retry against an ERRORING API
@@ -440,7 +634,13 @@ class Synchronizer(Thread):
                     log(f"Reconnecting after stale connection: {e}", "debug")
                     continue
                 try_count += 1
-                log(f"Synchronizer Error: {e}", "error")
+                # log_safe: a transport error can quote what the network
+                # sent too. Worded apart from _isolated's dropped-payload line.
+                log(
+                    f"Synchronizer Error: attempt {try_count} of "
+                    f"{options['retry']} on {endpoint} failed: {log_safe(e)}",
+                    "error",
+                )
                 # Cut to what is left of the ladder's budget, read again
                 # after the log line (a blocked stdout must not stretch the
                 # ladder: the budget wins over the nominal backoff).
@@ -635,9 +835,15 @@ class Synchronizer(Thread):
             resolver = DNSResolver(hostname)
             ssl_context = _get_ssl_context()
 
+            # The resolvers whose address failed to connect or complete TLS:
+            # their answers are then forgotten (#283). Each is the one that
+            # gave that family's answer: another thread may replace the
+            # module resolver between the two families.
+            failed_resolvers = []
             # Try IPv4 first, then fallback to IPv6
             for record_type, af in [("A", socket.AF_INET), ("AAAA", socket.AF_INET6)]:
                 sock = None
+                api_ip = None
                 try:
                     answers = resolver.resolve(record_type)
                     if not answers:
@@ -668,8 +874,12 @@ class Synchronizer(Thread):
                     # rebuild through this function's intended path.
                     conn.auto_open = 0
                     log(f"Connected via {record_type} ({api_ip})", "debug")
+                    for failed in failed_resolvers:
+                        forget_after_connect_failure(hostname, failed)
                     return conn
                 except Exception as e:
+                    if api_ip is not None:
+                        failed_resolvers.append(resolver.used)
                     # Close the half-open socket rather than leaving the fd to
                     # the GC: a failed connect/wrap per attempt per retry adds
                     # up during a long API outage.
@@ -681,6 +891,8 @@ class Synchronizer(Thread):
                     log(f"Failed to connect via {record_type}: {e}", "debug")
                     continue
 
+            for failed in failed_resolvers:
+                forget_after_connect_failure(hostname, failed)
             log(
                 f"Could not connect to API host: {hostname} (tried IPv4 and IPv6)",
                 "error",

@@ -122,6 +122,52 @@ def redact(text):
     return text
 
 
+_GROUP_REFERENCE = re.compile(r"\\(\d)")
+
+
+def redact_tracked(text):
+    """redact(text), and the set of positions of *text* whose characters it
+    drops, so a caller can hide the union of several readings of one text.
+
+    The rules run exactly as in redact(), in its order, each on the text the
+    previous ones left, but every character carries the position it came
+    from in *text* (None for a marker's): a character a match consumes and
+    its replacement does not carry over (through a \\1 or \\2 group
+    reference, the only escapes a replacement here holds) is dropped. The
+    rewritten text equals redact(text) (tested), so what is dropped is
+    exactly what redact() hides."""
+    origins = list(range(len(text)))
+    dropped = set()
+    for pattern, replacement in _REDACTIONS:
+        pieces = _GROUP_REFERENCE.split(replacement)
+        out, out_origins, at = [], [], 0
+        for match in pattern.finditer(text):
+            begin = match.start()
+            out.append(text[at:begin])
+            out_origins.extend(origins[at:begin])
+            kept = set()
+            for index, piece in enumerate(pieces):
+                if not index % 2:
+                    out.append(piece)
+                    out_origins.extend([None] * len(piece))
+                    continue
+                start, end = match.span(int(piece))
+                if start >= 0:
+                    out.append(text[start:end])
+                    out_origins.extend(origins[start:end])
+                    kept.update(range(start, end))
+            dropped.update(
+                origins[index]
+                for index in range(match.start(), match.end())
+                if index not in kept and origins[index] is not None
+            )
+            at = match.end()
+        out.append(text[at:])
+        out_origins.extend(origins[at:])
+        text, origins = "".join(out), out_origins
+    return text, dropped
+
+
 def fingerprint(message):
     """Stable fingerprint of an error template.
 
