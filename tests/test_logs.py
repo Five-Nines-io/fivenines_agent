@@ -6,7 +6,10 @@ seam. No real journald is touched.
 """
 
 import json
+import re
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from fivenines_agent import logs
 from fivenines_agent.logs import (
@@ -477,3 +480,500 @@ def test_redact_blob_rule_runs_before_email_rule():
     elapsed = time_module.monotonic() - start
     assert "[REDACTED_BLOB]" in out
     assert elapsed < 2  # quadratic behavior measured in tens of seconds
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ('{"password":"Qm7wXk2z"}', "Qm7wXk2z"),
+        ('{"password" : "Qm7 wXk2z", "n": 1}', "wXk2z"),
+        ("{'token': 'Rv8 Tw5Xy'}", "Tw5Xy"),
+        ('{"api_key" = "Hx7pQ2vL"}', "Hx7pQ2vL"),
+        ('{"Secret":918273645}', "918273645"),
+        # After a comma that ends a value.
+        ('{"a": 1, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ('{"a": "b",\n  "pwd": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ("{'a': None, 'secret': 'Rv8 Tw5Xy'}", "Tw5Xy"),
+        ('{"a": true, "b": [1], "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        ('{"a": {}, "token": "Rv8 Tw5Xy"}', "Tw5Xy"),
+        # An escaped closing quote before an encoded newline.
+        ('{"msg": "{\\"Authorization\\":\\"Basic Tw5Xy\\"\\n}"}', "Tw5Xy"),
+        (
+            json.dumps({"m": json.dumps({"m": '{"Authorization":"Basic Tw5Xy"\n}'})}),
+            "Tw5Xy",
+        ),
+        # Base64 padding and URLs are no assignments.
+        ('{"Authorization":["Basic ZGVtbw== Tw5Xy"]}', "Tw5Xy"),
+        ('{"token":"https://a.example:8443/x Tw5Xy"}', "Tw5Xy"),
+        ('{"token":-12.5e3}', "12"),
+        ('{"msg":"{\\"pwd\\":\\"Zq9 xVb7\\"}"}', "xVb7"),
+        ('{"access_key":"Kp3\\"Vz9q"}', "Vz9q"),
+        # JSON quoted twice: the key and the value behind three backslashes.
+        (r'{"msg":"{\\\"pwd\\\":\\\"Zq9 xVb7\\\"}"}', "xVb7"),
+    ],
+)
+def test_redact_masks_the_whole_value_of_a_quoted_key(text, value):
+    """A quoted key (JSON, a Python dict) is a key too, and its quoted value
+    goes whole: spaces and escaped quotes do not end it."""
+    out = redact(text)
+    assert value not in out
+    assert "REDACTED" in out
+
+
+def test_redact_keeps_the_label_and_what_follows_a_quoted_value():
+    assert redact('{"password": "a b", "user": "alice"}') == (
+        '{"password=[REDACTED], "user": "alice"}'
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            '{\\"password\\":\\"x y\\",\\"user\\":\\"bob\\"}',
+            '{\\"password=[REDACTED],\\"user\\":\\"bob\\"}',
+        ),
+        # A literal backslash, then a literal quote, inside a value quoted
+        # once: runs of 5 and 3 backslashes, not its closing run of 1.
+        (
+            r"{\"password\":\"a\\\\\",\"u\":1}",
+            r"{\"password=[REDACTED],\"u\":1}",
+        ),
+        (
+            r"{\"password\":\"a\\\"b c\",\"u\":1}",
+            r"{\"password=[REDACTED],\"u\":1}",
+        ),
+        # Quoted twice: the value closes on its own run of 3 backslashes.
+        (
+            r'{"msg":"{\\\"pwd\\\":\\\"a b\\\",\\\"user\\\":\\\"bob\\\"}"}',
+            r'{"msg":"{\\\"pwd=[REDACTED],\\\"user\\\":\\\"bob\\\"}"}',
+        ),
+    ],
+)
+def test_redact_closes_a_value_opened_with_an_escaped_quote_on_its_escaped_quote(
+    text, expected
+):
+    """A value opened with a backslash-quote (JSON quoted inside a string)
+    ends at the next backslash-quote: read as an escape, it ran on and took
+    the members after it, a credential's label included."""
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        # A quote that closes a string around the label opens no value: the
+        # next credential keeps its own value masked.
+        ('msg="missing password:" token="Hq4Tz8Wp"', "Hq4Tz8Wp"),
+        # What is glued to a closing quote goes with the value: that quote
+        # closed nothing.
+        ("pwd\\t:'pwd='S7Qx msg", "S7Qx"),
+        # A bare value does not take the next credential label either.
+        ('password"=token: Vn3Kc7Rm', "Vn3Kc7Rm"),
+        # The escaped tab of a nested JSON document stands between them.
+        ('{"msg": "{\\"password\\":\\t\\"Pz6Lw2Dy\\"}"}', "Pz6Lw2Dy"),
+        # A JSON document inside a Python repr: its escaped quote is `\\\\"`.
+        (
+            repr({"msg": json.dumps({"password": 'left"Jb5Xs9Qe'})}),
+            "Jb5Xs9Qe",
+        ),
+    ],
+)
+def test_redact_keeps_masking_the_credential_after_a_quoted_or_escaped_value(
+    text, value
+):
+    assert value not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        '{\\"token\\": \\"x\\", \\"error\\": \\"%s\\"}',
+        r'{"m":"{\\\"token\\\":\\\"x\\\",\\\"error\\\":\\\"%s\\\"}"}',
+    ],
+)
+def test_redact_keeps_apart_the_fingerprints_of_messages_differing_after_a_token(
+    template,
+):
+    from fivenines_agent.logs import fingerprint
+
+    assert fingerprint(template % "disk full") != fingerprint(
+        template % "permission denied"
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A quote followed by a blank, a separator or the end opens no value.
+        ('msg="missing password:" error=EIO', 'msg="missing password:" error=EIO'),
+        ('{"m": "bad token", "e": 1}', '{"m": "bad token", "e": 1}'),
+        # A key inside a quoted value ends it, and is read with its own value.
+        ('token="token:sample" error=expired', 'token=[REDACTED]" error=expired'),
+        # `)` and `|` end a field too.
+        (
+            '    input("Password:")\nEOFError',
+            '    input("Password=[REDACTED]\nEOFError',
+        ),
+        ('level=error|token="x"|error=EIO', 'level=error|token=[REDACTED]"|error=EIO'),
+        # A quoted key ending with a label is no key: its opening quote is not
+        # right before the label.
+        ('{"unexpected token": "identifier"}', '{"unexpected token": "identifier"}'),
+    ],
+)
+def test_redact_keeps_what_follows_a_value_it_does_not_take(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, other",
+    [
+        ('msg="missing password:" error=EIO', 'msg="missing password:" error=EBUSY'),
+        ('input("Password:")\nEOFError', 'input("Password:")\nKeyboardInterrupt'),
+        ('{"unexpected token": "identifier"}', '{"unexpected token": "operator"}'),
+        ('Expected "token:". Got invalid signature', 'Expected "token:". Got timeout'),
+        ('msg="expected token=" error=EIO', 'msg="expected token=" error=EBUSY'),
+        # An escaped newline after the quote ends the string around the label.
+        ('msg="expected token:"\\n error=EIO', 'msg="expected token:"\\n error=EBUSY'),
+        # The bare value of a quoted key ends at `,`, `}` or `]`.
+        ('{"token":null},error=EIO', '{"token":null},error=EBUSY'),
+        ('"token":null|error=EIO', '"token":null|error=EBUSY'),
+        ('Failed to parse "token": EIO', 'Failed to parse "token": EBUSY'),
+        # A JSON number is read alone.
+        (
+            '{"msg":"\\"token\\":123\\nerror=EIO"}',
+            '{"msg":"\\"token\\":123\\nerror=EBUSY"}',
+        ),
+        (
+            'msg="missing password:"-> error=EIO',
+            'msg="missing password:"-> error=EBUSY',
+        ),
+        (
+            'msg="missing password:"\\x1b[0m error=EIO',
+            'msg="missing password:"\\x1b[0m error=EBUSY',
+        ),
+        # A quoted key is a member of a structure, not a word in prose.
+        (
+            'Failed to parse "token": "bad escape"',
+            'Failed to parse "token": "no comma"',
+        ),
+        # A quote that `+` follows closes a string in source code.
+        (
+            'raise ValueError("Password:"+ reason)\nEIO',
+            'raise ValueError("Password:"+ reason)\nEBUSY',
+        ),
+        # A quoted key's value not closed on its line is read up to its first
+        # blank or quote only.
+        ('{"password":"my-token="} error=EIO', '{"password":"my-token="} error=EBUSY'),
+        # A comma in prose does not make the quoted word after it a key.
+        ('Syntax error, "token": "identifier"', 'Syntax error, "token": "operator"'),
+        # A quote that a field's characters follow opens that field: it does
+        # not close the value before it.
+        (
+            'request={"password":"my-token="} error=EIO path="/tmp"',
+            'request={"password":"my-token="} error=EBUSY path="/tmp"',
+        ),
+        # Nor is one after another field's assignment, whatever follows it.
+        (
+            'request={"password":"my-token="} error=EIO password="!sample"',
+            'request={"password":"my-token="} error=EBUSY password="!sample"',
+        ),
+        # An encoded line end ends a quoted key's value.
+        (
+            json.dumps({"msg": "{'token':'cut\n EIO reading users' files"}),
+            json.dumps({"msg": "{'token':'cut\n EBUSY reading users' files"}),
+        ),
+        # A quoted key's escaped value ends at the other quote too.
+        (
+            "{'msg':'{\\\"token\\\":\\\"cut','error':'EIO','detail':'users\\\" files'}",
+            "{'msg':'{\\\"token\\\":\\\"cut','error':'EBUSY','detail':'users\\\" files'}",
+        ),
+        # Nor is a field's opening quote that a backslash follows.
+        (
+            'request={"password":"my-token="} error=EIO path="\\\\server\\share"',
+            'request={"password":"my-token="} error=EBUSY path="\\\\server\\share"',
+        ),
+        # An empty field after a value is no closing quote of it.
+        (
+            'request={"password":"my-token="} error=EIO path=""',
+            'request={"password":"my-token="} error=EBUSY path=""',
+        ),
+        # A quoted key's value cut inside a string in the other quote.
+        (
+            '{"request": "{\'token\':\'cut", "error": "EIO", "detail": "users\' files"}',
+            '{"request": "{\'token\':\'cut", "error": "EBUSY", "detail": "users\' files"}',
+        ),
+    ],
+)
+def test_redact_keeps_apart_the_fingerprints_of_errors_after_a_label(text, other):
+    from fivenines_agent.logs import fingerprint
+
+    assert fingerprint(text) != fingerprint(other)
+
+
+def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
+    """A token long enough for the long-blob rule is a marker by the time the
+    quoted rule reads it: both read `token=[REDACTED]`."""
+    short = redact('login {"token":"abc"} rejected')
+    assert short == redact('login {"token":"' + "x" * 40 + '"} rejected')
+    assert short == 'login {"token=[REDACTED]} rejected'
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        # A bare key's quoted value is read by the generic rule alone, as on
+        # main: up to its first blank or quote.
+        ('password="two words"', "words"),
+        ("token='two words' user=alice", "words"),
+        ('password=" leading space" user=alice', "leading space"),
+        ('password=" leading space" user=alice', "leading space"),
+        ('{"msg":"password=\\"!demo\\" failed"}', "!demo"),
+        # The generic rule takes the backslash of an escaped quote, which
+        # then closes the quoted value around it.
+        ('{"password":"prefix token=one\\"tail end"}', "tail end"),
+        # A value behind an escaped quote that punctuation follows, and a key
+        # behind an encoded newline (pretty-printed JSON inside a string).
+        ('{"msg":"{\\"password\\":\\"!sample\\"}"}', "!sample"),
+        ('{"msg":"{\\n  \\"password\\": \\"sample\\"\\n}"}', "sample"),
+        # A quoted key's value not closed on its line (cut, or a backslash
+        # before a newline) is masked up to its first blank or quote only.
+        ('{"authorization":"Wq4 zRt8', "zRt8"),
+        ('{"passwd":"Ab1 Cd2\\', "Cd2"),
+        ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
+        # So does an assignment inside a quoted value (it could be the next
+        # field's: `token="cut error=EIO path="/tmp"`).
+        ('{"password":"abc token=one two three"}', "two three"),
+        ('password="ab cd token=x"', "cd"),
+        # The other quote ends a quoted key's value too.
+        ('{"password":"can\'t hide"}', "hide"),
+        ("{'token': 'say \"hi\" now'}", "now"),
+    ],
+)
+def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
+    """Known limits, unchanged: these words were shown before too."""
+    assert shown in _previous_redact(text)
+    assert shown in redact(text)
+
+
+def test_redact_reads_escaped_values_of_three_depths_in_linear_time():
+    """Values behind escaped quotes that never close, ever deeper: with any
+    depth allowed, each read rescanned the text after it (2.8 s for 141 KB).
+    Only runs of 1, 3 and 7 backslashes open such a value."""
+    import time as time_module
+
+    text = "".join(
+        '{\\"token\\":' + "\\" * (2 * depth + 1) + '"a b ' for depth in range(400)
+    )
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2
+    # A run of 5 opens nothing: read as before.
+    text = r'{"msg":"{\"token\":\\\\\"Kw5 Rp8\\\\\"}"}'
+    assert redact(text) == text
+
+
+def test_redact_reads_a_list_of_quoted_labels_in_linear_time():
+    """Quoted labels with no assignment after them (a JSON list of field
+    names) do not run the lookbehinds of a quoted key's context."""
+    import time as time_module
+
+    text = json.dumps({"fields": ["pwd", "token"] * 250000})
+    start = time_module.monotonic()
+    out = redact(text)
+    assert time_module.monotonic() - start < 2
+    assert out == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"password":"' + "a b " * 65536 + '"}',
+        '{"password":' + " " * 262144 + '"x"}',
+        '{"m":"{\\"password\\":\\"' + "a b " * 65536 + '\\"}"}',
+    ],
+    # Short ids: pytest puts the id in PYTEST_CURRENT_TEST, which Windows
+    # caps at 32767 characters.
+    ids=lambda text: text[:30],
+)
+def test_redact_reads_a_long_quoted_value_in_bounded_memory(text):
+    """A loop over alternatives saved a backtracking state per character it
+    read: 92 MiB for a 512 KiB quoted value. The loops are unrolled."""
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        out = redact(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert "a b a" not in out
+    assert peak < 4 * len(text) + 2**20
+
+
+def test_redact_masks_the_first_word_of_a_quoted_value_not_closed():
+    assert redact('{"authorization":"Wq4 zRt8') == '{"authorization=[REDACTED] zRt8'
+    assert redact('{"pwd":"a b\\\nc"}') == '{"pwd=[REDACTED] b\\\nc"}'
+
+
+@pytest.mark.parametrize(
+    "text, values",
+    [
+        # Values the previous rules masked, next to quoted values: each row
+        # is a text an earlier version of this change showed a value of.
+        # Around a cephx key.
+        ('"secret\\"=,key: AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRlY3JldGtleWV4YW1w"]),
+        ('"token":123/key= AQBzZXRlY3JldGtleWV4YW1w', ["AQBzZXRl"]),
+        # Around an email.
+        ('{"token": 7@a.example.org}', ["example"]),
+        # Quoted values the change masks whole.
+        ('{"api-key":"abcdefghijklmnopqrst extra words"}', ["extra", "words"]),
+        ('{"password":"abc token=one two three"}', ["one"]),
+        ('{"password":"prefix token=\'inner\' suffix"}', ["inner"]),
+        ('{"Authorization":["Basic ZGVtbw=="]}', ["ZGVtbw"]),
+        ('{"password":" sample value"}', ["sample", "value"]),
+        ('{"password":", sample value"}', ["sample", "value"]),
+    ],
+)
+def test_redact_masks_every_value_main_masked(text, values):
+    out = redact(text)
+    for value in values:
+        assert value not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"secret_name": "visible"}',
+        '{"tokens": 3, "keyword": "x"}',
+        "connection refused on socket",
+        "unit 'nginx.service' entered failed state",
+    ],
+)
+def test_redact_leaves_other_quoted_keys_alone(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'token="' * 20000,
+        'token=\\"' * 15000,
+        '"password":' * 10000 + '"x',
+        "password='" * 15000 + "\\",
+        '"token"' * 20000,
+        'key"' * 30000,
+        "pwd" + "\\" * 100000,
+        ("token=" + "\\" * 30 + '"a ') * 3000,
+        ("key" + "\\" * 50 + ": " + "\\" * 50 + "x ") * 2000,
+        "token=" + '\\\\"' * 30000,
+        'pwd=\\"' + "\\" * 200000,
+        'pwd=\\\\\\"' + "a\\\\\\\\" * 40000,
+        ('token=\\"' + "\\" * 40 + '" ') * 3000,
+        'token=\\\\\\"' + ("\\" * 7 + "x") * 30000,
+        "pwd=" + "token=" * 30000,
+        'token="' + "token " * 30000,
+        'password="' + ("token" + " " * 50) * 3000,
+        ("pwd" + "\\t" * 500 + " ") * 300,
+        ("pwd='a'") * 40000,
+        ('token:"' + "x" * 50 + '"y') * 3000,
+        'p="' + '\\"' * 100000,
+        '"' + "password" * 30000,
+        ('"token' + "\\" * 30 + "'x ") * 3000,
+    ],
+    # Short ids: pytest puts the id in PYTEST_CURRENT_TEST, which Windows
+    # caps at 32767 characters.
+    ids=lambda text: text[:30],
+)
+def test_redact_stays_linear_on_quoted_keys(text):
+    """A quoted value is read up to its closing quote or the text's end and
+    never fails once opened, so no input makes the rule rescan: redact()
+    runs on the watchdog-bounded collection loop."""
+    import time as time_module
+
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2
+
+
+def _previous_redact(text):
+    """redact() as it was before quoted keys were read: every rule but the
+    quoted one, which is the last and the only one added."""
+    rules = logs._REDACTIONS[:-1]
+    assert logs._REDACTIONS[-1][0].pattern.startswith(r"(?i)\b(?=(")
+    for pattern, replacement in rules:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def test_redact_never_shows_a_word_the_previous_rules_masked():
+    """Seeded differential test: random texts of labels (bare and quoted, in
+    random case), quotes, backslash runs, separators and marker words; every
+    word the previous rules masked stays masked (a label may stay, as the
+    label of its own masked value)."""
+    import random
+
+    rng = random.Random(11)
+    labels = ["password", "token", "pwd", "secret", "api_key", "api-key", "key"]
+    quotes = ['"', "'", '\\"', '\\\\\\"']
+    frags = [
+        "=",
+        ":",
+        ": ",
+        '"',
+        "'",
+        "\\",
+        "\\\\",
+        "\\\\\\",
+        " ",
+        ",",
+        "{",
+        "}",
+        "\n",
+        "x",
+        "msg",
+        "\\t",
+        "\\n",
+        ")",
+        "|",
+        "(",
+        "[",
+        "]",
+        ";",
+        ".",
+        "-",
+        "[REDACTED]",
+        "/",
+        "/a/b/c/",
+        "+",
+        "@a.example.org",
+        "7",
+    ]
+
+    def spell(word):
+        return "".join(c.upper() if rng.random() < 0.5 else c for c in word)
+
+    for _ in range(20000):
+        parts = []
+        for k in range(rng.randint(3, 22)):
+            r = rng.random()
+            if r < 0.2:
+                parts.append("S%dQ" % k)
+            elif r < 0.23:
+                parts.append("AQ%dBzZXRlY3JldGtleWV4" % k)
+            elif r < 0.42:
+                parts.append(spell(rng.choice(labels)))
+            elif r < 0.48:
+                parts.append(
+                    rng.choice(quotes) + spell(rng.choice(labels)) + rng.choice(quotes)
+                )
+            else:
+                parts.append(rng.choice(frags))
+        text = "".join(parts)
+        before, after = _previous_redact(text), redact(text)
+        for word in re.findall(
+            r"S\d+Q|AQ\d+BzZXRlY3JldGtleWV4|[A-Za-z]+-?[A-Za-z_]*", text
+        ):
+            if text.count(word) != 1 or word in before or word.lower() in ("x", "msg"):
+                continue
+            assert word not in after.replace(word + "=[REDACTED]", ""), text
