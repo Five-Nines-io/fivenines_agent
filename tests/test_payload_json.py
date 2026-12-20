@@ -24,9 +24,9 @@ def _strict(raw):
 
 @pytest.fixture(autouse=True)
 def _fresh_log_state():
-    payload_json._last_logged.clear()
+    payload_json._logged_sets.clear()
     yield
-    payload_json._last_logged.clear()
+    payload_json._logged_sets.clear()
 
 
 def test_a_finite_payload_encodes_as_json_dumps_does():
@@ -166,3 +166,69 @@ def test_the_logged_paths_are_bounded_and_made_safe():
     assert line.split(" at ", 1)[1].startswith("7, ")
     assert "evil forged line \\xe9" in line
     assert ", " + "abc " * 50 + "," in line  # cut at MAX_PATH_CHARS
+
+
+def test_a_credential_in_a_long_path_is_redacted_before_the_cut():
+    """Cut first, the `@` redact() reads a connection string by would be
+    gone and the password shown (the review's reproduction)."""
+    # Value: protects=a credential in a key path never reaches the journal; fails_when=the path is cut before log_safe, or log_safe is dropped; why_new=the bounds test holds no credential; seam=log; no_claim=redact()'s own rules
+    data = {
+        "x " * 89 + "postgres://user:abcdef@db": INF,
+        "password=hunter2xyz": NAN,
+        "y" * (payload_json.ERROR_PRE_REDACT_MAX_LEN + 1): NAN,
+    }
+    with patch.object(payload_json, "log") as mock_log:
+        encode(data)
+    line = mock_log.call_args[0][0]
+    assert "abcdef" not in line
+    assert "hunter2xyz" not in line
+    assert "[REDACTED]" in line
+    assert f"(a path of {payload_json.ERROR_PRE_REDACT_MAX_LEN + 1} characters)" in line
+
+
+def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
+    monkeypatch,
+):
+    # Value: protects=two values going non-finite in turn are not logged at error every tick; fails_when=only the last set is remembered, or sets differing past the shown paths share one entry; why_new=the first log test repeats one set; seam=log; no_claim=which sets a host produces
+    monkeypatch.setattr(payload_json, "REMEMBERED_SETS", 2)
+    many = {f"k{i:02d}": NAN for i in range(12)}
+    other = dict(many)
+    other["k11"] = 1.0
+    other["k12"] = NAN  # same first ten paths, same count, another set
+    with patch.object(payload_json, "log") as mock_log:
+        for data in ({"a": NAN}, {"b": NAN}, {"a": NAN}, {"b": NAN}, many, other):
+            encode(data)
+        encode({"a": NAN})  # forgotten: two sets were said since
+    levels = [c.args[1] for c in mock_log.call_args_list]
+    assert levels == ["error", "error", "debug", "debug", "error", "error", "error"]
+
+
+def test_the_paths_kept_are_bounded_and_the_count_goes_on(monkeypatch):
+    monkeypatch.setattr(payload_json, "MAX_TRACKED_PATHS", 3)
+    monkeypatch.setattr(payload_json, "MAX_LOGGED_PATHS", 2)
+    data = {"a": NAN, "b": [NAN, NAN], "c": NAN, "d": NAN, "e": INF}
+    with patch.object(payload_json, "log") as mock_log:
+        assert _strict(encode(data)) == {
+            "a": None,
+            "b": [None, None],
+            "c": None,
+            "d": None,
+            "e": None,
+        }
+    assert mock_log.call_args[0][0].endswith("6 value(s) at a, b[] and 1+ more")
+
+
+def test_a_payload_as_deep_as_json_takes_is_still_sent():
+    """The walk is iterative: a recursive one took more of the recursion
+    limit per level than json's encoder and raised RecursionError, which no
+    caller catches (the agent loop would have exited)."""
+    # Value: protects=a deep payload json encodes is not turned into an agent exit by one nan; fails_when=the walk recurses per level; why_new=no other test nests deeper than three levels; seam=none; no_claim=the interpreter's exact limit
+    data = leaf = {}
+    for _ in range(700):
+        leaf["n"] = {}
+        leaf = leaf["n"]
+    leaf["v"] = NAN
+    json.dumps(data)  # json itself takes it
+    with patch.object(payload_json, "log"):
+        raw = encode(data)
+    assert raw.endswith(b'{"v": null}' + b"}" * 700)
