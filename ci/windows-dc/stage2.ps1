@@ -393,6 +393,30 @@ try {
     Restart-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue
     Test-Installed "S12" $Operator
 
+    Log "== S13: the updater refuses an operator-managed account: it has no password to pass"
+    Check ($null -ne (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue)) "S13 the updater task is registered"
+    # The installed updater's own pre-flight (msiexec /a, the agent's
+    # --version and --check-imports, the account step's -PlanOnly), on this
+    # build's MSI: what an update to it would decide.
+    $failed = Invoke-Bootstrap -Arguments @("C:\fn\s13") -Script {
+        param($Scratch)
+        . (Join-Path $env:ProgramFiles "fivenines-agent\fivenines_updater.ps1")
+        New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
+        $script:CompileDir = $Scratch
+        $version = [string](Get-MsiProperty -MsiPath "C:\fn\new.msi" -Name "ProductVersion")
+        try {
+            Invoke-Preflight -MsiPath "C:\fn\new.msi" -Version $version -Account (Get-AgentServiceAccount) -Scratch $Scratch
+            "EXIT:the pre-flight accepted an account it has no password for"
+        } catch {
+            $verdict = "{0}/{1}" -f $_.Exception.Data["UpdaterResult"], $_.Exception.Data["UpdaterReason"]
+            $_.Exception.Message
+            if ($verdict -eq "refused/needs_password") { "EXIT:0" } else { "EXIT:$verdict" }
+        }
+    }
+    Check ($null -eq $failed) "S13 the pre-flight refuses with needs_password ($failed)"
+    Check ((Get-AdAccount).Description -eq $Operator) "S13 no tag changed"
+    Check (Wait-AgentRunning) "S13 the service still runs"
+
     Log "== S7: fivenines_uninstall.ps1 keeps a shared account"
     $failed = Invoke-Bootstrap -Arguments @("C:\fn\logs\s7-uninstall.log") -Script {
         param($LogFile)

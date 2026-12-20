@@ -9,8 +9,14 @@ agent writes it to its TOKEN file and uses it from then on).
 
 Each request is appended to STATE_DIR/requests.jsonl as one JSON object:
 path, the bearer token, whether it is a config fetch, its top-level keys
-(each with whether its value is non-null), its capabilities and, for
-/apt_state, its status and manager. Nothing else of the payload is kept.
+(each with whether its value is non-null), its capabilities, the agent's
+version, its agent_update block and, for /apt_state, its status and
+manager. Nothing else of the payload is kept.
+
+STATE_DIR/control.json, when present, is read at each request (the
+updater E2E writes it): {"agent_update": {...}} is added to the config, and
+a metrics payload of the agent version "refuse_version" names is answered
+HTTP 500 (an answer failure, which the updater holds against a release).
 
 Usage: windows_mock_api.py PORT STATE_DIR SWAPPED_VALUE
 """
@@ -49,6 +55,15 @@ CONFIG = {
 }
 
 
+def read_control():
+    try:
+        with open(os.path.join(STATE_DIR, "control.json")) as f:
+            control = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return control if isinstance(control, dict) else {}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -64,6 +79,8 @@ class Handler(BaseHTTPRequestHandler):
                 record["get_config"] = bool(parsed.get("get_config"))
                 record["keys"] = {k: v is not None for k, v in parsed.items()}
                 record["capabilities"] = parsed.get("capabilities")
+                record["version"] = parsed.get("version")
+                record["agent_update"] = parsed.get("agent_update")
                 if self.path == "/apt_state":
                     record["status"] = parsed.get("status")
                     record["manager"] = parsed.get("manager")
@@ -73,7 +90,22 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             with open(os.path.join(STATE_DIR, "requests.jsonl"), "a") as f:
                 f.write(json.dumps(record, sort_keys=True) + "\n")
-        answer = {"config": CONFIG}
+        control = read_control()
+        config = dict(CONFIG)
+        if isinstance(control.get("agent_update"), dict):
+            config["agent_update"] = control["agent_update"]
+        refused = (
+            self.path == "/collect"
+            and not record.get("get_config")
+            and control.get("refuse_version") is not None
+            and record.get("version") == control.get("refuse_version")
+        )
+        if refused:
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        answer = {"config": config}
         if token != SWAPPED_VALUE:
             answer["token"] = SWAPPED_VALUE
         payload = json.dumps(answer).encode("utf-8")

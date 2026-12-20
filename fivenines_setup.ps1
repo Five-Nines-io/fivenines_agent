@@ -47,7 +47,13 @@ param(
 
     # The service account's password, when the account already exists and
     # is not one the MSI may rotate (see the domain controller note above).
-    [System.Security.SecureString]$ServiceAccountPassword
+    [System.Security.SecureString]$ServiceAccountPassword,
+
+    # Turns the Windows updater off on this host (the local veto: AutoUpdate=0
+    # under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent, which the MSI's
+    # AUTOUPDATE=0 writes too); fivenines_updater.ps1 -Enable turns it on
+    # again.
+    [switch]$NoAutoUpdate
 )
 
 $ErrorActionPreference = "Stop"
@@ -940,6 +946,15 @@ try {
     exit 1
 }
 
+# The local veto, written here too: a run over the version already installed
+# (or an MSI from before the updater) never reads AUTOUPDATE.
+if ($NoAutoUpdate) {
+    $vetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
+    if (-not (Test-Path -LiteralPath $vetoKey)) { New-Item -Path $vetoKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $vetoKey -Name "AutoUpdate" -Value 0 -PropertyType DWord -Force | Out-Null
+    Write-Host "Auto-update is off on this host (fivenines_updater.ps1 -Enable turns it on)."
+}
+
 if (-not $applied) {
     Write-Host "Installing (log: $LogFile)..."
     # Read before msiexec: whether an agent ran that an upgrade's stop could
@@ -957,6 +972,9 @@ if (-not $applied) {
     # script has already decided, in Confirm-ReleaseMsi, that it may.
     if ($env:FIVENINES_ALLOW_DOWNGRADE -eq "1") {
         $msiArgs += "ALLOWDOWNGRADE=1"
+    }
+    if ($NoAutoUpdate) {
+        $msiArgs += "AUTOUPDATE=0"
     }
     $exitCode = Invoke-Msiexec -Arguments $msiArgs
     if ($exitCode -eq 3010) {

@@ -1,0 +1,2393 @@
+# Fivenines Monitoring Agent - Windows updater
+#
+# Step 5 of the auto-update design (server repo docs/designs/agent-auto-upgrade.md,
+# "Windows updater"). Installed by the MSI beside the agent, under Program
+# Files (writable by administrators only), and run as SYSTEM by the scheduled
+# task \Fivenines\fivenines-agent-updater (every 5 minutes, and at start-up
+# after a delay), which the MSI registers (-RegisterTask).
+#
+# The agent decides, downloads and runs nothing for an update: it writes the
+# version the server asked for in %ProgramData%\fivenines_agent\update_request,
+# and reports on itself in progress and acked there. This script reads those
+# three files without following a link, never writes in that directory, and
+# does the rest:
+#
+#   * the request is checked (version X.Y.Z, retry nonce), against the
+#     high-water mark (the highest version committed healthy here) and the
+#     failed set (a version that failed here is retried only on a new retry
+#     nonce, at most hourly);
+#   * the target's ONE signed SHA256SUMS is fetched from the versioned prefix
+#     (R2 v<X>/, then GitHub's release), its signature checked with the
+#     embedded release key, its VERSION required to be the target, the MSI's
+#     digest checked against it, its ProductVersion required to be the
+#     target. An Authenticode signature, when the MSI carries one, must be
+#     Valid; once the installed release's MSI was signed, an unsigned one is
+#     refused over it;
+#   * a rollback target is required before anything changes: the installed
+#     release's own MSI, kept in %ProgramData%\fivenines_updater\msi with the
+#     digest recorded when it was kept (fetched from its versioned prefix and
+#     checked the same way, its ProductCode the installed one's, the first
+#     time);
+#   * pre-flight: msiexec /a of the target into a private work directory, its
+#     agent's --version and --check-imports run with a clean environment and
+#     an empty CONFIG_DIR (never the agent's .env), and its account step's
+#     -PlanOnly: a plan that needs the operator's password stops here
+#     (refused / needs_password), a TOKEN missing from the config directory
+#     too: no unattended run has either, and the MSI's own refusal comes
+#     after Windows Installer removed the running agent;
+#   * the install: msiexec /i without TOKEN or any value the agent wrote (the
+#     MSI keeps the config directory's TOKEN), ALLOWDOWNGRADE=1 only for a
+#     version older than the installed one. 3010 is reboot_pending: the
+#     transaction stays open and the run after the reboot judges it;
+#   * the service must then run as its own account (its StartName resolved by
+#     SID), and the new agent prove itself: progress from a new process on
+#     the target for 2 ticks within max(5 minutes, 3 intervals) (at most an
+#     hour), then an acked send; answer-class failures or 3 new processes
+#     roll back to the kept MSI, network-only failures (or an agent the
+#     server switched off) keep the release unconfirmed;
+#   * every step is journalled in %ProgramData%\fivenines_updater\journal
+#     before it runs, and every run first reconciles an open journal with
+#     what is installed, so a crash or a reboot anywhere resumes or rolls
+#     back, never guesses. The status file there is what the agent reports
+#     (agent_update.py, updater_status).
+#
+# The local veto: AutoUpdate=0 under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent
+# (the MSI's AUTOUPDATE=0, the bootstraps' -NoAutoUpdate, or -Disable here)
+# stops new updates; an open transaction is still completed or rolled back.
+#
+# Usage (elevated):
+#   fivenines_updater.ps1 -Once                 # what the scheduled task runs
+#   fivenines_updater.ps1 -Status               # print the status file
+#   fivenines_updater.ps1 -Enable | -Disable    # the local veto
+#   fivenines_updater.ps1 -UpdateNow [-Version X.Y.Z]
+#                                               # now, whatever the backoff
+#                                               # (without -Version: the
+#                                               # latest release, never older
+#                                               # than the installed one)
+
+[CmdletBinding(DefaultParameterSetName = "Once")]
+param(
+    [Parameter(ParameterSetName = "Once")][switch]$Once,
+    [Parameter(ParameterSetName = "Status")][switch]$Status,
+    [Parameter(ParameterSetName = "Enable")][switch]$Enable,
+    [Parameter(ParameterSetName = "Disable")][switch]$Disable,
+    [Parameter(ParameterSetName = "UpdateNow")][switch]$UpdateNow,
+    [Parameter(ParameterSetName = "UpdateNow")][string]$Version = "",
+    # The MSI's custom actions: register the task (and record AUTOUPDATE when
+    # the install was given one, "0" or "1"; empty leaves the veto as it is),
+    # and remove the task and the updater's state on a full uninstall.
+    [Parameter(ParameterSetName = "RegisterTask")][switch]$RegisterTask,
+    [Parameter(ParameterSetName = "RegisterTask")][string]$AutoUpdate = "",
+    [Parameter(ParameterSetName = "UnregisterTask")][switch]$UnregisterTask
+)
+
+$ErrorActionPreference = "Stop"
+
+# ---------------------------------------------------------------------------
+# Constants.
+
+$ServiceName = "fivenines-agent"
+$ProductName = "Fivenines Monitoring Agent"
+$MsiName = "fivenines-agent-windows-amd64.msi"
+$AgentExeName = "fivenines-agent-windows-amd64.exe"
+# The release mirrors, versioned prefixes only (never latest/): R2, then
+# GitHub's release. One manifest per transaction: every file of a
+# transaction comes from the mirror that served its SHA256SUMS.
+$ReleaseMirrors = @(
+    "https://releases.fivenines.io",
+    "https://github.com/Five-Nines-io/fivenines_agent/releases/download"
+)
+# Only for -UpdateNow without -Version: which release is the latest. A hint,
+# never trusted: the release it names is fetched from its versioned prefix
+# and checked like any other.
+$LatestVersionUrl = "https://releases.fivenines.io/latest/VERSION"
+$VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
+# The boot identity: a volatile key (Windows drops it at every restart)
+# under HKLM\SOFTWARE\Five-Nines.io.
+$BootKeyName = "fivenines-updater-boot"
+# The MSI logs kept in the state directory (msi-<version>.log), newest first.
+$KeepMsiLogs = 4
+# The installed agent's folder, the script's own (INSTALLFOLDER).
+$AgentInstallDir = $PSScriptRoot
+$VetoValue = "AutoUpdate"
+$TaskFolder = "\Fivenines\"
+$TaskName = "fivenines-agent-updater"
+
+# The health check (the Linux updater's numbers).
+$RequiredTicks = 2
+$HealthMin = 300
+$HealthMax = 3600
+$TickMargin = 120
+$HealthPoll = 5
+$AnswerFailuresMax = 3
+$CrashPidsMax = 3
+# A rollback waits this long for one tick of the version it restored.
+$RollbackWait = 300
+# The service must reach Running within this after msiexec.
+$ServiceWait = 120
+# Retries: a new retry nonce at most hourly; a refusal of the release (its
+# signature, digest, VERSION) after an hour; a failed download after a
+# doubling backoff from 5 minutes, at most 6 hours.
+$RetryInterval = 3600
+$RefusalBackoff = 3600
+$DownloadBackoffMin = 300
+$DownloadBackoffMax = 21600
+# Byte caps per download, and the agent files' own caps.
+$MsiCap = 314572800
+$SmallCap = 65536
+$RequestCap = 256
+$RecordCap = 1024
+# The agent's --version and --check-imports, each.
+$SmokeTimeout = 120
+# MSIs kept: the installed release and the ones before it, at most this many.
+$KeepMsis = 3
+# The updater's own log, rotated past this size.
+$LogCap = 1048576
+
+$ProgramDataDir = [Environment]::GetFolderPath("CommonApplicationData")
+$AgentConfigDir = Join-Path $ProgramDataDir "fivenines_agent"
+$StateDir = Join-Path $ProgramDataDir "fivenines_updater"
+$MsiDir = Join-Path $StateDir "msi"
+
+$VersionPattern = '^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\z'
+$NoncePattern = '^[A-Za-z0-9:._-]{1,64}\z'
+$ModulePattern = '^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z'
+
+# ---------------------------------------------------------------------------
+# Helpers shared with the bootstraps, kept identical to fivenines_update.ps1's
+# (windows.yml checks it).
+
+# Runs msiexec and returns its exit code (1601/1618 retried); identical in the bootstraps.
+function Invoke-Msiexec {
+    param([string[]]$Arguments, [switch]$Quiet, [string]$FilePath = "msiexec.exe", [int]$RetrySeconds = 20)
+
+    $visible = [Environment]::UserInteractive -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)
+    $ui = if ($visible -and -not $Quiet) { "/passive" } else { "/qn" }
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        $proc = Start-Process $FilePath -ArgumentList (@($Arguments) + @($ui, "/norestart")) -Wait -PassThru
+        $code = $proc.ExitCode
+        if (($code -ne 1601 -and $code -ne 1618) -or $attempt -gt 3) { return $code }
+        Write-Host ("msiexec exit {0}: the Windows Installer service is still busy; retrying in {1} s." -f $code, $RetrySeconds)
+        Start-Sleep -Seconds $RetrySeconds
+    }
+}
+
+# One value of an MSI's Property table (read-only), or $null.
+function Get-MsiProperty {
+    param([string]$MsiPath, [string]$Name)
+
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($MsiPath, 0))
+    $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("SELECT Value FROM Property WHERE Property = '$Name'"))
+    try {
+        [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
+        $record = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)
+        if (-not $record) { return $null }
+        return $record.GetType().InvokeMember("StringData", "GetProperty", $null, $record, 1)
+    } finally {
+        [void]$view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
+        foreach ($com in @($view, $database, $installer)) {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com)
+        }
+    }
+}
+
+# The release signing public key (release_signing_pubkey embeds the same).
+function Get-ReleaseSigningKey {
+    return @'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYEeNw0yIcXeLpQifrLGT7iU02K9R
+36O9k+TrWYiVYF2xyCrykF3qFkwOOAl+gbFmi6c/9oFsMFcuinr8p9UJtw==
+-----END PUBLIC KEY-----
+'@
+}
+
+# openssl's DER ECDSA signature as P1363 (r || s).
+function ConvertFrom-DerEcdsaSignature {
+    param([byte[]]$Der)
+
+    if (-not $Der -or $Der.Length -lt 8 -or $Der.Length -gt 72 -or $Der[0] -ne 0x30 -or $Der[1] -ne ($Der.Length - 2)) {
+        throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+    }
+    $p1363 = New-Object byte[] 64
+    $pos = 2
+    foreach ($half in @(0, 1)) {
+        if ($pos + 2 -gt $Der.Length -or $Der[$pos] -ne 0x02) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        $length = [int]$Der[$pos + 1]
+        $start = $pos + 2
+        if ($length -lt 1 -or $length -gt 33 -or $start + $length -gt $Der.Length) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        $skip = 0
+        while ($skip -lt $length - 1 -and $Der[$start + $skip] -eq 0) { $skip++ }
+        $count = $length - $skip
+        if ($count -gt 32) {
+            throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+        }
+        [Array]::Copy($Der, $start + $skip, $p1363, $half * 32 + 32 - $count, $count)
+        $pos = $start + $length
+    }
+    if ($pos -ne $Der.Length) {
+        throw "SHA256SUMS.sig is not an ECDSA P-256 signature."
+    }
+    return ,$p1363
+}
+
+# Whether $Signature is the release key's signature over $Manifest.
+function Test-ReleaseManifestSignature {
+    param([byte[]]$Manifest, [byte[]]$Signature, [string]$PublicKey = (Get-ReleaseSigningKey))
+
+    $base64 = (($PublicKey -split "`r?`n") | Where-Object { $_ -and $_ -notlike "-----*" }) -join ""
+    $spki = [Convert]::FromBase64String($base64)
+    $header = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04)
+    if ($spki.Length -ne 91) { throw "The embedded release key is not an ECDSA P-256 key." }
+    for ($i = 0; $i -lt $header.Length; $i++) {
+        if ($spki[$i] -ne $header[$i]) { throw "The embedded release key is not an ECDSA P-256 key." }
+    }
+    $point = New-Object System.Security.Cryptography.ECPoint
+    $point.X = [byte[]]$spki[27..58]
+    $point.Y = [byte[]]$spki[59..90]
+    $parameters = New-Object System.Security.Cryptography.ECParameters
+    $parameters.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
+    $parameters.Q = $point
+    $ecdsa = [System.Security.Cryptography.ECDsa]::Create($parameters)
+    try {
+        $p1363 = ConvertFrom-DerEcdsaSignature $Signature
+        return $ecdsa.VerifyData($Manifest, $p1363, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    } finally {
+        $ecdsa.Dispose()
+    }
+}
+
+# The digest a sha256sum-format manifest lists for $Name, or $null.
+function Get-ManifestDigest {
+    param([string]$Manifest, [string]$Name)
+
+    foreach ($line in ($Manifest -split "`n")) {
+        $m = [regex]::Match($line.TrimEnd("`r"), '^([0-9a-fA-F]{64}) [ *](.+)$')
+        if ($m.Success -and $m.Groups[2].Value -ceq $Name) {
+            return $m.Groups[1].Value.ToLowerInvariant()
+        }
+    }
+    return $null
+}
+
+# An account name as the service's StartName spells it, resolved to its SID.
+function Resolve-ServiceAccountSid {
+    param([Parameter(Mandatory=$true)][string]$Account)
+
+    $name = $Account
+    if ($name.Contains('\')) {
+        $parts = $name.Split('\', 2)
+        if ($parts[0] -eq '.' -or $parts[0] -eq $env:COMPUTERNAME) {
+            $name = $parts[1]
+        }
+    }
+    $ntAccount = New-Object System.Security.Principal.NTAccount($name)
+    return $ntAccount.Translate([System.Security.Principal.SecurityIdentifier])
+}
+
+# Whether the service logs on as an account other than the built-in ones.
+function Test-ServiceRunsAsAgentAccount {
+    try {
+        $objectName = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ObjectName -ErrorAction Stop).ObjectName
+        if (-not $objectName) { return $false }
+        return (Resolve-ServiceAccountSid $objectName).Value -notin @("S-1-5-18", "S-1-5-19", "S-1-5-20")
+    } catch {
+        return $false
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Output and the updater's log (in its state directory, which only SYSTEM and
+# Administrators can write).
+
+function Write-UpdaterLog {
+    param([string]$Message)
+
+    $line = "{0} {1}" -f [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"), $Message
+    Write-Host $line
+    if (-not $script:StateReady) { return }
+    try {
+        $log = Join-Path $StateDir "updater.log"
+        $item = Get-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.Length -gt $LogCap) {
+            Move-Item -LiteralPath $log -Destination (Join-Path $StateDir "updater.log.1") -Force
+        }
+        [System.IO.File]::AppendAllText($log, $line + "`r`n", [System.Text.Encoding]::ASCII)
+    } catch {
+        Write-Host ("(the updater log cannot be written: {0})" -f $_.Exception.Message)
+    }
+}
+
+# A failure of a transaction step: its result (refused, failed) and its
+# reason, a word of the closed vocabulary the agent reports and the server
+# reads, never free text from a remote answer.
+function New-UpdaterFailure {
+    param([string]$Result, [string]$Reason, [string]$Message)
+
+    $failure = New-Object System.InvalidOperationException $Message
+    $failure.Data["UpdaterResult"] = $Result
+    $failure.Data["UpdaterReason"] = $Reason
+    return $failure
+}
+
+function Get-Epoch {
+    return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+}
+
+# A version as Windows Installer reads it (a missing component as 0), or
+# $null when it is not one of digits.
+function ConvertTo-UpdaterVersion {
+    param([string]$Text)
+
+    $parsed = $null
+    if ($Text -cnotmatch '^[0-9]+(\.[0-9]+){1,3}\z' -or -not [version]::TryParse($Text, [ref]$parsed)) { return $null }
+    return New-Object System.Version -ArgumentList @($parsed.Major, $parsed.Minor, [Math]::Max($parsed.Build, 0), [Math]::Max($parsed.Revision, 0))
+}
+
+function Test-ReleaseVersion {
+    param([string]$Text)
+
+    return [bool]($Text -cmatch $VersionPattern)
+}
+
+# -1, 0 or 1 as $A is older than, equal to or newer than $B (both X.Y.Z).
+function Compare-ReleaseVersion {
+    param([string]$A, [string]$B)
+
+    return (ConvertTo-UpdaterVersion $A).CompareTo((ConvertTo-UpdaterVersion $B))
+}
+
+# key=value lines into a hashtable, the first value of a key kept; keys are
+# lowercase words, values taken as they are (each caller holds them to its
+# grammar).
+function ConvertFrom-KeyValue {
+    param([string]$Text)
+
+    $values = @{}
+    if (-not $Text) { return $values }
+    foreach ($line in ($Text -split "`n")) {
+        $m = [regex]::Match($line.TrimEnd("`r"), '^([a-z_]{1,32})=(.*)$')
+        if ($m.Success -and -not $values.ContainsKey($m.Groups[1].Value)) {
+            $values[$m.Groups[1].Value] = $m.Groups[2].Value
+        }
+    }
+    return $values
+}
+
+function ConvertTo-KeyValue {
+    param([System.Collections.IDictionary]$Values, [string[]]$Order)
+
+    $lines = foreach ($key in $Order) { "{0}={1}" -f $key, $Values[$key] }
+    return (@($lines) -join "`n") + "`n"
+}
+
+# A non-negative integer of at most 12 digits, or $null.
+function ConvertTo-Count {
+    param([string]$Text)
+
+    if ($Text -cmatch '^[0-9]{1,12}\z') { return [long]$Text }
+    return $null
+}
+
+# ---------------------------------------------------------------------------
+# The updater's state directory: %ProgramData%\fivenines_updater, owned by
+# SYSTEM or Administrators, its DACL protected: SYSTEM and Administrators
+# FullControl, the agent's account read (it reports the status file). Any
+# local user may create a directory under %ProgramData%: one this script did
+# not make so (another owner, a link) is refused, never used, and the
+# updater does nothing until an administrator removes it. Files in it are
+# then written by name: only SYSTEM and Administrators can change it.
+
+function New-StateDirectorySecurity {
+    param([string]$AgentSid)
+
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit",
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    if ($AgentSid) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($AgentSid)),
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    return $security
+}
+
+# The SID the agent's service logs on as, or $null (no service, an account
+# that does not resolve, or one of the built-in service accounts).
+function Get-AgentServiceSid {
+    try {
+        $objectName = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ObjectName -ErrorAction Stop).ObjectName
+        if (-not $objectName) { return $null }
+        $sid = (Resolve-ServiceAccountSid $objectName).Value
+        if ($sid -in @("S-1-5-18", "S-1-5-19", "S-1-5-20")) { return $null }
+        return $sid
+    } catch {
+        return $null
+    }
+}
+
+function Initialize-StateDirectory {
+    $agentSid = Get-AgentServiceSid
+    $expected = @("S-1-5-18", "S-1-5-32-544")
+    if ($agentSid) { $expected += $agentSid }
+    $item = Get-Item -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue
+    if (-not $item) {
+        [System.IO.Directory]::CreateDirectory($StateDir, (New-StateDirectorySecurity $agentSid)) | Out-Null
+        $item = Get-Item -LiteralPath $StateDir -Force
+    }
+    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) {
+        throw "$StateDir is not a plain directory (a file, a junction or a symbolic link): remove it, the updater makes its own."
+    }
+    $acl = Get-Acl -LiteralPath $StateDir
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @("S-1-5-18", "S-1-5-32-544")) {
+        throw "$StateDir is owned by $owner, not by SYSTEM or Administrators: remove it, the updater makes its own."
+    }
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    $granted = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    $agentWrites = @($rules | Where-Object {
+        $_.IdentityReference.Value -eq $agentSid -and $_.AccessControlType -eq "Allow" -and
+        # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+        # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
+        (([int]$_.FileSystemRights -band 0x500D0156) -ne 0 -or [int]$_.InheritanceFlags -ne 0)
+    }).Count -gt 0
+    if (-not $acl.AreAccessRulesProtected -or $agentWrites -or
+        ($granted -join ",") -ne ((@($expected) | Sort-Object -Unique) -join ",")) {
+        Set-Acl -LiteralPath $StateDir -AclObject (New-StateDirectorySecurity $agentSid)
+    }
+    foreach ($sub in @($MsiDir)) {
+        $subItem = Get-Item -LiteralPath $sub -Force -ErrorAction SilentlyContinue
+        if (-not $subItem) {
+            New-Item -ItemType Directory -Path $sub | Out-Null
+        } elseif (-not $subItem.PSIsContainer -or ([int]$subItem.Attributes -band 0x400) -ne 0) {
+            throw "$sub is not a plain directory."
+        }
+    }
+    $script:StateReady = $true
+}
+
+# Removes the updater's state directory only when it is the one the updater
+# makes: a plain directory owned by SYSTEM or Administrators that no other
+# account may write in, delete or re-permission. Nothing below it is
+# followed: a junction or a symbolic link is removed itself, never what it
+# names. Returns "removed", "absent", "partial" (something stayed) or
+# "refused" (left as it is).
+function Remove-UpdaterStateDirectory {
+    param([string]$Path)
+
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return "absent" }
+    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) { return "refused" }
+    $admins = @("S-1-5-18", "S-1-5-32-544")  # SYSTEM, Administrators
+    $acl = Get-Acl -LiteralPath $item.FullName
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $admins) { return "refused" }
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+        # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
+        if ($rule.AccessControlType -eq "Allow" -and $rule.IdentityReference.Value -notin $admins -and
+            ([int]$rule.FileSystemRights -band 0x500D0156) -ne 0) { return "refused" }
+    }
+    $directories = New-Object System.Collections.Generic.List[string]
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($item.FullName)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Pop()
+        $directories.Add($directory)
+        foreach ($entry in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction SilentlyContinue)) {
+            $link = ([int]$entry.Attributes -band 0x400) -ne 0
+            if ($entry.PSIsContainer -and -not $link) {
+                $pending.Push($entry.FullName)
+                continue
+            }
+            try {
+                if ($entry.PSIsContainer) {
+                    # RemoveDirectory on a junction or a directory link removes the link.
+                    [System.IO.Directory]::Delete($entry.FullName, $false)
+                } else {
+                    if (-not $link -and ([int]$entry.Attributes -band 1) -ne 0) { $entry.Attributes = [int]$entry.Attributes -bxor 1 }
+                    [System.IO.File]::Delete($entry.FullName)
+                }
+            } catch { }
+        }
+    }
+    for ($i = $directories.Count - 1; $i -ge 0; $i--) {
+        try { [System.IO.Directory]::Delete($directories[$i], $false) } catch { }
+    }
+    if (Test-Path -LiteralPath $item.FullName) { return "partial" }
+    return "removed"
+}
+
+function Read-StateText {
+    param([string]$Name)
+
+    $path = Join-Path $StateDir $Name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::ASCII)
+}
+
+function Get-StateValues {
+    param([string]$Name)
+
+    return ConvertFrom-KeyValue (Read-StateText $Name)
+}
+
+# Written through a temporary file in the same directory, flushed, then
+# moved over the file: a run cut short leaves the previous file whole.
+function Write-StateText {
+    param([string]$Name, [string]$Text)
+
+    $path = Join-Path $StateDir $Name
+    $temporary = Join-Path $StateDir (".{0}.tmp" -f $Name)
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($Text)
+    $stream = New-Object System.IO.FileStream($temporary, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally {
+        $stream.Dispose()
+    }
+    if (Test-Path -LiteralPath $path) {
+        # No backup file: PowerShell would pass $null as "", an illegal path.
+        [System.IO.File]::Replace($temporary, $path, [NullString]::Value)
+    } else {
+        [System.IO.File]::Move($temporary, $path)
+    }
+}
+
+function Remove-StateFile {
+    param([string]$Name)
+
+    Remove-Item -LiteralPath (Join-Path $StateDir $Name) -Force -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------------------
+# The transaction journal: one key=value file, written before each step.
+
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "boot", "rollback_at", "pid_before", "reason", "nonce")
+
+function Get-Journal {
+    $values = Get-StateValues "journal"
+    if (-not $values["phase"]) { return $null }
+    return $values
+}
+
+function Save-Journal {
+    param([hashtable]$Journal)
+
+    Write-StateText "journal" (ConvertTo-KeyValue $Journal $JournalKeys)
+}
+
+function Clear-Journal {
+    Remove-StateFile "journal"
+}
+
+# The current boot, as an identity: a random id kept in a volatile registry
+# key, which Windows drops at every restart (the OS's boot time moves
+# whenever the clock is set). Throws when it cannot be read or made, so a
+# pending reboot is never taken for done.
+function Get-BootId {
+    $parent = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey("SOFTWARE\Five-Nines.io")
+    if (-not $parent) { throw "HKLM\SOFTWARE\Five-Nines.io cannot be opened" }
+    try {
+        $key = $parent.CreateSubKey($BootKeyName, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+    } finally {
+        $parent.Dispose()
+    }
+    if (-not $key) { throw "the boot identity key cannot be opened" }
+    try {
+        $id = [string]$key.GetValue("id")
+        if ($id -cnotmatch '^[0-9a-f]{32}\z') {
+            $id = [Guid]::NewGuid().ToString("N")
+            $key.SetValue("id", $id, [Microsoft.Win32.RegistryValueKind]::String)
+        }
+        return $id
+    } finally {
+        $key.Dispose()
+    }
+}
+
+# ---------------------------------------------------------------------------
+# The kept MSIs: msi\<version>.msi, each listed in the file msis with the
+# digest recorded when it was kept, its ProductCode, whether it carried a
+# valid Authenticode signature and whether it was committed healthy here.
+# A kept MSI is installed again only when its digest is still the recorded
+# one.
+
+function Get-KeptMsis {
+    $kept = @{}
+    $text = Read-StateText "msis"
+    if (-not $text) { return $kept }
+    foreach ($line in ($text -split "`n")) {
+        $fields = @{}
+        foreach ($pair in ($line.Trim() -split ' ')) {
+            $m = [regex]::Match($pair, '^([a-z0-9]+)=(.*)$')
+            if ($m.Success) { $fields[$m.Groups[1].Value] = $m.Groups[2].Value }
+        }
+        if ((Test-ReleaseVersion $fields["version"]) -and $fields["sha256"] -cmatch '^[0-9a-f]{64}\z' -and
+            $fields["code"] -cmatch '^\{[0-9A-F-]{36}\}\z') {
+            $kept[$fields["version"]] = @{
+                Version = $fields["version"]; Sha = $fields["sha256"]; Code = $fields["code"]
+                Signed = ($fields["signed"] -eq "1"); Committed = ($fields["committed"] -eq "1")
+            }
+        }
+    }
+    return $kept
+}
+
+function Save-KeptMsis {
+    param([hashtable]$Kept)
+
+    $lines = foreach ($v in ($Kept.Keys | Sort-Object { ConvertTo-UpdaterVersion $_ })) {
+        $e = $Kept[$v]
+        "version={0} sha256={1} code={2} signed={3} committed={4}" -f $e.Version, $e.Sha, $e.Code, [int][bool]$e.Signed, [int][bool]$e.Committed
+    }
+    Write-StateText "msis" ((@($lines) -join "`n") + "`n")
+}
+
+function Get-KeptMsiPath {
+    param([string]$Version)
+
+    return Join-Path $MsiDir ("{0}.msi" -f $Version)
+}
+
+# The kept MSI of $Version when it is there with its recorded digest, else
+# $null.
+function Get-VerifiedKeptMsi {
+    param([string]$Version)
+
+    $entry = (Get-KeptMsis)[$Version]
+    if (-not $entry) { return $null }
+    $path = Get-KeptMsiPath $Version
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.Sha) {
+        Write-UpdaterLog ("the kept MSI of {0} no longer has its recorded digest: dropped" -f $Version)
+        return $null
+    }
+    return $entry
+}
+
+function Add-KeptMsi {
+    param([string]$Version, [string]$Source, [string]$Sha, [string]$Code, [bool]$Signed, [bool]$Committed)
+
+    $path = Get-KeptMsiPath $Version
+    if ($Source -ne $path) { Copy-Item -LiteralPath $Source -Destination $path -Force }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        throw "the copy of $Version's MSI does not have its digest"
+    }
+    $kept = Get-KeptMsis
+    $kept[$Version] = @{ Version = $Version; Sha = $Sha; Code = $Code; Signed = $Signed; Committed = $Committed }
+    Save-KeptMsis $kept
+}
+
+function Set-KeptMsiCommitted {
+    param([string]$Version)
+
+    $kept = Get-KeptMsis
+    if ($kept[$Version]) {
+        $kept[$Version].Committed = $true
+        Save-KeptMsis $kept
+    }
+}
+
+function Remove-KeptMsi {
+    param([string]$Version)
+
+    $kept = Get-KeptMsis
+    if ($kept.ContainsKey($Version)) {
+        $kept.Remove($Version)
+        Save-KeptMsis $kept
+    }
+    Remove-Item -LiteralPath (Get-KeptMsiPath $Version) -Force -ErrorAction SilentlyContinue
+}
+
+# A release that failed here: its MSI goes unless it was committed healthy
+# here before, the only copy a switch back to it below the floor can use
+# (the failed set already holds it until a new retry nonce).
+function Remove-FailedKeptMsi {
+    param([string]$Version)
+
+    $entry = (Get-KeptMsis)[$Version]
+    if ($entry -and $entry.Committed) { return }
+    Remove-KeptMsi $Version
+}
+
+# Keeps the installed release's MSI and the newest committed ones below
+# $KeepMsis; every MSI file the list does not name goes.
+function Limit-KeptMsis {
+    param([string]$Live)
+
+    $kept = Get-KeptMsis
+    $order = @($kept.Keys | Where-Object { $_ -ne $Live } | Sort-Object { ConvertTo-UpdaterVersion $_ } -Descending)
+    $room = $KeepMsis - 1
+    foreach ($v in $order) {
+        if ($room -gt 0 -and $kept[$v].Committed) {
+            $room--
+            continue
+        }
+        $kept.Remove($v)
+    }
+    Save-KeptMsis $kept
+    foreach ($file in @(Get-ChildItem -LiteralPath $MsiDir -Force -File -ErrorAction SilentlyContinue)) {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+        if (-not $kept.ContainsKey($name) -or $file.Extension -ne ".msi") {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# High-water mark, failed set, backoff, last outcome.
+
+function Get-HighWater {
+    $v = (Get-StateValues "high_water")["version"]
+    if (Test-ReleaseVersion $v) { return $v }
+    return ""
+}
+
+function Set-HighWater {
+    param([string]$Version)
+
+    $current = Get-HighWater
+    if (-not $current -or (Compare-ReleaseVersion $Version $current) -gt 0) {
+        Write-StateText "high_water" ("version={0}`n" -f $Version)
+    }
+}
+
+# version -> retry nonce it failed under ("" when none).
+function Get-FailedSet {
+    $failed = @{}
+    $text = Read-StateText "failed"
+    if (-not $text) { return $failed }
+    foreach ($line in ($text -split "`n")) {
+        $parts = $line.Trim() -split ' '
+        if (Test-ReleaseVersion $parts[0]) {
+            $nonce = if ($parts.Count -gt 1 -and $parts[1] -cmatch $NoncePattern) { $parts[1] } else { "" }
+            $failed[$parts[0]] = $nonce
+        }
+    }
+    return $failed
+}
+
+function Save-FailedSet {
+    param([hashtable]$Failed)
+
+    $lines = foreach ($v in $Failed.Keys) { ("{0} {1}" -f $v, $Failed[$v]).Trim() }
+    Write-StateText "failed" ((@($lines) -join "`n") + "`n")
+}
+
+function Add-Failed {
+    param([string]$Version, [string]$Nonce)
+
+    $failed = Get-FailedSet
+    $failed[$Version] = $Nonce
+    Save-FailedSet $failed
+}
+
+function Remove-Failed {
+    param([string]$Version)
+
+    $failed = Get-FailedSet
+    if ($failed.ContainsKey($Version)) {
+        $failed.Remove($Version)
+        Save-FailedSet $failed
+    }
+}
+
+# version -> @{ Until; Count }.
+function Get-Backoffs {
+    $backoffs = @{}
+    $text = Read-StateText "backoff"
+    if (-not $text) { return $backoffs }
+    foreach ($line in ($text -split "`n")) {
+        $parts = $line.Trim() -split ' '
+        if ($parts.Count -eq 3 -and (Test-ReleaseVersion $parts[0]) -and (ConvertTo-Count $parts[1]) -ne $null -and (ConvertTo-Count $parts[2]) -ne $null) {
+            $backoffs[$parts[0]] = @{ Until = [long]$parts[1]; Count = [long]$parts[2] }
+        }
+    }
+    return $backoffs
+}
+
+function Save-Backoffs {
+    param([hashtable]$Backoffs)
+
+    $lines = foreach ($v in $Backoffs.Keys) { "{0} {1} {2}" -f $v, $Backoffs[$v].Until, $Backoffs[$v].Count }
+    Write-StateText "backoff" ((@($lines) -join "`n") + "`n")
+}
+
+function Set-Backoff {
+    param([string]$Version, [long]$Seconds, [long]$Count = 0)
+
+    $backoffs = Get-Backoffs
+    $backoffs[$Version] = @{ Until = (Get-Epoch) + $Seconds; Count = $Count }
+    Save-Backoffs $backoffs
+}
+
+# A backoff that doubles from $Base at each failure, at most $DownloadBackoffMax.
+function Set-DoublingBackoff {
+    param([string]$Version, [long]$Base)
+
+    $previous = (Get-Backoffs)[$Version]
+    $count = if ($previous) { $previous.Count + 1 } else { 0 }
+    $seconds = $Base
+    for ($i = 0; $i -lt $count -and $seconds -lt $DownloadBackoffMax; $i++) { $seconds *= 2 }
+    Set-Backoff $Version ([Math]::Min($seconds, $DownloadBackoffMax)) $count
+}
+
+function Clear-Backoff {
+    param([string]$Version)
+
+    $backoffs = Get-Backoffs
+    if ($backoffs.ContainsKey($Version)) {
+        $backoffs.Remove($Version)
+        Save-Backoffs $backoffs
+    }
+}
+
+function Set-LastOutcome {
+    param([string]$Version, [string]$From, [string]$Result, [string]$Reason)
+
+    $values = @{ version = $Version; from = $From; result = $Result; reason = $Reason; at = (Get-Epoch) }
+    Write-StateText "last" (ConvertTo-KeyValue $values @("version", "from", "result", "reason", "at"))
+}
+
+# ---------------------------------------------------------------------------
+# The local veto and the status file the agent reads (key=value lines,
+# agent_update.updater_status).
+
+# AutoUpdate=0 (a DWORD or a string) turns new updates off; absent or
+# anything else leaves them on. The key is the MSI's, under HKLM\SOFTWARE,
+# which only administrators can change.
+function Test-UpdaterEnabled {
+    $value = (Get-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue).$VetoValue
+    return -not ($null -ne $value -and "$value" -eq "0")
+}
+
+function Set-UpdaterEnabled {
+    param([bool]$Enabled)
+
+    if (-not (Test-Path -LiteralPath $VetoKey)) { New-Item -Path $VetoKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -Value ([int]$Enabled) -PropertyType DWord -Force | Out-Null
+}
+
+function Write-UpdaterStatus {
+    $installed = Get-InstalledAgent
+    $onDisk = @()
+    $kept = Get-KeptMsis
+    foreach ($v in $kept.Keys) {
+        if ($kept[$v].Committed -and (Test-Path -LiteralPath (Get-KeptMsiPath $v) -PathType Leaf)) { $onDisk += $v }
+    }
+    $onDisk = @($onDisk | Sort-Object { ConvertTo-UpdaterVersion $_ })
+    $last = Get-StateValues "last"
+    $values = [ordered]@{
+        updater = "windows"
+        updater_version = $(if ($installed) { $installed.Version } else { "" })
+        enabled = [int](Test-UpdaterEnabled)
+        last_run = (Get-Epoch)
+        high_water = (Get-HighWater)
+        on_disk = ($onDisk -join " ")
+        last_version = $last["version"]
+        last_from = $last["from"]
+        last_result = $last["result"]
+        last_reason = $last["reason"]
+        last_at = $last["at"]
+    }
+    Write-StateText "status" (ConvertTo-KeyValue $values @($values.Keys))
+    # The one file the agent's account reads: the directory grants it no
+    # inherited right, so none of the updater's other files (its lock, its
+    # journal, the MSIs and their logs) is open to it.
+    $security = New-Object System.Security.AccessControl.FileSecurity
+    $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    $agentSid = Get-AgentServiceSid
+    if ($agentSid) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($agentSid)),
+            [System.Security.AccessControl.FileSystemRights]::Read,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    Set-Acl -LiteralPath (Join-Path $StateDir "status") -AclObject $security
+}
+
+# ---------------------------------------------------------------------------
+# The installed agent and its service.
+
+# The installed product as Apps & Features lists it: @{ ProductCode; Version }
+# (Version as X.Y.Z), or $null. Two products of that name throw: no update
+# decides between them.
+function Get-InstalledAgent {
+    $entries = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -match $ProductName })
+    if ($entries.Count -eq 0) { return $null }
+    if ($entries.Count -gt 1) { throw "more than one $ProductName is installed" }
+    $parsed = ConvertTo-UpdaterVersion ([string]$entries[0].DisplayVersion)
+    if (-not $parsed -or $parsed.Revision -ne 0) { throw ("the installed agent's version ('{0}') is not X.Y.Z" -f $entries[0].DisplayVersion) }
+    return @{ ProductCode = [string]$entries[0].PSChildName; Version = ("{0}.{1}.{2}" -f $parsed.Major, $parsed.Minor, $parsed.Build) }
+}
+
+# Whether Windows Installer is running an installation (its _MSIExecute
+# mutex is held while one is in progress).
+function Test-InstallInProgress {
+    $mutex = $null
+    try {
+        $mutex = [System.Threading.Mutex]::OpenExisting("Global\_MSIExecute")
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($mutex) { $mutex.Dispose() }
+    }
+}
+
+# Waits up to $Seconds for the service to run, starting it (once) when it is
+# stopped and registered to run as its own account. $true when it runs as
+# that account.
+function Wait-AgentService {
+    param([int]$Seconds = $ServiceWait)
+
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $started = $false
+    while ((Get-Date) -lt $deadline) {
+        $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if (-not $service -or -not (Test-ServiceRunsAsAgentAccount)) { return $false }
+        if ($service.Status -eq "Running") { return $true }
+        if ($service.Status -eq "Stopped" -and -not $started) {
+            & sc.exe start $ServiceName | Out-Null
+            $started = $true
+        }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+# ---------------------------------------------------------------------------
+# The agent's files: update_request, progress, acked, TOKEN, read through
+# handles (Read-AgentFile below), never written.
+
+function Read-AgentRecord {
+    param([string]$Name, [int]$Cap = $RecordCap)
+
+    try {
+        $text = Read-AgentFile -Name $Name -MaxBytes $Cap
+    } catch {
+        Write-UpdaterLog ("refusing {0}: {1}" -f $Name, $_.Exception.GetBaseException().Message)
+        return $null
+    }
+    if ($null -eq $text) { return $null }
+    return ConvertFrom-KeyValue $text
+}
+
+# The request, @{ Version; Retry }, or $null (none, refused, or no valid
+# version; an invalid retry nonce alone is dropped).
+function Read-UpdateRequest {
+    $values = Read-AgentRecord -Name "update_request" -Cap $RequestCap
+    if ($null -eq $values) { return $null }
+    if (-not (Test-ReleaseVersion $values["version"])) {
+        Write-UpdaterLog "refusing update_request: no valid version"
+        return $null
+    }
+    $retry = if ($values["retry"] -cmatch $NoncePattern) { $values["retry"] } else { "" }
+    return @{ Version = $values["version"]; Retry = $retry }
+}
+
+function Read-Progress {
+    $values = Read-AgentRecord -Name "progress"
+    if ($null -eq $values) { return $null }
+    $interval = ConvertTo-Count $values["interval"]
+    if ($null -eq $interval -or $interval -lt 1 -or $interval -gt 86400) { $interval = 60 }
+    $ticks = ConvertTo-Count $values["ticks"]
+    $idle = ConvertTo-Count $values["idle_ticks"]
+    return @{
+        Pid = (ConvertTo-Count $values["pid"])
+        Version = $(if (Test-ReleaseVersion $values["version"]) { $values["version"] } else { "" })
+        Ticks = $(if ($null -ne $ticks) { $ticks } else { 0 })
+        Idle = $(if ($null -ne $idle) { $idle } else { 0 })
+        Interval = $interval
+    }
+}
+
+function Read-Acked {
+    $values = Read-AgentRecord -Name "acked"
+    if ($null -eq $values) { return $null }
+    $record = @{
+        Pid = (ConvertTo-Count $values["pid"])
+        Version = $(if (Test-ReleaseVersion $values["version"]) { $values["version"] } else { "" })
+    }
+    foreach ($key in @("ok", "network", "answer")) {
+        $n = ConvertTo-Count $values[$key]
+        $record[$key] = $(if ($null -ne $n) { $n } else { 0 })
+    }
+    return $record
+}
+
+# ---------------------------------------------------------------------------
+# The agent's files, read through handles. The agent's account can change
+# anything in %ProgramData%\fivenines_agent, so a read by name would follow
+# whatever it put there (a junction, a symbolic link, a hard link to a file
+# of SYSTEM's, a named pipe that never answers). The directory is opened
+# without following a link at it, never shared for deletion (it cannot be
+# renamed or replaced meanwhile; shared for writing, so the agent can still
+# replace its state files), and must be a plain directory at its own path
+# under %ProgramData%; the file is opened without following a link either,
+# and must be a disk file with one name, owned by the agent's account, at
+# most $MaxBytes, at its own path in it. Nothing is ever written there.
+
+function Initialize-AgentFileType {
+    if ("FiveninesAgentFile" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $script:CompileDir
+    $env:TMP = $script:CompileDir
+    try {
+        Add-Type -TypeDefinition @"
+        using System;
+        using System.ComponentModel;
+        using System.IO;
+        using System.Runtime.InteropServices;
+        using System.Text;
+        using Microsoft.Win32.SafeHandles;
+
+        public static class FiveninesAgentFile {
+            const uint GENERIC_READ = 0x80000000, READ_CONTROL = 0x20000, FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80;
+            const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3;
+            const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+            const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+            const uint FILE_TYPE_DISK = 1, SE_FILE_OBJECT = 1, OWNER_SECURITY_INFORMATION = 1;
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct FileInformation {
+                public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+                public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern uint GetFileType(SafeFileHandle handle);
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool ReadFile(SafeFileHandle handle, byte[] buffer, uint count, out uint read, IntPtr overlapped);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern uint GetSecurityInfo(SafeFileHandle handle, uint type, uint info, out IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+            [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
+            [DllImport("kernel32.dll")]
+            static extern IntPtr LocalFree(IntPtr memory);
+
+            static Win32Exception Failure(string what, int code) {
+                return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+            }
+
+            static string FinalPath(SafeFileHandle handle, string what) {
+                StringBuilder path = new StringBuilder(1024);
+                uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+                if (length == 0 || length >= path.Capacity) { throw Failure("cannot resolve " + what, Marshal.GetLastWin32Error()); }
+                return path.ToString(0, (int)length).TrimEnd('\\');
+            }
+
+            static FileInformation Information(SafeFileHandle handle, string what) {
+                FileInformation info;
+                if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + what, Marshal.GetLastWin32Error()); }
+                return info;
+            }
+
+            static string Owner(SafeFileHandle handle, string what) {
+                IntPtr owner, descriptor, text;
+                uint code = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, out owner, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
+                if (code != 0) { throw Failure("cannot read the owner of " + what, (int)code); }
+                try {
+                    if (!ConvertSidToStringSidW(owner, out text)) { throw Failure("cannot read the owner of " + what, Marshal.GetLastWin32Error()); }
+                    try { return Marshal.PtrToStringUni(text); } finally { LocalFree(text); }
+                } finally {
+                    LocalFree(descriptor);
+                }
+            }
+
+            // The file's text, or null when the directory or the file does
+            // not exist. Throws InvalidOperationException naming why the
+            // file is not read.
+            public static string Read(string root, string directory, string name, int maxBytes, string ownerSid) {
+                string rootFull = Path.GetFullPath(root).TrimEnd('\\');
+                string full = Path.GetFullPath(directory).TrimEnd('\\');
+                if (!full.StartsWith(rootFull + "\\", StringComparison.OrdinalIgnoreCase)) {
+                    throw new ArgumentException(full + " is not below " + rootFull);
+                }
+                string expected;
+                using (SafeFileHandle top = CreateFileW(rootFull, FILE_READ_ATTRIBUTES, 7, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)) {
+                    if (top.IsInvalid) { throw Failure("cannot open " + rootFull, Marshal.GetLastWin32Error()); }
+                    expected = FinalPath(top, rootFull) + full.Substring(rootFull.Length);
+                }
+                using (SafeFileHandle dir = CreateFileW(full, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
+                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+                    if (dir.IsInvalid) {
+                        int code = Marshal.GetLastWin32Error();
+                        if (code == 2 || code == 3) { return null; }
+                        throw Failure("cannot open " + full, code);
+                    }
+                    FileInformation dirInfo = Information(dir, full);
+                    if ((dirInfo.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException(full + " is a junction or a symbolic link"); }
+                    if ((dirInfo.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) { throw new InvalidOperationException(full + " is not a directory"); }
+                    if (!string.Equals(FinalPath(dir, full), expected, StringComparison.OrdinalIgnoreCase)) {
+                        throw new InvalidOperationException(full + " sits under a junction or a symbolic link");
+                    }
+                    string path = full + "\\" + name;
+                    // Shared for deletion, never for writing: the agent
+                    // replaces its files by renaming a new one over them,
+                    // which this sharing lets through, and this handle
+                    // reads the file it checked whatever happens to the
+                    // name.
+                    using (SafeFileHandle file = CreateFileW(path, GENERIC_READ | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+                        if (file.IsInvalid) {
+                            int code = Marshal.GetLastWin32Error();
+                            if (code == 2 || code == 3) { return null; }
+                            throw Failure("cannot open " + path, code);
+                        }
+                        if (GetFileType(file) != FILE_TYPE_DISK) { throw new InvalidOperationException(path + " is not a disk file"); }
+                        FileInformation info = Information(file, path);
+                        if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException(path + " is a reparse point"); }
+                        if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { throw new InvalidOperationException(path + " is not a file"); }
+                        if (info.Links != 1) { throw new InvalidOperationException(path + " has " + info.Links + " names (a hard link)"); }
+                        if (info.SizeHigh != 0 || info.SizeLow > maxBytes) { throw new InvalidOperationException(path + " is larger than " + maxBytes + " bytes"); }
+                        if (!string.Equals(FinalPath(file, path), expected + "\\" + name, StringComparison.OrdinalIgnoreCase)) {
+                            throw new InvalidOperationException(path + " is not a file of " + full);
+                        }
+                        // PowerShell passes a null to a string parameter as "": an
+                        // empty SID is "any owner" (TOKEN), never an owner to match.
+                        if (!string.IsNullOrEmpty(ownerSid) && !string.Equals(Owner(file, path), ownerSid, StringComparison.OrdinalIgnoreCase)) {
+                            throw new InvalidOperationException(path + " is not owned by the agent's account");
+                        }
+                        byte[] buffer = new byte[maxBytes + 1];
+                        int total = 0;
+                        byte[] chunk = new byte[buffer.Length];
+                        while (total < buffer.Length) {
+                            uint read;
+                            if (!ReadFile(file, chunk, (uint)(buffer.Length - total), out read, IntPtr.Zero)) {
+                                throw Failure("cannot read " + path, Marshal.GetLastWin32Error());
+                            }
+                            if (read == 0) { break; }
+                            Array.Copy(chunk, 0, buffer, total, (int)read);
+                            total += (int)read;
+                        }
+                        if (total > maxBytes) { throw new InvalidOperationException(path + " is larger than " + maxBytes + " bytes"); }
+                        for (int i = 0; i < total; i++) {
+                            if (buffer[i] > 0x7e || (buffer[i] < 0x20 && buffer[i] != 0x0a && buffer[i] != 0x0d)) {
+                                throw new InvalidOperationException(path + " holds a byte that is not printable ASCII");
+                            }
+                        }
+                        return Encoding.ASCII.GetString(buffer, 0, total);
+                    }
+                }
+            }
+        }
+"@
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
+# The file's text, $null when it does not exist; throws a refusal. Owned by
+# the agent's account (the service's), so a file someone else planted there
+# is never taken for the agent's; with no such account, nothing is read.
+function Read-AgentFile {
+    param([string]$Name, [int]$MaxBytes)
+
+    $owner = Get-AgentServiceSid
+    if (-not $owner) { throw "the fivenines-agent service does not run as its own account" }
+    Initialize-AgentFileType
+    return [FiveninesAgentFile]::Read($ProgramDataDir, $AgentConfigDir, $Name, $MaxBytes, $owner)
+}
+
+# Whether the config directory holds a TOKEN the install keeps: the MSI is
+# run without one, and its account step keeps the file in place.
+function Test-AgentTokenPresent {
+    try {
+        Initialize-AgentFileType
+        $text = [FiveninesAgentFile]::Read($ProgramDataDir, $AgentConfigDir, "TOKEN", 4096, $null)
+    } catch {
+        Write-UpdaterLog ("the TOKEN cannot be checked: {0}" -f $_.Exception.GetBaseException().Message)
+        return $false
+    }
+    return ($null -ne $text -and $text.Trim() -cmatch '^[A-Za-z0-9._-]{1,256}\z')
+}
+
+# ---------------------------------------------------------------------------
+# Downloads: HTTPS only, a byte cap, a timeout, into the run's private work
+# directory. A redirect is followed (GitHub serves release files from its
+# object store); what was fetched is trusted only once checked against the
+# signed manifest.
+
+function Get-Download {
+    param([string]$Url, [string]$Path, [long]$Cap, [int]$TimeoutSeconds = 600)
+
+    if (-not $Url.StartsWith("https://")) { throw "not an https URL: $Url" }
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 30000
+    $request.AllowAutoRedirect = $true
+    $request.MaximumAutomaticRedirections = 5
+    $request.UserAgent = "fivenines-agent-updater"
+    $request.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $response = $request.GetResponse()
+    try {
+        if (-not $response.ResponseUri.AbsoluteUri.StartsWith("https://")) { throw "redirected off https: $Url" }
+        if ($response.ContentLength -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
+        $in = $response.GetResponseStream()
+        $out = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $buffer = New-Object byte[] 65536
+            [long]$total = 0
+            while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $total += $read
+                if ($total -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
+                if ((Get-Date) -gt $deadline) { throw ("{0} took more than {1} s" -f $Url, $TimeoutSeconds) }
+                $out.Write($buffer, 0, $read)
+            }
+        } finally {
+            $out.Dispose()
+            $in.Dispose()
+        }
+    } catch {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $response.Close()
+    }
+}
+
+# A release checked against its ONE signed manifest, from the first mirror
+# that serves it whole: SHA256SUMS, SHA256SUMS.sig, VERSION and the MSI, all
+# from v<Version>/ of that mirror. Returns @{ Path; Sha; Code; Signed;
+# Mirror }. Throws an updater failure: refused/signature, refused/hash,
+# refused/version_mismatch, refused/authenticode, refused/unsupported_msi
+# (a release that cannot be updated unattended: an MSI that does not say it
+# installs without TOKEN), failed/download (no mirror served it).
+function Get-VerifiedRelease {
+    param([string]$Version, [string]$Directory)
+
+    $errors = @()
+    foreach ($mirror in $ReleaseMirrors) {
+        $base = "{0}/v{1}/" -f $mirror, $Version
+        $dir = Join-Path $Directory ([Guid]::NewGuid().ToString("N").Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            $sums = Join-Path $dir "SHA256SUMS"
+            $sig = Join-Path $dir "SHA256SUMS.sig"
+            $versionFile = Join-Path $dir "VERSION"
+            $msi = Join-Path $dir $MsiName
+            Get-Download -Url ($base + "SHA256SUMS") -Path $sums -Cap $SmallCap
+            Get-Download -Url ($base + "SHA256SUMS.sig") -Path $sig -Cap 1024
+        } catch {
+            $errors += ("{0}: {1}" -f $mirror, $_.Exception.Message)
+            continue
+        }
+        # From here on this mirror's manifest decides: a refusal is not a
+        # reason to try the other mirror (a second, older manifest is never
+        # mixed with this one).
+        $manifest = [System.IO.File]::ReadAllBytes($sums)
+        if (-not (Test-ReleaseManifestSignature -Manifest $manifest -Signature ([System.IO.File]::ReadAllBytes($sig)))) {
+            throw (New-UpdaterFailure "refused" "signature" ("{0}'s SHA256SUMS.sig does not verify against the release key" -f $base))
+        }
+        $text = [System.Text.Encoding]::ASCII.GetString($manifest)
+        $versionDigest = Get-ManifestDigest -Manifest $text -Name "VERSION"
+        $msiDigest = Get-ManifestDigest -Manifest $text -Name $MsiName
+        if (-not $versionDigest -or -not $msiDigest) {
+            throw (New-UpdaterFailure "refused" "hash" ("{0}'s signed SHA256SUMS does not list VERSION and {1}" -f $base, $MsiName))
+        }
+        try {
+            Get-Download -Url ($base + "VERSION") -Path $versionFile -Cap 64
+        } catch {
+            throw (New-UpdaterFailure "failed" "download" ("{0}VERSION: {1}" -f $base, $_.Exception.Message))
+        }
+        if ((Get-FileHash -LiteralPath $versionFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $versionDigest) {
+            throw (New-UpdaterFailure "refused" "hash" ("{0}VERSION does not match the signed SHA256SUMS" -f $base))
+        }
+        $signedVersion = ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($versionFile)) -split "`n")[0].TrimEnd("`r")
+        if ($signedVersion -cne $Version) {
+            throw (New-UpdaterFailure "refused" "version_mismatch" ("{0} serves release '{1}', not {2}" -f $base, $signedVersion, $Version))
+        }
+        try {
+            Get-Download -Url ($base + $MsiName) -Path $msi -Cap $MsiCap
+        } catch {
+            throw (New-UpdaterFailure "failed" "download" ("{0}{1}: {2}" -f $base, $MsiName, $_.Exception.Message))
+        }
+        $sha = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($sha -ne $msiDigest) {
+            throw (New-UpdaterFailure "refused" "hash" ("{0}{1} does not match the signed SHA256SUMS" -f $base, $MsiName))
+        }
+        try {
+            $productVersion = [string](Get-MsiProperty -MsiPath $msi -Name "ProductVersion")
+            $code = [string](Get-MsiProperty -MsiPath $msi -Name "ProductCode")
+            $unattended = [string](Get-MsiProperty -MsiPath $msi -Name "UNATTENDEDUPGRADE")
+        } catch {
+            throw (New-UpdaterFailure "refused" "unsupported_msi" ("Windows Installer cannot read {0}: {1}" -f $MsiName, $_.Exception.Message))
+        }
+        $parsed = ConvertTo-UpdaterVersion $productVersion
+        if (-not $parsed -or $parsed -ne (ConvertTo-UpdaterVersion $Version)) {
+            throw (New-UpdaterFailure "refused" "version_mismatch" ("the MSI is version '{0}', the signed VERSION {1}" -f $productVersion, $Version))
+        }
+        if ($code -cnotmatch '^\{[0-9A-F-]{36}\}\z') {
+            throw (New-UpdaterFailure "refused" "unsupported_msi" "the MSI has no ProductCode")
+        }
+        if ($unattended -cne "1") {
+            throw (New-UpdaterFailure "refused" "unsupported_msi" ("{0}'s MSI does not install without TOKEN: it cannot be installed unattended" -f $Version))
+        }
+        # Not Authenticode-signed yet (founder decision D8): an unsigned MSI
+        # is installed on the signed manifest's word, a signed one only when
+        # its signature is Valid.
+        $authenticode = Get-AuthenticodeSignature -LiteralPath $msi
+        $signed = $false
+        if ($authenticode.Status -eq [System.Management.Automation.SignatureStatus]::Valid) {
+            $signed = $true
+        } elseif ($authenticode.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned) {
+            throw (New-UpdaterFailure "refused" "authenticode" ("the MSI's Authenticode signature is {0}" -f $authenticode.Status))
+        }
+        return @{ Path = $msi; Sha = $sha; Code = $code; Signed = $signed; Mirror = $mirror }
+    }
+    throw (New-UpdaterFailure "failed" "download" ("release {0} could not be fetched: {1}" -f $Version, ($errors -join "; ")))
+}
+
+# ---------------------------------------------------------------------------
+# The pre-flight, before anything changes: the target extracted by an
+# administrative install (no custom action runs), its agent run with an empty
+# environment and configuration, its account step's -PlanOnly.
+
+# Runs $Exe with $Arguments in a clean environment (the system's own
+# directories on PATH, CONFIG_DIR an empty directory: never the agent's
+# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output }.
+function Invoke-CleanProcess {
+    param([string]$Exe, [string[]]$Arguments, [string]$Scratch)
+
+    $config = Join-Path $Scratch "config"
+    $temp = Join-Path $Scratch "temp"
+    foreach ($d in @($config, $temp)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Exe
+    $info.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join " "
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    # Its stdin is a pipe closed at once, never the updater's own: a child
+    # given a synchronous pipe another process is reading (a PowerShell
+    # job's) waits on its first I/O there and never prints its version.
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.WorkingDirectory = $Scratch
+    $keep = @{}
+    foreach ($name in @("SystemRoot", "SystemDrive", "windir", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "PATHEXT", "ComSpec")) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $keep[$name] = $value }
+    }
+    $info.EnvironmentVariables.Clear()
+    foreach ($name in $keep.Keys) { $info.EnvironmentVariables[$name] = $keep[$name] }
+    $system = [Environment]::SystemDirectory
+    $info.EnvironmentVariables["PATH"] = "{0};{1};{2}" -f $system, $env:SystemRoot, (Join-Path $system "WindowsPowerShell\v1.0")
+    $info.EnvironmentVariables["TEMP"] = $temp
+    $info.EnvironmentVariables["TMP"] = $temp
+    $info.EnvironmentVariables["CONFIG_DIR"] = $config
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($SmokeTimeout * 1000)) {
+            try { $process.Kill() } catch { }
+            return @{ Code = -1; Output = "timed out" }
+        }
+        $process.WaitForExit()
+        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result) }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+# The account the installed service logs on as: its bare name (the MSI
+# provisions only accounts of this machine's account database, named
+# <ComputerName>\name or .\name, the domain's on a domain controller) and its
+# SID. Throws refused/service_account when there is none to keep: the
+# update would otherwise create the MSI's default one.
+function Get-AgentServiceAccount {
+    $objectName = ""
+    try {
+        $objectName = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ObjectName -ErrorAction Stop).ObjectName
+    } catch { }
+    $sid = Get-AgentServiceSid
+    if (-not $sid) {
+        throw (New-UpdaterFailure "refused" "service_account" "the fivenines-agent service does not run as its own account")
+    }
+    $bare = $objectName.Substring($objectName.LastIndexOf('\') + 1)
+    # Passed on msiexec's command line and inside the account step's quoted
+    # one: a name of other characters is not passed at all.
+    if ($bare -cnotmatch '^[A-Za-z0-9._-]{1,64}\z') {
+        throw (New-UpdaterFailure "refused" "service_account" "the service account's name cannot be passed to the installer")
+    }
+    return @{ Bare = $bare; Sid = $sid }
+}
+
+# Extracts $MsiPath into $Scratch\image, runs its agent's --version (must
+# print the target) and --check-imports (the module list the release
+# carries), then its account step's -PlanOnly for $Account. Throws an
+# updater failure.
+function Invoke-Preflight {
+    param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
+
+    $image = Join-Path $Scratch "image"
+    $code = Invoke-Msiexec -Arguments @("/a", "`"$MsiPath`"", "TARGETDIR=`"$image`"") -Quiet
+    if ($code -eq 1601 -or $code -eq 1618) {
+        throw (New-UpdaterFailure "failed" "locked" ("the Windows Installer service is busy (msiexec /a exit {0})" -f $code))
+    }
+    if ($code -ne 0) {
+        throw (New-UpdaterFailure "failed" "msiexec" ("msiexec /a exit {0}" -f $code))
+    }
+    $exe = Get-ChildItem -LiteralPath $image -Recurse -File -Filter $AgentExeName | Select-Object -First 1
+    $modulesFile = Get-ChildItem -LiteralPath $image -Recurse -File -Filter "CHECK_IMPORTS" | Select-Object -First 1
+    $plan = Get-ChildItem -LiteralPath $image -Recurse -File -Filter "CreateServiceAccount.ps1" | Select-Object -First 1
+    if (-not $exe -or -not $modulesFile -or -not $plan) {
+        throw (New-UpdaterFailure "refused" "unsupported_msi" "the MSI lacks the agent, its CHECK_IMPORTS or its account step")
+    }
+
+    $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments @("--version") -Scratch (Join-Path $Scratch "version")
+    $printed = [regex]::Match([string]$run.Output, '^fivenines-agent ([0-9.]+)\s*\z')
+    if ($run.Code -ne 0 -or -not $printed.Success -or $printed.Groups[1].Value -cne $Version) {
+        throw (New-UpdaterFailure "failed" "version_mismatch" ("the release's agent --version (exit {0}) did not print {1}" -f $run.Code, $Version))
+    }
+    $modules = @(([System.IO.File]::ReadAllText($modulesFile.FullName) -split '\s+') | Where-Object { $_ })
+    foreach ($module in $modules) {
+        if ($module -cnotmatch $ModulePattern) {
+            throw (New-UpdaterFailure "refused" "unsupported_msi" "the release's CHECK_IMPORTS is not a module list")
+        }
+    }
+    $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments (@("--check-imports") + $modules) -Scratch (Join-Path $Scratch "imports")
+    if ($run.Code -ne 0) {
+        throw (New-UpdaterFailure "failed" "check_imports" ("the release's agent --check-imports exit {0}" -f $run.Code))
+    }
+
+    # The account step's -PlanOnly, as the MSI would run it without a
+    # password: in this process, with TEMP and TMP in the work directory (it
+    # compiles C# with Add-Type).
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $planTemp = Join-Path $Scratch "plan"
+    New-Item -ItemType Directory -Path $planTemp -Force | Out-Null
+    $env:TEMP = $planTemp
+    $env:TMP = $planTemp
+    try {
+        $line = @(& $plan.FullName -ServiceAccount ("{0}\{1}" -f $env:COMPUTERNAME, $Account.Bare) -Token "" -PlanOnly 2>&1) |
+            Where-Object { "$_" -like "FIVENINES_PLAN *" } | Select-Object -Last 1
+    } catch {
+        throw (New-UpdaterFailure "refused" "service_account" ("the release's account step refuses: {0}" -f $_.Exception.GetBaseException().Message))
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+    if (-not $line) {
+        throw (New-UpdaterFailure "refused" "unsupported_msi" "the release's account step printed no plan")
+    }
+    $decision = "$line".Substring("FIVENINES_PLAN ".Length) | ConvertFrom-Json
+    if ($decision.needs_password -eq $true) {
+        throw (New-UpdaterFailure "refused" "needs_password" ("the service account needs its password to be installed again: {0}" -f $decision.message))
+    }
+    if ($decision.action -eq "Refuse") {
+        throw (New-UpdaterFailure "refused" "service_account" ("the release's account step refuses: {0}" -f $decision.message))
+    }
+    if ($decision.action -notin @("Rotate", "UseProvided") -or $decision.sid -ne $Account.Sid) {
+        throw (New-UpdaterFailure "refused" "service_account" ("the release's account step would {0} an account other than the service's" -f "$($decision.action)".ToLower()))
+    }
+}
+
+# ---------------------------------------------------------------------------
+# The health of the release just installed.
+
+# The installed agent's directory: the one of the service's executable (the
+# MSI installs it beside the agent's), which an upgrade may have moved (a
+# custom INSTALLFOLDER is not kept), else this script's own.
+function Get-AgentInstallDir {
+    try {
+        $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ImagePath -ErrorAction Stop).ImagePath
+        $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
+        $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        $dir = [System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))
+        if ($dir) { return $dir }
+    } catch { }
+    return $AgentInstallDir
+}
+
+# The start time (epoch) of process $ProcessId when it runs the installed
+# agent's executable, else $null.
+function Get-AgentProcessStart {
+    param($ProcessId)
+
+    if ($null -eq $ProcessId) { return $null }
+    try {
+        $process = Get-Process -Id $ProcessId -ErrorAction Stop
+        $expected = Join-Path (Get-AgentInstallDir) $AgentExeName
+        if (-not [string]::Equals([string]$process.Path, $expected, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+        return ([DateTimeOffset]$process.StartTime.ToUniversalTime()).ToUnixTimeSeconds()
+    } catch {
+        return $null
+    }
+}
+
+function Get-HealthTimeout {
+    param([long]$Interval)
+
+    return [Math]::Min([Math]::Max($Interval * 3, $HealthMin), $HealthMax)
+}
+
+function Get-RequiredTicks {
+    param([long]$Interval)
+
+    if ($Interval + $TickMargin -gt $HealthMax) { return 1 }
+    return $RequiredTicks
+}
+
+# Waits for version $Want to prove itself, from processes started at or
+# after $Since (epoch: the agent records carry no boot id on Windows, so a
+# process older than the install, or a record it left, never counts), until
+# the journal's deadline (widened, never narrowed, to the new version's own
+# interval). The records are read at least once, even past the deadline: a
+# run resuming the transaction late judges what the agent wrote meanwhile.
+# Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
+# tick or idle pass of progress alone (a rollback's wait: an API outage never
+# stalls it).
+function Wait-AgentHealth {
+    param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local)
+
+    $seen = @{}
+    $last = $null
+    $localDeadline = (Get-Epoch) + $RollbackWait
+    while ($true) {
+        $progress = Read-Progress
+        $start = if ($progress) { Get-AgentProcessStart $progress.Pid } else { $null }
+        if ($progress -and $progress.Version -eq $Want -and $null -ne $start -and $start -ge ($Since - 5)) {
+            $seen["$($progress.Pid)"] = $true
+            $last = $progress
+            if ($seen.Count -ge $CrashPidsMax) { return "crash_loop" }
+            if ($Local) {
+                if ($progress.Ticks -ge 1 -or $progress.Idle -ge 1) { return "healthy" }
+            } else {
+                $timeout = Get-HealthTimeout $progress.Interval
+                $window = ConvertTo-Count $Journal["window"]
+                if ($null -ne $window -and $timeout -gt $window) {
+                    $Journal["window"] = [string]$timeout
+                    Save-Journal $Journal
+                }
+                if ($progress.Ticks -ge (Get-RequiredTicks $progress.Interval)) {
+                    $acked = Read-Acked
+                    if ($acked -and $acked.Pid -eq $progress.Pid -and $acked.Version -eq $Want) {
+                        if ($acked["ok"] -ge 1) { return "healthy" }
+                        if ($acked["answer"] -ge $AnswerFailuresMax) { return "answer" }
+                    }
+                }
+            }
+        }
+        $deadline = (ConvertTo-Count $Journal["window_from"]) + (ConvertTo-Count $Journal["window"])
+        if ($Local) { $deadline = $localDeadline }
+        if ((Get-Epoch) -ge $deadline) { break }
+        Start-Sleep -Seconds $HealthPoll
+    }
+    Write-UpdaterLog ("health window over: progress pid={0} ticks={1} idle={2}, agent processes seen {3}" -f
+        $(if ($last) { $last.Pid } else { "none" }), $(if ($last) { $last.Ticks } else { 0 }), $(if ($last) { $last.Idle } else { 0 }), $seen.Count)
+    if (-not $last -or $null -eq (Get-AgentProcessStart $last.Pid) -or $Local) { return "timeout" }
+    if ($last.Ticks -ge (Get-RequiredTicks $last.Interval)) {
+        $acked = Read-Acked
+        if ($acked -and $acked.Pid -eq $last.Pid -and $acked.Version -eq $Want) {
+            if ($acked["ok"] -ge 1) { return "healthy" }
+            if ($acked["answer"] -ge 1) { return "answer" }
+            # Network-class failures only: the network is the suspect, not
+            # the release.
+            if ($acked["network"] -ge 1) { return "unconfirmed" }
+        }
+        # No send outcome at all after its ticks: the sender is broken.
+        return "timeout"
+    }
+    # The server switched this host off: nothing to judge.
+    if ($last.Idle -ge $RequiredTicks) { return "unconfirmed" }
+    return "timeout"
+}
+
+# ---------------------------------------------------------------------------
+# The transaction.
+
+# msiexec /i of $MsiPath: the service's own account (so the account step
+# keeps it rather than create the MSI's default), never TOKEN nor anything
+# the agent wrote, ALLOWDOWNGRADE=1 for an older release. The log goes in
+# the state directory (msi-<version>.log), which only SYSTEM and
+# Administrators can write.
+function Invoke-AgentInstall {
+    param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
+
+    $log = Join-Path $StateDir ("msi-{0}.log" -f $Version)
+    $arguments = @("/i", "`"$MsiPath`"")
+    # The MSI's default account is <ComputerName>\fivenines-agent: another
+    # one the operator chose is named again, or the account step would
+    # create the default.
+    if ($Account.Bare -ne "fivenines-agent") { $arguments += ("SERVICEACCOUNT=`".\{0}`"" -f $Account.Bare) }
+    if ($Older) { $arguments += "ALLOWDOWNGRADE=1" }
+    $arguments += @("/l*v", "`"$log`"")
+    Write-UpdaterLog ("msiexec /i {0} ({1})" -f $Version, $(if ($Older) { "replacing a newer release" } else { "upgrade" }))
+    # One attempt, never Invoke-Msiexec's retries: a busy Windows Installer
+    # (1601/1618) may be an operator's install, which a retry would then
+    # replace. The transaction ends failed/locked and a later run reads the
+    # installed release again.
+    $process = Start-Process "msiexec.exe" -ArgumentList (@($arguments) + @("/qn", "/norestart")) -Wait -PassThru
+    $code = $process.ExitCode
+    Write-UpdaterLog ("msiexec exit {0}" -f $code)
+    # The newest MSI logs only.
+    @(Get-ChildItem -LiteralPath $StateDir -Filter "msi-*.log" -Force -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $KeepMsiLogs) |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+    return $code
+}
+
+# The installed release's own MSI, kept with its digest before anything
+# changes: what a rollback installs again. Fetched from its versioned prefix
+# and checked like any release the first time; its ProductCode must be the
+# installed product's. Throws refused/no_rollback_target (a release that
+# cannot be rolled back to: no update starts), or failed/download.
+function Confirm-RollbackTarget {
+    param([hashtable]$Installed, [string]$Scratch)
+
+    $entry = Get-VerifiedKeptMsi $Installed.Version
+    if ($entry) {
+        if ($entry.Code -ne $Installed.ProductCode) {
+            Remove-KeptMsi $Installed.Version
+        } else {
+            # The release installed here, whoever installed it (a copy this
+            # updater staged, then an operator's install of the same one).
+            if (-not $entry.Committed) {
+                Set-KeptMsiCommitted $Installed.Version
+                $entry.Committed = $true
+            }
+            return $entry
+        }
+    }
+    try {
+        $release = Get-VerifiedRelease -Version $Installed.Version -Directory $Scratch
+    } catch {
+        if ($_.Exception.Data["UpdaterReason"] -eq "download") { throw }
+        throw (New-UpdaterFailure "refused" "no_rollback_target" ("the installed release {0} cannot be kept for a rollback: {1}" -f $Installed.Version, $_.Exception.Message))
+    }
+    if ($release.Code -ne $Installed.ProductCode) {
+        throw (New-UpdaterFailure "refused" "no_rollback_target" ("release {0}'s MSI is not the installed product" -f $Installed.Version))
+    }
+    # The release that runs here is the one to come back to: committed.
+    Add-KeptMsi -Version $Installed.Version -Source $release.Path -Sha $release.Sha -Code $release.Code -Signed $release.Signed -Committed $true
+    return Get-VerifiedKeptMsi $Installed.Version
+}
+
+function Complete-Transaction {
+    param([hashtable]$Journal, [string]$Result, [string]$Reason)
+
+    $target = $Journal["target"]
+    Set-KeptMsiCommitted $target
+    Set-HighWater $target
+    Remove-Failed $target
+    Clear-Backoff $target
+    Limit-KeptMsis $target
+    Set-LastOutcome $target $Journal["from"] $Result $Reason
+    Clear-Journal
+    Write-UpdaterLog ("committed {0} ({1})" -f $target, $Result)
+}
+
+# Back to the kept MSI of the version the transaction started from. The
+# journal says rolling_back first, so a crash or a reboot redoes it. The
+# target goes into the failed set (retried only on a new retry nonce).
+function Invoke-Rollback {
+    param([hashtable]$Journal, [string]$Reason)
+
+    $Journal["phase"] = "rolling_back"
+    $Journal["reason"] = $Reason
+    Save-Journal $Journal
+    $target = $Journal["target"]
+    $from = $Journal["from"]
+    Write-UpdaterLog ("rolling back from {0} to {1} ({2})" -f $target, $from, $Reason)
+    $installed = Get-InstalledAgent
+    if ($installed -and $installed.Version -eq $from) {
+        # Already back (the target's own install rolled back, or a run
+        # interrupted after the rollback's msiexec).
+        Finish-Rollback $Journal
+        return
+    }
+    if ($installed -and $installed.Version -ne $target) {
+        # Someone installed another release meanwhile: not this
+        # transaction's to undo.
+        Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
+        Add-Failed $target $Journal["nonce"]
+        Set-LastOutcome $target $from "failed" "interrupted"
+        Clear-Journal
+        return
+    }
+    $entry = Get-VerifiedKeptMsi $from
+    if (-not $entry) {
+        Write-UpdaterLog ("no kept MSI of {0} to roll back to: {1} stays installed" -f $from, $target)
+        Add-Failed $target $Journal["nonce"]
+        Set-LastOutcome $target $from "failed" "no_rollback_target"
+        Clear-Journal
+        return
+    }
+    # The account the transaction started under, from the journal: never the
+    # service's current one, which the failed release may have changed, or
+    # left on a built-in account that no lookup would accept.
+    $account = @{ Bare = $Journal["account_name"]; Sid = $Journal["account"] }
+    # The boot, read before msiexec: a failure to read it never follows a
+    # 3010 that could then go unrecorded.
+    $boot = Get-BootId
+    $Journal["rollback_at"] = [string](Get-Epoch)
+    Save-Journal $Journal
+    $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from) -Version $from -Account $account -Older ((Compare-ReleaseVersion $from $target) -lt 0)
+    if ($code -eq 3010) {
+        $Journal["boot"] = $boot
+        Save-Journal $Journal
+        Write-UpdaterLog "the rollback needs a reboot: the run after it finishes the rollback"
+        Set-LastOutcome $target $from "in_progress" "reboot_pending"
+        return
+    }
+    if ($code -ne 0) {
+        # Left open: the next run tries again (nothing new starts meanwhile).
+        Write-UpdaterLog ("the rollback's msiexec failed ({0}); the next run tries again" -f $code)
+        Set-LastOutcome $target $from "failed" "msiexec"
+        return
+    }
+    Finish-Rollback $Journal
+}
+
+function Finish-Rollback {
+    param([hashtable]$Journal)
+
+    $target = $Journal["target"]
+    $from = $Journal["from"]
+    $since = ConvertTo-Count $Journal["rollback_at"]
+    if ($null -eq $since) { $since = (Get-Epoch) - $ServiceWait }
+    $sid = Get-AgentServiceSid
+    if (-not $sid -or $sid -ne $Journal["account"]) {
+        # Not started: the service is not on the account it ran as before.
+        Write-UpdaterLog ("after the rollback the service does not run as the account it ran as before; {0} is installed" -f $from)
+    } elseif (-not (Wait-AgentService)) {
+        Write-UpdaterLog ("after the rollback the service does not run; {0} is installed" -f $from)
+    } else {
+        $verdict = Wait-AgentHealth -Journal $Journal -Want $from -Since $since -Local
+        Write-UpdaterLog ("after the rollback {0}: {1}" -f $from, $verdict)
+    }
+    Add-Failed $target $Journal["nonce"]
+    Remove-FailedKeptMsi $target
+    $reason = if ($Journal["reason"] -cmatch '^[a-z][a-z_]{0,31}\z') { $Journal["reason"] } else { "health_timeout" }
+    Set-LastOutcome $target $from "rolled_back" $reason
+    Clear-Journal
+}
+
+# The new release is installed: its service must run as its own account
+# (the same SID as before the install), then the release proves itself.
+function Confirm-InstalledRelease {
+    param([hashtable]$Journal)
+
+    $target = $Journal["target"]
+    $installed = Get-InstalledAgent
+    if (-not $installed -or $installed.Version -ne $target) {
+        Invoke-Rollback $Journal "interrupted"
+        return
+    }
+    if ($Journal["phase"] -ne "installed") {
+        # The window opens now (after a reboot the install asked for, too).
+        $Journal["phase"] = "installed"
+        $Journal["window_from"] = [string](Get-Epoch)
+        Save-Journal $Journal
+    }
+    $sid = Get-AgentServiceSid
+    if (-not $sid -or $sid -ne $Journal["account"] -or -not (Wait-AgentService)) {
+        Invoke-Rollback $Journal "service_account"
+        return
+    }
+    # The new agent starts during msiexec (the MSI's StartAgentService).
+    $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since (ConvertTo-Count $Journal["started"])
+    Write-UpdaterLog ("health of {0}: {1}" -f $target, $verdict)
+    switch ($verdict) {
+        "healthy" { Complete-Transaction $Journal "installed" "" }
+        "unconfirmed" { Complete-Transaction $Journal "kept_unconfirmed" "" }
+        "answer" { Invoke-Rollback $Journal "api_error" }
+        "crash_loop" { Invoke-Rollback $Journal "crash_loop" }
+        default { Invoke-Rollback $Journal "health_timeout" }
+    }
+}
+
+# One transaction to $Target. $Kept: a committed kept MSI to install instead
+# of a download (a switch back to a release that ran here). Throws an
+# updater failure for anything refused or failed before msiexec.
+function Invoke-Transaction {
+    param([string]$Target, [string]$Nonce, [string]$Mode, [hashtable]$Installed, $Kept)
+
+    $account = Get-AgentServiceAccount
+    $scratch = Join-Path $WorkRoot ([Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    try {
+        $rollbackTarget = Confirm-RollbackTarget -Installed $Installed -Scratch $scratch
+        if ($Kept) {
+            $release = @{ Path = (Get-KeptMsiPath $Target); Sha = $Kept.Sha; Code = $Kept.Code; Signed = $Kept.Signed }
+        } else {
+            $release = Get-VerifiedRelease -Version $Target -Directory $scratch
+        }
+        # Once the installed release's MSI was Authenticode-signed, an
+        # unsigned one never replaces it.
+        if ($rollbackTarget.Signed -and -not $release.Signed) {
+            throw (New-UpdaterFailure "refused" "authenticode" ("release {0}'s MSI is not Authenticode-signed, the installed one's was" -f $Target))
+        }
+        Invoke-Preflight -MsiPath $release.Path -Version $Target -Account $account -Scratch $scratch
+        if (-not (Test-AgentTokenPresent)) {
+            throw (New-UpdaterFailure "refused" "no_token" "the config directory holds no TOKEN the install could keep")
+        }
+        if (-not $Kept) {
+            Add-KeptMsi -Version $Target -Source $release.Path -Sha $release.Sha -Code $release.Code -Signed $release.Signed -Committed $false
+        }
+    } finally {
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (-not (Get-VerifiedKeptMsi $Target)) {
+        throw (New-UpdaterFailure "failed" "download" "the kept copy of the release's MSI is gone")
+    }
+    # The download and the pre-flight take minutes: an operator's own install
+    # meanwhile is never replaced, nor rolled back to what was there before.
+    $now = Get-InstalledAgent
+    if (-not $now -or $now.ProductCode -ne $Installed.ProductCode -or $now.Version -ne $Installed.Version -or (Get-AgentServiceSid) -ne $account.Sid) {
+        throw (New-UpdaterFailure "refused" "installed_changed" "the installed agent or its service account changed during the pre-flight")
+    }
+
+    $progress = Read-Progress
+    $journal = @{
+        phase = "installing"; target = $Target; from = $Installed.Version; from_code = $Installed.ProductCode
+        mode = $Mode; started = [string](Get-Epoch); window_from = ""; rollback_at = ""; window = [string](Get-HealthTimeout $(if ($progress) { $progress.Interval } else { 60 }))
+        boot = ""; pid_before = $(if ($progress) { [string]$progress.Pid } else { "" }); reason = ""; nonce = $Nonce
+        account = $account.Sid; account_name = $account.Bare
+    }
+    # The boot, read before msiexec (see Invoke-Rollback).
+    $boot = Get-BootId
+    Save-Journal $journal
+    Set-LastOutcome $Target $Installed.Version "in_progress" ""
+    $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $Target) -Version $Target -Account $account -Older ((Compare-ReleaseVersion $Target $Installed.Version) -lt 0)
+    if ($code -eq 0) {
+        Confirm-InstalledRelease $journal
+        return
+    }
+    if ($code -eq 3010) {
+        $journal["phase"] = "reboot_pending"
+        $journal["boot"] = $boot
+        Save-Journal $journal
+        Write-UpdaterLog "the install needs a reboot: the run after it judges the release"
+        Set-LastOutcome $Target $Installed.Version "in_progress" "reboot_pending"
+        return
+    }
+    Resolve-FailedInstall $journal $code
+}
+
+# msiexec did not succeed: what is installed decides. The earlier release
+# still installed (the package rolled itself back, or never started) closes
+# the transaction, its agent started again; anything else is rolled back.
+function Resolve-FailedInstall {
+    param([hashtable]$Journal, [int]$Code)
+
+    $target = $Journal["target"]
+    $from = $Journal["from"]
+    # A busy Windows Installer ran nothing of this package: whatever is
+    # installed now (an operator's install that held it) is left as it is.
+    if ($Code -eq 1601 -or $Code -eq 1618) {
+        # Nor is the service started: this run stopped nothing, and an
+        # operator's upgrade may have stopped it.
+        Clear-Journal
+        Set-Backoff $target $DownloadBackoffMin
+        Set-LastOutcome $target $from "failed" "locked"
+        return
+    }
+    $installed = Get-InstalledAgent
+    if ($installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]) {
+        Wait-AgentService | Out-Null
+        Clear-Journal
+        Add-Failed $target $Journal["nonce"]
+        Remove-FailedKeptMsi $target
+        Set-LastOutcome $target $from "failed" "msiexec"
+        return
+    }
+    Invoke-Rollback $Journal "msiexec"
+}
+
+# An open journal, before anything else: a crash, a kill or a reboot in any
+# phase resumes or rolls back. Returns $false while it stays open (nothing
+# new starts).
+function Resolve-Journal {
+    $journal = Get-Journal
+    if (-not $journal) { return $true }
+    if (-not (Test-ReleaseVersion $journal["target"]) -or -not (Test-ReleaseVersion $journal["from"]) -or
+        $journal["account"] -cnotmatch '^S-1-[0-9-]{1,180}\z' -or $journal["account_name"] -cnotmatch '^[A-Za-z0-9._-]{1,64}\z') {
+        Write-UpdaterLog "the journal is unreadable: dropped"
+        Clear-Journal
+        return $true
+    }
+    Write-UpdaterLog ("resuming the transaction to {0} (phase {1})" -f $journal["target"], $journal["phase"])
+    switch ($journal["phase"]) {
+        "installing" {
+            if (Test-InstallInProgress) { return $false }
+            Resolve-InterruptedInstall $journal
+        }
+        "reboot_pending" {
+            if ($journal["boot"] -and $journal["boot"] -eq (Get-BootId)) {
+                Write-UpdaterLog "still waiting for the reboot the install asked for"
+                return $false
+            }
+            if (Test-InstallInProgress) { return $false }
+            Resolve-InterruptedInstall $journal
+        }
+        "installed" { Confirm-InstalledRelease $journal }
+        "rolling_back" {
+            if ($journal["boot"] -and $journal["boot"] -eq (Get-BootId)) {
+                Write-UpdaterLog "still waiting for the reboot the rollback asked for"
+                return $false
+            }
+            if (Test-InstallInProgress) { return $false }
+            Invoke-Rollback $journal $journal["reason"]
+        }
+        default {
+            Write-UpdaterLog ("unknown journal phase '{0}': dropped" -f $journal["phase"])
+            Clear-Journal
+        }
+    }
+    return ($null -eq (Get-Journal))
+}
+
+function Resolve-InterruptedInstall {
+    param([hashtable]$Journal)
+
+    $installed = Get-InstalledAgent
+    if ($installed -and $installed.Version -eq $Journal["target"]) {
+        Confirm-InstalledRelease $Journal
+        return
+    }
+    if ($installed -and $installed.Version -eq $Journal["from"] -and $installed.ProductCode -eq $Journal["from_code"]) {
+        # Nothing changed (the run died before msiexec, or the package
+        # rolled itself back): not held against the release, backed off.
+        Wait-AgentService | Out-Null
+        Set-DoublingBackoff $Journal["target"] $RefusalBackoff
+        Set-LastOutcome $Journal["target"] $Journal["from"] "failed" "interrupted"
+        Clear-Journal
+        return
+    }
+    Invoke-Rollback $Journal "interrupted"
+}
+
+# ---------------------------------------------------------------------------
+# What to do this run.
+
+# The latest release (for -UpdateNow without -Version): a hint, the release
+# it names checked like any other.
+function Get-LatestReleaseVersion {
+    $path = Join-Path $WorkRoot "latest-VERSION"
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    Get-Download -Url $LatestVersionUrl -Path $path -Cap 64
+    $text = ([System.IO.File]::ReadAllText($path) -split "`n")[0].TrimEnd("`r")
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not (Test-ReleaseVersion $text)) { throw "the latest release's VERSION is not X.Y.Z" }
+    return $text
+}
+
+function Invoke-Request {
+    param([string]$Target, [string]$Nonce, [string]$Mode)
+
+    $installed = Get-InstalledAgent
+    if (-not $installed) {
+        Write-UpdaterLog "no agent is installed: nothing to update"
+        return
+    }
+    if ($Target -eq $installed.Version) { return }
+    $now = Get-Epoch
+
+    $failed = Get-FailedSet
+    if ($failed.ContainsKey($Target) -and $Mode -ne "update_now") {
+        $retry = Get-StateValues "retry_seen"
+        $lastRetry = ConvertTo-Count $retry["at"]
+        if (-not $Nonce -or $Nonce -eq $failed[$Target] -or ($null -ne $lastRetry -and $now - $lastRetry -lt $RetryInterval)) {
+            $last = Get-StateValues "last"
+            if ($last["version"] -ne $Target -or $last["reason"] -ne "failed_before") {
+                Write-UpdaterLog ("{0} failed here before: retried only on a new retry nonce" -f $Target)
+                Set-LastOutcome $Target $installed.Version "refused" "failed_before"
+            }
+            return
+        }
+        Write-StateText "retry_seen" ("at={0}`n" -f $now)
+        Write-UpdaterLog ("{0} failed here before: retried (new retry nonce)" -f $Target)
+    }
+
+    if ($Mode -ne "update_now") {
+        $backoff = (Get-Backoffs)[$Target]
+        if ($backoff -and $backoff.Until -gt $now) { return }
+    }
+
+    # Below the highest version committed healthy here, or below the
+    # installed one (an operator's own update leaves the mark behind it):
+    # only a release committed here before, from its kept MSI. The mark
+    # itself, above the installed release, is no older one: its kept MSI
+    # when committed, else fetched again like any release.
+    $kept = $null
+    $highWater = Get-HighWater
+    $floor = $installed.Version
+    if ($highWater -and (Compare-ReleaseVersion $highWater $floor) -gt 0) { $floor = $highWater }
+    $order = Compare-ReleaseVersion $Target $floor
+    # A release committed here before is installed from its kept MSI, at or
+    # above the floor too (an operator's install the mark never followed):
+    # downloaded again, it would be recorded uncommitted.
+    $kept = Get-VerifiedKeptMsi $Target
+    if ($kept -and -not $kept.Committed) { $kept = $null }
+    if ($order -le 0) {
+        if (-not $kept -and -not ($order -eq 0 -and (Compare-ReleaseVersion $Target $installed.Version) -gt 0)) {
+            $last = Get-StateValues "last"
+            if ($last["version"] -ne $Target -or $last["reason"] -ne "below_high_water") {
+                Write-UpdaterLog ("{0} is below the high-water mark {1} and was never committed here: refused" -f $Target, $floor)
+                Set-LastOutcome $Target $installed.Version "refused" "below_high_water"
+            }
+            return
+        }
+    }
+
+    Write-UpdaterLog ("updating {0} -> {1} ({2})" -f $installed.Version, $Target, $Mode)
+    try {
+        Invoke-Transaction -Target $Target -Nonce $Nonce -Mode $Mode -Installed $installed -Kept $kept
+    } catch {
+        $result = $_.Exception.Data["UpdaterResult"]
+        $reason = $_.Exception.Data["UpdaterReason"]
+        if (-not $result) {
+            $result = "failed"
+            $reason = "error"
+        }
+        Write-UpdaterLog ("{0}/{1}: {2}" -f $result, $reason, $_.Exception.Message)
+        if ($null -ne (Get-Journal)) { throw }
+        switch ($reason) {
+            "download" { Set-DoublingBackoff $Target $DownloadBackoffMin }
+            "locked" { Set-Backoff $Target $DownloadBackoffMin }
+            # The release itself failed here (not a mirror serving
+            # another release's files, which is refused/version_mismatch).
+            { $result -eq "failed" -and $_ -in @("check_imports", "version_mismatch", "msiexec") } {
+                Add-Failed $Target $Nonce
+                Remove-FailedKeptMsi $Target
+            }
+            default { Set-Backoff $Target $RefusalBackoff }
+        }
+        Set-LastOutcome $Target $installed.Version $result $reason
+    }
+}
+
+# ---------------------------------------------------------------------------
+# The scheduled task.
+
+function Get-UpdaterTaskXml {
+    param([string]$ScriptPath)
+
+    $powershell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ScriptPath`" -Once"
+    $start = [DateTime]::Now.Date.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")
+    $escape = { param([string]$s) [System.Security.SecurityElement]::Escape($s) }
+    return @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>Five-Nines.io</Author>
+    <Description>Applies the fivenines agent updates the fivenines server requests (fivenines_updater.ps1).</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT3M</Delay>
+    </BootTrigger>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>$start</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$(& $escape $powershell)</Command>
+      <Arguments>$(& $escape $arguments)</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"@
+}
+
+# The first of the script and the directories above it that an account other
+# than SYSTEM, Administrators or TrustedInstaller owns or may change (a right
+# not limited to what a directory's children inherit), else $null:
+# the default %ProgramFiles% passes, a custom INSTALLFOLDER under a
+# directory users may write does not.
+function Get-UnsafeScriptPath {
+    param([string]$ScriptPath)
+
+    $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    $path = $ScriptPath
+    # The script itself: any write (WriteData, AppendData, WriteExtendedAttributes,
+    # DeleteSubdirectoriesAndFiles, WriteAttributes, Delete, ChangePermissions,
+    # TakeOwnership, GenericWrite, GenericAll).
+    $mask = 0x500D0156
+    while ($path) {
+        try {
+            $acl = Get-Acl -LiteralPath $path
+        } catch {
+            return $path
+        }
+        if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $path }
+        foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            if ($rule.AccessControlType -ne "Allow" -or $rule.IdentityReference.Value -in $trusted) { continue }
+            if (([int]$rule.PropagationFlags -band 2) -ne 0) { continue }
+            if (([int]$rule.FileSystemRights -band $mask) -ne 0) { return $path }
+        }
+        # Above the script, what replaces it: deleting or renaming an entry
+        # (DeleteSubdirectoriesAndFiles, Delete) or rewriting the DACL or the
+        # owner (ChangePermissions, TakeOwnership, GenericAll). Creating a
+        # new entry does not (the Users' AppendData on C:\).
+        $mask = 0x100D0040
+        $parent = Split-Path -Parent $path
+        if (-not $parent -or $parent -eq $path) { break }
+        $path = $parent
+    }
+    return $null
+}
+
+# Registers the task (as SYSTEM, from the MSI's custom action), unless one
+# that runs this very script already exists: a re-registration under a
+# running instance (the updater installing a release, whose MSI runs this)
+# changes nothing it relies on, but is not needed either.
+function Register-UpdaterTask {
+    param([string]$ScriptPath)
+
+    $unsafe = Get-UnsafeScriptPath $ScriptPath
+    if ($unsafe) {
+        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM. Install the agent in a directory only administrators can change." -f $unsafe)
+        # Nor is one an earlier install registered left to run it.
+        Unregister-UpdaterTask
+        return
+    }
+    $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($existing) {
+        $action = @($existing.Actions)[0]
+        $boot = @($existing.Triggers | Where-Object { $_.CimClass.CimClassName -eq "MSFT_TaskBootTrigger" }).Count
+        # The principal compared by SID (its name is the OS language's).
+        $principalSid = $null
+        try {
+            $principalSid = if ($existing.Principal.UserId -like "S-1-*") { $existing.Principal.UserId } else {
+                (New-Object System.Security.Principal.NTAccount($existing.Principal.UserId)).Translate(
+                    [System.Security.Principal.SecurityIdentifier]).Value
+            }
+        } catch {
+            $principalSid = $null
+        }
+        if ($action -and $action.Arguments -like "*`"$ScriptPath`" -Once" -and $boot -eq 1 -and $principalSid -eq "S-1-5-18") {
+            Write-Host "The updater task is registered."
+            return
+        }
+    }
+    Register-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -Xml (Get-UpdaterTaskXml $ScriptPath) -Force | Out-Null
+    Write-Host ("Registered the scheduled task {0}{1}." -f $TaskFolder, $TaskName)
+}
+
+function Unregister-UpdaterTask {
+    $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($existing) {
+        Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -Confirm:$false
+        Write-Host ("Removed the scheduled task {0}{1}." -f $TaskFolder, $TaskName)
+    }
+    $folder = $null
+    try {
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $root = $scheduler.GetFolder("\")
+        $folder = $root.GetFolder($TaskFolder.Trim('\'))
+        if ($folder.GetTasks(1).Count -eq 0 -and $folder.GetFolders(0).Count -eq 0) {
+            $root.DeleteFolder($TaskFolder.Trim('\'), 0)
+        }
+    } catch { }
+}
+
+# ---------------------------------------------------------------------------
+# Main.
+
+function Test-Elevated {
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $id.User.Value -eq "S-1-5-18"
+}
+
+# One run: an open transaction first, then -UpdateNow, the veto or the
+# agent's request.
+function Invoke-UpdaterRun {
+    param([bool]$Now, [string]$NowVersion)
+
+    if (-not (Resolve-Journal)) { return }
+    if ($Now) {
+        $installed = Get-InstalledAgent
+        $target = $NowVersion
+        if (-not $target -and $installed) {
+            $target = Get-LatestReleaseVersion
+            if ((Compare-ReleaseVersion $target $installed.Version) -le 0) {
+                Write-UpdaterLog ("the latest release ({0}) is not newer than the installed {1}" -f $target, $installed.Version)
+                $target = ""
+            }
+        }
+        if ($target) { Invoke-Request -Target $target -Nonce "" -Mode "update_now" }
+    } elseif (-not (Test-UpdaterEnabled)) {
+        Write-Host "Auto-update is disabled on this host (AutoUpdate=0)."
+    } else {
+        $request = Read-UpdateRequest
+        if ($request) { Invoke-Request -Target $request.Version -Nonce $request.Retry -Mode "request" }
+    }
+}
+
+# Dot-sourced (the CI's tests of these functions), the script defines its
+# constants and functions and runs nothing.
+if ($MyInvocation.InvocationName -eq ".") { return }
+
+if (-not (Test-Elevated)) {
+    Write-Error "Run fivenines_updater.ps1 from an elevated PowerShell session (or as SYSTEM)." -ErrorAction Continue
+    exit 1
+}
+
+# HKLM\SOFTWARE and Program Files as the 64-bit MSI wrote them: a 32-bit
+# PowerShell sees the WOW6432Node view and no installed agent.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    Write-Error "Run fivenines_updater.ps1 from the 64-bit PowerShell (%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe)." -ErrorAction Continue
+    exit 1
+}
+
+$script:StateReady = $false
+
+if ($RegisterTask) {
+    # The MSI's custom action: AUTOUPDATE given to msiexec sets the veto,
+    # absent leaves it as it is.
+    if ($AutoUpdate -eq "0") { Set-UpdaterEnabled $false }
+    elseif ($AutoUpdate -eq "1") { Set-UpdaterEnabled $true }
+    elseif ($AutoUpdate) { Write-Warning ("AUTOUPDATE={0} is neither 0 nor 1: the auto-update setting is left as it is." -f $AutoUpdate) }
+    Register-UpdaterTask $PSCommandPath
+    exit 0
+}
+
+if ($UnregisterTask) {
+    Unregister-UpdaterTask
+    Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue
+    Remove-UpdaterStateDirectory $StateDir | Out-Null
+    try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName", $false) } catch { }
+    exit 0
+}
+
+if ($Status) {
+    $text = $null
+    try { $text = Read-StateText "status" } catch { }
+    if ($text) { Write-Output $text.TrimEnd("`n") } else { Write-Output "The updater has not run yet." }
+    Write-Output ("enabled (local setting)={0}" -f [int](Test-UpdaterEnabled))
+    exit 0
+}
+
+if ($Enable -or $Disable) {
+    Set-UpdaterEnabled ([bool]$Enable)
+    Write-Output ("Auto-update {0}." -f $(if ($Enable) { "enabled" } else { "disabled: no new update starts (an open one is still completed or rolled back)" }))
+    try {
+        Initialize-StateDirectory
+        Write-UpdaterStatus
+    } catch {
+        Write-Warning ("The status file was not updated: {0}" -f $_.Exception.Message)
+    }
+    exit 0
+}
+
+if ($UpdateNow -and $Version -and -not (Test-ReleaseVersion $Version)) {
+    Write-Error "-Version must be X.Y.Z." -ErrorAction Continue
+    exit 1
+}
+
+try {
+    Initialize-StateDirectory
+} catch {
+    Write-Error ("The updater's state directory cannot be used: {0}" -f $_.Exception.Message) -ErrorAction Continue
+    exit 1
+}
+
+# One run at a time: a lock file in the state directory, which only SYSTEM
+# and Administrators can create files in (a named mutex could be created
+# first, and held, by any local user).
+$lock = $null
+try {
+    $lock = New-Object System.IO.FileStream((Join-Path $StateDir "lock"), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+} catch {
+    Write-Host "Another run of the updater is in progress."
+    exit 0
+}
+
+$exitCode = 0
+try {
+    $WorkRoot = Join-Path $StateDir "work"
+    $script:CompileDir = Join-Path $StateDir "compile"
+    foreach ($dir in @($WorkRoot, $script:CompileDir)) {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    Invoke-UpdaterRun -Now ([bool]$UpdateNow) -NowVersion $Version
+} catch {
+    Write-UpdaterLog ("error: {0}" -f $_.Exception.Message)
+    $exitCode = 1
+} finally {
+    try { Write-UpdaterStatus } catch { Write-UpdaterLog ("the status file cannot be written: {0}" -f $_.Exception.Message) }
+    Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $lock.Dispose()
+}
+exit $exitCode

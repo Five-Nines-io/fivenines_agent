@@ -315,7 +315,8 @@ msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx /qn /norestart
 
 | MSI property | Purpose |
 |---|---|
-| `TOKEN` | Enrollment token (required). |
+| `TOKEN` | Enrollment token (required on a first install; an upgrade over an installed agent keeps its token when none is given). |
+| `AUTOUPDATE` | `0` installs with automatic updates off, `1` turns them back on; absent leaves the setting as it is (see [Automatic updates (Windows)](#automatic-updates-windows)). |
 | `SERVICEACCOUNT` | Use an existing **local** account instead of the MSI-managed one. Domain accounts must be pre-staged by the deployer. |
 | `SERVICEACCOUNTPASSWORD` | Required when `SERVICEACCOUNT` names an account the MSI did not create, so operator-managed credentials are never silently rotated, and on a domain controller whose account the MSI may not rotate (see [Domain controllers](#domain-controllers)). For an existing account it is checked first: a password that does not log the account on is refused. It cannot contain `"`, end with `\` or start with `-`. |
 
@@ -1016,7 +1017,8 @@ works with automatic updates off, and also retries a release that failed
 before. `fivenines_update.sh` installs through the updater too, so a
 manual update gets the same checks and the same rollback.
 
-UNRAID, Synology and Windows are not updated automatically yet.
+UNRAID and Synology are not updated automatically yet. Windows has
+its own updater, below.
 
 ### Automatic updates (Linux user-level installation)
 
@@ -1061,6 +1063,60 @@ From an elevated PowerShell session (see [Windows Installation](#windows-install
 iwr https://releases.fivenines.io/latest/fivenines_update.ps1 -OutFile update.ps1
 .\update.ps1
 ```
+
+#### Automatic updates (Windows)
+
+The MSI also installs the Windows updater,
+`%ProgramFiles%\fivenines-agent\fivenines_updater.ps1`, and a scheduled task,
+`\Fivenines\fivenines-agent-updater`, that runs it as SYSTEM every 5 minutes
+and a few minutes after each boot. As on Linux, the agent never downloads or
+runs an update: it writes the version the fivenines server asks for to
+`%ProgramData%\fivenines_agent\update_request`, and the updater does the
+rest:
+
+1. It downloads the release from releases.fivenines.io (GitHub as a
+   fallback) and checks the MSI against the release's signed `SHA256SUMS`
+   and its signed `VERSION`. An MSI that carries an Authenticode signature
+   must have a valid one, and once the installed release's MSI was signed,
+   an unsigned one is refused. A release older than one this host already
+   ran is refused, as is a release that failed here before.
+2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
+   release's agent with `--version` and `--check-imports`, and asks the
+   release's account step what it would do with the service account. An
+   account whose password the operator manages (`SERVICEACCOUNTPASSWORD`)
+   cannot be updated unattended: the updater has no password to pass, and
+   leaves that host to `fivenines_update.ps1 -ServiceAccountPassword`.
+3. It installs the MSI, which keeps the account, `TOKEN` and the service's
+   configuration, and checks the service runs as the same account.
+4. It waits for the new agent to collect and send metrics (at least 5
+   minutes, 3 collection intervals). If the agent crashes, or the fivenines
+   API rejects what it sends, it installs the previous release's MSI again,
+   kept with its digest in `%ProgramData%\fivenines_updater\msi\`.
+
+What it did last is in `%ProgramData%\fivenines_updater\status`, which the
+agent reports to the dashboard, and its log in
+`%ProgramData%\fivenines_updater\updater.log`.
+
+To install with automatic updates off, pass `-NoAutoUpdate` to
+`fivenines_setup.ps1` or `fivenines_update.ps1`, or `AUTOUPDATE=0` to
+`msiexec`. On an installed host, from an elevated PowerShell session:
+
+```powershell
+$updater = "$env:ProgramFiles\fivenines-agent\fivenines_updater.ps1"
+# Turn automatic updates off (the host stays on the release it runs)
+& $updater -Disable
+# Turn them back on
+& $updater -Enable
+# What the updater did last
+& $updater -Status
+# Update now, to the latest release or to a given one
+& $updater -UpdateNow [-Version X.Y.Z]
+```
+
+`-Disable` writes `AutoUpdate=0` under
+`HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, the local veto: no request
+from the server overrides it. `-UpdateNow` works with automatic updates off,
+and also retries a release that failed before.
 
 ## Remove
 

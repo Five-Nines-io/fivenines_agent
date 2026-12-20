@@ -1,0 +1,529 @@
+"""Static checks of the Windows updater (fivenines_updater.ps1) and of what
+the MSI and the bootstraps give it.
+
+The updater runs under Windows PowerShell 5.1 as SYSTEM; windows.yml runs
+it for real (smoke-msi: an update through the scheduled task, a rollback,
+the refusals). These checks pin what no run reads: the order of its checks,
+what it never passes to msiexec, its vocabulary and the agent's.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from fivenines_agent import agent_update
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+UPDATER = "fivenines_updater.ps1"
+UPDATE = "fivenines_update.ps1"
+SETUP = "fivenines_setup.ps1"
+UNINSTALL = "fivenines_uninstall.ps1"
+PRODUCT_WXS = "windows/installer/Product.wxs"
+LINUX_UPDATER = "fivenines_updater.sh"
+
+
+def _read(path):
+    return (REPO_ROOT / path).read_text(encoding="utf-8")
+
+
+def _function(path, name):
+    match = re.search(r"(?ms)^function %s \{.*?^\}" % re.escape(name), _read(path))
+    assert match, f"function {name} not found in {path}"
+    return match.group(0)
+
+
+def _strip_comments(text):
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        lines.append(re.sub(r"\s#\s.*$", "", line))
+    return "\n".join(lines)
+
+
+def _code(path):
+    return _strip_comments(_read(path))
+
+
+def _ps_constant(name):
+    match = re.search(r"(?m)^\$%s = (.+)$" % re.escape(name), _read(UPDATER))
+    assert match, f"${name} not found in {UPDATER}"
+    return match.group(1).strip()
+
+
+def _sh_constant(name):
+    match = re.search(r"(?m)^%s=(\S+)" % re.escape(name), _read(LINUX_UPDATER))
+    assert match, f"{name} not found in {LINUX_UPDATER}"
+    return match.group(1)
+
+
+# Value: protects=the helpers the updater shares with the update bootstrap (msiexec's retries and UI level, the release signature check, the service account's SID); fails_when=one copy is fixed and the other not; why_new=new copies; seam=none; no_claim=that the helpers work, which windows.yml proves
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Invoke-Msiexec",
+        "Get-MsiProperty",
+        "Get-ReleaseSigningKey",
+        "ConvertFrom-DerEcdsaSignature",
+        "Test-ReleaseManifestSignature",
+        "Get-ManifestDigest",
+        "Resolve-ServiceAccountSid",
+        "Test-ServiceRunsAsAgentAccount",
+    ],
+)
+def test_shared_helpers_are_identical(name):
+    assert _function(UPDATER, name) == _function(UPDATE, name)
+    workflow = _read(".github/workflows/windows.yml")
+    assert f"@('{name}', 'fivenines_update.ps1', 'fivenines_updater.ps1')" in workflow
+
+
+# Value: protects=the uninstall script removing the updater's state directory under the same rules as the updater's own -UnregisterTask (owner, write grants, links never followed); fails_when=one copy is fixed and the other not; why_new=new copy; seam=none; no_claim=that the removal works, which ci/test-windows-updater.ps1 proves
+def test_state_directory_removal_is_shared_with_the_uninstaller():
+    assert _function(UPDATER, "Remove-UpdaterStateDirectory") == _function(
+        UNINSTALL, "Remove-UpdaterStateDirectory"
+    )
+    workflow = _read(".github/workflows/windows.yml")
+    assert (
+        "@('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')"
+        in workflow
+    )
+    for path in (UPDATER, UNINSTALL):
+        assert "Remove-Item -LiteralPath $StateDir -Recurse" not in _read(path)
+        assert "Remove-Item -LiteralPath $updaterState -Recurse" not in _read(path)
+
+
+# Value: protects=the agent's token staying out of every msiexec command line and MSI log the updater makes (the design: the updater never passes TOKEN); fails_when=an install or rollback hands msiexec TOKEN= or a value read from the agent's directory; why_new=new script; seam=none; no_claim=that the MSI keeps the TOKEN, which smoke-msi checks
+def test_updater_never_passes_token_to_msiexec():
+    code = _code(UPDATER)
+    assert "TOKEN=" not in code
+    assert "SERVICEACCOUNTPASSWORD" not in code
+    install = _function(UPDATER, "Invoke-AgentInstall")
+    arguments = re.findall(r"\$arguments \+?= (.*)", install)
+    assert arguments
+    for line in arguments:
+        assert "Read-Agent" not in line and "progress" not in line
+    # The only msiexec calls: the pre-flight's /a and the install's /i.
+    calls = re.findall(r"Invoke-Msiexec -Arguments (\S+)", code)
+    assert calls == ['@("/a",'], calls
+    # The install's /i: one attempt (a busy Windows Installer may be an
+    # operator's install, never retried over), its 1601/1618 never rolled
+    # back.
+    assert (
+        'Start-Process "msiexec.exe" -ArgumentList (@($arguments) + @("/qn", "/norestart")) -Wait -PassThru'
+        in install
+    )
+    failed = _function(UPDATER, "Resolve-FailedInstall")
+    assert failed.index("$Code -eq 1618") < failed.index("Get-InstalledAgent")
+    locked = failed.split("$Code -eq 1618", 1)[1].split("Get-InstalledAgent", 1)[0]
+    assert "Wait-AgentService" not in locked
+    assert "Set-KeptMsiCommitted $Installed.Version" in _function(
+        UPDATER, "Confirm-RollbackTarget"
+    )
+
+
+# Value: protects=the trust chain of an unattended install: one signed manifest, its VERSION equal to the target, the MSI's digest in it, its ProductVersion equal to VERSION, Authenticode valid when present (D8), the unattended marker; fails_when=a check is dropped or the MSI is read by Windows Installer before its digest is checked, or a refusal falls through to the other mirror (two manifests mixed); why_new=new script; seam=none; no_claim=that the checks behave, which smoke-msi's refusals prove
+def test_release_is_checked_against_one_signed_manifest():
+    body = _function(UPDATER, "Get-VerifiedRelease")
+    order = [
+        'Get-Download -Url ($base + "SHA256SUMS")',
+        "Test-ReleaseManifestSignature -Manifest $manifest",
+        'Get-ManifestDigest -Manifest $text -Name "VERSION"',
+        "$signedVersion -cne $Version",
+        "Get-Download -Url ($base + $MsiName)",
+        "$sha -ne $msiDigest",
+        'Get-MsiProperty -MsiPath $msi -Name "ProductVersion"',
+        '$unattended -cne "1"',
+        "Get-AuthenticodeSignature -LiteralPath $msi",
+    ]
+    at = [body.index(step) for step in order]
+    assert at == sorted(at), order
+    # Only the manifest's own fetch moves on to the next mirror; every later
+    # failure throws.
+    fetches = body.split("# From here on", 1)[0].split("} catch {", 1)[1]
+    assert "continue" in fetches
+    assert body.count("continue") == 1
+    # An unsigned MSI is installed on the manifest's word; a signature that
+    # is present must be Valid.
+    assert "SignatureStatus]::Valid" in body
+    assert "SignatureStatus]::NotSigned" in body
+    # Versioned prefixes only.
+    assert '"{0}/v{1}/" -f $mirror, $Version' in body
+    mirrors = re.search(r"(?ms)^\$ReleaseMirrors = @\((.*?)^\)", _read(UPDATER))
+    assert mirrors and "latest" not in mirrors.group(1)
+    assert "https://releases.fivenines.io" in mirrors.group(1)
+
+
+# Value: protects=nothing changes before the rollback target is kept, the release checked, the pre-flight passed and a TOKEN is there to keep; fails_when=msiexec /i comes before one of them, or the ratchet on Authenticode is dropped; why_new=new script; seam=none; no_claim=that each check is right
+def test_transaction_order():
+    body = _function(UPDATER, "Invoke-Transaction")
+    order = [
+        "Get-AgentServiceAccount",
+        "Confirm-RollbackTarget -Installed $Installed",
+        "Get-VerifiedRelease -Version $Target",
+        "$rollbackTarget.Signed -and -not $release.Signed",
+        "Invoke-Preflight -MsiPath $release.Path",
+        "Test-AgentTokenPresent",
+        "Add-KeptMsi -Version $Target",
+        "Save-Journal $journal",
+        "Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $Target)",
+    ]
+    at = [body.index(step) for step in order]
+    assert at == sorted(at), order
+    assert '"refused" "no_token"' in body
+    assert '"refused" "authenticode"' in body
+    # 3010 keeps the journal open (reboot_pending), never a commit.
+    pending = body.split("if ($code -eq 3010)", 1)[1]
+    assert '$journal["phase"] = "reboot_pending"' in pending
+    assert '"in_progress" "reboot_pending"' in pending
+
+
+# Value: protects=the pre-flight's refusals: --version and --check-imports of the target in a clean environment with an empty CONFIG_DIR, and the account step's plan, needs_password when it needs the operator's password; fails_when=the agent runs with the updater's environment (the agent's .env, a PATH another account can write), or a plan that needs a password goes on to msiexec, which would remove the running agent first; why_new=new script; seam=none; no_claim=that the plan is right, which CreateServiceAccount's own tests and the DC run check
+def test_preflight():
+    body = _function(UPDATER, "Invoke-Preflight")
+    order = [
+        'Invoke-Msiexec -Arguments @("/a"',
+        '-Arguments @("--version")',
+        '(@("--check-imports") + $modules)',
+        "-PlanOnly 2>&1",
+        "$decision.needs_password -eq $true",
+        '$decision.action -eq "Refuse"',
+        "$decision.sid -ne $Account.Sid",
+    ]
+    at = [body.index(step) for step in order]
+    assert at == sorted(at), order
+    assert '"refused" "needs_password"' in body
+    assert '"failed" "check_imports"' in body
+    clean = _function(UPDATER, "Invoke-CleanProcess")
+    assert "$info.EnvironmentVariables.Clear()" in clean
+    assert '$info.EnvironmentVariables["CONFIG_DIR"] = $config' in clean
+    assert "$info.UseShellExecute = $false" in clean
+    assert "$info.RedirectStandardInput = $true" in clean
+    assert clean.index("$process.StandardInput.Close()") < clean.index(
+        "$process.WaitForExit($SmokeTimeout * 1000)"
+    )
+
+
+# Value: protects=the account step's plan contract the updater reads; fails_when=CreateServiceAccount.ps1 stops printing needs_password, or computes it after a directory refusal (a directory refusal is not lifted by a password); why_new=new key; seam=none; no_claim=what the plan decides
+def test_plan_says_when_a_password_is_needed():
+    script = _read("windows/installer/CreateServiceAccount.ps1")
+    computed = script.index('$needsPassword = $plan.Action -eq "Refuse"')
+    assert script.index("$plan = Get-AccountPlan") < computed
+    assert computed < script.index("[FiveninesAgentDirectory]::Refusal($d")
+    assert "needs_password = $needsPassword" in script
+
+
+# Value: protects=the rollback installs only the MSI kept with its recorded digest, never one fetched or found at the moment, and never undoes a release someone else installed meanwhile; fails_when=the digest check is dropped, the rollback runs whatever version is installed, or the target is not put in the failed set; why_new=new script; seam=none; no_claim=that the rollback succeeds, which smoke-msi's forced rollback proves
+def test_rollback_uses_only_the_kept_msi():
+    kept = _function(UPDATER, "Get-VerifiedKeptMsi")
+    assert "Get-FileHash -LiteralPath $path -Algorithm SHA256" in kept
+    assert "-ne $entry.Sha" in kept
+    rollback = _function(UPDATER, "Invoke-Rollback")
+    order = [
+        '$Journal["phase"] = "rolling_back"',
+        "Save-Journal $Journal",
+        "$installed.Version -ne $target",
+        "Get-VerifiedKeptMsi $from",
+        "Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from)",
+    ]
+    at = [rollback.index(step) for step in order]
+    assert at == sorted(at), order
+    assert "Get-Verified" + "Release" not in rollback
+    # The account comes from the journal, never the service's current one.
+    assert "Get-AgentServiceAccount" not in rollback
+    assert '$Journal["account_name"]' in rollback
+    assert "account_name = $account.Bare" in _function(UPDATER, "Invoke-Transaction")
+    finish = _function(UPDATER, "Finish-Rollback")
+    assert '$sid -ne $Journal["account"]' in finish
+    assert 'Add-Failed $target $Journal["nonce"]' in finish
+    assert '"rolled_back" $reason' in finish
+    target = _function(UPDATER, "Confirm-RollbackTarget")
+    assert "$release.Code -ne $Installed.ProductCode" in target
+
+
+# Value: protects=every journal field the updater reads or writes surviving a save (Save-Journal writes only $JournalKeys); fails_when=a field is added to the journal without its key, so a resumed transaction loses it (the rollback's account, dropping every journal); why_new=account_name was lost that way; seam=none; no_claim=that the journal round-trips at runtime, which ci/test-windows-updater.ps1 checks
+def test_every_journal_field_is_saved():
+    code = _code(UPDATER)
+    keys = re.search(r"\$JournalKeys = @\(([^)]*)\)", code)
+    assert keys
+    saved = set(re.findall(r'"([a-z_]+)"', keys.group(1)))
+    used = set(re.findall(r'\$[Jj]ournal\["([a-z_]+)"\]', code))
+    transaction = _function(UPDATER, "Invoke-Transaction")
+    built = re.search(r"\$journal = @\{(.*?)\n    \}", transaction, re.S)
+    assert built
+    used |= set(re.findall(r"(?:^|[;{]|\s)([a-z_]+) = ", built.group(1)))
+    assert used
+    assert used <= saved, sorted(used - saved)
+
+
+# Value: protects=the request rules the Linux updater follows: the failed set retried only on a new nonce at most hourly, the backoff skipped under -UpdateNow only, nothing below the high-water mark that was not committed here; fails_when=a rule is dropped or reordered after the transaction starts; why_new=new script; seam=none; no_claim=that the rules are applied right at runtime
+def test_request_rules():
+    body = _function(UPDATER, "Invoke-Request")
+    order = [
+        "$failed.ContainsKey($Target)",
+        "(Get-Backoffs)[$Target]",
+        "Get-HighWater",
+        "Invoke-Transaction -Target $Target",
+    ]
+    at = [body.index(step) for step in order]
+    assert at == sorted(at), order
+    assert "$RetryInterval" in body
+    assert '"refused" "failed_before"' in body
+    assert '"refused" "below_high_water"' in body
+    assert "$kept.Committed" in body
+    # The floor is the higher of the mark and the installed release.
+    assert "$floor = $installed.Version" in body
+    assert "$order = Compare-ReleaseVersion $Target $floor" in body
+    assert "if ($order -le 0) {" in body
+    # The mark itself, above the installed release, is fetched again when
+    # its kept MSI is gone; a failed release's committed MSI is kept.
+    assert (
+        "-not ($order -eq 0 -and (Compare-ReleaseVersion $Target"
+        " $installed.Version) -gt 0)"
+    ) in body
+    assert "Remove-KeptMsi $Target" not in body
+    assert "Remove-FailedKeptMsi $Target" in body
+
+
+# Value: protects=the health judgement shared with the Linux updater (2 ticks within max(5 min, 3 intervals) capped at an hour, 3 answer failures or 3 new processes roll back); fails_when=one updater's numbers change without the other's; why_new=new script; seam=none; no_claim=that the judgement fits Windows' agents
+@pytest.mark.parametrize(
+    "ps, sh",
+    [
+        ("RequiredTicks", "REQUIRED_TICKS"),
+        ("HealthMin", "HEALTH_MIN"),
+        ("HealthMax", "HEALTH_MAX"),
+        ("TickMargin", "TICK_MARGIN"),
+        ("HealthPoll", "HEALTH_POLL"),
+        ("AnswerFailuresMax", "ANSWER_FAILURES_MAX"),
+        ("CrashPidsMax", "CRASH_PIDS_MAX"),
+        ("RetryInterval", "RETRY_INTERVAL"),
+    ],
+)
+def test_health_numbers_match_the_linux_updater(ps, sh):
+    assert _ps_constant(ps) == _sh_constant(sh)
+
+
+# Value: protects=the status file the agent reports (agent_update.updater_status) and the closed vocabulary the server reads; fails_when=a key is renamed, the updater kind is not one the agent knows, or a result or reason word is outside the agent's grammar (it would ship null); why_new=new writer; seam=none; no_claim=what the server does with them
+def test_status_and_outcomes_are_what_the_agent_reads():
+    status = _function(UPDATER, "Write-UpdaterStatus")
+    keys = re.findall(r"(?m)^\s+(\w+) = ", status.split("[ordered]@{", 1)[1])
+    assert keys == [
+        "updater",
+        "updater_version",
+        "enabled",
+        "last_run",
+        "high_water",
+        "on_disk",
+        "last_version",
+        "last_from",
+        "last_result",
+        "last_reason",
+        "last_at",
+    ]
+    assert 'updater = "windows"' in status
+    assert "windows" in agent_update.UPDATER_KINDS
+    code = _code(UPDATER)
+    results = set(re.findall(r'New-UpdaterFailure "(\w+)" "(\w+)"', code))
+    outcomes = set(
+        re.findall(
+            r'Set-LastOutcome \$\w+ (?:\$[\w.]+|\$Journal\["from"\]) "(\w+)" "(\w*)"',
+            code,
+        )
+    )
+    assert results and outcomes
+    for result, reason in results | outcomes:
+        assert result in agent_update.RESULTS, result
+        assert not reason or agent_update.REASON_RE.fullmatch(reason), reason
+    for reason in re.findall(r'Invoke-Rollback \$\w+ "(\w+)"', code):
+        assert agent_update.REASON_RE.fullmatch(reason), reason
+    # The path the agent reads: %ProgramData%\fivenines_updater\status.
+    assert _ps_constant("StateDir") == 'Join-Path $ProgramDataDir "fivenines_updater"'
+    assert 'os.path.join(program_data, "fivenines_updater", "status")' in _read(
+        "fivenines_agent/agent_update.py"
+    )
+    assert 'Write-StateText "status"' in status
+
+
+# Value: protects=the agent's files read without following a link, owned by the agent's account, a disk file of one name under its cap, printable ASCII; fails_when=a check is dropped (a junction, a hard link to a file of SYSTEM's, a named pipe that never answers, an oversized request); why_new=new reader; seam=none; no_claim=that the reader behaves, which smoke-msi's refusals prove
+def test_agent_files_are_read_through_handles():
+    reader = _function(UPDATER, "Initialize-AgentFileType")
+    for check in (
+        "FILE_FLAG_OPEN_REPARSE_POINT",
+        "GetFileType(file) != FILE_TYPE_DISK",
+        "info.Links != 1",
+        "info.SizeLow > maxBytes",
+        "FinalPath(file, path), expected",
+        "Owner(file, path), ownerSid",
+        "not printable ASCII",
+        "$env:TEMP = $script:CompileDir",
+    ):
+        assert check in reader, check
+    code = _code(UPDATER)
+    # Never a read by name in the agent's directory.
+    assert not re.search(
+        r"(Get-Content|ReadAll\w+|Test-Path)[^\n]*AgentConfigDir", code
+    )
+    assert _ps_constant("RequestCap") == "256"
+    request = _function(UPDATER, "Read-UpdateRequest")
+    assert '-Name "update_request" -Cap $RequestCap' in request
+
+
+# Value: protects=the scheduled task the MSI registers: SYSTEM, every 5 minutes and at start-up after a delay, one instance at a time, the 64-bit PowerShell; fails_when=the principal, a trigger or the instance policy changes; why_new=new task; seam=none; no_claim=that Task Scheduler accepts the XML, which smoke-msi checks
+def test_task_definition():
+    xml = _function(UPDATER, "Get-UpdaterTaskXml")
+    for element in (
+        "<UserId>S-1-5-18</UserId>",
+        "<Interval>PT5M</Interval>",
+        "<Delay>PT3M</Delay>",
+        "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+        "<StartWhenAvailable>true</StartWhenAvailable>",
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+        "<ExecutionTimeLimit>PT2H</ExecutionTimeLimit>",
+    ):
+        assert element in xml, element
+    assert "[Environment]::SystemDirectory" in xml
+    assert '-File `"$ScriptPath`" -Once' in xml
+    assert _ps_constant("TaskFolder") == '"\\Fivenines\\"'
+    assert _ps_constant("TaskName") == '"fivenines-agent-updater"'
+
+
+# Value: protects=what the MSI gives the updater: an install without TOKEN refused before an upgrade removes the earlier release unless the config directory holds one, the unattended marker, the script and the module list installed, the task registered on install and upgrade and removed on a full uninstall only; fails_when=one is dropped; why_new=new MSI pieces; seam=none; no_claim=that Windows Installer runs them as written, which smoke-msi checks
+def test_msi_gives_the_updater_what_it_needs():
+    wxs = _read(PRODUCT_WXS)
+    assert re.search(
+        r'<Property Id="EXISTINGTOKEN">\s*<DirectorySearch Id="ExistingConfigDir" '
+        r'Path="\[CommonAppDataFolder\]fivenines_agent" Depth="0">\s*'
+        r'<FileSearch Id="ExistingTokenFile" Name="TOKEN" />',
+        wxs,
+    )
+    assert (
+        '<Launch Condition="Installed OR TOKEN OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"'
+        in wxs
+    )
+    assert '<Property Id="UNATTENDEDUPGRADE" Value="1" />' in wxs
+    assert '<Property Id="AUTOUPDATE" Secure="yes" />' in wxs
+    assert 'Source="$(var.UpdaterSource)"' in wxs
+    assert '<?define UpdaterSource = "..\\..\\fivenines_updater.ps1" ?>' in wxs
+    assert 'Source="$(var.AgentBinarySource)\\CHECK_IMPORTS"' in wxs
+    assert (
+        '<Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />'
+        in wxs
+    )
+    assert (
+        '<Custom Action="UnregisterUpdaterTask" Before="RemoveFiles" '
+        'Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />' in wxs
+    )
+    register = re.search(
+        r'<SetProperty Id="RegisterUpdaterTask"\s+Value="([^"]*)"', wxs
+    )
+    assert (
+        register
+        and "[#UpdaterPs1]&quot; -RegisterTask -AutoUpdate &quot;[AUTOUPDATE]&quot;"
+        in register.group(1)
+    )
+    for action in ("RegisterUpdaterTask", "UnregisterUpdaterTask"):
+        custom = re.search(r'<CustomAction Id="%s"([^>]*)/>' % action, wxs)
+        assert custom and 'Execute="deferred"' in custom.group(1)
+        assert 'Impersonate="no"' in custom.group(1)
+        assert 'BinaryRef="Wix4UtilCA_X64"' in custom.group(1)
+
+
+# Value: protects=the module list the updater's pre-flight runs a release's agent with; fails_when=the build's --check-imports line and the CHECK_IMPORTS file it writes drift apart; why_new=new file; seam=none; no_claim=that the modules load, which the build checks
+def test_check_imports_file_matches_the_build_check():
+    build = _read("py2exe_windows.ps1")
+    line = re.search(r"(?m)^& \$exePath --check-imports (.+)$", build)
+    written = re.search(r'"CHECK_IMPORTS"\), "([^"`]+)`n"', build)
+    assert line and written
+    assert written.group(1).split() == line.group(1).split()
+    assert build.index(
+        "Move-Item -Path (Join-Path $buildDir $BINARY_NAME)"
+    ) < build.index('"CHECK_IMPORTS"')
+
+
+# Value: protects=the local veto: -NoAutoUpdate on both bootstraps writes AutoUpdate=0 (also on a run over the installed version, which never reads AUTOUPDATE) and passes AUTOUPDATE=0; the uninstall removes the task, the state directory and the veto; fails_when=one side drops it; why_new=new switch; seam=none; no_claim=that the updater honours it, which smoke-msi checks
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstraps_take_no_auto_update(path):
+    text = _read(path)
+    assert "[switch]$NoAutoUpdate" in text
+    assert '$msiArgs += "AUTOUPDATE=0"' in text
+    assert '-Name "AutoUpdate" -Value 0 -PropertyType DWord' in text
+    assert text.index('-Name "AutoUpdate" -Value 0') < text.index(
+        "if (-not $applied) {"
+    )
+
+
+def test_uninstall_removes_the_updater():
+    text = _code(UNINSTALL)
+    assert (
+        'Unregister-ScheduledTask -TaskPath "\\Fivenines\\" -TaskName "fivenines-agent-updater"'
+        in text
+    )
+    assert 'Join-Path $env:ProgramData "fivenines_updater"' in text
+    assert 'Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate"' in text
+    updater = _read(UPDATER)
+    assert "Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue" in updater
+
+
+# Value: protects=the updater's own state: one run at a time through a lock in its directory (a named mutex any user could squat), and a directory owned by SYSTEM or Administrators that is not a link; fails_when=the lock goes back to a global mutex or the directory checks are dropped; why_new=new script; seam=none; no_claim=that the ACL holds, which smoke-msi reads
+def test_state_directory_and_lock():
+    code = _code(UPDATER)
+    assert "System.Threading.Mutex]::new" not in code
+    assert "New-Object System.Threading.Mutex" not in code
+    assert '(Join-Path $StateDir "lock"), [System.IO.FileMode]::OpenOrCreate' in code
+    state = _function(UPDATER, "Initialize-StateDirectory")
+    assert "-band 0x400" in state
+    assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in state
+    assert "AreAccessRulesProtected" in state
+    assert "Is64BitProcess" in code
+
+
+# Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release and the service's account read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks
+def test_transaction_guards():
+    transaction = _function(UPDATER, "Invoke-Transaction")
+    assert (
+        transaction.index('"refused" "installed_changed"')
+        < transaction.index("$boot = Get-BootId")
+        < transaction.index("Save-Journal $journal")
+        < transaction.index("Invoke-AgentInstall")
+        < transaction.index('$journal["boot"] = $boot')
+    )
+    rollback = _function(UPDATER, "Invoke-Rollback")
+    assert (
+        rollback.index("$boot = Get-BootId")
+        < rollback.index("Invoke-AgentInstall")
+        < rollback.index('$Journal["boot"] = $boot')
+    )
+    boot = _function(UPDATER, "Get-BootId")
+    assert "[Microsoft.Win32.RegistryOptions]::Volatile" in boot
+    assert "LastBootUpTime" not in _code(UPDATER)
+    assert "throw" in boot
+    status = _function(UPDATER, "Write-UpdaterStatus")
+    assert "SetAccessRuleProtection($true, $false)" in status
+    assert "[System.Security.AccessControl.FileSystemRights]::Read," in status
+    security = _function(UPDATER, "New-StateDirectorySecurity")
+    agent = security.split("if ($AgentSid)", 1)[1]
+    assert "[System.Security.AccessControl.InheritanceFlags]::None" in agent
+    install = _function(UPDATER, "Invoke-AgentInstall")
+    assert "Select-Object -Skip $KeepMsiLogs" in install
+    assert _ps_constant("KeepMsiLogs") == "4"
+    register = _function(UPDATER, "Register-UpdaterTask")
+    assert register.index("Get-UnsafeScriptPath $ScriptPath") < register.index(
+        "Register-ScheduledTask"
+    )
+    unsafe = _function(UPDATER, "Get-UnsafeScriptPath")
+    assert "0x500D0156" in unsafe and "0x100D0040" in unsafe
+    assert "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" in unsafe
+    start = _function(UPDATER, "Get-AgentProcessStart")
+    assert "Join-Path (Get-AgentInstallDir) $AgentExeName" in start
+    assert "ImagePath" in _function(UPDATER, "Get-AgentInstallDir")
+    register = _function(UPDATER, "Register-UpdaterTask")
+    assert register.index("Unregister-UpdaterTask") < register.index(
+        "Get-ScheduledTask"
+    )
+    assert _ps_constant("AgentInstallDir") == "$PSScriptRoot"
+
+
+# Value: protects=Windows PowerShell 5.1 reading the script alike on every install language; fails_when=a non-ASCII byte lands in it; why_new=new script (tests/test_windows_installer.py's check covers it through its glob too); seam=none; no_claim=none
+def test_updater_is_ascii():
+    data = (REPO_ROOT / UPDATER).read_bytes()
+    assert all(b < 0x80 for b in data)
