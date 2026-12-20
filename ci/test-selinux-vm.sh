@@ -704,7 +704,8 @@ fi
 # ---------------------------------------------------------------
 # ci/test-updater-real.sh in the VM: the full setup (policy module
 # included), an update A->B, a forced rollback, a manual update through the
-# updater and the uninstall, then no AVC denial for the agent (which runs as
+# updater and the uninstall, a user installation updated by its own agent,
+# then no AVC denial for the agent (which runs as
 # unconfined_service_t while the policy module does not confine it, #424).
 echo ""
 echo "=== Test 7: The updater under SELinux Enforcing ==="
@@ -712,7 +713,7 @@ UPDATER_SRC="$WORK_DIR/updater-src"
 mkdir -p "$UPDATER_SRC/ci"
 cp "$SCRIPTS_DIR/ci/test-updater-real.sh" "$SCRIPTS_DIR/ci/mock_update_api.py" "$UPDATER_SRC/ci/"
 for f in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
-  fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
+  fivenines_setup_user.sh fivenines_uninstall_user.sh fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
   cp "$SCRIPTS_DIR/$f" "$UPDATER_SRC/$f"
 done
 tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .

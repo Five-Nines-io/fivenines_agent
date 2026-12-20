@@ -175,6 +175,52 @@ check_function_pair write_control_scripts \
 check_function_pair agent_started \
     "$SCRIPT_DIR/fivenines_setup_user.sh" "$SCRIPT_DIR/fivenines_update_user.sh"
 
+# The user updater (fivenines_updater.sh in user mode) and the two user
+# installers that install it and hand it their verified tarball: how each
+# finds the installation's agents (installation_agents, by the binary each
+# process runs) and takes the installation's lock (user_lock_script, whose
+# heredoc holds a function of its own, so it is compared up to its end
+# marker), and the installers' shared steps.
+for script in fivenines_setup_user.sh fivenines_update_user.sh; do
+    check_function_pair installation_agents \
+        "$SCRIPT_DIR/fivenines_updater.sh" "$SCRIPT_DIR/$script"
+    check_function_pair is_installation_exe \
+        "$SCRIPT_DIR/fivenines_updater.sh" "$SCRIPT_DIR/$script"
+    A_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_updater.sh")
+    B_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/$script")
+    if [ -z "$A_COPY" ] || [ -z "$B_COPY" ]; then
+        echo "MISSING: user_lock_script() in fivenines_updater.sh or $script"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$A_COPY" != "$B_COPY" ]; then
+        echo "WARNING: user_lock_script() differs between fivenines_updater.sh and $script"
+        ERRORS=$((ERRORS + 1))
+    else
+        echo "OK: user_lock_script() matches across fivenines_updater.sh / $script"
+    fi
+done
+# The user uninstaller takes the same lock before it removes anything.
+A_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_updater.sh")
+B_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_uninstall_user.sh")
+if [ -z "$A_COPY" ] || [ -z "$B_COPY" ]; then
+    echo "MISSING: user_lock_script() in fivenines_updater.sh or fivenines_uninstall_user.sh"
+    ERRORS=$((ERRORS + 1))
+elif [ "$A_COPY" != "$B_COPY" ]; then
+    echo "WARNING: user_lock_script() differs between fivenines_updater.sh and fivenines_uninstall_user.sh"
+    ERRORS=$((ERRORS + 1))
+else
+    echo "OK: user_lock_script() matches across fivenines_updater.sh / fivenines_uninstall_user.sh"
+fi
+for func in stop_installation_agents acquire_user_lock release_user_lock write_start_script \
+    point_current active_user_updater_version updater_made install_user_updater_files \
+    restore_user_updater_files updater_left_work run_user_updater; do
+    check_function_pair "$func" \
+        "$SCRIPT_DIR/fivenines_setup_user.sh" "$SCRIPT_DIR/fivenines_update_user.sh"
+done
+
+# The uninstaller removes releases/ and updater/ by the same rule.
+check_function_pair updater_made \
+    "$SCRIPT_DIR/fivenines_setup_user.sh" "$SCRIPT_DIR/fivenines_uninstall_user.sh"
+
 # The setup lock (#322): one run at a time of the three scripts that change
 # the system installation. The script that takes it runs as root (through
 # sudo in fivenines_setup_user.sh), and the two root scripts release it the

@@ -12,11 +12,13 @@ issue or pull request:
   which opens a private advisory only the maintainers can see.
 
 Include the agent version (`/opt/fivenines/fivenines_agent --version` on a
-standard Linux install, `~/.local/fivenines/fivenines-agent-*/fivenines-agent-* --version`
-on a user-level one), the platform and how you installed it, and the steps to
-reproduce. You will get an acknowledgement and updates as the fix progresses.
-Fixes ship as a new release, and the release notes name the vulnerability they
-fix. Tell us if you would like to be credited.
+standard Linux install, `~/.local/fivenines/current --version` on a
+user-level one, `~/.local/fivenines/fivenines-agent-*/fivenines-agent-* --version`
+on a user-level one installed before automatic updates), the platform and
+how you installed it, and the steps to reproduce. You will get an
+acknowledgement and updates as the fix progresses. Fixes ship as a new
+release, and the release notes name the vulnerability they fix. Tell us if you
+would like to be credited.
 
 ## Supported versions
 

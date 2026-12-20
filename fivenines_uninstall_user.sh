@@ -6,6 +6,7 @@
 # Usage: bash fivenines_uninstall_user.sh
 
 INSTALL_DIR="${FIVENINES_INSTALL_DIR:-$HOME/.local/fivenines}"
+# pregate-literal: CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}" the default, unchanged (start.sh exports the value)
 CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 
 # What fivenines_setup_user.sh and the agent write in the two directories,
@@ -13,12 +14,13 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # .env.system --from-system leaves: FIVENINES_INSTALL_DIR or
 # FIVENINES_CONFIG_DIR may name a directory that holds other files ($HOME/bin,
 # $HOME/.config), which rm -rf took with them (#313). The agent directories
-# (fivenines-agent-*, the update's .old backup among them) and the agent's
-# temporary files (sudo_refusals.*, and .update_request, .progress, .acked,
-# .TOKEN, .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and
-# mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps
+# (fivenines-agent-*, the update's .old backup among them, and the user
+# updater's releases/ and updater/) and the agent's temporary files
+# (sudo_refusals.*, and .update_request, .progress, .acked, .TOKEN,
+# .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
+# characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
 
 # Colors for output
@@ -42,8 +44,11 @@ print_warning() {
 # agent's own path (start.sh runs it by that path), so neither another user's
 # agent nor a shell or a tail -f that merely names a file in that directory
 # ever matches, with the regex characters a path may hold (/home/a+b) escaped.
+# $2, what follows the directory: the agent tree of the layout before the
+# user updater (the default), current$ (the link start.sh runs since), or
+# releases/ (a release run by its own path).
 agent_pattern() {
-    printf '^%s/fivenines-agent-' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    printf '^%s/%s' "$(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g')" "${2:-fivenines-agent-}"
 }
 
 # How a crontab line can name INSTALL_DIR's start.sh: the absolute path the
@@ -105,15 +110,177 @@ fi
 
 echo ""
 
+# The live holder of the installation's lock (<install>/updater.lock, a
+# link naming its PID and start time), if any: the user updater the agent
+# started, or an installer.
+lock_holder() {
+    lh=$(readlink "$INSTALL_DIR/updater.lock" 2> /dev/null) || return 1
+    lh_pid=${lh%%:*}
+    case "$lh_pid" in
+        "" | *[!0-9]*) return 1 ;;
+    esac
+    lh_stat=$(sed 's/.*) //' "/proc/$lh_pid/stat" 2> /dev/null) || return 1
+    # A zombie (an updater that ended, not reaped yet) holds nothing.
+    case "$lh_stat" in
+        Z*) return 1 ;;
+    esac
+    [ "$(printf '%s\n' "$lh_stat" | cut -d' ' -f20)" = "${lh#*:}" ] || return 1
+    printf '%s' "$lh_pid"
+}
+
+# The installation's lock (the user updater's and the installers'):
+# identical in fivenines_updater.sh and both user installers
+# (ci/build-scripts.sh). Taken once the updater holding it is ended, so no
+# installer starts on what this run removes.
+user_lock_script() {
+    cat << 'USER_LOCK_EOF'
+lock_path="$1/updater.lock"
+lock_start() {
+    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    # A zombie (a holder killed, not reaped yet) holds nothing.
+    case "$lock_stat" in
+        Z*) return 0 ;;
+    esac
+    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+}
+lock_me="$2:$(lock_start "$2")"
+case "$lock_me" in
+    *:)
+        printf 'unknown %s\n' "$lock_path"
+        exit 1
+        ;;
+esac
+if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+lock_tries=0
+while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
+    lock_tries=$((lock_tries + 1))
+    lock_holder=$(readlink "$lock_path" 2> /dev/null)
+    case "$lock_holder" in
+        "")
+            if [ "$lock_tries" -le 1 ] && [ ! -L "$lock_path" ]; then
+                continue
+            fi
+            ;;
+        *[!0-9:]* | :* | *: | *:*:*) ;;
+        *)
+            if [ "$lock_tries" -le 1 ] \
+                && [ "${lock_holder%%:*}:$(lock_start "${lock_holder%%:*}")" != "$lock_holder" ]; then
+                # One taker at a time: .takeover, made by ln like the lock.
+                # Never removed by another run (no run can remove by name a
+                # link another has just made without a race that lets two
+                # take the lock), so a taker killed between its two links
+                # leaves the lock to be freed by hand (the installers say
+                # where).
+                if ln -s "$lock_me" "$lock_path.takeover" 2> /dev/null; then
+                    if [ "$(readlink "$lock_path.takeover" 2> /dev/null)" = "$lock_me" ]; then
+                        if [ "$(readlink "$lock_path" 2> /dev/null)" = "$lock_holder" ]; then
+                            rm -f "$lock_path"
+                        fi
+                        rm -f "$lock_path.takeover"
+                    fi
+                    continue
+                fi
+            fi
+            ;;
+    esac
+    lock_pid=${lock_holder%%:*}
+    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    exit 1
+done
+if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
+    printf 'unknown %s\n' "$lock_path"
+    exit 1
+fi
+printf '%s\n' "$lock_path"
+USER_LOCK_EOF
+}
+
+take_installation_lock() {
+    til_rc=0
+    til_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || til_rc=$?
+    til_out=$(printf '%s\n' "$til_out" | tail -n 1)
+    if [ "$til_rc" -ne 0 ]; then
+        case "$til_out" in
+            [0-9]*" /"*)
+                print_warning "Another fivenines installer, or the automatic updater, works on this installation (PID ${til_out%% *}): wait for it to end and re-run. If none runs, remove ${til_out#* } (and ${til_out#* }.takeover, if there is one)."
+                ;;
+            *)
+                print_warning "Could not take the installation's lock ${til_out##* }: something other than a lock is there. Remove it and re-run."
+                ;;
+        esac
+        exit 1
+    fi
+}
+
+# The user updater holding the lock is ended (its process group: the agent
+# starts it as a session of its own) before the agent is stopped, or it
+# would start the agent again; an installer holding it makes this run stop.
+stop_user_updater() {
+    # Until no live process holds the lock: an updater that ended may have
+    # handed it to another run (an installer makes this run stop, another
+    # updater is ended too), and only the holder the lock still names is
+    # signalled.
+    suu_rounds=0
+    while suu_pid=$(lock_holder); do
+        suu_rounds=$((suu_rounds + 1))
+        if [ "$suu_rounds" -gt 5 ]; then
+            print_warning "The installation's lock keeps being taken (PID $suu_pid): re-run once it is free."
+            exit 1
+        fi
+        if ! tr '\000' '\n' < "/proc/$suu_pid/cmdline" 2> /dev/null | sed -n 2p | grep -Eq '(^|/)fivenines_updater\.sh$'; then
+            print_warning "An installer works on this installation (PID $suu_pid): wait for it to end and re-run."
+            exit 1
+        fi
+        echo "Stopping the automatic updater (PID $suu_pid)..."
+        # TERM again every 5 seconds: between the agent's stop and its start
+        # the updater ignores it (an agent must run again first), up to about
+        # two minutes (its stop's bound and the new agent's start).
+        suu_waited=0
+        while [ "$(lock_holder)" = "$suu_pid" ] && [ "$suu_waited" -lt 120 ]; do
+            if [ $((suu_waited % 5)) -eq 0 ]; then
+                kill -TERM "-$suu_pid" 2> /dev/null || kill -TERM "$suu_pid" 2> /dev/null || true
+            fi
+            sleep 1
+            suu_waited=$((suu_waited + 1))
+        done
+        if [ "$(lock_holder)" = "$suu_pid" ]; then
+            # Killed, it releases nothing: its lock names it, dead (or a
+            # zombie until the agent reaps it), which lock_holder reads as
+            # free; another run may have taken it over meanwhile, which
+            # the next round looks at.
+            kill -KILL "-$suu_pid" 2> /dev/null || kill -KILL "$suu_pid" 2> /dev/null || true
+            sleep 1
+        fi
+    done
+}
+
+# Only this installation's agent: the binary name alone also matched any
+# shell or tail -f naming it. Its path, before the user updater; current
+# (the link start.sh runs) or a release's, since. 0 when one was found.
+kill_installation_agents() {
+  kia_found=1
+  for kia_pattern in "$(agent_pattern "$INSTALL_DIR")" "$(agent_pattern "$INSTALL_DIR" 'current$')" \
+      "$(agent_pattern "$INSTALL_DIR" releases/)"; do
+    if pkill -f "$kia_pattern" 2>/dev/null; then
+      kia_found=0
+    fi
+  done
+  return "$kia_found"
+}
+
 # Stop the agent if running (skip in test mode)
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  stop_user_updater
+  # Removed with the installation's files (updater.lock).
+  take_installation_lock
   echo "Stopping agent..."
   if [ -f "$INSTALL_DIR/stop.sh" ]; then
-      "$INSTALL_DIR/stop.sh" 2>/dev/null || true
+      sh "$INSTALL_DIR/stop.sh" 2>/dev/null || true
   fi
-  # Only this installation's agent: the binary name alone also matched any
-  # shell or tail -f naming it.
-  pkill -f "$(agent_pattern "$INSTALL_DIR")" 2>/dev/null || true
+  kill_installation_agents
   sleep 1
   print_success "Agent stopped"
 else
@@ -134,14 +301,34 @@ if CRON_ENTRIES=$(crontab -l 2>/dev/null) \
     print_success "Crontab entry removed"
 fi
 
+# Whether $1 is a directory the user updater made: it holds the marker
+# file the updater writes in releases/ and updater/ (claim_user_dir). The
+# two are removed whole only then, never a directory of the user's own
+# that shares the name (an install directory of $HOME/bin).
+updater_made() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.fivenines-updater" ] && [ ! -L "$1/.fivenines-updater" ]
+}
+
 # Only the files the installers and the agent write, then each directory once
 # nothing else is left in it (it holds start.sh, checked above).
 echo "Removing the installation's files..."
 REMOVE_FAILED=0
 for name in $USER_INSTALL_FILES; do
+    # The installation's lock, this run's, goes last: held, no installer
+    # starts on what is still being removed.
+    if [ "$name" = updater.lock ]; then
+        continue
+    fi
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
-for agent_dir in "$INSTALL_DIR"/fivenines-agent-*; do
+for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
+    case "$agent_dir" in
+        "$INSTALL_DIR/releases" | "$INSTALL_DIR/updater")
+            # Only the updater's (its marker), never a directory of the
+            # user's own of that name.
+            updater_made "$agent_dir" || continue
+            ;;
+    esac
     if [ -d "$agent_dir" ] && [ ! -L "$agent_dir" ]; then
         rm -rf -- "${agent_dir:?}" || REMOVE_FAILED=1
     fi
@@ -149,6 +336,15 @@ done
 for name in $USER_CONFIG_FILES .env .env.system; do
     rm -f -- "${CONFIG_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
+# An agent a killed updater was starting may come up only now: stopped
+# again until none is found (its files are gone, it would not run long).
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  kia_round=0
+  while kill_installation_agents && [ "$kia_round" -lt 10 ]; do
+    sleep 1
+    kia_round=$((kia_round + 1))
+  done
+fi
 for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.TOKEN.fivenines-tmp.???????? "$CONFIG_DIR"/.MACHINE_ID.fivenines-tmp.???????? \
@@ -157,6 +353,7 @@ for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenine
         rm -f -- "$name" || REMOVE_FAILED=1
     fi
 done
+rm -f -- "${INSTALL_DIR:?}/updater.lock" || REMOVE_FAILED=1
 for dir in "$INSTALL_DIR" "$CONFIG_DIR"; do
     if [ ! -e "$dir" ]; then
         continue

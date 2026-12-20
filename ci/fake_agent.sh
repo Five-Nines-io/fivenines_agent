@@ -47,6 +47,9 @@ network=0
 answer=0
 umask 077
 while :; do
+    # Never in a dead binary's name (fake-agent.c also kills this script
+    # when the binary dies).
+    kill -0 "$parent" 2> /dev/null || exit 0
     case "$behavior" in
         idle) idle=$((idle + 1)) ;;
         *) ticks=$((ticks + 1)) ;;

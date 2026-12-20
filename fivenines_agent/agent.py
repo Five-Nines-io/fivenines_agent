@@ -18,7 +18,13 @@ except ImportError:
     systemd_watchdog = None
 
 from fivenines_agent import journal_policy, shutdown
-from fivenines_agent.agent_update import HealthRecords, UpdateRequest, updater_status
+from fivenines_agent.agent_update import (
+    HealthRecords,
+    UpdateRequest,
+    UserUpdater,
+    updater_status,
+    user_install_dir,
+)
 from fivenines_agent.cli import VERSION
 from fivenines_agent.collectors import (
     COLLECTORS,
@@ -256,6 +262,8 @@ class Agent:
     # (tests) working through _cleanup and _handle_apt_state.
     apt_state_worker = None
     update_request = None
+    user_install = None
+    user_updater = None
     # The systemd watchdog run() feeds, or None (no systemd_watchdog, or not
     # under systemd). Class default for partially-constructed instances.
     _watchdog = None
@@ -293,6 +301,13 @@ class Agent:
         # writes anything under --dry-run (no synchronizer, no config).
         self.update_request = UpdateRequest(VERSION, CONFIG_DIR)
         self.health_records = None if dry_run() else HealthRecords(VERSION, CONFIG_DIR)
+        # A user installation's updater is started by the agent itself (no
+        # timer, no root): never under --dry-run, which still reports its
+        # status.
+        self.user_install = user_install_dir()
+        self.user_updater = None
+        if self.user_install is not None and not dry_run():
+            self.user_updater = UserUpdater(self.user_install, self.update_request.path)
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
@@ -427,7 +442,9 @@ class Agent:
                     # Whether monitoring is enabled or not: the request
                     # follows the server's config (absent key, no request).
                     if self.update_request is not None:
-                        self.update_request.apply(self.config)
+                        requested = self.update_request.apply(self.config)
+                        if self.user_updater is not None:
+                            self.user_updater.poll(requested)
                     if not self.config.get("enabled", False):
                         # The apt state worker schedules itself: tell it the
                         # host is off, or it keeps reading and posting.
@@ -567,7 +584,10 @@ class Agent:
         # The updater's status (null when none is installed): read every
         # tick, it is one small root-written file.
         data["agent_update"] = self._collect(
-            "agent_update", updater_status, directory=CONFIG_DIR
+            "agent_update",
+            updater_status,
+            directory=CONFIG_DIR,
+            install=self.user_install,
         )
 
         # Conditional metrics via registry, gated by capability where available

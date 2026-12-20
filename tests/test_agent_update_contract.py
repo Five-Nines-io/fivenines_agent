@@ -33,6 +33,7 @@ SCENARIOS = [
     "failed_download",
     "disabled_locally",
     "updater_not_running",
+    "user_install",
     "status_unreadable",
 ]
 
