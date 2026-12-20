@@ -24,3 +24,17 @@ https://u:p@h
 # made-up userinfo proving the dnf checks skip a credentialed proxy
 # (tests/test_dnf_state.py; the hook's match runs to the next space)
 http://u:pw@p"},
+# made-up connection strings and PEM header lines proving that the HTTP error
+# excerpt of the synchronizer hides them (tests/test_synchronizer_security_scan.py,
+# agent #288); no real credential, no key body
+postgres://user:hunter2@db
+postgres://o'neil:hunter2@db
+postgres://o'neil:[REDACTED]@db
+postgres://user:Sup3rS3cretPw@db.example
+postgres://user:sample;value@db",
+postgres://o'neil:Hx7pQ2vL@db
+postgres://u:pw@db
+postgres://token:pw@host1,host2
+-----BEGIN RSA PRIVATE KEY-----
+-----BEGIN PRIVATE KEY-----
+postgres://user:{s}@db
