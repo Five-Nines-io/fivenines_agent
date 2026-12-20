@@ -90,7 +90,12 @@ def _run_status():
             [binary, "status", "--json"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            # The CLI writes UTF-8 JSON (tailnet display names, peer host
+            # names). Never the agent's locale codec: on Windows that is the
+            # ANSI code page, which raises on a byte it does not map (0x81 in
+            # "\u00c1") and garbles every other non-ASCII name (#214).
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=_SUBPROCESS_TIMEOUT,
             env=get_clean_env(),

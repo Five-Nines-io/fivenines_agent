@@ -6,6 +6,7 @@ through the real positional parse.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 from requests.structures import CaseInsensitiveDict
 
@@ -64,9 +65,11 @@ def test_non_200_returns_none():
         assert nginx_metrics() is None
 
 
-def test_empty_body_reports_version_only():
+def test_empty_body_returns_none():
+    """An empty 200 is not a stub_status page: nothing was read, so the
+    read reports None rather than a block with a version alone."""
     with patch("fivenines_agent.nginx.requests.get", return_value=_response("")):
-        assert nginx_metrics() == {"nginx_version": "nginx/1.24.0"}
+        assert nginx_metrics() is None
 
 
 def test_truncated_page_returns_none_and_logs_error():
@@ -82,16 +85,24 @@ def test_truncated_page_returns_none_and_logs_error():
     assert message.startswith("Error collecting NGINX metrics:")
 
 
-def test_missing_server_header_returns_none():
-    """The version comes from the Server header, read with [] -- a response
-    without one (stripped by a proxy) fails the collection. This pins TODAY's
-    behaviour, not the contract (#233)."""
+def test_missing_server_header_keeps_the_counts():
+    """A response without a Server header (stripped by a proxy, or
+    server_tokens off behind another front end) is still a stub_status page:
+    the version is null and the counts ship (#233)."""
     with patch(
         "fivenines_agent.nginx.requests.get",
         return_value=_response(STUB_STATUS, server=None),
     ), patch("fivenines_agent.nginx.log") as mock_log:
-        assert nginx_metrics() is None
-    assert mock_log.call_args.args[1] == "error"
+        out = nginx_metrics()
+
+    assert out == {
+        "nginx_version": None,
+        "active_connections": 291,
+        "reading_connections": 6,
+        "writing_connections": 179,
+        "waiting_connections": 106,
+    }
+    mock_log.assert_not_called()
 
 
 def test_connection_error_returns_none_and_logs_error():
@@ -101,3 +112,44 @@ def test_connection_error_returns_none_and_logs_error():
     ), patch("fivenines_agent.nginx.log") as mock_log:
         assert nginx_metrics() is None
     mock_log.assert_called_once_with("Error collecting NGINX metrics: refused", "error")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        STUB_STATUS[: STUB_STATUS.index("106") + 1],
+        STUB_STATUS.rstrip("\n"),
+        STUB_STATUS.replace("Active connections: 291", "Active connections: lots"),
+        "<html>\n<body>\n</body>\n</html>\n",
+        STUB_STATUS.replace("Waiting: 106 \n", "Waiting: 1\n06 \n"),
+        STUB_STATUS.replace("server accepts", "client accepts"),
+        STUB_STATUS.replace(" 16630948 16630948", " 16630948 lots"),
+    ],
+    ids=[
+        "cut-mid-number",
+        "no-final-newline",
+        "bad-active",
+        "html",
+        "split-line",
+        "bad-header",
+        "bad-totals",
+    ],
+)
+def test_page_that_is_not_whole_stub_status_returns_none(page):
+    """A page cut mid-number ("Waiting: 1" of 106) or of another shape is no
+    reading: it fails the whole read rather than shipping a shorter count."""
+    with patch(
+        "fivenines_agent.nginx.requests.get", return_value=_response(page, server=None)
+    ), patch("fivenines_agent.nginx.log") as mock_log:
+        assert nginx_metrics() is None
+    message, level = mock_log.call_args.args
+    assert level == "error"
+
+
+def test_tengine_style_totals_with_more_columns_are_read():
+    page = STUB_STATUS.replace(
+        "server accepts handled requests\n 16630948 16630948 31070465 \n",
+        "server accepts handled requests request_time\n 16630948 16630948 31070465 77 \n",
+    )
+    with patch("fivenines_agent.nginx.requests.get", return_value=_response(page)):
+        assert nginx_metrics()["waiting_connections"] == 106

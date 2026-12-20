@@ -8,9 +8,14 @@ from fivenines_agent.debug import debug, log
 # is server-pushed config, so a local listener that streams forever (RSS) or
 # trickles bytes (the 5s socket timeout is per-recv inactivity, so a trickle
 # never trips it and would stall the watchdog-bounded loop) must be cut off.
-# Same posture as http_body.read_capped_body for the HTTP collectors.
+# Same posture as http_body.read_capped_body for the HTTP collectors: a read
+# either bound cuts is a failed read, never a prefix (#240).
 _MAX_REPLY_BYTES = 1024 * 1024
 _READ_DEADLINE_S = 5
+
+# A RESP2 bulk string header: "$<length>\r\n". A length with more digits
+# than a 1 MB reply can hold, or a negative (nil) one, is no INFO reply.
+_BULK_HEADER = re.compile(rb"\$(\d{1,7})\r\n")
 
 
 def _resp_command(*args):
@@ -113,6 +118,60 @@ def _parse_nested(value):
     return result
 
 
+def _replies(data):
+    """The RESP2 replies in *data*, or None when it is not whole RESP.
+
+    Each reply is ("+" or "-", line) for a simple string or an error, or
+    ("$", text) for a bulk string read by its announced length and followed
+    by its CRLF. Anything else -- a reply cut before its end, a line holding
+    a bare LF, a bulk string whose CRLF is not where its length says (a
+    wrong length would cut a value short), bytes that start no reply (a
+    listener that is not Redis) -- makes the whole reply unreadable: a part of it would ship every key
+    after the cut as missing.
+    """
+    replies = []
+    pos = 0
+    while pos < len(data):
+        kind = chr(data[pos])
+        if kind in ("+", "-"):
+            line = pos + 1
+            end = data.find(b"\r\n", line)
+            if end < 0 or b"\n" in data[line:end]:
+                return None
+            replies.append((kind, data[line:end]))
+            pos = end + 2
+        elif kind == "$":
+            match = _BULK_HEADER.match(data, pos)
+            if match is None:
+                return None
+            start = match.end()
+            end = start + int(match.group(1))
+            if not data.startswith(b"\r\n", end):
+                return None
+            replies.append(("$", data[start:end]))
+            pos = end + 2
+        else:
+            return None
+    return replies
+
+
+def _info_text(data, info_index, sent):
+    """The INFO text of a reply read to its end, b"" when Redis answered
+    INFO with no text (an error such as -NOAUTH, or no answer at all), or
+    None when the reply is not whole RESP (see _replies) or holds more
+    replies than the *sent* commands asked for.
+
+    *info_index* is INFO's place among the commands sent (1 after AUTH).
+    """
+    replies = _replies(data)
+    if replies is None or len(replies) > sent:
+        return None
+    if len(replies) <= info_index:
+        return b""
+    kind, text = replies[info_index]
+    return text if kind == "$" else b""
+
+
 def _parse_info(text):
     """Parse a raw INFO reply into the outgoing metrics dict.
 
@@ -153,32 +212,53 @@ def redis_metrics(port=6379, password=None):
         commands = []
         if password:
             commands.append(_resp_command("AUTH", password))
+        info_index = len(commands)
         commands.append(_resp_command("INFO"))
         commands.append(_resp_command("QUIT"))
 
         # RESP array framing, never the inline protocol: see _resp_command.
         s.sendall(b"".join(commands))
 
+        # A read either bound cuts is a failed read (None), never the prefix
+        # that arrived: a cut can land mid-line ("connected_clients:12" of
+        # 1234) and drops every key after it, and the server writes
+        # connected_clients 0 for a block that lacks it (#240).
         data = bytearray()
         deadline = time.monotonic() + _READ_DEADLINE_S
-        while True:
-            if time.monotonic() > deadline:
-                log("Redis INFO read exceeded deadline; truncating", "error")
-                break
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > _MAX_REPLY_BYTES:
-                log("Redis INFO reply exceeded size cap; truncating", "error")
-                break
-        s.close()
+        try:
+            while True:
+                # Each recv waits at most what is left of the deadline, so a
+                # read started just before it cannot outlast it by a whole
+                # socket timeout.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    log("Redis INFO read exceeded deadline; discarded", "error")
+                    return None
+                s.settimeout(remaining)
+                try:
+                    chunk = s.recv(4096)
+                except socket.timeout:
+                    log("Redis INFO read exceeded deadline; discarded", "error")
+                    return None
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > _MAX_REPLY_BYTES:
+                    log("Redis INFO reply exceeded size cap; discarded", "error")
+                    return None
+        finally:
+            s.close()
 
-        # A denied/unparseable reply (-WRONGPASS, -NOAUTH) or an empty response
-        # yields {} here (no exact key matched); the server's presence gate
-        # skips an empty block. A socket/connection error raises and returns
-        # None via the except path below.
-        return _parse_info(bytes(data).decode("utf-8", errors="ignore"))
+        text = _info_text(bytes(data), info_index, len(commands))
+        if text is None:
+            log("Redis INFO reply was cut or malformed; discarded", "error")
+            return None
+
+        # A denied reply (-WRONGPASS, -NOAUTH) or an empty response carries no
+        # INFO text and yields {}; the server's presence gate skips an empty
+        # block. A socket/connection error raises and returns None via the
+        # except path below.
+        return _parse_info(text.decode("utf-8", errors="ignore"))
 
     except Exception as e:
         log(f"Error collecting Redis metrics: {e}", "error")
