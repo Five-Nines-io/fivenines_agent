@@ -53,7 +53,7 @@ _CREDENTIAL_LABELS = (
 # \t \n \r of a nested JSON document, lowercase, when no letter follows),
 # then `=` or `:`. Every encoded `n`, `r` or `t` is matched case-sensitively
 # under the rules' `(?i)`: `\Temp` is a path, not an encoded tab.
-_BLANKS = r"(?:\s|\\+(?-i:[tnr])(?!\w))*"
+_BLANKS = r"\s*(?:\\+(?-i:[tnr])(?!\w)\s*)*"
 # A quoted key is a member of a structure: its opening quote, behind 0, 1, 3
 # or 7 backslashes (JSON quoted 0 to 3 times), follows at most 12 blanks
 # after `{`, or after a comma that ends a value (a quote, a digit, `}`, `]`,
@@ -112,6 +112,12 @@ def _value_end(own):
 _NOT_AN_ASSIGNMENT = r"=(?=[=\s\"'\\]|\Z)|:(?=\S)"
 
 
+# The loops below are unrolled (`plain*(?:(?:special)plain*)*`, the special
+# items starting with a character `plain` excludes): a loop over alternatives
+# saves a backtracking state per character it reads (180 bytes, so 92 MiB for
+# a 512 KiB quoted value), while a run of one character class saves none.
+
+
 def _rest_of_value(quote, other=""):
     """Regex for the value in `quote` of a quoted key, opened with a bare
     quote, read WHOLE up to its closing quote: spaces and escaped quotes
@@ -126,10 +132,9 @@ def _rest_of_value(quote, other=""):
     quote or line's end, which no earlier such read passed (each starts
     after a quote), so it stays linear."""
     q, o = quote, other
-    return (
-        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}|\\+(?-i:[^\\{o}\r\nnr]))*{q}"
-        + _value_end(q)
-    )
+    plain = rf"[^{q}{o}\\\r\n=:]*"
+    escape = rf"\\+(?-i:[^\\{o}\r\nnr])"
+    return rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}|{escape}){plain})*{q}" + _value_end(q)
 
 
 def _escaped_value(quote, run, other=""):
@@ -161,11 +166,11 @@ def _escaped_value(quote, run, other=""):
     # an encoded `n`, `r` or `t` of the value's own depth: (N + 1) / 2
     # backslashes, 1, 2 or 4 (a longer run holds a literal backslash)
     line = rf"(?({run}_7)\\{{4}}|(?({run}_3)\\{{2}}|\\))"
+    plain = rf"[^{q}{o}\\\r\n=:]*"
     return (
         rf"(?P<{run}>(?P<{run}_7>\\{{7}})|(?P<{run}_3>\\{{3}})|\\){q}"
-        rf"(?=[A-Za-z0-9])(?:"
-        rf"(?:[^{q}{o}\\\r\n=:]|{_NOT_AN_ASSIGNMENT}"
-        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{o}\r\nnr]))))*"
+        rf"(?=[A-Za-z0-9])(?:{plain}(?:(?:{_NOT_AN_ASSIGNMENT}"
+        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{o}\r\nnr])))){plain})*"
         rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}(?-i:[nrt])|\Z)"
         rf"|[^\s\"'\\]*)"
     )

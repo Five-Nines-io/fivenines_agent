@@ -785,6 +785,29 @@ def test_redact_reads_a_list_of_quoted_labels_in_linear_time():
     assert out == text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"password":"' + "a b " * 65536 + '"}',
+        '{"password":' + " " * 262144 + '"x"}',
+        '{"m":"{\\"password\\":\\"' + "a b " * 65536 + '\\"}"}',
+    ],
+)
+def test_redact_reads_a_long_quoted_value_in_bounded_memory(text):
+    """A loop over alternatives saved a backtracking state per character it
+    read: 92 MiB for a 512 KiB quoted value. The loops are unrolled."""
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        out = redact(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert "a b a" not in out
+    assert peak < 4 * len(text) + 2**20
+
+
 def test_redact_masks_the_first_word_of_a_quoted_value_not_closed():
     assert redact('{"authorization":"Wq4 zRt8') == '{"authorization=[REDACTED] zRt8'
     assert redact('{"pwd":"a b\\\nc"}') == '{"pwd=[REDACTED] b\\\nc"}'
