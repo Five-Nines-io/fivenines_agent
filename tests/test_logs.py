@@ -792,6 +792,9 @@ def test_redact_reads_a_list_of_quoted_labels_in_linear_time():
         '{"password":' + " " * 262144 + '"x"}',
         '{"m":"{\\"password\\":\\"' + "a b " * 65536 + '\\"}"}',
     ],
+    # Short ids: pytest puts the id in PYTEST_CURRENT_TEST, which Windows
+    # caps at 32767 characters.
+    ids=lambda text: text[:30],
 )
 def test_redact_reads_a_long_quoted_value_in_bounded_memory(text):
     """A loop over alternatives saved a backtracking state per character it
@@ -878,6 +881,9 @@ def test_redact_leaves_other_quoted_keys_alone(text):
         '"' + "password" * 30000,
         ('"token' + "\\" * 30 + "'x ") * 3000,
     ],
+    # Short ids: pytest puts the id in PYTEST_CURRENT_TEST, which Windows
+    # caps at 32767 characters.
+    ids=lambda text: text[:30],
 )
 def test_redact_stays_linear_on_quoted_keys(text):
     """A quoted value is read up to its closing quote or the text's end and
