@@ -101,10 +101,10 @@ def _key_path(path, key):
 def _log_replaced(label, replaced):
     paths = sorted(set(replaced))
     shown = [_shown(path) for path in paths[:MAX_LOGGED_PATHS]]
-    key = (tuple(shown), len(paths))
+    path_set = (tuple(shown), len(paths))
     with _logged_lock:
-        repeated = _last_logged.get(label) == key
-        _last_logged[label] = key
+        repeated = _last_logged.get(label) == path_set
+        _last_logged[label] = path_set
     more = len(paths) - len(shown)
     where = ", ".join(shown) + (f" and {more} more" if more else "")
     log(
