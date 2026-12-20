@@ -1,0 +1,40 @@
+Loading "fastestmirror" plugin
+Config time: 0.005
+Yum version: 3.4.3
+Setting up Package Sacks
+pkgsack time: 0.004
+Repo-id      : base/7/x86_64
+Repo-name    : CentOS-7 - Base
+Repo-revision: 1604001756
+Repo-updated : Thu Oct 29 20:03:00 2020
+Repo-pkgs    : 10072
+Repo-size    : 8.9 G
+Repo-baseurl : https://vault.centos.org/centos/7/os/x86_64/
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:33:07 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/CentOS-Base.repo
+
+Repo-id      : extras/7/x86_64
+Repo-name    : CentOS-7 - Extras
+Repo-revision: 1712079707
+Repo-updated : Tue Apr  2 17:41:49 2024
+Repo-pkgs    : 526
+Repo-size    : 1.0 G
+Repo-baseurl : https://vault.centos.org/centos/7/extras/x86_64/
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:33:07 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/CentOS-Base.repo
+
+Repo-id      : updates/7/x86_64
+Repo-name    : CentOS-7 - Updates
+Repo-revision: 1718987347
+Repo-updated : Fri Jun 21 16:30:50 2024
+Repo-pkgs    : 6169
+Repo-size    : 47 G
+Repo-baseurl : https://vault.centos.org/centos/7/updates/x86_64/
+Repo-expire  : 21600 second(s) (last: Sat Dec 19 14:33:07 2026)
+  Filter     : read-only:present
+Repo-excluded: 4
+Repo-filename: /etc/yum.repos.d/CentOS-Base.repo
+
+repolist: 16767

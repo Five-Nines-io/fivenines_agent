@@ -1,0 +1,20 @@
+Loading "ovl" plugin
+Loading "priorities" plugin
+Config time: 0.005
+rpmdb time: 0.000
+Yum version: 3.4.3
+Setting up Package Sacks
+pkgsack time: 0.008
+Repo-id      : amzn2-core/2/x86_64
+Repo-name    : Amazon Linux 2 core repository
+Repo-revision: 1797537552
+Repo-updated : Thu Dec 17 19:59:12 2026
+Repo-pkgs    : 45324
+Repo-size    : 102 G
+Repo-mirrors : http://amazonlinux.default.amazonaws.com/2/core/latest/x86_64/mirror.list
+Repo-baseurl : https://cdn.amazonlinux.com/2/core/2.0/x86_64/2c0be10ee3d0c5384833c5e2d387699dde91c35a6688773b9c9ef858edad133a/
+Repo-expire  : 300 second(s) (last: Sat Dec 19 14:32:43 2026)
+  Filter     : read-only:present
+Repo-filename: /etc/yum.repos.d/amzn2-core.repo
+
+repolist: 45324

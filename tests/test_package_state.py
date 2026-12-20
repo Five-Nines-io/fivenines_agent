@@ -1,26 +1,31 @@
-"""The package-state worker (DNF.3): which reader each read uses, and the
-messages it posts for each (E1, E7, E26; rulings A1-A3)."""
+"""The package-state worker (DNF.3, YUM.1): which reader each read uses, and
+the messages it posts for each (E1, E7, E26, Y2, Y20, Y34, Y43; rulings
+A1-A3, R2)."""
 
 import time
 
 import pytest
 
-from fivenines_agent import apt_state, dnf_state, package_state
+from fivenines_agent import apt_state, dnf_state, package_state, yum_state
 from tests.test_apt_state import _CountedWake
 
 
 @pytest.fixture
 def host(monkeypatch):
-    """A host: apt-get on PATH or not, and what dnf_state.detect() finds."""
-    state = {"apt": False, "dnf": ("dnf", 4)}
+    """A host: apt-get on PATH or not, what dnf_state.detect() finds, and
+    what yum_state.choice() decides on a yum release."""
+    state = {"apt": False, "dnf": ("dnf", 4), "yum": ("yum", 3)}
     monkeypatch.setattr(apt_state, "apt_available", lambda: state["apt"])
-    monkeypatch.setattr(dnf_state, "detect", lambda: state["dnf"])
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: {"ID": "host"})
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: state["dnf"])
+    monkeypatch.setattr(yum_state, "choice", lambda osr: state["yum"])
     return state
 
 
 def test_requested():
     assert package_state.requested({"apt": True})
     assert package_state.requested({"dnf": True})
+    assert package_state.requested({"yum": True})
     assert not package_state.requested({"apt": False, "dnf": False})
     assert not package_state.requested({})
 
@@ -199,14 +204,14 @@ def test_dnf_withdrawn_while_detecting_names_no_manager(host, monkeypatch):
     w = worker()
     w.update({"apt": True, "dnf": True}, False)
 
-    def detect():
+    def detect(osr):
         w.update({"apt": True}, False)
         return ("yum", None)
 
     monkeypatch.setattr(dnf_state, "detect", detect)
     assert w.message({"apt": True, "dnf": True}, True) is None
     # Without the withdrawal, the manager is named.
-    monkeypatch.setattr(dnf_state, "detect", lambda: ("yum", None))
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: ("yum", None))
     w.update({"apt": True, "dnf": True}, False)
     assert w.message({"apt": True, "dnf": True}, True) == {
         "status": "unavailable",
@@ -221,13 +226,13 @@ def test_an_unavailable_rechecks_the_latest_config_and_the_stop(host, monkeypatc
     w = worker()
     w.update({"dnf": True}, False)
 
-    def detect():
+    def detect(osr):
         w.update({}, False)
         return None
 
     monkeypatch.setattr(dnf_state, "detect", detect)
     assert w.message({"dnf": True}, True) is None
-    monkeypatch.setattr(dnf_state, "detect", lambda: None)
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: None)
     w.update({"dnf": True}, False)
     w._stop_event.set()
     assert w.message({"dnf": True}, True) is None
@@ -252,7 +257,7 @@ def test_an_unreadable_os_release_is_an_error_never_unavailable(host, monkeypatc
     # Hourly like any error, never throttled to once a day.
     assert w.message({"dnf": True}, True) == error
 
-    def detect():
+    def detect(osr):
         w.update({}, False)
         return ("error", 4)
 
@@ -453,3 +458,466 @@ def test_the_thread_reads_dnf(dnf_reads):
         w.stop()
         w.join(5)
     assert sent == [full()]
+
+
+# --- yum (YUM.1) --------------------------------------------------------------
+
+ROOT = ("unavailable", {"manager": "yum", "reason": "root"})
+YUM = ("yum", None)
+
+
+@pytest.mark.parametrize(
+    "apt_get,found,yum,config,choice",
+    [
+        # Y43: apt-get first, whatever the other keys.
+        (True, YUM, ("yum", 3), {"apt": True, "dnf": True, "yum": True}, ("apt", None)),
+        (True, YUM, ("yum", 3), {"yum": True}, None),
+        # Under `yum`, a release of the reader's set reads yum, the key
+        # alone enough (R2).
+        (False, YUM, ("yum", 3), {"yum": True}, ("yum", 3)),
+        (False, YUM, ("yum", 3), {"apt": True, "dnf": True, "yum": True}, ("yum", 3)),
+        # Y20: as root or without yum, the reader's own unavailable.
+        (False, YUM, ROOT, {"dnf": True, "yum": True}, ROOT),
+        (False, YUM, ROOT, {"yum": True}, ROOT),
+        # Without `yum`, DNF.3's messages, byte for byte.
+        (False, YUM, ("yum", 3), {"dnf": True}, ("unavailable", "yum")),
+        (False, YUM, ("yum", 3), {"apt": True}, ("unavailable", None)),
+        # R2: outside the reader's set (EL 6, an ID_LIKE-only derivative),
+        # `yum` reads as absent.
+        (False, YUM, None, {"dnf": True, "yum": True}, ("unavailable", "yum")),
+        (False, YUM, None, {"apt": True, "yum": True}, ("unavailable", None)),
+        (False, YUM, None, {"yum": True}, None),
+        # A dnf release is never read by the yum reader (its yum is dnf).
+        (False, ("dnf", 4), ("yum", 3), {"dnf": True, "yum": True}, ("dnf", 4)),
+        (False, ("dnf", 4), ("yum", 3), {"yum": True}, None),
+        (False, None, ("yum", 3), {"yum": True}, None),
+        # p3/outside-voice#2: the system unknown under `yum` is the error
+        # read naming yum, never an unavailable (which clears what the
+        # server stored); under `dnf`, dnf's error as before.
+        (False, ("error", 4), ("yum", 3), {"yum": True}, ("error", {"manager": "yum"})),
+        (
+            False,
+            ("error", None),
+            ("yum", 3),
+            {"apt": True, "yum": True},
+            ("error", {"manager": "yum"}),
+        ),
+        (False, ("error", 4), ("yum", 3), {"dnf": True, "yum": True}, ("error", 4)),
+        (False, ("error", None), ("yum", 3), {"apt": True}, ("unavailable", None)),
+    ],
+)
+def test_choose_yum(host, apt_get, found, yum, config, choice):
+    host.update(apt=apt_get, dnf=found, yum=yum)
+    assert package_state.choose(config) == choice
+
+
+@pytest.mark.parametrize(
+    "osr, choice",
+    [
+        # Y34, Y43: the OL7 and SL7 images' os-release (tests/fixtures/
+        # yum_state/ol7, sl7), Amazon Linux 2.
+        ({"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "7.9"}, ("yum", 3)),
+        (
+            {"ID": "scientific", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "7.9"},
+            ("yum", 3),
+        ),
+        (
+            {"ID": "amzn", "ID_LIKE": "centos rhel fedora", "VERSION_ID": "2"},
+            ("yum", 3),
+        ),
+        # An ID_LIKE-only host keeps DNF.3's daily unavailable.
+        (
+            {"ID": "virtuozzo", "ID_LIKE": "rhel centos", "VERSION_ID": "7"},
+            ("unavailable", "yum"),
+        ),
+        ({"ID": "centos", "VERSION_ID": "6.10"}, ("unavailable", "yum")),
+    ],
+)
+def test_choose_by_the_real_detection(monkeypatch, osr, choice):
+    monkeypatch.setattr(apt_state, "apt_available", lambda: False)
+    monkeypatch.setattr(dnf_state, "read_os_release", lambda: osr)
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 1000)
+    monkeypatch.setattr(dnf_state, "_which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(yum_state, "_which", lambda name: "/usr/bin/" + name)
+    assert package_state.choose({"dnf": True, "yum": True}) == choice
+
+
+def test_dry_run_reads_yum(host, monkeypatch):
+    host.update(dnf=YUM)
+    seen = []
+
+    def collect(checks, version, check_budget):
+        seen.append((type(checks), version, check_budget))
+        return {"status": "ok", "manager": "yum"}
+
+    monkeypatch.setattr(yum_state, "collect", collect)
+    assert package_state.dry_run_payload(
+        True, {"apt": True, "dnf": True, "yum": True}
+    ) == {
+        "status": "ok",
+        "manager": "yum",
+    }
+    assert seen == [(yum_state.RepositoryChecks, 3, apt_state.DRY_RUN_CHECK_BUDGET)]
+    host.update(yum=ROOT)
+    assert package_state.dry_run_payload(True, {"yum": True}) == {
+        "status": "unavailable",
+        "manager": "yum",
+        "reason": "root",
+    }
+
+
+def test_the_agent_s_dry_run_config_asks_yum():
+    from fivenines_agent import agent
+
+    assert agent._DRY_RUN_CONFIG["yum"] is True
+
+
+def test_yum_appearing_on_a_yum_host_reads_at_once(host):
+    """YUM.2's flip: `yum` added beside `dnf` wakes the worker for a yum
+    read at once; `dnf` appearing on a host yum reads moves nothing; `yum`
+    on an apt host moves nothing (A2)."""
+    host.update(dnf=YUM)
+    w = worker()
+    w.update({"dnf": True}, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"dnf": True, "yum": True}, False)
+    assert w._wake.is_set() and w._next_run == 0.0
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"yum": True}, False)
+    w.update({"yum": True, "dnf": True}, False)
+    assert not w._wake.is_set() and w._next_run == 1e12
+    host.update(apt=True)
+    w.update({"apt": True}, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"apt": True, "yum": True}, False)
+    assert not w._wake.is_set() and w._next_run == 1e12
+
+
+def test_yum_unavailable_carries_its_reason_and_rechecks_the_key(host, monkeypatch):
+    """Y20; an unavailable decided after `yum` was withdrawn posts nothing."""
+    host.update(dnf=YUM, yum=ROOT)
+    w = worker()
+    w.update({"yum": True}, False)
+    assert w.message({"yum": True}, False) == {
+        "status": "unavailable",
+        "manager": "yum",
+        "reason": "root",
+    }
+
+    def choice(osr):
+        w.update({"dnf": True}, False)
+        return ROOT
+
+    monkeypatch.setattr(yum_state, "choice", choice)
+    w.update({"yum": True, "dnf": True}, False)
+    assert w.message({"yum": True, "dnf": True}, False) is None
+
+
+def test_yum_unavailable_replaces_dnf_s_at_once(host, monkeypatch):
+    """The `yum` key appearing on a root agent: DNF.3's reasonless message
+    gives way at once to the reasoned one, then once a day."""
+    host.update(dnf=YUM, yum=ROOT)
+    sent = []
+    w = worker(lambda message: sent.append(message) or {})
+    w.update({"dnf": True}, False)
+    assert w.cycle({"dnf": True}, False)
+    w.update({"dnf": True, "yum": True}, False)
+    assert w.cycle({"dnf": True, "yum": True}, False)
+    assert w.cycle({"dnf": True, "yum": True}, False)
+    assert sent == [
+        {"status": "unavailable", "manager": "yum"},
+        {"status": "unavailable", "manager": "yum", "reason": "root"},
+    ]
+
+
+@pytest.fixture
+def yum_reads(host, monkeypatch):
+    payloads = []
+    calls = []
+
+    def collect(checks, version):
+        calls.append((checks, version))
+        return payloads.pop(0)
+
+    host.update(dnf=YUM)
+    monkeypatch.setattr(yum_state, "collect", collect)
+    return payloads, calls
+
+
+def yum_full(hash_="y1"):
+    return {"hash": hash_, "status": "ok", "manager": "yum", "repositories": []}
+
+
+def test_yum_full_unchanged_and_error(yum_reads):
+    """E26: every message names yum, with no version field."""
+    payloads, calls = yum_reads
+    w = worker()
+    w.update({"yum": True}, False)
+    payloads.append(yum_full())
+    assert w.message({"yum": True}, False) == yum_full()
+    payloads.append(yum_full())
+    assert w.message({"yum": True, "apt_state_hash": "y1"}, False) == {
+        "hash": "y1",
+        "unchanged": True,
+        "manager": "yum",
+    }
+    error = {"status": "error", "reason": "yum_failed", "manager": "yum"}
+    payloads.append(dict(error))
+    assert w.message({"yum": True}, False) == error
+    assert {type(checks) for checks, _version in calls} == {yum_state.RepositoryChecks}
+    assert {version for _checks, version in calls} == {3}
+
+
+def test_yum_withdrawn_during_the_read_posts_nothing(yum_reads, monkeypatch):
+    payloads, _ = yum_reads
+    w = worker()
+    w.update({"dnf": True, "yum": True}, False)
+
+    def read(checks, version):
+        w.update({"dnf": True}, False)
+        return yum_full()
+
+    monkeypatch.setattr(yum_state, "collect", read)
+    assert w.message({"dnf": True, "yum": True}, False) is None
+
+
+def test_a_yum_message_never_commits_the_dpkg_cursor(yum_reads, monkeypatch):
+    payloads, _ = yum_reads
+    commits = []
+    w = worker(lambda message: {"status": "ok", "dpkg_events": "stored"})
+    monkeypatch.setattr(w._dpkg_log, "commit", lambda: commits.append(1))
+    w.update({"yum": True}, False)
+    payloads.append(yum_full())
+    assert w.cycle({"yum": True}, False)
+    assert commits == []
+
+
+def test_reader_of_and_asked():
+    assert package_state._reader_of(("yum", 3)) == "yum"
+    assert package_state._reader_of(ROOT) == "yum"
+    assert package_state._reader_of(("unavailable", "yum")) == "dnf"
+    assert package_state._reader_of(("dnf", 4)) == "dnf"
+    assert package_state._reader_of(("apt", None)) == "apt"
+    assert package_state._asked(ROOT[1]) is yum_state.yum_requested
+    assert package_state._asked("yum") is dnf_state.dnf_requested
+    asked = package_state._asked(None)
+    assert asked({"apt": True}) and asked({"dnf": True})
+    assert not asked({"yum": True}) and not asked({})
+
+
+def test_a_reasonless_unavailable_posts_nothing_once_only_yum_is_asked(
+    host, monkeypatch
+):
+    """O5: 1.24.3's reasonless unavailable, decided under `dnf`, is not
+    posted when the latest config asks `yum` alone (a yum read follows)."""
+    w = worker()
+    w.update({"dnf": True}, False)
+
+    def detect(osr):
+        w.update({"yum": True}, False)
+        return None
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+
+
+def test_os_release_is_read_once_for_dnf_and_yum(monkeypatch):
+    """O1: one os-release read feeds dnf's detection and yum's choice; a
+    second read failing never turns a yum host into an unavailable."""
+    reads = []
+
+    def read_os_release():
+        reads.append(1)
+        return {"ID": "centos", "VERSION_ID": "7"} if len(reads) == 1 else None
+
+    monkeypatch.setattr(apt_state, "apt_available", lambda: False)
+    monkeypatch.setattr(dnf_state, "read_os_release", read_os_release)
+    monkeypatch.setattr(dnf_state, "_euid", lambda: 1000)
+    monkeypatch.setattr(yum_state, "_which", lambda name: "/usr/bin/" + name)
+    assert package_state.choose({"dnf": True, "yum": True}) == ("yum", 3)
+    assert reads == [1]
+
+
+def test_yum_turned_on_during_a_dnf_asked_read_drops_its_unavailable(host, monkeypatch):
+    """p3/outside-voice#3: a read chosen under `dnf` alone on a yum host
+    decides the unavailable naming yum; the config turns `yum` on while it
+    runs (dnf kept, so the key check alone passes), and the latest config
+    now chooses the yum reader: the stale unavailable, which would clear
+    what the server stored, is dropped (the wake re-reads)."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    seen = []
+
+    def detect(osr):
+        if not seen:
+            seen.append(1)
+            w.update({"dnf": True, "yum": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    # The wake's read is the yum reader's.
+    assert package_state.choose(w._config) == ("yum", 3)
+
+
+def test_an_unavailable_posts_only_when_the_latest_config_chooses_its_reader(
+    host, monkeypatch
+):
+    """The same race without a wake (the yum key already on in the latest
+    config, its update before the read began): the latest config's choice is
+    checked too."""
+    w = worker()
+    w.update({"dnf": True, "yum": True}, False)
+    host.update(dnf=("yum", None))
+    assert w.message({"dnf": True}, True) is None
+    w.update({"dnf": True}, False)
+    assert w.message({"dnf": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }
+
+
+def test_a_read_during_which_a_wake_landed_drops_its_unavailable(host, monkeypatch):
+    """A config wake during the read (switched off and on again) drops the
+    unavailable even when the latest config chooses the same reader: the
+    wake reads again at once."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    seen = []
+
+    def detect(osr):
+        if not seen:
+            seen.append(1)
+            w.update({}, False)
+            w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    assert w.message({"dnf": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+    }
+
+
+NOT_FOUND = ("unavailable", {"manager": "yum", "reason": "not_found"})
+
+
+def test_a_wake_during_the_recheck_drops_its_unavailable(host, monkeypatch):
+    """r51/outside-voice#1: the wake lands during the recheck's own
+    detection, after the read's: the unavailable is dropped (the wake reads
+    again)."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"dnf": True}, False)
+    calls = []
+
+    def detect(osr):
+        calls.append(1)
+        if len(calls) == 2:
+            w.update({}, False)
+            w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True}, True) is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "recheck",
+    [
+        # yum installed between the read and its recheck: a read follows.
+        ("yum", 3),
+        # the same reader, another reason.
+        ROOT,
+    ],
+)
+def test_an_unavailable_the_recheck_does_not_confirm_is_dropped(
+    host, monkeypatch, recheck
+):
+    """r51/outside-voice#2: the recheck must choose the read's own
+    unavailable, not only the same reader."""
+    w = worker()
+    host.update(dnf=("yum", None))
+    w.update({"yum": True}, False)
+    answers = [NOT_FOUND, recheck]
+    monkeypatch.setattr(yum_state, "choice", lambda osr: answers.pop(0))
+    assert w.message({"yum": True}, True) is None
+    assert answers == []
+
+
+def test_an_unreadable_os_release_at_the_recheck_drops_the_unavailable(
+    host, monkeypatch
+):
+    """r51/outside-voice#2: the recheck reads the error naming yum, never a
+    confirmation of the read's not_found."""
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"yum": True}, False)
+    answers = [("yum", None), ("error", None)]
+    monkeypatch.setattr(dnf_state, "detect", lambda osr: answers.pop(0))
+    assert w.message({"yum": True}, True) is None
+    assert answers == []
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_withdrawal_during_the_recheck_drops_its_unavailable(host, monkeypatch, stop):
+    """fix-check/outside-voice#1: `yum` withdrawn (dnf kept), or the worker
+    stopped, during the recheck's own detection: a withdrawal is no wake,
+    so the key and the stop are checked again after it."""
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"dnf": True, "yum": True}, False)
+    calls = []
+
+    def detect(osr):
+        calls.append(1)
+        if len(calls) == 2:
+            if stop:
+                w._stop_event.set()
+            else:
+                w.update({"dnf": True}, False)
+        return ("yum", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message({"dnf": True, "yum": True}, True) is None
+    assert len(calls) == 2
+
+
+def test_a_confirmed_not_found_is_posted(host, monkeypatch):
+    w = worker()
+    host.update(dnf=("yum", None), yum=NOT_FOUND)
+    w.update({"yum": True}, False)
+    assert w.message({"yum": True}, True) == {
+        "status": "unavailable",
+        "manager": "yum",
+        "reason": "not_found",
+    }
+
+
+def test_an_unreadable_os_release_under_yum_is_an_error_naming_yum(host, monkeypatch):
+    """p3/outside-voice#2: `apt` and `yum` asked, no apt-get, an os-release
+    the agent cannot read: the error read (it keeps the stored yum state),
+    rechecked against `yum`; `yum` withdrawn meanwhile posts nothing."""
+    w = worker()
+    host.update(dnf=("error", None))
+    config = {"apt": True, "yum": True}
+    w.update(config, False)
+    assert w.message(config, True) == {
+        "status": "error",
+        "reason": "command_failed",
+        "manager": "yum",
+    }
+
+    def detect(osr):
+        w.update({"apt": True}, False)
+        return ("error", None)
+
+    monkeypatch.setattr(dnf_state, "detect", detect)
+    assert w.message(config, True) is None

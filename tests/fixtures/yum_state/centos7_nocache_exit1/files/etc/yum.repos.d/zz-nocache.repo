@@ -1,0 +1,5 @@
+[nocacheprobe]
+name=Never fetched probe
+baseurl=https://vault.centos.org/7.9.2009/cr/$basearch/
+enabled=1
+gpgcheck=0

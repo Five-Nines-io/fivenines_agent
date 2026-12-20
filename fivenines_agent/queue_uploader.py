@@ -41,7 +41,12 @@ class QueueUploader(Thread):
     payload_noun = "payload"
 
     def __init__(self, queue, build_fn, send_fn, on_success=None, on_failure=None):
-        Thread.__init__(self)
+        # A daemon (#287): the interpreter joins every non-daemon thread at
+        # exit without a timeout, so Agent._cleanup's bounded join of an
+        # uploader parked in an extraction or a POST bounded nothing. A job
+        # cut short this way is not marked uploaded or done, so the next
+        # agent does it again (see fivenines_agent/shutdown.py).
+        Thread.__init__(self, name=self.label, daemon=True)
         self._stop_event = Event()
         self.queue = queue
         self.build_fn = build_fn
