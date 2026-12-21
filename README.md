@@ -1621,7 +1621,9 @@ The agent works without sudo, but these features will be unavailable (this is al
   split that transaction's grouping in two, and the dnf runs started within
   the hour after a dnf killed mid-upgrade are grouped with the killed one
   (merged, not split; no change lost or repeated in either case); a
-  change is sent 2 minutes after dnf logged it at the earliest, and an
+  change is sent 2 minutes after dnf logged it at the earliest, so a
+  package whose install scriptlet fails more than 2 minutes after dnf
+  logged its install is sent as installed, and an
   upgrade whose dnf was killed before it logged the version it replaced is
   sent an hour later without that version; on dnf5, a transaction that
   ended in error is sent only for the packages rpm shows it installed
@@ -1630,12 +1632,20 @@ The agent works without sudo, but these features will be unavailable (this is al
   of the agent's clock (the clock was moved back); dnf 4's log is read at its default path only: where
   `/etc/dnf/dnf.conf` sets `logdir` elsewhere, or cannot be read by the
   agent's user, the change history is sent as unknown and the configured
-  path is never followed; dnf5 dates a
-  transaction to the second, so two dnf5 runs started in the same second
-  are grouped as one run, and the same change made by both (the same
-  package reinstalled twice) is sent once; reading dnf 4's log is bounded
-  by its size (64 MiB a file, 64 rotated files), not by a time limit: the
-  read's 60 seconds bound only the commands it runs.
+  path is never followed; a dnf 4 still running when another dnf rotates
+  the log may go on writing to the rotated file, and what it writes there
+  once the agent has moved on to the new log is not read; when the clock
+  was moved back by less than an hour and the agent then loses its place
+  (a log rotated by compression, a dnf5 history rebuilt), the changes
+  dated before where it had stopped are not read; changes are dated to
+  the second, so two dnf5 runs started in the same second are grouped as
+  one run, and the same change made twice in one second (the same package
+  reinstalled twice, or installed, removed and installed again), on dnf 4
+  as on dnf5, is sent once; reading dnf 4's log is bounded by its size
+  (64 MiB a file, 64 rotated files), not by a time limit (the read's 60
+  seconds bound only the commands it runs), and so is the memory the read
+  uses: a dnf run's changes are held until its end, whatever the cap of
+  5,000 changes a message.
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the
