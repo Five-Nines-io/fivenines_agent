@@ -1,0 +1,352 @@
+2026-12-21T01:09:49+0000 INFO --- logging initialized ---
+2026-12-21T01:09:49+0000 DDEBUG timer: config: 3 ms
+2026-12-21T01:09:49+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:09:49+0000 DDEBUG Command: dnf -y install util-linux shadow-utils findutils procps-ng 
+2026-12-21T01:09:49+0000 DDEBUG Installroot: /
+2026-12-21T01:09:49+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:09:49+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:09:49+0000 DDEBUG Base command: install
+2026-12-21T01:09:49+0000 DDEBUG Extra commands: ['-y', 'install', 'util-linux', 'shadow-utils', 'findutils', 'procps-ng']
+2026-12-21T01:09:49+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:09:49+0000 DEBUG repo: downloading from remote: amazonlinux
+2026-12-21T01:09:49+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:09:49+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:07+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:07+0000 INFO Last metadata expiration check: 0:00:17 ago on Mon Dec 21 01:09:50 2026.
+2026-12-21T01:10:07+0000 DDEBUG timer: sack setup: 17287 ms
+2026-12-21T01:10:08+0000 DEBUG --> Starting dependency resolution
+2026-12-21T01:10:08+0000 DEBUG ---> Package cracklib.x86_64 2.9.6-27.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package findutils.x86_64 1:4.8.0-2.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package gzip.x86_64 1.12-1.amzn2023.0.1 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libdb.x86_64 5.3.28-49.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libeconf.x86_64 0.7.9-1.amzn2023.0.1 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libfdisk.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libpwquality.x86_64 1.4.4-6.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libsemanage.x86_64 3.4-5.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package libutempter.x86_64 1.2.1-4.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package pam.x86_64 1.5.1-8.amzn2023.0.8 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package procps-ng.x86_64 3.3.17-1.amzn2023.0.2 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package shadow-utils.x86_64 2:4.9-12.amzn2023.0.5 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package systemd-libs.x86_64 252.23-16.amzn2023 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package util-linux.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-21T01:10:08+0000 DEBUG ---> Package util-linux-core.x86_64 2.37.4-1.amzn2023.0.7 will be installed
+2026-12-21T01:10:08+0000 DEBUG --> Finished dependency resolution
+2026-12-21T01:10:08+0000 DDEBUG timer: depsolve: 69 ms
+2026-12-21T01:10:08+0000 INFO Dependencies resolved.
+2026-12-21T01:10:08+0000 INFO ================================================================================
+ Package            Arch      Version                      Repository      Size
+================================================================================
+Installing:
+ findutils          x86_64    1:4.8.0-2.amzn2023.0.2       amazonlinux    539 k
+ procps-ng          x86_64    3.3.17-1.amzn2023.0.2        amazonlinux    331 k
+ shadow-utils       x86_64    2:4.9-12.amzn2023.0.5        amazonlinux    1.1 M
+ util-linux         x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    2.2 M
+Installing dependencies:
+ cracklib           x86_64    2.9.6-27.amzn2023.0.2        amazonlinux     82 k
+ gzip               x86_64    1.12-1.amzn2023.0.1          amazonlinux    160 k
+ libdb              x86_64    5.3.28-49.amzn2023.0.2       amazonlinux    756 k
+ libeconf           x86_64    0.7.9-1.amzn2023.0.1         amazonlinux     36 k
+ libfdisk           x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    152 k
+ libpwquality       x86_64    1.4.4-6.amzn2023.0.2         amazonlinux    106 k
+ libsemanage        x86_64    3.4-5.amzn2023.0.2           amazonlinux    121 k
+ libutempter        x86_64    1.2.1-4.amzn2023.0.2         amazonlinux     26 k
+ pam                x86_64    1.5.1-8.amzn2023.0.8         amazonlinux    550 k
+ systemd-libs       x86_64    252.23-16.amzn2023           amazonlinux    615 k
+ util-linux-core    x86_64    2.37.4-1.amzn2023.0.7        amazonlinux    436 k
+
+Transaction Summary
+================================================================================
+Install  15 Packages
+
+2026-12-21T01:10:08+0000 INFO Total download size: 7.1 M
+2026-12-21T01:10:08+0000 INFO Installed size: 25 M
+2026-12-21T01:10:08+0000 INFO Downloading Packages:
+2026-12-21T01:10:09+0000 INFO --------------------------------------------------------------------------------
+2026-12-21T01:10:09+0000 INFO Total                                            19 MB/s | 7.1 MB     00:00     
+2026-12-21T01:10:09+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-21T01:10:09+0000 INFO Running transaction check
+2026-12-21T01:10:09+0000 INFO Transaction check succeeded.
+2026-12-21T01:10:09+0000 INFO Running transaction test
+2026-12-21T01:10:09+0000 INFO Transaction test succeeded.
+2026-12-21T01:10:09+0000 DDEBUG timer: transaction test: 56 ms
+2026-12-21T01:10:09+0000 INFO Running transaction
+2026-12-21T01:10:09+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-21T01:10:09+0000 DDEBUG RPM transaction start.
+2026-12-21T01:10:10+0000 DDEBUG RPM transaction over.
+2026-12-21T01:10:10+0000 DDEBUG timer: verify transaction: 16 ms
+2026-12-21T01:10:10+0000 DDEBUG timer: transaction: 1231 ms
+2026-12-21T01:10:10+0000 DEBUG Installed: cracklib-2.9.6-27.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: findutils-1:4.8.0-2.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: gzip-1.12-1.amzn2023.0.1.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libdb-5.3.28-49.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libeconf-0.7.9-1.amzn2023.0.1.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libfdisk-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libpwquality-1.4.4-6.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libsemanage-3.4-5.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: libutempter-1.2.1-4.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: pam-1.5.1-8.amzn2023.0.8.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: procps-ng-3.3.17-1.amzn2023.0.2.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: shadow-utils-2:4.9-12.amzn2023.0.5.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: systemd-libs-252.23-16.amzn2023.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: util-linux-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T01:10:10+0000 DEBUG Installed: util-linux-core-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T01:10:10+0000 INFO Complete!
+2026-12-21T01:10:10+0000 DDEBUG Cleaning up.
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libfdisk-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/cracklib-2.9.6-27.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/util-linux-core-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/shadow-utils-4.9-12.amzn2023.0.5.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/gzip-1.12-1.amzn2023.0.1.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libdb-5.3.28-49.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/systemd-libs-252.23-16.amzn2023.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/pam-1.5.1-8.amzn2023.0.8.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libutempter-1.2.1-4.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/util-linux-2.37.4-1.amzn2023.0.7.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/findutils-4.8.0-2.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libsemanage-3.4-5.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libpwquality-1.4.4-6.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/procps-ng-3.3.17-1.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:10+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/libeconf-0.7.9-1.amzn2023.0.1.x86_64.rpm removed
+2026-12-21T01:10:10+0000 INFO --- logging initialized ---
+2026-12-21T01:10:10+0000 DDEBUG timer: config: 2 ms
+2026-12-21T01:10:10+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:10:10+0000 DDEBUG Command: dnf -y install python3.12 python3.12-pip 
+2026-12-21T01:10:10+0000 DDEBUG Installroot: /
+2026-12-21T01:10:10+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:10:10+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:10:10+0000 DDEBUG Base command: install
+2026-12-21T01:10:10+0000 DDEBUG Extra commands: ['-y', 'install', 'python3.12', 'python3.12-pip']
+2026-12-21T01:10:10+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:10:10+0000 DEBUG repo: using cache for: amazonlinux
+2026-12-21T01:10:11+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:11+0000 INFO Last metadata expiration check: 0:00:21 ago on Mon Dec 21 01:09:50 2026.
+2026-12-21T01:10:11+0000 DDEBUG timer: sack setup: 192 ms
+2026-12-21T01:10:11+0000 DEBUG --> Starting dependency resolution
+2026-12-21T01:10:11+0000 DEBUG ---> Package mpdecimal.x86_64 2.5.1-3.amzn2023.0.3 will be installed
+2026-12-21T01:10:11+0000 DEBUG ---> Package python3.12.x86_64 3.12.16-2.amzn2023.0.2 will be installed
+2026-12-21T01:10:11+0000 DEBUG ---> Package python3.12-libs.x86_64 3.12.16-2.amzn2023.0.2 will be installed
+2026-12-21T01:10:11+0000 DEBUG ---> Package python3.12-pip.noarch 23.2.1-4.amzn2023.0.12 will be installed
+2026-12-21T01:10:11+0000 DEBUG ---> Package python3.12-pip-wheel.noarch 23.2.1-4.amzn2023.0.12 will be installed
+2026-12-21T01:10:11+0000 DEBUG ---> Package python3.12-setuptools.noarch 68.2.2-4.amzn2023.0.3 will be installed
+2026-12-21T01:10:11+0000 DEBUG --> Finished dependency resolution
+2026-12-21T01:10:11+0000 DDEBUG timer: depsolve: 68 ms
+2026-12-21T01:10:11+0000 INFO Dependencies resolved.
+2026-12-21T01:10:11+0000 INFO ================================================================================
+ Package                 Arch     Version                   Repository     Size
+================================================================================
+Installing:
+ python3.12              x86_64   3.12.16-2.amzn2023.0.2    amazonlinux    27 k
+ python3.12-pip          noarch   23.2.1-4.amzn2023.0.12    amazonlinux   2.8 M
+Installing dependencies:
+ mpdecimal               x86_64   2.5.1-3.amzn2023.0.3      amazonlinux   101 k
+ python3.12-libs         x86_64   3.12.16-2.amzn2023.0.2    amazonlinux   9.2 M
+ python3.12-pip-wheel    noarch   23.2.1-4.amzn2023.0.12    amazonlinux   1.5 M
+Installing weak dependencies:
+ python3.12-setuptools   noarch   68.2.2-4.amzn2023.0.3     amazonlinux   1.4 M
+
+Transaction Summary
+================================================================================
+Install  6 Packages
+
+2026-12-21T01:10:11+0000 INFO Total download size: 15 M
+2026-12-21T01:10:11+0000 INFO Installed size: 63 M
+2026-12-21T01:10:11+0000 INFO Downloading Packages:
+2026-12-21T01:10:11+0000 INFO --------------------------------------------------------------------------------
+2026-12-21T01:10:11+0000 INFO Total                                            44 MB/s |  15 MB     00:00     
+2026-12-21T01:10:11+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-21T01:10:11+0000 INFO Running transaction check
+2026-12-21T01:10:11+0000 INFO Transaction check succeeded.
+2026-12-21T01:10:11+0000 INFO Running transaction test
+2026-12-21T01:10:11+0000 INFO Transaction test succeeded.
+2026-12-21T01:10:11+0000 DDEBUG timer: transaction test: 106 ms
+2026-12-21T01:10:11+0000 INFO Running transaction
+2026-12-21T01:10:11+0000 DDEBUG RPM transaction start.
+2026-12-21T01:10:12+0000 DDEBUG RPM transaction over.
+2026-12-21T01:10:12+0000 DDEBUG timer: verify transaction: 13 ms
+2026-12-21T01:10:12+0000 DDEBUG timer: transaction: 983 ms
+2026-12-21T01:10:12+0000 DEBUG Installed: mpdecimal-2.5.1-3.amzn2023.0.3.x86_64
+2026-12-21T01:10:12+0000 DEBUG Installed: python3.12-3.12.16-2.amzn2023.0.2.x86_64
+2026-12-21T01:10:12+0000 DEBUG Installed: python3.12-libs-3.12.16-2.amzn2023.0.2.x86_64
+2026-12-21T01:10:12+0000 DEBUG Installed: python3.12-pip-23.2.1-4.amzn2023.0.12.noarch
+2026-12-21T01:10:12+0000 DEBUG Installed: python3.12-pip-wheel-23.2.1-4.amzn2023.0.12.noarch
+2026-12-21T01:10:12+0000 DEBUG Installed: python3.12-setuptools-68.2.2-4.amzn2023.0.3.noarch
+2026-12-21T01:10:12+0000 INFO Complete!
+2026-12-21T01:10:12+0000 DDEBUG Cleaning up.
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3.12-setuptools-68.2.2-4.amzn2023.0.3.noarch.rpm removed
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/mpdecimal-2.5.1-3.amzn2023.0.3.x86_64.rpm removed
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3.12-libs-3.12.16-2.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3.12-pip-23.2.1-4.amzn2023.0.12.noarch.rpm removed
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3.12-pip-wheel-23.2.1-4.amzn2023.0.12.noarch.rpm removed
+2026-12-21T01:10:12+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3.12-3.12.16-2.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:14+0000 INFO --- logging initialized ---
+2026-12-21T01:10:14+0000 DDEBUG timer: config: 2 ms
+2026-12-21T01:10:14+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:10:14+0000 DDEBUG Command: dnf -y makecache 
+2026-12-21T01:10:14+0000 DDEBUG Installroot: /
+2026-12-21T01:10:14+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:10:14+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:10:14+0000 DDEBUG Base command: makecache
+2026-12-21T01:10:14+0000 DDEBUG Extra commands: ['-y', 'makecache']
+2026-12-21T01:10:14+0000 DEBUG Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+2026-12-21T01:10:14+0000 DEBUG Making cache files for all metadata files.
+2026-12-21T01:10:14+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-21T01:10:14+0000 DEBUG fivenines-probe: has expired and will be refreshed.
+2026-12-21T01:10:14+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:10:14+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:14+0000 DEBUG reviving: 'amazonlinux' can be revived - repomd matches.
+2026-12-21T01:10:14+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:14+0000 DEBUG repo: downloading from remote: fivenines-probe
+2026-12-21T01:10:14+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:10:14+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:14+0000 DEBUG fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+2026-12-21T01:10:14+0000 DDEBUG timer: sack setup: 498 ms
+2026-12-21T01:10:14+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:10:14+0000 INFO Metadata cache created.
+2026-12-21T01:10:14+0000 DDEBUG Cleaning up.
+2026-12-21T01:10:14+0000 INFO --- logging initialized ---
+2026-12-21T01:10:14+0000 DDEBUG timer: config: 1 ms
+2026-12-21T01:10:14+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:10:14+0000 DDEBUG Command: dnf -y install python3-dnf-plugin-versionlock 
+2026-12-21T01:10:14+0000 DDEBUG Installroot: /
+2026-12-21T01:10:14+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:10:14+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:10:14+0000 DDEBUG Base command: install
+2026-12-21T01:10:14+0000 DDEBUG Extra commands: ['-y', 'install', 'python3-dnf-plugin-versionlock']
+2026-12-21T01:10:14+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:10:15+0000 DEBUG repo: using cache for: amazonlinux
+2026-12-21T01:10:15+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:15+0000 DEBUG repo: using cache for: fivenines-probe
+2026-12-21T01:10:15+0000 DEBUG fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+2026-12-21T01:10:15+0000 INFO Last metadata expiration check: 0:00:01 ago on Mon Dec 21 01:10:14 2026.
+2026-12-21T01:10:15+0000 DDEBUG timer: sack setup: 244 ms
+2026-12-21T01:10:15+0000 DEBUG Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+2026-12-21T01:10:15+0000 DEBUG --> Starting dependency resolution
+2026-12-21T01:10:15+0000 DEBUG ---> Package dbus-libs.x86_64 1:1.12.28-1.amzn2023.0.3 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-dateutil.noarch 1:2.8.1-3.amzn2023.0.2 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-dbus.x86_64 1.2.18-1.amzn2023.0.2 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-distro.noarch 1.5.0-5.amzn2023.0.2 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-dnf-plugin-versionlock.noarch 4.3.0-13.amzn2023.0.7 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-dnf-plugins-core.noarch 4.3.0-13.amzn2023.0.7 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-setuptools.noarch 59.6.0-2.amzn2023.0.6 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-six.noarch 1.15.0-5.amzn2023.0.2 will be installed
+2026-12-21T01:10:15+0000 DEBUG ---> Package python3-systemd.x86_64 235-51.amzn2023.0.2 will be installed
+2026-12-21T01:10:15+0000 DEBUG --> Finished dependency resolution
+2026-12-21T01:10:15+0000 DDEBUG timer: depsolve: 68 ms
+2026-12-21T01:10:15+0000 INFO Dependencies resolved.
+2026-12-21T01:10:15+0000 INFO ================================================================================
+ Package                      Arch   Version                  Repository   Size
+================================================================================
+Installing:
+ python3-dnf-plugin-versionlock
+                              noarch 4.3.0-13.amzn2023.0.7    amazonlinux  25 k
+Installing dependencies:
+ dbus-libs                    x86_64 1:1.12.28-1.amzn2023.0.3 amazonlinux 153 k
+ python3-dateutil             noarch 1:2.8.1-3.amzn2023.0.2   amazonlinux 289 k
+ python3-dbus                 x86_64 1.2.18-1.amzn2023.0.2    amazonlinux 134 k
+ python3-distro               noarch 1.5.0-5.amzn2023.0.2     amazonlinux  36 k
+ python3-dnf-plugins-core     noarch 4.3.0-13.amzn2023.0.7    amazonlinux 230 k
+ python3-setuptools           noarch 59.6.0-2.amzn2023.0.6    amazonlinux 941 k
+ python3-six                  noarch 1.15.0-5.amzn2023.0.2    amazonlinux  36 k
+ python3-systemd              x86_64 235-51.amzn2023.0.2      amazonlinux  91 k
+
+Transaction Summary
+================================================================================
+Install  9 Packages
+
+2026-12-21T01:10:15+0000 INFO Total download size: 1.9 M
+2026-12-21T01:10:15+0000 INFO Installed size: 9.3 M
+2026-12-21T01:10:15+0000 INFO Downloading Packages:
+2026-12-21T01:10:15+0000 INFO --------------------------------------------------------------------------------
+2026-12-21T01:10:15+0000 INFO Total                                           7.5 MB/s | 1.9 MB     00:00     
+2026-12-21T01:10:15+0000 DEBUG Using rpmkeys executable at /usr/bin/rpmkeys to verify signatures
+2026-12-21T01:10:15+0000 INFO Running transaction check
+2026-12-21T01:10:15+0000 INFO Transaction check succeeded.
+2026-12-21T01:10:15+0000 INFO Running transaction test
+2026-12-21T01:10:15+0000 INFO Transaction test succeeded.
+2026-12-21T01:10:15+0000 DDEBUG timer: transaction test: 29 ms
+2026-12-21T01:10:15+0000 INFO Running transaction
+2026-12-21T01:10:15+0000 DEBUG RPMDB altered outside of DNF.
+2026-12-21T01:10:15+0000 DDEBUG RPM transaction start.
+2026-12-21T01:10:15+0000 DDEBUG RPM transaction over.
+2026-12-21T01:10:15+0000 DDEBUG timer: verify transaction: 14 ms
+2026-12-21T01:10:15+0000 DDEBUG timer: transaction: 237 ms
+2026-12-21T01:10:16+0000 DEBUG Installed: dbus-libs-1:1.12.28-1.amzn2023.0.3.x86_64
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-dateutil-1:2.8.1-3.amzn2023.0.2.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-dbus-1.2.18-1.amzn2023.0.2.x86_64
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-distro-1.5.0-5.amzn2023.0.2.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-dnf-plugin-versionlock-4.3.0-13.amzn2023.0.7.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-dnf-plugins-core-4.3.0-13.amzn2023.0.7.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-setuptools-59.6.0-2.amzn2023.0.6.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-six-1.15.0-5.amzn2023.0.2.noarch
+2026-12-21T01:10:16+0000 DEBUG Installed: python3-systemd-235-51.amzn2023.0.2.x86_64
+2026-12-21T01:10:16+0000 INFO Complete!
+2026-12-21T01:10:16+0000 DDEBUG Cleaning up.
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-dateutil-2.8.1-3.amzn2023.0.2.noarch.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-dnf-plugin-versionlock-4.3.0-13.amzn2023.0.7.noarch.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/dbus-libs-1.12.28-1.amzn2023.0.3.x86_64.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-dnf-plugins-core-4.3.0-13.amzn2023.0.7.noarch.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-six-1.15.0-5.amzn2023.0.2.noarch.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-setuptools-59.6.0-2.amzn2023.0.6.noarch.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-dbus-1.2.18-1.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-systemd-235-51.amzn2023.0.2.x86_64.rpm removed
+2026-12-21T01:10:16+0000 DDEBUG /var/cache/dnf/amazonlinux-0b2d7193efc49f8d/packages/python3-distro-1.5.0-5.amzn2023.0.2.noarch.rpm removed
+2026-12-21T01:10:16+0000 INFO --- logging initialized ---
+2026-12-21T01:10:16+0000 DDEBUG timer: config: 2 ms
+2026-12-21T01:10:16+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, versionlock
+2026-12-21T01:10:16+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:10:16+0000 DDEBUG Command: dnf versionlock add fivenines-probe-locked fivenines-probe-both 
+2026-12-21T01:10:16+0000 DDEBUG Installroot: /
+2026-12-21T01:10:16+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:10:16+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:10:16+0000 DDEBUG Base command: versionlock
+2026-12-21T01:10:16+0000 DDEBUG Extra commands: ['versionlock', 'add', 'fivenines-probe-locked', 'fivenines-probe-both']
+2026-12-21T01:10:16+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:10:16+0000 DEBUG repo: using cache for: amazonlinux
+2026-12-21T01:10:16+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:16+0000 DEBUG repo: using cache for: fivenines-probe
+2026-12-21T01:10:16+0000 DEBUG fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+2026-12-21T01:10:16+0000 INFO Last metadata expiration check: 0:00:02 ago on Mon Dec 21 01:10:14 2026.
+2026-12-21T01:10:16+0000 DDEBUG timer: sack setup: 227 ms
+2026-12-21T01:10:16+0000 DEBUG Excludes from versionlock plugin were not applied
+2026-12-21T01:10:16+0000 DEBUG Completion plugin: Generating completion cache...
+2026-12-21T01:10:16+0000 DEBUG Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+2026-12-21T01:10:16+0000 DDEBUG Cleaning up.
+2026-12-21T01:10:16+0000 INFO --- logging initialized ---
+2026-12-21T01:10:16+0000 DDEBUG timer: config: 1 ms
+2026-12-21T01:10:16+0000 DEBUG Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, versionlock
+2026-12-21T01:10:16+0000 DEBUG DNF version: 4.14.0
+2026-12-21T01:10:16+0000 DDEBUG Command: dnf -y --setopt=skip_if_unavailable=True makecache 
+2026-12-21T01:10:16+0000 DDEBUG Installroot: /
+2026-12-21T01:10:16+0000 DDEBUG Releasever: 2023.12.20261217
+2026-12-21T01:10:16+0000 DEBUG cachedir: /var/cache/dnf
+2026-12-21T01:10:16+0000 DDEBUG Base command: makecache
+2026-12-21T01:10:16+0000 DDEBUG Extra commands: ['-y', '--setopt=skip_if_unavailable=True', 'makecache']
+2026-12-21T01:10:16+0000 DEBUG Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+2026-12-21T01:10:16+0000 DEBUG Making cache files for all metadata files.
+2026-12-21T01:10:16+0000 DEBUG amazonlinux: has expired and will be refreshed.
+2026-12-21T01:10:16+0000 DEBUG fivenines-probe: has expired and will be refreshed.
+2026-12-21T01:10:16+0000 DEBUG deadprobe: has expired and will be refreshed.
+2026-12-21T01:10:16+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:10:16+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:16+0000 DEBUG reviving: 'amazonlinux' can be revived - repomd matches.
+2026-12-21T01:10:17+0000 DEBUG amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+2026-12-21T01:10:17+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:10:17+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:17+0000 DEBUG reviving: 'fivenines-probe' can be revived - repomd matches.
+2026-12-21T01:10:17+0000 DEBUG fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+2026-12-21T01:10:17+0000 DEBUG repo: downloading from remote: deadprobe
+2026-12-21T01:10:17+0000 DEBUG Failed to retrieve a default SELinux context
+2026-12-21T01:10:17+0000 DEBUG Failed to open a SELinux labeling handle: No such file or directory
+2026-12-21T01:10:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 151.101.22.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml).
+2026-12-21T01:10:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 151.101.22.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml).
+2026-12-21T01:10:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 151.101.22.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml).
+2026-12-21T01:10:17+0000 DEBUG error: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 151.101.22.132) (https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml).
+2026-12-21T01:10:17+0000 WARNING Errors during downloading metadata for repository 'deadprobe':
+  - Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 151.101.22.132)
+2026-12-21T01:10:17+0000 WARNING Error: Failed to download metadata for repo 'deadprobe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried
+2026-12-21T01:10:17+0000 WARNING Ignoring repositories: deadprobe
+2026-12-21T01:10:17+0000 DDEBUG timer: sack setup: 788 ms
+2026-12-21T01:10:17+0000 DEBUG User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+2026-12-21T01:10:17+0000 DEBUG Excludes from versionlock plugin were not applied
+2026-12-21T01:10:17+0000 INFO Metadata cache created.
+2026-12-21T01:10:17+0000 DDEBUG Cleaning up.

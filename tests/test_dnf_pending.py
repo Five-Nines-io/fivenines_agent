@@ -1,0 +1,887 @@
+"""Unit tests for dnf_state's step 2 (DNF.5): `upgrade` and `policy`.
+
+The end-to-end payloads are pinned by tests/test_rpm_pending_contract.py,
+which replays recorded dnf output through the reader; these tests cover each
+rule and failure path on its own.
+"""
+
+import sys
+import threading
+
+import pytest
+
+from fivenines_agent import apt_state, dnf_state
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="dnf_state reads Red Hat-family hosts"
+)
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    monkeypatch.setattr(apt_state, "_ROOT", str(tmp_path))
+    return tmp_path
+
+
+class Reader:
+    """A _Reader answering by argv: a (rc, stdout, stderr) tuple or an
+    exception; anything else fails (command_failed)."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    def run(self, argv, pending=False):
+        key = " ".join(argv)
+        self.calls.append((key, pending))
+        answer = self.answers.get(key, dnf_state.DnfStateError("command_failed"))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def argvs(version, cache_dir="/var/cache/dnf"):
+    return {
+        k: " ".join(v) for k, v in dnf_state._step2_argvs(version, cache_dir).items()
+    }
+
+
+def repo(repo_id="r", source="https://h.example/r/", loaded=True):
+    r = dnf_state._Repo(repo_id, "R")
+    r.baseurls = [source]
+    r.loaded = loaded
+    r.has_metadata = loaded
+    return r
+
+
+def key(repo_id="r", source="https://h.example/r/"):
+    return dnf_state.repository_key(repo_id, source)
+
+
+def state(packages, repos=None, main=None, repo_options=None):
+    s = dnf_state._State()
+    s.repos = [repo()] if repos is None else repos
+    options = repo_options or {r.id: {} for r in s.repos}
+    s.config = dnf_state._Config(main or {}, options, {}, True)
+    s.packages = packages
+    return s
+
+
+PACKAGES = [
+    ("a", "x86_64", "1.0-1", 100),
+    ("a", "x86_64", "1.1-1", 200),
+    ("b", "noarch", "2:3.0-1", 50),
+    ("c", "x86_64", "1.0-1", 10),
+    ("extra", "noarch", "1.0-1", 10),
+    ("held", "noarch", "1.0-1", 10),
+    ("gpg-pubkey", "(none)", "abc-def", 1),
+]
+
+CHECK_UPDATE = "\n" "a.x86_64      1.2-1      r\n" "b.noarch      2:3.1-1    r\n"
+UPDATEINFO = (
+    "RLSA-1  Important/Sec. a-1.2-1.x86_64\n"
+    "RLBA-1  bugfix         a-1.2-1.x86_64\n"
+    "RLEA-1  enhancement    b-2:3.1-1.noarch\n"
+)
+EXTRAS = "Extra Packages\nextra.noarch  1.0-1  @System\nheld.noarch  1.0-1  @System\n"
+LIFTED = CHECK_UPDATE + "held.noarch   2.0-1      r\n"
+UPDATEINFO_LIFTED = UPDATEINFO + "RLSA-2  Low/Sec.  held-2.0-1.noarch\n"
+
+
+def dnf4_answers(**changes):
+    a = argvs(4)
+    answers = {
+        a["upgrade"]: (100, CHECK_UPDATE, ""),
+        a["advisories"]: (0, UPDATEINFO, ""),
+        a["extras"]: (0, EXTRAS, ""),
+        a["upgrade_lifted"]: (100, LIFTED, ""),
+        a["advisories_lifted"]: (0, UPDATEINFO_LIFTED, ""),
+    }
+    for name, answer in changes.items():
+        answers[a[name]] = answer
+    return answers
+
+
+EXCLUDED = [{"pattern": "held", "kind": "versionlock", "key": None}]
+
+
+def locked(root, names=("held",)):
+    """dnf 4's version lock naming names."""
+    conf = root / "etc/dnf/plugins"
+    conf.mkdir(parents=True, exist_ok=True)
+    (conf / "versionlock.conf").write_text("[main]\nenabled=1\n")
+    (conf / "versionlock.list").write_text("".join(f"{n}-0:1.0-1.*\n" for n in names))
+
+
+# --- gate ---------------------------------------------------------------------
+
+
+def test_pending_requested():
+    assert dnf_state.pending_requested({"dnf_pending": True})
+    assert not dnf_state.pending_requested({"dnf_pending": False})
+    assert not dnf_state.pending_requested({"dnf": True})
+    assert not dnf_state.pending_requested(None)
+
+
+# --- parsers ------------------------------------------------------------------
+
+
+def test_parse_check_update():
+    rows, obsoleting = dnf_state.parse_check_update(CHECK_UPDATE)
+    assert rows == [("a", "x86_64", "1.2-1", "r"), ("b", "noarch", "2:3.1-1", "r")]
+    assert obsoleting is False
+    assert dnf_state.parse_check_update("") == ([], False)
+
+
+def test_parse_check_update_joins_a_wrapped_row():
+    text = "\nsome-very-long-name.noarch\n    1.0-1    repo\nx.noarch 1 r\n"
+    rows, _ = dnf_state.parse_check_update(text)
+    assert rows == [
+        ("some-very-long-name", "noarch", "1.0-1", "repo"),
+        ("x", "noarch", "1", "r"),
+    ]
+
+
+def test_parse_check_update_obsoleting_block():
+    text = (
+        "a.noarch 2-1 r\n"
+        "Obsoleting Packages\n"
+        "new.noarch    1.0-1   r\n"
+        "    old.noarch    1.0-1   @System\n"
+    )
+    assert dnf_state.parse_check_update(text) == ([("a", "noarch", "2-1", "r")], True)
+    assert dnf_state.parse_check_update("Obsoleting Packages\n\n") == ([], False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a.noarch 1 r extra\n",
+        "a.noarch 1\n",
+        "a.noarch\n\n1 r\n",
+        "noarch 1 r\n",
+        ".noarch 1 r\n",
+        "a. 1 r\n",
+    ],
+)
+def test_parse_check_update_refuses_what_it_does_not_know(text):
+    assert dnf_state.parse_check_update(text) is None
+
+
+def test_parse_extras_dnf4():
+    assert dnf_state.parse_extras_dnf4(EXTRAS) == {
+        ("extra", "noarch"): {"1.0-1"},
+        ("held", "noarch"): {"1.0-1"},
+    }
+    assert dnf_state.parse_extras_dnf4("") == {}
+    assert dnf_state.parse_extras_dnf4("Extra Packages\n") == {}
+    two = "Extra Packages\nk.x 1 @System\nk.x 2 @System\n"
+    assert dnf_state.parse_extras_dnf4(two) == {("k", "x"): {"1", "2"}}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "k.x 1 @System\n",
+        "Extra Packages\nk.x 1\n",
+        "Extra Packages\nx 1 @System\n",
+    ],
+)
+def test_parse_extras_dnf4_refuses(text):
+    assert dnf_state.parse_extras_dnf4(text) is None
+
+
+def test_dnf5_json_reads():
+    upgrades = (
+        '{"upgrades":[{"name":"a","arch":"x86_64","evr":"1.2-1","repository":"r"},'
+        '{"name":"b","arch":"noarch","evr":"2:3-1"}]}'
+    )
+    assert dnf_state.parse_check_upgrade(upgrades) == [
+        ("a", "x86_64", "1.2-1", "r"),
+        ("b", "noarch", "2:3-1", ""),
+    ]
+    assert dnf_state.parse_check_upgrade("{}") == []
+    extras = '{"extra_packages":[{"name":"e","arch":"noarch","evr":"1-1","repository":"<unknown>"}]}'
+    assert dnf_state.parse_extras_dnf5(extras) == {("e", "noarch"): {"1-1"}}
+    assert dnf_state.parse_extras_dnf5("{}") == {}
+    assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages":[{"name":"n"}]}')
+    assert dnf_state.parse_obsoletes_dnf5("{}") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[]",
+        '{"upgrades": {}}',
+        '{"upgrades": ["a"]}',
+        '{"upgrades": [{"name": "a", "arch": "x"}]}',
+        '{"upgrades": [{"name": "", "arch": "x", "evr": "1"}]}',
+    ],
+)
+def test_dnf5_json_reads_refuse(text):
+    assert dnf_state.parse_check_upgrade(text) is None
+    key_text = text.replace("upgrades", "extra_packages")
+    assert dnf_state.parse_extras_dnf5(key_text) is None
+
+
+def test_parse_obsoletes_dnf5_refuses():
+    assert dnf_state.parse_obsoletes_dnf5("x") is None
+    assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages": 1}') is None
+
+
+def test_split_nevra():
+    assert dnf_state._split_nevra("a-b-1.0-1.el9.x86_64") == ("a-b", "x86_64")
+    assert dnf_state._split_nevra("a-2:1.0-1.noarch") == ("a", "noarch")
+    assert dnf_state._split_nevra("a-1.0-1") is None
+    assert dnf_state._split_nevra("nodot") is None
+    assert dnf_state._split_nevra("a-1.noarch") is None
+    assert dnf_state._split_nevra("-1-1.noarch") is None
+
+
+@pytest.mark.parametrize(
+    "value,severity",
+    [
+        ("", None),
+        ("None", None),
+        ("none", None),
+        ("Unknown", None),
+        (None, None),
+        ("Important", "Important"),
+        (" Low ", "Low"),
+        ("x" * 100, "x" * dnf_state.NAME_MAX),
+    ],
+)
+def test_severity(value, severity):
+    assert dnf_state._severity(value) == severity
+
+
+def test_advisory_type():
+    assert dnf_state._advisory_type("Security") == "security"
+    assert dnf_state._advisory_type("newpackage") == "newpackage"
+    assert dnf_state._advisory_type("unspecified") == "unspecified"
+    assert dnf_state._advisory_type(3) is None
+
+
+def test_parse_updateinfo():
+    text = (
+        "\n"
+        "A-1  Important/Sec. a-1.0-1.x86_64\n"
+        "A-2  Unknown/Sec.   a-1.0-1.x86_64\n"
+        "A-3  bugfix         a-1.0-1.x86_64\n"
+        "A-4  enhancement    a-1.0-1.x86_64\n"
+        "A-5  newpackage     a-1.0-1.x86_64\n"
+        "A-6  other          a-1.0-1.x86_64\n"
+    )
+    rows = dnf_state.parse_updateinfo(text)
+    package = ("a", "x86_64")
+    assert rows == [
+        (package, {"id": "A-1", "type": "security", "severity": "Important"}),
+        (package, {"id": "A-2", "type": "security", "severity": None}),
+        (package, {"id": "A-3", "type": "bugfix", "severity": None}),
+        (package, {"id": "A-4", "type": "enhancement", "severity": None}),
+        (package, {"id": "A-5", "type": "newpackage", "severity": None}),
+        (package, {"id": "A-6", "type": "other", "severity": None}),
+    ]
+    assert dnf_state.parse_updateinfo("A-1 bugfix\n") is None
+    assert dnf_state.parse_updateinfo("A-1 bugfix nonevra\n") is None
+
+
+def test_parse_advisories_dnf5():
+    text = (
+        '[{"name":"F-1","type":"security","severity":"Important","nevra":"a-1-1.x86_64"},'
+        '{"name":"F-2","type":"unspecified","severity":"None","nevra":"a-1-1.x86_64"},'
+        '{"name":"F-3","type":"bugfix","severity":"","nevra":"a-1-1.x86_64"}]'
+    )
+    package = ("a", "x86_64")
+    assert dnf_state.parse_advisories_dnf5(text) == [
+        (package, {"id": "F-1", "type": "security", "severity": "Important"}),
+        (package, {"id": "F-2", "type": "unspecified", "severity": None}),
+        (package, {"id": "F-3", "type": "bugfix", "severity": None}),
+    ]
+    assert dnf_state.parse_advisories_dnf5("[]") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x",
+        "{}",
+        "[1]",
+        '[{"nevra": "a-1-1.x"}]',
+        '[{"name": "", "nevra": "a-1-1.x"}]',
+        '[{"name": "F", "nevra": 3}]',
+        '[{"name": "F", "nevra": "bad"}]',
+    ],
+)
+def test_parse_advisories_dnf5_refuses(text):
+    assert dnf_state.parse_advisories_dnf5(text) is None
+
+
+def test_by_package_orders_and_dedups():
+    package = ("a", "x")
+
+    def adv(ident, severity):
+        return (package, {"id": ident, "type": "security", "severity": severity})
+
+    table = dnf_state._by_package(
+        [
+            adv("B", "Low"),
+            adv("A", "low"),
+            adv("C", "Medium"),
+            adv("D", "critical"),
+            adv("B", "Important"),
+            adv("B", "Low"),
+            adv("E", None),
+        ]
+    )
+    assert [(a["id"], a["severity"]) for a in table[package]] == [
+        ("D", "critical"),
+        ("B", "Important"),
+        ("C", "Medium"),
+        ("A", "low"),
+        ("E", None),
+    ]
+
+
+def test_severity_rank():
+    assert dnf_state._severity_rank("MODERATE") == dnf_state._severity_rank("Medium")
+    assert dnf_state._severity_rank(None) == 0
+    assert dnf_state._severity_rank("weird") == 0
+
+
+# --- withheld_by (E34) --------------------------------------------------------
+
+
+def test_spec_forms():
+    assert dnf_state._spec_forms("a", "noarch", "2:1.0-1") == {
+        "a",
+        "a.noarch",
+        "a-1.0",
+        "a-2:1.0",
+        "a-1.0-1",
+        "a-2:1.0-1",
+        "a-1.0-1.noarch",
+        "a-2:1.0-1.noarch",
+    }
+    assert "a-1.0-1.x" in dnf_state._spec_forms("a", "x", "1.0-1")
+
+
+@pytest.mark.parametrize(
+    "rows,kind",
+    [
+        ([("exclude", "", "a*")], "exclude"),
+        ([("exclude", "k", "a.noarch")], "exclude"),
+        ([("exclude", "other", "a")], "unknown"),
+        ([("versionlock", "", "a")], "versionlock"),
+        ([("exclude", "", "a-2:1.0*"), ("versionlock", "", "a")], "unknown"),
+        ([("exclude", "", "b")], "unknown"),
+        ([], "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_withheld_by(rows, kind):
+    assert dnf_state.withheld_by("a", "noarch", "2:1.0-1", "k", rows) == kind
+
+
+def test_matches_exclusion():
+    rows = [("versionlock", "", "a"), ("exclude", "k", "b-1.0-1")]
+    assert dnf_state._matches_exclusion("a", "x", ["1-1"], rows)
+    assert dnf_state._matches_exclusion("b", "x", ["2-1", "1.0-1"], rows)
+    assert not dnf_state._matches_exclusion("c", "x", ["1-1"], rows)
+
+
+def test_newest_installed_ties_take_the_larger_string():
+    assert dnf_state._newest_installed([("1-1", 5), ("2-1", 4)]) == "1-1"
+    assert dnf_state._newest_installed([("1-1", 5), ("2-1", 5)]) == "2-1"
+
+
+# --- read_pending (dnf 4) -----------------------------------------------------
+
+
+def test_read_pending_dnf4(root):
+    locked(root)
+    reader = Reader(dnf4_answers())
+    s = state(PACKAGES)
+    pending = dnf_state.read_pending(reader, 4, s, EXCLUDED)
+    assert all(p for _k, p in reader.calls)
+    a = argvs(4)
+    assert [k for k, _p in reader.calls] == [
+        a["upgrade"],
+        a["advisories"],
+        a["extras"],
+        a["upgrade_lifted"],
+        a["advisories_lifted"],
+    ]
+    k = key()
+    assert pending.upgrade == {
+        "complete": True,
+        "install": [
+            {
+                "name": "a",
+                "arch": "x86_64",
+                "from": "1.1-1",
+                "to": "1.2-1",
+                "key": k,
+                "advisories": [
+                    {"id": "RLSA-1", "type": "security", "severity": "Important"},
+                    {"id": "RLBA-1", "type": "bugfix", "severity": None},
+                ],
+            },
+            {
+                "name": "b",
+                "arch": "noarch",
+                "from": "2:3.0-1",
+                "to": "2:3.1-1",
+                "key": k,
+                "advisories": [
+                    {"id": "RLEA-1", "type": "enhancement", "severity": None}
+                ],
+            },
+        ],
+        "excluded": [
+            {
+                "name": "held",
+                "arch": "noarch",
+                "from": "1.0-1",
+                "to": "2.0-1",
+                "key": k,
+                "advisories": [{"id": "RLSA-2", "type": "security", "severity": "Low"}],
+                "withheld_by": "versionlock",
+            }
+        ],
+        "truncated": {"install": False, "excluded": False, "advisories": False},
+    }
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert pending.policy["complete"] is True
+    assert pending.policy["truncated"] is False
+    assert "gpg-pubkey" not in rows
+    assert rows["a"] == {
+        "name": "a",
+        "arch": "x86_64",
+        "installed": "1.1-1",
+        "candidate": "1.2-1",
+        "versions": [],
+        "installed_all": ["1.0-1", "1.1-1"],
+        "no_repository": False,
+    }
+    # Offered by a repository, nothing newer: its candidate is itself.
+    assert rows["c"]["candidate"] == "1.0-1"
+    assert rows["c"]["no_repository"] is False
+    # Extra: no candidate, no repository.
+    assert rows["extra"]["candidate"] is None
+    assert rows["extra"]["no_repository"] is True
+    # Extra but locked (dnf5 lists a locked package so): unknown.
+    assert rows["held"]["candidate"] is None
+    assert rows["held"]["no_repository"] is None
+    assert "installed_all" not in rows["c"]
+
+
+def test_read_pending_without_excludes_runs_no_lifted_read(root):
+    reader = Reader(dnf4_answers())
+    pending = dnf_state.read_pending(reader, 4, state(PACKAGES), [])
+    assert pending.upgrade["excluded"] == []
+    assert len(reader.calls) == 3
+    reader = Reader(dnf4_answers())
+    pending = dnf_state.read_pending(reader, 4, state(PACKAGES), None)
+    assert pending.upgrade["excluded"] is None
+    assert len(reader.calls) == 3
+    # install and complete are untouched by an unknown exclude list (R3).
+    assert pending.upgrade["complete"] is True
+    assert [r["name"] for r in pending.upgrade["install"]] == ["a", "b"]
+
+
+def test_read_pending_unknown_exclusions_make_every_extra_unknown(root):
+    s = state(PACKAGES, main={"exclude": "x=y"})
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, None)
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["extra"]["no_repository"] is None
+    assert rows["c"]["no_repository"] is False
+
+
+def test_lifted_read_failures(root):
+    locked(root)
+    answers = dnf4_answers(upgrade_lifted=(1, "", "boom"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert pending.upgrade["excluded"] is None
+    assert pending.upgrade["complete"] is True
+    answers = dnf4_answers(advisories_lifted=(1, "", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert pending.upgrade["excluded"][0]["advisories"] is None
+    assert pending.upgrade["install"][0]["advisories"] is not None
+    # A lifted read writing on stderr: incomplete.
+    answers = dnf4_answers(upgrade_lifted=(100, LIFTED, "warning\n"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert pending.upgrade["complete"] is False
+    answers = dnf4_answers(advisories_lifted=(0, UPDATEINFO_LIFTED, "w\n"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert pending.upgrade["complete"] is False
+
+
+def test_plain_advisories_failing_alone(root):
+    answers = dnf4_answers(advisories=(1, "", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert [r["advisories"] for r in pending.upgrade["install"]] == [None, None]
+    assert pending.upgrade["complete"] is True
+    answers = dnf4_answers(advisories=(0, "garbage\n", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.upgrade["install"][0]["advisories"] is None
+    answers = dnf4_answers(advisories=(0, UPDATEINFO, "noise\n"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.upgrade["complete"] is False
+
+
+def test_obsoleting_or_noise_makes_upgrade_incomplete(root):
+    obsoleting = CHECK_UPDATE + "Obsoleting Packages\nn.x 1 r\n    o.x 1 @System\n"
+    answers = dnf4_answers(upgrade=(100, obsoleting, ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.upgrade["complete"] is False
+    assert len(pending.upgrade["install"]) == 2
+    # R5: an incomplete plain read gives no installed version as candidate.
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["c"]["candidate"] is None
+    assert rows["a"]["candidate"] == "1.2-1"
+    answers = dnf4_answers(upgrade=(100, CHECK_UPDATE, "Something\n"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.upgrade["complete"] is False
+
+
+def test_skipped_repositories_make_both_incomplete(root):
+    s = state(PACKAGES, repos=[repo(), repo("dead", loaded=False)])
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, [])
+    assert pending.upgrade["complete"] is False
+    assert pending.policy["complete"] is False
+    assert all("no_repository" not in r for r in pending.policy["rows"])
+    for flag in ("unknown_stderr", "unread_files"):
+        s = state(PACKAGES)
+        setattr(s, flag, True)
+        pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, [])
+        assert pending.upgrade["complete"] is False
+
+
+def test_check_update_failing_nulls_upgrade_and_every_candidate(root):
+    for answer in [
+        (1, "", "Error"),
+        (0, "a.x 1\n", ""),
+        dnf_state.DnfStateError("timeout"),
+    ]:
+        answers = dnf4_answers(upgrade=answer)
+        reader = Reader(answers)
+        pending = dnf_state.read_pending(reader, 4, state(PACKAGES), EXCLUDED)
+        assert pending.upgrade is None
+        assert {r["candidate"] for r in pending.policy["rows"]} == {None}
+        # No advisory or lifted read for an upgrade section not read.
+        assert [k for k, _ in reader.calls] == [argvs(4)["upgrade"], argvs(4)["extras"]]
+
+
+def test_check_update_with_nothing_to_install(root):
+    answers = dnf4_answers(upgrade=(0, "", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.upgrade["install"] == []
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["a"]["candidate"] == "1.1-1"
+
+
+def test_extras_failures(root):
+    for answer in [(1, "", "Error: other"), (0, "junk\n", "")]:
+        pending = dnf_state.read_pending(
+            Reader(dnf4_answers(extras=answer)), 4, state(PACKAGES), []
+        )
+        assert pending.policy["complete"] is False
+        rows = {r["name"]: r for r in pending.policy["rows"]}
+        assert "no_repository" not in rows["c"]
+        assert rows["c"]["candidate"] is None
+        assert rows["a"]["candidate"] == "1.2-1"
+    pending = dnf_state.read_pending(
+        Reader(dnf4_answers(extras=(0, EXTRAS, "noise\n"))), 4, state(PACKAGES), []
+    )
+    assert pending.policy["complete"] is False
+
+
+def test_dnf4_extras_with_none(root):
+    answers = dnf4_answers(extras=(1, "", dnf_state._NO_MATCH + "\n"))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    assert pending.policy["complete"] is True
+    assert {r["no_repository"] for r in pending.policy["rows"]} == {False}
+
+
+def test_no_rpm_read_nulls_both(root):
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, state(None), [])
+    assert pending.upgrade is None and pending.policy is None
+
+
+def test_an_upgrade_of_a_package_not_installed(root):
+    answers = dnf4_answers(upgrade=(100, "new.noarch 1-1 elsewhere\n", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    row = pending.upgrade["install"][0]
+    assert row["from"] is None and row["key"] is None
+
+
+def test_caps(root, monkeypatch):
+    locked(root)
+    monkeypatch.setattr(dnf_state, "MAX_UPGRADE", 1)
+    monkeypatch.setattr(dnf_state, "MAX_POLICY", 2)
+    monkeypatch.setattr(dnf_state, "MAX_ADVISORIES", 1)
+    lifted = LIFTED + "c.x86_64 2-1 r\n"
+    answers = dnf4_answers(upgrade_lifted=(100, lifted, ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert len(pending.upgrade["install"]) == 1
+    assert len(pending.upgrade["excluded"]) == 1
+    assert pending.upgrade["truncated"] == {
+        "install": True,
+        "excluded": True,
+        "advisories": True,
+    }
+    assert len(pending.upgrade["install"][0]["advisories"]) == 1
+    assert len(pending.policy["rows"]) == 2
+    assert pending.policy["truncated"] is True
+
+
+def test_advisories_cut_on_an_excluded_row_alone(root, monkeypatch):
+    locked(root)
+    monkeypatch.setattr(dnf_state, "MAX_ADVISORIES", 1)
+    lifted_info = UPDATEINFO_LIFTED + "RLSA-3  Low/Sec.  held-2.0-1.noarch\n"
+    answers = dnf4_answers(
+        advisories=(0, "", ""), advisories_lifted=(0, lifted_info, "")
+    )
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    assert pending.upgrade["truncated"]["advisories"] is True
+
+
+def test_repository_exclude_names_its_repository(root):
+    repos = [repo(), repo("other", "https://o.example/")]
+    options = {"r": {"exclude": "held"}, "other": {}}
+    s = state(PACKAGES, repos=repos, repo_options=options)
+    excluded = [{"pattern": "held", "kind": "exclude", "key": key()}]
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, excluded)
+    assert pending.upgrade["excluded"][0]["withheld_by"] == "exclude"
+
+
+# --- read_pending (dnf5) ------------------------------------------------------
+
+CACHE5 = "/var/cache/libdnf5"
+
+
+def dnf5_answers(**changes):
+    a = argvs(5, CACHE5)
+    upgrades = (
+        '{"upgrades":[{"name":"a","arch":"x86_64","evr":"1.2-1","repository":"r"}]}'
+    )
+    answers = {
+        a["upgrade"]: (0, upgrades, ""),
+        a["obsoletes"]: (0, "{}", ""),
+        a["advisories"]: (
+            0,
+            '[{"name":"F","type":"security","severity":"Low","nevra":"a-1.2-1.x86_64"}]',
+            "",
+        ),
+        a["extras"]: (
+            0,
+            '{"extra_packages":[{"name":"held","arch":"noarch","evr":"1.0-1"}]}',
+            "",
+        ),
+        a["upgrade_lifted"]: (
+            0,
+            upgrades[:-2]
+            + ',{"name":"held","arch":"noarch","evr":"2.0-1","repository":"r"}]}',
+            "",
+        ),
+        a["advisories_lifted"]: (0, "[]", ""),
+    }
+    for name, answer in changes.items():
+        answers[a[name]] = answer
+    return answers
+
+
+def dnf5_state(root):
+    (root / "etc/dnf").mkdir(parents=True, exist_ok=True)
+    (root / "etc/dnf/versionlock.toml").write_text(
+        'version = "1.0"\n[[packages]]\nname = "held"\n'
+    )
+    s = state(PACKAGES)
+    s.config.main["system_cachedir"] = CACHE5
+    return s
+
+
+def test_read_pending_dnf5(root):
+    reader = Reader(dnf5_answers())
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), EXCLUDED)
+    a = argvs(5, CACHE5)
+    assert [k for k, _ in reader.calls] == [
+        a["upgrade"],
+        a["obsoletes"],
+        a["advisories"],
+        a["extras"],
+        a["upgrade_lifted"],
+        a["advisories_lifted"],
+    ]
+    assert "--setopt=cachedir=/var/cache/libdnf5" in a["upgrade"]
+    assert "--setopt=disable_excludes=*" in a["upgrade_lifted"].split()
+    assert pending.upgrade["complete"] is True
+    assert pending.upgrade["install"][0]["advisories"] == [
+        {"id": "F", "type": "security", "severity": "Low"}
+    ]
+    assert pending.upgrade["excluded"][0]["withheld_by"] == "versionlock"
+    assert pending.upgrade["excluded"][0]["advisories"] == []
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["held"]["no_repository"] is None
+    assert rows["held"]["candidate"] is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (0, '{"obsoleting_packages":[{"name":"n"}]}', ""),
+        (1, "", ""),
+        (0, "garbage", ""),
+        (0, "{}", "noise\n"),
+    ],
+)
+def test_dnf5_obsoletes_make_upgrade_incomplete(root, answer):
+    reader = Reader(dnf5_answers(obsoletes=answer))
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    assert pending.upgrade["complete"] is False
+    assert len(pending.upgrade["install"]) == 1
+
+
+def test_dnf5_check_upgrade_needs_exit_0(root):
+    reader = Reader(dnf5_answers(upgrade=(100, "{}", "")))
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    assert pending.upgrade is None
+    # No obsoletes read for an upgrade section not read.
+    assert argvs(5, CACHE5)["obsoletes"] not in [k for k, _ in reader.calls]
+
+
+def test_dnf5_extras_answer_needs_exit_0(root):
+    reader = Reader(dnf5_answers(extras=(1, "", dnf_state._NO_MATCH)))
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    assert pending.policy["complete"] is False
+
+
+# --- the step 2 command runner -------------------------------------------------
+
+
+def test_run_step2_logs_a_failure_once(monkeypatch):
+    lines = []
+    monkeypatch.setattr(dnf_state, "log", lambda m, level: lines.append((m, level)))
+    reader = Reader({"x": (1, "", "")})
+    assert dnf_state._run_step2(reader, ["x"], "label").stdout is None
+    assert dnf_state._run_step2(reader, ["x"], "label").stdout is None
+    assert lines == [
+        ("dnf_state: label not read: exit status 1", "error"),
+        ("dnf_state: label not read: exit status 1", "debug"),
+    ]
+    reader.answers["x"] = dnf_state.DnfStateError("timeout")
+    dnf_state._run_step2(reader, ["x"], "label")
+    assert lines[-1] == ("dnf_state: label not read: timeout", "error")
+    reader.answers["x"] = (0, "out", "")
+    answer = dnf_state._run_step2(reader, ["x"], "label")
+    assert (answer.stdout, answer.stderr) == ("out", False)
+    assert "label" not in dnf_state._pending_failures
+    reader.answers["x"] = (1, "", "")
+    dnf_state._run_step2(reader, ["x"], "label")
+    assert lines[-1][1] == "error"
+    # The quiet answer, and its success clearing the register too.
+    reader.answers["x"] = (1, "", " nothing \n")
+    answer = dnf_state._run_step2(reader, ["x"], "label", quiet=(1, "nothing"))
+    assert (answer.stdout, answer.stderr) == ("", False)
+    assert "label" not in dnf_state._pending_failures
+
+
+def test_parse_failure_logs_once(monkeypatch):
+    lines = []
+    monkeypatch.setattr(dnf_state, "log", lambda m, level: lines.append(level))
+    dnf_state._parse_failure("x")
+    dnf_state._parse_failure("x")
+    assert lines == ["error", "debug"]
+
+
+def test_step2_commands_have_their_own_stall_slot(monkeypatch):
+    """A step 2 command still running holds back step 2's next commands,
+    never step 1's, and a stalled step 1 command never holds back step 2."""
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, daemon=True)
+    stuck.start()
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return dnf_state.subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(dnf_state.subprocess, "run", run)
+    reader = dnf_state._Reader()
+    monkeypatch.setattr(dnf_state, "_stalled_pending", stuck)
+    with pytest.raises(dnf_state.DnfStateError):
+        reader.run(["two"], pending=True)
+    assert reader.run(["one"]) == (0, "", "")
+    monkeypatch.setattr(dnf_state, "_stalled_pending", None)
+    monkeypatch.setattr(dnf_state, "_stalled_command", stuck)
+    with pytest.raises(dnf_state.DnfStateError):
+        reader.run(["one"])
+    assert reader.run(["two"], pending=True) == (0, "", "")
+    assert calls == [["one"], ["two"]]
+    release.set()
+    stuck.join(5)
+
+
+def test_a_stalled_step2_command_takes_the_step2_slot(monkeypatch):
+    class Stuck:
+        def is_alive(self):
+            return True
+
+    stuck = Stuck()
+
+    def bounded(fn, timeout, name=None):
+        raise dnf_state.WorkerTimeout(stuck, timeout)
+
+    monkeypatch.setattr(dnf_state, "call_bounded", bounded)
+    with pytest.raises(dnf_state.DnfStateError):
+        dnf_state._Reader().run(["x"], pending=True)
+    assert dnf_state._stalled_pending is stuck
+    assert dnf_state._stalled_command is None
+
+
+def test_survivor_reads_medium_as_moderate_whatever_the_case():
+    """R7: dnf5's Medium ranks as Moderate, any case; above Low, under
+    Important; ties go to the lowest id."""
+    pick = dnf_state._survivor
+    low = {"id": "A", "type": "bugfix", "severity": "Low"}
+    medium = {"id": "B", "type": "bugfix", "severity": "MEDIUM"}
+    moderate = {"id": "C", "type": "bugfix", "severity": "moderate"}
+    important = {"id": "D", "type": "security", "severity": "important"}
+    assert pick([low, medium]) == medium
+    assert pick([moderate, medium]) == medium
+    assert pick([medium, important]) == important
+    assert pick([{"id": "E", "severity": None}, low]) == low
+
+
+def test_fit_budget_reads_the_budget_at_the_call(monkeypatch):
+    payload = {"policy": {"rows": [{"name": "a", "arch": "x"}], "truncated": False}}
+    monkeypatch.setattr(dnf_state, "BODY_BUDGET_BYTES", 1)
+    dnf_state.fit_budget(payload)
+    assert payload["policy"] == {"rows": [], "truncated": True}
+
+
+def test_an_unknown_extras_row_has_no_candidate_even_when_offered():
+    """Ruling 3: a row `list --extras` lists that a step 1 pattern matches
+    reads no_repository null AND candidate null, whatever the plain read
+    offers (outputs from two moments can disagree)."""
+    installed = {("p", "noarch"): [("1.0-1", 1)]}
+    rows = [("p", "noarch", "2.0-1", "r")]
+    extras = {("p", "noarch"): {"1.0-1"}}
+    locked = [("versionlock", "", "p")]
+    policy = dnf_state._policy(installed, rows, True, extras, False, True, locked)
+    assert policy["rows"] == [
+        {
+            "name": "p",
+            "arch": "noarch",
+            "installed": "1.0-1",
+            "candidate": None,
+            "versions": [],
+            "no_repository": None,
+        }
+    ]
+    # No pattern matches: the offer stands, and the row reads extra.
+    policy = dnf_state._policy(installed, rows, True, extras, False, True, [])
+    assert policy["rows"][0]["candidate"] == "2.0-1"
+    assert policy["rows"][0]["no_repository"] is True

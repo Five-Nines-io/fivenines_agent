@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import fivenines_agent.apt_state as apt_state_module
+import fivenines_agent.dnf_state as dnf_state_module
 import fivenines_agent.dns_resolver as dns_resolver_module
 import fivenines_agent.docker as docker_module
 import fivenines_agent.fail2ban as fail2ban_module
@@ -70,6 +71,11 @@ def _reset_process_caches():
     apt_state_module._stalled_command = None
     apt_state_module._stalled_fetches = {}
     apt_state_module._pending_failures = {}
+    # dnf_state's abandoned commands (step 1's and step 2's) and its log-once
+    # register of step 2 failures.
+    dnf_state_module._stalled_command = None
+    dnf_state_module._stalled_pending = None
+    dnf_state_module._pending_failures = {}
     yield
 
 

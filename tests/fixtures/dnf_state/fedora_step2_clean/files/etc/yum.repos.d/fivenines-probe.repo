@@ -1,0 +1,5 @@
+[fivenines-probe]
+name=Probe local repository
+baseurl=file:///srv/probe-repo/
+enabled=1
+gpgcheck=0

@@ -1,0 +1,296 @@
+2026-12-21T01:09:47+0000 [9] INFO --- DNF5 launched with arguments: "dnf5 -y install util-linux shadow-utils findutils procps-ng" ---
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:09:47+0000 [9] TRACE countme: no event for repo "fedora": budget to spend: 3
+2026-12-21T01:09:47+0000 [9] TRACE countme: no event for repo "updates": budget to spend: 1
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: https://mirrors.fedoraproject.org/metalink?repo=updates-released-f45&arch=x86_64
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-45&arch=x86_64
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/repomd.xml
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: https://codecs.fedoraproject.org/openh264/45/x86_64/repodata/repomd.xml
+2026-12-21T01:09:47+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/repodata/repomd.xml
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/74389f948a006e6655b8bf9927993f015678b07101bdcfb75084100570abad98-primary.xml.zck
+
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/53c2941e980762f19839ab193510e2b79ce2c253b9a68e62df80464f0fb98ab8-comps-Everything.x86_64.xml.zst
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/190919e581498148b9ca988647506c551231d824d97cd41e0a25f1899f100a38-updateinfo.xml.zck
+
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/190919e581498148b9ca988647506c551231d824d97cd41e0a25f1899f100a38-updateinfo.xml.zck
+
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/repodata/74389f948a006e6655b8bf9927993f015678b07101bdcfb75084100570abad98-primary.xml.zck
+
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: https://codecs.fedoraproject.org/openh264/45/x86_64/repodata/a7138d9f5888170243c90a5f8c8bb71bc255893bf3c43647b6113c0d8298b72a-primary.xml.zst
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/repodata/fa58bda9e83f98087ba5eccefd429e771f9876da7c5bb61917a800de5c79fa53-primary.xml.zck
+2026-12-21T01:09:48+0000 [9] TRACE Cache file "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/solv/fedora-cisco-openh264.solv" not found
+
+2026-12-21T01:09:48+0000 [9] TRACE Writing primary cache for repo "fedora-cisco-openh264" to "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/solv/fedora-cisco-openh264.solv.i0JfAJ" (checksum: 0x8c50aca5cef603e3d7eb18c3e5e7b4a190dae18629e6ecc3f0b6db2fd9c54146)
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/repodata/33b08445a1beb3712913d91fa00042d3a60b678be68f8e68cc2587bbb6b35d06-comps-Everything.x86_64.xml.zst
+2026-12-21T01:09:48+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/repodata/fa58bda9e83f98087ba5eccefd429e771f9876da7c5bb61917a800de5c79fa53-primary.xml.zck
+
+2026-12-21T01:09:48+0000 [9] TRACE Cache file "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates.solv" not found
+2026-12-21T01:09:49+0000 [9] TRACE Writing primary cache for repo "updates" to "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates.solv.91jaBs" (checksum: 0xd40ae8ff2bbe46fa54c7e5f7a2de358836bebedce60f40fc81bdf18aa4e543dd)
+2026-12-21T01:09:49+0000 [9] TRACE Cache file "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-updateinfo.solvx" not found
+2026-12-21T01:09:49+0000 [9] TRACE Writing updateinfo extension cache for repo "updates" to "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-updateinfo.solvx.jrz9SW"
+2026-12-21T01:09:50+0000 [9] TRACE Cache file "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-group.solvx" not found
+2026-12-21T01:09:50+0000 [9] TRACE Writing group extension cache for repo "updates" to "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates-group.solvx.El1ici"
+2026-12-21T01:09:50+0000 [9] TRACE Cache file "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora.solv" not found
+2026-12-21T01:09:51+0000 [9] TRACE Writing primary cache for repo "fedora" to "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora.solv.DqCntN" (checksum: 0x1452154d2bb53809a337b047f4cf1e5e2b61ed373d299659eb1f1c50a2903d11)
+2026-12-21T01:09:52+0000 [9] TRACE Cache file "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora-group.solvx" not found
+2026-12-21T01:09:52+0000 [9] TRACE Writing group extension cache for repo "fedora" to "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora-group.solvx.CL0dvw"
+2026-12-21T01:09:52+0000 [9] TRACE Writing primary cache for repo "updates" to "/var/cache/libdnf5/updates-6f655cd2c39e9765/solv/updates.solv.sqHWEN" (checksum: 0xd40ae8ff2bbe46fa54c7e5f7a2de358836bebedce60f40fc81bdf18aa4e543dd)
+2026-12-21T01:09:52+0000 [9] TRACE Writing primary cache for repo "fedora-cisco-openh264" to "/var/cache/libdnf5/fedora-cisco-openh264-d09b4175dbdf690d/solv/fedora-cisco-openh264.solv.0NA2YY" (checksum: 0x8c50aca5cef603e3d7eb18c3e5e7b4a190dae18629e6ecc3f0b6db2fd9c54146)
+2026-12-21T01:09:52+0000 [9] TRACE Writing primary cache for repo "fedora" to "/var/cache/libdnf5/fedora-cacf678974f18610/solv/fedora.solv.18Bh7c" (checksum: 0x1452154d2bb53809a337b047f4cf1e5e2b61ed373d299659eb1f1c50a2903d11)
+2026-12-21T01:09:53+0000 [9] WARNING Package "shadow-utils-2:4.20.0-2.fc45.x86_64" is already installed.
+2026-12-21T01:09:53+0000 [9] WARNING Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
+2026-12-21T01:09:53+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/Packages/u/util-linux-2.42.4-1.fc45.x86_64.rpm
+2026-12-21T01:09:53+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/Packages/l/libfdisk-2.42.4-1.fc45.x86_64.rpm
+2026-12-21T01:09:53+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/Packages/l/liblastlog2-2.42.4-1.fc45.x86_64.rpm
+2026-12-21T01:09:53+0000 [9] INFO [librepo] Downloading: https://mirror.cs.princeton.edu/pub/mirrors/fedora/linux/releases/45/Everything/x86_64/os/Packages/p/procps-ng-4.0.6-2.fc45.x86_64.rpm
+2026-12-21T01:09:53+0000 [9] INFO RPM callback verify start, total 4
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/liblastlog2-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/libfdisk-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/util-linux-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/procps-ng-4.0.6-2.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback verify stop, total 4
+2026-12-21T01:09:53+0000 [9] INFO RPM callback transaction start, total 4
+2026-12-21T01:09:53+0000 [9] INFO RPM callback transaction stop, total 4
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/liblastlog2-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/libfdisk-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/util-linux-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:53+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/procps-ng-4.0.6-2.fc45.x86_64.rpm"
+2026-12-21T01:09:53+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback verify start, total 4
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/liblastlog2-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/libfdisk-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/util-linux-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/procps-ng-4.0.6-2.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback verify stop, total 4
+2026-12-21T01:09:54+0000 [9] INFO RPM callback transaction start, total 4
+2026-12-21T01:09:54+0000 [9] INFO RPM callback transaction stop, total 4
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/liblastlog2-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install start "liblastlog2-0:2.42.4-1.fc45.x86_64" total 40624
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install stop "liblastlog2-0:2.42.4-1.fc45.x86_64" amount 40624 total 40624
+2026-12-21T01:09:54+0000 [9] INFO RPM callback start %post scriptlet "liblastlog2-0:2.42.4-1.fc45.x86_64"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback stop %post scriptlet "liblastlog2-0:2.42.4-1.fc45.x86_64" return code 0
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/libfdisk-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install start "libfdisk-0:2.42.4-1.fc45.x86_64" total 402684
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install stop "libfdisk-0:2.42.4-1.fc45.x86_64" amount 402684 total 402684
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/util-linux-2.42.4-1.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install start "util-linux-0:2.42.4-1.fc45.x86_64" total 3939108
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install stop "util-linux-0:2.42.4-1.fc45.x86_64" amount 3939108 total 3939108
+2026-12-21T01:09:54+0000 [9] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:54+0000 [9] INFO RPM callback start %post scriptlet "util-linux-0:2.42.4-1.fc45.x86_64"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback stop %post scriptlet "util-linux-0:2.42.4-1.fc45.x86_64" return code 0
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/procps-ng-4.0.6-2.fc45.x86_64.rpm"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install start "procps-ng-0:4.0.6-2.fc45.x86_64" total 1154248
+2026-12-21T01:09:54+0000 [9] INFO RPM callback install stop "procps-ng-0:4.0.6-2.fc45.x86_64" amount 1154248 total 1154248
+2026-12-21T01:09:54+0000 [9] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:54+0000 [9] INFO RPM callback close file
+2026-12-21T01:09:54+0000 [9] INFO RPM callback start %triggerin scriptlet "glibc-common-0:2.44-2.fc45.x86_64"
+2026-12-21T01:09:54+0000 [9] INFO RPM callback stop %triggerin scriptlet "glibc-common-0:2.44-2.fc45.x86_64" return code 0
+2026-12-21T01:09:54+0000 [9] INFO DNF5 finished
+2026-12-21T01:09:54+0000 [40] INFO --- DNF5 launched with arguments: "dnf5 -y install python3.12 python3.12-pip" ---
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:54+0000 [40] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:09:55+0000 [40] ERROR No match for argument: python3.12-pip
+2026-12-21T01:09:55+0000 [43] INFO --- DNF5 launched with arguments: "dnf5 -y install python3.11 python3.11-pip" ---
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:55+0000 [43] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:09:55+0000 [43] ERROR No match for argument: python3.11-pip
+2026-12-21T01:09:56+0000 [46] INFO --- DNF5 launched with arguments: "dnf5 -y install python3 python3-pip" ---
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Downloading: https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Downloading: https://mirrors.fedoraproject.org/metalink?repo=updates-released-f45&arch=x86_64
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Downloading: https://coresite-atl.mm.fcix.net/fedora/linux/releases/45/Everything/x86_64/os/Packages/p/python3-pip-26.1.2-5.fc45.noarch.rpm
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/Packages/p/python3-3.15.3-1.fc45.x86_64.rpm
+2026-12-21T01:09:56+0000 [46] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/Packages/p/python3-libs-3.15.3-1.fc45.x86_64.rpm
+2026-12-21T01:09:57+0000 [46] INFO [librepo] Downloading: https://coresite-atl.mm.fcix.net/fedora/linux/releases/45/Everything/x86_64/os/Packages/m/mpdecimal-4.0.1-4.fc45.x86_64.rpm
+2026-12-21T01:09:57+0000 [46] INFO [librepo] Downloading: https://coresite-atl.mm.fcix.net/fedora/linux/releases/45/Everything/x86_64/os/Packages/p/python-pip-wheel-26.1.2-5.fc45.noarch.rpm
+2026-12-21T01:09:57+0000 [46] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/Packages/e/expat-2.11.0-1.fc45.x86_64.rpm
+2026-12-21T01:09:57+0000 [46] INFO [librepo] Downloading: http://southfront.mm.fcix.net/fedora/linux/updates/45/Everything/x86_64/Packages/p/python-unversioned-command-3.15.3-1.fc45.noarch.rpm
+2026-12-21T01:09:57+0000 [46] INFO RPM callback verify start, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/expat-2.11.0-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python-pip-wheel-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/mpdecimal-4.0.1-4.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-libs-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python3-pip-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python-unversioned-command-3.15.3-1.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback verify stop, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback transaction start, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback transaction stop, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/expat-2.11.0-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python-pip-wheel-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/mpdecimal-4.0.1-4.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-libs-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python3-pip-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python-unversioned-command-3.15.3-1.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback verify start, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/expat-2.11.0-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python-pip-wheel-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/mpdecimal-4.0.1-4.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-libs-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python3-pip-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python-unversioned-command-3.15.3-1.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback verify stop, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback transaction start, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback transaction stop, total 7
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/expat-2.11.0-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install start "expat-0:2.11.0-1.fc45.x86_64" total 383748
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install stop "expat-0:2.11.0-1.fc45.x86_64" amount 383748 total 383748
+2026-12-21T01:09:57+0000 [46] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python-pip-wheel-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install start "python-pip-wheel-0:26.1.2-5.fc45.noarch" total 1306972
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install stop "python-pip-wheel-0:26.1.2-5.fc45.noarch" amount 1306972 total 1306972
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/mpdecimal-4.0.1-4.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install start "mpdecimal-0:4.0.1-4.fc45.x86_64" total 228056
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install stop "mpdecimal-0:4.0.1-4.fc45.x86_64" amount 228056 total 228056
+2026-12-21T01:09:57+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:57+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-libs-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:57+0000 [46] INFO RPM callback install start "python3-libs-0:3.15.3-1.fc45.x86_64" total 51133252
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install stop "python3-libs-0:3.15.3-1.fc45.x86_64" amount 51133252 total 51133252
+2026-12-21T01:09:58+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:58+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python3-3.15.3-1.fc45.x86_64.rpm"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install start "python3-0:3.15.3-1.fc45.x86_64" total 31168
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install stop "python3-0:3.15.3-1.fc45.x86_64" amount 31168 total 31168
+2026-12-21T01:09:58+0000 [46] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:58+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:58+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/fedora-cacf678974f18610/packages/python3-pip-26.1.2-5.fc45.noarch.rpm"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install start "python3-pip-0:26.1.2-5.fc45.noarch" total 12938000
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install stop "python3-pip-0:26.1.2-5.fc45.noarch" amount 12938000 total 12938000
+2026-12-21T01:09:58+0000 [46] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:58+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:58+0000 [46] INFO RPM callback open file "/var/cache/libdnf5/updates-6f655cd2c39e9765/packages/python-unversioned-command-3.15.3-1.fc45.noarch.rpm"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install start "python-unversioned-command-0:3.15.3-1.fc45.noarch" total 424
+2026-12-21T01:09:58+0000 [46] INFO RPM callback install stop "python-unversioned-command-0:3.15.3-1.fc45.noarch" amount 424 total 424
+2026-12-21T01:09:58+0000 [46] INFO RPM callback start %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback stop %triggerin scriptlet "filesystem-0:3.18-59.fc45.x86_64" return code 0
+2026-12-21T01:09:58+0000 [46] INFO RPM callback close file
+2026-12-21T01:09:58+0000 [46] INFO RPM callback start %triggerin scriptlet "glibc-common-0:2.44-2.fc45.x86_64"
+2026-12-21T01:09:58+0000 [46] INFO RPM callback stop %triggerin scriptlet "glibc-common-0:2.44-2.fc45.x86_64" return code 0
+2026-12-21T01:09:58+0000 [46] INFO DNF5 finished
+2026-12-21T01:09:59+0000 [74] INFO --- DNF5 launched with arguments: "dnf5 -y makecache" ---
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:09:59+0000 [74] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:09:59+0000 [74] INFO [librepo] Downloading: file:///srv/probe-repo/repodata/repomd.xml
+2026-12-21T01:09:59+0000 [74] INFO [librepo] Downloading: file:///srv/probe-repo/repodata/b63bde21f4b3bf981da2af3403e77e5e26f6fb556001589c762a6924758e5582-primary.xml.gz
+2026-12-21T01:09:59+0000 [74] INFO [librepo] Downloading: file:///srv/probe-repo/repodata/09e853f9b77197cbb3b671b28da603b81653f438e757a293e5405293f1e69c12-updateinfo.xml.gz
+2026-12-21T01:10:00+0000 [74] TRACE Cache file "/var/cache/libdnf5/fivenines-probe-1833cdfe976cf4a6/solv/fivenines-probe.solv" not found
+2026-12-21T01:10:00+0000 [74] TRACE Writing primary cache for repo "fivenines-probe" to "/var/cache/libdnf5/fivenines-probe-1833cdfe976cf4a6/solv/fivenines-probe.solv.aopREd" (checksum: 0xf445a67f07d132fb0b500a5f0f13e7bbdb82aca476f8a2aa1d0076c9be282dd6)
+2026-12-21T01:10:00+0000 [74] TRACE Cache file "/var/cache/libdnf5/fivenines-probe-1833cdfe976cf4a6/solv/fivenines-probe-updateinfo.solvx" not found
+2026-12-21T01:10:00+0000 [74] TRACE Writing updateinfo extension cache for repo "fivenines-probe" to "/var/cache/libdnf5/fivenines-probe-1833cdfe976cf4a6/solv/fivenines-probe-updateinfo.solvx.5PtllY"
+2026-12-21T01:10:00+0000 [74] INFO DNF5 finished
+2026-12-21T01:10:00+0000 [76] INFO --- DNF5 launched with arguments: "dnf5 -y versionlock add fivenines-probe-locked fivenines-probe-both" ---
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [76] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:10:00+0000 [76] INFO DNF5 finished
+2026-12-21T01:10:00+0000 [79] INFO --- DNF5 launched with arguments: "dnf5 -y --setopt=skip_if_unavailable=True makecache" ---
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "builddep" ("/usr/lib64/dnf5/plugins/builddep_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "changelog" ("/usr/lib64/dnf5/plugins/changelog_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "config-manager" ("/usr/lib64/dnf5/plugins/config-manager_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "copr" ("/usr/lib64/dnf5/plugins/copr_cmd_plugin.so") version "0.1.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "needs_restarting" ("/usr/lib64/dnf5/plugins/needs_restarting_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "repoclosure" ("/usr/lib64/dnf5/plugins/repoclosure_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "repomanage" ("/usr/lib64/dnf5/plugins/repomanage_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO Loaded dnf5 plugin "reposync" ("/usr/lib64/dnf5/plugins/reposync_cmd_plugin.so") version "1.0.0"
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Librepo version: 1.21.2 with CURL_GLOBAL_ACK_EINTR support (libcurl/8.21.0 OpenSSL/4.0.3 zlib/1.3.1.zlib-ng brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.23.1 libssh/0.12.2/openssl/zlib nghttp2/1.69.0 ngtcp2/1.22.1 nghttp3/1.18.0 mit-krb5/1.22.2 OpenLDAP/2.6.15)
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Downloading: https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Error during transfer: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 140.248.150.132)
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Downloading: https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Error during transfer: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 140.248.150.132)
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Downloading: https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Error during transfer: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 140.248.150.132)
+2026-12-21T01:10:00+0000 [79] INFO [librepo] Downloading: https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml
+2026-12-21T01:10:01+0000 [79] INFO [librepo] Error during transfer: Status code: 404 for https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/repodata/repomd.xml (IP: 140.248.150.132)
+2026-12-21T01:10:01+0000 [79] WARNING Error loading repo "deadprobe" (skipping due to "skip_if_unavailable=true"):
+2026-12-21T01:10:01+0000 [79] WARNING  std::exception
+2026-12-21T01:10:01+0000 [79] WARNING Error loading repo "deadprobe" (skipping due to "skip_if_unavailable=true"):
+2026-12-21T01:10:01+0000 [79] WARNING  std::exception
+2026-12-21T01:10:01+0000 [79] TRACE Writing primary cache for repo "fivenines-probe" to "/var/cache/libdnf5/fivenines-probe-1833cdfe976cf4a6/solv/fivenines-probe.solv.Tej8Qj" (checksum: 0xf445a67f07d132fb0b500a5f0f13e7bbdb82aca476f8a2aa1d0076c9be282dd6)
+2026-12-21T01:10:01+0000 [79] INFO DNF5 finished

@@ -1,0 +1,50 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, versionlock
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Amazon Linux 2023; generic; Linux.x86_64)'
+repo: using cache for: amazonlinux
+amazonlinux: using metadata from Wed Dec 16 20:26:08 2026.
+repo: using cache for: fivenines-probe
+fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+Last metadata expiration check: 0:00:03 ago on Mon Dec 21 01:10:17 2026.
+Excludes from versionlock plugin were not applied
+Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+Repo-id            : amazonlinux
+Repo-name          : Amazon Linux 2023 repository
+Repo-status        : enabled
+Repo-revision      : 1797452768
+Repo-updated       : Wed Dec 16 20:26:08 2026
+Repo-pkgs          : 42685
+Repo-available-pkgs: 42685
+Repo-size          : 204 G
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/x86_64/mirror.list
+Repo-baseurl       : https://cdn.amazonlinux.com/al2023/core/guids/044a9bcb4cf01fed84dc700a767846c694ff6fc750620e482cfc78bde50c956f/x86_64/ (0 more)
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:16 2026)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : amazonlinux-debuginfo
+Repo-name          : Amazon Linux 2023 repository - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/debuginfo/x86_64/mirror.list
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : amazonlinux-source
+Repo-name          : Amazon Linux 2023 repository - Source packages
+Repo-status        : disabled
+Repo-mirrors       : https://cdn.amazonlinux.com/al2023/core/mirrors/2023.12.20261217/SRPMS/mirror.list
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/amazonlinux.repo
+
+Repo-id            : fivenines-probe
+Repo-name          : Probe local repository
+Repo-status        : enabled
+Repo-revision      : 1797815374
+Repo-updated       : Mon Dec 21 01:09:34 2026
+Repo-pkgs          : 7
+Repo-available-pkgs: 5
+Repo-size          : 41 k
+Repo-baseurl       : file:///srv/probe-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:17 2026)
+Repo-filename      : /etc/yum.repos.d/fivenines-probe.repo
+Total packages: 42692

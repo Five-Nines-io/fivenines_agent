@@ -1,0 +1,11 @@
+Usage:
+  dnf5 [GLOBAL OPTIONS] repo info [OPTIONS] [ARGUMENTS] 
+                                
+Options:                        
+  --all                         Show all repositories.
+  --enabled                     Show enabled repositories (default).
+  --disabled                    Show disabled repositories.
+  --json                        Request json output format
+                                
+Arguments:                      
+  repo-spec                     Pattern matching repo IDs.

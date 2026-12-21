@@ -1,0 +1,11 @@
+{
+ "about": "SYNTHETIC, derived from rocky9_step2_clean: the plain `dnf updateinfo list --updates` exits 1. Every install row's advisories is null (unknown), the section stays complete; the excluded rows keep the lifted advisory read's.",
+ "base": "rocky9_step2_clean",
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates": {
+   "rc": 1,
+   "stderr": "Error: rpmdb open failed\n",
+   "stdout": ""
+  }
+ }
+}

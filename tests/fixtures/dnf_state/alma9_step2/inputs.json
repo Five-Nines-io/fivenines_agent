@@ -1,0 +1,268 @@
+{
+ "about": "AlmaLinux 9.9 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True check-update": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/013.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True check-update --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/016.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True list --extras": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/015.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "Error: Cache-only enabled but no cache for 'deadprobe'\nError: Cache-only enabled but no cache for 'nocacheprobe'\nIgnoring repositories: deadprobe, nocacheprobe\n",
+   "stdout_file": "cmd/004.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/014.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/017.out"
+  },
+  "rpm -q --provides almalinux-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/almalinux-appstream.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/almalinux-baseos.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/almalinux-extras.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/fivenines-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/zz-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  }
+ },
+ "dirs": {
+  "/etc/dnf/vars": 1794851895000000000,
+  "/etc/yum.repos.d": 1797815401135148726,
+  "/proc/1": 1797815389112685879,
+  "/var/cache/dnf": 1797815401037442098,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90": 1797815394724533429,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/packages": 1797815396586670049,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata": 1797815389500684606,
+  "/var/cache/dnf/baseos-09b2e93483836b7c": 1797815393810598106,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/packages": 1797815399452583632,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata": 1797815391672679885,
+  "/var/cache/dnf/deadprobe-0b543af61f3e7cd4": 1797815401036143505,
+  "/var/cache/dnf/extras-55926faaa9829325": 1797815393310870350,
+  "/var/cache/dnf/extras-55926faaa9829325/repodata": 1797815393280677883,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6": 1797815398537467583,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815398535512423
+ },
+ "empty": {
+  "/var/cache/dnf/.gpgkeyschecked.yum": 1797815389265793547,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/57c13754d5d9e91e78f61a949b667c355874f0e08c8c3bb56442d8c744a1dbe4-updateinfo.xml.gz": 1797815389582684336,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/b750656791b1f3f9c857dafa47be1e28c5b0c0673255a0ffcfede303f4fed599-comps.xml": 1797815389557684419,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/b9743335f15d3d24c67706426389ac6cfce7142eea81f9e2d1f92e28a64c7892-filelists.xml.gz": 1797815389605684261,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/bcd1f1b194805bbb2c7ad9157374d04228588f61ad266da6d10b185b1af92d2a-primary.xml.gz": 1797815400118169090,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/fcce666e4d03b77338d7398dac9751a04f04a07adb2b04af7d578059314bcc88-modules.yaml.gz": 1797815389561684406,
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/repodata/repomd.xml": 1797815389500684606,
+  "/var/cache/dnf/appstream-filenames.solvx": 1797815391310680334,
+  "/var/cache/dnf/appstream-updateinfo.solvx": 1797815391431680183,
+  "/var/cache/dnf/appstream.solv": 1797815393624677454,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata/5147ab1e158441c0614eddbb3f5f643cce96876ed79a18a035c7d5e908529bd6-primary.xml.gz": 1797815400442217864,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata/cef0740d8b4d25938910c66e6ffa92114faf07f8072d2c81fff3bc397d9acc41-filelists.xml.gz": 1797815391714679832,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata/da3fff16128bf1cd09b0b0ae49d02f61017f79b621523f49b78ae3637562a374-updateinfo.xml.gz": 1797815391718679827,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata/f74e57c4e5ee833a2363573d34d74df811eef9470325f22db45fd4596baf22ec-comps.xml": 1797815391709679838,
+  "/var/cache/dnf/baseos-09b2e93483836b7c/repodata/repomd.xml": 1797815391671679886,
+  "/var/cache/dnf/baseos-filenames.solvx": 1797815392988678246,
+  "/var/cache/dnf/baseos-updateinfo.solvx": 1797815393042678179,
+  "/var/cache/dnf/baseos.solv": 1797815393693677369,
+  "/var/cache/dnf/clean_command.lock": 1797815389265793547,
+  "/var/cache/dnf/expired_repos.json": 1797815401110026202,
+  "/var/cache/dnf/extras-55926faaa9829325/repodata/a6e2e0f014c5ff54c40ce4a895805bc369886651432b4c659f6d8a658c6fc65f-filelists.xml.gz": 1797815393308677848,
+  "/var/cache/dnf/extras-55926faaa9829325/repodata/b09dfdcf5c49103dad1241c2710d6ba110f07fb2263c66283180ac14a9e73bd0-comps.xml": 1797815393310190782,
+  "/var/cache/dnf/extras-55926faaa9829325/repodata/f087463806987e1d1b6795a49e1037ab4585fbe2007a2778bad940c5db8efd63-primary.xml.gz": 1797815400717657637,
+  "/var/cache/dnf/extras-55926faaa9829325/repodata/repomd.xml": 1797815393280677883,
+  "/var/cache/dnf/extras-filenames.solvx": 1797815393357677787,
+  "/var/cache/dnf/extras.solv": 1797815393715677341,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/09e853f9b77197cbb3b671b28da603b81653f438e757a293e5405293f1e69c12-updateinfo.xml.gz": 1797815398536928727,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/4214e1a3134300f6561e2cc3259f33cf592c9a623394c57100b7dff978c1bc93-filelists.xml.gz": 1797815398536514367,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/b63bde21f4b3bf981da2af3403e77e5e26f6fb556001589c762a6924758e5582-primary.xml.gz": 1797815400719310398,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/repomd.xml": 1797815398535512423,
+  "/var/cache/dnf/fivenines-probe-filenames.solvx": 1797815398559663770,
+  "/var/cache/dnf/fivenines-probe-updateinfo.solvx": 1797815398568663744,
+  "/var/cache/dnf/fivenines-probe.solv": 1797815398610663625,
+  "/var/cache/dnf/packages.db": 1797815399445661252,
+  "/var/cache/dnf/tempfiles.json": 1797815399453911810,
+  "/var/lib/rpm/rpmdb.sqlite": 1797815399453911810
+ },
+ "files": {
+  "/.dockerenv": {
+   "from": "files/.dockerenv",
+   "mtime_ns": 1797815387635302590
+  },
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797815397649762362
+  },
+  "/etc/dnf/plugins/versionlock.conf": {
+   "from": "files/etc/dnf/plugins/versionlock.conf",
+   "mtime_ns": 1662723770000000000
+  },
+  "/etc/dnf/plugins/versionlock.list": {
+   "from": "files/etc/dnf/plugins/versionlock.list",
+   "mtime_ns": 1797815399727660450
+  },
+  "/etc/dnf/vars/infra": {
+   "from": "files/etc/dnf/vars/infra",
+   "mtime_ns": 1794851895000000000
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1794308646000000000
+  },
+  "/etc/yum.repos.d/almalinux-appstream.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-appstream.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-baseos.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-baseos.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-crb.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-crb.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-extras.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-extras.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-highavailability.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-highavailability.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-nfv.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-nfv.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-plus.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-plus.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-resilientstorage.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-resilientstorage.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-rt.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-rt.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-sap.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-sap.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/almalinux-saphana.repo": {
+   "from": "files/etc/yum.repos.d/almalinux-saphana.repo",
+   "mtime_ns": 1794308553000000000
+  },
+  "/etc/yum.repos.d/fivenines-probe.repo": {
+   "from": "files/etc/yum.repos.d/fivenines-probe.repo",
+   "mtime_ns": 1797815397647666662
+  },
+  "/etc/yum.repos.d/zz-probe.repo": {
+   "from": "files/etc/yum.repos.d/zz-probe.repo",
+   "mtime_ns": 1797815401135148726
+  },
+  "/proc/stat": {
+   "from": "files/proc/stat",
+   "mtime_ns": 1797815401260656094
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1794308646000000000
+  },
+  "/usr/share/zoneinfo/UTC": {
+   "from": "files/usr/share/zoneinfo/UTC",
+   "mtime_ns": 1794439106000000000
+  },
+  "/var/cache/dnf/appstream-0a8174e0a3d29b90/mirrorlist": {
+   "from": "files/var/cache/dnf/appstream-0a8174e0a3d29b90/mirrorlist",
+   "mtime_ns": 1797815389471684701
+  },
+  "/var/cache/dnf/baseos-09b2e93483836b7c/mirrorlist": {
+   "from": "files/var/cache/dnf/baseos-09b2e93483836b7c/mirrorlist",
+   "mtime_ns": 1797815391647679916
+  },
+  "/var/cache/dnf/extras-55926faaa9829325/mirrorlist": {
+   "from": "files/var/cache/dnf/extras-55926faaa9829325/mirrorlist",
+   "mtime_ns": 1797815393252677917
+  },
+  "/var/lib/rpm/rpmdb.sqlite-wal": {
+   "from": "files/var/lib/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797815399453911810
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797815401118656497
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797815401,
+ "pending": true,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC",
+  "/etc/os-release": "../usr/lib/os-release",
+  "/etc/yum/vars": "../dnf/vars"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}

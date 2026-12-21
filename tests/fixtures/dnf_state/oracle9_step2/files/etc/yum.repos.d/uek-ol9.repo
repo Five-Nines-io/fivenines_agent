@@ -1,0 +1,20 @@
+[ol9_UEKR7]
+name=Oracle Linux 9 UEK Release 7 ($basearch)
+baseurl=https://yum$ociregion.$ocidomain/repo/OracleLinux/OL9/UEKR7/$basearch/
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oracle
+gpgcheck=1
+enabled=0
+
+[ol9_RDMA]
+name=Oracle Linux 9 ($basearch) RDMA
+baseurl=https://yum$ociregion.$ocidomain/repo/OracleLinux/OL9/RDMA/$basearch/
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oracle
+gpgcheck=1
+enabled=0
+
+[ol9_UEKR8]
+name=Oracle Linux 9 UEK Release 8 ($basearch)
+baseurl=https://yum$ociregion.$ocidomain/repo/OracleLinux/OL9/UEKR8/$basearch/
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oracle
+gpgcheck=1
+enabled=0

@@ -29,6 +29,7 @@ The contract is tests/fixtures/rpm_state_contract_payload.json.
 
 import codecs
 import configparser
+import fnmatch
 import hashlib
 import json
 import os
@@ -358,10 +359,18 @@ def dnf_requested(config):
 requested = dnf_requested
 
 
+def pending_requested(config):
+    """True when the server reads step 2's sections (top-level `dnf_pending`
+    key, G1): `upgrade` and `policy` are read only then."""
+    return isinstance(config, dict) and bool(config.get("dnf_pending"))
+
+
 # --- Commands -----------------------------------------------------------------
 
-# A command abandoned at its deadline and still running.
+# A command abandoned at its deadline and still running: step 1's, and step
+# 2's apart, so a stalled step 2 command never holds back the step 1 read.
 _stalled_command = None
+_stalled_pending = None
 
 
 class _Reader:
@@ -376,14 +385,20 @@ class _Reader:
         self.deadline = time.monotonic() + budget
         self.home = home
 
-    def run(self, argv):
-        global _stalled_command
+    def run(self, argv, pending=False):
+        """(exit status, stdout, stderr). pending: a step 2 command, single
+        flight on its own slot."""
+        global _stalled_command, _stalled_pending
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise DnfStateError("timeout")
-        if _stalled_command is not None and _stalled_command.is_alive():
+        stalled = _stalled_pending if pending else _stalled_command
+        if stalled is not None and stalled.is_alive():
             raise DnfStateError("timeout")
-        _stalled_command = None
+        if pending:
+            _stalled_pending = None
+        else:
+            _stalled_command = None
         timeout = min(COMMAND_TIMEOUT, remaining)
         env = get_clean_env()
         env["TZ"] = "UTC"
@@ -399,7 +414,10 @@ class _Reader:
                 name="dnf-state-command",
             )
         except WorkerTimeout as e:
-            _stalled_command = e.worker
+            if pending:
+                _stalled_pending = e.worker
+            else:
+                _stalled_command = e.worker
             raise DnfStateError("timeout")
         except subprocess.TimeoutExpired:
             raise DnfStateError("timeout")
@@ -1418,15 +1436,29 @@ def _excluded(config, repos, keys, version):
     """[{pattern, kind, key}]: the main excludes (key null), each
     repository's own (its key), the version lock's names; None when the main
     configuration or the lock list cannot be read."""
-    if not config.readable:
+    rows = _exclusion_rows(config, repos, keys, version)
+    if rows is None:
         return None, False
+    out = []
+    for kind, key, pattern in rows:
+        scrubbed = _scrub(pattern)
+        if scrubbed:
+            out.append({"pattern": scrubbed, "kind": kind, "key": key or None})
+    return out[:MAX_EXCLUDED], len(out) > MAX_EXCLUDED
+
+
+def _exclusion_rows(config, repos, keys, version):
+    """The sorted (kind, key, pattern) rows of `_excluded`, uncut and as
+    read ("" the main key), or None when unknown."""
+    if not config.readable:
+        return None
     if version == 4 and not all(config.known(r.id) for r in repos):
         # A repository's own excludes come from its file: one unread is an
         # unknown list, never a shorter one.
-        return None, False
+        return None
     locked = _versionlock_dnf5() if version == 5 else _versionlock_dnf4()
     if locked is None:
-        return None, False
+        return None
     rows = set()
     for option in ("exclude", "excludepkgs"):
         for pattern in _patterns(config.main.get(option)):
@@ -1447,13 +1479,8 @@ def _excluded(config, repos, keys, version):
         # A configuration line read as a pattern (an indented
         # `proxy_password=...` continues the exclude above it): never sent,
         # and the list is unknown, never shorter.
-        return None, False
-    out = []
-    for kind, key, pattern in sorted(rows):
-        scrubbed = _scrub(pattern)
-        if scrubbed:
-            out.append({"pattern": scrubbed, "kind": kind, "key": key or None})
-    return out[:MAX_EXCLUDED], len(out) > MAX_EXCLUDED
+        return None
+    return sorted(rows)
 
 
 # --- repo_errors (E14) --------------------------------------------------------
@@ -2241,7 +2268,8 @@ class RepositoryChecks(apt_state.RepositoryChecks):
 
 # --- The byte budget (E30) ----------------------------------------------------
 
-SEVERITY_RANK = {"Critical": 4, "Important": 3, "Moderate": 2, "Low": 1}
+# Lower-cased: dnf prints `Important`, some feeds `important` or `Medium`.
+SEVERITY_RANK = {"critical": 4, "important": 3, "moderate": 2, "medium": 2, "low": 1}
 
 
 def _body_size(payload):
@@ -2259,17 +2287,20 @@ def _survivor(advisories):
         if not isinstance(advisory, dict):
             return (1, 0, True, "")
         ident = advisory.get("id")
-        severity = SEVERITY_RANK.get(advisory.get("severity"), 0)
+        severity = _severity_rank(advisory.get("severity"))
         return (0, -severity, ident is None, str(ident))
 
     return min(advisories, key=rank)
 
 
-def fit_budget(payload, budget=BODY_BUDGET_BYTES):
-    """Keep the body under budget (E30), deterministically: over it, each
-    upgrade row keeps one advisory (upgrade.truncated.advisories), then
-    policy rows are cut from the end of their name order
-    (policy.truncated) until it fits. Runs before the section hashes."""
+def fit_budget(payload, budget=None):
+    """Keep the body under budget (E30, BODY_BUDGET_BYTES by default, read
+    at the call), deterministically: over it, each upgrade row keeps one
+    advisory (upgrade.truncated.advisories), then policy rows are cut from
+    the end of their name order (policy.truncated) until it fits. Runs
+    before the section hashes."""
+    if budget is None:
+        budget = BODY_BUDGET_BYTES
     if _body_size(payload) <= budget:
         return payload
     upgrade = payload.get("upgrade")
@@ -2313,6 +2344,621 @@ def fit_budget(payload, budget=BODY_BUDGET_BYTES):
     return payload
 
 
+# --- Step 2: upgrade and policy (DNF.5) ---------------------------------------
+
+MAX_UPGRADE = 5000
+MAX_POLICY = 10000
+MAX_ADVISORIES = 8
+
+# dnf 4 lifts its excludes and the version lock with two options (probe 16);
+# dnf5 with one, which lifts both (measured on dnf5 5.4: `disable_excludes=all`
+# names a repository there, and `versionlock` is no option).
+LIFT_DNF4 = ("--disableexcludes=all", "--disableplugin=versionlock")
+LIFT_DNF5 = "--setopt=disable_excludes=*"
+
+# rpm's pseudo-packages for imported keys: no software, a key id as version.
+GPG_PUBKEY = "gpg-pubkey"
+
+# dnf 4's answer to `list --extras` with no extra package.
+_NO_MATCH = "Error: No matching Packages to list"
+
+ADVISORY_TYPES = ("security", "bugfix", "enhancement", "newpackage")
+_DNF4_LABELS = ("bugfix", "enhancement", "newpackage")
+# Severities that say none: dnf5 prints "None" or "", dnf 4 "Unknown/Sec."
+# for a security advisory whose severity is outside its four.
+_NO_SEVERITY = ("", "none", "unknown")
+
+# The last failure logged per step 2 read, so a host where one keeps
+# failing logs it at error once, then at debug while it stays the same.
+_pending_failures: dict[str, str] = {}
+
+
+class _Step2:
+    """What one step 2 command answered: stdout, or None when it failed (a
+    non-zero exit dnf does not mean, a timeout, a command that cannot start),
+    and whether it wrote on stderr (no step 2 read of any probed dnf does:
+    a line there makes its section incomplete)."""
+
+    def __init__(self, stdout, stderr=False):
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _run_step2(reader, argv, label, codes=(0,), quiet=None):
+    """A step 2 command's _Step2. codes: the exit statuses that answer;
+    quiet: (status, stderr) that answers with nothing (dnf 4's `list
+    --extras` with no extra package). Logged once at error per failure."""
+    try:
+        rc, out, err = reader.run(argv, pending=True)
+    except DnfStateError as e:
+        detail = e.reason
+    else:
+        if rc in codes:
+            _pending_failures.pop(label, None)
+            return _Step2(out, bool(err.strip()))
+        if quiet is not None and (rc, err.strip()) == quiet:
+            _pending_failures.pop(label, None)
+            return _Step2("")
+        detail = f"exit status {rc}"
+    message = f"dnf_state: {label} not read: {detail}"
+    repeated = _pending_failures.get(label) == message
+    _pending_failures[label] = message
+    log(message, "debug" if repeated else "error")
+    return _Step2(None)
+
+
+def _split_name_arch(text):
+    name, dot, arch = text.rpartition(".")
+    if not dot or not name or not arch:
+        return None
+    return name, arch
+
+
+def _token_rows(lines, width):
+    """Rows of `width` whitespace-separated words, a row dnf wrapped (a name
+    too long for its column) joined back; None when the words do not fall
+    into rows (output the agent does not know)."""
+    rows = []
+    words = []
+    for line in lines:
+        if not line.strip():
+            if words:
+                return None
+            continue
+        words += line.split()
+        if len(words) < width:
+            continue
+        if len(words) > width:
+            return None
+        rows.append(words)
+        words = []
+    return None if words else rows
+
+
+def parse_check_update(text):
+    """dnf 4's `check-update`: ([(name, arch, evr, repo id)], obsoleting),
+    obsoleting True when its Obsoleting Packages block lists anything (an
+    upgrade check-update does not list as a row); None when it does not
+    read."""
+    lines = text.splitlines()
+    obsoleting = False
+    for index, line in enumerate(lines):
+        if line.strip() == "Obsoleting Packages":
+            lines, block = lines[:index], lines[index:]
+            obsoleting = any(rest.strip() for rest in block[1:])
+            break
+    rows = _token_rows(lines, 3)
+    if rows is None:
+        return None
+    out = []
+    for name_arch, evr, repo in rows:
+        split = _split_name_arch(name_arch)
+        if split is None:
+            return None
+        out.append((split[0], split[1], evr, repo))
+    return out, obsoleting
+
+
+def parse_extras_dnf4(text):
+    """dnf 4's `list --extras`: {(name, arch): {evr}}; None when it does not
+    read."""
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "Extra Packages":
+        lines = lines[1:]
+    elif any(line.strip() for line in lines):
+        return None
+    rows = _token_rows(lines, 3)
+    if rows is None:
+        return None
+    extras = {}
+    for name_arch, evr, _repo in rows:
+        split = _split_name_arch(name_arch)
+        if split is None:
+            return None
+        extras.setdefault(split, set()).add(evr)
+    return extras
+
+
+def _json_list(text, key):
+    """dnf5's {key: [rows]}: the rows, [] for `{}` (dnf5's answer with none),
+    None when it does not read."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    rows = data.get(key, [])
+    return rows if isinstance(rows, list) else None
+
+
+def _dnf5_package(row):
+    if not isinstance(row, dict):
+        return None
+    fields = [row.get(k) for k in ("name", "arch", "evr")]
+    if not all(isinstance(f, str) and f for f in fields):
+        return None
+    repo = row.get("repository")
+    return (*fields, repo if isinstance(repo, str) else "")
+
+
+def parse_check_upgrade(text):
+    """dnf5's `check-upgrade --json`: [(name, arch, evr, repo id)], None when
+    it does not read."""
+    rows = _json_list(text, "upgrades")
+    if rows is None:
+        return None
+    out = [_dnf5_package(row) for row in rows]
+    return None if None in out else out
+
+
+def parse_extras_dnf5(text):
+    rows = _json_list(text, "extra_packages")
+    if rows is None:
+        return None
+    extras = {}
+    for row in rows:
+        package = _dnf5_package(row)
+        if package is None:
+            return None
+        extras.setdefault((package[0], package[1]), set()).add(package[2])
+    return extras
+
+
+def parse_obsoletes_dnf5(text):
+    """dnf5's `list --obsoletes --json`: whether it lists an obsoleting
+    package (dnf5's check-upgrade never shows one); None when it does not
+    read."""
+    rows = _json_list(text, "obsoleting_packages")
+    return None if rows is None else bool(rows)
+
+
+def _split_nevra(nevra):
+    """(name, arch) of `name-[epoch:]version-release.arch`, None when it does
+    not read."""
+    split = _split_name_arch(nevra)
+    if split is None:
+        return None
+    parts = split[0].rsplit("-", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    return parts[0], split[1]
+
+
+def _severity(value):
+    if not isinstance(value, str) or value.strip().lower() in _NO_SEVERITY:
+        return None
+    return _scrub(value.strip(), NAME_MAX)
+
+
+def _advisory_type(value):
+    if not isinstance(value, str):
+        return None
+    lowered = value.lower()
+    return lowered if lowered in ADVISORY_TYPES else _scrub(value, NAME_MAX)
+
+
+def parse_updateinfo(text):
+    """dnf 4's `updateinfo list --updates`: [((name, arch), advisory)], an
+    advisory {id, type, severity}; None when a line does not read. Its
+    second column is `bugfix`, `enhancement`, `newpackage` or
+    `<severity>/Sec.`."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        words = line.split()
+        if len(words) != 3:
+            return None
+        ident, label, nevra = words
+        package = _split_nevra(nevra)
+        if package is None:
+            return None
+        if label in _DNF4_LABELS:
+            kind, severity = label, None
+        elif label.endswith("/Sec."):
+            kind, severity = "security", _severity(label[: -len("/Sec.")])
+        else:
+            kind, severity = _advisory_type(label), None
+        out.append((package, {"id": _scrub(ident), "type": kind, "severity": severity}))
+    return out
+
+
+def parse_advisories_dnf5(text):
+    """dnf5's `advisory list --json --updates`, as parse_updateinfo."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        ident, nevra = row.get("name"), row.get("nevra")
+        if not isinstance(ident, str) or not ident or not isinstance(nevra, str):
+            return None
+        package = _split_nevra(nevra)
+        if package is None:
+            return None
+        advisory = {
+            "id": _scrub(ident),
+            "type": _advisory_type(row.get("type")),
+            "severity": _severity(row.get("severity")),
+        }
+        out.append((package, advisory))
+    return out
+
+
+def _severity_rank(severity):
+    """fit_budget's order: Critical, Important, Moderate (or Medium), Low,
+    whatever the case."""
+    if not isinstance(severity, str):
+        return 0
+    return SEVERITY_RANK.get(severity.lower(), 0)
+
+
+def _by_package(advisories):
+    """{(name, arch): [advisory]}, each id once, the most severe first, then
+    the lowest id."""
+    table = {}
+    for package, advisory in advisories:
+        known = table.setdefault(package, {})
+        ident = advisory["id"]
+        if ident not in known or _severity_rank(advisory["severity"]) > (
+            _severity_rank(known[ident]["severity"])
+        ):
+            known[ident] = advisory
+    return {
+        package: sorted(
+            known.values(),
+            key=lambda a: (-_severity_rank(a["severity"]), str(a["id"])),
+        )
+        for package, known in table.items()
+    }
+
+
+def _spec_forms(name, arch, evr):
+    """The spellings dnf matches a package spec against (E34): name,
+    name.arch, name-[epoch:]version, name-[epoch:]version-release and the
+    full nevra, each with and without its epoch."""
+    epoch, colon, rest = evr.partition(":")
+    if not colon:
+        epoch, rest = "", evr
+    version = rest.rsplit("-", 1)[0]
+    forms = {name, f"{name}.{arch}"}
+    prefixes = [""] + ([f"{epoch}:"] if epoch else [])
+    for prefix in prefixes:
+        forms.add(f"{name}-{prefix}{version}")
+        forms.add(f"{name}-{prefix}{rest}")
+        forms.add(f"{name}-{prefix}{rest}.{arch}")
+    return forms
+
+
+def withheld_by(name, arch, evr, key, exclusions):
+    """`exclude` or `versionlock` when exactly that kind of step 1's rows
+    matches the package (a main exclude, the repository's own, a lock),
+    else `unknown` (none, or both)."""
+    forms = _spec_forms(name, arch, evr)
+    kinds = set()
+    for kind, pattern_key, pattern in exclusions or ():
+        if kind == "exclude" and pattern_key not in ("", key):
+            continue
+        if any(fnmatch.fnmatchcase(form, pattern) for form in forms):
+            kinds.add(kind)
+    return kinds.pop() if len(kinds) == 1 else "unknown"
+
+
+def _matches_exclusion(name, arch, evrs, exclusions):
+    """True when any of step 1's patterns (any repository's) matches the
+    package at one of its installed versions."""
+    for _kind, _key, pattern in exclusions:
+        for evr in evrs:
+            if any(
+                fnmatch.fnmatchcase(form, pattern)
+                for form in _spec_forms(name, arch, evr)
+            ):
+                return True
+    return False
+
+
+def _newest_installed(versions):
+    """The release installed last (its install time, ties the larger
+    string): what dnf upgrades from."""
+    return max(versions, key=lambda v: (v[1], v[0]))[0]
+
+
+def _installed(packages):
+    """{(name, arch): [(evr, installtime)]} of rpm -qa, gpg-pubkey left
+    out."""
+    table = {}
+    for name, arch, evr, installtime in packages:
+        if name == GPG_PUBKEY:
+            continue
+        table.setdefault((name, arch), []).append((evr, installtime))
+    return table
+
+
+def _advisory_list(table, package):
+    """A row's advisories and whether the cap cut them; (None, False) when
+    the advisory read failed."""
+    if table is None:
+        return None, False
+    found = table.get(package, [])
+    return found[:MAX_ADVISORIES], len(found) > MAX_ADVISORIES
+
+
+def _upgrade_rows(rows, installed, keys, advisories, exclusions=None):
+    """Sorted rows of a check-update read, and whether a row's advisories
+    were cut. exclusions: the excluded kind's rows, each with withheld_by."""
+    out = []
+    cut = False
+    for name, arch, evr, repo in sorted(set(rows)):
+        versions = installed.get((name, arch))
+        listed, row_cut = _advisory_list(advisories, (name, arch))
+        cut = cut or row_cut
+        row = {
+            "name": _scrub(name),
+            "arch": _scrub(arch, NAME_MAX),
+            "from": _scrub(_newest_installed(versions)) if versions else None,
+            "to": _scrub(evr),
+            "key": keys.get(repo),
+            "advisories": listed,
+        }
+        if exclusions is not None:
+            row["withheld_by"] = withheld_by(
+                name, arch, evr, keys.get(repo) or "", exclusions
+            )
+        out.append(row)
+    return out, cut
+
+
+class _Pending:
+    """Step 2's sections, without their hash; None each when unread."""
+
+    def __init__(self, upgrade=None, policy=None):
+        self.upgrade = upgrade
+        self.policy = policy
+
+
+def _step2_argvs(version, cache_dir):
+    """{read: argv} of step 2's commands; `*_lifted` under excludes and the
+    lock lifted."""
+    if version == 5:
+        base = [f"--setopt=cachedir={cache_dir}"]
+        return {
+            "upgrade": _dnf(5, *base, "check-upgrade", "--json"),
+            "obsoletes": _dnf(5, *base, "list", "--obsoletes", "--json"),
+            "advisories": _dnf(5, *base, "advisory", "list", "--json", "--updates"),
+            "extras": _dnf(5, *base, "list", "--extras", "--json"),
+            "upgrade_lifted": _dnf(5, *base, LIFT_DNF5, "check-upgrade", "--json"),
+            "advisories_lifted": _dnf(
+                5, *base, LIFT_DNF5, "advisory", "list", "--json", "--updates"
+            ),
+        }
+    return {
+        "upgrade": _dnf(4, "check-update"),
+        "advisories": _dnf(4, "updateinfo", "list", "--updates"),
+        "extras": _dnf(4, "list", "--extras"),
+        "upgrade_lifted": _dnf(4, "check-update", *LIFT_DNF4),
+        "advisories_lifted": _dnf(4, "updateinfo", "list", "--updates", *LIFT_DNF4),
+    }
+
+
+def _read_upgrades(reader, version, argv, label):
+    """(rows, obsoleting, stderr) of a check-update read; rows None when it
+    failed."""
+    codes = (0,) if version == 5 else (0, 100)
+    answer = _run_step2(reader, argv, label, codes)
+    if answer.stdout is None:
+        return None, False, False
+    if version == 5:
+        rows, obsoleting = parse_check_upgrade(answer.stdout), False
+    else:
+        parsed = parse_check_update(answer.stdout)
+        rows, obsoleting = parsed if parsed is not None else (None, False)
+    if rows is None:
+        _parse_failure(label)
+    return rows, obsoleting, answer.stderr
+
+
+def _read_advisories(reader, version, argv, label):
+    """({(name, arch): [advisory]}, stderr); None when the read failed."""
+    answer = _run_step2(reader, argv, label)
+    if answer.stdout is None:
+        return None, False
+    parse = parse_advisories_dnf5 if version == 5 else parse_updateinfo
+    parsed = parse(answer.stdout)
+    if parsed is None:
+        _parse_failure(label)
+        return None, answer.stderr
+    return _by_package(parsed), answer.stderr
+
+
+def _parse_failure(label):
+    message = f"dnf_state: {label} not read: output not understood"
+    repeated = _pending_failures.get(label) == message
+    _pending_failures[label] = message
+    log(message, "debug" if repeated else "error")
+
+
+def read_pending(reader, version, state, excluded):
+    """Step 2's sections (_Pending), inside the consistent read. excluded:
+    step 1's `excluded` (None unknown, [] none): the lifted reads run only
+    when it lists a pattern (E4). Each read failing nulls its own part (E38);
+    step 1 is never touched."""
+    if state.packages is None:
+        installed = None
+    else:
+        installed = _installed(state.packages)
+    keys = {r.id: repository_key(r.id, r.source or "") for r in state.repos}
+    exclusions = _exclusion_rows(state.config, state.repos, keys, version)
+    argvs = _step2_argvs(version, state.config.cache_dir(version))
+    # Step 1's listing: a repository dnf skipped is one whose packages no
+    # step 2 read sees.
+    loaded = (
+        all(r.loaded for r in state.repos)
+        and not state.unknown_stderr
+        and not state.unread_files
+    )
+
+    rows, obsoleting, noisy = _read_upgrades(
+        reader, version, argvs["upgrade"], "upgrade"
+    )
+    complete = loaded and not obsoleting and not noisy
+    if version == 5 and rows is not None:
+        answer = _run_step2(reader, argvs["obsoletes"], "obsoletes")
+        found = None if answer.stdout is None else parse_obsoletes_dnf5(answer.stdout)
+        if found is None and answer.stdout is not None:
+            _parse_failure("obsoletes")
+        complete = complete and found is False and not answer.stderr
+    advisories = None
+    if rows is not None:
+        advisories, noisy = _read_advisories(
+            reader, version, argvs["advisories"], "advisories"
+        )
+        complete = complete and not noisy
+    # R5: an installed version reads as the candidate only after a complete
+    # plain read (the lifted reads below change nothing it offers).
+    plain_complete = rows is not None and complete
+
+    extras_answer = _run_step2(
+        reader,
+        argvs["extras"],
+        "extras",
+        quiet=None if version == 5 else (1, _NO_MATCH),
+    )
+    extras = None
+    if extras_answer.stdout is not None:
+        parse = parse_extras_dnf5 if version == 5 else parse_extras_dnf4
+        extras = parse(extras_answer.stdout)
+        if extras is None:
+            _parse_failure("extras")
+
+    upgrade = None
+    if rows is not None and installed is not None:
+        install, cut = _upgrade_rows(rows, installed, keys, advisories)
+        withheld = [] if excluded == [] else None
+        withheld_cut = False
+        if excluded:
+            lifted, _obsoleting, noisy = _read_upgrades(
+                reader, version, argvs["upgrade_lifted"], "upgrade_lifted"
+            )
+            if lifted is not None:
+                complete = complete and not noisy
+                lifted_advisories, noisy = _read_advisories(
+                    reader, version, argvs["advisories_lifted"], "advisories_lifted"
+                )
+                complete = complete and not noisy
+                plain = set(rows)
+                withheld, withheld_cut = _upgrade_rows(
+                    [r for r in lifted if r not in plain],
+                    installed,
+                    keys,
+                    lifted_advisories,
+                    exclusions,
+                )
+                cut = cut or withheld_cut
+        install, install_cut = install[:MAX_UPGRADE], len(install) > MAX_UPGRADE
+        excluded_cut = False
+        if withheld is not None:
+            excluded_cut = len(withheld) > MAX_UPGRADE
+            withheld = withheld[:MAX_UPGRADE]
+        upgrade = {
+            "complete": complete,
+            "install": install,
+            "excluded": withheld,
+            "truncated": {
+                "install": install_cut,
+                "excluded": excluded_cut,
+                "advisories": cut,
+            },
+        }
+
+    policy = None
+    if installed is not None:
+        policy = _policy(
+            installed,
+            rows if upgrade is not None else None,
+            plain_complete,
+            extras,
+            extras_answer.stderr,
+            loaded,
+            exclusions,
+        )
+    return _Pending(upgrade, policy)
+
+
+def _policy(installed, rows, plain_complete, extras, noisy, loaded, exclusions):
+    """The policy section: one row per installed (name, arch), its candidate
+    by R5 (rows None: the upgrade section unread, every candidate null),
+    no_repository only when the section is complete (E19)."""
+    complete = extras is not None and not noisy and loaded
+    targets = {}
+    for name, arch, evr, _repo in rows or ():
+        targets.setdefault((name, arch), []).append(evr)
+    out = []
+    for (name, arch), versions in sorted(installed.items()):
+        newest = _newest_installed(versions)
+        evrs = sorted({evr for evr, _time in versions})
+        listed = (extras or {}).get((name, arch), set())
+        # A package an exclude or the lock hides may read as extra (dnf5
+        # lists a locked one): unknown, never "no repository".
+        unknown = bool(listed) and (
+            exclusions is None or _matches_exclusion(name, arch, evrs, exclusions)
+        )
+        if rows is None:
+            candidate = None
+        elif (name, arch) in targets:
+            candidate = max(targets[(name, arch)])
+        elif plain_complete and extras is not None and newest not in listed:
+            candidate = newest
+        else:
+            candidate = None
+        if unknown:
+            candidate = None
+        row = {
+            "name": _scrub(name),
+            "arch": _scrub(arch, NAME_MAX),
+            "installed": _scrub(newest),
+            "candidate": _scrub(candidate),
+            "versions": [],
+        }
+        if len(evrs) > 1:
+            row["installed_all"] = [_scrub(evr) for evr in evrs]
+        if complete:
+            row["no_repository"] = (
+                None if unknown else all(evr in listed for evr in evrs)
+            )
+        out.append(row)
+    return {
+        "complete": complete,
+        "rows": out[:MAX_POLICY],
+        "truncated": len(out) > MAX_POLICY,
+    }
+
+
 # --- The read -----------------------------------------------------------------
 
 
@@ -2329,6 +2975,8 @@ class _State:
         self.kernel_owner = None
         # dnf 4 left out a repository file it could not read.
         self.unread_files = False
+        # Step 2's sections, read between the same snapshots (DNF.5).
+        self.pending = None
 
 
 def _read_once(reader, version, osr, config):
@@ -2385,37 +3033,65 @@ def _shown(repos):
     return sorted(repos, key=lambda r: r.id)[:MAX_REPOSITORIES]
 
 
-def _consistent_read(reader, version, osr):
+def _consistent_read(reader, version, osr, pending=False):
     """The read, dnf's configuration included, between two snapshots of the
     rpm database, dnf's cache and its configuration files; one retry, then
     busy. The directories watched are the ones the configuration read
     between the snapshots names: dnf5's are known once its main dump
     answered (the defaults are watched first, a dump naming others costs one
-    dump and no retry)."""
+    dump and no retry). pending: step 2 runs after step 1 and before a third
+    snapshot; a move during step 2 retries, and when the retry fails the
+    first attempt's step 1 ships with step 2's sections null (E38): step 1
+    is never lost to step 2."""
     if version == 5:
         main = DNF5_DEFAULT_MAIN
     else:
         main = (_ini(DNF4_CONF) or {}).get("main", {})
     guessed = version == 5
     moves = 0
+    fallback = None
     while True:
-        watched = _watched(version, main)
-        before = _snapshot(*watched)
-        config = None
-        if version == 5:
-            main = _main_dnf5(reader)
-            if _watched(5, main) != watched and guessed:
-                guessed = False
-                continue
-            config = _config_dnf5(reader, main)
-        guessed = False
-        state = _read_once(reader, version, osr, config)
+        try:
+            watched = _watched(version, main)
+            before = _snapshot(*watched)
+            config = None
+            if version == 5:
+                main = _main_dnf5(reader)
+                if _watched(5, main) != watched and guessed:
+                    guessed = False
+                    continue
+                config = _config_dnf5(reader, main)
+            guessed = False
+            state = _read_once(reader, version, osr, config)
+        except DnfStateError:
+            if fallback is not None:
+                return fallback
+            raise
         main = state.config.main
-        if _snapshot(*watched) == before and _watched(version, main) == watched:
-            return state
+        middle = _snapshot(*watched)
+        if middle == before and _watched(version, main) == watched:
+            if not pending:
+                return state
+            state.pending = read_pending(
+                reader, version, state, _step1_excluded(state, version)
+            )
+            if _snapshot(*watched) == middle:
+                return state
+            state.pending = _Pending()
+            fallback = state
         moves += 1
         if moves == 2:
+            if fallback is not None:
+                return fallback
             raise DnfStateError("busy")
+
+
+def _step1_excluded(state, version):
+    """Step 1's `excluded` as the payload will carry it: None unknown, []
+    none (R3)."""
+    repos = _shown(state.repos)
+    keys = {r.id: repository_key(r.id, r.source or "") for r in repos}
+    return _excluded(state.config, repos, keys, version)[0]
 
 
 def _releasever(config, state):
@@ -2430,13 +3106,16 @@ def naming(version):
     return {"manager": MANAGER, "dnf_version": version}
 
 
-def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
+def collect(
+    checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET, pending=False
+):
     """One read: the full payload or {status: error, reason}, each naming its
     manager (E26); {status: unavailable, manager} for a dnf5 whose listing
     takes no --json. dnf5 runs with a private home for its user state, removed
-    after the read."""
+    after the read. pending: step 2's `upgrade` and `policy` too (the
+    server's `dnf_pending`, G1); without it neither key is sent."""
     if version != 5:
-        return _collect(_Reader(), checks, version, run_checks, check_budget)
+        return _collect(_Reader(), checks, version, run_checks, check_budget, pending)
     try:
         private = tempfile.TemporaryDirectory(
             prefix="fivenines-dnf5-", ignore_cleanup_errors=True
@@ -2446,10 +3125,12 @@ def collect(checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET):
         # agent-side failure, posted like any other.
         return {"status": "error", "reason": "command_failed", **naming(version)}
     with private as home:
-        return _collect(_Reader(home=home), checks, version, run_checks, check_budget)
+        return _collect(
+            _Reader(home=home), checks, version, run_checks, check_budget, pending
+        )
 
 
-def _collect(reader, checks, version, run_checks, check_budget):
+def _collect(reader, checks, version, run_checks, check_budget, pending=False):
     named = naming(version)
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
@@ -2461,17 +3142,19 @@ def _collect(reader, checks, version, run_checks, check_budget):
             # A dnf5 whose listing has no JSON: read once a day as an rpm
             # system dnf cannot read.
             raise DnfUnavailable()
-        state = _consistent_read(reader, version, osr)
+        # Every command before the checks (they may take CHECK_RUN_BUDGET,
+        # past the read's own deadline), every age after them: the server
+        # anchors an age at the payload's arrival. The boot time and the
+        # timer's units first: step 2 may spend what is left of the read's
+        # budget, and they are step 1's.
+        boot = _boot_time(reader)
+        units = _periodic_units(reader, version)
+        state = _consistent_read(reader, version, osr, pending)
         identities = {}
         config = state.config
         cache_dir = config.cache_dir(version)
         releasever = _releasever(config, state)
         repos = _shown(state.repos)
-        # Every command before the checks (they may take CHECK_RUN_BUDGET,
-        # past the read's own deadline), every age after them: the server
-        # anchors an age at the payload's arrival.
-        boot = _boot_time(reader)
-        units = _periodic_units(reader, version)
     except DnfUnavailable:
         return {"status": "unavailable", "manager": MANAGER}
     except DnfStateError as e:
@@ -2559,6 +3242,14 @@ def _collect(reader, checks, version, run_checks, check_budget):
         "excluded": excluded_truncated or (repositories_cut and excluded is not None),
         "reboot_pkgs": reboot_truncated,
     }
+    if pending:
+        payload["upgrade"] = state.pending.upgrade
+        payload["policy"] = state.pending.policy
     payload = fit_budget(payload)
+    if pending:
+        # Each section with its own hash (apt's rule): the payload hash
+        # covers it by that hash only.
+        for name in apt_state.SECTIONS:
+            payload[name] = apt_state._with_hash(payload[name])
     digest = apt_state.payload_hash(payload, identities)
     return {"hash": digest, **payload}

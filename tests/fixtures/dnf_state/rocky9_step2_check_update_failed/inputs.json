@@ -1,0 +1,11 @@
+{
+ "about": "SYNTHETIC, derived from rocky9_step2_clean: the plain `dnf check-update` exits 1 (`Error: rpmdb open failed`). upgrade is null (E38: what is pending is unknown, never 'nothing'), the lifted and advisory reads are not run, every policy candidate is null (unknown) while the rest of policy and all of step 1 are sent.",
+ "base": "rocky9_step2_clean",
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True check-update": {
+   "rc": 1,
+   "stderr": "Error: rpmdb open failed\n",
+   "stdout": ""
+  }
+ }
+}

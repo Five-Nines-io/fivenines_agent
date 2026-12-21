@@ -1,0 +1,290 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade, versionlock
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (AlmaLinux 9.9; generic; Linux.x86_64)'
+repo: using cache for: appstream
+appstream: using metadata from Fri Dec 18 13:06:03 2026.
+repo: using cache for: baseos
+baseos: using metadata from Thu Dec 17 16:41:12 2026.
+repo: using cache for: extras
+extras: using metadata from Wed Nov 25 14:58:35 2026.
+repo: using cache for: fivenines-probe
+fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+Last metadata expiration check: 0:00:01 ago on Mon Dec 21 01:10:00 2026.
+Excludes from versionlock plugin were not applied
+Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+Repo-id            : appstream
+Repo-name          : AlmaLinux 9 - AppStream
+Repo-status        : enabled
+Repo-revision      : 1797599163
+Repo-updated       : Fri Dec 18 13:06:03 2026
+Repo-pkgs          : 8419
+Repo-available-pkgs: 7432
+Repo-size          : 20 G
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/appstream
+Repo-baseurl       : http://mirror.phoenix.ioflood.com/almalinux/9.9/AppStream/x86_64/os/ (9 more)
+Repo-expire        : 86400 second(s) (last: Mon Dec 21 01:10:00 2026)
+Repo-filename      : /etc/yum.repos.d/almalinux-appstream.repo
+
+Repo-id            : appstream-debuginfo
+Repo-name          : AlmaLinux 9 - AppStream - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/appstream-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-appstream.repo
+
+Repo-id            : appstream-source
+Repo-name          : AlmaLinux 9 - AppStream - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/appstream-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-appstream.repo
+
+Repo-id            : baseos
+Repo-name          : AlmaLinux 9 - BaseOS
+Repo-status        : enabled
+Repo-revision      : 1797525672
+Repo-updated       : Thu Dec 17 16:41:12 2026
+Repo-pkgs          : 2005
+Repo-available-pkgs: 2005
+Repo-size          : 8.7 G
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/baseos
+Repo-baseurl       : http://mirror.phoenix.ioflood.com/almalinux/9.9/BaseOS/x86_64/os/ (9 more)
+Repo-expire        : 86400 second(s) (last: Mon Dec 21 01:10:00 2026)
+Repo-filename      : /etc/yum.repos.d/almalinux-baseos.repo
+
+Repo-id            : baseos-debuginfo
+Repo-name          : AlmaLinux 9 - BaseOS - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/baseos-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-baseos.repo
+
+Repo-id            : baseos-source
+Repo-name          : AlmaLinux 9 - BaseOS - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/baseos-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-baseos.repo
+
+Repo-id            : crb
+Repo-name          : AlmaLinux 9 - CRB
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/crb
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-crb.repo
+
+Repo-id            : crb-debuginfo
+Repo-name          : AlmaLinux 9 - CRB - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/crb-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-crb.repo
+
+Repo-id            : crb-source
+Repo-name          : AlmaLinux 9 - CRB - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/crb-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-crb.repo
+
+Repo-id            : deadprobe
+Repo-name          : Probe dead repository
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : extras
+Repo-name          : AlmaLinux 9 - Extras
+Repo-status        : enabled
+Repo-revision      : 1795618715
+Repo-updated       : Wed Nov 25 14:58:35 2026
+Repo-pkgs          : 57
+Repo-available-pkgs: 57
+Repo-size          : 3.8 M
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/extras
+Repo-baseurl       : http://mirror.phoenix.ioflood.com/almalinux/9.9/extras/x86_64/os/ (9 more)
+Repo-expire        : 86400 second(s) (last: Mon Dec 21 01:10:00 2026)
+Repo-filename      : /etc/yum.repos.d/almalinux-extras.repo
+
+Repo-id            : extras-debuginfo
+Repo-name          : AlmaLinux 9 - Extras - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/extras-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-extras.repo
+
+Repo-id            : extras-source
+Repo-name          : AlmaLinux 9 - Extras - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/extras-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-extras.repo
+
+Repo-id            : fivenines-probe
+Repo-name          : Probe local repository
+Repo-status        : enabled
+Repo-revision      : 1797815374
+Repo-updated       : Mon Dec 21 01:09:34 2026
+Repo-pkgs          : 7
+Repo-available-pkgs: 5
+Repo-size          : 41 k
+Repo-baseurl       : file:///srv/probe-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:00 2026)
+Repo-filename      : /etc/yum.repos.d/fivenines-probe.repo
+
+Repo-id            : highavailability
+Repo-name          : AlmaLinux 9 - HighAvailability
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/highavailability
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-highavailability.repo
+
+Repo-id            : highavailability-debuginfo
+Repo-name          : AlmaLinux 9 - HighAvailability - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/highavailability-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-highavailability.repo
+
+Repo-id            : highavailability-source
+Repo-name          : AlmaLinux 9 - HighAvailability - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/highavailability-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-highavailability.repo
+
+Repo-id            : nfv
+Repo-name          : AlmaLinux 9 - NFV
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/nfv
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-nfv.repo
+
+Repo-id            : nfv-debuginfo
+Repo-name          : AlmaLinux 9 - NFV - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/nfv-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-nfv.repo
+
+Repo-id            : nfv-source
+Repo-name          : AlmaLinux 9 - NFV - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/nfv-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-nfv.repo
+
+Repo-id            : nocacheprobe
+Repo-name          : Probe never cached
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-never-fetched/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : plus
+Repo-name          : AlmaLinux 9 - Plus
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/plus
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-plus.repo
+
+Repo-id            : plus-debuginfo
+Repo-name          : AlmaLinux 9 - Plus - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/plus-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-plus.repo
+
+Repo-id            : plus-source
+Repo-name          : AlmaLinux 9 - Plus - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/plus-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-plus.repo
+
+Repo-id            : resilientstorage
+Repo-name          : AlmaLinux 9 - ResilientStorage
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/resilientstorage
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-resilientstorage.repo
+
+Repo-id            : resilientstorage-debuginfo
+Repo-name          : AlmaLinux 9 - ResilientStorage - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/resilientstorage-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-resilientstorage.repo
+
+Repo-id            : resilientstorage-source
+Repo-name          : AlmaLinux 9 - ResilientStorage - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/resilientstorage-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-resilientstorage.repo
+
+Repo-id            : rt
+Repo-name          : AlmaLinux 9 - RT
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/rt
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-rt.repo
+
+Repo-id            : rt-debuginfo
+Repo-name          : AlmaLinux 9 - RT - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/rt-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-rt.repo
+
+Repo-id            : rt-source
+Repo-name          : AlmaLinux 9 - RT - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/rt-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-rt.repo
+
+Repo-id            : sap
+Repo-name          : AlmaLinux 9 - SAP
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/sap
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-sap.repo
+
+Repo-id            : sap-debuginfo
+Repo-name          : AlmaLinux 9 - SAP - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/sap-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-sap.repo
+
+Repo-id            : sap-source
+Repo-name          : AlmaLinux 9 - SAP - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/sap-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-sap.repo
+
+Repo-id            : saphana
+Repo-name          : AlmaLinux 9 - SAPHANA
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/saphana
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-saphana.repo
+
+Repo-id            : saphana-debuginfo
+Repo-name          : AlmaLinux 9 - SAPHANA - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/saphana-debug
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-saphana.repo
+
+Repo-id            : saphana-source
+Repo-name          : AlmaLinux 9 - SAPHANA - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.almalinux.org/mirrorlist/9/saphana-source
+Repo-expire        : 86400 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/almalinux-saphana.repo
+Total packages: 10488

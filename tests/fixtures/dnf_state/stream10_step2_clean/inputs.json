@@ -1,0 +1,190 @@
+{
+ "about": "CentOS Stream 10 (dnf 4.20.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True check-update": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True check-update --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True list --extras": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  },
+  "rpm -q --provides centos-stream-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/centos-addons.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/centos.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/fivenines-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "missing": true
+  }
+ },
+ "dirs": {
+  "/etc/dnf/vars": 1797308983896841537,
+  "/etc/yum.repos.d": 1797815409685503012,
+  "/proc/1": 1797815391744637025,
+  "/var/cache/dnf": 1797815408071169926,
+  "/var/cache/dnf/appstream-25519c512d836b42": 1797815400640519145,
+  "/var/cache/dnf/appstream-25519c512d836b42/packages": 1797815402468515153,
+  "/var/cache/dnf/appstream-25519c512d836b42/repodata": 1797815394345529367,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6": 1797815399172522371,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/packages": 1797815406178508912,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/repodata": 1797815392287274216,
+  "/var/cache/dnf/deadprobe-0b543af61f3e7cd4": 1797815408071169926,
+  "/var/cache/dnf/extras-common-267163e935c41040": 1797815398724099152,
+  "/var/cache/dnf/extras-common-267163e935c41040/repodata": 1797815398654384009,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6": 1797815405080305695,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815405078932225
+ },
+ "empty": {
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite": 1797815409695502995,
+  "/var/cache/dnf/.gpgkeyschecked.yum": 1797815400540180765,
+  "/var/cache/dnf/appstream-25519c512d836b42/metalink.xml": 1797815394123527563,
+  "/var/cache/dnf/appstream-25519c512d836b42/repodata/36c4052fbae1d702e78407fbe513e445a793f9a138b3f0de3ad13afb467926c2-comps-AppStream.x86_64.xml.xz": 1797815394724526657,
+  "/var/cache/dnf/appstream-25519c512d836b42/repodata/49beb185060c97d930c5d15d91d3fb9d6761c6d6bb9b7920a67fd0c4b4820b0d-primary.xml.zst": 1797815407479506723,
+  "/var/cache/dnf/appstream-25519c512d836b42/repodata/repomd.xml": 1797815394344527050,
+  "/var/cache/dnf/appstream.solv": 1797815399039522663,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/metalink.xml": 1797815392226531959,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/repodata/65af2e0ae0bd97903f45ee44ccecc83fe7d8ea12015b4bfae6db6fbca3af750a-primary.xml.zst": 1797815406981507561,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/repodata/9ef2cb90be8943fb9b1f2a03f2eedd1fe504ebfe78baab7651847e97fb53e2b4-comps-BaseOS.x86_64.xml.xz": 1797815392528531259,
+  "/var/cache/dnf/baseos-c4a5a8fa84d0aca6/repodata/repomd.xml": 1797815392286531820,
+  "/var/cache/dnf/baseos.solv": 1797815398899522970,
+  "/var/cache/dnf/clean_command.lock": 1797815391897679682,
+  "/var/cache/dnf/expired_repos.json": 1797815408121268707,
+  "/var/cache/dnf/extras-common-267163e935c41040/metalink.xml": 1797815398554523679,
+  "/var/cache/dnf/extras-common-267163e935c41040/repodata/091b9f2b89df87a70fbabacd5faa746b2d59bdc136f7be293d511eb5173684a6-primary.xml.gz": 1797815407758506252,
+  "/var/cache/dnf/extras-common-267163e935c41040/repodata/repomd.xml": 1797815398653523511,
+  "/var/cache/dnf/extras-common.solv": 1797815399088522555,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/09e853f9b77197cbb3b671b28da603b81653f438e757a293e5405293f1e69c12-updateinfo.xml.gz": 1797815405079777684,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/b63bde21f4b3bf981da2af3403e77e5e26f6fb556001589c762a6924758e5582-primary.xml.gz": 1797815407761044155,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/repomd.xml": 1797815405078932225,
+  "/var/cache/dnf/fivenines-probe-updateinfo.solvx": 1797815405118510694,
+  "/var/cache/dnf/fivenines-probe.solv": 1797815405137510662,
+  "/var/cache/dnf/packages.db": 1797815406169508927,
+  "/var/cache/dnf/tempfiles.json": 1797815406180661328,
+  "/var/lib/rpm/rpmdb.sqlite": 1797815409695502995
+ },
+ "files": {
+  "/.dockerenv": {
+   "from": "files/.dockerenv",
+   "mtime_ns": 1797815390370818026
+  },
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797815403524237098
+  },
+  "/etc/dnf/plugins/versionlock.conf": {
+   "from": "files/etc/dnf/plugins/versionlock.conf",
+   "mtime_ns": 1713956159000000000
+  },
+  "/etc/dnf/plugins/versionlock.list": {
+   "from": "files/etc/dnf/plugins/versionlock.list",
+   "mtime_ns": 1797815406409508523
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1780617600000000000
+  },
+  "/etc/yum.repos.d/centos-addons.repo": {
+   "from": "files/etc/yum.repos.d/centos-addons.repo",
+   "mtime_ns": 1780617600000000000
+  },
+  "/etc/yum.repos.d/centos.repo": {
+   "from": "files/etc/yum.repos.d/centos.repo",
+   "mtime_ns": 1780617600000000000
+  },
+  "/etc/yum.repos.d/fivenines-probe.repo": {
+   "from": "files/etc/yum.repos.d/fivenines-probe.repo",
+   "mtime_ns": 1797815403523257839
+  },
+  "/proc/stat": {
+   "from": "files/proc/stat",
+   "mtime_ns": 1797815408273505387
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1780617600000000000
+  },
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal": {
+   "from": "files/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797815409695502995
+  },
+  "/usr/share/zoneinfo/Etc/UTC": {
+   "from": "files/usr/share/zoneinfo/Etc/UTC",
+   "mtime_ns": 1793145600000000000
+  },
+  "/var/lib/rpm/rpmdb.sqlite-wal": {
+   "from": "files/var/lib/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797815409695502995
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797815408126505634
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797815409,
+ "pending": true,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/Etc/UTC",
+  "/etc/os-release": "../usr/lib/os-release",
+  "/etc/yum/vars": "../dnf/vars"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}
