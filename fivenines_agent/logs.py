@@ -60,15 +60,17 @@ _LABEL_PREFIX = r"(?:[A-Za-z0-9]*[_.-])*"
 _LABEL_START = r"(?<![A-Za-z0-9_.-])"
 # What a scheme's credentials never are: another scheme word (a client's
 # doubled prefix) or a label with its assignment (logfmt's
-# `authorization=basic password=x`, or ceph's `key=`) with a value, which
-# the generic rule (or the cephx one) reads instead; a token that only ends
-# like one (`Ab3x9Kq-token=`, at the end of its line) is still a token.
+# `authorization=basic password=x`) with a value, which the generic rule
+# reads instead, or ceph's `key=` in the shape the cephx rule reads; a token
+# that only ends like one (`Ab3x9Kq-token=`, at the end of its line, or
+# `-key=x7Yz`) is still a token.
 _NOT_CREDENTIALS = (
     r"(?!(?:basic|bearer|negotiate|ntlm)\b)(?!"
     + _LABEL_PREFIX
     + r"(?:"
     + _CREDENTIAL_LABELS
-    + r"|key)\b\s*[=:]\s*\"?'?[^\s\"'])"
+    + r")\b\s*[=:]\s*\"?'?[^\s\"'])"
+    + r"(?!key\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20,})"
 )
 # What may stand between a quoted key and its value: blanks (also the escaped
 # \t \n \r of a nested JSON document, lowercase, when no letter follows),
