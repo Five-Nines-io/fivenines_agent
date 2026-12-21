@@ -683,8 +683,12 @@ class _Scan:
         for item in waiting:
             # Killed before its partner: sent with `from` null.
             item.state = "done"
-        self._release()
-        self.previous = self.current
+        if self.current:
+            # A marker that closes nothing (no change since the last one,
+            # concurrent dnfs) keeps the closed transaction held: rpm's
+            # error line for its last change may still come.
+            self._release()
+            self.previous = self.current
         self.current = []
         self.unpaired = {}
         self.transaction = epoch

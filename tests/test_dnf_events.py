@@ -442,27 +442,56 @@ def test_an_error_line_after_a_concurrent_marker_still_drops_its_change(tmp_path
     ]
 
 
-@pytest.mark.parametrize("between", ["change", "marker"])
-def test_the_closed_transaction_is_released_by_the_next_line(tmp_path, between):
-    """Held only until the next change line or marker: an error line after
-    one of those no longer reaches the closed transaction (the limit)."""
+def test_the_closed_transaction_is_released_by_the_next_change_line(tmp_path):
+    """Held only until the next change line: an error line after one no
+    longer reaches the closed transaction (the limit)."""
     host = Host(tmp_path, cursor=False)
     t = NOW - 900
-    following = (
-        change(t + 3, "Installed", "b-1-1.noarch")
-        if between == "change"
-        else marker(t + 3)
-    )
     host.append(
         marker(t)
         + change(t + 1, "Installed", "a-1-1.noarch")
         + marker(t + 2)
-        + following
+        + change(t + 3, "Installed", "b-1-1.noarch")
         + error(t + 3, "Error in PREIN scriptlet in rpm package a")
         + marker(t + 60)
     )
     events, _ = host.read()
-    assert [e["name"] for e in events] == (["a", "b"] if between == "change" else ["a"])
+    assert [e["name"] for e in events] == ["a", "b"]
+
+
+@pytest.mark.parametrize("markers", [2, 3])
+def test_markers_in_a_row_keep_the_closed_transaction_held(tmp_path, markers):
+    """p2/outside-voice#3: a marker that closes nothing (no change since the
+    last one) keeps the closed transaction's changes held, so rpm's PREIN
+    error after two or more concurrent markers still drops the install."""
+    host = Host(tmp_path, cursor=False)
+    t = NOW - 900
+    host.append(
+        marker(t)
+        + change(t + 1, "Installed", "a-1-1.noarch")
+        + change(t + 1, "Installed", "ok-1-1.noarch")
+        + "".join(marker(t + 2) for _ in range(markers))
+        + error(t + 3, "Error in PREIN scriptlet in rpm package a")
+        + change(t + 4, "Installed", "b-1-1.noarch")
+        + marker(t + 60)
+    )
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["ok", "b"]
+
+
+def test_held_changes_are_released_at_the_end_of_the_read(tmp_path):
+    """A closed transaction held by markers in a row is sent at the end of
+    the read once settled: nothing else releases it."""
+    host = Host(tmp_path, cursor=False)
+    t = NOW - 900
+    host.append(
+        marker(t)
+        + change(t + 1, "Installed", "a-1-1.noarch")
+        + marker(t + 2)
+        + marker(t + 3)
+    )
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["a"]
 
 
 @pytest.mark.parametrize(
