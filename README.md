@@ -1593,8 +1593,10 @@ The agent works without sudo, but these features will be unavailable (this is al
   updates an exclude or a version lock holds back (the same reads with them
   lifted, dnf5's `list --obsoletes --json` included, only where one is
   set), and every installed package (`rpm -qa`) with those no enabled
-  repository offers (`dnf -C list --extras`): package names, versions and
-  advisory ids only, read from dnf's cache like the rest.
+  repository offers (`dnf -C list --extras`): every installed package and
+  each update dnf offers or withholds, by name, architecture and version,
+  with a hash standing for each repository and each advisory's id, type and
+  severity; never a URL, a credential or a raw log line.
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the
