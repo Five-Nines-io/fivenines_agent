@@ -1589,8 +1589,9 @@ The agent works without sudo, but these features will be unavailable (this is al
   too. Once the dashboard asks for it, the same hourly read also lists the
   updates dnf would install, each with the advisories that offer it
   (`dnf -C check-update` and `dnf -C updateinfo list --updates`, or dnf5's
-  `check-upgrade` and `advisory list`), the updates an exclude or a version
-  lock holds back (the same two reads with them lifted, only where one is
+  `check-upgrade`, `advisory list` and `list --obsoletes --json`), the
+  updates an exclude or a version lock holds back (the same reads with them
+  lifted, dnf5's `list --obsoletes --json` included, only where one is
   set), and every installed package (`rpm -qa`) with those no enabled
   repository offers (`dnf -C list --extras`): package names, versions and
   advisory ids only, read from dnf's cache like the rest.
