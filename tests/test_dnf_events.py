@@ -1,7 +1,7 @@
 """Unit tests for fivenines_agent/dnf_events.py (DNF.7, dnf step 3).
 
 The payloads read from real hosts are pinned by the replay scenarios
-(tests/test_dnf_events_replay.py) and the contract
+(tests/test_rpm_events_contract.py) and the contract
 (tests/fixtures/rpm_events_contract_payload.json); these tests cover each
 rule on its own: dnf 4's transactions (F1), rpm's error lines (F2), the
 settle hold, dnf5's statuses (R2, E29, F3), the cursor of each source, the
@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -2269,3 +2270,13 @@ def test_the_replay_puts_the_real_subprocess_run_back():
 
     assert dnf_state.subprocess.run is subprocess.run
     assert subprocess.run.__module__ == "subprocess"
+
+
+def test_every_file_this_module_names_exists():
+    # p3/specialist-batched#2/2#1: the docstring named a replay file that
+    # never existed.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    named = re.findall(r"tests/[\w/.]+\.(?:py|json)", __doc__)
+    assert named
+    for path in named:
+        assert os.path.isfile(os.path.join(root, path)), path
