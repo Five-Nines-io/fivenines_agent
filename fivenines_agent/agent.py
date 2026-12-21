@@ -225,9 +225,12 @@ _DRY_RUN_CONFIG = {
     "apt": True,
     # The dnf state (DNF.3): on a Red Hat-like host without apt-get, the same
     # read through the dnf reader, printed under the same key; `dnf_pending`
-    # (DNF.5) adds its step 2 sections, `upgrade` and `policy`.
+    # (DNF.5) adds its step 2 sections, `upgrade` and `policy`; `dnf_events`
+    # (DNF.7) its step 3, the last transactions' `package_events` (no cursor
+    # read or written).
     "dnf": True,
     "dnf_pending": True,
+    "dnf_events": True,
     # The yum state (YUM.1): on Amazon Linux 2 and the EL 7 family, the yum
     # reader, printed under the same key.
     "yum": True,

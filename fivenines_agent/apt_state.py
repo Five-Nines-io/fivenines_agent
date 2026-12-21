@@ -2198,7 +2198,7 @@ class AptStateWorker(Thread):
             ok = self.cycle(config, journal_readable)
             if not ok:
                 interval = RETRY_INTERVAL
-            elif self._dpkg_log.more:
+            elif self._draining():
                 interval = DRAIN_INTERVAL
             else:
                 interval = RUN_INTERVAL
@@ -2261,6 +2261,16 @@ class AptStateWorker(Thread):
             return False
         if message.get("status") == "unavailable":
             self._unavailable_sent_at = time.monotonic()
+        self._acknowledge(message, response)
+        return True
+
+    def _draining(self):
+        """True when the last acknowledged read was cut: the next one comes
+        DRAIN_INTERVAL later."""
+        return self._dpkg_log.more
+
+    def _acknowledge(self, message, response):
+        """The server answered message with response (a send that worked)."""
         if (
             "hash" in message
             and "manager" not in message
@@ -2273,4 +2283,3 @@ class AptStateWorker(Thread):
             # A message naming a manager is another reader's: it carried no
             # dpkg event.
             self._dpkg_log.commit()
-        return True

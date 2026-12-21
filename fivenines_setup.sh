@@ -2472,9 +2472,9 @@ setup_openrc() {
 # journal access and its sudo rules, to a server of the user's choosing; it is
 # left in place, and said), image_inventory_done (it would let them mark an
 # image as scanned; it is only a cache, rebuilt by scanning each image once),
-# sudo_refusals (what sudo told another account) and dpkg_log_cursor (where
-# the dpkg events stopped: without it the new agent sends the last 7 days
-# again, which the server drops by their keys).
+# sudo_refusals (what sudo told another account), dpkg_log_cursor and
+# dnf_events_cursor (where the dpkg or dnf events stopped: without it the new
+# agent sends the last 7 days again, which the server drops by their keys).
 STATE_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow"
 # A state file is a few KB at most: anything bigger is not one.
 STATE_FILE_MAX=16777216
@@ -2491,7 +2491,7 @@ STATE_FILE_MAX=16777216
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
-USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp update_request progress acked agent.lock"
+USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock"
 
 # The longest one as_user call may take, in seconds. The user controls the
 # scripts it runs (stop.sh), a read of /proc can hang on a process stuck on a
