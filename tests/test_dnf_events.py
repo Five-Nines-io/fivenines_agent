@@ -573,6 +573,14 @@ def test_parse_line():
     at = int(datetime(2026, 12, 21, 19, 21, 3, tzinfo=timezone.utc).timestamp())
     assert parsed == (at, "2026-12-21T20:21:03+0100", "SUBDEBUG", "Installed: a-1-1.x")
     assert dnf_events.parse_line(b"2026-12-21T18:21:03-0100 INFO x")[0] == at
+    # A literal Z is UTC (p3/adversarial-native#1/2#2); the time as logged
+    # keeps it.
+    assert dnf_events.parse_line(b"2026-12-21T19:21:03Z SUBDEBUG Installed: a") == (
+        at,
+        "2026-12-21T19:21:03Z",
+        "SUBDEBUG",
+        "Installed: a",
+    )
     for raw in (
         None,
         b"error: %prein(p7-fail-1.0-1.noarch) scriptlet failed, exit status 1",
@@ -582,8 +590,24 @@ def test_parse_line():
         b"2026-02-30T20:21:03+0000 INFO x",
         b"1970-01-01T00:00:00+0000 INFO x",
         b"2026-12-21T20:21:03+0000 info x",
+        b"2026-12-21T20:21:03z INFO x",
+        b"2026-12-21T20:21:03Z+0000 INFO x",
+        b"2026-12-21T20:21:03 INFO x",
     ):
         assert dnf_events.parse_line(raw) is None
+
+
+def test_a_log_written_in_utc_with_z_is_read(tmp_path):
+    """p3/adversarial-native#1/2#2: a dnf.rpm.log whose times end in a
+    literal Z is read, not skipped as no change ([])."""
+    host = Host(tmp_path)
+    t = NOW - 900
+    host.append(
+        iso(t) + f" INFO {MARKER}\n" + iso(t) + " SUBDEBUG Installed: a-1-1.noarch\n"
+    )
+    events, _ = host.read()
+    assert summary(events) == [("install", "a", "noarch", None, "1-1")]
+    assert events[0]["time"] == iso(t)
 
 
 def test_every_action_of_a_dnf4_log(tmp_path):

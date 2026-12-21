@@ -92,9 +92,11 @@ ARCH_MAX = 64
 INFO_BATCH = 100
 
 _HEAD = re.compile(r"[0-9a-f]{64}")
-# `<time><offset> <LEVEL> <message>`, dnf's `%Y-%m-%dT%H:%M:%S%z`.
+# `<time><offset> <LEVEL> <message>`, dnf's `%Y-%m-%dT%H:%M:%S%z`; a literal
+# `Z` (UTC, as an older dnf may write it) reads as +0000
+# (p3/adversarial-native#1/2#2).
 _LINE = re.compile(
-    rb"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)([+-])(\d\d)(\d\d) ([A-Z]+) (.*)"
+    rb"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:([+-])(\d\d)(\d\d)|Z) ([A-Z]+) (.*)"
 )
 _MARKER = "--- logging initialized ---"
 _CHANGE = re.compile(r"([A-Z][a-z]+): (\S+)")
@@ -431,10 +433,12 @@ def parse_line(line):
     if match is None:
         return None
     year, month, day, hour, minute, second = (int(g) for g in match.groups()[:6])
-    sign, off_h, off_m = match.group(7), int(match.group(8)), int(match.group(9))
-    if off_h > 23 or off_m > 59:
-        return None
-    offset = (off_h * 3600 + off_m * 60) * (1 if sign == b"+" else -1)
+    offset = 0
+    if match.group(7) is not None:
+        sign, off_h, off_m = match.group(7), int(match.group(8)), int(match.group(9))
+        if off_h > 23 or off_m > 59:
+            return None
+        offset = (off_h * 3600 + off_m * 60) * (1 if sign == b"+" else -1)
     try:
         parsed = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
     except ValueError:

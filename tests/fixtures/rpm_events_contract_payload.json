@@ -68,7 +68,7 @@
    "from": "The version it replaced, `[epoch:]version-release` with a leading `0:` dropped (step 2's rule): upgrade, downgrade and reinstall from their partner (a reinstall's `from` equals its `to`), remove its own version, install null. Also null for an upgrade, downgrade or reinstall whose partner was never logged (R1): a dnf 4 process killed between the two lines, sent once its transaction logged no change for OPEN_HOLD, or a dnf5 primary no Replaced pairs with.",
    "key": "sha256, lowercase hex: see key_contract. Unique per host.",
    "name": "The package name, as rpm spells it (at most 256 characters).",
-   "time": "When the change was logged, ISO 8601 UTC with `Z`: dnf 4 the line's own time converted from the offset dnf wrote with it (a `+0100` line is sent an hour earlier, `Z`); dnf5 the transaction's start_time (dnf5 times no single change).",
+   "time": "When the change was logged, ISO 8601 UTC with `Z`: dnf 4 the line's own time converted from the offset dnf wrote with it (a literal `Z` read as UTC) (a `+0100` line is sent an hour earlier, `Z`); dnf5 the transaction's start_time (dnf5 times no single change).",
    "to": "The version installed, same spelling; null for remove.",
    "transaction": "The transaction's start, ISO 8601 UTC: groups the events of one dnf run. dnf 4 the time of the `--- logging initialized ---` line that opened it; dnf5 its start_time. Not an id: two runs started in the same second share it (dnf 4), and so can the two halves of a split grouping (limits)."
   },
