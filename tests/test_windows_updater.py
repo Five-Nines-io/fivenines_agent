@@ -606,18 +606,15 @@ def test_disk_space():
     assert '"failed" "disk_space"' in host and "Add-Failed" not in host
     assert finish.index("return") < finish.index("Add-Failed")
     rollback_fn = _function(UPDATER, "Invoke-Rollback")
-    assert rollback_fn.index("Remove-FailedKeptMsi $target") < rollback_fn.index(
-        "Save-Journal"
-    )
+    # The copy's file before the journal, its index only after it.
     assert (
-        rollback_fn.count(
-            'if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }'
-        )
-        == 2
+        rollback_fn.index("Remove-Item -LiteralPath (Get-KeptMsiPath $target)")
+        < rollback_fn.index("Save-Journal")
+        < rollback_fn.index("Remove-FailedKeptMsi $target")
     )
-    assert "Add-Failed" not in rollback_fn.replace(
-        'else { Add-Failed $target $Journal["nonce"] }', ""
-    )
+    assert rollback_fn.count("Set-DoublingBackoff $target $DownloadBackoffMin") == 2
+    assert rollback_fn.count("Add-Failed") == 2
+    assert rollback_fn.count("if ($hostFailure) {") == 3
     # The MSI installs into its own INSTALLFOLDER, whatever the service's.
     needs = _function(UPDATER, "Get-TransactionNeeds")
     assert "$MsiInstallDir" in needs and "Get-AgentInstallDir" not in needs

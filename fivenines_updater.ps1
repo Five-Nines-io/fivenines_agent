@@ -1976,10 +1976,17 @@ function Invoke-Rollback {
 
     $target = $Journal["target"]
     $from = $Journal["from"]
-    # A full disk: the target's copy goes first (the rollback installs the
-    # earlier release's), its room for the journal and that install.
+    # A full disk: the target's uncommitted copy goes first (the rollback
+    # installs the earlier release's), its room for the journal and that
+    # install; its file only, the index rewritten once the reason is
+    # journalled (an entry whose file is gone is no kept MSI).
     $hostFailure = $Reason -eq "disk_space"
-    if ($hostFailure) { Remove-FailedKeptMsi $target }
+    if ($hostFailure) {
+        $entry = (Get-KeptMsis)[$target]
+        if (-not ($entry -and $entry.Committed)) {
+            Remove-Item -LiteralPath (Get-KeptMsiPath $target) -Force -ErrorAction SilentlyContinue
+        }
+    }
     $Journal["phase"] = "rolling_back"
     $Journal["reason"] = $Reason
     Save-Journal $Journal
@@ -1995,7 +2002,12 @@ function Invoke-Rollback {
         # Someone installed another release meanwhile: not this
         # transaction's to undo.
         Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
-        if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }
+        if ($hostFailure) {
+            Remove-FailedKeptMsi $target
+            Set-DoublingBackoff $target $DownloadBackoffMin
+        } else {
+            Add-Failed $target $Journal["nonce"]
+        }
         Set-LastOutcome $target $from "failed" "interrupted"
         Clear-Journal
         return
@@ -2003,7 +2015,12 @@ function Invoke-Rollback {
     $entry = Get-VerifiedKeptMsi $from
     if (-not $entry) {
         Write-UpdaterLog ("no kept MSI of {0} to roll back to: {1} stays installed" -f $from, $target)
-        if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }
+        if ($hostFailure) {
+            Remove-FailedKeptMsi $target
+            Set-DoublingBackoff $target $DownloadBackoffMin
+        } else {
+            Add-Failed $target $Journal["nonce"]
+        }
         Set-LastOutcome $target $from "failed" "no_rollback_target"
         Clear-Journal
         return
