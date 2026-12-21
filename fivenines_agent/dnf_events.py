@@ -236,6 +236,9 @@ def _is_count(value):
 
 
 def _valid_rpm_log_cursor(cursor):
+    # Every key present: the read indexes each one.
+    if not all(k in cursor for k in ("head", "transaction")):
+        return False
     for field in ("dev", "ino", "offset", "time"):
         if not _is_count(cursor.get(field)):
             return False
@@ -252,7 +255,9 @@ def _valid_history_cursor(cursor):
         if not _is_count(cursor.get(field)):
             return False
     # The key of the last event sent of a transaction a read cut inside.
-    sent = cursor.get("sent")
+    if "sent" not in cursor:
+        return False
+    sent = cursor["sent"]
     return sent is None or (isinstance(sent, str) and _HEAD.fullmatch(sent) is not None)
 
 

@@ -284,6 +284,8 @@ def test_a_cursor_of_the_other_dnf_version_is_ignored_quietly(tmp_path):
         json.dumps(rpm_cursor(transaction="x")),
         json.dumps(rpm_cursor(head="xyz")),
         json.dumps(rpm_cursor(head=5)),
+        json.dumps({k: v for k, v in rpm_cursor().items() if k != "head"}),
+        json.dumps({k: v for k, v in rpm_cursor().items() if k != "transaction"}),
         "{" + " " * 5000 + "}",
     ],
 )
@@ -309,6 +311,27 @@ def test_an_unreadable_history_cursor_is_ignored(tmp_path, over):
     path = str(tmp_path / "c")
     write_cursor(path, history_cursor(**over))
     assert dnf_events.load_cursor(path, 5) is None
+
+
+def test_a_cursor_missing_a_key_is_ignored_and_the_read_backfills(tmp_path):
+    """F7 (p1/outside-voice#7): a cursor without `sent` (dnf5) or without
+    `head` / `transaction` (dnf 4) is rejected, never a KeyError on every
+    read: the read backfills and its commit writes a whole cursor."""
+    history = History(tx(1, NOW - 900, ("Install", "a-0:1-1.noarch")))
+    reader = dnf5(tmp_path)
+    cursor = history_cursor(id=1, start_time=NOW - 900, first_start_time=NOW - 900)
+    del cursor["sent"]
+    write_cursor(reader.cursor_path, cursor)
+    events, _ = reader.read(NOW, history)
+    assert [e["name"] for e in events] == ["a"]
+    reader.commit()
+    assert dnf_events.load_cursor(reader.cursor_path, 5)["sent"] is None
+    (tmp_path / "4").mkdir()
+    host = Host(tmp_path / "4")
+    host.append(marker(NOW - 900) + change(NOW - 900, "Installed", "b-1-1.noarch"))
+    write_cursor(host.cursor, {k: v for k, v in rpm_cursor().items() if k != "head"})
+    events, _ = host.read()
+    assert [e["name"] for e in events] == ["b"]
 
 
 def test_load_cursor_absent_unopenable_and_not_a_file(tmp_path):
