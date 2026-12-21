@@ -936,7 +936,8 @@ def _proven(rows, start, end):
 def transaction_events(start_time, packages, proven=None):
     """The events of a dnf5 transaction, in its package order: each
     Upgrade, Downgrade and Reinstall with the Replaced of its name and arch
-    (else of its name when only one could be); a Replaced no primary takes
+    (else of its name when only one could be and one side is noarch); a
+    Replaced no primary takes
     is a removal (an obsoleted package). proven (an Error transaction, F3):
     only the install-side entries rpm proves, never a removal."""
     logged = str(start_time)
@@ -951,15 +952,25 @@ def transaction_events(start_time, packages, proven=None):
             continue
         items.append([action, nevra, split, None, False])
     primaries = [i for i in items if i[0] in _DNF5_PRIMARY]
-    for item in items:
-        if item[0] != _DNF5_PARTNER:
+    partners = [i for i in items if i[0] == _DNF5_PARTNER]
+    # The exact arch first, over every Replaced, then the name alone only
+    # for the one arch change dnf makes, to or from noarch, never across
+    # multilib arches (F3, p2/outside-voice#8).
+    for item in partners:
+        name, arch, _evr = item[2]
+        exact = [
+            p for p in primaries if p[3] is None and p[2][0] == name and p[2][1] == arch
+        ]
+        if exact:
+            exact[0][3] = item
+            item[4] = True
+    for item in partners:
+        if item[4]:
             continue
         name, arch, _evr = item[2]
         free = [p for p in primaries if p[3] is None and p[2][0] == name]
-        exact = [p for p in free if p[2][1] == arch]
-        chosen = exact[0] if exact else (free[0] if len(free) == 1 else None)
-        if chosen is not None:
-            chosen[3] = item
+        if len(free) == 1 and "noarch" in (arch, free[0][2][1]):
+            free[0][3] = item
             item[4] = True
     events = []
     for action, nevra, split, partner, paired in items:

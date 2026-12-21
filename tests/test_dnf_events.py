@@ -1373,6 +1373,51 @@ def test_info_s_end_and_status_are_the_fresher_read(tmp_path):
     assert [e["name"] for e in events] == ["a"]
 
 
+def _pairs(*packages):
+    return [
+        (e["action"], e["arch"], e["from"], e["to"])
+        for e in dnf_events.transaction_events(NOW, list(packages))
+    ]
+
+
+def test_dnf5_pairs_the_exact_arch_before_any_name_only_match():
+    """p2/outside-voice#8: an x86_64 Upgrade with an i686 Replaced listed
+    before the x86_64 one pairs with the x86_64; the i686 is a removal."""
+    assert _pairs(
+        ("Upgrade", "m-0:2-1.x86_64"),
+        ("Replaced", "m-0:1-1.i686"),
+        ("Replaced", "m-0:1-1.x86_64"),
+    ) == [
+        ("upgrade", "x86_64", "1-1", "2-1"),
+        ("remove", "i686", "1-1", None),
+    ]
+
+
+def test_dnf5_pairs_the_exact_arch_before_a_noarch_listed_first():
+    """The exact-arch pass runs over every Replaced before any name-only
+    match: a noarch Replaced listed first does not take the x86_64 Upgrade
+    from its exact partner."""
+    assert _pairs(
+        ("Upgrade", "m-0:2-1.x86_64"),
+        ("Replaced", "m-0:1-1.noarch"),
+        ("Replaced", "m-0:1-1.x86_64"),
+    ) == [
+        ("upgrade", "x86_64", "1-1", "2-1"),
+        ("remove", "noarch", "1-1", None),
+    ]
+
+
+def test_dnf5_never_pairs_across_multilib_arches():
+    """F3 on dnf5: the name alone pairs only to or from noarch."""
+    assert _pairs(("Upgrade", "m-0:2-1.x86_64"), ("Replaced", "m-0:1-1.i686")) == [
+        ("upgrade", "x86_64", None, "2-1"),
+        ("remove", "i686", "1-1", None),
+    ]
+    assert _pairs(("Upgrade", "m-0:2-1.noarch"), ("Replaced", "m-0:1-1.i686")) == [
+        ("upgrade", "noarch", "1-1", "2-1"),
+    ]
+
+
 def test_an_ok_dnf5_transaction_gives_its_events_paired():
     history = History(
         tx(
