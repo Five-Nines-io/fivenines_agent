@@ -47,7 +47,7 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.debug import log
 from fivenines_agent.logs import redact
-from fivenines_agent.scrub import scrub_str
+from fivenines_agent.scrub import log_safe, scrub_str
 from fivenines_agent.subprocess_utils import get_clean_env
 
 MANAGER = "dnf"
@@ -2966,6 +2966,31 @@ def _parsed(label, parsed, detail="output not understood"):
     log(message, "debug" if repeated else "error")
 
 
+# The failure register's key for read_pending as a whole (no command's label).
+PENDING_BOUNDARY = "pending sections"
+
+
+def _read_pending_isolated(reader, version, state):
+    """read_pending as a boundary (p3 outside-voice#4): any exception out of
+    it (a command worker that cannot start, a RecursionError in a JSON
+    parse, a bug) makes both sections null and step 1 ships as read. Logged
+    at error once (a bug stays seen), then at debug while it repeats (apt's
+    _run_pending rule)."""
+    try:
+        pending = read_pending(reader, version, state)
+    except Exception as e:
+        message = (
+            "dnf_state: pending sections not read: "
+            f"{type(e).__name__}: {log_safe(str(e))}"
+        )
+        repeated = _pending_failures.get(PENDING_BOUNDARY) == message
+        _pending_failures[PENDING_BOUNDARY] = message
+        log(message, "debug" if repeated else "error")
+        return _Pending()
+    _pending_failures.pop(PENDING_BOUNDARY, None)
+    return pending
+
+
 def read_pending(reader, version, state):
     """Step 2's sections (_Pending), inside the consistent read. The lifted
     reads run only when the exclusions over every repository list a pattern
@@ -3268,7 +3293,7 @@ def _consistent_read(reader, version, osr, pending=False):
         if middle == before and _watched(version, main) == watched:
             if not pending:
                 return state
-            state.pending = read_pending(reader, version, state)
+            state.pending = _read_pending_isolated(reader, version, state)
             if _snapshot(*watched, locks=True) == middle:
                 return state
             state.pending = _Pending()

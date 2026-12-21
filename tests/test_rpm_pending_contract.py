@@ -529,3 +529,53 @@ def test_a_lock_changed_after_the_read_moves_neither_section(name, lock, tmp_pat
     assert "fivenines-probe-locked" in locked
     withheld = {r["name"]: r["withheld_by"] for r in payload["upgrade"]["excluded"]}
     assert withheld["fivenines-probe-locked"] == "versionlock"
+
+
+def test_an_exception_out_of_step_2_sends_step_1_alone(tmp_path, monkeypatch):
+    """p3 outside-voice#4: read_pending is a boundary. A step 2 command
+    worker that cannot start raises RuntimeError past the reader's own
+    handlers: both pending sections read null, step 1 is sent as read, and
+    the failure is logged at error once, then at debug."""
+    real = dnf_state.call_bounded
+    original = dnf_state._Reader.run
+    logged = []
+
+    def bounded(fn, timeout, name=None):
+        raise RuntimeError("can't start new thread")
+
+    def run(self, argv, pending=False):
+        if pending:
+            monkeypatch.setattr(dnf_state, "call_bounded", bounded)
+        try:
+            return original(self, argv, pending)
+        finally:
+            monkeypatch.setattr(dnf_state, "call_bounded", real)
+
+    monkeypatch.setattr(dnf_state._Reader, "run", run)
+    monkeypatch.setattr(dnf_state, "log", lambda m, level: logged.append((level, m)))
+    dnf_state._pending_failures.clear()
+    full = expected("rocky9_step2_clean")
+    for level in ("error", "debug"):
+        payload = collect_pending("rocky9_step2_clean", tmp_path / level)
+        assert payload["upgrade"] is None and payload["policy"] is None
+        for key in full:
+            if key not in ("hash", "upgrade", "policy"):
+                assert payload[key] == full[key], key
+        assert logged[-1] == (
+            level,
+            "dnf_state: pending sections not read: RuntimeError:"
+            " can't start new thread",
+        )
+    monkeypatch.setattr(dnf_state._Reader, "run", original)
+    assert collect_pending("rocky9_step2_clean", tmp_path / "again") == full
+    assert dnf_state.PENDING_BOUNDARY not in dnf_state._pending_failures
+
+
+def collect_pending(name, root):
+    with replayed(name, root) as inputs:
+        return dnf_state.collect(
+            dnf_state.RepositoryChecks(),
+            inputs["version"],
+            run_checks=inputs["checks_enabled"],
+            pending=True,
+        )

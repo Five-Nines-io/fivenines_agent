@@ -1333,3 +1333,16 @@ def test_dnf5_check_upgrade_exit_100_reads_only_with_an_upgrade(root):
         Reader(dnf5_answers(upgrade_lifted=(100, "{}", ""))), 5, dnf5_state(root)
     )
     assert pending.upgrade["excluded"] is None
+
+
+def test_a_recursion_error_in_a_json_parse_nulls_both_sections(root):
+    """p3 outside-voice#4: deeply nested JSON raises RecursionError, which
+    no parser catches; the boundary makes both sections null."""
+    deep = "[" * 200000 + "]" * 200000
+    reader = Reader(dnf5_answers(upgrade=(0, deep, "")))
+    with pytest.raises(RecursionError):
+        dnf_state.read_pending(reader, 5, dnf5_state(root))
+    pending = dnf_state._read_pending_isolated(
+        Reader(dnf5_answers(upgrade=(0, deep, ""))), 5, dnf5_state(root)
+    )
+    assert pending.upgrade is None and pending.policy is None
