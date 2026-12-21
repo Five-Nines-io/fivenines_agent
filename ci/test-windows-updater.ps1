@@ -740,6 +740,7 @@ function Invoke-AgentInstall {
     Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
     $code = if ($script:InstallCodes.ContainsKey($Version)) { $script:InstallCodes[$Version] } else { 0 }
     if ($code -eq 0 -or $code -eq 3010) { $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version } }
+    elseif ($script:RemovedOnFailure) { $script:Installed = $null }
     return $code
 }
 function Wait-AgentService { return $true }
@@ -778,8 +779,8 @@ function Set-FakeVolumes {
     $volumes = @(
         @{ Prefix = $WorkRoot; Name = "work" },
         @{ Prefix = $StateDir; Name = "state" },
-        @{ Prefix = (Get-AgentInstallDir); Name = "install" },
-        @{ Prefix = $WindowsDir; Name = "system" }
+        @{ Prefix = $MsiInstallDir; Name = "install" },
+        @{ Prefix = $InstallerCacheDir; Name = "system" }
     )
     $script:FakeVolumes = @($volumes | Sort-Object { $_.Prefix.Length } -Descending | ForEach-Object {
         $name = if ($Shared) { "shared" } else { $_.Name }
@@ -799,6 +800,7 @@ function Reset-Machine {
     $script:Preflights.Clear()
     $script:Downloads.Clear()
     $script:InstallCodes = @{}
+    $script:RemovedOnFailure = $false
     $script:Verdicts = @{}
     $script:PreflightFailure = $null
     $script:PreflightHook = $null
@@ -1002,13 +1004,17 @@ Check "too little room on any volume: refused before the download, nothing writt
 }
 # Value: protects=what a transaction writes on one volume is added up (download, image, kept copy, install, Windows Installer's copy on one C:); fails_when=each need is checked alone, so a host where each fits but not all is let through to fill its disk; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=the exact peak (the sum is a bound)
 Check "the volumes a transaction shares are added up" {
+    # One volume: the download, the kept copy, the installed files (counted
+    # as the MSI's size before it is read) and Windows Installer's copy, 4
+    # MSIs at the install's peak; the pre-flight's image is gone by then, so
+    # the two peaks are never added up (that would be 5).
     Reset-Machine
     $files = Get-WorkFileCount
-    Set-FakeVolumes -Shared -Free ($DiskSpare + 4 * $script:TestMsiBytes)
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 4 * $script:TestMsiBytes - 1)
     Request-Version "1.2.4"
     Assert-RefusedForRoom "1.2.4" $files "one volume"
     Reset-Machine
-    Set-FakeVolumes -Free ($DiskSpare + 4 * $script:TestMsiBytes)
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 4 * $script:TestMsiBytes)
     Request-Version "1.2.4"
     Assert-Last "1.2.4" "installed" ""
 }
@@ -1096,6 +1102,40 @@ Check "msiexec /i ending with the disk full, the earlier release in place" {
         Assert-Equal $script:Installed.Version "1.2.3" "installed ($code)"
         Assert-True ($null -eq (Get-Journal)) "the journal is still open ($code)"
     }
+}
+# Value: protects=msiexec /i finding the disk full after the earlier release was removed is rolled back and still the host's, never held against the release; fails_when=the rollback's reason is msiexec, so a release that never ran enters the failed set until a new retry nonce; why_new=new reason; seam=msiexec's exit scripted, the earlier release gone with it; no_claim=that Windows Installer leaves the product removed on a full disk
+Check "msiexec /i ending with the disk full, the earlier release removed" {
+    foreach ($code in @(112, 39)) {
+        Reset-Machine
+        $script:InstallCodes["1.2.4"] = $code
+        $script:RemovedOnFailure = $true
+        Request-Version "1.2.4" "n1"
+        Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs ($code)"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release ($code)"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "the copy is kept ($code)"
+        Assert-True ((Get-Backoffs)["1.2.4"].Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no backoff ($code)"
+        Assert-Equal $script:Installed.Version "1.2.3" "installed ($code)"
+        Assert-True ($null -eq (Get-Journal)) "the journal is still open ($code)"
+    }
+    # Any other failure there is still the release's.
+    Reset-Machine
+    $script:InstallCodes["1.2.4"] = 1603
+    $script:RemovedOnFailure = $true
+    Request-Version "1.2.4" "n1"
+    Assert-Last "1.2.4" "rolled_back" "msiexec"
+    Assert-True ((Get-FailedSet).ContainsKey("1.2.4")) "1603 is not held against the release"
+}
+# Value: protects=an index of the kept MSIs that cannot be written takes the copy it would name with it; fails_when=a copy no index names stays on a full disk, found by no later run; why_new=the copy alone was cleaned; seam=Save-KeptMsis throwing; no_claim=none
+Check "a kept copy whose index cannot be written leaves nothing" {
+    Reset-Machine
+    $source = Join-Path $root "index-1.2.4.msi"
+    [System.IO.File]::WriteAllText($source, "kept")
+    function Save-KeptMsis { throw (New-Object System.IO.IOException("x", -2147024784)) }
+    $failure = $null
+    try { Add-KeptMsi -Version "1.2.4" -Source $source -Sha (Get-Sha256 $source) -Code (Get-TestCode "1.2.4") -Signed $false -Committed $false } catch { $failure = $_.Exception }
+    Assert-True (Test-DiskFullError $failure) "the index's failure was not thrown: $failure"
+    Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "a copy no index names was left"
 }
 # Value: protects=a write that finds no room is told by its Win32 code or HRESULT, whatever the message's language, and nothing else is; fails_when=a localized message is matched, a wrapped exception is not unwrapped, or another IOException reads as a full disk; why_new=new classification; seam=the exceptions thrown from the pre-flight; no_claim=the real exceptions (the disk image's checks below)
 Check "a write that finds the disk full is disk_space, whatever its message" {

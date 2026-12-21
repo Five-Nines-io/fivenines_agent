@@ -1087,8 +1087,9 @@ rest:
    cannot be updated unattended: the updater has no password to pass, and
    leaves that host to `fivenines_update.ps1 -ServiceAccountPassword`.
    Before each download and each install step it also checks that every
-   disk it writes to (the system drive, `%ProgramData%` and the agent's
-   folder) keeps 50 MB free once the release is on it. When one would not,
+   disk it writes to (the system drive, `%ProgramData%` and
+   `%ProgramFiles%\fivenines-agent`, where the MSI installs the agent) keeps
+   50 MB free once the release is on it. When one would not,
    it installs nothing, reports `failed` / `disk_space` (the host's disk,
    never held against the release) and tries again later: after 5 minutes,
    then twice as long each time, up to 6 hours.

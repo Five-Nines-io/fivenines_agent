@@ -531,7 +531,12 @@ def test_disk_space():
     assert "disk_space" in _read("tests/fixtures/agent_update_contract_payload.json")
     transaction = _function(UPDATER, "Invoke-Transaction")
     staged = transaction.index(
-        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Stage -Keep:(-not $Kept) -Install)"
+        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Stage -Keep:(-not $Kept))"
+    )
+    # The install's peak, apart from the image's (gone by then).
+    assert (
+        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)"
+        in transaction
     )
     installing = transaction.index(
         "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Install)"
@@ -587,6 +592,21 @@ def test_disk_space():
         0
     ]
     assert '"failed" "disk_space"' in full and "Add-Failed" not in full
+    # Once the earlier release is gone, the rollback keeps the reason...
+    assert (
+        'Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })'
+        in failed
+    )
+    # ...and is not held against the release.
+    finish = _function(UPDATER, "Finish-Rollback")
+    host = finish.split('if ($Journal["reason"] -eq "disk_space")', 1)[1].split(
+        "return", 1
+    )[0]
+    assert '"failed" "disk_space"' in host and "Add-Failed" not in host
+    assert finish.index("return") < finish.index("Add-Failed")
+    # The MSI installs into its own INSTALLFOLDER, whatever the service's.
+    needs = _function(UPDATER, "Get-TransactionNeeds")
+    assert "$MsiInstallDir" in needs and "Get-AgentInstallDir" not in needs
     full_code = _function(UPDATER, "Test-DiskFullError")
     for code in ("112", "39", "-2147024784", "-2147024857"):
         assert code in full_code
@@ -597,7 +617,9 @@ def test_disk_space():
         in request
     )
     branch = request.split('"disk_space" {', 1)[1].split("}", 1)[0]
-    assert "Set-DoublingBackoff $Target $DownloadBackoffMin" in branch
+    assert branch.index("Remove-FailedKeptMsi $Target") < branch.index(
+        "Set-DoublingBackoff $Target $DownloadBackoffMin"
+    )
     assert "Add-Failed" not in branch
     kept = _function(UPDATER, "Add-KeptMsi")
     assert (
@@ -605,6 +627,10 @@ def test_disk_space():
         < kept.index("Remove-Item -LiteralPath $path")
         < kept.index("throw")
     )
+    index = kept.split("Save-KeptMsis $kept", 1)[1]
+    assert "Remove-Item -LiteralPath $path" in index and "throw" in index
+    removal = _function(UPDATER, "Remove-KeptMsi")
+    assert removal.index("Remove-Item") < removal.index("Save-KeptMsis")
     # The harness's local mirrors go through the same room check.
     assert (
         "Assert-DownloadRoom -Path $Path -Length $length -Cap $Cap -After $After"
