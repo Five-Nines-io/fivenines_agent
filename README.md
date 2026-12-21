@@ -1627,8 +1627,9 @@ The agent works without sudo, but these features will be unavailable (this is al
   ended in error is sent only for the packages rpm shows it installed
   (still installed at the read, at the version it installed), never for
   what it removed; dnf 4's log is read at its default path only: where
-  `/etc/dnf/dnf.conf` sets `logdir` elsewhere, the change history is sent
-  as unknown and the configured path is never followed; dnf5 dates a
+  `/etc/dnf/dnf.conf` sets `logdir` elsewhere, or cannot be read by the
+  agent's user, the change history is sent as unknown and the configured
+  path is never followed; dnf5 dates a
   transaction to the second, so two dnf5 runs started in the same second
   are grouped as one run, and the same change made by both (the same
   package reinstalled twice) is sent once; reading dnf 4's log is bounded

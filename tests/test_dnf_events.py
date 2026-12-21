@@ -491,6 +491,17 @@ def test_a_logdir_other_than_var_log_reads_null(tmp_path, logdir, read):
         assert log.call_args[0] == ("dnf_events: dnf.rpm.log not read: logdir", "error")
 
 
+def test_a_dnf_conf_not_read_reads_null(tmp_path):
+    """p2 A: dnf.conf there but not read or parsed, so where dnf 4 logs is
+    unknown: null, reason logdir, never the default path read as a log."""
+    host = Host(tmp_path)
+    host.append(marker(NOW - 900) + change(NOW - 900, "Installed", "a-1-1.noarch"))
+    with mock.patch.object(dnf_events, "log") as log:
+        events, _ = host.reader.read(NOW, None, None, {}, False)
+    assert events is None
+    assert log.call_args[0] == ("dnf_events: dnf.rpm.log not read: logdir", "error")
+
+
 def test_commit_keeps_the_cursor_in_memory_when_it_cannot_be_written(tmp_path):
     host = Host(tmp_path)
     host.append(marker(NOW - 3600) + change(NOW - 3600, "Installed", "a-1-1.noarch"))
@@ -1989,6 +2000,33 @@ def test_the_dnf4_read_passes_dnf_confs_logdir(tmp_path):
     with mock.patch.object(dnf_state, "_config_dnf4", moved):
         payload = collect("rocky9_events", tmp_path, [])
     assert payload["status"] == "ok" and payload["package_events"] is None
+
+
+@pytest.mark.parametrize("absent, read", [(False, False), (True, True)])
+def test_the_dnf4_read_passes_whether_dnf_conf_was_read(tmp_path, absent, read):
+    """p2 A: a dnf.conf that could not be read makes the events null; one
+    that is not there at all is dnf's defaults (its log at /var/log)."""
+    from tests.dnf_state_replay import collect
+
+    config_dnf4 = dnf_state._config_dnf4
+    is_absent = dnf_state._absent
+
+    def unread(repo_files):
+        config = config_dnf4(repo_files)
+        config.readable = False
+        return config
+
+    def absent_conf(path):
+        if path.endswith(dnf_state.DNF4_CONF):
+            return absent
+        return is_absent(path)
+
+    with mock.patch.object(dnf_state, "_config_dnf4", unread), mock.patch.object(
+        dnf_state, "_absent", absent_conf
+    ):
+        payload = collect("rocky9_events", tmp_path, [])
+    assert payload["status"] == "ok"
+    assert (payload["package_events"] is not None) is read
 
 
 def _failing_first_rpm_qa():

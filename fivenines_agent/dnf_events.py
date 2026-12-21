@@ -355,6 +355,7 @@ class _EventLog:
         self._committed = None
         self._installed = None
         self._main = {}
+        self._main_read = True
 
     def _cursor(self):
         if self.newest or self.cursor_path is None:
@@ -363,14 +364,16 @@ class _EventLog:
             return self._committed
         return load_cursor(self.cursor_path, self.DNF_VERSION)
 
-    def read(self, now, run=None, installed=None, main=None):
+    def read(self, now, run=None, installed=None, main=None, main_read=True):
         """(events, truncated): events None when the history cannot be read.
         run: the command runner (dnf5), argv -> (exit status, stdout,
         stderr). installed: the read's `Installed` (dnf5's Error
         transactions are judged against it). main: dnf 4's [main] options
-        as the read found them (its logdir)."""
+        as the read found them (its logdir); main_read False when dnf.conf
+        is there but could not be read or parsed (the logdir unknown)."""
         self._installed = installed if installed is not None else Installed()
         self._main = main or {}
+        self._main_read = main_read
         self.pending = None
         self.pending_truncated = False
         try:
@@ -559,8 +562,11 @@ class DnfRpmLog(_EventLog):
 
     def _read(self, now, run):
         logdir = self._main.get("logdir")
-        if logdir is not None and os.path.normpath(logdir) != RPM_LOG_DIR:
-            # dnf writes its log elsewhere: never followed, and the default
+        if not self._main_read or (
+            logdir is not None and os.path.normpath(logdir) != RPM_LOG_DIR
+        ):
+            # dnf writes its log elsewhere, or dnf.conf could not be read
+            # (where it logs is unknown): never followed, and the default
             # path would read as an empty log (no change), so unknown.
             raise Unreadable("logdir")
         log_path = self.log_path or apt_state._path(RPM_LOG)

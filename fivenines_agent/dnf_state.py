@@ -3356,6 +3356,8 @@ def _read_events(events, reader, state):
         lambda argv: step3.run(argv, events=True),
         Installed(state.packages, state.packages_at),
         state.config.main,
+        # dnf.conf there but not read: where dnf 4 logs is unknown.
+        state.config.readable or _absent(_path(DNF4_CONF)),
     )
 
 
