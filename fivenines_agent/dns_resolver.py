@@ -46,9 +46,10 @@ def _forget_resolver():
     nameservers failed to answer the query ... IN A: " naming no server), until
     the service was restarted. The same holds for servers changed since (a DHCP
     renewal, a VPN). The cache goes with it: dnspython caches NEGATIVE results
-    too, and an NXDOMAIN / empty answer with no SOA gets dns.ttl.MAX_TTL (~136
-    years), so one captive-portal answer at boot or a single spoofed UDP packet
-    would otherwise be served from cache for the life of the process. A failure
+    too, so one captive-portal answer at boot or a single spoofed UDP packet
+    would otherwise be served from cache: an NXDOMAIN / empty answer with no SOA
+    for 300s since dnspython 2.9.1 (NEGATIVE_TTL_WITHOUT_SOA; before, for the
+    life of the process), one with an SOA for that SOA's minimum. A failure
     therefore costs one re-read of the system configuration and one fresh
     lookup on the next attempt; only two names ever live in the cache.
     """

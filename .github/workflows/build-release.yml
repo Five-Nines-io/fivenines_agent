@@ -686,6 +686,7 @@ jobs:
             ci/test-sudo-mail.sh \
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
+            ci/check-glibc-floor.sh \
             ci/requirements/compile.sh \
             fivenines_updater.sh \
             fivenines-agent-updater.openrc \
@@ -852,7 +853,12 @@ jobs:
             binary: linux-amd64
             runner: ubuntu-latest
             skip_ldd: "0"
-          # linux-arm64 (glibc) distros
+          # linux-arm64 (glibc) distros. centos:7 (glibc 2.17) is the floor
+          # every Linux binary keeps, on arm64 as on amd64.
+          - distro: centos:7
+            binary: linux-arm64
+            runner: ubuntu-24.04-arm
+            skip_ldd: "0"
           - distro: ubuntu:22.04
             binary: linux-arm64
             runner: ubuntu-24.04-arm

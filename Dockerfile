@@ -31,8 +31,11 @@ RUN yum install -y \
 # Every source download below is checked against a pinned SHA-256 before use:
 # what these images build ends up in the shipped agent. The digests were taken
 # from the upstream-signed releases (libvirt: GPG, Jiri Denemark's release key;
-# Python: GPG, the 3.10 release manager's key) and, for libtirpc, which is not
-# signed, cross-checked against Fedora's source archive.
+# Python 3.11.18: GPG, the 3.11 release manager Pablo Galindo Salgado's key
+# A035C8C19219BA821ECEA86B64E628F8D684696D (signing subkey
+# CFDCA245B1043CF2A5F97865FFE87404168BD847), and Sigstore, identity
+# pablogsal@python.org) and, for libtirpc, which is not signed, cross-checked
+# against Fedora's source archive.
 RUN cd /tmp && \
     wget --timeout=30 --tries=3 https://downloads.sourceforge.net/libtirpc/libtirpc-1.3.3.tar.bz2 && \
     echo "6474e98851d9f6f33871957ddee9714fdcd9d8a5ee9abb5a98d63ea2e60e12f3  libtirpc-1.3.3.tar.bz2" | sha256sum -c - && \
@@ -49,10 +52,10 @@ RUN cd /tmp && \
 COPY ci/requirements/libvirt-build.txt /tmp/requirements/
 RUN cd /tmp && \
     echo "Building libvirt 6.10.0 with cgroup V2 and RSS support..." && \
-    # Use Python 3.10 from manylinux and install Meson and Ninja build system
+    # Use Python 3.11 from manylinux and install Meson and Ninja build system
     # (hash-pinned: ci/requirements/libvirt-build.txt)
-    /opt/python/cp310-cp310/bin/python3.10 -m pip install --require-hashes --no-deps --only-binary :all: -r /tmp/requirements/libvirt-build.txt && \
-    export PATH="/opt/python/cp310-cp310/bin:$PATH" && \
+    /opt/python/cp311-cp311/bin/python3.11 -m pip install --require-hashes --no-deps --only-binary :all: -r /tmp/requirements/libvirt-build.txt && \
+    export PATH="/opt/python/cp311-cp311/bin:$PATH" && \
     wget --timeout=30 --tries=3 https://libvirt.org/sources/libvirt-6.10.0.tar.xz && \
     echo "30cfc1365b7a62bf08c5254103087fac51c4210343aa958a7d38cedd280ed2aa  libvirt-6.10.0.tar.xz" | sha256sum -c - && \
     tar xf libvirt-6.10.0.tar.xz && \
@@ -80,25 +83,16 @@ RUN cd /tmp && \
     ldconfig && \
     cd / && rm -rf /tmp/libvirt-6.10.0* /tmp/meson* /tmp/ninja*
 
-# Find and set up the best available Python version from manylinux2014
+# Set up manylinux2014's CPython 3.11, the one the shared libpython below is
+# built for: any other interpreter would not match it, so none is taken instead.
 RUN echo "Setting up Python from manylinux2014..." && \
-    PYTHON_PATH="" && \
-    # Try different Python versions in order of preference for this base
-    for version in cp310 cp311 cp312; do \
-        for pydir in /opt/python/${version}*; do \
-            if [ -d "$pydir" ] && [ -f "$pydir/bin/python" ]; then \
-                PYTHON_PATH="$pydir"; \
-                echo "Found Python at: $pydir"; \
-                $pydir/bin/python --version; \
-                break 2; \
-            fi; \
-        done; \
-    done && \
-    if [ -z "$PYTHON_PATH" ]; then \
-        echo "No suitable Python found in:"; \
+    PYTHON_PATH="/opt/python/cp311-cp311" && \
+    if [ ! -x "$PYTHON_PATH/bin/python" ]; then \
+        echo "No CPython 3.11 at $PYTHON_PATH; /opt/python holds:"; \
         ls -la /opt/python/; \
         exit 1; \
     fi && \
+    "$PYTHON_PATH/bin/python" --version && \
     echo "PYTHON_PATH=$PYTHON_PATH" > /etc/python_path && \
     echo "export PATH=\"$PYTHON_PATH/bin:\$PATH\"" >> /etc/profile && \
     echo "export PKG_CONFIG_PATH=\"/usr/lib64/pkgconfig:/usr/lib/pkgconfig:\$PKG_CONFIG_PATH\"" >> /etc/profile && \
@@ -117,21 +111,29 @@ RUN echo "=== Configuring libcrypt for PyInstaller ===" && \
     echo "libcrypt configuration complete" && \
     ls -la /usr/lib64/libcrypt.so*
 
-# Pre-build libpython3.10.so (shared) so py2exe.sh's runtime guard skips the
+# Pre-build libpython3.11.so (shared) so py2exe.sh's runtime guard skips the
 # multi-minute compile on every build job. manylinux2014 ships only a static
 # libpython; PyInstaller needs the shared object. Doing it once here (cached in
 # the image and the registry buildcache) instead of on each of the 4 Linux
 # build jobs (amd64/arm64 x standard/Synology) is the main build-time win.
-# Kept in sync with the fallback build block in py2exe.sh: same CPython 3.10.18,
+# Kept in sync with the fallback build block in py2exe.sh: same CPython 3.11.18,
 # same configure flags, same install layout (real .so + .so.1.0 symlink) so the
-# `find -name "libpython3.10.so*" -type f` in py2exe.sh resolves the real file.
-RUN echo "=== Pre-building libpython3.10.so (shared) ===" && \
-    PYTHON_LIB_DIR="/opt/python/cp310-cp310/lib" && \
+# `find -name "libpython3.11.so*" -type f` in py2exe.sh resolves the real file.
+# The frozen binary pairs this library with the image's own CPython 3.11
+# standard library and extension modules, so the two should be the same 3.11.x:
+# a different one is said (the base image is not pinned and moves to the next
+# 3.11.x on its own), and the binary's --check-imports then proves the pair.
+RUN echo "=== Pre-building libpython3.11.so (shared) ===" && \
+    PYTHON_LIB_DIR="/opt/python/cp311-cp311/lib" && \
+    IMAGE_PY="$(/opt/python/cp311-cp311/bin/python -c 'import platform; print(platform.python_version())')" && \
+    if [ "$IMAGE_PY" != "3.11.18" ]; then \
+        echo "WARNING: the image's CPython is $IMAGE_PY, libpython is built from 3.11.18: update both pins (Dockerfile, Dockerfile.arm, py2exe.sh) to $IMAGE_PY"; \
+    fi && \
     cd /tmp && \
-    wget -q --timeout=30 --tries=3 "https://www.python.org/ftp/python/3.10.18/Python-3.10.18.tgz" && \
-    echo "1b19ab802518eb36a851f5ddef571862c7a31ece533109a99df6d5af0a1ceb99  Python-3.10.18.tgz" | sha256sum -c - && \
-    tar xzf Python-3.10.18.tgz && \
-    cd Python-3.10.18 && \
+    wget -q --timeout=30 --tries=3 "https://www.python.org/ftp/python/3.11.18/Python-3.11.18.tgz" && \
+    echo "5f62711b12470fd435f83f1451c1b1ef4a179aebc715c716874b0967567d814e  Python-3.11.18.tgz" | sha256sum -c - && \
+    tar xzf Python-3.11.18.tgz && \
+    cd Python-3.11.18 && \
     ./configure \
         --enable-shared \
         --disable-test-modules \
@@ -143,13 +145,13 @@ RUN echo "=== Pre-building libpython3.10.so (shared) ===" && \
         --enable-loadable-sqlite-extensions \
         ac_cv_working_openssl_hashlib_md5=yes \
         ac_cv_working_openssl_ssl=yes && \
-    make libpython3.10.so -j"$(nproc)" && \
-    cp libpython3.10.so "$PYTHON_LIB_DIR/libpython3.10.so" && \
-    ln -sf libpython3.10.so "$PYTHON_LIB_DIR/libpython3.10.so.1.0" && \
+    make libpython3.11.so -j"$(nproc)" && \
+    cp libpython3.11.so "$PYTHON_LIB_DIR/libpython3.11.so" && \
+    ln -sf libpython3.11.so "$PYTHON_LIB_DIR/libpython3.11.so.1.0" && \
     echo "$PYTHON_LIB_DIR" > /etc/ld.so.conf.d/python-shared.conf && \
     ldconfig && \
-    ls -la "$PYTHON_LIB_DIR"/libpython3.10.so* && \
-    cd / && rm -rf /tmp/Python-3.10.18*
+    ls -la "$PYTHON_LIB_DIR"/libpython3.11.so* && \
+    cd / && rm -rf /tmp/Python-3.11.18*
 
 # Set environment variables
 ENV BASH_ENV=/etc/profile
@@ -192,7 +194,7 @@ COPY pyproject.toml poetry.lock /build/
 COPY ci/requirements/build-tools.txt ci/requirements/libvirt-python.txt /build/requirements/
 RUN echo "=== Baking build venv at /opt/venv ===" && \
     export PKG_CONFIG_PATH="/usr/lib64/pkgconfig:/usr/lib/pkgconfig:/usr/lib64/pkgconfig" && \
-    /opt/python/cp310-cp310/bin/python3.10 -m venv /opt/venv && \
+    /opt/python/cp311-cp311/bin/python3.11 -m venv /opt/venv && \
     . /opt/venv/bin/activate && \
     pip install --require-hashes --no-deps --only-binary :all: -r /build/requirements/build-tools.txt && \
     poetry config virtualenvs.create false && \
