@@ -1069,7 +1069,19 @@ class Dnf5History(_EventLog):
                 if tid not in details:
                     at = wanted.index(tid)
                     batch_end = at + INFO_BATCH
-                    details = _details(run, wanted[at:batch_end])
+                    try:
+                        details = _details(run, wanted[at:batch_end])
+                    except dnf_state.DnfStateError as e:
+                        if at == 0 or e.reason != "timeout":
+                            raise
+                        # A later batch out of time: what the earlier ones
+                        # gave goes, truncated, and the drain reads on from
+                        # there (p3/outside-voice#3). The first one fails
+                        # the read (null).
+                        if self.newest:
+                            return events.shown()[0], True, None
+                        cursor_out = _history_cursor(*position, first_start, None)
+                        return events.items, True, cursor_out
                 packages, changed, info_start, end, status = details[tid]
                 if info_start != start or not end or status == "Started":
                     # Not the transaction listed (an id reused by a history

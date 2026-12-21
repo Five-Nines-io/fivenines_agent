@@ -1961,6 +1961,42 @@ def test_dnf5_info_is_read_in_batches():
     assert [c[6:-1] for c in history.infos()] == [["1", "2"], ["3", "4"], ["5"]]
 
 
+def test_a_later_info_batch_out_of_time_sends_the_earlier_ones(tmp_path):
+    """p3/outside-voice#3: a `history info` batch timing out after earlier
+    batches were read keeps what they gave, truncated, with the cursor past
+    the last transaction sent: the drain goes on from there. The first
+    batch timing out, or a later one failing otherwise, reads null."""
+    history = History(
+        *[tx(i, NOW - 900 + i, ("Install", f"p{i}-0:1-1.noarch")) for i in range(1, 6)]
+    )
+    real = history.__call__
+
+    def slow_from(first_id, reason="timeout"):
+        def run(argv):
+            if argv[4:6] == ["history", "info"] and argv[6] == str(first_id):
+                raise dnf_state.DnfStateError(reason)
+            return real(argv)
+
+        return run
+
+    reader = dnf5(tmp_path)
+    with mock.patch.object(dnf_events, "INFO_BATCH", 2):
+        events, truncated = reader.read(NOW, slow_from(3))
+        assert [e["name"] for e in events] == ["p1", "p2"] and truncated
+        assert reader.pending["id"] == 2 and reader.pending["sent"] is None
+        reader.commit()
+        assert reader.more
+        events, truncated = reader.read(NOW, history)
+        assert [e["name"] for e in events] == ["p3", "p4", "p5"] and not truncated
+        with mock.patch.object(dnf_events, "log") as log:
+            assert dnf5().read(NOW, slow_from(1)) == (None, False)
+            assert log.call_args[0][0].endswith("not read: timeout")
+            assert dnf5().read(NOW, slow_from(3, "command_failed")) == (None, False)
+            assert log.call_args[0][0].endswith("not read: command_failed")
+        shown, truncated = dnf5(newest=True).read(NOW, slow_from(3))
+        assert [e["name"] for e in shown] == ["p1", "p2"] and truncated
+
+
 def test_an_empty_dnf5_history():
     assert dnf5().read(NOW, History()) == ([], False)
 
