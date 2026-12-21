@@ -5,6 +5,7 @@ which replays recorded dnf output through the reader; these tests cover each
 rule and failure path on its own.
 """
 
+import json
 import sys
 import threading
 
@@ -789,6 +790,77 @@ def test_repository_exclude_names_its_repository(root):
     s = state(PACKAGES, repos=repos, repo_options=options)
     pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
     assert pending.upgrade["excluded"][0]["withheld_by"] == "exclude"
+
+
+@pytest.mark.parametrize(
+    "main, options",
+    [
+        ({"includepkgs": "a b"}, {"r": {}}),
+        ({"include": "a"}, {"r": {}}),
+        ({}, {"r": {"includepkgs": "a*"}}),
+        ({"exclude": "held"}, {"r": {"includepkgs": "a*"}}),
+    ],
+)
+def test_an_include_list_makes_the_exclusions_unknown(root, main, options):
+    """p2 targeted#1/2#1: the lifted reads lift the include lists too, so an
+    include list makes step 2's exclusions unknown: excluded null, no lifted
+    read, every extras row unknown. Step 1's `excluded` is unchanged."""
+    s = state(PACKAGES, main=main, repo_options=options)
+    reader = Reader(dnf4_answers())
+    pending = dnf_state.read_pending(reader, 4, s)
+    assert pending.upgrade["excluded"] is None
+    assert argvs(4)["upgrade_lifted"] not in [k for k, _p in reader.calls]
+    assert [r["name"] for r in pending.upgrade["install"]] == ["a", "b"]
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["extra"]["no_repository"] is None
+    assert rows["extra"]["candidate"] is None
+    assert rows["c"]["no_repository"] is False
+    step1 = dnf_state._excluded(s.config, s.repos, {"r": key()}, 4)
+    expected = [{"kind": "exclude", "key": None, "pattern": "held"}]
+    assert step1[0] == (expected if "exclude" in main else [])
+
+
+def test_an_empty_include_list_changes_nothing(root):
+    s = state(
+        PACKAGES, main={"includepkgs": " "}, repo_options={"r": {"includepkgs": ""}}
+    )
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
+    assert pending.upgrade["excluded"] == []
+
+
+def test_a_dnf5_include_list_makes_the_exclusions_unknown(root):
+    s = dnf5_state(root)
+    s.repos[0].includes = ["a*"]
+    reader = Reader(dnf5_answers())
+    pending = dnf_state.read_pending(reader, 5, s)
+    assert pending.upgrade["excluded"] is None
+    assert argvs(5, CACHE5)["upgrade_lifted"] not in [k for k, _p in reader.calls]
+    s = dnf5_state(root)
+    s.config.main["includepkgs"] = "a"
+    pending = dnf_state.read_pending(Reader(dnf5_answers()), 5, s)
+    assert pending.upgrade["excluded"] is None
+    s = dnf5_state(root)
+    pending = dnf_state.read_pending(Reader(dnf5_answers()), 5, s)
+    assert pending.upgrade["excluded"] is not None
+
+
+def test_dnf5_listing_reads_include_pkgs(root):
+    rows = [
+        {"id": "a", "include_pkgs": []},
+        {"id": "b", "include_pkgs": ["x", 3, ""]},
+        {"id": "c", "include_pkgs": "x"},
+        {"id": "d"},
+    ]
+    reader = Reader(
+        {" ".join(dnf_state.dnf5_listing_argv(CACHE5)): (0, json.dumps(rows), "")}
+    )
+    repos, _unknown = dnf_state.read_dnf5_listing(reader, CACHE5)
+    assert {r.id: r.includes for r in repos} == {
+        "a": [],
+        "b": ["x"],
+        "c": [""],
+        "d": [],
+    }
 
 
 def test_an_exclude_past_the_repository_cut_still_runs_the_lifted_reads(root):

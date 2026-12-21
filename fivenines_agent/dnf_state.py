@@ -961,6 +961,7 @@ class _Repo:
         self.has_metadata = False
         self.loaded = False
         self.excludes = []
+        self.includes = []
 
     @property
     def url_kind(self):
@@ -1112,6 +1113,15 @@ def read_dnf5_listing(reader, cache_dir=DNF5_CACHE):
         excludes = row.get("exclude_pkgs")
         if isinstance(excludes, list):
             repo.excludes = [p for p in excludes if isinstance(p, str) and p]
+        includes = row.get("include_pkgs")
+        if includes is not None:
+            # Any include list, or one of another shape: step 2 reads its
+            # exclusions as unknown (_includes_set).
+            repo.includes = (
+                [p for p in includes if isinstance(p, str) and p]
+                if isinstance(includes, list)
+                else [""]
+            )
         repos.append(repo)
     return repos, unknown
 
@@ -1481,6 +1491,27 @@ def _exclusion_rows(config, repos, keys, version):
         # and the list is unknown, never shorter.
         return None
     return sorted(rows)
+
+
+# An include list keeps only what it names from a repository (dnf 4 and 5
+# alike), and the lifted reads lift it with the excludes: step 2 then reads
+# its exclusions as unknown. `include` too, should a dnf read it as the
+# alias: unknown is the safe side.
+INCLUDE_OPTIONS = ("includepkgs", "include")
+
+
+def _includes_set(config, repos, version):
+    """True when [main] or an enabled repository sets an include list
+    (dnf5's repository ones from repo info --json's include_pkgs)."""
+    if any(_patterns(config.main.get(o)) for o in INCLUDE_OPTIONS):
+        return True
+    for repo in repos:
+        if version == 5:
+            if repo.includes:
+                return True
+        elif any(_patterns(_repo_option(config, repo, o)) for o in INCLUDE_OPTIONS):
+            return True
+    return False
 
 
 # --- repo_errors (E14) --------------------------------------------------------
@@ -2885,6 +2916,11 @@ def read_pending(reader, version, state):
         installed = _installed(state.packages)
     keys = {r.id: repository_key(r.id, r.source or "") for r in state.repos}
     exclusions = _exclusion_rows(state.config, state.repos, keys, version)
+    if exclusions is not None and _includes_set(state.config, state.repos, version):
+        # A lifted read lifts the include lists too, and would read a package
+        # kept out of a repository by choice as withheld: unknown (step 1's
+        # `excluded` keeps reading the excludes alone).
+        exclusions = None
     argvs = _step2_argvs(
         version,
         state.config.cache_dir(version),
