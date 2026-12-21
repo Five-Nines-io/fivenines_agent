@@ -997,6 +997,10 @@ _PW = "Qm7" + "wXk2z"
         # ... a token's first 38 characters.
         "Authorization: Bearer " + "a" * 40 + "-" + _PW,
         "Authorization: Bearer abc+" + _PW + "/x==",
+        "Authorization: Bearer Bearer sk_" + _PW,
+        "Bearer +Bearer " + _PW,
+        # ... a password holding a `/` inside a long run.
+        "postgres://user:" + "a" * 20 + "/" + "b" * 20 + "_" + _PW + "@db",
         # ... the header of a JWT carrying a kid.
         "jwt eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFiYzEyMyJ9"
         ".eyJzdWIiOiIxMjM0In0.Sfl" + _PW + "_MeJf36POk6yJV-adQssw5c",

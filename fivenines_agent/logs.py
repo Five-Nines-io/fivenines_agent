@@ -176,6 +176,13 @@ def _escaped_value(quote, run, other=""):
     )
 
 
+# password inside a connection string scheme://[user]:pass@host (read twice,
+# see _REDACTIONS)
+_CONNECTION_STRING = (
+    re.compile(r"\b(\w+://[^:@\s/]*:)[^@\s/]+(@)"),
+    r"\1[REDACTED]\2",
+)
+
 # Best-effort secret/PII redaction. Order matters: structured secrets before the
 # generic key=value rule. Documented as best-effort - it WILL miss novel formats.
 _REDACTIONS = [
@@ -193,7 +200,7 @@ _REDACTIONS = [
     # anchor is load-bearing: without it, `\w+://` re-tries the scheme match
     # at every offset of a long token (quadratic); with it, only at word
     # starts. The user may be empty (`redis://:pass@host`).
-    (re.compile(r"\b(\w+://[^:@\s/]*:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
+    _CONNECTION_STRING,
     # A JWT, also glued to what precedes it (`id_token_eyJ...`): started
     # where its run starts, once a lookahead (one scan of the run) has seen
     # the two dots, so the first `eyJ` in the run reaches them; group 1 keeps
@@ -205,8 +212,13 @@ _REDACTIONS = [
         ),
         r"\1[REDACTED_JWT]",
     ),
-    # RFC 6750's b64token, its `=` padding included.
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-]+=*"), "Bearer [REDACTED]"),
+    # RFC 6750's b64token, its `=` padding included; never a second
+    # `Bearer` (a client's doubled prefix) taken for the token, nor a token
+    # started by `+` or `/` (`Bearer +Bearer x` would take `+Bearer`).
+    (
+        re.compile(r"(?i)\bbearer\s+(?!bearer\b)[A-Za-z0-9._~\-][A-Za-z0-9._~+/\-]*=*"),
+        "Bearer [REDACTED]",
+    ),
     # generic secret assignment: key=value / key: value
     (
         re.compile(
@@ -225,6 +237,11 @@ _REDACTIONS = [
     # secret is 38 base64 chars plus '==' padding and must not slip under the
     # threshold.
     (re.compile(r"[A-Za-z0-9+/]{38,}={0,2}"), "[REDACTED_BLOB]"),
+    # The connection-string rule again, on what the long-run rule left: a
+    # password holding a `/` stops the first reading at it, and once the
+    # long-run rule has taken the `/` with the run around it, the rest of the
+    # password reads up to its `@`.
+    _CONNECTION_STRING,
     (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
     # cephx keyring material: `key = AQ...` / `key: AQ...`. A bare "key" label
     # is too common for the generic rule above, so this one additionally
