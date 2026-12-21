@@ -3086,7 +3086,10 @@ def _policy(installed, rows, plain_complete, extras, noisy, loaded, exclusions):
     """The policy section: one row per installed (name, arch), its candidate
     by R5 (rows None: the upgrade section unread, every candidate null),
     no_repository only when the section is complete (E19)."""
-    complete = extras is not None and not noisy and loaded
+    # The extras read whole (an answer, nothing on stderr): only then does a
+    # package it does not list have a repository offering its release.
+    extras_whole = extras is not None and not noisy
+    complete = extras_whole and loaded
     targets = {}
     for name, arch, evr, _repo in rows or ():
         targets.setdefault((name, arch), []).append(evr)
@@ -3104,7 +3107,7 @@ def _policy(installed, rows, plain_complete, extras, noisy, loaded, exclusions):
             candidate = None
         elif (name, arch) in targets:
             candidate = max(targets[(name, arch)])
-        elif plain_complete and extras is not None and newest not in listed:
+        elif plain_complete and extras_whole and newest not in listed:
             candidate = newest
         else:
             candidate = None

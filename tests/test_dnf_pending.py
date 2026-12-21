@@ -773,6 +773,14 @@ def test_extras_failures(root):
         Reader(dnf4_answers(extras=(0, EXTRAS, "noise\n"))), 4, state(PACKAGES)
     )
     assert pending.policy["complete"] is False
+    # p2 outside-voice#6: an extras read that wrote on stderr may have left
+    # a package out, so no installed release reads as its candidate.
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert pending.upgrade["complete"] is True
+    assert rows["c"]["candidate"] is None
+    assert rows["a"]["candidate"] == "1.2-1"
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, state(PACKAGES))
+    assert {r["name"]: r for r in pending.policy["rows"]}["c"]["candidate"] == "1.0-1"
 
 
 def test_dnf4_extras_with_none(root):
