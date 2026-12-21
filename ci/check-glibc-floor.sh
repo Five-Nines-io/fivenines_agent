@@ -84,7 +84,7 @@ newest_in() {
 # Whether version $2 is above version $1.
 is_above() {
     [ "$1" != "$2" ] || return 1
-    printf '%s\n%s\n' "$1" "$2" > "$work/pair"
+    printf '%s\n%s\n' "$1" "$2" > "$work/pair" || cannot "cannot write $work/pair"
     newest_in "$work/pair"
     [ "$newest" = "$2" ]
 }
@@ -114,7 +114,12 @@ while IFS= read -r file; do
     read_elf "$file" -V -W
     mv "$work/out" "$work/versions"
     read_elf "$file" -d -W
-    if grep -q '(VERNEED)' "$work/out" && ! grep -q '^Version needs section' "$work/versions"; then
+    verneed=0
+    grep -q '(VERNEED)' "$work/out" || verneed=$?
+    listed=0
+    grep -q '^Version needs section' "$work/versions" || listed=$?
+    [ "$verneed" -le 1 ] && [ "$listed" -le 1 ] || cannot "grep failed on $file"
+    if [ "$verneed" -eq 0 ] && [ "$listed" -eq 1 ]; then
         cannot "$file declares version needs (DT_VERNEED) that readelf -V does not list"
     fi
     awk '/^Version needs section/ { n = 1; next } /^Version (symbols|definition) section/ { n = 0 } n' \
