@@ -1636,18 +1636,27 @@ The agent works without sudo, but these features will be unavailable (this is al
   agent's user, the change history is sent as unknown and the configured
   path is never followed; a dnf 4 still running when another dnf rotates
   the log may go on writing to the rotated file, and what it writes there
-  once the agent has moved on to the new log is not read; when the clock
+  once the agent has moved on to the new log is not read (and if it keeps
+  that file open across two rotations, the lines of the newer rotated
+  file can be skipped too, since the rotated files are read in the order
+  they were last written); when the clock
   was moved back by less than an hour and the agent then loses its place
   (a log rotated by compression, a dnf5 history rebuilt), the changes
   dated before where it had stopped are not read; changes are dated to
   the second, so two dnf5 runs started in the same second are grouped as
   one run, and the same change made twice in one second (the same package
   reinstalled twice, or installed, removed and installed again), on dnf 4
-  as on dnf5, is sent once; reading dnf 4's log is bounded by its size
+  as on dnf5, is sent once, while a retry installing a package in the
+  very second a failed dnf5 transaction ended is sent for both; reading dnf 4's log is bounded by its size
   (64 MiB a file, 64 rotated files), not by a time limit (the read's 60
   seconds bound only the commands it runs), and so is the memory the read
   uses: a dnf run's changes are held until its end, whatever the cap of
-  5,000 changes a message.
+  5,000 changes a message; no change older than 7 days is ever sent, so
+  when more than 5,000 changes fall in that window, those within 10
+  minutes of its edge age out before the next read and are not sent; and
+  an upgrade sent without its old version, whose dnf then logs that
+  version, can be sent a second time with it after the agent loses its
+  place in the log (one extra row).
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the
