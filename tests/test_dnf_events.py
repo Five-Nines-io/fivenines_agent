@@ -965,6 +965,27 @@ def test_unreadable_logs_read_null_and_log_once(tmp_path):
     assert host.read()[0] == []
 
 
+# Value: protects=a failure that comes back after a read that worked is
+# logged at error again (once per streak, not once per process);
+# fails_when=_EventLog.read stops clearing its last failure on a read that
+# worked, so the same reason after a recovery is logged at debug only;
+# why_new=the existing test changes the reason (unreadable, then
+# BadGzipFile) before the recovery and never fails again after it;
+# seam=none; no_claim=which reasons share a streak
+def test_a_failure_after_a_read_that_worked_is_logged_at_error_again(tmp_path):
+    host = Host(tmp_path)
+    denied = mock.patch.object(
+        dnf_events.os, "listdir", side_effect=PermissionError(13, "x")
+    )
+    with mock.patch.object(dnf_events, "log") as log:
+        with denied:
+            assert host.read() == (None, False)
+        assert host.read() == ([], False)
+        with denied:
+            assert host.read() == (None, False)
+    assert [c[0][1] for c in log.call_args_list] == ["error", "error"]
+
+
 def test_a_fifo_at_the_log_reads_null(tmp_path):
     host = Host(tmp_path)
     os.mkfifo(host.log)

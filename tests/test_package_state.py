@@ -1270,6 +1270,28 @@ def test_a_cut_read_drains_ten_minutes_later(events_reads, tmp_path):
     assert not w._draining()
 
 
+# Value: protects=a drain ends once the server stops storing the events
+# (each cycle forgets the last read's `more` before it reads);
+# fails_when=PackageStateWorker.cycle no longer resets each reader's `more`,
+# so an earlier acknowledged cut keeps the worker reading every 10 minutes
+# while the server answers without "stored"; why_new=the drain test ends its
+# drain with a stored uncut read (commit resets `more` itself) and checks the
+# unacknowledged cut on a fresh worker; seam=none; no_claim=the interval a
+# failed POST takes (RETRY_INTERVAL, apt's rule)
+def test_a_drain_ends_when_the_next_read_is_not_stored(events_reads):
+    payloads, _ = events_reads
+    answers = [dict(STORED), {"status": "ok"}]
+    w = worker(lambda message: answers.pop(0))
+    config = {"dnf": True, "dnf_events": True}
+    w.update(config, False)
+    payloads.append(events_full(events=[EVENT], cut=True))
+    assert w.cycle(config, False)
+    assert w._draining()
+    payloads.append(events_full(events=[EVENT], cut=True))
+    assert w.cycle(config, False)
+    assert not w._draining()
+
+
 def test_the_drain_sets_the_schedule(events_reads, monkeypatch):
     payloads, _ = events_reads
     w = worker(lambda message: dict(STORED))
