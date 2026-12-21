@@ -56,7 +56,8 @@ Q4 = "dnf -C -q --setopt=skip_if_unavailable=True"
 # The reads a derived scenario's change leaves unrun.
 NOT_RUN = {
     "rocky9_step2_check_update_failed": {
-        f"{Q4} check-update --disableexcludes=all --disableplugin=versionlock",
+        f"{Q4} --setopt=autocheck_running_kernel=False check-update"
+        " --disableexcludes=all --disableplugin=versionlock",
         f"{Q4} updateinfo list --updates",
         f"{Q4} updateinfo list --updates --disableexcludes=all"
         " --disableplugin=versionlock",

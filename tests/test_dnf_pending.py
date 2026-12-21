@@ -130,6 +130,34 @@ def test_parse_check_update():
     assert dnf_state.parse_check_update("") == ([], False)
 
 
+def test_check_update_turns_the_running_kernel_check_off():
+    """p1 red-team#1/2#1: dnf 4's check-update prints two Security lines after
+    its rows when an installed security kernel is newer than the running
+    one. The argv turns that check off; the parser stays strict."""
+    a = dnf_state._step2_argvs(4, "/x")
+    for read in ("upgrade", "upgrade_lifted"):
+        argv = a[read]
+        assert argv.index(dnf_state.NO_KERNEL_CHECK) < argv.index("check-update")
+    for read in ("advisories", "extras", "advisories_lifted"):
+        assert dnf_state.NO_KERNEL_CHECK not in a[read]
+    rows = (
+        "\nkernel.x86_64       5.14.0-2.el9       baseos\n"
+        "a.x86_64            1.1-1              r\n"
+    )
+    kernel = (
+        "Security: kernel-core-5.14.0-2.el9.x86_64 is an installed security update\n"
+        "Security: kernel-core-5.14.0-1.el9.x86_64 is the currently running version\n"
+    )
+    assert dnf_state.parse_check_update(rows + kernel) is None
+    assert dnf_state.parse_check_update(rows) == (
+        [
+            ("kernel", "x86_64", "5.14.0-2.el9", "baseos"),
+            ("a", "x86_64", "1.1-1", "r"),
+        ],
+        False,
+    )
+
+
 def test_parse_check_update_joins_a_wrapped_row():
     text = "\nsome-very-long-name.noarch\n    1.0-1    repo\nx.noarch 1 r\n"
     rows, _ = dnf_state.parse_check_update(text)

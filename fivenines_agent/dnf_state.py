@@ -2356,6 +2356,13 @@ MAX_ADVISORIES = 8
 LIFT_DNF4 = ("--disableexcludes=all", "--disableplugin=versionlock")
 LIFT_DNF5 = "--setopt=disable_excludes=*"
 
+# dnf 4's check-update prints two `Security: ...` lines on stdout, after the
+# rows, when an installed kernel carrying a security advisory is newer than
+# the running one (cli._check_running_kernel, gated on this option): turned
+# off, the output is the rows alone (measured byte for byte on dnf 4.7 to
+# 4.20 against the recordings).
+NO_KERNEL_CHECK = "--setopt=autocheck_running_kernel=False"
+
 # Where dnf 4's default pluginpath lives: dnf.const.PLUGINPATH is
 # <get_python_lib()>/dnf-plugins, the site-packages holding dnf itself
 # (python3.6 on EL 8, 3.9 on EL 9 and AL2023, 3.12 on EL 10).
@@ -2820,10 +2827,10 @@ def _step2_argvs(version, cache_dir, versionlock_plugin=True):
         }
     lift = LIFT_DNF4 if versionlock_plugin else LIFT_DNF4[:1]
     return {
-        "upgrade": _dnf(4, "check-update"),
+        "upgrade": _dnf(4, NO_KERNEL_CHECK, "check-update"),
         "advisories": _dnf(4, "updateinfo", "list", "--updates"),
         "extras": _dnf(4, "list", "--extras"),
-        "upgrade_lifted": _dnf(4, "check-update", *lift),
+        "upgrade_lifted": _dnf(4, NO_KERNEL_CHECK, "check-update", *lift),
         "advisories_lifted": _dnf(4, "updateinfo", "list", "--updates", *lift),
     }
 

@@ -2,12 +2,12 @@
  "about": "Red Hat Universal Base Image 9.9 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
  "checks_enabled": false,
  "commands": {
-  "dnf -C -q --setopt=skip_if_unavailable=True check-update": {
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update": {
    "rc": 100,
    "stderr": "",
    "stdout_file": "cmd/010.out"
   },
-  "dnf -C -q --setopt=skip_if_unavailable=True check-update --disableexcludes=all --disableplugin=versionlock": {
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update --disableexcludes=all --disableplugin=versionlock": {
    "rc": 100,
    "stderr": "",
    "stdout_file": "cmd/013.out"
