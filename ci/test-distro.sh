@@ -283,6 +283,95 @@ else
 fi
 
 # ---------------------------------------------------------------
+# Test 3b: TLS handshake (CentOS 7 only)
+# ---------------------------------------------------------------
+# The dry run never contacts the API, so it resolves no name and makes no TLS
+# handshake. On CentOS 7 (glibc 2.17, the floor) run the binary for real for
+# a moment against ip.fivenines.io with a dummy TOKEN in a config directory of
+# its own: the startup config fetch resolves the name with the bundled
+# dnspython, connects, and runs the TLS handshake with the bundled OpenSSL,
+# verifying the certificate against the bundled certifi. ip.fivenines.io
+# answers every path, so the fetch then reads a status. Required, in order:
+#   Trying A (...) / Trying AAAA (...)     the name resolved
+#   Connected via A (...) / AAAA (...)     logged only once wrap_socket (the
+#                                          handshake) returned
+#   Sync time: ... ms                      logged only on a status 200
+#   or "failed: HTTP <code>"               any other status
+# One retry, so a network blip does not fail a release.
+echo ""
+echo "=== Test 3b: TLS handshake ==="
+
+TLS_TOKEN="ci-tls-handshake-dummy-token"
+
+# Prints the three lines, in order, of what log $1 holds; fails when one is
+# missing.
+tls_handshake_lines() {
+  awk '
+    step == 0 && /\] Trying (A|AAAA) \(/ { print; step = 1; next }
+    step == 1 && /\] Connected via (A|AAAA) \(/ { print; step = 2; next }
+    step == 2 && (/\] Sync time: / || /failed: HTTP [0-9][0-9][0-9]/) { print; step = 3; exit }
+    END { exit step == 3 ? 0 : 1 }
+  ' "$1"
+}
+
+# One attempt: start the agent, wait up to 40 s for the three lines, then
+# stop it (TERM, then KILL after 15 s) and remove its config directory.
+tls_handshake_attempt() {
+  tls_dir=$(mktemp -d) || return 1
+  printf '%s' "$TLS_TOKEN" > "$tls_dir/TOKEN"
+  chmod 600 "$tls_dir/TOKEN"
+  env CONFIG_DIR="$tls_dir" API_URL=ip.fivenines.io LOG_LEVEL=debug \
+    "$AGENT_EXECUTABLE" > "$tls_dir/agent.log" 2>&1 < /dev/null &
+  tls_pid=$!
+  tls_found=1
+  tls_waited=0
+  while [ "$tls_waited" -lt 40 ]; do
+    if tls_handshake_lines "$tls_dir/agent.log" > "$tls_dir/found"; then
+      tls_found=0
+      break
+    fi
+    kill -0 "$tls_pid" 2> /dev/null || break
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  kill -TERM "$tls_pid" 2> /dev/null || true
+  tls_waited=0
+  while kill -0 "$tls_pid" 2> /dev/null && [ "$tls_waited" -lt 15 ]; do
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  kill -KILL "$tls_pid" 2> /dev/null || true
+  wait "$tls_pid" 2> /dev/null || true
+  # Never show the token, whatever a line holds.
+  if [ "$tls_found" -eq 0 ]; then
+    echo "--- lines found ---"
+    sed "s/$TLS_TOKEN/[TOKEN]/g" "$tls_dir/found"
+  else
+    echo "--- agent log (info and above, and the connection lines) ---"
+    grep -E '^\[(INFO|WARN|ERROR|CRITICAL)\]|\] (Trying|Connected via|Failed to connect via|Sync time)' \
+      "$tls_dir/agent.log" | sed "s/$TLS_TOKEN/[TOKEN]/g" | head -n 60
+  fi
+  rm -rf "$tls_dir"
+  return "$tls_found"
+}
+
+if grep -q '^CentOS Linux release 7\.' /etc/centos-release 2> /dev/null; then
+  if tls_handshake_attempt; then
+    record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io"
+  else
+    echo "First attempt failed, retrying in 10 s"
+    sleep 10
+    if tls_handshake_attempt; then
+      record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io (second attempt)"
+    else
+      record_result "tls-handshake" "FAIL" "no handshake with ip.fivenines.io after two attempts"
+    fi
+  fi
+else
+  record_result "tls-handshake" "SKIP" "CentOS 7 only"
+fi
+
+# ---------------------------------------------------------------
 # Test 4: System install script
 # ---------------------------------------------------------------
 echo ""
