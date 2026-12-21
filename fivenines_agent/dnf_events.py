@@ -1117,9 +1117,11 @@ class Dnf5History(_EventLog):
                 )
             return []
         rows, taken_at = self._installed.get(run)
-        if rows is None:
+        if not rows:
             # rpm cannot be read: unknown (null, logged), never a silent
-            # hold that would keep every later transaction unsent.
+            # hold that would keep every later transaction unsent. An empty
+            # listing is no answer either: every rpmdb lists rpm itself
+            # (p3/targeted#1/2#1).
             raise Unreadable("rpm_unreadable")
         if taken_at is None or int(taken_at) <= end:
             # An rpm read taken before the transaction ended: it is judged

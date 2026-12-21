@@ -1681,6 +1681,27 @@ def test_an_rpm_read_that_fails_makes_the_events_null():
     assert [e["name"] for e in events] == ["a", "b"]
 
 
+def test_an_empty_rpm_listing_makes_the_events_null():
+    """p3/targeted#1/2#1: `rpm -qa` exiting 0 with no row proves nothing;
+    read as rpm unreadable (null, the cursor kept), never [] with the Error
+    transaction passed."""
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error"),
+        tx(2, NOW - 800, ("Install", "b-0:1-1.noarch")),
+    )
+    reader = dnf5()
+    with mock.patch.object(dnf_events, "log") as log:
+        assert reader.read(NOW, history, installed([])) == (None, False)
+    assert reader.pending is None
+    assert log.call_args[0] == (
+        "dnf_events: dnf5 history not read: rpm_unreadable",
+        "error",
+    )
+    with mock.patch.object(dnf_state, "_now", return_value=NOW):
+        history.rpm = []
+        assert reader.read(NOW, history, dnf_events.Installed()) == (None, False)
+
+
 def test_an_rpm_read_taken_before_the_end_holds_the_error_transaction():
     history = History(tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error"))
     rows = [("a", "noarch", "1-1", NOW - 900)]
