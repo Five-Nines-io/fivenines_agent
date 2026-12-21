@@ -1839,7 +1839,9 @@ def test_a_file_gone_between_the_listing_and_its_stat_has_no_identity(tmp_path):
 
 def test_a_compressed_rotation_on_the_same_inode_resumes_at_the_offset(tmp_path):
     """The .gz took the cursor's inode and holds the same first line: the
-    same log, compressed, so its decompressed offset is the cursor's."""
+    same log, compressed, so its decompressed offset is the cursor's. The
+    cursor is pointed at the .gz's identity, since whether a file system
+    reuses the inode is its own choice (F11, p1/targeted#2/2#1)."""
     host = Host(tmp_path)
     t = NOW - 7200
     text = marker(t) + change(t, "Installed", "a-1-1.noarch")
@@ -1852,8 +1854,8 @@ def test_a_compressed_rotation_on_the_same_inode_resumes_at_the_offset(tmp_path)
     host.write(
         "dnf.rpm.log", marker(t + 10) + change(t + 10, "Installed", "c-1-1.noarch")
     )
-    if os.stat(gz).st_ino != host.reader._committed["ino"]:
-        pytest.skip("the file system gave the .gz another inode")
+    st = os.stat(gz)
+    host.reader._committed.update(dev=st.st_dev, ino=st.st_ino)
     events, _ = host.read()
     assert [e["name"] for e in events] == ["b", "c"]
 
