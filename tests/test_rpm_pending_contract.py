@@ -314,7 +314,7 @@ def test_contract_text():
         assert key in fields or leaf in fields.get(parent, ""), key
     assert "6,000,000" in CONTRACT["body_budget"]
     assert "dnf_pending" in CONTRACT["config_contract"]
-    assert CONTRACT["agent_min_version"] is None
+    assert CONTRACT["agent_min_version"] == "1.24.10"
 
 
 def test_the_derived_scenarios_hold_only_what_differs():
