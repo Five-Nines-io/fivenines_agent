@@ -2803,11 +2803,13 @@ def _parse_failure(label):
     log(message, "debug" if repeated else "error")
 
 
-def read_pending(reader, version, state, excluded):
-    """Step 2's sections (_Pending), inside the consistent read. excluded:
-    step 1's `excluded` (None unknown, [] none): the lifted reads run only
-    when it lists a pattern (E4). Each read failing nulls its own part (E38);
-    step 1 is never touched."""
+def read_pending(reader, version, state):
+    """Step 2's sections (_Pending), inside the consistent read. The lifted
+    reads run only when the exclusions over every repository list a pattern
+    (E4; None unknown, [] none, R3): never step 1's `excluded`, which the
+    64-repository cut of the payload bounds (an exclude only past the cut
+    would read as nothing withheld). Each read failing nulls its own part
+    (E38); step 1 is never touched."""
     if state.packages is None:
         installed = None
     else:
@@ -2859,9 +2861,9 @@ def read_pending(reader, version, state, excluded):
     upgrade = None
     if rows is not None and installed is not None:
         install, cut = _upgrade_rows(rows, installed, keys, advisories)
-        withheld = [] if excluded == [] else None
+        withheld = [] if exclusions == [] else None
         withheld_cut = False
-        if excluded:
+        if exclusions:
             lifted, _obsoleting, noisy = _read_upgrades(
                 reader, version, argvs["upgrade_lifted"], "upgrade_lifted"
             )
@@ -3072,9 +3074,7 @@ def _consistent_read(reader, version, osr, pending=False):
         if middle == before and _watched(version, main) == watched:
             if not pending:
                 return state
-            state.pending = read_pending(
-                reader, version, state, _step1_excluded(state, version)
-            )
+            state.pending = read_pending(reader, version, state)
             if _snapshot(*watched) == middle:
                 return state
             state.pending = _Pending()
@@ -3084,14 +3084,6 @@ def _consistent_read(reader, version, osr, pending=False):
             if fallback is not None:
                 return fallback
             raise DnfStateError("busy")
-
-
-def _step1_excluded(state, version):
-    """Step 1's `excluded` as the payload will carry it: None unknown, []
-    none (R3)."""
-    repos = _shown(state.repos)
-    keys = {r.id: repository_key(r.id, r.source or "") for r in repos}
-    return _excluded(state.config, repos, keys, version)[0]
 
 
 def _releasever(config, state):

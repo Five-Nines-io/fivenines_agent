@@ -102,9 +102,6 @@ def dnf4_answers(**changes):
     return answers
 
 
-EXCLUDED = [{"pattern": "held", "kind": "versionlock", "key": None}]
-
-
 def locked(root, names=("held",)):
     """dnf 4's version lock naming names."""
     conf = root / "etc/dnf/plugins"
@@ -403,7 +400,7 @@ def test_read_pending_dnf4(root):
     locked(root)
     reader = Reader(dnf4_answers())
     s = state(PACKAGES)
-    pending = dnf_state.read_pending(reader, 4, s, EXCLUDED)
+    pending = dnf_state.read_pending(reader, 4, s)
     assert all(p for _k, p in reader.calls)
     a = argvs(4)
     assert [k for k, _p in reader.calls] == [
@@ -479,11 +476,12 @@ def test_read_pending_dnf4(root):
 
 def test_read_pending_without_excludes_runs_no_lifted_read(root):
     reader = Reader(dnf4_answers())
-    pending = dnf_state.read_pending(reader, 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(reader, 4, state(PACKAGES))
     assert pending.upgrade["excluded"] == []
     assert len(reader.calls) == 3
     reader = Reader(dnf4_answers())
-    pending = dnf_state.read_pending(reader, 4, state(PACKAGES), None)
+    unknown = state(PACKAGES, main={"exclude": "x=y"})
+    pending = dnf_state.read_pending(reader, 4, unknown)
     assert pending.upgrade["excluded"] is None
     assert len(reader.calls) == 3
     # install and complete are untouched by an unknown exclude list (R3).
@@ -493,7 +491,7 @@ def test_read_pending_without_excludes_runs_no_lifted_read(root):
 
 def test_read_pending_unknown_exclusions_make_every_extra_unknown(root):
     s = state(PACKAGES, main={"exclude": "x=y"})
-    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, None)
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
     rows = {r["name"]: r for r in pending.policy["rows"]}
     assert rows["extra"]["no_repository"] is None
     assert rows["c"]["no_repository"] is False
@@ -502,39 +500,39 @@ def test_read_pending_unknown_exclusions_make_every_extra_unknown(root):
 def test_lifted_read_failures(root):
     locked(root)
     answers = dnf4_answers(upgrade_lifted=(1, "", "boom"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["excluded"] is None
     assert pending.upgrade["complete"] is True
     answers = dnf4_answers(advisories_lifted=(1, "", ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["excluded"][0]["advisories"] is None
     assert pending.upgrade["install"][0]["advisories"] is not None
     # A lifted read writing on stderr: incomplete.
     answers = dnf4_answers(upgrade_lifted=(100, LIFTED, "warning\n"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["complete"] is False
     answers = dnf4_answers(advisories_lifted=(0, UPDATEINFO_LIFTED, "w\n"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["complete"] is False
 
 
 def test_plain_advisories_failing_alone(root):
     answers = dnf4_answers(advisories=(1, "", ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert [r["advisories"] for r in pending.upgrade["install"]] == [None, None]
     assert pending.upgrade["complete"] is True
     answers = dnf4_answers(advisories=(0, "garbage\n", ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["install"][0]["advisories"] is None
     answers = dnf4_answers(advisories=(0, UPDATEINFO, "noise\n"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["complete"] is False
 
 
 def test_obsoleting_or_noise_makes_upgrade_incomplete(root):
     obsoleting = CHECK_UPDATE + "Obsoleting Packages\nn.x 1 r\n    o.x 1 @System\n"
     answers = dnf4_answers(upgrade=(100, obsoleting, ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["complete"] is False
     assert len(pending.upgrade["install"]) == 2
     # R5: an incomplete plain read gives no installed version as candidate.
@@ -542,20 +540,20 @@ def test_obsoleting_or_noise_makes_upgrade_incomplete(root):
     assert rows["c"]["candidate"] is None
     assert rows["a"]["candidate"] == "1.2-1"
     answers = dnf4_answers(upgrade=(100, CHECK_UPDATE, "Something\n"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["complete"] is False
 
 
 def test_skipped_repositories_make_both_incomplete(root):
     s = state(PACKAGES, repos=[repo(), repo("dead", loaded=False)])
-    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, [])
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
     assert pending.upgrade["complete"] is False
     assert pending.policy["complete"] is False
     assert all("no_repository" not in r for r in pending.policy["rows"])
     for flag in ("unknown_stderr", "unread_files"):
         s = state(PACKAGES)
         setattr(s, flag, True)
-        pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, [])
+        pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
         assert pending.upgrade["complete"] is False
 
 
@@ -567,7 +565,7 @@ def test_check_update_failing_nulls_upgrade_and_every_candidate(root):
     ]:
         answers = dnf4_answers(upgrade=answer)
         reader = Reader(answers)
-        pending = dnf_state.read_pending(reader, 4, state(PACKAGES), EXCLUDED)
+        pending = dnf_state.read_pending(reader, 4, state(PACKAGES))
         assert pending.upgrade is None
         assert {r["candidate"] for r in pending.policy["rows"]} == {None}
         # No advisory or lifted read for an upgrade section not read.
@@ -576,7 +574,7 @@ def test_check_update_failing_nulls_upgrade_and_every_candidate(root):
 
 def test_check_update_with_nothing_to_install(root):
     answers = dnf4_answers(upgrade=(0, "", ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["install"] == []
     rows = {r["name"]: r for r in pending.policy["rows"]}
     assert rows["a"]["candidate"] == "1.1-1"
@@ -585,7 +583,7 @@ def test_check_update_with_nothing_to_install(root):
 def test_extras_failures(root):
     for answer in [(1, "", "Error: other"), (0, "junk\n", "")]:
         pending = dnf_state.read_pending(
-            Reader(dnf4_answers(extras=answer)), 4, state(PACKAGES), []
+            Reader(dnf4_answers(extras=answer)), 4, state(PACKAGES)
         )
         assert pending.policy["complete"] is False
         rows = {r["name"]: r for r in pending.policy["rows"]}
@@ -593,26 +591,26 @@ def test_extras_failures(root):
         assert rows["c"]["candidate"] is None
         assert rows["a"]["candidate"] == "1.2-1"
     pending = dnf_state.read_pending(
-        Reader(dnf4_answers(extras=(0, EXTRAS, "noise\n"))), 4, state(PACKAGES), []
+        Reader(dnf4_answers(extras=(0, EXTRAS, "noise\n"))), 4, state(PACKAGES)
     )
     assert pending.policy["complete"] is False
 
 
 def test_dnf4_extras_with_none(root):
     answers = dnf4_answers(extras=(1, "", dnf_state._NO_MATCH + "\n"))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.policy["complete"] is True
     assert {r["no_repository"] for r in pending.policy["rows"]} == {False}
 
 
 def test_no_rpm_read_nulls_both(root):
-    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, state(None), [])
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, state(None))
     assert pending.upgrade is None and pending.policy is None
 
 
 def test_an_upgrade_of_a_package_not_installed(root):
     answers = dnf4_answers(upgrade=(100, "new.noarch 1-1 elsewhere\n", ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), [])
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     row = pending.upgrade["install"][0]
     assert row["from"] is None and row["key"] is None
 
@@ -624,7 +622,7 @@ def test_caps(root, monkeypatch):
     monkeypatch.setattr(dnf_state, "MAX_ADVISORIES", 1)
     lifted = LIFTED + "c.x86_64 2-1 r\n"
     answers = dnf4_answers(upgrade_lifted=(100, lifted, ""))
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert len(pending.upgrade["install"]) == 1
     assert len(pending.upgrade["excluded"]) == 1
     assert pending.upgrade["truncated"] == {
@@ -644,7 +642,7 @@ def test_advisories_cut_on_an_excluded_row_alone(root, monkeypatch):
     answers = dnf4_answers(
         advisories=(0, "", ""), advisories_lifted=(0, lifted_info, "")
     )
-    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES), EXCLUDED)
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
     assert pending.upgrade["truncated"]["advisories"] is True
 
 
@@ -652,9 +650,32 @@ def test_repository_exclude_names_its_repository(root):
     repos = [repo(), repo("other", "https://o.example/")]
     options = {"r": {"exclude": "held"}, "other": {}}
     s = state(PACKAGES, repos=repos, repo_options=options)
-    excluded = [{"pattern": "held", "kind": "exclude", "key": key()}]
-    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s, excluded)
+    pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
     assert pending.upgrade["excluded"][0]["withheld_by"] == "exclude"
+
+
+def test_an_exclude_past_the_repository_cut_still_runs_the_lifted_reads(root):
+    """F3 (p1 targeted#1/2#1): the lifted reads are decided from the
+    exclusions over every repository; the 64-repository cut bounds the
+    payload, it never says nothing is withheld."""
+    ids = [f"r{i:03d}" for i in range(dnf_state.MAX_REPOSITORIES + 1)]
+    repos = [repo(i, f"https://h.example/{i}/") for i in ids]
+    options = {i: {} for i in ids}
+    options[ids[-1]] = {"exclude": "held"}
+    s = state(PACKAGES, repos=repos, repo_options=options)
+    shown = dnf_state._shown(repos)
+    assert ids[-1] not in {r.id for r in shown}
+    shown_keys = {r.id: key(r.id, f"https://h.example/{r.id}/") for r in shown}
+    assert dnf_state._excluded(s.config, shown, shown_keys, 4)[0] == []
+    answers = dnf4_answers(
+        upgrade_lifted=(100, CHECK_UPDATE + f"held.noarch   2.0-1      {ids[-1]}\n", "")
+    )
+    reader = Reader(answers)
+    pending = dnf_state.read_pending(reader, 4, s)
+    assert argvs(4)["upgrade_lifted"] in [k for k, _p in reader.calls]
+    row = pending.upgrade["excluded"][0]
+    assert (row["name"], row["withheld_by"]) == ("held", "exclude")
+    assert row["key"] == key(ids[-1], f"https://h.example/{ids[-1]}/")
 
 
 # --- read_pending (dnf5) ------------------------------------------------------
@@ -705,7 +726,7 @@ def dnf5_state(root):
 
 def test_read_pending_dnf5(root):
     reader = Reader(dnf5_answers())
-    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), EXCLUDED)
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
     a = argvs(5, CACHE5)
     assert [k for k, _ in reader.calls] == [
         a["upgrade"],
@@ -739,14 +760,14 @@ def test_read_pending_dnf5(root):
 )
 def test_dnf5_obsoletes_make_upgrade_incomplete(root, answer):
     reader = Reader(dnf5_answers(obsoletes=answer))
-    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
     assert pending.upgrade["complete"] is False
     assert len(pending.upgrade["install"]) == 1
 
 
 def test_dnf5_check_upgrade_needs_exit_0(root):
     reader = Reader(dnf5_answers(upgrade=(100, "{}", "")))
-    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
     assert pending.upgrade is None
     # No obsoletes read for an upgrade section not read.
     assert argvs(5, CACHE5)["obsoletes"] not in [k for k, _ in reader.calls]
@@ -754,7 +775,7 @@ def test_dnf5_check_upgrade_needs_exit_0(root):
 
 def test_dnf5_extras_answer_needs_exit_0(root):
     reader = Reader(dnf5_answers(extras=(1, "", dnf_state._NO_MATCH)))
-    pending = dnf_state.read_pending(reader, 5, dnf5_state(root), [])
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
     assert pending.policy["complete"] is False
 
 
