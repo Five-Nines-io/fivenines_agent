@@ -296,7 +296,10 @@ def load_cursor(path, dnf_version):
     if (
         not isinstance(cursor, dict)
         or cursor.get("version") != CURSOR_VERSION
-        or cursor.get("dnf_version") not in _VALIDATORS
+        # An int first: a list or a dict is not hashable, and the
+        # membership test would raise on it (p2/outside-voice#9).
+        or not _is_count(cursor.get("dnf_version"))
+        or cursor["dnf_version"] not in _VALIDATORS
     ):
         log("dnf_events: ignoring an unreadable cursor", "error")
         return None
