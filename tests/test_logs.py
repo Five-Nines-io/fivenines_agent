@@ -1089,6 +1089,13 @@ _BASIC = base64.b64encode(("alice:" + _PW).encode()).decode()
         # before the host ends it.
         ("postgres://u:p@" + _PW + "@db:5432/app", _PW),
         ("postgres://u:" + _PW + "@x@db", _PW),
+        # A label after the scheme is the generic rule's (logfmt).
+        ("method=GET authorization=basic password=" + _PW + " user=bob", _PW),
+        ("Authorization: Negotiate token=" + _PW, _PW),
+        ("Authorization: Bearer password=" + _PW, _PW),
+        # A doubled scheme word is no token.
+        ("auth=basic Basic " + _BASIC, _BASIC),
+        ("Authorization: Basic Basic " + _BASIC, _BASIC),
     ],
     ids=lambda value: value[:24],
 )
@@ -1108,6 +1115,9 @@ def test_redact_masks_basic_credentials_prefixed_labels_and_a_raw_at(text, secre
         "Basic " + base64.b64encode(b"no colon here").decode(),
         "Basic " + base64.b64encode(b"a:\x01b").decode(),
         "Basic " + base64.b64encode(b"\xff:\xfe").decode(),
+        "Plan: Basic Only",
+        "status: basic Ok",
+        "Basic " + base64.b64encode(b"alice:").decode(),
         "token_type=bearer",
         "max_tokens=100",
         "sort_key=name",

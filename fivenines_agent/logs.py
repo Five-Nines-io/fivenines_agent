@@ -58,6 +58,16 @@ _CREDENTIAL_LABELS = (
 # linear; from each component, every component after it would be rescanned.
 _LABEL_PREFIX = r"(?:[A-Za-z0-9]*[_.-])*"
 _LABEL_START = r"(?<![A-Za-z0-9_.-])"
+# What a scheme's credentials never are: another scheme word (a client's
+# doubled prefix) or a label with its assignment (logfmt's
+# `authorization=basic password=x`), which the generic rule reads instead.
+_NOT_CREDENTIALS = (
+    r"(?!(?:basic|bearer|negotiate|ntlm)\b)(?!"
+    + _LABEL_PREFIX
+    + r"(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b\s*[=:])"
+)
 # What may stand between a quoted key and its value: blanks (also the escaped
 # \t \n \r of a nested JSON document, lowercase, when no letter follows),
 # then `=` or `:`. Every encoded `n`, `r` or `t` is matched case-sensitively
@@ -196,15 +206,17 @@ _CONNECTION_STRING = (
 
 def _basic_credentials(match):
     """`Basic [REDACTED]` for a `Basic <token>` whose token decodes to
-    printable `user:password` text, else the match as it is: `basic auth
-    failed` or `Basic Authentication` decode to no such text."""
+    printable `user:password` text, neither side empty, else the match as it
+    is: `basic auth failed` or `Basic Authentication` decode to no such
+    text, and `Basic Only` or `Basic Ok` to a `:` with nothing before it."""
     token = match.group(1)
     try:
         decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
         text = decoded.decode("utf-8")
     except (binascii.Error, ValueError):
         return match.group(0)
-    if ":" in text and text.isprintable():
+    user, colon, password = text.partition(":")
+    if colon and user and password and text.isprintable():
         return "Basic [REDACTED]"
     return match.group(0)
 
@@ -239,26 +251,35 @@ _REDACTIONS = [
         ),
         r"\1[REDACTED_JWT]",
     ),
-    # RFC 6750's b64token, its `=` padding included; never a second
-    # `Bearer` (a client's doubled prefix) taken for the token, nor a token
-    # started by `+` or `/` (`Bearer +Bearer x` would take `+Bearer`).
+    # RFC 6750's b64token, its `=` padding included; never a token started
+    # by `+` or `/` (`Bearer +Bearer x` would take `+Bearer`), nor what
+    # _NOT_CREDENTIALS refuses.
     (
-        re.compile(r"(?i)\bbearer\s+(?!bearer\b)[A-Za-z0-9._~\-][A-Za-z0-9._~+/\-]*=*"),
+        re.compile(
+            r"(?i)\bbearer\s+"
+            + _NOT_CREDENTIALS
+            + r"[A-Za-z0-9._~\-][A-Za-z0-9._~+/\-]*=*"
+        ),
         "Bearer [REDACTED]",
     ),
     # The credentials of an Authorization or Proxy-Authorization header
     # after their scheme, which the generic rule below would take alone.
     (
         re.compile(
-            r"(?i)\b((?:proxy-)?authorization\s*[=:]\s*)(basic|negotiate|ntlm)"
-            r"\s+[A-Za-z0-9._~+/\-]+=*"
+            r"(?i)\b((?:proxy-)?authorization\s*[=:]\s*)(basic|negotiate|ntlm)\s+"
+            + _NOT_CREDENTIALS
+            + r"[A-Za-z0-9._~+/\-]+=*"
         ),
         r"\1\2 [REDACTED]",
     ),
     # `Basic <token>` without its header (a proxy's log, curl -v), when the
     # token decodes to `user:password` (_basic_credentials).
     (
-        re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])"),
+        re.compile(
+            r"(?i)\bbasic\s+"
+            + _NOT_CREDENTIALS
+            + r"([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])"
+        ),
         _basic_credentials,
     ),
     # generic secret assignment: key=value / key: value, the label read
