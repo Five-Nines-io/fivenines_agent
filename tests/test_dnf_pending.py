@@ -127,8 +127,8 @@ def test_pending_requested():
 def test_parse_check_update():
     rows, obsoleting = dnf_state.parse_check_update(CHECK_UPDATE)
     assert rows == [("a", "x86_64", "1.2-1", "r"), ("b", "noarch", "2:3.1-1", "r")]
-    assert obsoleting is False
-    assert dnf_state.parse_check_update("") == ([], False)
+    assert obsoleting == frozenset()
+    assert dnf_state.parse_check_update("") == ([], frozenset())
 
 
 def test_check_update_turns_the_running_kernel_check_off():
@@ -155,7 +155,7 @@ def test_check_update_turns_the_running_kernel_check_off():
             ("kernel", "x86_64", "5.14.0-2.el9", "baseos"),
             ("a", "x86_64", "1.1-1", "r"),
         ],
-        False,
+        frozenset(),
     )
 
 
@@ -175,8 +175,11 @@ def test_parse_check_update_obsoleting_block():
         "new.noarch    1.0-1   r\n"
         "    old.noarch    1.0-1   @System\n"
     )
-    assert dnf_state.parse_check_update(text) == ([("a", "noarch", "2-1", "r")], True)
-    assert dnf_state.parse_check_update("Obsoleting Packages\n\n") == ([], False)
+    assert dnf_state.parse_check_update(text) == (
+        [("a", "noarch", "2-1", "r")],
+        frozenset({"new.noarch 1.0-1 r", "old.noarch 1.0-1 @System"}),
+    )
+    assert dnf_state.parse_check_update("Obsoleting Packages\n\n") == ([], frozenset())
 
 
 @pytest.mark.parametrize(
@@ -230,8 +233,10 @@ def test_dnf5_json_reads():
     extras = '{"extra_packages":[{"name":"e","arch":"noarch","evr":"1-1","repository":"<unknown>"}]}'
     assert dnf_state.parse_extras_dnf5(extras) == {("e", "noarch"): {"1-1"}}
     assert dnf_state.parse_extras_dnf5("{}") == {}
-    assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages":[{"name":"n"}]}')
-    assert dnf_state.parse_obsoletes_dnf5("{}") is False
+    assert dnf_state.parse_obsoletes_dnf5(
+        '{"obsoleting_packages":[{"name":"n","arch":"noarch","evr":"1-1"},{"name":"m","arch":1}]}'
+    ) == frozenset({("n", "noarch", "1-1"), ("m", None, None)})
+    assert dnf_state.parse_obsoletes_dnf5("{}") == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -254,6 +259,7 @@ def test_dnf5_json_reads_refuse(text):
 def test_parse_obsoletes_dnf5_refuses():
     assert dnf_state.parse_obsoletes_dnf5("x") is None
     assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages": 1}') is None
+    assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages": [1]}') is None
 
 
 def test_split_nevra():
@@ -682,6 +688,32 @@ def test_obsoleting_or_noise_makes_upgrade_incomplete(root):
     assert pending.upgrade["complete"] is False
 
 
+@pytest.mark.parametrize(
+    "plain, lifted, cut",
+    [
+        # p2 outside-voice#4: a line only the lifted block lists is an
+        # obsoleter the excludes withhold, and no excluded row shows it.
+        ("", "Obsoleting Packages\nn.x 1 r\n    o.x 1 @System\n", True),
+        (
+            "Obsoleting Packages\nn.x 1 r\n    o.x 1 @System\n",
+            "Obsoleting Packages\nn.x      1    r\n        o.x  1  @System\n",
+            False,
+        ),
+        ("Obsoleting Packages\nn.x 1 r\n    o.x 1 @System\n", "", False),
+        ("", "", False),
+    ],
+)
+def test_dnf4_a_withheld_obsoleter_cuts_the_excluded_list(root, plain, lifted, cut):
+    locked(root)
+    answers = dnf4_answers(
+        upgrade=(100, CHECK_UPDATE + plain, ""),
+        upgrade_lifted=(100, LIFTED + lifted, ""),
+    )
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
+    assert pending.upgrade["truncated"]["excluded"] is cut
+    assert [r["name"] for r in pending.upgrade["excluded"]] == ["held"]
+
+
 def test_skipped_repositories_make_both_incomplete(root):
     s = state(PACKAGES, repos=[repo(), repo("dead", loaded=False)])
     pending = dnf_state.read_pending(Reader(dnf4_answers()), 4, s)
@@ -917,6 +949,7 @@ def dnf5_answers(**changes):
             "",
         ),
         a["advisories_lifted"]: (0, "[]", ""),
+        a["obsoletes_lifted"]: (0, "{}", ""),
     }
     for name, answer in changes.items():
         answers[a[name]] = answer
@@ -944,10 +977,16 @@ def test_read_pending_dnf5(root):
         a["extras"],
         a["upgrade_lifted"],
         a["advisories_lifted"],
+        a["obsoletes_lifted"],
     ]
     assert "--setopt=cachedir=/var/cache/libdnf5" in a["upgrade"]
     assert "--setopt=disable_excludes=*" in a["upgrade_lifted"].split()
+    assert a["obsoletes_lifted"].split() == (
+        a["obsoletes"].split()[:-3]
+        + ["--setopt=disable_excludes=*", "list", "--obsoletes", "--json"]
+    )
     assert pending.upgrade["complete"] is True
+    assert pending.upgrade["truncated"]["excluded"] is False
     assert pending.upgrade["install"][0]["advisories"] == [
         {"id": "F", "type": "security", "severity": "Low"}
     ]
@@ -972,6 +1011,45 @@ def test_dnf5_obsoletes_make_upgrade_incomplete(root, answer):
     pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
     assert pending.upgrade["complete"] is False
     assert len(pending.upgrade["install"]) == 1
+
+
+OBSOLETING = '{"obsoleting_packages":[{"name":"n","arch":"noarch","evr":"1-1"}]}'
+
+
+@pytest.mark.parametrize(
+    "changes, cut",
+    [
+        # p2 outside-voice#4: an obsoleter only the lifted read lists is
+        # withheld, and no excluded row shows it.
+        ({"obsoletes_lifted": (0, OBSOLETING, "")}, True),
+        ({"obsoletes_lifted": (1, "", "")}, True),
+        ({"obsoletes_lifted": (0, "garbage", "")}, True),
+        ({"obsoletes_lifted": (0, "{}", "noise\n")}, True),
+        ({"obsoletes": (1, "", "")}, True),
+        (
+            {
+                "obsoletes": (0, OBSOLETING, ""),
+                "obsoletes_lifted": (0, OBSOLETING, ""),
+            },
+            False,
+        ),
+        ({"obsoletes": (0, OBSOLETING, "")}, False),
+    ],
+)
+def test_dnf5_a_withheld_obsoleter_cuts_the_excluded_list(root, changes, cut):
+    reader = Reader(dnf5_answers(**changes))
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
+    assert pending.upgrade["truncated"]["excluded"] is cut
+    assert [r["name"] for r in pending.upgrade["excluded"]] == ["held"]
+
+
+def test_dnf5_no_lifted_obsoletes_read_without_the_lifted_rows(root):
+    reader = Reader(dnf5_answers(upgrade_lifted=(1, "", "")))
+    pending = dnf_state.read_pending(reader, 5, dnf5_state(root))
+    assert pending.upgrade["excluded"] is None
+    assert pending.upgrade["truncated"]["excluded"] is False
+    lifted = argvs(5, CACHE5)["obsoletes_lifted"]
+    assert lifted not in [k for k, _ in reader.calls]
 
 
 def test_dnf5_check_upgrade_needs_exit_0(root):

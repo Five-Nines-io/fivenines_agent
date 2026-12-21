@@ -129,9 +129,9 @@ def test_without_the_key_no_step_2_command_runs(name, tmp_path):
         )
     recorded = load_inputs(name)["commands"]
     # check-update or check-upgrade, its advisories, the extras, and the
-    # two lifted reads (dnf5: the obsoletes too).
+    # two lifted reads (dnf5: the plain and the lifted obsoletes too).
     assert len([k for k in recorded if is_step2(k)]) == (
-        6 if name.startswith("fedora") else 5
+        7 if name.startswith("fedora") else 5
     )
     assert set(seen) == {k for k in recorded if not is_step2(k)}
     assert not any(is_step2(k) for k in seen)

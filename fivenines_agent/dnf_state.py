@@ -2498,15 +2498,18 @@ def _token_rows(lines, width):
 
 def parse_check_update(text):
     """dnf 4's `check-update`: ([(name, arch, evr, repo id)], obsoleting),
-    obsoleting True when its Obsoleting Packages block lists anything (an
-    upgrade check-update does not list as a row); None when it does not
-    read."""
+    obsoleting the set of its Obsoleting Packages block's lines, each with
+    its blanks collapsed (dnf pads the columns to the read's widest name),
+    empty when the block lists nothing (an upgrade check-update does not
+    list as a row); None when it does not read."""
     lines = text.splitlines()
-    obsoleting = False
+    obsoleting = frozenset()
     for index, line in enumerate(lines):
         if line.strip() == "Obsoleting Packages":
             lines, block = lines[:index], lines[index:]
-            obsoleting = any(rest.strip() for rest in block[1:])
+            obsoleting = frozenset(
+                " ".join(rest.split()) for rest in block[1:] if rest.strip()
+            )
             break
     rows = _token_rows(lines, 3)
     if rows is None:
@@ -2587,11 +2590,20 @@ def parse_extras_dnf5(text):
 
 
 def parse_obsoletes_dnf5(text):
-    """dnf5's `list --obsoletes --json`: whether it lists an obsoleting
-    package (dnf5's check-upgrade never shows one); None when it does not
-    read."""
+    """dnf5's `list --obsoletes --json`: the set of the obsoleting packages
+    it lists, each (name, arch, evr), a field it does not carry None
+    (dnf5's check-upgrade never shows one); empty when it lists none, None
+    when it does not read."""
     rows = _json_list(text, "obsoleting_packages")
-    return None if rows is None else bool(rows)
+    if rows is None or not all(isinstance(row, dict) for row in rows):
+        return None
+    return frozenset(
+        tuple(
+            row.get(k) if isinstance(row.get(k), str) else None
+            for k in ("name", "arch", "evr")
+        )
+        for row in rows
+    )
 
 
 def _split_nevra(nevra):
@@ -2872,6 +2884,9 @@ def _step2_argvs(version, cache_dir, versionlock_plugin=True):
             "advisories_lifted": _dnf(
                 5, *base, LIFT_DNF5, "advisory", "list", "--json", "--updates"
             ),
+            "obsoletes_lifted": _dnf(
+                5, *base, LIFT_DNF5, "list", "--obsoletes", "--json"
+            ),
         }
     lift = LIFT_DNF4 if versionlock_plugin else LIFT_DNF4[:1]
     return {
@@ -2889,15 +2904,27 @@ def _read_upgrades(reader, version, argv, label):
     codes = (0,) if version == 5 else (0, 100)
     answer = _run_step2(reader, argv, label, codes)
     if answer.stdout is None:
-        return None, False, False
+        return None, frozenset(), False
     if version == 5:
-        rows, obsoleting = parse_check_upgrade(answer.stdout), False
+        rows, obsoleting = parse_check_upgrade(answer.stdout), frozenset()
     else:
         parsed = parse_check_update(answer.stdout)
-        rows, obsoleting = parsed if parsed is not None else (None, False)
+        rows, obsoleting = parsed if parsed is not None else (None, frozenset())
     if rows is None:
         _parse_failure(label)
     return rows, obsoleting, answer.stderr
+
+
+def _read_obsoletes(reader, argv, label):
+    """(obsoleting packages, stderr) of dnf5's list --obsoletes; None when
+    it failed or does not read."""
+    answer = _run_step2(reader, argv, label)
+    if answer.stdout is None:
+        return None, False
+    found = parse_obsoletes_dnf5(answer.stdout)
+    if found is None:
+        _parse_failure(label)
+    return found, answer.stderr
 
 
 def _read_advisories(reader, version, argv, label):
@@ -2955,12 +2982,12 @@ def read_pending(reader, version, state):
         reader, version, argvs["upgrade"], "upgrade"
     )
     complete = loaded and not obsoleting and not noisy
+    # What obsoletes an installed package in the plain read (dnf 4: the
+    # Obsoleting block's lines; dnf5: list --obsoletes), None unknown.
+    obsoleters = obsoleting
     if version == 5 and rows is not None:
-        answer = _run_step2(reader, argvs["obsoletes"], "obsoletes")
-        found = None if answer.stdout is None else parse_obsoletes_dnf5(answer.stdout)
-        if found is None and answer.stdout is not None:
-            _parse_failure("obsoletes")
-        complete = complete and found is False and not answer.stderr
+        obsoleters, noisy = _read_obsoletes(reader, argvs["obsoletes"], "obsoletes")
+        complete = complete and obsoleters == frozenset() and not noisy
     advisories = None
     if rows is not None:
         advisories, noisy = _read_advisories(
@@ -2989,8 +3016,9 @@ def read_pending(reader, version, state):
         install, cut = _upgrade_rows(rows, installed, keys, advisories)
         withheld = [] if exclusions == [] else None
         withheld_cut = False
+        withheld_obsoleter = False
         if exclusions:
-            lifted, _obsoleting, noisy = _read_upgrades(
+            lifted, lifted_obsoleting, noisy = _read_upgrades(
                 reader, version, argvs["upgrade_lifted"], "upgrade_lifted"
             )
             if lifted is not None:
@@ -3008,10 +3036,23 @@ def read_pending(reader, version, state):
                     exclusions,
                 )
                 cut = cut or withheld_cut
+                if version == 5:
+                    lifted_obsoleting, noisy = _read_obsoletes(
+                        reader, argvs["obsoletes_lifted"], "obsoletes_lifted"
+                    )
+                    if noisy:
+                        lifted_obsoleting = None
+                withheld_obsoleter = (
+                    obsoleters is None
+                    or lifted_obsoleting is None
+                    or bool(lifted_obsoleting - obsoleters)
+                )
         install, install_cut = install[:MAX_UPGRADE], len(install) > MAX_UPGRADE
         excluded_cut = False
         if withheld is not None:
-            excluded_cut = len(withheld) > MAX_UPGRADE
+            # An obsoleting package only the lifted read lists is withheld
+            # and no row shows it: excluded is a lower bound (E19).
+            excluded_cut = len(withheld) > MAX_UPGRADE or withheld_obsoleter
             withheld = withheld[:MAX_UPGRADE]
         upgrade = {
             "complete": complete,
