@@ -524,6 +524,7 @@ class _Item:
         "partner",
         "state",
         "open",
+        "run",
     )
 
     # state: "waiting" (a primary without its partner), "done" (an event),
@@ -543,6 +544,8 @@ class _Item:
         self.partner = None
         # In the open transaction: rpm's error lines may still drop it.
         self.open = True
+        # Which run of the scan it is in (the dry run's grouping).
+        self.run = 0
         if split is None:
             self.state = "none"
         elif word in _PRIMARY:
@@ -639,6 +642,9 @@ class _Scan:
         self.floor = floor
         self.transaction = transaction
         self.events = events
+        # The markers read so far: the dry run groups
+        # by it, since two markers can share a second (p2/outside-voice#11).
+        self.runs = 0
         # The items not sent yet, in line order: the cursor stops at the
         # first one.
         self.queue = deque()
@@ -694,6 +700,7 @@ class _Scan:
         self.current = []
         self.unpaired = {}
         self.transaction = epoch
+        self.runs += 1
 
     def _release(self):
         for item in self.previous:
@@ -712,6 +719,7 @@ class _Scan:
         if word not in _ACTION:
             return
         item = _Item(log_file, begin, self.transaction, epoch, logged, word, nevra)
+        item.run = self.runs
         self.queue.append(item)
         self.current.append(item)
         if word in _PRIMARY and item.state != "none":
@@ -791,7 +799,7 @@ class _Scan:
                 return True
             if item.state == "done":
                 event = self._event(item)
-                if event is not None and not self.events.add(event):
+                if event is not None and not self.events.add(event, item.run):
                     self.cut = item
                     return False
             self.queue.popleft()

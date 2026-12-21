@@ -1168,6 +1168,22 @@ def test_the_dry_run_shows_the_last_transactions_without_a_cursor(tmp_path):
     assert json.loads(open(host.cursor).read()) == rpm_cursor()
 
 
+def test_the_dnf4_dry_run_counts_runs_by_marker_not_by_second(tmp_path):
+    """p2/outside-voice#11: seven runs whose markers share one second are
+    seven runs to the dry run, which shows the last five."""
+    host = Host(tmp_path)
+    reader = dnf_events.DnfRpmLog(host.cursor, newest=True, log_path=host.log)
+    host.append(
+        "".join(
+            marker(NOW - 7200) + change(NOW - 7200, "Installed", f"p{i}-1-1.noarch")
+            for i in range(7)
+        )
+    )
+    events, truncated = reader.read(NOW)
+    assert [e["name"] for e in events] == ["p2", "p3", "p4", "p5", "p6"]
+    assert truncated
+
+
 def test_a_rotation_during_the_read_reads_null(tmp_path):
     host = Host(tmp_path)
     host.append(marker(NOW - 7200) + change(NOW - 7200, "Installed", "a-1-1.noarch"))
