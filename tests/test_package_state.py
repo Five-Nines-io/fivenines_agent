@@ -1283,10 +1283,9 @@ def test_the_drain_sets_the_schedule(events_reads, monkeypatch):
         return ok
 
     monkeypatch.setattr(w, "cycle", cycle)
-    before = time.monotonic()
+    monkeypatch.setattr(apt_state.time, "monotonic", lambda: 1000.0)
     w.run()
-    assert w._next_run >= before + apt_state.DRAIN_INTERVAL
-    assert w._next_run < before + apt_state.RUN_INTERVAL
+    assert w._next_run == 1000.0 + apt_state.DRAIN_INTERVAL
 
 
 def test_without_the_key_no_cursor_and_no_commit(events_reads, tmp_path):
