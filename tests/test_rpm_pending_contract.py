@@ -404,6 +404,35 @@ def test_a_failed_retry_keeps_the_first_step_1(tmp_path):
     assert payload["upgrade"] is None and payload["policy"] is None
 
 
+def test_an_unavailable_dnf5_on_the_retry_keeps_the_first_step_1(tmp_path):
+    """p2 outside-voice#7: the retry's main dump naming no absolute cache
+    raises DnfUnavailable; the first attempt's step 1 still ships."""
+    snapshot, left = _moving("a", "a", "b", "b")
+    calls = []
+    real = dnf_state._main_dnf5
+
+    def main_dnf5(reader):
+        calls.append(reader)
+        if len(calls) == 2:
+            raise dnf_state.DnfUnavailable()
+        return real(reader)
+
+    with replayed("fedora_step2_clean", tmp_path) as inputs, mock.patch.object(
+        dnf_state, "_snapshot", snapshot
+    ), mock.patch.object(dnf_state, "_main_dnf5", main_dnf5):
+        payload = dnf_state.collect(
+            dnf_state.RepositoryChecks(),
+            inputs["version"],
+            run_checks=inputs["checks_enabled"],
+            pending=True,
+        )
+    assert left == [] and len(calls) == 2
+    assert payload["status"] == "ok"
+    assert payload["upgrade"] is None and payload["policy"] is None
+    full = expected("fedora_step2_clean")
+    assert payload["repositories"] == full["repositories"]
+
+
 @pytest.mark.parametrize("name", ["rocky9", "fedora"])
 def test_boot_and_timer_are_read_before_the_consistent_read(name, tmp_path):
     """Moved ahead of the consistent read (ruled): the systemctl reads come

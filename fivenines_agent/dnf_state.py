@@ -3238,7 +3238,9 @@ def _consistent_read(reader, version, osr, pending=False):
                 config = _config_dnf5(reader, main)
             guessed = False
             state = _read_once(reader, version, osr, config)
-        except DnfStateError:
+        except (DnfStateError, DnfUnavailable):
+            # A retry a step 2 move caused that fails, the dnf5 main dump
+            # naming no absolute cache included: the first step 1 ships.
             if fallback is not None:
                 return fallback
             raise
