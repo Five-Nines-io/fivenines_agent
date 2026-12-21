@@ -990,3 +990,38 @@ def test_the_agent_s_dry_run_config_asks_step_2():
     from fivenines_agent import agent
 
     assert agent._DRY_RUN_CONFIG["dnf_pending"] is True
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ({"dnf": True, "dnf_pending": True}, {"dnf": True}),
+        ({"dnf": True}, {"dnf": True, "dnf_pending": True}),
+    ],
+)
+def test_dnf_pending_changing_during_the_read_posts_nothing(
+    host, monkeypatch, before, after
+):
+    """p2 outside-voice#1: `dnf_pending` withdrawn (or given) while a dnf
+    read runs: the read answered another question, so nothing is posted
+    and the worker reads again at once."""
+    w = worker()
+    w.update(before, False)
+    w._wake.clear()
+    w._next_run = 1e12
+
+    def collect(checks, version, **options):
+        w.update(after, False)
+        w._wake.clear()
+        w._next_run = 1e12
+        return full()
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    wakes = w._wakes
+    assert w.message(before, True) is None
+    # (`dnf_pending` given also wakes through update: one wake or two.)
+    assert w._wake.is_set() and w._next_run == 0.0 and w._wakes > wakes
+    # The same keys throughout: the read is posted.
+    w.update(after, False)
+    monkeypatch.setattr(dnf_state, "collect", lambda checks, version, **o: full())
+    assert w.message(after, True)["hash"] == "h1"

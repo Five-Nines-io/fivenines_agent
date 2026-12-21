@@ -277,7 +277,8 @@ class PackageStateWorker(AptStateWorker):
         checks = self._reader_checks.get(manager)
         if checks is None:
             checks = self._reader_checks[manager] = reader.RepositoryChecks()
-        payload = reader.collect(checks, version, **_reader_options(manager, config))
+        options = _reader_options(manager, config)
+        payload = reader.collect(checks, version, **options)
         with self._lock:
             enabled = self._enabled
             latest = self._config
@@ -285,6 +286,14 @@ class PackageStateWorker(AptStateWorker):
             return None
         if not reader.requested(latest):
             # The reader's key withdrawn during the read: post nothing.
+            return None
+        if _reader_options(manager, latest) != options:
+            # What the read answers changed during it (`dnf_pending` withdrawn
+            # or given): post nothing and read again at once.
+            with self._lock:
+                self._next_run = 0.0
+                self._wakes += 1
+            self._wake.set()
             return None
         if payload["status"] == "unavailable":
             # The reader cannot read this host's manager (a dnf5 without
