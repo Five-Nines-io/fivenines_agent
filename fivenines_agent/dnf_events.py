@@ -356,6 +356,8 @@ class _EventLog:
         self._installed = None
         self._main = {}
         self._main_read = True
+        # dnf5 Error transactions dated ahead already logged, by start.
+        self._ahead_logged = set()
 
     def _cursor(self):
         if self.newest or self.cursor_path is None:
@@ -1045,7 +1047,9 @@ class Dnf5History(_EventLog):
                     # fresher read (p2/outside-voice#6).
                     raise Unreadable("parse_failed")
                 try:
-                    built = self._judge(run, status, start, end, (packages, changed))
+                    built = self._judge(
+                        run, status, start, end, (packages, changed), now
+                    )
                 except _Hold:
                     break
                 skip = (
@@ -1069,7 +1073,7 @@ class Dnf5History(_EventLog):
             return events.items, False, None
         return events.items, False, _history_cursor(*position, first_start, None)
 
-    def _judge(self, run, status, start, end, detail):
+    def _judge(self, run, status, start, end, detail, now):
         """The events of a finished transaction: an Ok one's all (E29); an
         Error one whose rpmdb changed, its install-side entries rpm proves
         (F3); any other none."""
@@ -1077,6 +1081,21 @@ class Dnf5History(_EventLog):
         if status == "Ok":
             return transaction_events(start, packages)
         if status != "Error" or not changed:
+            return []
+        if end > now + OPEN_HOLD:
+            # Dated past the clock by more than OPEN_HOLD (the clock moved
+            # back): no rpm read can come after its end before the clock
+            # catches up, and holding it would hold every later
+            # transaction. Passed with no event (p2/outside-voice#7).
+            if start not in self._ahead_logged:
+                if len(self._ahead_logged) >= MAX_EVENTS:
+                    self._ahead_logged.clear()
+                self._ahead_logged.add(start)
+                log(
+                    "dnf_events: an Error transaction dated ahead of the "
+                    "clock passed with no event",
+                    "error",
+                )
             return []
         rows, taken_at = self._installed.get(run)
         if rows is None:

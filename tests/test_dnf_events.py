@@ -1630,6 +1630,55 @@ def test_an_rpm_read_taken_before_the_end_holds_the_error_transaction():
     assert reader.pending is None
 
 
+@pytest.mark.parametrize(
+    "ahead, passed", [(OPEN_HOLD_S + 1, True), (OPEN_HOLD_S, False)]
+)
+def test_an_error_transaction_dated_ahead_passes_with_no_event(ahead, passed):
+    """p2/outside-voice#7: an Error transaction whose end is more than
+    OPEN_HOLD past the clock (the clock moved back) passes with no event,
+    logged once, instead of holding every later transaction; at OPEN_HOLD
+    it is still held for an rpm read after its end."""
+    history = History(
+        tx(
+            1,
+            NOW - 900,
+            ("Install", "a-0:1-1.noarch"),
+            status="Error",
+            end=NOW + ahead,
+        ),
+        tx(2, NOW - 800, ("Install", "b-0:1-1.noarch")),
+    )
+    rows = [("a", "noarch", "1-1", NOW - 900)]
+    reader = dnf5()
+    with mock.patch.object(dnf_events, "log") as log:
+        for _ in range(2):
+            events, _ = reader.read(NOW, history, dnf_events.Installed(rows, NOW))
+    if passed:
+        assert [e["name"] for e in events] == ["b"]
+        assert reader.pending["id"] == 2
+        assert log.call_args_list == [
+            mock.call(
+                "dnf_events: an Error transaction dated ahead of the clock "
+                "passed with no event",
+                "error",
+            )
+        ]
+    else:
+        assert events == [] and reader.pending is None
+        assert log.call_args_list == []
+
+
+def test_the_dated_ahead_log_set_is_bounded():
+    reader = dnf5()
+    reader._ahead_logged = set(range(dnf_events.MAX_EVENTS))
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error", end=NOW * 2)
+    )
+    with mock.patch.object(dnf_events, "log"):
+        reader.read(NOW, history, dnf_events.Installed([], NOW))
+    assert reader._ahead_logged == {NOW - 900}
+
+
 def test_a_finished_status_other_than_ok_or_error_gives_nothing():
     """F10: only an Error transaction is judged under F3."""
     history = History(
