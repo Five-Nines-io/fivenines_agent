@@ -1283,13 +1283,13 @@ class History:
             out.append(
                 {
                     "id": t["id"],
-                    "start_time": t["start"],
-                    "end_time": t.get("end", t["start"]),
+                    "start_time": t.get("info_start", t["start"]),
+                    "end_time": t.get("info_end", t.get("end", t["start"])),
                     "rpmdb_version_begin": "a",
                     "rpmdb_version_end": "a" if t.get("unchanged") else "b",
                     "user_id": 4242,
                     "user_name": "CANARY-USER",
-                    "status": t.get("status", "Ok"),
+                    "status": t.get("info_status", t.get("status", "Ok")),
                     "releasever": "45",
                     "description": "CANARY-DESCRIPTION",
                     "comment": "CANARY-COMMENT",
@@ -1331,6 +1331,46 @@ def tx(tid, start, *packages, **over):
 def dnf5(tmp_path=None, newest=False):
     path = None if tmp_path is None else str(tmp_path / "dnf_events_cursor")
     return dnf_events.Dnf5History(path, newest=newest)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"info_start": NOW - 899},
+        {"info_end": 0},
+        {"info_status": "Started"},
+        {"info_start": None},
+        {"info_end": "x"},
+        {"info_status": 5},
+    ],
+)
+def test_a_transaction_info_does_not_match_reads_null(tmp_path, over):
+    """p2/outside-voice#6: an id whose `history info` start differs from the
+    list's (a history rebuilt between the two commands reused it), or that
+    info calls running, is not the transaction listed: null, read again."""
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), **over),
+    )
+    events, truncated = dnf5(tmp_path).read(NOW, history)
+    assert events is None and truncated is False
+
+
+def test_info_s_end_and_status_are_the_fresher_read(tmp_path):
+    """p2/outside-voice#6: info's status and end are used, not the list's:
+    a list that read Error and info Ok (the same transaction, start equal)
+    gives the Ok transaction's events."""
+    history = History(
+        tx(
+            1,
+            NOW - 900,
+            ("Install", "a-0:1-1.noarch"),
+            status="Error",
+            info_status="Ok",
+            info_end=NOW - 890,
+        ),
+    )
+    events, _ = dnf5(tmp_path).read(NOW, history)
+    assert [e["name"] for e in events] == ["a"]
 
 
 def test_an_ok_dnf5_transaction_gives_its_events_paired():

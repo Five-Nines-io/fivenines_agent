@@ -848,8 +848,8 @@ def _transactions(run):
 
 
 def _details(run, ids):
-    """{id: (packages [(action, nevra)], rpmdb changed)} of
-    `history info <ids> --json`."""
+    """{id: (packages [(action, nevra)], rpmdb changed, start_time,
+    end_time, status)} of `history info <ids> --json`."""
     rc, out, _err = run(
         dnf_state._dnf(5, "history", "info", *(str(i) for i in ids), "--json")
     )
@@ -879,7 +879,18 @@ def _details(run, ids):
             # Only the action and the nevra: never the reason, the
             # repository or anything else of the transaction.
             packages.append((action, nevra))
-        found[_count(entry.get("id"))] = (packages, begin != end)
+        start = _count(entry.get("start_time"))
+        finished = _count(entry.get("end_time"))
+        status = entry.get("status")
+        if start is None or finished is None or not isinstance(status, str):
+            raise Unreadable("parse_failed")
+        found[_count(entry.get("id"))] = (
+            packages,
+            begin != end,
+            start,
+            finished,
+            status,
+        )
     if any(i not in found for i in ids):
         # Gone between the two commands: read again next time.
         raise Unreadable("parse_failed")
@@ -1025,8 +1036,16 @@ class Dnf5History(_EventLog):
                     at = wanted.index(tid)
                     batch_end = at + INFO_BATCH
                     details = _details(run, wanted[at:batch_end])
+                packages, changed, info_start, end, status = details[tid]
+                if info_start != start or not end or status == "Started":
+                    # Not the transaction listed (an id reused by a history
+                    # rebuilt between the two commands), or one info calls
+                    # running though the list said finished: read again
+                    # next time. Otherwise info's end and status, the
+                    # fresher read (p2/outside-voice#6).
+                    raise Unreadable("parse_failed")
                 try:
-                    built = self._judge(run, status, start, end, details[tid])
+                    built = self._judge(run, status, start, end, (packages, changed))
                 except _Hold:
                     break
                 skip = (
