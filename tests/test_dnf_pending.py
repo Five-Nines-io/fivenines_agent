@@ -262,6 +262,15 @@ def test_parse_obsoletes_dnf5_refuses():
     assert dnf_state.parse_obsoletes_dnf5('{"obsoleting_packages": [1]}') is None
 
 
+@pytest.mark.parametrize("text", ['{"packages": [{}]}', '{"upgrades": null}', "null"])
+def test_dnf5_json_reads_refuse_another_schema(text):
+    """p2 outside-voice#5: only exactly `{}` reads as none; an object without
+    the key is another schema, never an empty answer."""
+    assert dnf_state.parse_check_upgrade(text) is None
+    assert dnf_state.parse_extras_dnf5(text) is None
+    assert dnf_state.parse_obsoletes_dnf5(text) is None
+
+
 def test_split_nevra():
     assert dnf_state._split_nevra("a-b-1.0-1.el9.x86_64") == ("a-b", "x86_64")
     assert dnf_state._split_nevra("a-2:1.0-1.noarch") == ("a", "noarch")

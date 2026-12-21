@@ -2544,15 +2544,18 @@ def parse_extras_dnf4(text):
 
 
 def _json_list(text, key):
-    """dnf5's {key: [rows]}: the rows, [] for `{}` (dnf5's answer with none),
-    None when it does not read."""
+    """dnf5's {key: [rows]}: the rows, [] for exactly `{}` (dnf5's answer
+    with none), None for anything else: an object without the key is
+    another schema, never 'none'."""
     try:
         data = json.loads(text)
     except ValueError:
         return None
+    if data == {}:
+        return []
     if not isinstance(data, dict):
         return None
-    rows = data.get(key, [])
+    rows = data.get(key)
     return rows if isinstance(rows, list) else None
 
 
