@@ -19,6 +19,8 @@ formats); the digest default is the mitigation.
     bundle {capture_id (ack), unit, posture, truncated, redaction, digest, raw=None}
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -44,11 +46,18 @@ REDACTION_VERSION = 1
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
-# The labels of the generic secret assignment.
+# The labels of the generic secret assignment: the last component of a
+# label (`access_token`, `client_secret`, `x-api-key`, `db.password`); a bare
+# `key` only after a word that makes it one (`secret_key`, `private_key`).
 _CREDENTIAL_LABELS = (
-    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-    r"authorization"
+    r"password|passwd|pwd|secret|token|apikey|authorization|"
+    r"(?:api|access|secret|private|client)[_.-]?key"
 )
+# The components before that last one, each ended by `_`, `.` or `-`. Read
+# only from where a label's run starts (_LABEL_START): one split of a run, so
+# linear; from each component, every component after it would be rescanned.
+_LABEL_PREFIX = r"(?:[A-Za-z0-9]*[_.-])*"
+_LABEL_START = r"(?<![A-Za-z0-9_.-])"
 # What may stand between a quoted key and its value: blanks (also the escaped
 # \t \n \r of a nested JSON document, lowercase, when no letter follows),
 # then `=` or `:`. Every encoded `n`, `r` or `t` is matched case-sensitively
@@ -72,20 +81,21 @@ _KEY_CONTEXT = (
     )
     + ")"
 )
-# The lookahead first checks that an assignment follows the label, then the
-# first lookbehind the two characters every shape ends with, so the others
-# run only where both can match (a JSON list of quoted labels, `["pwd",
-# "pwd", ...]`, otherwise cost every lookbehind at each of them).
+# The lookahead first checks that an assignment follows the label, capturing
+# the label as group 1, then the first lookbehind the two characters every
+# shape ends with, so the others run only where both can match (a JSON list
+# of quoted labels, `["pwd", "pwd", ...]`, otherwise cost every lookbehind at
+# each of them); the label is then read again as the group it captured.
 _QUOTED_KEY = (
-    r"(?=(?:"
+    r"(?=("
+    + _LABEL_PREFIX
+    + r"(?:"
     + _CREDENTIAL_LABELS
-    + r")\b\\*[\"']"
+    + r"))\b\\*[\"']"
     + _BLANKS
     + r"[=:])(?<=[{,\s\\][\"'])"
     + _KEY_CONTEXT
-    + r"(?:"
-    + _CREDENTIAL_LABELS
-    + r")\b\\*[\"']"
+    + r"\1\\*[\"']"
     + _BLANKS
     + "[=:]"
     + _BLANKS
@@ -179,9 +189,25 @@ def _escaped_value(quote, run, other=""):
 # password inside a connection string scheme://[user]:pass@host (read twice,
 # see _REDACTIONS)
 _CONNECTION_STRING = (
-    re.compile(r"\b(\w+://[^:@\s/]*:)[^@\s/]+(@)"),
+    re.compile(r"\b(\w+://[^:@\s/]*:)[^\s/]+(@)"),
     r"\1[REDACTED]\2",
 )
+
+
+def _basic_credentials(match):
+    """`Basic [REDACTED]` for a `Basic <token>` whose token decodes to
+    printable `user:password` text, else the match as it is: `basic auth
+    failed` or `Basic Authentication` decode to no such text."""
+    token = match.group(1)
+    try:
+        decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        text = decoded.decode("utf-8")
+    except (binascii.Error, ValueError):
+        return match.group(0)
+    if ":" in text and text.isprintable():
+        return "Basic [REDACTED]"
+    return match.group(0)
+
 
 # Best-effort secret/PII redaction. Order matters: structured secrets before the
 # generic key=value rule. Documented as best-effort - it WILL miss novel formats.
@@ -199,7 +225,8 @@ _REDACTIONS = [
     # password inside a connection string scheme://[user]:pass@host. The \b
     # anchor is load-bearing: without it, `\w+://` re-tries the scheme match
     # at every offset of a long token (quadratic); with it, only at word
-    # starts. The user may be empty (`redis://:pass@host`).
+    # starts. The user may be empty (`redis://:pass@host`), and the password
+    # holds a raw `@`: it ends at the last `@` before a `/` or a blank.
     _CONNECTION_STRING,
     # A JWT, also glued to what precedes it (`id_token_eyJ...`): started
     # where its run starts, once a lookahead (one scan of the run) has seen
@@ -219,11 +246,32 @@ _REDACTIONS = [
         re.compile(r"(?i)\bbearer\s+(?!bearer\b)[A-Za-z0-9._~\-][A-Za-z0-9._~+/\-]*=*"),
         "Bearer [REDACTED]",
     ),
-    # generic secret assignment: key=value / key: value
+    # The credentials of an Authorization or Proxy-Authorization header
+    # after their scheme, which the generic rule below would take alone.
     (
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\s*[=:]\s*\"?'?[^\s\"']+"
+            r"(?i)\b((?:proxy-)?authorization\s*[=:]\s*)(basic|negotiate|ntlm)"
+            r"\s+[A-Za-z0-9._~+/\-]+=*"
+        ),
+        r"\1\2 [REDACTED]",
+    ),
+    # `Basic <token>` without its header (a proxy's log, curl -v), when the
+    # token decodes to `user:password` (_basic_credentials).
+    (
+        re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])"),
+        _basic_credentials,
+    ),
+    # generic secret assignment: key=value / key: value, the label read
+    # whole from where its run starts (`access_token`, `x-api-key`)
+    (
+        re.compile(
+            r"(?i)"
+            + _LABEL_START
+            + r"("
+            + _LABEL_PREFIX
+            + r"(?:"
+            + _CREDENTIAL_LABELS
+            + r"))\b\s*[=:]\s*\"?'?[^\s\"']+"
         ),
         r"\1=[REDACTED]",
     ),
@@ -268,13 +316,11 @@ _REDACTIONS = [
     # a JSON number (`{"token":null}` keeps its null, and
     # `"token": 7@host.example` is the email rule's); a value opened with a
     # bare quote and not closed on its line is masked up to its first blank
-    # or quote only, as a bare key's is. The label is group 1, captured by a
-    # lookahead.
+    # or quote only, as a bare key's is. The label is group 1, captured by
+    # _QUOTED_KEY's lookahead.
     (
         re.compile(
-            r"(?i)\b(?=("
-            + _CREDENTIAL_LABELS
-            + r")\b)"
+            r"(?i)(?<=[{,\s\\][\"'])"
             + _QUOTED_KEY
             + r"(?:\[\s*)?(?:\"(?:"
             + _rest_of_value('"', "'")
@@ -334,18 +380,28 @@ def redact_tracked(text):
     previous ones left, but every character carries the position it came
     from in *text* (None for a marker's): a character a match consumes and
     its replacement does not carry over (through a \\1 or \\2 group
-    reference, the only escapes a replacement here holds) is dropped. The
-    rewritten text equals redact(text) (tested), so what is dropped is
+    reference, the only escapes a replacement here holds) is dropped; a
+    callable replacement returns the match as it is (nothing dropped) or a
+    literal (the whole match dropped). The rewritten text equals redact(text) (tested), so what is dropped is
     exactly what redact() hides."""
     origins = list(range(len(text)))
     dropped = set()
     for pattern, replacement in _REDACTIONS:
-        pieces = _GROUP_REFERENCE.split(replacement)
         out, out_origins, at = [], [], 0
         for match in pattern.finditer(text):
             begin = match.start()
             out.append(text[at:begin])
             out_origins.extend(origins[at:begin])
+            if callable(replacement):
+                literal = replacement(match)
+                at = match.end()
+                if literal == match.group(0):
+                    out.append(literal)
+                    out_origins.extend(origins[begin:at])
+                    continue
+                pieces = [literal]
+            else:
+                pieces = _GROUP_REFERENCE.split(replacement)
             kept = set()
             for index, piece in enumerate(pieces):
                 if not index % 2:
