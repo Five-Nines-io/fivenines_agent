@@ -85,6 +85,8 @@
   "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815414751823159
  },
  "empty": {
+  "/usr/lib/python3.9/site-packages/dnf-plugins/versionlock.py": 1797815389902154951,
+  "/usr/lib/python3.9/site-packages/dnf/const.py": 1797815389902154951,
   "/var/cache/dnf/.gpgkeyschecked.yum": 1797815389902154951,
   "/var/cache/dnf/amazonlinux-0b2d7193efc49f8d/repodata/comps.xml.gz": 1797815390368360813,
   "/var/cache/dnf/amazonlinux-0b2d7193efc49f8d/repodata/filelists.xml.gz": 1797815390748344307,

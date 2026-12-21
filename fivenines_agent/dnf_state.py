@@ -2356,6 +2356,12 @@ MAX_ADVISORIES = 8
 LIFT_DNF4 = ("--disableexcludes=all", "--disableplugin=versionlock")
 LIFT_DNF5 = "--setopt=disable_excludes=*"
 
+# Where dnf 4's default pluginpath lives: dnf.const.PLUGINPATH is
+# <get_python_lib()>/dnf-plugins, the site-packages holding dnf itself
+# (python3.6 on EL 8, 3.9 on EL 9 and AL2023, 3.12 on EL 10).
+DNF4_PYTHON_LIB = "/usr/lib"
+VERSIONLOCK_MODULE = "versionlock.py"
+
 # rpm's pseudo-packages for imported keys: no software, a key id as version.
 GPG_PUBKEY = "gpg-pubkey"
 
@@ -2750,9 +2756,56 @@ class _Pending:
         self.policy = policy
 
 
-def _step2_argvs(version, cache_dir):
+def _dnf4_plugin_dirs(config):
+    """The directories dnf 4 globs for plugin modules: dnf.conf's pluginpath,
+    else the dnf-plugins beside the one python3 site-packages holding dnf.
+    None when the agent cannot tell (dnf.conf unread, a relative directory or
+    one holding a variable, a pluginpath dnf would add to, no python or
+    several holding dnf, /usr/lib unlistable)."""
+    if not config.readable:
+        return None
+    main = config.main
+    if any(k != "pluginpath" and k.rstrip("+-") == "pluginpath" for k in main):
+        return None
+    if "pluginpath" in main:
+        dirs = _patterns(main["pluginpath"])
+        if any(not d.startswith("/") or "$" in d for d in dirs):
+            return None
+        return dirs
+    try:
+        names = os.listdir(_path(DNF4_PYTHON_LIB))
+    except OSError:
+        return None
+    found = [
+        name
+        for name in sorted(names)
+        if name.startswith("python3")
+        and not _absent(_path(f"{DNF4_PYTHON_LIB}/{name}/site-packages/dnf/const.py"))
+    ]
+    if len(found) != 1:
+        return None
+    return [f"{DNF4_PYTHON_LIB}/{found[0]}/site-packages/dnf-plugins"]
+
+
+def _versionlock_plugin_dnf4(config):
+    """True when dnf 4 would find a module `--disableplugin=versionlock`
+    matches: for a disable pattern no module of its pluginpath matches, dnf
+    writes "No matches found for the following disable plugin patterns" on
+    stderr (plugin.py _get_plugins_files), which reads as an incomplete
+    section. Keyed on what dnf keys it on, the module file, never the
+    plugin's configuration. True when unknown: the option then costs at
+    most that line."""
+    dirs = _dnf4_plugin_dirs(config)
+    if dirs is None:
+        return True
+    return any(
+        not _absent(_path(f"{d.rstrip('/')}/{VERSIONLOCK_MODULE}")) for d in dirs
+    )
+
+
+def _step2_argvs(version, cache_dir, versionlock_plugin=True):
     """{read: argv} of step 2's commands; `*_lifted` under excludes and the
-    lock lifted."""
+    lock lifted (dnf 4's lock only when its plugin is there to disable)."""
     if version == 5:
         base = [f"--setopt=cachedir={cache_dir}"]
         return {
@@ -2765,12 +2818,13 @@ def _step2_argvs(version, cache_dir):
                 5, *base, LIFT_DNF5, "advisory", "list", "--json", "--updates"
             ),
         }
+    lift = LIFT_DNF4 if versionlock_plugin else LIFT_DNF4[:1]
     return {
         "upgrade": _dnf(4, "check-update"),
         "advisories": _dnf(4, "updateinfo", "list", "--updates"),
         "extras": _dnf(4, "list", "--extras"),
-        "upgrade_lifted": _dnf(4, "check-update", *LIFT_DNF4),
-        "advisories_lifted": _dnf(4, "updateinfo", "list", "--updates", *LIFT_DNF4),
+        "upgrade_lifted": _dnf(4, "check-update", *lift),
+        "advisories_lifted": _dnf(4, "updateinfo", "list", "--updates", *lift),
     }
 
 
@@ -2824,7 +2878,11 @@ def read_pending(reader, version, state):
         installed = _installed(state.packages)
     keys = {r.id: repository_key(r.id, r.source or "") for r in state.repos}
     exclusions = _exclusion_rows(state.config, state.repos, keys, version)
-    argvs = _step2_argvs(version, state.config.cache_dir(version))
+    argvs = _step2_argvs(
+        version,
+        state.config.cache_dir(version),
+        version == 5 or _versionlock_plugin_dnf4(state.config),
+    )
     # Step 1's listing: a repository dnf skipped is one whose packages no
     # step 2 read sees.
     loaded = (

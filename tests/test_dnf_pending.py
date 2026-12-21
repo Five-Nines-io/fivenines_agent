@@ -421,6 +421,87 @@ def test_an_explicit_epoch_0_reads_as_dnf_spells_it(root):
     assert rows["kept"]["candidate"] == "2:1.0-1"
 
 
+# --- dnf 4's version lock plugin (F2) ------------------------------------------
+
+PYLIB = "usr/lib/python3.9/site-packages"
+
+
+def dnf4_python(root, lib=PYLIB, module=True):
+    """A dnf 4 installed under lib, its versionlock module there or not."""
+    (root / lib / "dnf").mkdir(parents=True, exist_ok=True)
+    (root / lib / "dnf/const.py").write_text("")
+    if module:
+        (root / lib / "dnf-plugins").mkdir(parents=True, exist_ok=True)
+        (root / lib / "dnf-plugins/versionlock.py").write_text("")
+
+
+def plugin(root, main=None, readable=True):
+    config = dnf_state._Config(main or {}, {}, {}, readable)
+    return dnf_state._versionlock_plugin_dnf4(config)
+
+
+def test_versionlock_plugin_keys_on_the_module_never_its_conf(root):
+    """p1 specialist-batched#1/2#1: dnf 4 warns on stderr for a disable
+    pattern no module of its pluginpath matches, whatever the plugin's
+    configuration says."""
+    locked(root)
+    dnf4_python(root, module=False)
+    assert plugin(root) is False
+    for path in (root / "etc/dnf/plugins").iterdir():
+        path.unlink()
+    dnf4_python(root)
+    assert plugin(root) is True
+    # A dangling link is listed by dnf's glob: present.
+    (root / PYLIB / "dnf-plugins/versionlock.py").unlink()
+    (root / PYLIB / "dnf-plugins/versionlock.py").symlink_to(root / "gone")
+    assert plugin(root) is True
+
+
+def test_versionlock_plugin_follows_dnf_conf_pluginpath(root):
+    dnf4_python(root)
+    (root / "opt/plugins").mkdir(parents=True)
+    main = {"pluginpath": "/opt/plugins, /nowhere"}
+    assert plugin(root, main) is False
+    (root / "opt/plugins/versionlock.py").write_text("")
+    assert plugin(root, main) is True
+    assert plugin(root, {"pluginpath": ""}) is False
+
+
+def test_versionlock_plugin_unknown_keeps_the_option(root):
+    dnf4_python(root, module=False)
+    assert plugin(root, readable=False) is True
+    assert plugin(root, {"pluginpath": "plugins"}) is True
+    assert plugin(root, {"pluginpath": "/opt/$basearch"}) is True
+    assert plugin(root, {"pluginpath": "/opt", "pluginpath+": "/x"}) is True
+    # A second python holding dnf: which one /usr/bin/dnf runs is not read.
+    dnf4_python(root, "usr/lib/python3.12/site-packages", module=False)
+    assert plugin(root) is True
+
+
+def test_versionlock_plugin_without_usr_lib_keeps_the_option(root):
+    assert plugin(root) is True
+    (root / "usr/lib/python3.9").mkdir(parents=True)
+    assert plugin(root) is True
+
+
+def test_read_pending_lifts_no_lock_without_its_plugin(root):
+    dnf4_python(root, module=False)
+    s = state(PACKAGES, main={"exclude": "held"})
+    plain = argvs(4)
+    lifted = {k: " ".join(v) for k, v in dnf_state._step2_argvs(4, "/x", False).items()}
+    assert lifted["upgrade_lifted"] == plain["upgrade_lifted"].replace(
+        " --disableplugin=versionlock", ""
+    )
+    answers = dnf4_answers()
+    answers[lifted["upgrade_lifted"]] = answers.pop(plain["upgrade_lifted"])
+    answers[lifted["advisories_lifted"]] = answers.pop(plain["advisories_lifted"])
+    reader = Reader(answers)
+    pending = dnf_state.read_pending(reader, 4, s)
+    assert lifted["upgrade_lifted"] in [k for k, _ in reader.calls]
+    assert pending.upgrade["complete"] is True
+    assert [r["name"] for r in pending.upgrade["excluded"]] == ["held"]
+
+
 # --- read_pending (dnf 4) -----------------------------------------------------
 
 

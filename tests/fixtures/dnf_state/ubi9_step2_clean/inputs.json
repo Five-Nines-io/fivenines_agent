@@ -91,6 +91,8 @@
   "/var/cache/dnf/ubi-9-codeready-builder-rpms-782a821fb45abb17/repodata": 1797815392812923879
  },
  "empty": {
+  "/usr/lib/python3.9/site-packages/dnf-plugins/versionlock.py": 1797496194000000000,
+  "/usr/lib/python3.9/site-packages/dnf/const.py": 1797496194000000000,
   "/var/cache/dnf/.gpgkeyschecked.yum": 1797496194000000000,
   "/var/cache/dnf/clean_command.lock": 1797815391143517277,
   "/var/cache/dnf/expired_repos.json": 1797815399761642609,

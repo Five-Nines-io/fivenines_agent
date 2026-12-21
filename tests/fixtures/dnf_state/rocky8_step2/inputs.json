@@ -106,6 +106,8 @@
   "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815425801551778
  },
  "empty": {
+  "/usr/lib/python3.6/site-packages/dnf-plugins/versionlock.py": 1797815389618663447,
+  "/usr/lib/python3.6/site-packages/dnf/const.py": 1797815389618663447,
   "/var/cache/dnf/.gpgkeyschecked.yum": 1797815418322679272,
   "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/36e78c6aa8ba280c4ecba91a4b54d2272f0b911661531995d31320ea92a5272e-primary.xml.gz": 1797815430148677997,
   "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/5906406a6005dd413407b4e3ca5cdea4e2f94e77c83a719a7188fa89e6cb68d7-modules.yaml.xz": 1797815390256661272,

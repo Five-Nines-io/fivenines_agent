@@ -94,6 +94,8 @@
   "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata": 1797815388261387972
  },
  "empty": {
+  "/usr/lib/python3.9/site-packages/dnf-plugins/versionlock.py": 1797815388036862032,
+  "/usr/lib/python3.9/site-packages/dnf/const.py": 1797815388036862032,
   "/var/cache/dnf/.gpgkeyschecked.yum": 1797815388036862032,
   "/var/cache/dnf/clean_command.lock": 1797815388037383125,
   "/var/cache/dnf/expired_repos.json": 1797815438670259074,
