@@ -1080,12 +1080,13 @@ Check "a write that finds the disk full is disk_space, whatever its message" {
     Assert-Last "1.2.4" "failed" "error"
 }
 
-# A disk image of 64 MB, the nearly full volume.
+# A disk image of 128 MB (NTFS leaves about 117 MB of it free: room past
+# $DiskSpare), the nearly full volume.
 $script:SmallVolume = $null
 $script:ImagePath = Join-Path $root "small.vhdx"
-Check "a 64 MB disk image is attached" {
+Check "a 128 MB disk image is attached" {
     $commands = Join-Path $root "diskpart.txt"
-    @("create vdisk file=$($script:ImagePath) maximum=64 type=expandable") | Set-Content -LiteralPath $commands -Encoding ascii
+    @("create vdisk file=$($script:ImagePath) maximum=128 type=expandable") | Set-Content -LiteralPath $commands -Encoding ascii
     & diskpart /s $commands | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "diskpart exited $LASTEXITCODE" }
     Mount-DiskImage -ImagePath $script:ImagePath | Out-Null
@@ -1128,8 +1129,8 @@ Check "the real free space of a volume, links followed" {
     $runner = & $script:RealVolumeRoom $root
     Assert-True ($small.Volume -cmatch '^\\\\\?\\volume\{[0-9a-f-]{36}\}\\\z') ("the image's volume name: {0}" -f $small.Volume)
     Assert-True ($small.Volume -ne $runner.Volume) "the image read as the runner's volume"
-    Assert-True ($small.Free -gt 1MB -and $small.Free -lt 64MB) ("the image's free space: {0}" -f $small.Free)
-    Assert-True ($runner.Free -gt 64MB) ("the runner's free space: {0}" -f $runner.Free)
+    Assert-True ($small.Free -gt 1MB -and $small.Free -lt 128MB) ("the image's free space: {0}" -f $small.Free)
+    Assert-True ($runner.Free -gt 128MB) ("the runner's free space: {0}" -f $runner.Free)
     $inside = Join-Path $script:SmallVolume "inside"
     New-Item -ItemType Directory -Path $inside -Force | Out-Null
     $junction = Join-Path $root "into-the-image"
@@ -1154,30 +1155,30 @@ Check "the room check on the image" {
 Check "a write past a full volume is told by its code" {
     $big = Join-Path $root "big.bin"
     $stream = [System.IO.File]::Create($big)
-    try { $stream.SetLength(100MB) } finally { $stream.Dispose() }
+    try { $stream.SetLength(200MB) } finally { $stream.Dispose() }
     try {
         $failure = $null
         try { Copy-Item -LiteralPath $big -Destination (Join-Path $script:SmallVolume "big.bin") } catch { $failure = $_.Exception }
-        Assert-True $failure "a 100 MB copy fit in a 64 MB image"
+        Assert-True $failure "a 200 MB copy fit in a 128 MB image"
         Assert-True (Test-DiskFullError $failure) ("Copy-Item's failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
         Clear-SmallVolume
         $failure = $null
-        try { [System.IO.File]::WriteAllBytes((Join-Path $script:SmallVolume "bytes.bin"), (New-Object byte[] 80MB)) } catch { $failure = $_.Exception }
-        Assert-True $failure "80 MB written in a 64 MB image"
+        try { [System.IO.File]::WriteAllBytes((Join-Path $script:SmallVolume "bytes.bin"), (New-Object byte[] 160MB)) } catch { $failure = $_.Exception }
+        Assert-True $failure "160 MB written in a 128 MB image"
         Assert-True (Test-DiskFullError $failure) ("WriteAllBytes' failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
         Clear-SmallVolume
         $failure = $null
         $out = New-Object System.IO.FileStream((Join-Path $script:SmallVolume "stream.bin"), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
         try {
             $buffer = New-Object byte[] 65536
-            for ($i = 0; $i -lt 1500; $i++) { $out.Write($buffer, 0, $buffer.Length) }
+            for ($i = 0; $i -lt 3000; $i++) { $out.Write($buffer, 0, $buffer.Length) }
             $out.Flush()
         } catch {
             $failure = $_.Exception
         } finally {
             try { $out.Dispose() } catch { if (-not $failure) { $failure = $_.Exception } }
         }
-        Assert-True $failure "94 MB streamed into a 64 MB image"
+        Assert-True $failure "188 MB streamed into a 128 MB image"
         Assert-True (Test-DiskFullError $failure) ("a FileStream's failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
         Assert-True (-not (Test-DiskFullError (New-Object System.IO.IOException("There is not enough space on the disk.")))) "a message read as the code"
     } finally {
