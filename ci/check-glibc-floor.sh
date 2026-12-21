@@ -36,8 +36,6 @@ set -eu
 LC_ALL=C
 export LC_ALL
 unset LANGUAGE
-# A readelf that crashes leaves no core file in the tree being checked.
-ulimit -c 0 2> /dev/null || true
 
 dir="${1:?usage: check-glibc-floor.sh DIR [FLOOR]}"
 floor="${2-2.17}"
