@@ -964,13 +964,19 @@ def transaction_events(start_time, packages, proven=None):
     logged = str(start_time)
     items = []
     for action, nevra in packages:
-        split = split_nevra(nevra)
-        if split is None or (
+        if (
             action not in _DNF5_PRIMARY
             and action not in _DNF5_SINGLE
             and action != _DNF5_PARTNER
         ):
+            # An action word dnf5 may add later: no change of ours.
             continue
+        split = split_nevra(nevra)
+        if split is None:
+            # A known action without a package we can read: skipped, its
+            # partner would read as a removal (p3/outside-voice#4). The read
+            # is null, the cursor kept, as one bad `rpm -qa` row does.
+            raise Unreadable("parse_failed")
         items.append([action, nevra, split, None, False])
     primaries = [i for i in items if i[0] in _DNF5_PRIMARY]
     partners = [i for i in items if i[0] == _DNF5_PARTNER]

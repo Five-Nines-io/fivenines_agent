@@ -1465,6 +1465,33 @@ def _pairs(*packages):
     ]
 
 
+@pytest.mark.parametrize("action", ["Upgrade", "Replaced", "Install", "Remove"])
+def test_a_dnf5_known_action_whose_nevra_does_not_parse_reads_null(action):
+    """p3/outside-voice#4: an Upgrade with an unreadable nevra was skipped
+    and its Replaced became a false removal; a known action whose nevra
+    does not parse now makes the read null, the cursor kept."""
+    packages = [("Upgrade", "m-0:2-1.x86_64"), ("Replaced", "m-0:1-1.x86_64")]
+    packages.append((action, ""))
+    with pytest.raises(dnf_events.Unreadable) as raised:
+        dnf_events.transaction_events(NOW, packages)
+    assert raised.value.reason == "parse_failed"
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch")),
+        tx(2, NOW - 800, (action, "not a nevra"), ("Replaced", "m-0:1-1.x86_64")),
+    )
+    reader = dnf5()
+    with mock.patch.object(dnf_events, "log") as log:
+        assert reader.read(NOW, history) == (None, False)
+    assert reader.pending is None
+    assert log.call_args[0][0].endswith("not read: parse_failed")
+
+
+def test_an_unknown_dnf5_action_word_stays_skipped():
+    assert _pairs(
+        ("Upgrade", "m-0:2-1.x86_64"), ("Frobbed", ""), ("Replaced", "m-0:1-1.x86_64")
+    ) == [("upgrade", "x86_64", "1-1", "2-1")]
+
+
 def test_dnf5_pairs_the_exact_arch_before_any_name_only_match():
     """p2/outside-voice#8: an x86_64 Upgrade with an i686 Replaced listed
     before the x86_64 one pairs with the x86_64; the i686 is a removal."""
@@ -1526,7 +1553,6 @@ def test_an_ok_dnf5_transaction_gives_its_events_paired():
             ("Replaced", "p7-old-0:1.0-1.noarch"),
             ("Remove", "p7-rm-0:1.0-1.noarch"),
             ("Reason Change", "p7-x-0:1-1.noarch"),
-            ("Install", "bad"),
         ),
     )
     reader = dnf5()
