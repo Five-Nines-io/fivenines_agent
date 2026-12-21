@@ -977,3 +977,59 @@ def test_redact_never_shows_a_word_the_previous_rules_masked():
             if text.count(word) != 1 or word in before or word.lower() in ("x", "msg"):
                 continue
             assert word not in after.replace(word + "=[REDACTED]", ""), text
+
+
+_PW = "Qm7" + "wXk2z"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The long-run rule took `//` and the user before the connection
+        # string rule could read them.
+        "postgres://" + "u" * 36 + ":" + _PW + "@db",
+        "x" * 200 + " postgres://" + "u" * 40 + ":" + _PW + "@db:5432/app",
+        "x" * 40 + "postgres://u:" + _PW + "@db",
+        "redis://:" + _PW + "@cache:6379",
+        # ... a label glued to a path, with its `=`.
+        "config/production/database/main/password=" + _PW,
+        "a" * 40 + "/token: " + _PW,
+        # ... a token's first 38 characters.
+        "Authorization: Bearer " + "a" * 40 + "-" + _PW,
+        "Authorization: Bearer abc+" + _PW + "/x==",
+        # ... the header of a JWT carrying a kid.
+        "jwt eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFiYzEyMyJ9"
+        ".eyJzdWIiOiIxMjM0In0.Sfl" + _PW + "_MeJf36POk6yJV-adQssw5c",
+    ],
+    ids=lambda text: text[-24:],
+)
+def test_redact_masks_a_secret_the_long_run_rule_would_reach_first(text):
+    out = redact(text)
+    assert _PW not in out
+    assert "REDACTED" in out
+    assert logs.redact_tracked(text)[0] == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a." * 50000 + "@",
+        "a_" * 50000,
+        "a%" * 50000,
+        "-eyJ" * 25000,
+        "eyJ" + "a." * 50000,
+        "x://u:" + "p:" * 50000,
+        "a://" * 25000,
+        "bearer +" * 12500,
+    ],
+    ids=lambda text: text[:8],
+)
+def test_redact_reads_100k_of_any_run_in_linear_time(text):
+    """Runs the long-run rule does not collapse (a dot, an underscore, a
+    percent sign or a dash breaks it): each rule starts only where its run
+    starts. The email and JWT rules took 6 to 8 s on each of these."""
+    import time as time_module
+
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2

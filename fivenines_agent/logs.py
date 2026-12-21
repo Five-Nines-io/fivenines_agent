@@ -180,26 +180,28 @@ def _escaped_value(quote, run, other=""):
 # generic key=value rule. Documented as best-effort - it WILL miss novel formats.
 _REDACTIONS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-    # Long opaque base64/hex run: PEM key bodies, API tokens, hashes, session
-    # blobs. SECOND on purpose, before every other pattern: several later
-    # rules backtrack quadratically on long unbroken alnum runs (measured:
-    # seconds of CPU on a 100KB token), and redact() runs on the
-    # watchdog-bounded collection loop -- collapsing every long run to a
-    # marker first bounds them all to short tokens. Cosmetic cost: a >=38-char
-    # JWT/AWS-key run reads [REDACTED_BLOB] instead of its specific marker;
-    # it is redacted either way. 38 (not 40): a cephx secret is 38 base64
-    # chars plus '==' padding and must not slip under the threshold.
-    (re.compile(r"[A-Za-z0-9+/]{38,}={0,2}"), "[REDACTED_BLOB]"),
+    # The rules up to the generic assignment run BEFORE the long-run rule
+    # below, which would otherwise take their labels or their start: a
+    # connection string's `//` and a user name of 36 characters or more, the
+    # header of a JWT carrying a `kid`, a token's first 38 characters before
+    # a `-` or `.`, a label glued to a path (`.../main/password=`), each
+    # leaving the rest of the secret shown. Each is linear on any text: it
+    # starts only where its run starts (a \b, or a lookbehind excluding its
+    # own class), so it never rescans a long run from inside it.
+    #
+    # password inside a connection string scheme://[user]:pass@host. The \b
+    # anchor is load-bearing: without it, `\w+://` re-tries the scheme match
+    # at every offset of a long token (quadratic); with it, only at word
+    # starts. The user may be empty (`redis://:pass@host`).
+    (re.compile(r"\b(\w+://[^:@\s/]*:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     (
-        re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+        re.compile(
+            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+        ),
         "[REDACTED_JWT]",
     ),
-    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+"), "Bearer [REDACTED]"),
-    # password inside a connection string user:pass@host. The \b anchor is
-    # load-bearing: without it, `\w+://` re-tries the scheme match at every
-    # offset of a long token (quadratic); with it, only at word starts.
-    (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
+    # RFC 6750's b64token, its `=` padding included.
+    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-]+=*"), "Bearer [REDACTED]"),
     # generic secret assignment: key=value / key: value
     (
         re.compile(
@@ -208,6 +210,17 @@ _REDACTIONS = [
         ),
         r"\1=[REDACTED]",
     ),
+    # Long opaque base64/hex run: PEM key bodies, API tokens, hashes, session
+    # blobs. Before every rule below: they backtrack quadratically on long
+    # unbroken alnum runs (measured: seconds of CPU on a 100KB token), and
+    # redact() runs on the watchdog-bounded collection loop -- collapsing
+    # every long run to a marker first bounds them all to short tokens.
+    # Cosmetic cost: a >=38-char AWS-key run reads [REDACTED_BLOB] instead of
+    # its specific marker; it is redacted either way. 38 (not 40): a cephx
+    # secret is 38 base64 chars plus '==' padding and must not slip under the
+    # threshold.
+    (re.compile(r"[A-Za-z0-9+/]{38,}={0,2}"), "[REDACTED_BLOB]"),
+    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
     # cephx keyring material: `key = AQ...` / `key: AQ...`. A bare "key" label
     # is too common for the generic rule above, so this one additionally
     # requires a base64-looking value (>=20 chars) -- the shape ceph writes in
@@ -217,7 +230,12 @@ _REDACTIONS = [
         "key=[REDACTED]",
     ),
     (
-        re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+        # Started only where its local part starts: a run the long-run rule
+        # leaves (dots break it) is otherwise rescanned from each of its
+        # characters (6.5 s for 100 KB of `a.`).
+        re.compile(
+            r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+        ),
         "[REDACTED_EMAIL]",
     ),
     # Quoted keys, after every rule above, on what they left: it only adds
