@@ -28,6 +28,7 @@ pytestmark = pytest.mark.skipif(
 # 2026-12-21 12:00:00 UTC
 NOW = int(datetime(2026, 12, 21, 12, tzinfo=timezone.utc).timestamp())
 DAY = 86400
+OPEN_HOLD_S = dnf_events.OPEN_HOLD
 MARKER = "--- logging initialized ---"
 
 
@@ -930,6 +931,30 @@ def test_a_compressed_rotation_rereads_from_the_cursors_time(tmp_path):
         ("install", "b", "noarch", None, "1-1"),
         ("install", "c", "noarch", None, "1-1"),
     ]
+
+
+@pytest.mark.parametrize("ahead, sent", [(OPEN_HOLD_S + 1, ["a"]), (OPEN_HOLD_S, [])])
+def test_a_lost_cursor_dated_ahead_of_the_clock_is_no_floor(tmp_path, ahead, sent):
+    """F6 (p1/outside-voice#6): the cursor's place is gone (another inode)
+    and its time is more than OPEN_HOLD ahead (the clock moved back since):
+    the read backfills instead of dropping every line below that time."""
+    host = Host(tmp_path)
+    host.append(marker(NOW - 900) + change(NOW - 900, "Installed", "a-1-1.noarch"))
+    write_cursor(host.cursor, rpm_cursor(dev=0, ino=0, time=NOW + ahead))
+    events, _ = host.read()
+    assert [e["name"] for e in events] == sent
+
+
+@pytest.mark.parametrize("ahead, sent", [(OPEN_HOLD_S + 1, ["a"]), (OPEN_HOLD_S, [])])
+def test_a_rebuilt_history_cursor_dated_ahead_is_no_floor(tmp_path, ahead, sent):
+    history = History(tx(1, NOW - 900, ("Install", "a-0:1-1.noarch")))
+    reader = dnf5(tmp_path)
+    write_cursor(
+        reader.cursor_path,
+        history_cursor(id=7, start_time=NOW + ahead, first_start_time=NOW - DAY),
+    )
+    events, _ = reader.read(NOW, history)
+    assert [e["name"] for e in events] == sent
 
 
 def test_rotated_files_are_read_by_mtime_plain_and_compressed(tmp_path):

@@ -309,6 +309,16 @@ def save_cursor(path, cursor):
     )
 
 
+def _floor_from(floor, cursor_time, now):
+    """The floor of a read that lost its cursor's place: from the cursor's
+    time, unless that time is more than OPEN_HOLD ahead of the clock (it
+    was taken before the clock moved back: the lines since are below it),
+    then the backfill window (the keys drop what is sent again)."""
+    if cursor_time > now + OPEN_HOLD:
+        return floor
+    return max(floor, cursor_time)
+
+
 class _EventLog:
     """What both sources share: read() returns (events, truncated), events
     None when the history cannot be read, and keeps the cursor past them in
@@ -554,7 +564,7 @@ class DnfRpmLog(_EventLog):
                 # Rotated with compression, or replaced: every file again
                 # from the cursor's time (that second's events repeat under
                 # their keys).
-                floor = max(floor, cursor["time"])
+                floor = _floor_from(floor, cursor["time"], now)
             else:
                 resumed = True
                 first, offset = index, cursor["offset"]
@@ -966,7 +976,7 @@ class Dnf5History(_EventLog):
             else:
                 # A rebuilt database: from the cursor's time (that second's
                 # events repeat under their keys).
-                floor = max(floor, cursor["start_time"])
+                floor = _floor_from(floor, cursor["start_time"], now)
         # The finished transactions of the window: their packages are read,
         # INFO_BATCH ids per command, as the loop reaches them.
         wanted = [t[0] for t in todo if t[2] and t[1] >= floor]
