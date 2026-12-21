@@ -445,7 +445,9 @@ def test_the_closed_transaction_is_released_by_the_next_line(tmp_path, between):
     host = Host(tmp_path, cursor=False)
     t = NOW - 900
     following = (
-        change(t + 3, "Installed", "b-1-1.noarch") if between == "change" else marker(t + 3)
+        change(t + 3, "Installed", "b-1-1.noarch")
+        if between == "change"
+        else marker(t + 3)
     )
     host.append(
         marker(t)
@@ -461,7 +463,13 @@ def test_the_closed_transaction_is_released_by_the_next_line(tmp_path, between):
 
 @pytest.mark.parametrize(
     "logdir, read",
-    [(None, True), ("/var/log", True), ("/var/log/", True), ("/srv/log", False), ("", False)],
+    [
+        (None, True),
+        ("/var/log", True),
+        ("/var/log/", True),
+        ("/srv/log", False),
+        ("", False),
+    ],
 )
 def test_a_logdir_other_than_var_log_reads_null(tmp_path, logdir, read):
     """F12 (p1/adversarial-native#1/2#2): dnf.conf's [main] logdir moves
@@ -1681,6 +1689,17 @@ def test_the_dnf5_dry_run_shows_the_last_transactions(tmp_path):
     events, truncated = reader.read(NOW, history)
     assert [e["name"] for e in events] == ["p3", "p4", "p5", "p6", "p7"] and truncated
     assert reader.pending is None
+
+
+def test_the_dnf5_dry_run_counts_its_transactions_by_id(tmp_path):
+    """Two dnf5 runs can start in the same second (the fedora recording's
+    ids 8 to 10): the dry run's last DRY_RUN_TRANSACTIONS are counted by
+    id, not by the start time they share."""
+    history = History(
+        *[tx(i, NOW - 900, ("Install", f"p{i}-0:1-1.noarch")) for i in range(1, 8)]
+    )
+    events, truncated = dnf5(tmp_path, newest=True).read(NOW, history)
+    assert [e["name"] for e in events] == ["p3", "p4", "p5", "p6", "p7"] and truncated
 
 
 @pytest.mark.parametrize(

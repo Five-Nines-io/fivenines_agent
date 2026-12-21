@@ -1628,7 +1628,12 @@ The agent works without sudo, but these features will be unavailable (this is al
   (still installed at the read, at the version it installed), never for
   what it removed; dnf 4's log is read at its default path only: where
   `/etc/dnf/dnf.conf` sets `logdir` elsewhere, the change history is sent
-  as unknown and the configured path is never followed.
+  as unknown and the configured path is never followed; dnf5 dates a
+  transaction to the second, so two dnf5 runs started in the same second
+  are grouped as one run, and the same change made by both (the same
+  package reinstalled twice) is sent once; reading dnf 4's log is bounded
+  by its size (64 MiB a file, 64 rotated files), not by a time limit: the
+  read's 60 seconds bound only the commands it runs.
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the

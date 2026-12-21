@@ -199,17 +199,21 @@ class _Events:
     def __init__(self, newest):
         self.newest = newest
         self.items = deque(maxlen=MAX_EVENTS) if newest else []
+        # newest: each event's run (dnf 4 its transaction, dnf5 its id:
+        # two dnf5 runs can start in the same second).
+        self.groups = deque(maxlen=MAX_EVENTS)
         self.keys = set()
         self.dropped = False
         # "[]" plus each event and its ", ".
         self.size = 2
 
-    def add(self, event):
+    def add(self, event, group=None):
         """False when the event does not fit: the read stops before it."""
         if event["key"] in self.keys:
             return True
         if self.newest:
             self.dropped = self.dropped or len(self.items) == MAX_EVENTS
+            self.groups.append(event["transaction"] if group is None else group)
         else:
             grown = self.size + len(json.dumps(event)) + 2
             if len(self.items) == MAX_EVENTS or grown > MAX_EVENTS_BYTES:
@@ -223,9 +227,9 @@ class _Events:
         """newest: (the last DRY_RUN_TRANSACTIONS transactions' events,
         whether any was left out)."""
         events = list(self.items)
-        recent = list(dict.fromkeys(e["transaction"] for e in events))
-        keep = set(recent[-DRY_RUN_TRANSACTIONS:])
-        shown = [e for e in events if e["transaction"] in keep]
+        groups = list(self.groups)
+        keep = set(list(dict.fromkeys(groups))[-DRY_RUN_TRANSACTIONS:])
+        shown = [e for e, g in zip(events, groups) if g in keep]
         return shown, self.dropped or len(shown) < len(events)
 
 
@@ -1012,9 +1016,11 @@ class Dnf5History(_EventLog):
                     built = self._judge(run, status, start, end, details[tid])
                 except _Hold:
                     break
-                skip = _resume_at(built, resume[1]) if resume and resume[0] == tid else 0
+                skip = (
+                    _resume_at(built, resume[1]) if resume and resume[0] == tid else 0
+                )
                 for done, event in enumerate(built[skip:], start=skip):
-                    if not events.add(event):
+                    if not events.add(event, tid):
                         if done:
                             last = built[done - 1]["key"]
                             cursor_out = _history_cursor(tid, start, first_start, last)
