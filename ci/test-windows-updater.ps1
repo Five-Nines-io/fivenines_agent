@@ -1004,17 +1004,18 @@ Check "too little room on any volume: refused before the download, nothing writt
 }
 # Value: protects=what a transaction writes on one volume is added up (download, image, kept copy, install, Windows Installer's copy on one C:); fails_when=each need is checked alone, so a host where each fits but not all is let through to fill its disk; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=the exact peak (the sum is a bound)
 Check "the volumes a transaction shares are added up" {
-    # One volume: the download, the kept copy, the installed files (counted
-    # as the MSI's size before it is read) and Windows Installer's copy, 4
-    # MSIs at the install's peak; the pre-flight's image is gone by then, so
-    # the two peaks are never added up (that would be 5).
+    # One volume, files counted as the MSI's size before it is read: the
+    # download, the image and the kept copy at the pre-flight's peak, the
+    # kept copy, the installed files and Windows Installer's copy at the
+    # install's (the download and the image are gone by then): 3 MSIs each,
+    # never the two peaks added up (5 or 6).
     Reset-Machine
     $files = Get-WorkFileCount
-    Set-FakeVolumes -Shared -Free ($DiskSpare + 4 * $script:TestMsiBytes - 1)
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 3 * $script:TestMsiBytes - 1)
     Request-Version "1.2.4"
     Assert-RefusedForRoom "1.2.4" $files "one volume"
     Reset-Machine
-    Set-FakeVolumes -Shared -Free ($DiskSpare + 4 * $script:TestMsiBytes)
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 3 * $script:TestMsiBytes)
     Request-Version "1.2.4"
     Assert-Last "1.2.4" "installed" ""
 }
@@ -1125,6 +1126,24 @@ Check "msiexec /i ending with the disk full, the earlier release removed" {
     Request-Version "1.2.4" "n1"
     Assert-Last "1.2.4" "rolled_back" "msiexec"
     Assert-True ((Get-FailedSet).ContainsKey("1.2.4")) "1603 is not held against the release"
+}
+# Value: protects=a disk_space rollback that cannot complete (another release installed meanwhile, or no kept MSI to go back to) still never holds the release that never ran against it, and the target's copy goes before the rollback needs room; fails_when=those paths Add-Failed the target, so it waits for a new retry nonce after the host has room again; why_new=new reason; seam=Invoke-Rollback driven with a journal; no_claim=none
+Check "a disk_space rollback that cannot finish is not held against the release" {
+    foreach ($case in @("another", "no_kept")) {
+        Reset-Machine
+        $staged = Join-Path $root "rollback-1.2.4.msi"
+        [System.IO.File]::WriteAllText($staged, "staged")
+        Add-KeptMsi -Version "1.2.4" -Source $staged -Sha (Get-Sha256 $staged) -Code (Get-TestCode "1.2.4") -Signed $false -Committed $false
+        $journal = @{ phase = "installing"; target = "1.2.4"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent"; nonce = "n1" }
+        Save-Journal $journal
+        if ($case -eq "another") { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" } } else { $script:Installed = $null }
+        Invoke-Rollback $journal "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release ($case)"
+        Assert-True ((Get-Backoffs)["1.2.4"].Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no backoff ($case)"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "the target's copy is kept ($case)"
+        Assert-True ($null -eq (Get-Journal)) "the journal is still open ($case)"
+        Assert-Equal $script:Installs.Count 0 "installs ($case)"
+    }
 }
 # Value: protects=an index of the kept MSIs that cannot be written takes the copy it would name with it; fails_when=a copy no index names stays on a full disk, found by no later run; why_new=the copy alone was cleaned; seam=Save-KeptMsis throwing; no_claim=none
 Check "a kept copy whose index cannot be written leaves nothing" {

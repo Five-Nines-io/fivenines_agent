@@ -535,8 +535,9 @@ def test_disk_space():
     )
     # The install's peak, apart from the image's (gone by then).
     assert (
-        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)"
+        "$installNeeds = @(Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)"
         in transaction
+        and "Bytes = -$packageBytes" in transaction
     )
     installing = transaction.index(
         "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Install)"
@@ -604,6 +605,19 @@ def test_disk_space():
     )[0]
     assert '"failed" "disk_space"' in host and "Add-Failed" not in host
     assert finish.index("return") < finish.index("Add-Failed")
+    rollback_fn = _function(UPDATER, "Invoke-Rollback")
+    assert rollback_fn.index("Remove-FailedKeptMsi $target") < rollback_fn.index(
+        "Save-Journal"
+    )
+    assert (
+        rollback_fn.count(
+            'if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }'
+        )
+        == 2
+    )
+    assert "Add-Failed" not in rollback_fn.replace(
+        'else { Add-Failed $target $Journal["nonce"] }', ""
+    )
     # The MSI installs into its own INSTALLFOLDER, whatever the service's.
     needs = _function(UPDATER, "Get-TransactionNeeds")
     assert "$MsiInstallDir" in needs and "Get-AgentInstallDir" not in needs

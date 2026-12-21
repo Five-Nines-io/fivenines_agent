@@ -1407,11 +1407,12 @@ function Assert-DownloadRoom {
         Assert-DiskRoom @($download)
         return
     }
-    # Two peaks, never at once: the pre-flight's image beside the kept copy,
-    # then the install beside it (the image is gone by then).
+    # Two peaks, never at once: the download and the pre-flight's image
+    # beside the kept copy, then the install beside it (the download and the
+    # image are gone by then).
     $keep = [bool]$After.Keep
     Assert-DiskRoom (@($download) + @(Get-TransactionNeeds -Package $bytes -Files $bytes -Stage:([bool]$After.Stage) -Keep:$keep))
-    Assert-DiskRoom (@($download) + @(Get-TransactionNeeds -Package $bytes -Files $bytes -Keep:$keep -Install:([bool]$After.Install)))
+    Assert-DiskRoom @(Get-TransactionNeeds -Package $bytes -Files $bytes -Keep:$keep -Install:([bool]$After.Install))
 }
 
 # Whether $Exception, or one it carries, is a write that found no room:
@@ -1973,11 +1974,15 @@ function Complete-Transaction {
 function Invoke-Rollback {
     param([hashtable]$Journal, [string]$Reason)
 
+    $target = $Journal["target"]
+    $from = $Journal["from"]
+    # A full disk: the target's copy goes first (the rollback installs the
+    # earlier release's), its room for the journal and that install.
+    $hostFailure = $Reason -eq "disk_space"
+    if ($hostFailure) { Remove-FailedKeptMsi $target }
     $Journal["phase"] = "rolling_back"
     $Journal["reason"] = $Reason
     Save-Journal $Journal
-    $target = $Journal["target"]
-    $from = $Journal["from"]
     Write-UpdaterLog ("rolling back from {0} to {1} ({2})" -f $target, $from, $Reason)
     $installed = Get-InstalledAgent
     if ($installed -and $installed.Version -eq $from) {
@@ -1990,7 +1995,7 @@ function Invoke-Rollback {
         # Someone installed another release meanwhile: not this
         # transaction's to undo.
         Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
-        Add-Failed $target $Journal["nonce"]
+        if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }
         Set-LastOutcome $target $from "failed" "interrupted"
         Clear-Journal
         return
@@ -1998,7 +2003,7 @@ function Invoke-Rollback {
     $entry = Get-VerifiedKeptMsi $from
     if (-not $entry) {
         Write-UpdaterLog ("no kept MSI of {0} to roll back to: {1} stays installed" -f $from, $target)
-        Add-Failed $target $Journal["nonce"]
+        if ($hostFailure) { Set-DoublingBackoff $target $DownloadBackoffMin } else { Add-Failed $target $Journal["nonce"] }
         Set-LastOutcome $target $from "failed" "no_rollback_target"
         Clear-Journal
         return
@@ -2123,7 +2128,12 @@ function Invoke-Transaction {
         $packageBytes = (Get-Item -LiteralPath $release.Path).Length
         $filesBytes = Get-MsiFilesSize $release.Path
         Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Stage -Keep:(-not $Kept))
-        Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)
+        $installNeeds = @(Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)
+        if (-not $Kept) {
+            # The download, on the disk now, is gone before msiexec /i.
+            $installNeeds += @{ Path = $scratch; Bytes = -$packageBytes; What = "the download, removed before the install" }
+        }
+        Assert-DiskRoom $installNeeds
         Invoke-Preflight -MsiPath $release.Path -Version $Target -Account $account -Scratch $scratch
         if (-not (Test-AgentTokenPresent)) {
             throw (New-UpdaterFailure "refused" "no_token" "the config directory holds no TOKEN the install could keep")
