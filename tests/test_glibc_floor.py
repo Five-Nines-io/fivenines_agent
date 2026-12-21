@@ -64,6 +64,12 @@ def test_the_floor_itself_passes_and_one_below_fails(tmp_path):
         pytest.skip("no glibc version just below " + highest)
     below = _run(tree, f"{major}.{int(minor) - 1}")
     assert below.returncode == 1
+    # Value: protects=versions compare as numbers (2.100 is above 2.35);
+    # fails_when=a plain sort or string compare replaces sort -V; why_new=every
+    # other floor here also orders right as text; seam=none; no_claim=none
+    # beyond protects
+    wide = _run(tree, f"{major}.1{'0' * len(minor)}")
+    assert wide.returncode == 0, wide.stderr
 
 
 @needs_readelf
@@ -73,6 +79,54 @@ def test_the_default_floor_is_centos_7(tmp_path):
     expected = 1 if [int(p) for p in highest.split(".")] > [2, 17] else 0
     assert result.returncode == expected
     assert "2.17" in (result.stderr if expected else result.stdout)
+
+
+def _loaded(pattern):
+    """The path of a shared object this process loaded whose file name
+    matches pattern (glibc's libc.so.6 and its loader), else None."""
+    try:
+        maps = Path("/proc/self/maps").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in maps.splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and re.search(pattern, os.path.basename(fields[5])):
+            return fields[5]
+    return None
+
+
+# Value: protects=only the numeric GLIBC_ versions a file NEEDS count: not the
+# ones it defines, not GLIBC_PRIVATE, and an ELF that needs none passes;
+# fails_when=the awk window or the sed's digit match is dropped; why_new=the
+# interpreter copy defines no version and needs no GLIBC_PRIVATE; seam=none;
+# no_claim=the real build tree (this host's libc and loader stand in for it)
+@needs_readelf
+def test_only_the_numeric_versions_a_file_needs_count(tmp_path):
+    libc = _loaded(r"^libc\.so\.6$")
+    loader = _loaded(r"^ld-linux.*\.so")
+    if libc is None or loader is None:
+        pytest.skip("this process loaded no glibc libc.so.6 and loader")
+    # The loader defines GLIBC_2.x versions and needs none.
+    alone = tmp_path / "loader"
+    alone.mkdir()
+    shutil.copy(loader, alone / "ld.so")
+    result = _run(alone, "2.0")
+    assert result.returncode == 0, result.stderr
+    assert "1 ELF files" in result.stdout
+    assert "(highest: GLIBC_none)" in result.stdout
+    # libc.so.6 needs GLIBC_PRIVATE from the loader beside numeric versions.
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shutil.copy(libc, tree / "libc.so.6")
+    shutil.copy(loader, tree / "ld.so")
+    passed = _run(tree, "999.0")
+    assert passed.returncode == 0, passed.stderr
+    assert "2 ELF files" in passed.stdout
+    assert re.search(r"highest: GLIBC_[0-9.]+, \S*libc\.so\.6\)", passed.stdout)
+    failed = _run(tree, "2.0")
+    assert failed.returncode == 1
+    assert "libc.so.6 needs GLIBC_" in failed.stderr
+    assert "ld.so needs" not in failed.stderr
 
 
 @needs_readelf
@@ -103,10 +157,54 @@ def test_without_readelf_the_check_fails_rather_than_passes(tmp_path):
     assert "readelf not found" in result.stderr
 
 
+# Value: protects=the gate reads readelf in the C locale whatever the caller's;
+# fails_when=the LC_ALL/LANGUAGE pin is dropped and a translated readelf makes
+# every file read as needing nothing (exit 0); why_new=no host here has a
+# binutils catalog, so the real readelf cannot show it; seam=none (a stub on
+# PATH); no_claim=the stub stands in for a translated binutils
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+def test_a_translated_readelf_cannot_pass_the_gate(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    stub = tools / "readelf"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in -h) exit 0 ;; esac\n'
+        'if [ "${LC_ALL:-}" = C ] && [ -z "${LANGUAGE+set}" ]; then\n'
+        "    echo \"Version needs section '.gnu.version_r' contains 1 entry:\"\n"
+        "else\n"
+        "    echo \"Abschnitt Versionsbedarf '.gnu.version_r' enthaelt 1 Eintrag:\"\n"
+        "fi\n"
+        'echo "  0x0010:   Name: GLIBC_2.34  Flags: none  Version: 2"\n'
+    )
+    stub.chmod(0o755)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "lib.so").write_text("stands for an ELF file\n")
+    env = dict(
+        os.environ,
+        PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+        LC_ALL="de_DE.UTF-8",
+        LANGUAGE="de",
+    )
+    result = _run(tree, "2.0", env=env)
+    assert result.returncode == 1
+    assert "lib.so needs GLIBC_2.34" in result.stderr
+
+
+# Value: protects=a failed gate (exit 1 or 2) aborts the build before the tree
+# ships; fails_when=the call is softened (`|| true`, a warning) or its branch
+# loses the exit 1; why_new=the order check alone passed with the result
+# ignored; seam=none; no_claim=that the build job runs it (static text check)
 def test_py2exe_runs_the_gate_on_the_tree_before_it_ships():
     text = (REPO_ROOT / "py2exe.sh").read_text(encoding="utf-8")
-    gate = text.index('sh ci/check-glibc-floor.sh "./build/$BINARY_NAME" 2.17')
+    gate = text.index(
+        'if ! sh ci/check-glibc-floor.sh "./build/$BINARY_NAME" 2.17; then\n'
+    )
     assert text.index("--check-imports") < gate
+    end = text.index("\nfi\n", gate)
+    block = text[gate:end]
+    assert "\n    exit 1" in block
     assert gate < text.index("mv ./build/$BINARY_NAME")
 
 
@@ -131,6 +229,17 @@ def test_every_manylinux_build_uses_the_same_cpython_311():
     for name in ("Dockerfile", "Dockerfile.arm"):
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
         assert f'"$IMAGE_PY" != "{version}"' in text, name
+        # The image's own cp311 or nothing: no fallback to another interpreter.
+        assert set(re.findall(r"/opt/python/(cp[0-9a-z-]+)", text)) == {
+            "cp311-cp311"
+        }, name
+        guard = re.search(
+            r'PYTHON_PATH="/opt/python/cp311-cp311" && \\\n'
+            r'\s*if \[ ! -x "\$PYTHON_PATH/bin/python" \]; then \\\n'
+            r"(?:.*\\\n){0,3}?\s*exit 1; \\\n\s*fi && \\\n",
+            text,
+        )
+        assert guard, name
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'python = ">=3.11,<3.14"' in pyproject
 

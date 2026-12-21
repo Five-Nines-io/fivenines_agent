@@ -711,6 +711,22 @@ jobs:
       - name: Verify the Proxmox VE Ceph configuration copy
         run: sh ci/test-pve-ceph-conf.sh
 
+      # The glibc floor gate py2exe.sh runs on every manylinux build. Its
+      # pytest checks skip off Linux, and the Python suite runs on Windows
+      # only, so check here that it refuses this runner's own ls (built for a
+      # glibc far above 2.17), passes it under a floor above any glibc, and
+      # refuses a tree with no ELF file at all.
+      - name: Verify the glibc floor gate
+        run: |
+          tree="$(mktemp -d)"
+          cp /usr/bin/ls "$tree/"
+          status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
+          [ "$status" -eq 1 ] || { echo "expected 1 at 2.17, got $status"; exit 1; }
+          sh ci/check-glibc-floor.sh "$tree" 999.0
+          rm "$tree/ls"; echo text > "$tree/CHECK_IMPORTS"
+          status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
+          [ "$status" -eq 2 ] || { echo "expected 2 with no ELF file, got $status"; exit 1; }
+
       # ci/test-signing.sh only fakes getconf; the installers' 32-bit userland
       # refusal (#170) rests on the real one printing 32 under a 64-bit kernel.
       # i386 images run natively on this x86_64 runner, so this checks the
