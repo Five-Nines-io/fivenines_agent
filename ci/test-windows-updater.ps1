@@ -723,6 +723,7 @@ $script:Preflights = New-Object System.Collections.ArrayList
 $script:TokenPresent = $true
 $script:Boot = "boot-1"
 function Get-AgentServiceAccount { return @{ Bare = "fivenines-agent"; Sid = $script:AgentSid } }
+$script:RealPreflight = ${function:Invoke-Preflight}
 function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
@@ -1045,6 +1046,42 @@ Check "a volume whose free space cannot be read has no room" {
     Set-FakeVolumes -Low @{ system = $null }
     Request-Version "1.2.4"
     Assert-RefusedForRoom "1.2.4" $files "unreadable"
+    # The next refusal, once backed off, waits twice as long.
+    Save-Backoffs @{ "1.2.4" = @{ Until = (Get-Epoch) - 1; Count = (Get-Backoffs)["1.2.4"].Count } }
+    $before = Get-Epoch
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "failed" "disk_space"
+    Assert-True ((Get-Backoffs)["1.2.4"].Until -ge $before + 2 * $DownloadBackoffMin) "the backoff did not double"
+}
+# Value: protects=a download whose length the server does not send is counted at its cap; fails_when=an unknown length (-1) is counted as nothing, so a response without Content-Length fills the disk; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
+Check "a download of unknown length counts its cap" {
+    Reset-Machine
+    Set-FakeVolumes -Low @{ work = $DiskSpare + 1000 }
+    $path = Join-Path $WorkRoot "unknown-length"
+    Assert-DownloadRoom -Path $path -Length 999 -Cap 5000
+    $failure = $null
+    try { Assert-DownloadRoom -Path $path -Length -1 -Cap 5000 } catch { $failure = $_.Exception }
+    Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq "disk_space") "an unknown length was let through: $failure"
+}
+# Value: protects=msiexec /a (the pre-flight's staging) ending ERROR_DISK_FULL or ERROR_HANDLE_DISK_FULL is the host's disk, while its other failures stay msiexec; fails_when=112/39 read as msiexec (into the failed set) or 1603 as disk_space; why_new=new reason; seam=the real Invoke-Preflight with msiexec's exit scripted; no_claim=that msiexec /a exits 112 on a full disk
+Check "msiexec /a ending with the disk full is disk_space" {
+    foreach ($code in @(112, 39, 1603)) {
+        function Invoke-Msiexec { param([string[]]$Arguments, [switch]$Quiet) return $code }
+        $failure = $null
+        try { & $script:RealPreflight -MsiPath (Join-Path $root "none.msi") -Version "1.2.4" -Account @{} -Scratch (Join-Path $root "preflight-a") } catch { $failure = $_.Exception }
+        $expected = if ($code -eq 1603) { "msiexec" } else { "disk_space" }
+        Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq $expected) "msiexec /a exit $code read as $($failure.Data['UpdaterReason']): $failure"
+    }
+}
+# Value: protects=a switch back to a release whose MSI is already kept asks no room for a second copy of it; fails_when=the kept path counts the copy again, so a host with a full state volume can never go back; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
+Check "a switch back to a kept MSI needs no room for another copy" {
+    Reset-Machine
+    Request-Version "1.2.4"
+    Request-Version "1.2.6"
+    Set-FakeVolumes -Low @{ state = $DiskSpare }
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "installed" ""
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.6,1.2.4<" "installs"
 }
 # Value: protects=msiexec /i ending ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL (39) with the earlier release in place is the host's disk, not the release's (1603 stays msiexec: its cause is only in the localized log); fails_when=it enters the failed set as msiexec, or the kept copy stays on the full disk; why_new=new reason; seam=msiexec's exit scripted; no_claim=that msiexec exits 112 on a full disk
 Check "msiexec /i ending with the disk full, the earlier release in place" {
