@@ -2326,8 +2326,9 @@ def _survivor(advisories):
 
 def fit_budget(payload, budget=None):
     """Keep the body under budget (E30, BODY_BUDGET_BYTES by default, read
-    at the call), deterministically: over it, each upgrade row keeps one
-    advisory (upgrade.truncated.advisories), then policy rows are cut from
+    at the call), deterministically: over it, each upgrade row (install and
+    excluded) keeps one advisory (upgrade.truncated.advisories), then policy
+    rows are cut from
     the end of their name order (policy.truncated) until it fits. Runs
     before the section hashes."""
     if budget is None:
@@ -2335,13 +2336,15 @@ def fit_budget(payload, budget=None):
     if _body_size(payload) <= budget:
         return payload
     upgrade = payload.get("upgrade")
-    if isinstance(upgrade, dict) and isinstance(upgrade.get("install"), list):
+    if isinstance(upgrade, dict):
         cut = False
-        for row in upgrade["install"]:
-            advisories = row.get("advisories") if isinstance(row, dict) else None
-            if isinstance(advisories, list) and len(advisories) > 1:
-                row["advisories"] = [_survivor(advisories)]
-                cut = True
+        for part in ("install", "excluded"):
+            rows = upgrade.get(part)
+            for row in rows if isinstance(rows, list) else ():
+                advisories = row.get("advisories") if isinstance(row, dict) else None
+                if isinstance(advisories, list) and len(advisories) > 1:
+                    row["advisories"] = [_survivor(advisories)]
+                    cut = True
         if cut:
             truncated = upgrade.get("truncated")
             if not isinstance(truncated, dict):

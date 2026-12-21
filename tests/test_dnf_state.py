@@ -2610,6 +2610,27 @@ def test_fit_budget_keeps_the_most_severe_advisory():
     assert dnf_state._body_size(payload) <= budget
 
 
+def test_fit_budget_cuts_the_excluded_rows_advisories_too():
+    """p2 outside-voice#2: E30's one-advisory cut applies to every upgrade
+    row, the excluded list's included."""
+    payload = synthetic(rows=0, policy_rows=0)
+    payload["upgrade"]["excluded"] = synthetic(rows=20, policy_rows=0)["upgrade"][
+        "install"
+    ]
+    budget = dnf_state._body_size(payload) - 1
+    dnf_state.fit_budget(payload, budget)
+    excluded = payload["upgrade"]["excluded"]
+    assert all(len(r["advisories"]) == 1 for r in excluded)
+    assert excluded[0]["advisories"][0]["severity"] == "Critical"
+    assert payload["upgrade"]["truncated"]["advisories"] is True
+    assert dnf_state._body_size(payload) <= budget
+    # An excluded list that is null or not a list is left alone.
+    for value in (None, "junk"):
+        payload = {"upgrade": {"install": [], "excluded": value}}
+        dnf_state.fit_budget(payload, 1)
+        assert payload == {"upgrade": {"install": [], "excluded": value}}
+
+
 def test_survivor_does_not_depend_on_the_order():
     items = [
         advisory("B", "Important"),
