@@ -672,8 +672,11 @@ class _Scan:
         candidates = self.unpaired.get((_PARTNER[word], name), [])
         exact = [i for i in candidates if i.arch == arch]
         if exact:
-            item = exact[0]
-        elif len(candidates) == 1:
+            # The newest: an older one waiting is a killed dnf's, whose
+            # partner never came.
+            item = exact[-1]
+        elif len(candidates) == 1 and "noarch" in (arch, candidates[0].arch):
+            # The one arch change dnf makes; never across multilib arches.
             item = candidates[0]
         else:
             # Its primary was before the cursor or the floor: no event.

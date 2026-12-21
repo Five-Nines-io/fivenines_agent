@@ -324,6 +324,73 @@ def test_load_cursor_absent_unopenable_and_not_a_file(tmp_path):
     assert "not a regular file" in log.call_args[0][0]
 
 
+def test_a_partner_pairs_the_newest_waiting_primary(tmp_path):
+    """F2 (p1/outside-voice#5): a killed dnf's Upgrade waits; within the
+    hour another run upgrades the same package. Its Upgraded pairs its own
+    Upgrade (the newest), and the killed one is sent with `from` null once
+    OPEN_HOLD passed."""
+    host = Host(tmp_path, cursor=False)
+    t0, t1 = NOW - 1800, NOW - 1200
+    host.append(
+        marker(t0)
+        + change(t0 + 1, "Upgrade", "foo-2-1.x86_64")
+        + marker(t1)
+        + change(t1 + 1, "Upgrade", "foo-3-1.x86_64")
+        + change(t1 + 2, "Upgraded", "foo-2-1.x86_64")
+    )
+    events, _ = host.read(NOW)
+    assert summary(events) == []
+    events, _ = host.read(NOW + 3600)
+    assert summary(events) == [
+        ("upgrade", "foo", "x86_64", None, "2-1"),
+        ("upgrade", "foo", "x86_64", "2-1", "3-1"),
+    ]
+
+
+def test_a_partner_never_pairs_across_multilib_arches(tmp_path):
+    """F3 (p1/outside-voice#2): a cut between an x86_64 and an i686
+    Upgrade; the resumed read meets the x86_64 Upgraded with only the i686
+    primary waiting, and never pairs them: the i686 Upgraded pairs it."""
+    host = Host(tmp_path)
+    t = NOW - 900
+    host.append(
+        marker(t)
+        + change(t + 1, "Upgrade", "lib-2-1.x86_64")
+        + change(t + 1, "Upgrade", "lib-2-1.i686")
+        + change(t + 2, "Upgraded", "lib-1-1.x86_64")
+        + change(t + 2, "Upgraded", "lib-1-1.i686")
+        + marker(t + 60)
+    )
+    with mock.patch.object(dnf_events, "MAX_EVENTS", 1):
+        events, truncated = host.read()
+        assert summary(events) == [("upgrade", "lib", "x86_64", "1-1", "2-1")]
+        assert truncated
+        host.commit()
+        events, _ = host.read()
+    assert summary(events) == [("upgrade", "lib", "i686", "1-1", "2-1")]
+    assert events[0]["key"] == dnf_events.event_key(
+        logged(t + 1), "Upgrade", "lib-2-1.i686", "lib-1-1.i686"
+    )
+
+
+def test_a_partner_of_another_arch_pairs_only_through_noarch(tmp_path):
+    host = Host(tmp_path, cursor=False)
+    t = NOW - 900
+    host.append(
+        marker(t)
+        + change(t + 1, "Upgrade", "a-2-1.noarch")
+        + change(t + 2, "Upgraded", "a-1-1.x86_64")
+        + change(t + 3, "Downgrade", "b-1-1.x86_64")
+        + change(t + 4, "Downgraded", "b-2-1.noarch")
+        + marker(t + 60)
+    )
+    events, _ = host.read()
+    assert summary(events) == [
+        ("upgrade", "a", "noarch", "1-1", "2-1"),
+        ("downgrade", "b", "x86_64", "2-1", "1-1"),
+    ]
+
+
 def test_commit_keeps_the_cursor_in_memory_when_it_cannot_be_written(tmp_path):
     host = Host(tmp_path)
     host.append(marker(NOW - 3600) + change(NOW - 3600, "Installed", "a-1-1.noarch"))

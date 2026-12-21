@@ -1618,7 +1618,9 @@ The agent works without sudo, but these features will be unavailable (this is al
   configuration directory (`dnf_events_cursor`; deleting it only makes the
   next read send the last 7 days again, which fivenines recognises).
   Limits: a dnf command started while another one's transaction runs can
-  split that transaction's grouping in two (no change lost or repeated); a
+  split that transaction's grouping in two, and the dnf runs started within
+  the hour after a dnf killed mid-upgrade are grouped with the killed one
+  (merged, not split; no change lost or repeated in either case); a
   change is sent 2 minutes after dnf logged it at the earliest, and an
   upgrade whose dnf was killed before it logged the version it replaced is
   sent an hour later without that version; on dnf5, a transaction that
