@@ -257,8 +257,8 @@ def test_load_cursor_round_trip(tmp_path):
     dnf_events.save_cursor(path, rpm_cursor(head="a" * 64, transaction=NOW))
     assert dnf_events.load_cursor(path, 4) == rpm_cursor(head="a" * 64, transaction=NOW)
     assert oct(os.stat(path).st_mode & 0o777) == "0o600"
-    dnf_events.save_cursor(path, history_cursor(sent=2))
-    assert dnf_events.load_cursor(path, 5) == history_cursor(sent=2)
+    dnf_events.save_cursor(path, history_cursor(sent="b" * 64))
+    assert dnf_events.load_cursor(path, 5) == history_cursor(sent="b" * 64)
     assert not os.path.exists(path + ".tmp")
 
 
@@ -295,7 +295,14 @@ def test_an_unreadable_rpm_log_cursor_is_ignored(tmp_path, content):
 
 
 @pytest.mark.parametrize(
-    "over", [{"id": None}, {"start_time": "1"}, {"first_start_time": -1}, {"sent": "2"}]
+    "over",
+    [
+        {"id": None},
+        {"start_time": "1"},
+        {"first_start_time": -1},
+        {"sent": 2},
+        {"sent": "B" * 64},
+    ],
 )
 def test_an_unreadable_history_cursor_is_ignored(tmp_path, over):
     path = str(tmp_path / "c")
@@ -1373,6 +1380,64 @@ def test_dnf5_cap_cuts_inside_a_transaction_and_resumes(tmp_path):
             reader.commit()
     assert names == [["p0", "p1"], ["p2", "p3"], ["p4", "q"], []]
     assert not reader.more
+
+
+def test_dnf5_resumes_past_the_last_key_sent_when_rpm_shows_fewer(tmp_path):
+    """F1 (p1/outside-voice#1): an Error transaction cut after a; a is then
+    removed, so rpm proves only b and c. The next reads send b, then c:
+    the resume goes by the key of the last event sent, never an index into
+    a list that shrank."""
+    start = NOW - 7200
+    history = History(
+        tx(1, start, *[("Install", f"{n}-0:1-1.x86_64") for n in "abc"], status="Error")
+    )
+
+    def installed(names):
+        rows = [(n, "x86_64", "1-1", start) for n in names]
+        return dnf_events.Installed(rows, NOW)
+
+    reader = dnf5(tmp_path)
+    sent = []
+    with mock.patch.object(dnf_events, "MAX_EVENTS", 1):
+        for names in ("abc", "bc", "bc", "bc"):
+            events, _ = reader.read(NOW, history, installed(names))
+            sent += [e["name"] for e in events]
+            reader.commit()
+    assert sent == ["a", "b", "c"]
+    cursor = dnf_events.load_cursor(str(tmp_path / "dnf_events_cursor"), 5)
+    assert cursor["id"] == 1 and cursor["sent"] is None
+
+
+def test_dnf5_resumes_at_the_start_when_the_last_key_sent_is_gone(tmp_path):
+    """The key the cursor names is no longer built (its package left rpm):
+    the transaction is sent again whole, the keys drop the repeats."""
+    start = NOW - 7200
+    history = History(
+        tx(1, start, *[("Install", f"{n}-0:1-1.x86_64") for n in "abc"], status="Error")
+    )
+    reader = dnf5(tmp_path)
+    rows = [(n, "x86_64", "1-1", start) for n in "abc"]
+    with mock.patch.object(dnf_events, "MAX_EVENTS", 1):
+        events, _ = reader.read(NOW, history, dnf_events.Installed(rows, NOW))
+        assert [e["name"] for e in events] == ["a"]
+        reader.commit()
+        events, _ = reader.read(NOW, history, dnf_events.Installed(rows[1:], NOW))
+    assert [e["name"] for e in events] == ["b"]
+    assert reader.pending["sent"] == events[0]["key"]
+
+
+def test_a_cut_at_a_transactions_first_event_stops_past_the_one_before(tmp_path):
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch")),
+        tx(2, NOW - 800, ("Install", "b-0:1-1.noarch")),
+    )
+    reader = dnf5(tmp_path)
+    with mock.patch.object(dnf_events, "MAX_EVENTS", 1):
+        events, truncated = reader.read(NOW, history)
+    assert [e["name"] for e in events] == ["a"] and truncated
+    assert reader.pending == history_cursor(
+        id=1, start_time=NOW - 900, first_start_time=NOW - 900
+    )
 
 
 def test_dnf5_info_is_read_in_batches():

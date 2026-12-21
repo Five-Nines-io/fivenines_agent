@@ -251,8 +251,9 @@ def _valid_history_cursor(cursor):
     for field in ("id", "start_time", "first_start_time"):
         if not _is_count(cursor.get(field)):
             return False
+    # The key of the last event sent of a transaction a read cut inside.
     sent = cursor.get("sent")
-    return sent is None or _is_count(sent)
+    return sent is None or (isinstance(sent, str) and _HEAD.fullmatch(sent) is not None)
 
 
 _VALIDATORS = {4: _valid_rpm_log_cursor, 5: _valid_history_cursor}
@@ -936,7 +937,7 @@ class Dnf5History(_EventLog):
         cursor = self._cursor()
         floor = now - BACKFILL
         # The transactions after the cursor's; with `sent`, the cursor's
-        # own from its sent-th event (a read cut inside it).
+        # own past the event of that key (a read cut inside it).
         todo, resume = transactions, None
         if cursor is not None:
             known = {t[0]: t[1] for t in transactions}
@@ -974,10 +975,15 @@ class Dnf5History(_EventLog):
                     built = self._judge(run, status, start, end, details[tid])
                 except _Hold:
                     break
-                skip = resume[1] if resume and resume[0] == tid else 0
+                skip = _resume_at(built, resume[1]) if resume and resume[0] == tid else 0
                 for done, event in enumerate(built[skip:], start=skip):
                     if not events.add(event):
-                        cursor_out = _history_cursor(tid, start, first_start, done)
+                        if done:
+                            last = built[done - 1]["key"]
+                            cursor_out = _history_cursor(tid, start, first_start, last)
+                        else:
+                            # Nothing of it sent: past the transaction before.
+                            cursor_out = _history_cursor(*position, first_start, None)
                         return events.items, True, cursor_out
             position = (tid, start)
         if self.newest:
@@ -1003,6 +1009,16 @@ class Dnf5History(_EventLog):
             # judged on a later read (precision 1).
             raise _Hold()
         return transaction_events(start, packages, _proven(rows, start, end))
+
+
+def _resume_at(built, sent):
+    """The index past the event keyed `sent`; 0 when it is no longer among
+    them (an Error transaction's proven set shrank: the keys drop what is
+    sent again, nothing is skipped)."""
+    for index, event in enumerate(built):
+        if event["key"] == sent:
+            return index + 1
+    return 0
 
 
 def _history_cursor(tid, start, first_start, sent):
