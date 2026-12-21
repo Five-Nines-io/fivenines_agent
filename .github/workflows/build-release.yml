@@ -723,7 +723,10 @@ jobs:
           status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
           [ "$status" -eq 1 ] || { echo "expected 1 at 2.17, got $status"; exit 1; }
           sh ci/check-glibc-floor.sh "$tree" 999.0
-          rm "$tree/ls"; echo text > "$tree/CHECK_IMPORTS"
+          printf '\177ELF cut short' > "$tree/broken.so"
+          status=0; sh ci/check-glibc-floor.sh "$tree" 999.0 || status=$?
+          [ "$status" -eq 2 ] || { echo "expected 2 with an ELF file readelf cannot read, got $status"; exit 1; }
+          rm "$tree/ls" "$tree/broken.so"; echo text > "$tree/CHECK_IMPORTS"
           status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
           [ "$status" -eq 2 ] || { echo "expected 2 with no ELF file, got $status"; exit 1; }
 

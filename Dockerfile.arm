@@ -120,14 +120,17 @@ RUN echo "=== Configuring libcrypt for PyInstaller ===" && \
 # same configure flags, same install layout (real .so + .so.1.0 symlink) so the
 # `find -name "libpython3.11.so*" -type f` in py2exe.sh resolves the real file.
 # The frozen binary pairs this library with the image's own CPython 3.11
-# standard library and extension modules, so the two should be the same 3.11.x:
-# a different one is said (the base image is not pinned and moves to the next
-# 3.11.x on its own), and the binary's --check-imports then proves the pair.
+# standard library and extension modules, so the two must be the same 3.11.x: the
+# base image is not pinned and moves to the next 3.11.x on its own, and a
+# library of one patch release beside the extension modules of another can
+# fail on a module --check-imports never loads, so a different one fails the
+# image build until the three pins are updated.
 RUN echo "=== Pre-building libpython3.11.so (shared) ===" && \
     PYTHON_LIB_DIR="/opt/python/cp311-cp311/lib" && \
     IMAGE_PY="$(/opt/python/cp311-cp311/bin/python -c 'import platform; print(platform.python_version())')" && \
     if [ "$IMAGE_PY" != "3.11.18" ]; then \
-        echo "WARNING: the image's CPython is $IMAGE_PY, libpython is built from 3.11.18: update both pins (Dockerfile, Dockerfile.arm, py2exe.sh) to $IMAGE_PY"; \
+        echo "ERROR: the image's CPython is $IMAGE_PY, libpython is built from 3.11.18: update the pins (Dockerfile, Dockerfile.arm, py2exe.sh) to $IMAGE_PY"; \
+        exit 1; \
     fi && \
     cd /tmp && \
     wget -q --timeout=30 --tries=3 "https://www.python.org/ftp/python/3.11.18/Python-3.11.18.tgz" && \

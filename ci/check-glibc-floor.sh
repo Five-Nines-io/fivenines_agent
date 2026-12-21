@@ -9,11 +9,16 @@
 # arm64 and both Synology variants) before the tree becomes an artifact: the
 # test-distro matrix runs the binary on centos:7, but a library that needs a
 # newer glibc fails there only once it is loaded, and the Synology builds never
-# reach the matrix. A file is checked through the versions its dynamic section
-# NEEDS (readelf's "Version needs" section), never the versions a library
-# defines itself. GLIBC_PRIVATE and the other non-numeric versions are not
-# compared. Exit 0 when every file is at or below FLOOR, 1 when one is above
-# it, 2 when the check cannot run (no readelf, no ELF file found).
+# reach the matrix. A file is an ELF file by its first four bytes, never by
+# whether readelf reads it: readelf crashes on some of the tree's data files,
+# and a file it fails to read must fail the check, not pass it. A file is
+# checked through the versions its dynamic section NEEDS (readelf's "Version
+# needs" section), never the versions a library defines itself.
+# GLIBC_ABI_DT_RELR (packed relocations) dates from glibc 2.36 and counts as
+# 2.36; any other GLIBC_ABI_ marker cannot be dated here and fails the check;
+# GLIBC_PRIVATE is not compared. Exit 0 when every file is at or below FLOOR, 1
+# when one is above it, 2 when the check cannot run (no readelf, a FLOOR that
+# is not a dotted number, an ELF file readelf cannot read, no ELF file found).
 set -eu
 
 # readelf's headers and field names are translated under a locale binutils has
@@ -22,9 +27,17 @@ set -eu
 LC_ALL=C
 export LC_ALL
 unset LANGUAGE
+# A readelf that crashes leaves no core file in the tree being checked.
+ulimit -c 0 2> /dev/null || true
 
 dir="${1:?usage: check-glibc-floor.sh DIR [FLOOR]}"
 floor="${2:-2.17}"
+case "$floor" in
+    *[!0-9.]* | .* | *. | *..*)
+        echo "check-glibc-floor: the floor must be a version such as 2.17, not $floor" >&2
+        exit 2
+        ;;
+esac
 
 if ! command -v readelf > /dev/null 2>&1; then
     echo "check-glibc-floor: readelf not found: the glibc floor cannot be checked" >&2
@@ -44,12 +57,25 @@ elf=0
 highest=""
 highest_file=""
 while IFS= read -r file; do
-    readelf -h "$file" > /dev/null 2>&1 || continue
+    magic=$(dd if="$file" bs=4 count=1 2> /dev/null | od -An -tx1 | tr -d ' \n')
+    [ "$magic" = "7f454c46" ] || continue
     elf=$((elf + 1))
-    needed=$(readelf -V -W "$file" 2> /dev/null \
-        | awk '/^Version needs section/ { n = 1; next } /^Version (symbols|definition) section/ { n = 0 } n' \
-        | sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' \
-        | sort -uV | tail -n 1)
+    if ! readelf -V -W "$file" > "$work/versions" 2> "$work/error"; then
+        echo "check-glibc-floor: readelf cannot read $file: the glibc floor cannot be checked" >&2
+        cat "$work/error" >&2
+        exit 2
+    fi
+    awk '/^Version needs section/ { n = 1; next } /^Version (symbols|definition) section/ { n = 0 } n' \
+        "$work/versions" | sed -n 's/.*Name: \(GLIBC_[A-Za-z0-9_.]*\).*/\1/p' > "$work/names"
+    if grep -v -e '^GLIBC_[0-9][0-9.]*$' -e '^GLIBC_PRIVATE$' -e '^GLIBC_ABI_DT_RELR$' "$work/names" > "$work/unknown"; then
+        while IFS= read -r name; do
+            printf '  %s needs %s, which this check cannot date\n' "$file" "$name" >> "$work/above"
+        done < "$work/unknown"
+    fi
+    needed=$( {
+        sed -n 's/^GLIBC_\([0-9][0-9.]*\)$/\1/p' "$work/names"
+        grep -q '^GLIBC_ABI_DT_RELR$' "$work/names" && echo 2.36
+    } | sort -uV | tail -n 1)
     [ -n "$needed" ] || continue
     if [ -z "$highest" ] || [ "$(printf '%s\n%s\n' "$highest" "$needed" | sort -V | tail -n 1)" = "$needed" ]; then
         highest="$needed"

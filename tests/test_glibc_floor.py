@@ -13,6 +13,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "ci" / "check-glibc-floor.sh"
+ELF_MAGIC = b"\x7fELF"
+
+posix_sh = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 
 needs_readelf = pytest.mark.skipif(
     not sys.platform.startswith("linux") or shutil.which("readelf") is None,
@@ -37,9 +40,17 @@ def _glibc_elf(tmp_path):
     (tree / "_internal").mkdir(parents=True)
     shutil.copy(sys.executable, tree / "_internal" / "python")
     (tree / "CHECK_IMPORTS").write_text("pymongo\n")
-    passed = _run(tree, "999.0")
-    if passed.returncode != 0 or "GLIBC_none" in passed.stdout:
+    versions = subprocess.run(
+        ["readelf", "-V", "-W", sys.executable],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, LC_ALL="C"),
+        timeout=60,
+    ).stdout
+    if not re.search(r"Name: GLIBC_[0-9]", versions):
         pytest.skip("this interpreter needs no versioned glibc symbol (musl?)")
+    passed = _run(tree, "999.0")
+    assert passed.returncode == 0, passed.stderr
     highest = re.search(r"highest: GLIBC_([0-9.]+)", passed.stdout).group(1)
     return tree, highest
 
@@ -143,11 +154,25 @@ def test_a_missing_directory_is_not_a_pass(tmp_path):
     assert result.returncode == 2
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@posix_sh
 def test_without_readelf_the_check_fails_rather_than_passes(tmp_path):
     tools = tmp_path / "bin"
     tools.mkdir()
-    for tool in ("sh", "find", "mktemp", "rm", "sed", "awk", "sort", "tail", "cat"):
+    for tool in (
+        "sh",
+        "find",
+        "mktemp",
+        "rm",
+        "sed",
+        "awk",
+        "sort",
+        "tail",
+        "cat",
+        "dd",
+        "od",
+        "tr",
+        "grep",
+    ):
         found = shutil.which(tool)
         if found:
             os.symlink(found, tools / tool)
@@ -162,14 +187,13 @@ def test_without_readelf_the_check_fails_rather_than_passes(tmp_path):
 # every file read as needing nothing (exit 0); why_new=no host here has a
 # binutils catalog, so the real readelf cannot show it; seam=none (a stub on
 # PATH); no_claim=the stub stands in for a translated binutils
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@posix_sh
 def test_a_translated_readelf_cannot_pass_the_gate(tmp_path):
     tools = tmp_path / "bin"
     tools.mkdir()
     stub = tools / "readelf"
     stub.write_text(
         "#!/bin/sh\n"
-        'case "$1" in -h) exit 0 ;; esac\n'
         'if [ "${LC_ALL:-}" = C ] && [ -z "${LANGUAGE+set}" ]; then\n'
         "    echo \"Version needs section '.gnu.version_r' contains 1 entry:\"\n"
         "else\n"
@@ -180,7 +204,7 @@ def test_a_translated_readelf_cannot_pass_the_gate(tmp_path):
     stub.chmod(0o755)
     tree = tmp_path / "tree"
     tree.mkdir()
-    (tree / "lib.so").write_text("stands for an ELF file\n")
+    (tree / "lib.so").write_bytes(ELF_MAGIC + b" stands for an ELF file\n")
     env = dict(
         os.environ,
         PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
@@ -190,6 +214,99 @@ def test_a_translated_readelf_cannot_pass_the_gate(tmp_path):
     result = _run(tree, "2.0", env=env)
     assert result.returncode == 1
     assert "lib.so needs GLIBC_2.34" in result.stderr
+
+
+def _stub_tree(tmp_path, needs, status=0):
+    """A tree holding one file with ELF magic and one data file, read by a
+    readelf stub that prints `needs` as the file's Version needs entries and
+    exits with `status`; it fails loudly if asked about the data file."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    entries = "".join(
+        f'echo "  0x0010:   Name: {name}  Flags: none  Version: 2"\n' for name in needs
+    )
+    stub = tools / "readelf"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$3" in *data.bin) echo "readelf: asked about $3" >&2; exit 9 ;; esac\n'
+        "echo \"Version needs section '.gnu.version_r' contains 1 entry:\"\n"
+        f"{entries}"
+        "echo \"Version symbols section '.gnu.version' contains 1 entry:\"\n"
+        'echo "  0x0020:   Name: GLIBC_99.0  Flags: none  Version: 3"\n'
+        f"exit {status}\n"
+    )
+    stub.chmod(0o755)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "lib.so").write_bytes(ELF_MAGIC + b"\x02\x01\x01")
+    (tree / "data.bin").write_bytes(b"not an ELF file, readelf never reads it")
+    env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    return tree, env
+
+
+# Value: protects=a file readelf fails on fails the gate (exit 2) instead of
+# passing, and only files with ELF magic are read at all; fails_when=the gate
+# goes back to `readelf -h || continue`, or a failed `readelf -V` reads as
+# needing nothing; why_new=readelf crashes on data files of the real tree, and
+# nothing else made it fail on an ELF file; seam=none (a stub on PATH);
+# no_claim=the stub stands in for a readelf crash
+@posix_sh
+def test_an_elf_file_readelf_cannot_read_fails_the_gate(tmp_path):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.2.5"], status=1)
+    result = _run(tree, env=env)
+    assert result.returncode == 2
+    assert "readelf cannot read" in result.stderr
+    assert "lib.so" in result.stderr
+
+
+@posix_sh
+def test_only_files_with_elf_magic_are_read(tmp_path):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.2.5", "GLIBC_2.17"])
+    result = _run(tree, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "1 ELF files" in result.stdout
+    assert "highest: GLIBC_2.17" in result.stdout
+
+
+# Value: protects=packed relocations (glibc 2.36) fail a 2.17 floor, any other
+# GLIBC_ABI_ marker fails whatever the floor, GLIBC_PRIVATE is not compared;
+# fails_when=only numeric versions are read again; why_new=no file this host
+# has needs GLIBC_ABI_DT_RELR; seam=none (a stub on PATH); no_claim=a real
+# DT_RELR library
+@posix_sh
+def test_glibc_abi_markers_count(tmp_path):
+    tree, env = _stub_tree(
+        tmp_path, ["GLIBC_2.2.5", "GLIBC_ABI_DT_RELR", "GLIBC_PRIVATE"]
+    )
+    failed = _run(tree, env=env)
+    assert failed.returncode == 1
+    assert "lib.so needs GLIBC_2.36" in failed.stderr
+    passed = _run(tree, "2.36", env=env)
+    assert passed.returncode == 0, passed.stderr
+    assert "highest: GLIBC_2.36" in passed.stdout
+
+
+@posix_sh
+def test_an_undated_glibc_abi_marker_fails_the_gate(tmp_path):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.2.5", "GLIBC_ABI_GNU2_TLS"])
+    result = _run(tree, "999.0", env=env)
+    assert result.returncode == 1
+    assert "lib.so needs GLIBC_ABI_GNU2_TLS, which this check cannot date" in (
+        result.stderr
+    )
+
+
+# Value: protects=a floor that is not a dotted number stops the gate (exit 2);
+# fails_when=the case check goes, and `v2.17` (sorted after every number)
+# passes a GLIBC_2.34 need; why_new=py2exe.sh passes a literal 2.17 only;
+# seam=none; no_claim=none beyond protects
+@posix_sh
+@pytest.mark.parametrize("floor", ["v2.17", "2,17", "abc", ".17", "2.", "2..17"])
+def test_a_floor_that_is_not_a_version_stops_the_gate(tmp_path, floor):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.34"])
+    result = _run(tree, floor, env=env)
+    assert result.returncode == 2
+    assert "the floor must be a version" in result.stderr
 
 
 # Value: protects=a failed gate (exit 1 or 2) aborts the build before the tree
@@ -225,10 +342,17 @@ def test_every_manylinux_build_uses_the_same_cpython_311():
         assert "libpython3.11.so" in text, name
     assert len(pins) == 1
     ((_, version),) = pins
+    fallback = (REPO_ROOT / "py2exe.sh").read_text(encoding="utf-8")
+    start = fallback.index(f'if [ "$IMAGE_PY" != "{version}" ]; then')
+    assert start < fallback.index("wget -q")
+    end = fallback.index("\n    fi\n", start)
+    assert "exit 1" in fallback[start:end]
     assert version.startswith("3.11.")
     for name in ("Dockerfile", "Dockerfile.arm"):
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
-        assert f'"$IMAGE_PY" != "{version}"' in text, name
+        start = text.index(f'if [ "$IMAGE_PY" != "{version}" ]; then')
+        end = text.index("fi && \\", start)
+        assert "exit 1;" in text[start:end], name
         # The image's own cp311 or nothing: no fallback to another interpreter.
         assert set(re.findall(r"/opt/python/(cp[0-9a-z-]+)", text)) == {
             "cp311-cp311"

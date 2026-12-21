@@ -197,6 +197,13 @@ PYTHON_LIB_DIR="/opt/python/cp311-cp311/lib"
 LIBPYTHON_PATH="$PYTHON_LIB_DIR/libpython3.11.so"
 
 if [ ! -f "$LIBPYTHON_PATH" ]; then
+    # The library must come from the image interpreter's own 3.11.x (see the
+    # Dockerfile step).
+    IMAGE_PY=$(/opt/python/cp311-cp311/bin/python -c 'import platform; print(platform.python_version())')
+    if [ "$IMAGE_PY" != "3.11.18" ]; then
+        echo "ERROR: the image's CPython is $IMAGE_PY, libpython is built from 3.11.18: update the pins (Dockerfile, Dockerfile.arm, py2exe.sh) to $IMAGE_PY"
+        exit 1
+    fi
     echo "Building Python 3.11.18 shared library from source..."
 
     cd /tmp
