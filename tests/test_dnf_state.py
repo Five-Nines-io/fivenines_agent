@@ -17,6 +17,7 @@ import types
 import pytest
 
 from fivenines_agent import apt_state, dnf_state
+from tests.dnf_state_replay import load_contract, replayed
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="dnf_state reads Red Hat-family hosts"
@@ -495,6 +496,65 @@ def test_ini(root):
     }
     put(root, "/etc/dnf/dnf.conf", "no section\n")
     assert dnf_state._ini("/etc/dnf/dnf.conf") is None
+
+
+# An option with no value followed by an indented continuation: Python
+# 3.10-3.12's RawConfigParser raises AttributeError on it, 3.13 a
+# configparser.Error (#451).
+CRASHING_INI = "[x]\nfoo\n  bar\n"
+
+
+def test_ini_reads_a_file_its_parser_crashes_on_as_unparseable(root, monkeypatch):
+    """#451: the AttributeError used to escape _ini and end the whole read."""
+    put(root, "/etc/x.repo", CRASHING_INI)
+    assert dnf_state._ini("/etc/x.repo") is None
+    assert (
+        dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")["plugin_enabled"] is None
+    )
+
+    class Crash:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def read_string(self, text):
+            raise AttributeError("'NoneType' object has no attribute 'append'")
+
+    # Whatever the Python, the issue's AttributeError.
+    monkeypatch.setattr(dnf_state.configparser, "RawConfigParser", Crash)
+    put(root, "/etc/y.repo", "[y]\nbaseurl=https://h/\n")
+    assert dnf_state._ini("/etc/y.repo") is None
+
+
+def test_a_repo_file_the_parser_crashes_on_leaves_the_read_whole(tmp_path):
+    """#451 through a recorded read: the file's repositories read with their
+    options unknown (excluded null, no certificate assumed), the rest of the
+    payload as recorded."""
+    expected = load_contract()["scenarios"]["rocky9"]["payload"]
+    with replayed("rocky9", tmp_path) as inputs:
+        path = os.path.join(str(tmp_path), "etc/yum.repos.d/aa-dup.repo")
+        with open(path, "a") as f:
+            f.write("foo\n  bar\n")
+        payload = dnf_state.collect(
+            dnf_state.RepositoryChecks(),
+            inputs["version"],
+            run_checks=inputs["checks_enabled"],
+        )
+    assert payload["status"] == "ok"
+    assert payload["excluded"] is None
+    rows = {r["id"]: r for r in payload["repositories"]}
+    recorded = {r["id"]: r for r in expected["repositories"]}
+    for repo_id in ("deadprobe", "nocacheprobe"):
+        assert rows[repo_id]["client_certificate"] is None
+        assert recorded[repo_id]["client_certificate"] is False
+    assert {
+        k: v
+        for k, v in payload.items()
+        if k not in ("hash", "excluded", "repositories")
+    } == {
+        k: v
+        for k, v in expected.items()
+        if k not in ("hash", "excluded", "repositories")
+    }
 
 
 def test_a_file_over_its_limit_is_unreadable_never_partial(root, monkeypatch):

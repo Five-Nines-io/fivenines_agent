@@ -605,7 +605,9 @@ def repository_name(name, repo_id):
 
 def _ini(path):
     """A dnf ini file as {section: {key: value}}, None when it cannot be read
-    or parsed."""
+    or parsed. Besides a configparser.Error, Python 3.10-3.12's parser raises
+    AttributeError on an option with no value followed by an indented
+    continuation line (#451), which ended the whole read: unparseable too."""
     data = _read_file(_path(path), CONFIG_MAX_BYTES)
     if data is None:
         return None
@@ -617,7 +619,7 @@ def _ini(path):
     )
     try:
         parser.read_string(data.decode("utf-8", "replace"))
-    except configparser.Error:
+    except (configparser.Error, AttributeError):
         return None
     return {
         section: {k: (v or "") for k, v in parser.items(section)}
@@ -626,10 +628,8 @@ def _ini(path):
 
 
 def _ini_or_none(path):
-    """_ini for the yum reader: a file the parser raises on with anything
-    else than configparser.Error (Python 3.11's AttributeError on a valueless
-    option followed by an indented continuation, #451) reads as unreadable.
-    dnf's own reads keep _ini as it is."""
+    """_ini for the yum reader, which also reads a file _ini itself raises
+    on (anything but its parse) as unreadable."""
     try:
         return _ini(path)
     except Exception:
