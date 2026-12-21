@@ -1111,6 +1111,10 @@ function Fill-Volume {
             $stream.Dispose()
         }
     }
+    # Then a cluster at a time until the volume refuses one.
+    for ($i = 0; $i -lt 256; $i++) {
+        try { [System.IO.File]::WriteAllBytes((Join-Path $Path ("tail-{0}.bin" -f $i)), (New-Object byte[] 4096)) } catch { return }
+    }
 }
 function Clear-SmallVolume {
     Get-ChildItem -LiteralPath $script:SmallVolume -Force -ErrorAction SilentlyContinue |
@@ -1188,7 +1192,7 @@ Check "a kept copy that finds the disk full leaves no part of it" {
     try {
         Reset-Machine
         Fill-Volume $script:SmallVolume 4096
-        Assert-True ((& $script:RealVolumeRoom $script:SmallVolume).Free -lt $script:TestMsiBytes) "the image is not full"
+        Assert-True ((& $script:RealVolumeRoom $script:SmallVolume).Free -lt $script:TestMsiBytes) ("the image is not full: {0} bytes free, the MSI {1}" -f (& $script:RealVolumeRoom $script:SmallVolume).Free, $script:TestMsiBytes)
         Request-Version "1.2.4"
         Assert-Last "1.2.4" "failed" "disk_space"
         Assert-Equal @(Get-ChildItem -LiteralPath $MsiDir -Force).Count 0 "a part of the installed release's copy is left"
