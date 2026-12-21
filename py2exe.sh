@@ -196,14 +196,21 @@ echo "=== Building libpython3.11.so from source (skipped if pre-baked in image) 
 PYTHON_LIB_DIR="/opt/python/cp311-cp311/lib"
 LIBPYTHON_PATH="$PYTHON_LIB_DIR/libpython3.11.so"
 
+# The library is built from 3.11.18 (here or in the image) and the binary
+# pairs it with the standard library and extension modules of the interpreter
+# that runs PyInstaller, so that interpreter must be /opt/python/cp311-cp311 at
+# 3.11.18 too, whether the library is pre-baked or not (see the Dockerfile
+# step): a library of one patch release beside the extension modules of
+# another can fail on a module --check-imports never loads.
+BUILD_PY=$(python -c 'import platform; print(platform.python_version())')
+BUILD_PREFIX=$(python -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')
+IMAGE_PREFIX=$(cd -P /opt/python/cp311-cp311 && pwd -P)
+if [ "$BUILD_PY" != "3.11.18" ] || [ "$BUILD_PREFIX" != "$IMAGE_PREFIX" ]; then
+    echo "ERROR: PyInstaller runs on CPython $BUILD_PY from $BUILD_PREFIX, libpython is built from 3.11.18 for $IMAGE_PREFIX: update the pins (Dockerfile, Dockerfile.arm, py2exe.sh) to the image's CPython"
+    exit 1
+fi
+
 if [ ! -f "$LIBPYTHON_PATH" ]; then
-    # The library must come from the image interpreter's own 3.11.x (see the
-    # Dockerfile step).
-    IMAGE_PY=$(/opt/python/cp311-cp311/bin/python -c 'import platform; print(platform.python_version())')
-    if [ "$IMAGE_PY" != "3.11.18" ]; then
-        echo "ERROR: the image's CPython is $IMAGE_PY, libpython is built from 3.11.18: update the pins (Dockerfile, Dockerfile.arm, py2exe.sh) to $IMAGE_PY"
-        exit 1
-    fi
     echo "Building Python 3.11.18 shared library from source..."
 
     cd /tmp

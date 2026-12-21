@@ -40,14 +40,15 @@ def _glibc_elf(tmp_path):
     (tree / "_internal").mkdir(parents=True)
     shutil.copy(sys.executable, tree / "_internal" / "python")
     (tree / "CHECK_IMPORTS").write_text("pymongo\n")
-    versions = subprocess.run(
+    probe = subprocess.run(
         ["readelf", "-V", "-W", sys.executable],
         capture_output=True,
         text=True,
         env=dict(os.environ, LC_ALL="C"),
         timeout=60,
-    ).stdout
-    if not re.search(r"Name: GLIBC_[0-9]", versions):
+    )
+    assert probe.returncode == 0 and not probe.stderr, probe.stderr
+    if not re.search(r"Name: GLIBC_[0-9]", probe.stdout):
         pytest.skip("this interpreter needs no versioned glibc symbol (musl?)")
     passed = _run(tree, "999.0")
     assert passed.returncode == 0, passed.stderr
@@ -216,24 +217,36 @@ def test_a_translated_readelf_cannot_pass_the_gate(tmp_path):
     assert "lib.so needs GLIBC_2.34" in result.stderr
 
 
-def _stub_tree(tmp_path, needs, status=0):
+def _stub_tree(tmp_path, needs, status=0, error="", sections=True):
     """A tree holding one file with ELF magic and one data file, read by a
-    readelf stub that prints `needs` as the file's Version needs entries and
-    exits with `status`; it fails loudly if asked about the data file."""
+    readelf stub. `readelf -V` prints `needs` as the file's Version needs
+    entries (none, and no section, when not `sections`: section headers
+    stripped), `readelf -d` a dynamic section declaring them (DT_VERNEED);
+    both exit with `status` after writing `error` on stderr. The stub fails
+    loudly if asked about the data file."""
     tools = tmp_path / "bin"
     tools.mkdir()
     entries = "".join(
-        f'echo "  0x0010:   Name: {name}  Flags: none  Version: 2"\n' for name in needs
+        f'    echo "  0x0010:   Name: {name}  Flags: none  Version: 2"\n'
+        for name in needs
+    )
+    versions = (
+        "    echo \"Version needs section '.gnu.version_r' contains 1 entry:\"\n"
+        f"{entries}"
+        "    echo \"Version symbols section '.gnu.version' contains 1 entry:\"\n"
+        '    echo "  0x0020:   Name: GLIBC_99.0  Flags: none  Version: 3"\n'
+        if sections
+        else '    echo "No version information found in this file."\n'
     )
     stub = tools / "readelf"
     stub.write_text(
         "#!/bin/sh\n"
         'case "$3" in *data.bin) echo "readelf: asked about $3" >&2; exit 9 ;; esac\n'
-        "echo \"Version needs section '.gnu.version_r' contains 1 entry:\"\n"
-        f"{entries}"
-        "echo \"Version symbols section '.gnu.version' contains 1 entry:\"\n"
-        'echo "  0x0020:   Name: GLIBC_99.0  Flags: none  Version: 3"\n'
-        f"exit {status}\n"
+        'if [ "$1" = -d ]; then\n'
+        '    echo " 0x000000006ffffffe (VERNEED)            0x1718"\n'
+        "else\n"
+        f"{versions}"
+        "fi\n" + (f'echo "{error}" >&2\n' if error else "") + f"exit {status}\n"
     )
     stub.chmod(0o755)
     tree = tmp_path / "tree"
@@ -255,8 +268,50 @@ def test_an_elf_file_readelf_cannot_read_fails_the_gate(tmp_path):
     tree, env = _stub_tree(tmp_path, ["GLIBC_2.2.5"], status=1)
     result = _run(tree, env=env)
     assert result.returncode == 2
-    assert "readelf cannot read" in result.stderr
+    assert "readelf -V cannot read" in result.stderr
     assert "lib.so" in result.stderr
+
+
+# Value: protects=an error readelf writes while exiting 0 fails the gate;
+# fails_when=only readelf's exit status is checked; why_new=binutils 2.40
+# exits 0 on a section table past the end of the file (measured); seam=none (a
+# stub on PATH); no_claim=the real truncated file (the CI step has one)
+@posix_sh
+def test_an_error_readelf_writes_fails_the_gate_whatever_its_status(tmp_path):
+    tree, env = _stub_tree(
+        tmp_path,
+        ["GLIBC_2.2.5"],
+        error="readelf: Error: Reading 1984 bytes extends past end of file",
+    )
+    result = _run(tree, "999.0", env=env)
+    assert result.returncode == 2
+    assert "extends past end of file" in result.stderr
+    assert "readelf -V cannot read" in result.stderr
+
+
+# Value: protects=a file whose dynamic section declares version needs that
+# readelf -V cannot list (section headers stripped) fails the gate; fails_when=
+# the DT_VERNEED cross-check goes and the file reads as needing nothing;
+# why_new=every other test file has its section headers; seam=none (a stub on
+# PATH); no_claim=a real stripped library (measured by hand on a copy of ls)
+@posix_sh
+def test_version_needs_readelf_cannot_list_fail_the_gate(tmp_path):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.34"], sections=False)
+    result = _run(tree, "999.0", env=env)
+    assert result.returncode == 2
+    assert "declares version needs (DT_VERNEED)" in result.stderr
+
+
+@posix_sh
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file"
+)
+def test_a_file_the_gate_cannot_read_fails_it(tmp_path):
+    tree, env = _stub_tree(tmp_path, ["GLIBC_2.2.5"])
+    (tree / "data.bin").chmod(0)
+    result = _run(tree, "999.0", env=env)
+    assert result.returncode == 2
+    assert "cannot read" in result.stderr
 
 
 @posix_sh
@@ -297,11 +352,13 @@ def test_an_undated_glibc_abi_marker_fails_the_gate(tmp_path):
 
 
 # Value: protects=a floor that is not a dotted number stops the gate (exit 2);
-# fails_when=the case check goes, and `v2.17` (sorted after every number)
-# passes a GLIBC_2.34 need; why_new=py2exe.sh passes a literal 2.17 only;
+# fails_when=the case check goes, and `v2.17` or `217` (sorted after every 2.x)
+# passes a GLIBC_2.34 need, or an empty floor silently means the default; why_new=py2exe.sh passes a literal 2.17 only;
 # seam=none; no_claim=none beyond protects
 @posix_sh
-@pytest.mark.parametrize("floor", ["v2.17", "2,17", "abc", ".17", "2.", "2..17"])
+@pytest.mark.parametrize(
+    "floor", ["v2.17", "2,17", "abc", ".17", "2.", "2..17", "217", "3", ""]
+)
 def test_a_floor_that_is_not_a_version_stops_the_gate(tmp_path, floor):
     tree, env = _stub_tree(tmp_path, ["GLIBC_2.34"])
     result = _run(tree, floor, env=env)
@@ -343,10 +400,13 @@ def test_every_manylinux_build_uses_the_same_cpython_311():
     assert len(pins) == 1
     ((_, version),) = pins
     fallback = (REPO_ROOT / "py2exe.sh").read_text(encoding="utf-8")
-    start = fallback.index(f'if [ "$IMAGE_PY" != "{version}" ]; then')
-    assert start < fallback.index("wget -q")
-    end = fallback.index("\n    fi\n", start)
-    assert "exit 1" in fallback[start:end]
+    start = fallback.index(
+        f'if [ "$BUILD_PY" != "{version}" ] || [ "$BUILD_PREFIX" != "$IMAGE_PREFIX" ]; then'
+    )
+    # Checked whether the library is pre-baked or not.
+    assert start < fallback.index('if [ ! -f "$LIBPYTHON_PATH" ]; then')
+    end = fallback.index("\nfi\n", start)
+    assert "\n    exit 1" in fallback[start:end]
     assert version.startswith("3.11.")
     for name in ("Dockerfile", "Dockerfile.arm"):
         text = (REPO_ROOT / name).read_text(encoding="utf-8")

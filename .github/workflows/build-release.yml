@@ -723,10 +723,20 @@ jobs:
           status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
           [ "$status" -eq 1 ] || { echo "expected 1 at 2.17, got $status"; exit 1; }
           sh ci/check-glibc-floor.sh "$tree" 999.0
-          printf '\177ELF cut short' > "$tree/broken.so"
+          status=0; sh ci/check-glibc-floor.sh "$tree" 217 || status=$?
+          [ "$status" -eq 2 ] || { echo "expected 2 with the floor 217, got $status"; exit 1; }
+          # readelf exits 0 after the errors a cut file gives: still a failure.
+          head -c 4096 /usr/bin/ls > "$tree/cut.so"
           status=0; sh ci/check-glibc-floor.sh "$tree" 999.0 || status=$?
-          [ "$status" -eq 2 ] || { echo "expected 2 with an ELF file readelf cannot read, got $status"; exit 1; }
-          rm "$tree/ls" "$tree/broken.so"; echo text > "$tree/CHECK_IMPORTS"
+          [ "$status" -eq 2 ] || { echo "expected 2 with a cut ELF file, got $status"; exit 1; }
+          # Section headers gone (e_shoff, e_shnum, e_shstrndx zeroed), version needs kept.
+          cp /usr/bin/ls "$tree/stripped.so"
+          dd if=/dev/zero of="$tree/stripped.so" bs=1 seek=40 count=8 conv=notrunc 2> /dev/null
+          dd if=/dev/zero of="$tree/stripped.so" bs=1 seek=60 count=4 conv=notrunc 2> /dev/null
+          rm "$tree/cut.so"
+          status=0; sh ci/check-glibc-floor.sh "$tree" 999.0 || status=$?
+          [ "$status" -eq 2 ] || { echo "expected 2 with section headers stripped, got $status"; exit 1; }
+          rm "$tree/ls" "$tree/stripped.so"; echo text > "$tree/CHECK_IMPORTS"
           status=0; sh ci/check-glibc-floor.sh "$tree" 2.17 || status=$?
           [ "$status" -eq 2 ] || { echo "expected 2 with no ELF file, got $status"; exit 1; }
 
