@@ -1168,8 +1168,8 @@ def test_snapshot_sees_rpm_and_the_cache(root, monkeypatch):
     os.chmod(conf, 0o600)
     assert dnf_state._snapshot("/var/cache/dnf") != third
     monkeypatch.setattr(dnf_state, "SNAPSHOT_MAX_ENTRIES", 1)
-    assert (
-        len(dnf_state._snapshot("/var/cache/dnf")) == 2 * len(dnf_state.RPMDB_PATHS) + 2
+    assert len(dnf_state._snapshot("/var/cache/dnf")) == (
+        2 * len(dnf_state.RPMDB_PATHS) + 2
     )
 
 
@@ -1200,6 +1200,45 @@ def test_snapshot_sees_the_repository_configuration(root, monkeypatch):
     assert len(dnf_state._snapshot("/var/cache/dnf", dirs)) == (
         2 * len(dnf_state.RPMDB_PATHS) + 2
     )
+
+
+def test_snapshot_sees_the_version_lock(root):
+    """p2 outside-voice#3: a lock added during the read (dnf 4's conf, its
+    default list or the list it names, dnf5's versionlock.toml) moves the
+    snapshot, so step 2 never reads a lock its exclusions did not."""
+    assert dnf_state._lock_files() == [
+        dnf_state.VERSIONLOCK_CONF,
+        dnf_state.VERSIONLOCK_LIST,
+        dnf_state.VERSIONLOCK_TOML,
+    ]
+    before = dnf_state._snapshot("/var/cache/dnf", locks=True)
+    for path in (dnf_state.VERSIONLOCK_LIST, dnf_state.VERSIONLOCK_TOML):
+        put(root, path, b"x\n", mtime=10)
+        after = dnf_state._snapshot("/var/cache/dnf", locks=True)
+        assert after != before
+        before = after
+    put(
+        root, dnf_state.VERSIONLOCK_CONF, b"[main]\nlocklist=/etc/lock.list\n", mtime=10
+    )
+    assert dnf_state._lock_files()[-1] == "/etc/lock.list"
+    before = dnf_state._snapshot("/var/cache/dnf", locks=True)
+    put(root, "/etc/lock.list", b"held-0:1.0-1.*\n", mtime=10)
+    assert dnf_state._snapshot("/var/cache/dnf", locks=True) != before
+    # A conf naming the default list adds nothing; an unreadable one names
+    # none.
+    put(
+        root,
+        dnf_state.VERSIONLOCK_CONF,
+        b"[main]\nlocklist=%s\n" % dnf_state.VERSIONLOCK_LIST.encode(),
+        mtime=10,
+    )
+    assert len(dnf_state._lock_files()) == 3
+    # The yum reader's snapshot (the default) leaves them out.
+    plain = dnf_state._snapshot("/var/cache/dnf")
+    put(root, dnf_state.VERSIONLOCK_LIST, b"y\n", mtime=20)
+    assert dnf_state._snapshot("/var/cache/dnf") == plain
+    put(root, dnf_state.VERSIONLOCK_CONF, b"\x00not an ini [", mtime=10)
+    assert len(dnf_state._lock_files()) == 3
 
 
 def test_reposdirs():
@@ -2702,7 +2741,8 @@ def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     monkeypatch.setattr(
         dnf_state,
         "_snapshot",
-        lambda cache, dirs: watched.append((cache, dirs)) or next(snapshots),
+        lambda cache, dirs, locks: watched.append((cache, dirs, locks))
+        or next(snapshots),
     )
     monkeypatch.setattr(dnf_state, "_read_once", lambda *a: _Read({}))
     monkeypatch.setattr(dnf_state, "_ini", lambda path: None)
@@ -2711,6 +2751,7 @@ def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     assert watched[0] == (
         dnf_state.DNF4_CACHE,
         dnf_state.DNF4_REPOSDIRS + dnf_state.DNF4_VARSDIRS,
+        True,
     )
     snapshots = iter([1, 2, 3, 4])
     with pytest.raises(dnf_state.DnfStateError) as e:
@@ -2745,7 +2786,8 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
     monkeypatch.setattr(
         dnf_state,
         "_snapshot",
-        lambda cache, dirs: events.append(("snapshot", cache)) or next(snapshots),
+        lambda cache, dirs, locks: events.append(("snapshot", cache, locks))
+        or next(snapshots),
     )
 
     def read_once(reader, version, osr, config):
@@ -2757,9 +2799,9 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
     reader = FakeReader({DUMP_MAIN: _main_dump(**default)})
     assert dnf_state._consistent_read(reader, 5, {}).config.main == default
     assert events == [
-        ("snapshot", "/var/cache/libdnf5"),
+        ("snapshot", "/var/cache/libdnf5", True),
         ("read", {}),
-        ("snapshot", "/var/cache/libdnf5"),
+        ("snapshot", "/var/cache/libdnf5", True),
     ]
     assert reader.calls.count(DUMP_MAIN) == 1
     # Another cache directory: the snapshots watch dnf5's own.
@@ -2770,10 +2812,10 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
         "system_cachedir": "/srv/c"
     }
     assert events == [
-        ("snapshot", "/var/cache/libdnf5"),
-        ("snapshot", "/srv/c"),
+        ("snapshot", "/var/cache/libdnf5", True),
+        ("snapshot", "/srv/c", True),
         ("read", {}),
-        ("snapshot", "/srv/c"),
+        ("snapshot", "/srv/c", True),
     ]
     # A configuration that moves between two dumps: busy.
     dumps = iter(

@@ -1241,19 +1241,33 @@ def _file_identity(path):
     )
 
 
-def _snapshot(cache_dir, config_dirs=()):
+def _lock_files():
+    """The version lock's files: dnf 4's plugin configuration, the list it
+    names (and the default list), dnf5's versionlock.toml."""
+    files = [VERSIONLOCK_CONF, VERSIONLOCK_LIST, VERSIONLOCK_TOML]
+    conf = _ini_or_none(VERSIONLOCK_CONF) or {}
+    named = conf.get("main", {}).get("locklist")
+    if named and named not in files:
+        files.append(named)
+    return files
+
+
+def _snapshot(cache_dir, config_dirs=(), locks=False):
     """What moves when dnf or rpm writes: the rpm database's files, and every
     file of the cache's repository directories (repomd.xml, the primary file
     whose mtime is dnf 4's confirmation, metalink.xml); and what moves when
     the configuration changes: dnf.conf and every file of the reposdir, the
-    variables and the drop-ins, with its mode and ctime (a chmod changes
-    neither mtime nor size)."""
+    variables and the drop-ins, and (locks: the dnf reader's) the version
+    lock's files (_lock_files), with its mode and ctime (a chmod changes
+    neither mtime nor size). The yum reader shares it without the locks."""
     state = []
     for path in RPMDB_PATHS:
         for name in (path, path + "-wal"):
             st = apt_state._stat(_path(name))
             state.append((name, None if st is None else (st.st_mtime_ns, st.st_size)))
     state.append((DNF4_CONF, _file_identity(DNF4_CONF)))
+    for path in _lock_files() if locks else ():
+        state.append((path, _file_identity(path)))
     count = 0
     for directory in config_dirs:
         try:
@@ -3167,7 +3181,7 @@ def _consistent_read(reader, version, osr, pending=False):
     while True:
         try:
             watched = _watched(version, main)
-            before = _snapshot(*watched)
+            before = _snapshot(*watched, locks=True)
             config = None
             if version == 5:
                 main = _main_dnf5(reader)
@@ -3182,12 +3196,12 @@ def _consistent_read(reader, version, osr, pending=False):
                 return fallback
             raise
         main = state.config.main
-        middle = _snapshot(*watched)
+        middle = _snapshot(*watched, locks=True)
         if middle == before and _watched(version, main) == watched:
             if not pending:
                 return state
             state.pending = read_pending(reader, version, state)
-            if _snapshot(*watched) == middle:
+            if _snapshot(*watched, locks=True) == middle:
                 return state
             state.pending = _Pending()
             fallback = state

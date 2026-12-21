@@ -329,10 +329,12 @@ def test_the_derived_scenarios_hold_only_what_differs():
 
 
 def _moving(*values):
-    """A _snapshot answering values in turn."""
+    """A _snapshot answering values in turn; every call takes the version
+    lock's files (p2 outside-voice#3)."""
     answers = list(values)
 
-    def snapshot(*_paths):
+    def snapshot(*_paths, locks=False):
+        assert locks is True
         return answers.pop(0)
 
     return snapshot, answers
