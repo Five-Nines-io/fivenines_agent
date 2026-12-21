@@ -2689,14 +2689,22 @@ def _newest_installed(versions):
     return max(versions, key=lambda v: (v[1], v[0]))[0]
 
 
+def _dnf_evr(evr):
+    """An installed evr as dnf spells it. rpm's query prints `0:` for a
+    package whose Epoch tag is 0, which libsolv (every read step 2 compares
+    it with) leaves out; rpm orders the two alike. Step 1 keeps rpm's
+    spelling."""
+    return evr[2:] if evr.startswith("0:") else evr
+
+
 def _installed(packages):
     """{(name, arch): [(evr, installtime)]} of rpm -qa, gpg-pubkey left
-    out."""
+    out, each evr as dnf spells it."""
     table = {}
     for name, arch, evr, installtime in packages:
         if name == GPG_PUBKEY:
             continue
-        table.setdefault((name, arch), []).append((evr, installtime))
+        table.setdefault((name, arch), []).append((_dnf_evr(evr), installtime))
     return table
 
 

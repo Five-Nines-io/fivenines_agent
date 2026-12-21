@@ -393,6 +393,34 @@ def test_newest_installed_ties_take_the_larger_string():
     assert dnf_state._newest_installed([("1-1", 5), ("2-1", 5)]) == "2-1"
 
 
+def test_an_explicit_epoch_0_reads_as_dnf_spells_it(root):
+    """F4 (p1 red-team#1/2#2): rpm prints `0:` for a package whose Epoch tag
+    is 0, which dnf's reads leave out; step 2 compares and ships dnf's
+    spelling, so such a package listed as extra has no candidate."""
+    packages = [
+        ("zero", "noarch", "0:1.0-1", 10),
+        ("up", "noarch", "0:1.0-1", 10),
+        ("two", "noarch", "0:1.0-1", 10),
+        ("two", "noarch", "0:1.1-1", 20),
+        ("kept", "noarch", "2:1.0-1", 10),
+    ]
+    check_update = "\nup.noarch      1.1-1      r\n"
+    extras = "Extra Packages\nzero.noarch  1.0-1  @System\n"
+    answers = dnf4_answers(upgrade=(100, check_update, ""), extras=(0, extras, ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(packages))
+    row = pending.upgrade["install"][0]
+    assert (row["name"], row["from"], row["to"]) == ("up", "1.0-1", "1.1-1")
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["zero"]["installed"] == "1.0-1"
+    assert rows["zero"]["candidate"] is None
+    assert rows["zero"]["no_repository"] is True
+    assert rows["two"]["installed"] == "1.1-1"
+    assert rows["two"]["installed_all"] == ["1.0-1", "1.1-1"]
+    # Any other epoch is dnf's own spelling too.
+    assert rows["kept"]["installed"] == "2:1.0-1"
+    assert rows["kept"]["candidate"] == "2:1.0-1"
+
+
 # --- read_pending (dnf 4) -----------------------------------------------------
 
 
