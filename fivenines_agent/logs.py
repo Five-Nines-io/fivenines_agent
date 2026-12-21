@@ -194,11 +194,16 @@ _REDACTIONS = [
     # at every offset of a long token (quadratic); with it, only at word
     # starts. The user may be empty (`redis://:pass@host`).
     (re.compile(r"\b(\w+://[^:@\s/]*:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
+    # A JWT, also glued to what precedes it (`id_token_eyJ...`): started
+    # where its run starts, once a lookahead (one scan of the run) has seen
+    # the two dots, so the first `eyJ` in the run reaches them; group 1 keeps
+    # what precedes it.
     (
         re.compile(
-            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+            r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-])"
+            r"([A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
         ),
-        "[REDACTED_JWT]",
+        r"\1[REDACTED_JWT]",
     ),
     # RFC 6750's b64token, its `=` padding included.
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-]+=*"), "Bearer [REDACTED]"),

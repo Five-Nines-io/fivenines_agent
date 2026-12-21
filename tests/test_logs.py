@@ -1018,6 +1018,8 @@ def test_redact_masks_a_secret_the_long_run_rule_would_reach_first(text):
         "a%" * 50000,
         "-eyJ" * 25000,
         "eyJ" + "a." * 50000,
+        "-eyJ" * 25000 + ".a",
+        "-eyJ" * 12500 + "." + "a-eyJ" * 10000 + ".",
         "x://u:" + "p:" * 50000,
         "a://" * 25000,
         "bearer +" * 12500,
@@ -1033,3 +1035,20 @@ def test_redact_reads_100k_of_any_run_in_linear_time(text):
     start = time_module.monotonic()
     redact(text)
     assert time_module.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("abceyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_123", "abc[REDACTED_JWT]"),
+        (
+            "id_token_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_123",
+            "id_token_[REDACTED_JWT]",
+        ),
+        ("x eyJ.eyJa.b.c", "x eyJ.[REDACTED_JWT]"),
+        ("a-eyJ.b eyJa.b", "a-eyJ.b eyJa.b"),
+    ],
+)
+def test_redact_masks_a_jwt_glued_to_what_precedes_it(text, shown):
+    assert redact(text) == shown
+    assert logs.redact_tracked(text)[0] == shown
