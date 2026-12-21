@@ -1102,23 +1102,58 @@ def test_run_step2_logs_a_failure_once(monkeypatch):
     reader.answers["x"] = (0, "out", "")
     answer = dnf_state._run_step2(reader, ["x"], "label")
     assert (answer.stdout, answer.stderr) == ("out", False)
+    # An answer is not a read: the failure is forgotten once it parsed.
+    assert "label" in dnf_state._pending_failures
+    dnf_state._parsed("label", [])
     assert "label" not in dnf_state._pending_failures
     reader.answers["x"] = (1, "", "")
     dnf_state._run_step2(reader, ["x"], "label")
     assert lines[-1][1] == "error"
-    # The quiet answer, and its success clearing the register too.
+    # The quiet answer.
     reader.answers["x"] = (1, "", " nothing \n")
     answer = dnf_state._run_step2(reader, ["x"], "label", quiet=(1, "nothing"))
     assert (answer.stdout, answer.stderr) == ("", False)
-    assert "label" not in dnf_state._pending_failures
 
 
-def test_parse_failure_logs_once(monkeypatch):
+def test_parsed_logs_once(monkeypatch):
     lines = []
     monkeypatch.setattr(dnf_state, "log", lambda m, level: lines.append(level))
-    dnf_state._parse_failure("x")
-    dnf_state._parse_failure("x")
+    dnf_state._parsed("x", None)
+    dnf_state._parsed("x", None)
     assert lines == ["error", "debug"]
+    dnf_state._parsed("x", {})
+    dnf_state._parsed("x", None)
+    assert lines == ["error", "debug", "error"]
+
+
+@pytest.mark.parametrize(
+    "version, read, garbage",
+    [
+        (4, "upgrade", (100, "a.noarch 1\n", "")),
+        (4, "advisories", (0, "garbage\n", "")),
+        (4, "extras", (0, "Extra Packages\nx\n", "")),
+        (5, "obsoletes", (0, "[]", "")),
+    ],
+)
+def test_a_parse_failure_repeated_logs_at_debug(
+    root, monkeypatch, version, read, garbage
+):
+    """p2 outside-voice#8: a command that answers on both reads with output
+    that does not parse logs at error once, then at debug."""
+    lines = []
+    monkeypatch.setattr(dnf_state, "log", lambda m, level: lines.append((m, level)))
+    if version == 4:
+        answers, s = dnf4_answers(**{read: garbage}), state(PACKAGES)
+    else:
+        answers, s = dnf5_answers(**{read: garbage}), dnf5_state(root)
+    for _ in range(2):
+        dnf_state.read_pending(Reader(answers), version, s)
+    mine = [
+        level
+        for m, level in lines
+        if m == f"dnf_state: {read} not read: output not understood"
+    ]
+    assert mine == ["error", "debug"]
 
 
 def test_step2_commands_have_their_own_stall_slot(monkeypatch):

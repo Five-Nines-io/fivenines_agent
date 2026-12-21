@@ -2448,17 +2448,16 @@ class _Step2:
 def _run_step2(reader, argv, label, codes=(0,), quiet=None):
     """A step 2 command's _Step2. codes: the exit statuses that answer;
     quiet: (status, stderr) that answers with nothing (dnf 4's `list
-    --extras` with no extra package). Logged once at error per failure."""
+    --extras` with no extra package). Logged once at error per failure;
+    the failure is forgotten only once the output parsed (_parsed)."""
     try:
         rc, out, err = reader.run(argv, pending=True)
     except DnfStateError as e:
         detail = e.reason
     else:
         if rc in codes:
-            _pending_failures.pop(label, None)
             return _Step2(out, bool(err.strip()))
         if quiet is not None and (rc, err.strip()) == quiet:
-            _pending_failures.pop(label, None)
             return _Step2("")
         detail = f"exit status {rc}"
     message = f"dnf_state: {label} not read: {detail}"
@@ -2913,8 +2912,7 @@ def _read_upgrades(reader, version, argv, label):
     else:
         parsed = parse_check_update(answer.stdout)
         rows, obsoleting = parsed if parsed is not None else (None, frozenset())
-    if rows is None:
-        _parse_failure(label)
+    _parsed(label, rows)
     return rows, obsoleting, answer.stderr
 
 
@@ -2925,8 +2923,7 @@ def _read_obsoletes(reader, argv, label):
     if answer.stdout is None:
         return None, False
     found = parse_obsoletes_dnf5(answer.stdout)
-    if found is None:
-        _parse_failure(label)
+    _parsed(label, found)
     return found, answer.stderr
 
 
@@ -2937,13 +2934,19 @@ def _read_advisories(reader, version, argv, label):
         return None, False
     parse = parse_advisories_dnf5 if version == 5 else parse_updateinfo
     parsed = parse(answer.stdout)
+    _parsed(label, parsed)
     if parsed is None:
-        _parse_failure(label)
         return None, answer.stderr
     return _by_package(parsed), answer.stderr
 
 
-def _parse_failure(label):
+def _parsed(label, parsed):
+    """After a step 2 command answered: its failure forgotten when its output
+    parsed (parsed not None), else logged once at error, then at debug while
+    it repeats."""
+    if parsed is not None:
+        _pending_failures.pop(label, None)
+        return
     message = f"dnf_state: {label} not read: output not understood"
     repeated = _pending_failures.get(label) == message
     _pending_failures[label] = message
@@ -3011,8 +3014,7 @@ def read_pending(reader, version, state):
     if extras_answer.stdout is not None:
         parse = parse_extras_dnf5 if version == 5 else parse_extras_dnf4
         extras = parse(extras_answer.stdout)
-        if extras is None:
-            _parse_failure("extras")
+        _parsed("extras", extras)
 
     upgrade = None
     if rows is not None and installed is not None:
