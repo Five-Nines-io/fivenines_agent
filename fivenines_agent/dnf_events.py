@@ -1029,12 +1029,16 @@ class Dnf5History(_EventLog):
         packages, changed = detail
         if status == "Ok":
             return transaction_events(start, packages)
-        if not changed:
+        if status != "Error" or not changed:
             return []
         rows, taken_at = self._installed.get(run)
-        if rows is None or taken_at is None or int(taken_at) <= end:
-            # No rpm read, or one taken before the transaction ended: it is
-            # judged on a later read (precision 1).
+        if rows is None:
+            # rpm cannot be read: unknown (null, logged), never a silent
+            # hold that would keep every later transaction unsent.
+            raise Unreadable("rpm_unreadable")
+        if taken_at is None or int(taken_at) <= end:
+            # An rpm read taken before the transaction ended: it is judged
+            # on a later read (precision 1).
             raise _Hold()
         return transaction_events(start, packages, _proven(rows, start, end))
 

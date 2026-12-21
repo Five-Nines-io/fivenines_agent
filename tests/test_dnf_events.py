@@ -1480,15 +1480,55 @@ def test_without_step_1s_rpm_read_step_3_runs_its_own_only_when_needed():
     ]
 
 
-def test_an_rpm_read_that_fails_holds_the_error_transaction():
-    history = History(tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error"))
+def test_an_rpm_read_that_fails_makes_the_events_null():
+    """F9 (p1/red-team#1/2#2): rpm cannot be read for an Error transaction
+    whose rpmdb changed: the events read null (unknown, logged once), never
+    [] with the cursor silently held, which kept every later transaction
+    unsent."""
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error"),
+        tx(2, NOW - 800, ("Install", "b-0:1-1.noarch")),
+    )
     reader = dnf5()
-    events, _ = reader.read(NOW, history)
-    assert events == [] and reader.pending is None
-    bad = dnf_events.Installed()
-    with mock.patch.object(dnf_state, "parse_rpm_qa", return_value=None):
-        history.rpm = [("a", "noarch", "1-1", NOW - 900)]
-        assert reader.read(NOW, history, bad) == ([], False)
+    with mock.patch.object(dnf_events, "log") as log:
+        assert reader.read(NOW, history) == (None, False)
+        assert reader.pending is None
+        assert log.call_args[0] == (
+            "dnf_events: dnf5 history not read: rpm_unreadable",
+            "error",
+        )
+        bad = dnf_events.Installed()
+        with mock.patch.object(dnf_state, "parse_rpm_qa", return_value=None):
+            history.rpm = [("a", "noarch", "1-1", NOW - 900)]
+            assert reader.read(NOW, history, bad) == (None, False)
+        assert log.call_args[0][1] == "debug"
+    with mock.patch.object(dnf_state, "_now", return_value=NOW):
+        events, _ = reader.read(NOW, history, dnf_events.Installed())
+    assert [e["name"] for e in events] == ["a", "b"]
+
+
+def test_an_rpm_read_taken_before_the_end_holds_the_error_transaction():
+    history = History(tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Error"))
+    rows = [("a", "noarch", "1-1", NOW - 900)]
+    reader = dnf5()
+    assert reader.read(NOW, history, dnf_events.Installed(rows, NOW - 900)) == (
+        [],
+        False,
+    )
+    assert reader.pending is None
+
+
+def test_a_finished_status_other_than_ok_or_error_gives_nothing():
+    """F10: only an Error transaction is judged under F3."""
+    history = History(
+        tx(1, NOW - 900, ("Install", "a-0:1-1.noarch"), status="Aborted"),
+        rpm=[("a", "noarch", "1-1", NOW - 900)],
+    )
+    reader = dnf5()
+    with mock.patch.object(dnf_state, "_now", return_value=NOW):
+        assert reader.read(NOW, history, dnf_events.Installed()) == ([], False)
+    assert reader.pending["id"] == 1
+    assert [c for c in history.calls if c[0] == "rpm"] == []
 
 
 def test_dnf5_cursor_resume_rebuild_and_backfill(tmp_path):
