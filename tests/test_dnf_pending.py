@@ -1269,3 +1269,67 @@ def test_an_unknown_extras_row_has_no_candidate_even_when_offered():
     policy = dnf_state._policy(installed, rows, True, extras, False, True, [])
     assert policy["rows"][0]["candidate"] == "2.0-1"
     assert policy["rows"][0]["no_repository"] is True
+
+
+# p3 outside-voice#2 (targeted#1/2#1 folded, red-team#1/2#1): exit 100 is
+# dnf's "updates exist", read only with an upgrade row or an obsoleting line.
+
+OBSOLETING_ONLY = "\nObsoleting Packages\nn.x 1 r\n    o.x 1 @System\n"
+
+
+def test_dnf4_exit_100_with_nothing_read_fails_the_section(root):
+    dnf_state._pending_failures.clear()
+    for out in ("", "\n"):
+        answers = dnf4_answers(upgrade=(100, out, ""))
+        pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
+        assert pending.upgrade is None
+        rows = {r["name"]: r for r in pending.policy["rows"]}
+        assert all(r["candidate"] is None for r in rows.values())
+    assert dnf_state._pending_failures["upgrade"] == (
+        "dnf_state: upgrade not read: exit status 100 with no upgrade read"
+    )
+    # An obsoleting line alone is an answer: the section reads, incomplete.
+    answers = dnf4_answers(upgrade=(100, OBSOLETING_ONLY, ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
+    assert pending.upgrade["install"] == [] and pending.upgrade["complete"] is False
+    assert "upgrade" not in dnf_state._pending_failures
+    # Exit 0 with nothing is "nothing to upgrade", as before.
+    pending = dnf_state.read_pending(
+        Reader(dnf4_answers(upgrade=(0, "", ""))), 4, state(PACKAGES)
+    )
+    assert pending.upgrade["install"] == [] and pending.upgrade["complete"] is True
+
+
+def test_dnf4_lifted_exit_100_with_nothing_read_is_unknown(root):
+    locked(root)
+    answers = dnf4_answers(upgrade_lifted=(100, "", ""))
+    pending = dnf_state.read_pending(Reader(answers), 4, state(PACKAGES))
+    assert pending.upgrade["excluded"] is None
+    assert [r["name"] for r in pending.upgrade["install"]] == ["a", "b"]
+
+
+def test_dnf5_check_upgrade_exit_100_reads_only_with_an_upgrade(root):
+    a = dnf5_answers()
+    upgrades = a[argvs(5, CACHE5)["upgrade"]][1]
+    pending = dnf_state.read_pending(
+        Reader(dnf5_answers(upgrade=(100, upgrades, ""))), 5, dnf5_state(root)
+    )
+    assert [r["name"] for r in pending.upgrade["install"]] == ["a"]
+    for out in ("{}", '{"upgrades":[]}'):
+        pending = dnf_state.read_pending(
+            Reader(dnf5_answers(upgrade=(100, out, ""))), 5, dnf5_state(root)
+        )
+        assert pending.upgrade is None
+        pending = dnf_state.read_pending(
+            Reader(dnf5_answers(upgrade=(0, out, ""))), 5, dnf5_state(root)
+        )
+        assert pending.upgrade["install"] == []
+    pending = dnf_state.read_pending(
+        Reader(dnf5_answers(upgrade=(1, upgrades, ""))), 5, dnf5_state(root)
+    )
+    assert pending.upgrade is None
+    # The lifted read under the same rule: exit 100 naming nothing is unknown.
+    pending = dnf_state.read_pending(
+        Reader(dnf5_answers(upgrade_lifted=(100, "{}", ""))), 5, dnf5_state(root)
+    )
+    assert pending.upgrade["excluded"] is None

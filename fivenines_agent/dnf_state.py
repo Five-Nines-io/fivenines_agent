@@ -2447,9 +2447,10 @@ class _Step2:
     and whether it wrote on stderr (no step 2 read of any probed dnf does:
     a line there makes its section incomplete)."""
 
-    def __init__(self, stdout, stderr=False):
+    def __init__(self, stdout, stderr=False, status=0):
         self.stdout = stdout
         self.stderr = stderr
+        self.status = status
 
 
 def _run_step2(reader, argv, label, codes=(0,), quiet=None):
@@ -2463,7 +2464,7 @@ def _run_step2(reader, argv, label, codes=(0,), quiet=None):
         detail = e.reason
     else:
         if rc in codes:
-            return _Step2(out, bool(err.strip()))
+            return _Step2(out, bool(err.strip()), rc)
         if quiet is not None and (rc, err.strip()) == quiet:
             return _Step2("")
         detail = f"exit status {rc}"
@@ -2910,9 +2911,10 @@ def _step2_argvs(version, cache_dir, versionlock_plugin=True):
 
 def _read_upgrades(reader, version, argv, label):
     """(rows, obsoleting, stderr) of a check-update read; rows None when it
-    failed."""
-    codes = (0,) if version == 5 else (0, 100)
-    answer = _run_step2(reader, argv, label, codes)
+    failed. Exit 100 is dnf's "updates exist": read only when it lists an
+    upgrade row or an obsoleting line, else failed, never "nothing to
+    upgrade" (dnf5 answers 0 on 5.4; an older one may answer 100)."""
+    answer = _run_step2(reader, argv, label, (0, 100))
     if answer.stdout is None:
         return None, frozenset(), False
     if version == 5:
@@ -2920,6 +2922,9 @@ def _read_upgrades(reader, version, argv, label):
     else:
         parsed = parse_check_update(answer.stdout)
         rows, obsoleting = parsed if parsed is not None else (None, frozenset())
+    if rows is not None and answer.status == 100 and not rows and not obsoleting:
+        _parsed(label, None, "exit status 100 with no upgrade read")
+        return None, frozenset(), answer.stderr
     _parsed(label, rows)
     return rows, obsoleting, answer.stderr
 
@@ -2948,14 +2953,14 @@ def _read_advisories(reader, version, argv, label):
     return _by_package(parsed), answer.stderr
 
 
-def _parsed(label, parsed):
+def _parsed(label, parsed, detail="output not understood"):
     """After a step 2 command answered: its failure forgotten when its output
-    parsed (parsed not None), else logged once at error, then at debug while
-    it repeats."""
+    parsed (parsed not None), else logged (detail) once at error, then at
+    debug while it repeats."""
     if parsed is not None:
         _pending_failures.pop(label, None)
         return
-    message = f"dnf_state: {label} not read: output not understood"
+    message = f"dnf_state: {label} not read: {detail}"
     repeated = _pending_failures.get(label) == message
     _pending_failures[label] = message
     log(message, "debug" if repeated else "error")
