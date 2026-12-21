@@ -5,6 +5,7 @@ _capture_entries mocks subprocess.run; build_capture_bundle injects the entries
 seam. No real journald is touched.
 """
 
+import base64
 import json
 import re
 from unittest.mock import MagicMock, patch
@@ -900,7 +901,7 @@ def _previous_redact(text):
     """redact() as it was before quoted keys were read: every rule but the
     quoted one, which is the last and the only one added."""
     rules = logs._REDACTIONS[:-1]
-    assert logs._REDACTIONS[-1][0].pattern.startswith(r"(?i)\b(?=(")
+    assert logs._REDACTIONS[-1][0].pattern.startswith(r"(?i)(?<=[{,\s\\][\"'])(?=(")
     for pattern, replacement in rules:
         text = pattern.sub(replacement, text)
     return text
@@ -977,3 +978,158 @@ def test_redact_never_shows_a_word_the_previous_rules_masked():
             if text.count(word) != 1 or word in before or word.lower() in ("x", "msg"):
                 continue
             assert word not in after.replace(word + "=[REDACTED]", ""), text
+
+
+_PW = "Qm7" + "wXk2z"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The long-run rule took `//` and the user before the connection
+        # string rule could read them.
+        "postgres://" + "u" * 36 + ":" + _PW + "@db",
+        "x" * 200 + " postgres://" + "u" * 40 + ":" + _PW + "@db:5432/app",
+        "x" * 40 + "postgres://u:" + _PW + "@db",
+        "redis://:" + _PW + "@cache:6379",
+        # ... a label glued to a path, with its `=`.
+        "config/production/database/main/password=" + _PW,
+        "a" * 40 + "/token: " + _PW,
+        # ... a token's first 38 characters.
+        "Authorization: Bearer " + "a" * 40 + "-" + _PW,
+        "Authorization: Bearer abc+" + _PW + "/x==",
+        "Authorization: Bearer Bearer sk_" + _PW,
+        "Bearer +Bearer " + _PW,
+        # ... a password holding a `/` inside a long run.
+        "postgres://user:" + "a" * 20 + "/" + "b" * 20 + "_" + _PW + "@db",
+        # ... the header of a JWT carrying a kid.
+        "jwt eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFiYzEyMyJ9"
+        ".eyJzdWIiOiIxMjM0In0.Sfl" + _PW + "_MeJf36POk6yJV-adQssw5c",
+    ],
+    ids=lambda text: text[-24:],
+)
+def test_redact_masks_a_secret_the_long_run_rule_would_reach_first(text):
+    out = redact(text)
+    assert _PW not in out
+    assert "REDACTED" in out
+    assert logs.redact_tracked(text)[0] == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a." * 50000 + "@",
+        "a_" * 50000,
+        "a%" * 50000,
+        "-eyJ" * 25000,
+        "eyJ" + "a." * 50000,
+        "-eyJ" * 25000 + ".a",
+        "-eyJ" * 12500 + "." + "a-eyJ" * 10000 + ".",
+        "x://u:" + "p:" * 50000,
+        "a-" * 50000 + "password",
+        '{"x_token":' * 9000,
+        "x://u:" + "a@" * 50000,
+        "basic " * 16000,
+        "Basic " + "A" * 100000 + "!",
+        "a://" * 25000,
+        "bearer +" * 12500,
+    ],
+    ids=lambda text: text[:8],
+)
+def test_redact_reads_100k_of_any_run_in_linear_time(text):
+    """Runs the long-run rule does not collapse (a dot, an underscore, a
+    percent sign or a dash breaks it): each rule starts only where its run
+    starts. The email and JWT rules took 6 to 8 s on each of these."""
+    import time as time_module
+
+    start = time_module.monotonic()
+    redact(text)
+    assert time_module.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("abceyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_123", "abc[REDACTED_JWT]"),
+        (
+            "id_token_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_123",
+            "id_token_[REDACTED_JWT]",
+        ),
+        ("x eyJ.eyJa.b.c", "x eyJ.[REDACTED_JWT]"),
+        ("a-eyJ.b eyJa.b", "a-eyJ.b eyJa.b"),
+    ],
+)
+def test_redact_masks_a_jwt_glued_to_what_precedes_it(text, shown):
+    assert redact(text) == shown
+    assert logs.redact_tracked(text)[0] == shown
+
+
+_BASIC = base64.b64encode(("alice:" + _PW).encode()).decode()
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ("Authorization: Basic " + _BASIC, _BASIC),
+        ("Proxy-Authorization: Basic " + _BASIC, _BASIC),
+        ("Proxy-Authorization: NTLM TlRMTVNTUAAB" + _PW, _PW),
+        ("upstream sent Basic " + _BASIC + " for alice", _BASIC),
+        ("access_token=" + _PW, _PW),
+        ("refresh_token: " + _PW, _PW),
+        ("client_secret=" + _PW, _PW),
+        ("x-api-key: " + _PW, _PW),
+        ("AWS_SECRET_ACCESS_KEY=" + _PW, _PW),
+        ("MYSQL_ROOT_PASSWORD=" + _PW, _PW),
+        ("db.password=" + _PW, _PW),
+        ("secret_key=" + _PW, _PW),
+        ('{"access_token":"' + _PW + '","token_type":"bearer"}', _PW),
+        ("{'client_secret': '" + _PW + "'}", _PW),
+        ('{"msg":"{\\"refresh_token\\":\\"' + _PW + '\\"}"}', _PW),
+        # A connection string's password holding a raw `@`: the last `@`
+        # before the host ends it.
+        ("postgres://u:" + "p" + "@" + _PW + "@db:5432/app", _PW),
+        ("postgres://u:" + _PW + "@x@db", _PW),
+        # A label after the scheme is the generic rule's (logfmt).
+        ("method=GET authorization=basic password=" + _PW + " user=bob", _PW),
+        ("Authorization: Negotiate token=" + _PW, _PW),
+        ("Authorization: Bearer password=" + _PW, _PW),
+        ("Authorization: Bearer " + _PW + "-token=", _PW),
+        ("Authorization: Bearer " + _PW + '_pwd="', _PW),
+        ("authorization=basic key=AQBdUIBdAAAAABAA9kq8f2" + _PW, _PW),
+        ("Authorization: Bearer " + _PW + "-key=x7Yz", _PW),
+        ("Authorization: Bearer key" + _PW, _PW),
+        # A doubled scheme word is no token.
+        ("auth=basic Basic " + _BASIC, _BASIC),
+        ("Authorization: Basic Basic " + _BASIC, _BASIC),
+    ],
+    ids=lambda value: value[:24],
+)
+def test_redact_masks_basic_credentials_prefixed_labels_and_a_raw_at(text, secret):
+    out = redact(text)
+    assert secret not in out
+    assert "REDACTED" in out
+    assert logs.redact_tracked(text)[0] == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "basic auth failed for alice",
+        "Basic Authentication required",
+        "basic realm=x",
+        "Basic " + base64.b64encode(b"no colon here").decode(),
+        "Basic " + base64.b64encode(b"a:\x01b").decode(),
+        "Basic " + base64.b64encode(b"\xff:\xfe").decode(),
+        "Plan: Basic Only",
+        "status: basic Ok",
+        "Basic " + base64.b64encode(b"alice:").decode(),
+        "token_type=bearer",
+        "max_tokens=100",
+        "sort_key=name",
+        "https://host:8080/users/@me",
+        '["access_token", "refresh_token"]',
+    ],
+)
+def test_redact_leaves_words_that_are_no_credentials(text):
+    assert redact(text) == text
+    assert logs.redact_tracked(text) == (text, set())

@@ -1,5 +1,7 @@
 """Tests for optional systemd-watchdog support in agent.run()."""
 
+import gzip
+import json
 import sys
 import time
 from unittest.mock import MagicMock, patch
@@ -214,6 +216,56 @@ def test_run_survives_unserializable_payload(mock_ps, mock_cm, mock_dr, mock_sis
 
     payload_calls = [c for c in agent.queue.put.call_args_list if c.args[0] is not None]
     assert payload_calls == []  # tick dropped, nothing enqueued
+
+
+@patch("fivenines_agent.agent.systemd_inventory_sync", return_value=True)
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+@patch("fivenines_agent.agent.collect_metrics")
+@patch("fivenines_agent.agent.packages_sync")
+def test_run_queues_a_non_finite_value_as_null(mock_ps, mock_cm, mock_dr, mock_sis):
+    """#447: an inf or nan a collector returns goes as null, the rest of the
+    tick as read. json.dumps wrote them as Infinity/NaN, which the server's
+    strict parser refuses, so the whole tick was lost."""
+    # Value: protects=one non-finite reading costs that value, not every collector's tick; fails_when=the loop serializes with json.dumps' default allow_nan, or drops the tick; why_new=the encoder's own tests do not go through Agent.run's queue; seam=collect_metrics; no_claim=the synchronizer's send
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 60}
+    agent.synchronizer.get_config.return_value = agent.config
+    agent._systemd_force_resend = False
+    agent.permissions.get_reasons.return_value = {}
+
+    def collect(config, data, telemetry=None, permissions=None):
+        data["caddy"] = {"upstreams": [{"fails": float("inf"), "num_requests": 3}]}
+        data["cpu"] = {"percent": 12.5}
+
+    mock_cm.side_effect = collect
+
+    def stop_loop(_running_time):
+        agent_module.exit_event.set()
+
+    agent._wait_interval = stop_loop
+
+    original = agent_module.systemd_watchdog
+    try:
+        agent_module.systemd_watchdog = None
+        agent_module.exit_event.clear()
+        with pytest.raises(SystemExit) as exc_info:
+            agent.run()
+        assert exc_info.value.code == 0
+    finally:
+        agent_module.systemd_watchdog = original
+
+    (queued,) = [
+        c.args[0]
+        for c in agent.queue.put.call_args_list
+        if isinstance(c.args[0], QueuedPayload)
+    ]
+
+    def refuse(token):
+        raise AssertionError(f"not JSON: {token}")
+
+    sent = json.loads(gzip.decompress(queued.body), parse_constant=refuse)
+    assert sent["caddy"] == {"upstreams": [{"fails": None, "num_requests": 3}]}
+    assert sent["cpu"] == {"percent": 12.5}
 
 
 # --- the exit code after an unexpected error (#272) ---

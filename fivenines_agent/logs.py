@@ -19,6 +19,8 @@ formats); the digest default is the mitigation.
     bundle {capture_id (ack), unit, posture, truncated, redaction, digest, raw=None}
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -44,10 +46,31 @@ REDACTION_VERSION = 1
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
-# The labels of the generic secret assignment.
+# The labels of the generic secret assignment: the last component of a
+# label (`access_token`, `client_secret`, `x-api-key`, `db.password`); a bare
+# `key` only after a word that makes it one (`secret_key`, `private_key`).
 _CREDENTIAL_LABELS = (
-    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-    r"authorization"
+    r"password|passwd|pwd|secret|token|apikey|authorization|"
+    r"(?:api|access|secret|private|client)[_.-]?key"
+)
+# The components before that last one, each ended by `_`, `.` or `-`. Read
+# only from where a label's run starts (_LABEL_START): one split of a run, so
+# linear; from each component, every component after it would be rescanned.
+_LABEL_PREFIX = r"(?:[A-Za-z0-9]*[_.-])*"
+_LABEL_START = r"(?<![A-Za-z0-9_.-])"
+# What a scheme's credentials never are: another scheme word (a client's
+# doubled prefix) or a label with its assignment (logfmt's
+# `authorization=basic password=x`) with a value, which the generic rule
+# reads instead, or ceph's `key=` in the shape the cephx rule reads; a token
+# that only ends like one (`Ab3x9Kq-token=`, at the end of its line, or
+# `-key=x7Yz`) is still a token.
+_NOT_CREDENTIALS = (
+    r"(?!(?:basic|bearer|negotiate|ntlm)\b)(?!"
+    + _LABEL_PREFIX
+    + r"(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b\s*[=:]\s*\"?'?[^\s\"'])"
+    + r"(?!key\s*[=:]\s*[\"']?[A-Za-z0-9+/]{20,})"
 )
 # What may stand between a quoted key and its value: blanks (also the escaped
 # \t \n \r of a nested JSON document, lowercase, when no letter follows),
@@ -72,20 +95,21 @@ _KEY_CONTEXT = (
     )
     + ")"
 )
-# The lookahead first checks that an assignment follows the label, then the
-# first lookbehind the two characters every shape ends with, so the others
-# run only where both can match (a JSON list of quoted labels, `["pwd",
-# "pwd", ...]`, otherwise cost every lookbehind at each of them).
+# The lookahead first checks that an assignment follows the label, capturing
+# the label as group 1, then the first lookbehind the two characters every
+# shape ends with, so the others run only where both can match (a JSON list
+# of quoted labels, `["pwd", "pwd", ...]`, otherwise cost every lookbehind at
+# each of them); the label is then read again as the group it captured.
 _QUOTED_KEY = (
-    r"(?=(?:"
+    r"(?=("
+    + _LABEL_PREFIX
+    + r"(?:"
     + _CREDENTIAL_LABELS
-    + r")\b\\*[\"']"
+    + r"))\b\\*[\"']"
     + _BLANKS
     + r"[=:])(?<=[{,\s\\][\"'])"
     + _KEY_CONTEXT
-    + r"(?:"
-    + _CREDENTIAL_LABELS
-    + r")\b\\*[\"']"
+    + r"\1\\*[\"']"
     + _BLANKS
     + "[=:]"
     + _BLANKS
@@ -176,38 +200,122 @@ def _escaped_value(quote, run, other=""):
     )
 
 
+# password inside a connection string scheme://[user]:pass@host (read twice,
+# see _REDACTIONS)
+_CONNECTION_STRING = (
+    re.compile(r"\b(\w+://[^:@\s/]*:)[^\s/]+(@)"),
+    r"\1[REDACTED]\2",
+)
+
+
+def _basic_credentials(match):
+    """`Basic [REDACTED]` for a `Basic <token>` whose token decodes to
+    printable `user:password` text, neither side empty, else the match as it
+    is: `basic auth failed` or `Basic Authentication` decode to no such
+    text, and `Basic Only` or `Basic Ok` to a `:` with nothing before it."""
+    token = match.group(1)
+    try:
+        decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        text = decoded.decode("utf-8")
+    except (binascii.Error, ValueError):
+        return match.group(0)
+    user, colon, password = text.partition(":")
+    if colon and user and password and text.isprintable():
+        return "Basic [REDACTED]"
+    return match.group(0)
+
+
 # Best-effort secret/PII redaction. Order matters: structured secrets before the
 # generic key=value rule. Documented as best-effort - it WILL miss novel formats.
 _REDACTIONS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-    # Long opaque base64/hex run: PEM key bodies, API tokens, hashes, session
-    # blobs. SECOND on purpose, before every other pattern: several later
-    # rules backtrack quadratically on long unbroken alnum runs (measured:
-    # seconds of CPU on a 100KB token), and redact() runs on the
-    # watchdog-bounded collection loop -- collapsing every long run to a
-    # marker first bounds them all to short tokens. Cosmetic cost: a >=38-char
-    # JWT/AWS-key run reads [REDACTED_BLOB] instead of its specific marker;
-    # it is redacted either way. 38 (not 40): a cephx secret is 38 base64
-    # chars plus '==' padding and must not slip under the threshold.
-    (re.compile(r"[A-Za-z0-9+/]{38,}={0,2}"), "[REDACTED_BLOB]"),
-    (
-        re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
-        "[REDACTED_JWT]",
-    ),
-    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+"), "Bearer [REDACTED]"),
-    # password inside a connection string user:pass@host. The \b anchor is
-    # load-bearing: without it, `\w+://` re-tries the scheme match at every
-    # offset of a long token (quadratic); with it, only at word starts.
-    (re.compile(r"\b(\w+://[^:@\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
-    # generic secret assignment: key=value / key: value
+    # The rules up to the generic assignment run BEFORE the long-run rule
+    # below, which would otherwise take their labels or their start: a
+    # connection string's `//` and a user name of 36 characters or more, the
+    # header of a JWT carrying a `kid`, a token's first 38 characters before
+    # a `-` or `.`, a label glued to a path (`.../main/password=`), each
+    # leaving the rest of the secret shown. Each is linear on any text: it
+    # starts only where its run starts (a \b, or a lookbehind excluding its
+    # own class), so it never rescans a long run from inside it.
+    #
+    # password inside a connection string scheme://[user]:pass@host. The \b
+    # anchor is load-bearing: without it, `\w+://` re-tries the scheme match
+    # at every offset of a long token (quadratic); with it, only at word
+    # starts. The user may be empty (`redis://:pass@host`), and the password
+    # holds a raw `@`: it ends at the last `@` before a `/` or a blank.
+    _CONNECTION_STRING,
+    # A JWT, also glued to what precedes it (`id_token_eyJ...`): started
+    # where its run starts, once a lookahead (one scan of the run) has seen
+    # the two dots, so the first `eyJ` in the run reaches them; group 1 keeps
+    # what precedes it.
     (
         re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
-            r"access[_-]?key|authorization)\b\s*[=:]\s*\"?'?[^\s\"']+"
+            r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-])"
+            r"([A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+        ),
+        r"\1[REDACTED_JWT]",
+    ),
+    # RFC 6750's b64token, its `=` padding included; never a token started
+    # by `+` or `/` (`Bearer +Bearer x` would take `+Bearer`), nor what
+    # _NOT_CREDENTIALS refuses.
+    (
+        re.compile(
+            r"(?i)\bbearer\s+"
+            + _NOT_CREDENTIALS
+            + r"[A-Za-z0-9._~\-][A-Za-z0-9._~+/\-]*=*"
+        ),
+        "Bearer [REDACTED]",
+    ),
+    # The credentials of an Authorization or Proxy-Authorization header
+    # after their scheme, which the generic rule below would take alone.
+    (
+        re.compile(
+            r"(?i)\b((?:proxy-)?authorization\s*[=:]\s*)(basic|negotiate|ntlm)\s+"
+            + _NOT_CREDENTIALS
+            + r"[A-Za-z0-9._~+/\-]+=*"
+        ),
+        r"\1\2 [REDACTED]",
+    ),
+    # `Basic <token>` without its header (a proxy's log, curl -v), when the
+    # token decodes to `user:password` (_basic_credentials).
+    (
+        re.compile(
+            r"(?i)\bbasic\s+"
+            + _NOT_CREDENTIALS
+            + r"([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])"
+        ),
+        _basic_credentials,
+    ),
+    # generic secret assignment: key=value / key: value, the label read
+    # whole from where its run starts (`access_token`, `x-api-key`)
+    (
+        re.compile(
+            r"(?i)"
+            + _LABEL_START
+            + r"("
+            + _LABEL_PREFIX
+            + r"(?:"
+            + _CREDENTIAL_LABELS
+            + r"))\b\s*[=:]\s*\"?'?[^\s\"']+"
         ),
         r"\1=[REDACTED]",
     ),
+    # Long opaque base64/hex run: PEM key bodies, API tokens, hashes, session
+    # blobs. Before every rule below: they backtrack quadratically on long
+    # unbroken alnum runs (measured: seconds of CPU on a 100KB token), and
+    # redact() runs on the watchdog-bounded collection loop -- collapsing
+    # every long run to a marker first bounds them all to short tokens.
+    # Cosmetic cost: a >=38-char AWS-key run reads [REDACTED_BLOB] instead of
+    # its specific marker; it is redacted either way. 38 (not 40): a cephx
+    # secret is 38 base64 chars plus '==' padding and must not slip under the
+    # threshold.
+    (re.compile(r"[A-Za-z0-9+/]{38,}={0,2}"), "[REDACTED_BLOB]"),
+    # The connection-string rule again, on what the long-run rule left: a
+    # password holding a `/` stops the first reading at it, and once the
+    # long-run rule has taken the `/` with the run around it, the rest of the
+    # password reads up to its `@`.
+    _CONNECTION_STRING,
+    (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED_AWS_KEY]"),
     # cephx keyring material: `key = AQ...` / `key: AQ...`. A bare "key" label
     # is too common for the generic rule above, so this one additionally
     # requires a base64-looking value (>=20 chars) -- the shape ceph writes in
@@ -217,7 +325,12 @@ _REDACTIONS = [
         "key=[REDACTED]",
     ),
     (
-        re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+        # Started only where its local part starts: a run the long-run rule
+        # leaves (dots break it) is otherwise rescanned from each of its
+        # characters (6.5 s for 100 KB of `a.`).
+        re.compile(
+            r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+        ),
         "[REDACTED_EMAIL]",
     ),
     # Quoted keys, after every rule above, on what they left: it only adds
@@ -228,13 +341,11 @@ _REDACTIONS = [
     # a JSON number (`{"token":null}` keeps its null, and
     # `"token": 7@host.example` is the email rule's); a value opened with a
     # bare quote and not closed on its line is masked up to its first blank
-    # or quote only, as a bare key's is. The label is group 1, captured by a
-    # lookahead.
+    # or quote only, as a bare key's is. The label is group 1, captured by
+    # _QUOTED_KEY's lookahead.
     (
         re.compile(
-            r"(?i)\b(?=("
-            + _CREDENTIAL_LABELS
-            + r")\b)"
+            r"(?i)(?<=[{,\s\\][\"'])"
             + _QUOTED_KEY
             + r"(?:\[\s*)?(?:\"(?:"
             + _rest_of_value('"', "'")
@@ -294,18 +405,28 @@ def redact_tracked(text):
     previous ones left, but every character carries the position it came
     from in *text* (None for a marker's): a character a match consumes and
     its replacement does not carry over (through a \\1 or \\2 group
-    reference, the only escapes a replacement here holds) is dropped. The
-    rewritten text equals redact(text) (tested), so what is dropped is
+    reference, the only escapes a replacement here holds) is dropped; a
+    callable replacement returns the match as it is (nothing dropped) or a
+    literal (the whole match dropped). The rewritten text equals redact(text) (tested), so what is dropped is
     exactly what redact() hides."""
     origins = list(range(len(text)))
     dropped = set()
     for pattern, replacement in _REDACTIONS:
-        pieces = _GROUP_REFERENCE.split(replacement)
         out, out_origins, at = [], [], 0
         for match in pattern.finditer(text):
             begin = match.start()
             out.append(text[at:begin])
             out_origins.extend(origins[at:begin])
+            if callable(replacement):
+                literal = replacement(match)
+                at = match.end()
+                if literal == match.group(0):
+                    out.append(literal)
+                    out_origins.extend(origins[begin:at])
+                    continue
+                pieces = [literal]
+            else:
+                pieces = _GROUP_REFERENCE.split(replacement)
             kept = set()
             for index, piece in enumerate(pieces):
                 if not index % 2:
