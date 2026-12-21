@@ -238,7 +238,8 @@ ERROR_BODY_SCAN = 4096
 ERROR_BODY_READ_MAX = 65536
 
 
-# The keys redact()'s generic rule names (logs._REDACTIONS).
+# The keys redact()'s generic rule names (logs._REDACTIONS, which also reads
+# them as the last component of a longer label: access_token, x-api-key).
 _CREDENTIAL_LABELS = (
     r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
     r"authorization"
