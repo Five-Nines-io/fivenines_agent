@@ -1,0 +1,12 @@
+almalinux-release = 9.9-1.el9
+almalinux-release(x86-64) = 9.9-1.el9
+base-module(platform:el9)
+centos-release = 9.9-1.el9
+centos-release-eula
+config(almalinux-release) = 9.9-1.el9
+redhat-release = 9.9-1.el9
+redhat-release-eula
+system-release = 9.9-1.el9
+system-release(releasever) = 9
+system-release(releasever_major) = 9
+system-release(releasever_minor) = 9

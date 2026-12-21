@@ -921,3 +921,107 @@ def test_an_unreadable_os_release_under_yum_is_an_error_naming_yum(host, monkeyp
 
     monkeypatch.setattr(dnf_state, "detect", detect)
     assert w.message(config, True) is None
+
+
+def test_dnf_pending_appearing_on_a_dnf_host_reads_at_once(host):
+    """DNF.6's flip: `dnf_pending` added beside `dnf` wakes the worker once,
+    so the step 2 sections come at once; again, or withdrawn, moves
+    nothing."""
+    w = worker()
+    w.update({"dnf": True}, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    wakes = w._wakes
+    w.update({"dnf": True, "dnf_pending": True}, False)
+    assert w._wake.is_set() and w._next_run == 0.0 and w._wakes == wakes + 1
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"dnf": True, "dnf_pending": True}, False)
+    w.update({"dnf": True}, False)
+    assert not w._wake.is_set() and w._wakes == wakes + 1
+    # Both keys at once: one wake.
+    fresh = worker()
+    fresh.update({"dnf": True, "dnf_pending": True}, False)
+    assert fresh._wakes == 1
+
+
+@pytest.mark.parametrize(
+    "apt_get,found,yum",
+    [(True, ("dnf", 4), None), (False, YUM, ("yum", 3))],
+)
+def test_dnf_pending_on_a_host_dnf_does_not_read_moves_nothing(
+    host, apt_get, found, yum
+):
+    """An apt host or a yum host (Y46) never reads a pending list: the key
+    appearing wakes nothing."""
+    host.update(apt=apt_get, dnf=found, yum=yum)
+    w = worker()
+    config = {"apt": True, "dnf": True, "yum": True}
+    w.update(config, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    wakes = w._wakes
+    w.update(dict(config, dnf_pending=True), False)
+    assert not w._wake.is_set() and w._wakes == wakes
+
+
+def test_reader_options():
+    pending = {"dnf": True, "dnf_pending": True}
+    assert package_state._reader_options("dnf", pending) == {"pending": True}
+    assert package_state._reader_options("dnf", {"dnf": True}) == {}
+    assert package_state._reader_options("yum", pending) == {}
+
+
+def test_dry_run_reads_step_2_under_dnf_pending(host, monkeypatch):
+    host.update(apt=False)
+    seen = []
+
+    def collect(checks, version, check_budget, **options):
+        seen.append(options)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    package_state.dry_run_payload(True, {"dnf": True, "dnf_pending": True})
+    package_state.dry_run_payload(True, {"dnf": True})
+    assert seen == [{"pending": True}, {}]
+
+
+def test_the_agent_s_dry_run_config_asks_step_2():
+    from fivenines_agent import agent
+
+    assert agent._DRY_RUN_CONFIG["dnf_pending"] is True
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ({"dnf": True, "dnf_pending": True}, {"dnf": True}),
+        ({"dnf": True}, {"dnf": True, "dnf_pending": True}),
+    ],
+)
+def test_dnf_pending_changing_during_the_read_posts_nothing(
+    host, monkeypatch, before, after
+):
+    """p2 outside-voice#1: `dnf_pending` withdrawn (or given) while a dnf
+    read runs: the read answered another question, so nothing is posted
+    and the worker reads again at once."""
+    w = worker()
+    w.update(before, False)
+    w._wake.clear()
+    w._next_run = 1e12
+
+    def collect(checks, version, **options):
+        w.update(after, False)
+        w._wake.clear()
+        w._next_run = 1e12
+        return full()
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    wakes = w._wakes
+    assert w.message(before, True) is None
+    # (`dnf_pending` given also wakes through update: one wake or two.)
+    assert w._wake.is_set() and w._next_run == 0.0 and w._wakes > wakes
+    # The same keys throughout: the read is posted.
+    w.update(after, False)
+    monkeypatch.setattr(dnf_state, "collect", lambda checks, version, **o: full())
+    assert w.message(after, True)["hash"] == "h1"

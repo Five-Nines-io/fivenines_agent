@@ -1586,7 +1586,17 @@ The agent works without sudo, but these features will be unavailable (this is al
   credential, at most 64 repositories, 10 s each, following a redirect only
   to the same host over HTTPS) to tell whether its local copy is current.
   The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
-  too.
+  too. Once the dashboard asks for it, the same hourly read also lists the
+  updates dnf would install, each with the advisories that offer it
+  (`dnf -C check-update` and `dnf -C updateinfo list --updates`, or dnf5's
+  `check-upgrade`, `advisory list` and `list --obsoletes --json`), the
+  updates an exclude or a version lock holds back (the same reads with them
+  lifted, dnf5's `list --obsoletes --json` included, only where one is
+  set), and every installed package (`rpm -qa`) with those no enabled
+  repository offers (`dnf -C list --extras`): every installed package and
+  each update dnf offers or withholds, by name, architecture and version,
+  with a hash standing for each repository and each advisory's id, type and
+  severity; never a URL, a credential or a raw log line.
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the

@@ -1,0 +1,16 @@
+{
+  "extra_packages":[
+    {
+      "name":"fivenines-probe-extra",
+      "arch":"noarch",
+      "evr":"1.0-1",
+      "repository":"<unknown>"
+    },
+    {
+      "name":"fivenines-probe-locked",
+      "arch":"noarch",
+      "evr":"1.0-1",
+      "repository":"<unknown>"
+    }
+  ]
+}

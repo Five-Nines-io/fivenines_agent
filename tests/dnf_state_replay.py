@@ -25,8 +25,31 @@ CONTRACT_PATH = os.path.join(
 
 
 def load_inputs(name):
+    """A scenario's inputs. A derived scenario (DNF.5's synthetic edges)
+    names its `base` scenario and holds only what differs: its commands
+    replace or add to the base's, by exact argv; every other key replaces
+    the base's. The base's files are read from the base's own directory."""
     with open(os.path.join(FIXTURE_DIR, name, "inputs.json")) as f:
-        return json.load(f)
+        inputs = json.load(f)
+    if "base" not in inputs:
+        return inputs
+    merged = load_inputs(inputs["base"])
+    prefix = os.path.join("..", inputs["base"], "")
+    specs = (
+        list(merged["commands"].values())
+        + list(merged["files"].values())
+        + list(merged["http"].values())
+    )
+    for spec in specs:
+        for field in ("stdout_file", "from", "body_file"):
+            if field in spec:
+                spec[field] = prefix + spec[field]
+    for key, value in inputs.items():
+        if key == "commands":
+            merged["commands"].update(value)
+        elif key != "base":
+            merged[key] = value
+    return merged
 
 
 def load_contract():
@@ -136,6 +159,10 @@ def replayed(name, root, seen=None):
         dnf_state.time, "monotonic", return_value=1000.0
     ), mock.patch.object(
         dnf_state, "_json_support", None
+    ), mock.patch.object(
+        dnf_state,
+        "BODY_BUDGET_BYTES",
+        inputs.get("budget", dnf_state.BODY_BUDGET_BYTES),
     ):
         yield inputs
 
@@ -147,4 +174,5 @@ def collect(name, root, seen=None):
             dnf_state.RepositoryChecks(),
             inputs["version"],
             run_checks=inputs["checks_enabled"],
+            pending=inputs.get("pending", False),
         )

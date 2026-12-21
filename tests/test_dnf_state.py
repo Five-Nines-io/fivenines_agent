@@ -17,6 +17,7 @@ import types
 import pytest
 
 from fivenines_agent import apt_state, dnf_state
+from tests.dnf_state_replay import load_contract, replayed
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="dnf_state reads Red Hat-family hosts"
@@ -495,6 +496,65 @@ def test_ini(root):
     }
     put(root, "/etc/dnf/dnf.conf", "no section\n")
     assert dnf_state._ini("/etc/dnf/dnf.conf") is None
+
+
+# An option with no value followed by an indented continuation: Python
+# 3.10-3.12's RawConfigParser raises AttributeError on it, 3.13 a
+# configparser.Error (#451).
+CRASHING_INI = "[x]\nfoo\n  bar\n"
+
+
+def test_ini_reads_a_file_its_parser_crashes_on_as_unparseable(root, monkeypatch):
+    """#451: the AttributeError used to escape _ini and end the whole read."""
+    put(root, "/etc/x.repo", CRASHING_INI)
+    assert dnf_state._ini("/etc/x.repo") is None
+    assert (
+        dnf_state._subscription({"ID": "rhel"}, "/etc/x.repo")["plugin_enabled"] is None
+    )
+
+    class Crash:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def read_string(self, text):
+            raise AttributeError("'NoneType' object has no attribute 'append'")
+
+    # Whatever the Python, the issue's AttributeError.
+    monkeypatch.setattr(dnf_state.configparser, "RawConfigParser", Crash)
+    put(root, "/etc/y.repo", "[y]\nbaseurl=https://h/\n")
+    assert dnf_state._ini("/etc/y.repo") is None
+
+
+def test_a_repo_file_the_parser_crashes_on_leaves_the_read_whole(tmp_path):
+    """#451 through a recorded read: the file's repositories read with their
+    options unknown (excluded null, no certificate assumed), the rest of the
+    payload as recorded."""
+    expected = load_contract()["scenarios"]["rocky9"]["payload"]
+    with replayed("rocky9", tmp_path) as inputs:
+        path = os.path.join(str(tmp_path), "etc/yum.repos.d/aa-dup.repo")
+        with open(path, "a") as f:
+            f.write("foo\n  bar\n")
+        payload = dnf_state.collect(
+            dnf_state.RepositoryChecks(),
+            inputs["version"],
+            run_checks=inputs["checks_enabled"],
+        )
+    assert payload["status"] == "ok"
+    assert payload["excluded"] is None
+    rows = {r["id"]: r for r in payload["repositories"]}
+    recorded = {r["id"]: r for r in expected["repositories"]}
+    for repo_id in ("deadprobe", "nocacheprobe"):
+        assert rows[repo_id]["client_certificate"] is None
+        assert recorded[repo_id]["client_certificate"] is False
+    assert {
+        k: v
+        for k, v in payload.items()
+        if k not in ("hash", "excluded", "repositories")
+    } == {
+        k: v
+        for k, v in expected.items()
+        if k not in ("hash", "excluded", "repositories")
+    }
 
 
 def test_a_file_over_its_limit_is_unreadable_never_partial(root, monkeypatch):
@@ -1108,8 +1168,8 @@ def test_snapshot_sees_rpm_and_the_cache(root, monkeypatch):
     os.chmod(conf, 0o600)
     assert dnf_state._snapshot("/var/cache/dnf") != third
     monkeypatch.setattr(dnf_state, "SNAPSHOT_MAX_ENTRIES", 1)
-    assert (
-        len(dnf_state._snapshot("/var/cache/dnf")) == 2 * len(dnf_state.RPMDB_PATHS) + 2
+    assert len(dnf_state._snapshot("/var/cache/dnf")) == (
+        2 * len(dnf_state.RPMDB_PATHS) + 2
     )
 
 
@@ -1140,6 +1200,45 @@ def test_snapshot_sees_the_repository_configuration(root, monkeypatch):
     assert len(dnf_state._snapshot("/var/cache/dnf", dirs)) == (
         2 * len(dnf_state.RPMDB_PATHS) + 2
     )
+
+
+def test_snapshot_sees_the_version_lock(root):
+    """p2 outside-voice#3: a lock added during the read (dnf 4's conf, its
+    default list or the list it names, dnf5's versionlock.toml) moves the
+    snapshot, so step 2 never reads a lock its exclusions did not."""
+    assert dnf_state._lock_files() == [
+        dnf_state.VERSIONLOCK_CONF,
+        dnf_state.VERSIONLOCK_LIST,
+        dnf_state.VERSIONLOCK_TOML,
+    ]
+    before = dnf_state._snapshot("/var/cache/dnf", locks=True)
+    for path in (dnf_state.VERSIONLOCK_LIST, dnf_state.VERSIONLOCK_TOML):
+        put(root, path, b"x\n", mtime=10)
+        after = dnf_state._snapshot("/var/cache/dnf", locks=True)
+        assert after != before
+        before = after
+    put(
+        root, dnf_state.VERSIONLOCK_CONF, b"[main]\nlocklist=/etc/lock.list\n", mtime=10
+    )
+    assert dnf_state._lock_files()[-1] == "/etc/lock.list"
+    before = dnf_state._snapshot("/var/cache/dnf", locks=True)
+    put(root, "/etc/lock.list", b"held-0:1.0-1.*\n", mtime=10)
+    assert dnf_state._snapshot("/var/cache/dnf", locks=True) != before
+    # A conf naming the default list adds nothing; an unreadable one names
+    # none.
+    put(
+        root,
+        dnf_state.VERSIONLOCK_CONF,
+        b"[main]\nlocklist=%s\n" % dnf_state.VERSIONLOCK_LIST.encode(),
+        mtime=10,
+    )
+    assert len(dnf_state._lock_files()) == 3
+    # The yum reader's snapshot (the default) leaves them out.
+    plain = dnf_state._snapshot("/var/cache/dnf")
+    put(root, dnf_state.VERSIONLOCK_LIST, b"y\n", mtime=20)
+    assert dnf_state._snapshot("/var/cache/dnf") == plain
+    put(root, dnf_state.VERSIONLOCK_CONF, b"\x00not an ini [", mtime=10)
+    assert len(dnf_state._lock_files()) == 3
 
 
 def test_reposdirs():
@@ -1372,14 +1471,13 @@ def test_versionlock_behind_a_denied_directory_is_unknown(root, monkeypatch):
     "pattern",
     ["proxy_password=s3cret", "abcdefghij0123456789abcdefghij0123456789"],
 )
-def test_excluded_never_sends_a_configuration_line(root, monkeypatch, pattern):
+def test_excluded_never_sends_a_configuration_line(root, pattern):
     """An indented line after exclude= continues it (dnf.conf, a .repo):
     a pattern holding `=`, or one the log redaction would change, makes the
     list unknown, never sent and never shorter."""
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: [])
     config = dnf_state._Config({"exclude": "kernel*"}, {"a": {}}, {}, True)
     a = repo("a")
-    assert dnf_state._excluded(config, [a], {"a": "ka"}, 4)[0] == [
+    assert dnf_state._excluded(config, [a], {"a": "ka"}, 4, [])[0] == [
         {"pattern": "kernel*", "kind": "exclude", "key": None}
     ]
     for main, repos in (
@@ -1387,12 +1485,13 @@ def test_excluded_never_sends_a_configuration_line(root, monkeypatch, pattern):
         ({}, {"a": {"excludepkgs": "x " + pattern}}),
     ):
         config = dnf_state._Config(main, repos, {}, True)
-        assert dnf_state._excluded(config, [a], {"a": "ka"}, 4) == (None, False)
+        assert dnf_state._excluded(config, [a], {"a": "ka"}, 4, []) == (None, False)
     assert dnf_state._excluded(
         dnf_state._Config({}, {}, {}, True),
         [repo("a", excludes=[pattern])],
         {"a": "ka"},
         5,
+        [],
     ) == (None, False)
 
 
@@ -1421,8 +1520,7 @@ def test_excluded(root, monkeypatch):
         {},
         True,
     )
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["curl"])
-    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4)
+    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4, ["curl"])
     assert rows == [
         {"pattern": "curl", "kind": "exclude", "key": None},
         {"pattern": "expat*", "kind": "exclude", "key": None},
@@ -1431,28 +1529,30 @@ def test_excluded(root, monkeypatch):
         {"pattern": "curl", "kind": "versionlock", "key": None},
     ]
     assert truncated is False
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf5", lambda: [])
-    rows, _ = dnf_state._excluded(config, [a, b], keys, 5)
+    rows, _ = dnf_state._excluded(config, [a, b], keys, 5, [])
     assert {"pattern": "x*", "kind": "exclude", "key": "ka"} in rows
     assert all(r["key"] != "kb" for r in rows)
     monkeypatch.setattr(dnf_state, "MAX_EXCLUDED", 1)
-    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4)
+    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4, ["curl"])
     assert len(rows) == 1 and truncated is True
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: None)
-    assert dnf_state._excluded(config, [a], keys, 4) == (None, False)
+    assert dnf_state._excluded(config, [a], keys, 4, None) == (None, False)
     unreadable = dnf_state._Config({}, {}, {}, False)
-    assert dnf_state._excluded(unreadable, [a], keys, 4) == (None, False)
+    assert dnf_state._excluded(unreadable, [a], keys, 4, []) == (None, False)
     # dnf 4: a repository whose file could not be read has unknown excludes,
     # so the list is unknown, never shorter. dnf5 reads them from its listing.
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: [])
     a_unread = dnf_state._Config({}, {"b": {}}, {}, True)
-    assert dnf_state._excluded(a_unread, [a, b], keys, 4) == (None, False)
-    assert dnf_state._excluded(a_unread, [a, b], keys, 5)[0] is not None
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["\0"])
-    assert dnf_state._excluded(dnf_state._Config({}, {}, {}, True), [], {}, 4) == (
-        [],
-        False,
-    )
+    assert dnf_state._excluded(a_unread, [a, b], keys, 4, []) == (None, False)
+    assert dnf_state._excluded(a_unread, [a, b], keys, 5, [])[0] is not None
+    assert dnf_state._excluded(
+        dnf_state._Config({}, {}, {}, True), [], {}, 4, ["\0"]
+    ) == ([], False)
+
+
+def test_versionlock_reads_the_generation_s_list(root, monkeypatch):
+    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["four"])
+    monkeypatch.setattr(dnf_state, "_versionlock_dnf5", lambda: ["five"])
+    assert dnf_state._versionlock(4) == ["four"]
+    assert dnf_state._versionlock(5) == ["five"]
 
 
 # --- repo_errors (E14) --------------------------------------------------------
@@ -2550,6 +2650,27 @@ def test_fit_budget_keeps_the_most_severe_advisory():
     assert dnf_state._body_size(payload) <= budget
 
 
+def test_fit_budget_cuts_the_excluded_rows_advisories_too():
+    """p2 outside-voice#2: E30's one-advisory cut applies to every upgrade
+    row, the excluded list's included."""
+    payload = synthetic(rows=0, policy_rows=0)
+    payload["upgrade"]["excluded"] = synthetic(rows=20, policy_rows=0)["upgrade"][
+        "install"
+    ]
+    budget = dnf_state._body_size(payload) - 1
+    dnf_state.fit_budget(payload, budget)
+    excluded = payload["upgrade"]["excluded"]
+    assert all(len(r["advisories"]) == 1 for r in excluded)
+    assert excluded[0]["advisories"][0]["severity"] == "Critical"
+    assert payload["upgrade"]["truncated"]["advisories"] is True
+    assert dnf_state._body_size(payload) <= budget
+    # An excluded list that is null or not a list is left alone.
+    for value in (None, "junk"):
+        payload = {"upgrade": {"install": [], "excluded": value}}
+        dnf_state.fit_budget(payload, 1)
+        assert payload == {"upgrade": {"install": [], "excluded": value}}
+
+
 def test_survivor_does_not_depend_on_the_order():
     items = [
         advisory("B", "Important"),
@@ -2621,7 +2742,8 @@ def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     monkeypatch.setattr(
         dnf_state,
         "_snapshot",
-        lambda cache, dirs: watched.append((cache, dirs)) or next(snapshots),
+        lambda cache, dirs, locks: watched.append((cache, dirs, locks))
+        or next(snapshots),
     )
     monkeypatch.setattr(dnf_state, "_read_once", lambda *a: _Read({}))
     monkeypatch.setattr(dnf_state, "_ini", lambda path: None)
@@ -2630,6 +2752,7 @@ def test_consistent_read_retries_once_then_is_busy(monkeypatch):
     assert watched[0] == (
         dnf_state.DNF4_CACHE,
         dnf_state.DNF4_REPOSDIRS + dnf_state.DNF4_VARSDIRS,
+        True,
     )
     snapshots = iter([1, 2, 3, 4])
     with pytest.raises(dnf_state.DnfStateError) as e:
@@ -2664,7 +2787,8 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
     monkeypatch.setattr(
         dnf_state,
         "_snapshot",
-        lambda cache, dirs: events.append(("snapshot", cache)) or next(snapshots),
+        lambda cache, dirs, locks: events.append(("snapshot", cache, locks))
+        or next(snapshots),
     )
 
     def read_once(reader, version, osr, config):
@@ -2676,9 +2800,9 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
     reader = FakeReader({DUMP_MAIN: _main_dump(**default)})
     assert dnf_state._consistent_read(reader, 5, {}).config.main == default
     assert events == [
-        ("snapshot", "/var/cache/libdnf5"),
+        ("snapshot", "/var/cache/libdnf5", True),
         ("read", {}),
-        ("snapshot", "/var/cache/libdnf5"),
+        ("snapshot", "/var/cache/libdnf5", True),
     ]
     assert reader.calls.count(DUMP_MAIN) == 1
     # Another cache directory: the snapshots watch dnf5's own.
@@ -2689,10 +2813,10 @@ def test_consistent_read_dnf5_reads_its_configuration_between_the_snapshots(
         "system_cachedir": "/srv/c"
     }
     assert events == [
-        ("snapshot", "/var/cache/libdnf5"),
-        ("snapshot", "/srv/c"),
+        ("snapshot", "/var/cache/libdnf5", True),
+        ("snapshot", "/srv/c", True),
         ("read", {}),
-        ("snapshot", "/srv/c"),
+        ("snapshot", "/srv/c", True),
     ]
     # A configuration that moves between two dumps: busy.
     dumps = iter(

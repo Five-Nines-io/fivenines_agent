@@ -1,0 +1,205 @@
+{
+ "about": "Oracle Linux 9.9 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/013.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True list --extras": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/014.out"
+  },
+  "rpm -q --provides oraclelinux-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/fivenines-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/oracle-linux-ol9.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  }
+ },
+ "dirs": {
+  "/etc/dnf/vars": 1797041091000000000,
+  "/etc/yum.repos.d": 1797815446204465649,
+  "/proc/1": 1797815387845379309,
+  "/var/cache/dnf": 1797815438209764364,
+  "/var/cache/dnf/deadprobe-0b543af61f3e7cd4": 1797815438208332518,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6": 1797815433440038627,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815433438016711,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672": 1797815425726751857,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/packages": 1797815431621793135,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata": 1797815403830679432,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b": 1797815425726751857,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/packages": 1797815436347829521,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata": 1797815388261387972
+ },
+ "empty": {
+  "/usr/lib/python3.9/site-packages/dnf-plugins/versionlock.py": 1797815388036862032,
+  "/usr/lib/python3.9/site-packages/dnf/const.py": 1797815388036862032,
+  "/var/cache/dnf/.gpgkeyschecked.yum": 1797815388036862032,
+  "/var/cache/dnf/clean_command.lock": 1797815388037383125,
+  "/var/cache/dnf/expired_repos.json": 1797815438670259074,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/09e853f9b77197cbb3b671b28da603b81653f438e757a293e5405293f1e69c12-updateinfo.xml.gz": 1797815433439461258,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/4214e1a3134300f6561e2cc3259f33cf592c9a623394c57100b7dff978c1bc93-filelists.xml.gz": 1797815433439082918,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/b63bde21f4b3bf981da2af3403e77e5e26f6fb556001589c762a6924758e5582-primary.xml.gz": 1797815437520589094,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/repomd.xml": 1797815433438016711,
+  "/var/cache/dnf/fivenines-probe-filenames.solvx": 1797815433440914878,
+  "/var/cache/dnf/fivenines-probe-updateinfo.solvx": 1797815433441107067,
+  "/var/cache/dnf/fivenines-probe.solv": 1797815434258252517,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/45736eb952ef9e316b1301bc49268966e7f0754db2b11f16d59361b8736df904-comps.xml.gz": 1797815403927681226,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/482a27fb3d4ad16b0c4243fda2f04211a936854b8e2eb0fc1233c45903c16eb0-filelists.xml.gz": 1797815404699696550,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/5b91b40df1c97cffe968d36206ee25e5e9f998ac37166970cdfbc3763937ad64-updateinfo.xml.gz": 1797815404057683757,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/92e48e81938cd42b5e12de8e0bbec1ee2c751c0f3e14e282ec54a9609a140706-primary.xml.gz": 1797815437816315298,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/e3e0ac74a08748214568c5e7234960e95e5df8febcf3642d0099783b8ffde719-modules.yaml.gz": 1797815403945681558,
+  "/var/cache/dnf/ol9_appstream-46874f0a9b913672/repodata/repomd.xml": 1797815403829679414,
+  "/var/cache/dnf/ol9_appstream-filenames.solvx": 1797815421158008886,
+  "/var/cache/dnf/ol9_appstream-updateinfo.solvx": 1797815421723019651,
+  "/var/cache/dnf/ol9_appstream.solv": 1797815424081064581,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/427f8e4f99567ffb4eff5716e9dd1c274aa2830a7f53fb91b29d06178b592864-primary.xml.gz": 1797815437606311686,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/8d989a2e09c565b95dac73d52bb90b12fee294d54a27d795193c698688627f14-comps.xml.gz": 1797815388390390764,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/da015909f96fc779191a4d77f839d72deed9c210b161e652d657a9f0fef5969d-filelists.xml.gz": 1797815388522393620,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/fe6ffb1611ca55c503bc57ad03b058601a207c735d638ea3fa1026fc3c939909-updateinfo.xml.gz": 1797815388497393079,
+  "/var/cache/dnf/ol9_baseos_latest-b84601b3ea4c211b/repodata/repomd.xml": 1797815388260387951,
+  "/var/cache/dnf/ol9_baseos_latest-filenames.solvx": 1797815403439672209,
+  "/var/cache/dnf/ol9_baseos_latest-updateinfo.solvx": 1797815403721677420,
+  "/var/cache/dnf/ol9_baseos_latest.solv": 1797815423645056274,
+  "/var/cache/dnf/packages.db": 1797815436257288477,
+  "/var/cache/dnf/tempfiles.json": 1797815436349470611,
+  "/var/lib/rpm/rpmdb.sqlite": 1797815446223466008
+ },
+ "files": {
+  "/.dockerenv": {
+   "from": "files/.dockerenv",
+   "mtime_ns": 1797815386262610781
+  },
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797815433310820326
+  },
+  "/etc/dnf/plugins/versionlock.conf": {
+   "from": "files/etc/dnf/plugins/versionlock.conf",
+   "mtime_ns": 1662723770000000000
+  },
+  "/etc/dnf/plugins/versionlock.list": {
+   "from": "files/etc/dnf/plugins/versionlock.list",
+   "mtime_ns": 1797815437350307281
+  },
+  "/etc/dnf/vars/ocidomain": {
+   "from": "files/etc/dnf/vars/ocidomain",
+   "mtime_ns": 1797041091000000000
+  },
+  "/etc/dnf/vars/ociregion": {
+   "from": "files/etc/dnf/vars/ociregion",
+   "mtime_ns": 1797041096000000000
+  },
+  "/etc/localtime": {
+   "from": "files/etc/localtime",
+   "mtime_ns": 1794933901000000000
+  },
+  "/etc/os-release": {
+   "from": "files/etc/os-release",
+   "mtime_ns": 1794415959000000000
+  },
+  "/etc/yum.repos.d/fivenines-probe.repo": {
+   "from": "files/etc/yum.repos.d/fivenines-probe.repo",
+   "mtime_ns": 1797815433309235341
+  },
+  "/etc/yum.repos.d/oracle-linux-ol9.repo": {
+   "from": "files/etc/yum.repos.d/oracle-linux-ol9.repo",
+   "mtime_ns": 1794237463000000000
+  },
+  "/etc/yum.repos.d/uek-ol9.repo": {
+   "from": "files/etc/yum.repos.d/uek-ol9.repo",
+   "mtime_ns": 1797041096000000000
+  },
+  "/etc/yum.repos.d/virt-ol9.repo": {
+   "from": "files/etc/yum.repos.d/virt-ol9.repo",
+   "mtime_ns": 1794237463000000000
+  },
+  "/proc/stat": {
+   "from": "files/proc/stat",
+   "mtime_ns": 1797815438891333793
+  },
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite": {
+   "from": "files/usr/lib/sysimage/rpm/rpmdb.sqlite",
+   "mtime_ns": 1797041095000000000
+  },
+  "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal": {
+   "from": "files/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797041095000000000
+  },
+  "/var/lib/rpm/rpmdb.sqlite-wal": {
+   "from": "files/var/lib/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797815446223466008
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797815438693330387
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797815446,
+ "pending": true,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/yum/vars": "../dnf/vars"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}

@@ -1,0 +1,216 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade, versionlock
+DNF version: 4.7.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Rocky Linux 8.10; generic; Linux.x86_64)'
+repo: using cache for: appstream
+appstream: using metadata from Fri Dec 18 13:18:21 2026.
+repo: using cache for: baseos
+baseos: using metadata from Fri Dec 18 13:16:06 2026.
+repo: using cache for: extras
+extras: using metadata from Tue Dec  1 12:13:30 2026.
+repo: using cache for: fivenines-probe
+fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+Last metadata expiration check: 0:00:02 ago on Mon Dec 21 01:10:30 2026.
+Excludes from versionlock plugin were not applied
+Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+Repo-id            : appstream
+Repo-name          : Rocky Linux 8 - AppStream
+Repo-status        : enabled
+Repo-revision      : 8.10
+Repo-distro-tags      : [cpe:/o:rocky:rocky:8.10]:  ,  , ., 0, 1, 8, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Fri Dec 18 13:18:21 2026
+Repo-pkgs          : 19493
+Repo-available-pkgs: 15230
+Repo-size          : 80 G
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=AppStream-8
+Repo-baseurl       : https://rocky.mirror.shastacoe.net/rocky/8.10/AppStream/x86_64/os/ (33 more)
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:30 2026)
+Repo-filename      : /etc/yum.repos.d/Rocky-AppStream.repo
+
+Repo-id            : appstream-debuginfo
+Repo-name          : Rocky Linux 8 - AppStream - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=AppStream-8-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Debuginfo.repo
+
+Repo-id            : appstream-source
+Repo-name          : Rocky Linux 8 - AppStream - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=AppStream-8-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Sources.repo
+
+Repo-id            : baseos
+Repo-name          : Rocky Linux 8 - BaseOS
+Repo-status        : enabled
+Repo-revision      : 8.10
+Repo-distro-tags      : [cpe:/o:rocky:rocky:8.10]:  ,  , ., 0, 1, 8, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Fri Dec 18 13:16:06 2026
+Repo-pkgs          : 10919
+Repo-available-pkgs: 10910
+Repo-size          : 61 G
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-8
+Repo-baseurl       : https://mirror.web-ster.com/rocky/8.10/BaseOS/x86_64/os/ (33 more)
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:30 2026)
+Repo-filename      : /etc/yum.repos.d/Rocky-BaseOS.repo
+
+Repo-id            : baseos-debuginfo
+Repo-name          : Rocky Linux 8 - BaseOS - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-8-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Debuginfo.repo
+
+Repo-id            : baseos-source
+Repo-name          : Rocky Linux 8 - BaseOS - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=BaseOS-8-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Sources.repo
+
+Repo-id            : deadprobe
+Repo-name          : Probe dead repository
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : devel
+Repo-name          : Rocky Linux 8 - Devel WARNING! FOR BUILDROOT AND KOJI USE
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=Devel-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Devel.repo
+
+Repo-id            : extras
+Repo-name          : Rocky Linux 8 - Extras
+Repo-status        : enabled
+Repo-revision      : 8.10
+Repo-distro-tags      : [cpe:/o:rocky:rocky:8.10]:  ,  , ., 0, 1, 8, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Tue Dec  1 12:13:30 2026
+Repo-pkgs          : 63
+Repo-available-pkgs: 63
+Repo-size          : 6.3 M
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=extras-8
+Repo-baseurl       : https://rocky-linux-us-east5.production.gcp.mirrors.ctrliq.cloud/pub/rocky//8.10/extras/x86_64/os/ (33 more)
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:30 2026)
+Repo-filename      : /etc/yum.repos.d/Rocky-Extras.repo
+
+Repo-id            : fivenines-probe
+Repo-name          : Probe local repository
+Repo-status        : enabled
+Repo-revision      : 1797815374
+Repo-updated       : Mon Dec 21 01:09:34 2026
+Repo-pkgs          : 7
+Repo-available-pkgs: 5
+Repo-size          : 41 k
+Repo-baseurl       : file:///srv/probe-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:30 2026)
+Repo-filename      : /etc/yum.repos.d/fivenines-probe.repo
+
+Repo-id            : ha
+Repo-name          : Rocky Linux 8 - HighAvailability
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=HighAvailability-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-HighAvailability.repo
+
+Repo-id            : ha-debuginfo
+Repo-name          : Rocky Linux 8 - High Availability - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=HighAvailability-8-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Debuginfo.repo
+
+Repo-id            : ha-source
+Repo-name          : Rocky Linux 8 - High Availability - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=HighAvailability-8-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Sources.repo
+
+Repo-id            : media-appstream
+Repo-name          : Rocky Linux 8 - Media - AppStream
+Repo-status        : disabled
+Repo-baseurl       : file:///media/Rocky/AppStream, file:///media/cdrom/AppStream, file:///media/cdrecorder/AppStream
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Media.repo
+
+Repo-id            : media-baseos
+Repo-name          : Rocky Linux 8 - Media - BaseOS
+Repo-status        : disabled
+Repo-baseurl       : file:///media/Rocky/BaseOS, file:///media/cdrom/BaseOS, file:///media/cdrecorder/BaseOS
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Media.repo
+
+Repo-id            : nfv
+Repo-name          : Rocky Linux 8 - NFV
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=NFV-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-NFV.repo
+
+Repo-id            : nocacheprobe
+Repo-name          : Probe never cached
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-never-fetched/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : plus
+Repo-name          : Rocky Linux 8 - Plus
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=rockyplus-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Plus.repo
+
+Repo-id            : powertools
+Repo-name          : Rocky Linux 8 - PowerTools
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=PowerTools-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-PowerTools.repo
+
+Repo-id            : powertools-debuginfo
+Repo-name          : Rocky Linux 8 - PowerTools - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=PowerTools-8-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Debuginfo.repo
+
+Repo-id            : powertools-source
+Repo-name          : Rocky Linux 8 - PowerTools - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=PowerTools-8-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Sources.repo
+
+Repo-id            : resilient-storage
+Repo-name          : Rocky Linux 8 - ResilientStorage
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=ResilientStorage-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-ResilientStorage.repo
+
+Repo-id            : resilient-storage-debuginfo
+Repo-name          : Rocky Linux 8 - Resilient Storage - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=ResilientStorage-8-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Debuginfo.repo
+
+Repo-id            : resilient-storage-source
+Repo-name          : Rocky Linux 8 - Resilient Storage - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=ResilientStorage-8-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-Sources.repo
+
+Repo-id            : rt
+Repo-name          : Rocky Linux 8 - Realtime
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-8
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/Rocky-RT.repo
+Total packages: 30482

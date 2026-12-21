@@ -1,0 +1,182 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade, versionlock
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Oracle Linux Server 9.9; server; Linux.x86_64)'
+repo: using cache for: fivenines-probe
+fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+repo: using cache for: ol9_baseos_latest
+ol9_baseos_latest: using metadata from Fri Dec 18 19:10:29 2026.
+repo: using cache for: ol9_appstream
+ol9_appstream: using metadata from Fri Dec 18 19:13:29 2026.
+Last metadata expiration check: 0:00:09 ago on Mon Dec 21 01:10:37 2026.
+Excludes from versionlock plugin were not applied
+Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+Repo-id            : fivenines-probe
+Repo-name          : Probe local repository
+Repo-status        : enabled
+Repo-revision      : 1797815374
+Repo-updated       : Mon Dec 21 01:09:34 2026
+Repo-pkgs          : 7
+Repo-available-pkgs: 5
+Repo-size          : 41 k
+Repo-baseurl       : file:///srv/probe-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:37 2026)
+Repo-filename      : /etc/yum.repos.d/fivenines-probe.repo
+
+Repo-id            : ol9_MODRHCK
+Repo-name          : Latest RHCK with fixes from Oracle for Oracle Linux 9 (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/MODRHCK/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_RDMA
+Repo-name          : Oracle Linux 9 (x86_64) RDMA
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/RDMA/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/uek-ol9.repo
+
+Repo-id            : ol9_UEKR7
+Repo-name          : Oracle Linux 9 UEK Release 7 (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/UEKR7/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/uek-ol9.repo
+
+Repo-id            : ol9_UEKR8
+Repo-name          : Oracle Linux 9 UEK Release 8 (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/UEKR8/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/uek-ol9.repo
+
+Repo-id            : ol9_addons
+Repo-name          : Oracle Linux 9 Addons (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/addons/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_appstream
+Repo-name          : Oracle Linux 9 Application Stream Packages (x86_64)
+Repo-status        : enabled
+Repo-revision      : 1797620099
+Repo-updated       : Fri Dec 18 19:13:29 2026
+Repo-pkgs          : 51789
+Repo-available-pkgs: 48179
+Repo-size          : 504 G
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/appstream/x86_64/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:37 2026)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_baseos_latest
+Repo-name          : Oracle Linux 9 BaseOS Latest (x86_64)
+Repo-status        : enabled
+Repo-revision      : 1797621022
+Repo-updated       : Fri Dec 18 19:10:29 2026
+Repo-pkgs          : 22037
+Repo-available-pkgs: 22037
+Repo-size          : 137 G
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/baseos/latest/x86_64/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:37 2026)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_codeready_builder
+Repo-name          : Oracle Linux 9 CodeReady Builder (x86_64) - (Unsupported)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/codeready/builder/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_distro_builder
+Repo-name          : Oracle Linux 9 Distro Builder (x86_64) - (Unsupported)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/distro/builder/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_kvm_utils
+Repo-name          : Oracle Linux 9 KVM Utilities (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/kvm/utils/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/virt-ol9.repo
+
+Repo-id            : ol9_u0_baseos_base
+Repo-name          : Oracle Linux 9 BaseOS GA (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/0/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u1_baseos_base
+Repo-name          : Oracle Linux 9.1 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/1/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u2_baseos_base
+Repo-name          : Oracle Linux 9.2 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/2/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u3_baseos_base
+Repo-name          : Oracle Linux 9.3 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/3/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u3_security_validation
+Repo-name          : Oracle Linux 9 Update 3 (x86_64) Security Validations
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/3/security/validation/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u4_baseos_base
+Repo-name          : Oracle Linux 9.4 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/4/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u5_baseos_base
+Repo-name          : Oracle Linux 9.5 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/5/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u6_baseos_base
+Repo-name          : Oracle Linux 9.6 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/6/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u7_baseos_base
+Repo-name          : Oracle Linux 9.7 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/7/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u8_baseos_base
+Repo-name          : Oracle Linux 9.8 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/8/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+
+Repo-id            : ol9_u9_baseos_base
+Repo-name          : Oracle Linux 9.9 BaseOS (x86_64)
+Repo-status        : disabled
+Repo-baseurl       : https://yum.oracle.com/repo/OracleLinux/OL9/9/baseos/base/x86_64/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/oracle-linux-ol9.repo
+Total packages: 73833

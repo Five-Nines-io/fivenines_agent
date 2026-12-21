@@ -1,0 +1,2035 @@
+{
+ "basearch": "x86_64",
+ "checks": {
+  "age_s": null,
+  "enabled": false,
+  "run_id": null
+ },
+ "dnf_version": 4,
+ "excluded": [
+  {
+   "key": null,
+   "kind": "exclude",
+   "pattern": "fivenines-probe-both"
+  },
+  {
+   "key": null,
+   "kind": "exclude",
+   "pattern": "fivenines-probe-excluded*"
+  },
+  {
+   "key": null,
+   "kind": "versionlock",
+   "pattern": "fivenines-probe-both"
+  },
+  {
+   "key": null,
+   "kind": "versionlock",
+   "pattern": "fivenines-probe-locked"
+  }
+ ],
+ "hash": "b14c2007c70f81f7b015c26f8eb109fb210c00f5d62c23d2e0f9e9a9b4bddba8",
+ "manager": "dnf",
+ "os": {
+  "id": "almalinux",
+  "version_id": "9.9"
+ },
+ "periodic": null,
+ "policy": {
+  "complete": true,
+  "hash": "2d289421d97a079a74377620cb327abd141ee62f92586cc03add338a52a2b217",
+  "rows": [
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.0-2.el9",
+    "installed": "2.4.0-2.el9",
+    "name": "acl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "9.9-1.el9",
+    "installed": "9.9-1.el9",
+    "name": "almalinux-gpg-keys",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "9.9-1.el9",
+    "installed": "9.9-1.el9",
+    "name": "almalinux-release",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "9.9-1.el9",
+    "installed": "9.9-1.el9",
+    "name": "almalinux-repos",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.24-2.el9",
+    "installed": "1.24-2.el9",
+    "name": "alternatives",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.6.0-2.el9",
+    "installed": "2.6.0-2.el9",
+    "name": "attr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.1.5-9.el9",
+    "installed": "3.1.5-9.el9",
+    "name": "audit-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "11-13.el9",
+    "installed": "11-13.el9",
+    "name": "basesystem",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.1.8-9.el9",
+    "installed": "5.1.8-9.el9",
+    "name": "bash",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.35.2-72.el9",
+    "installed": "2.35.2-72.el9",
+    "name": "binutils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.35.2-72.el9",
+    "installed": "2.35.2-72.el9",
+    "name": "binutils-gold",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.0.8-11.el9",
+    "installed": "1.0.8-11.el9",
+    "name": "bzip2-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2026.2.92_v9.0.319-90.3.el9_8",
+    "installed": "2026.2.92_v9.0.319-90.3.el9_8",
+    "name": "ca-certificates",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.32-43.el9",
+    "installed": "8.32-43.el9",
+    "name": "coreutils-single",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.9.6-28.el9",
+    "installed": "2.9.6-28.el9",
+    "name": "cracklib",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.9.6-28.el9",
+    "installed": "2.9.6-28.el9",
+    "name": "cracklib-dicts",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "20260714-1.git65b74f7.el9",
+    "installed": "20260714-1.git65b74f7.el9",
+    "name": "crypto-policies",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "20260714-1.git65b74f7.el9",
+    "installed": "20260714-1.git65b74f7.el9",
+    "name": "crypto-policies-scripts",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "7.76.1-44.el9_9.1",
+    "installed": "7.76.1-43.el9",
+    "name": "curl-minimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.1.27-22.el9",
+    "installed": "2.1.27-22.el9",
+    "name": "cyrus-sasl-lib",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:1.12.20-10.el9_9.1",
+    "installed": "1:1.12.20-10.el9",
+    "name": "dbus",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "28-10.el9_9",
+    "installed": "28-10.el9_9",
+    "name": "dbus-broker",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1:1.12.20-10.el9_9.1",
+    "installed": "1:1.12.20-10.el9",
+    "name": "dbus-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:1.12.20-10.el9_9.1",
+    "installed": "1:1.12.20-10.el9",
+    "name": "dbus-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.14.0-37.el9.alma.1",
+    "installed": "4.14.0-37.el9.alma.1",
+    "name": "dnf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.14.0-37.el9.alma.1",
+    "installed": "4.14.0-37.el9.alma.1",
+    "name": "dnf-data",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.195-1.el9.alma.1",
+    "installed": "0.195-1.el9.alma.1",
+    "name": "elfutils-debuginfod-client",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "0.195-1.el9.alma.1",
+    "installed": "0.195-1.el9.alma.1",
+    "name": "elfutils-default-yama-scope",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.195-1.el9.alma.1",
+    "installed": "0.195-1.el9.alma.1",
+    "name": "elfutils-libelf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.195-1.el9.alma.1",
+    "installed": "0.195-1.el9.alma.1",
+    "name": "elfutils-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.0-9.el9_9.11",
+    "installed": "2.5.0-9.el9_9.4",
+    "name": "expat",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.39-19.el9",
+    "installed": "5.39-19.el9",
+    "name": "file-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.16-5.el9",
+    "installed": "3.16-5.el9",
+    "name": "filesystem",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:4.8.0-7.el9",
+    "installed": "1:4.8.0-7.el9",
+    "name": "findutils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2.0-1",
+    "installed": "1.0-1",
+    "name": "fivenines-probe-a-package-name-long-enough-to-wrap-the-columns",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "fivenines-probe-both",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2:2.0-1",
+    "installed": "2:1.0-1",
+    "name": "fivenines-probe-epoch",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "fivenines-probe-excluded",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": null,
+    "installed": "1.0-1",
+    "name": "fivenines-probe-extra",
+    "no_repository": true,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "3.0-1",
+    "installed": "2.0-1",
+    "installed_all": [
+     "1.0-1",
+     "2.0-1"
+    ],
+    "name": "fivenines-probe-kernel",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "fivenines-probe-locked",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.1.0-7.el9",
+    "installed": "5.1.0-7.el9",
+    "name": "gawk",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:1.23-1.el9",
+    "installed": "1:1.23-1.el9",
+    "name": "gdbm-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.68.4-29.el9_9.2",
+    "installed": "2.68.4-29.el9_9.1",
+    "name": "glib2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.34-290.el9_9.3",
+    "installed": "2.34-290.el9_9",
+    "name": "glibc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.34-290.el9_9.3",
+    "installed": "2.34-290.el9_9",
+    "name": "glibc-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.34-290.el9_9.3",
+    "installed": "2.34-290.el9_9",
+    "name": "glibc-minimal-langpack",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:6.2.0-13.el9",
+    "installed": "1:6.2.0-13.el9",
+    "name": "gmp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.3.3-6.el9_9",
+    "installed": "2.3.3-5.el9_7",
+    "name": "gnupg2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.8.10-9.el9_8",
+    "installed": "3.8.10-9.el9_8",
+    "name": "gnutls",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.15.1-6.el9",
+    "installed": "1.15.1-6.el9",
+    "name": "gpgme",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.6-5.el9",
+    "installed": "3.6-5.el9",
+    "name": "grep",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.12-2.el9_8",
+    "installed": "1.12-2.el9_8",
+    "name": "gzip",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.23-6.el9",
+    "installed": "3.23-6.el9",
+    "name": "hostname",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.2-4.el9",
+    "installed": "1.6.2-4.el9",
+    "name": "ima-evm-utils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "20210202-15.el9_7",
+    "installed": "20210202-15.el9_7",
+    "name": "iputils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.14-11.el9",
+    "installed": "0.14-11.el9",
+    "name": "json-c",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.3-1.el9",
+    "installed": "1.6.3-1.el9",
+    "name": "keyutils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.3-1.el9",
+    "installed": "1.6.3-1.el9",
+    "name": "keyutils-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "28-11.el9",
+    "installed": "28-11.el9",
+    "name": "kmod-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.21.1-10.el9_9.2",
+    "installed": "1.21.1-10.el9_8.1",
+    "name": "krb5-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "590-6.el9",
+    "installed": "590-6.el9",
+    "name": "less",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.0-2.el9",
+    "installed": "2.4.0-2.el9",
+    "name": "libacl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.5.3-11.el9_8",
+    "installed": "3.5.3-11.el9_8",
+    "name": "libarchive",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.5-3.el9",
+    "installed": "2.5.5-3.el9",
+    "name": "libassuan",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.6.0-2.el9",
+    "installed": "2.6.0-2.el9",
+    "name": "libattr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "libblkid",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.48-10.el9_8.1",
+    "installed": "2.48-10.el9_8.1",
+    "name": "libcap",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.8.2-7.el9",
+    "installed": "0.8.2-7.el9",
+    "name": "libcap-ng",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.46.5-8.el9",
+    "installed": "1.46.5-8.el9",
+    "name": "libcom_err",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.1.18-1.el9",
+    "installed": "0.1.18-1.el9",
+    "name": "libcomps",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "7.76.1-44.el9_9.1",
+    "installed": "7.76.1-43.el9",
+    "name": "libcurl-minimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.3.28-57.el9_6",
+    "installed": "5.3.28-57.el9_6",
+    "name": "libdb",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.69.0-20.el9.alma.1",
+    "installed": "0.69.0-20.el9.alma.1",
+    "name": "libdnf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.4.1-7.el9_8",
+    "installed": "0.4.1-7.el9_8",
+    "name": "libeconf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.1.13-1.el9_8",
+    "installed": "2.1.13-1.el9_8",
+    "name": "libevent",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "libfdisk",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.4.2-8.el9",
+    "installed": "3.4.2-8.el9",
+    "name": "libffi",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "11.5.0-17.el9_9.alma.1",
+    "installed": "11.5.0-17.el9_9.alma.1",
+    "name": "libgcc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.10.0-13.el9_8",
+    "installed": "1.10.0-13.el9_8",
+    "name": "libgcrypt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "11.5.0-17.el9_9.alma.1",
+    "installed": "11.5.0-17.el9_9.alma.1",
+    "name": "libgomp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.42-5.el9",
+    "installed": "1.42-5.el9",
+    "name": "libgpg-error",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.3.0-7.el9",
+    "installed": "2.3.0-7.el9",
+    "name": "libidn2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.5.1-7.el9",
+    "installed": "1.5.1-7.el9",
+    "name": "libksba",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.13.0-3.el9_9",
+    "installed": "2.13.0-2.el9",
+    "name": "libmodulemd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "libmount",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.43.0-8.el9",
+    "installed": "1.43.0-8.el9",
+    "name": "libnghttp2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.0.0-1.el9",
+    "installed": "2.0.0-1.el9",
+    "name": "libnsl2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.4.4-8.el9",
+    "installed": "1.4.4-8.el9",
+    "name": "libpwquality",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.19.0-1.el9",
+    "installed": "1.19.0-1.el9",
+    "name": "librepo",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2.15.2-6.el9.alma",
+    "installed": "2.15.2-6.el9.alma",
+    "name": "libreport-filesystem",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.6-1.el9",
+    "installed": "2.5.6-1.el9",
+    "name": "libseccomp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.6-4.el9",
+    "installed": "3.6-4.el9",
+    "name": "libselinux",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.6-5.el9_6",
+    "installed": "3.6-5.el9_6",
+    "name": "libsemanage",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.6-3.el9",
+    "installed": "3.6-3.el9",
+    "name": "libsepol",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.13-4.el9",
+    "installed": "2.13-4.el9",
+    "name": "libsigsegv",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "libsmartcols",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.7.24-6.el9_8",
+    "installed": "0.7.24-6.el9_8",
+    "name": "libsolv",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "11.5.0-17.el9_9.alma.1",
+    "installed": "11.5.0-17.el9_9.alma.1",
+    "name": "libstdc++",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.0-10.el9_8",
+    "installed": "4.16.0-10.el9_8",
+    "name": "libtasn1",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.3.3-9.el9",
+    "installed": "1.3.3-9.el9",
+    "name": "libtirpc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.6-46.el9",
+    "installed": "2.4.6-46.el9",
+    "name": "libtool-ltdl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.9.10-15.el9",
+    "installed": "0.9.10-15.el9",
+    "name": "libunistring",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.2.1-6.el9",
+    "installed": "1.2.1-6.el9",
+    "name": "libutempter",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "libuuid",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.3.2-3.el9",
+    "installed": "0.3.2-3.el9",
+    "name": "libverto",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.4.18-3.el9",
+    "installed": "4.4.18-3.el9",
+    "name": "libxcrypt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.9.13-18.el9_9.2",
+    "installed": "2.9.13-18.el9_9.1",
+    "name": "libxml2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.2.5-7.el9",
+    "installed": "0.2.5-7.el9",
+    "name": "libyaml",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.5.5-1.el9_9.1",
+    "installed": "1.5.5-1.el9",
+    "name": "libzstd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.4-4.el9",
+    "installed": "5.4.4-4.el9",
+    "name": "lua-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.9.3-5.el9",
+    "installed": "1.9.3-5.el9",
+    "name": "lz4-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.1-3.el9",
+    "installed": "2.5.1-3.el9",
+    "name": "mpdecimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.1.0-10.el9",
+    "installed": "4.1.0-10.el9",
+    "name": "mpfr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "6.2-12.20210508.el9",
+    "installed": "6.2-12.20210508.el9",
+    "name": "ncurses-base",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.2-12.20210508.el9",
+    "installed": "6.2-12.20210508.el9",
+    "name": "ncurses-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.10.1-1.el9",
+    "installed": "3.10.1-1.el9",
+    "name": "nettle",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6-8.el9",
+    "installed": "1.6-8.el9",
+    "name": "npth",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.6.13-1.el9",
+    "installed": "2.6.13-1.el9",
+    "name": "openldap",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:3.5.10-1.el9_9",
+    "installed": "1:3.5.9-1.el9_9",
+    "name": "openssl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:3.5.10-1.el9_9",
+    "installed": "1:3.5.9-1.el9_9",
+    "name": "openssl-fips-provider",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:3.5.10-1.el9_9",
+    "installed": "1:3.5.9-1.el9_9",
+    "name": "openssl-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.26.4-1.el9_8",
+    "installed": "0.26.4-1.el9_8",
+    "name": "p11-kit",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.26.4-1.el9_8",
+    "installed": "0.26.4-1.el9_8",
+    "name": "p11-kit-trust",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.5.1-29.el9",
+    "installed": "1.5.1-29.el9",
+    "name": "pam",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.44-4.el9",
+    "installed": "8.44-4.el9",
+    "name": "pcre",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "10.40-7.el9_8",
+    "installed": "10.40-7.el9_8",
+    "name": "pcre2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "10.40-7.el9_8",
+    "installed": "10.40-7.el9_8",
+    "name": "pcre2-syntax",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.18-8.el9",
+    "installed": "1.18-8.el9",
+    "name": "popt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.3.17-15.el9",
+    "installed": "3.3.17-15.el9",
+    "name": "procps-ng",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.9.25-17.el9_9.1",
+    "installed": "3.9.25-16.el9_9",
+    "name": "python3",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1:2.9.0.post0-1.el9_7",
+    "installed": "1:2.9.0.post0-1.el9_7",
+    "name": "python3-dateutil",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.2.18-2.el9",
+    "installed": "1.2.18-2.el9",
+    "name": "python3-dbus",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.14.0-37.el9.alma.1",
+    "installed": "4.14.0-37.el9.alma.1",
+    "name": "python3-dnf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.3.0-27.el9",
+    "installed": "4.3.0-27.el9",
+    "name": "python3-dnf-plugin-versionlock",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.3.0-27.el9",
+    "installed": "4.3.0-27.el9",
+    "name": "python3-dnf-plugins-core",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.15.1-6.el9",
+    "installed": "1.15.1-6.el9",
+    "name": "python3-gpg",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.69.0-20.el9.alma.1",
+    "installed": "0.69.0-20.el9.alma.1",
+    "name": "python3-hawkey",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.1.18-1.el9",
+    "installed": "0.1.18-1.el9",
+    "name": "python3-libcomps",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.69.0-20.el9.alma.1",
+    "installed": "0.69.0-20.el9.alma.1",
+    "name": "python3-libdnf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.9.25-17.el9_9.1",
+    "installed": "3.9.25-16.el9_9",
+    "name": "python3-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "21.3.1-2.el9_8",
+    "installed": "21.3.1-2.el9_8",
+    "name": "python3-pip-wheel",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.1.3-45.el9_9",
+    "installed": "4.16.1.3-43.el9_9",
+    "name": "python3-rpm",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "53.0.0-15.el9",
+    "installed": "53.0.0-15.el9",
+    "name": "python3-setuptools-wheel",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.15.0-9.el9",
+    "installed": "1.15.0-9.el9",
+    "name": "python3-six",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "234-19.el9",
+    "installed": "234-19.el9",
+    "name": "python3-systemd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.12.16-2.el9_9",
+    "installed": "3.12.16-2.el9_9",
+    "name": "python3.12",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.12.16-2.el9_9",
+    "installed": "3.12.16-2.el9_9",
+    "name": "python3.12-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "23.2.1-5.el9",
+    "installed": "23.2.1-5.el9",
+    "name": "python3.12-pip",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "23.2.1-5.el9",
+    "installed": "23.2.1-5.el9",
+    "name": "python3.12-pip-wheel",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "68.2.2-5.el9_6",
+    "installed": "68.2.2-5.el9_6",
+    "name": "python3.12-setuptools",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.1-4.el9",
+    "installed": "8.1-4.el9",
+    "name": "readline",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "8.1-35.el9",
+    "installed": "8.1-35.el9",
+    "name": "rootfiles",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.1.3-45.el9_9",
+    "installed": "4.16.1.3-43.el9_9",
+    "name": "rpm",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.1.3-45.el9_9",
+    "installed": "4.16.1.3-43.el9_9",
+    "name": "rpm-build-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.1.3-45.el9_9",
+    "installed": "4.16.1.3-43.el9_9",
+    "name": "rpm-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.16.1.3-45.el9_9",
+    "installed": "4.16.1.3-43.el9_9",
+    "name": "rpm-sign-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.8-10.el9",
+    "installed": "4.8-10.el9",
+    "name": "sed",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2.13.7-10.el9",
+    "installed": "2.13.7-10.el9",
+    "name": "setup",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:4.9-17.el9.alma.1",
+    "installed": "2:4.9-17.el9.alma.1",
+    "name": "shadow-utils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.34.1-12.el9_9",
+    "installed": "3.34.1-11.el9_8",
+    "name": "sqlite-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "252-79.el9_9.1.alma.1",
+    "installed": "252-79.el9_9.alma.1",
+    "name": "systemd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "252-79.el9_9.1.alma.1",
+    "installed": "252-79.el9_9.alma.1",
+    "name": "systemd-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "252-79.el9_9.1.alma.1",
+    "installed": "252-79.el9_9.alma.1",
+    "name": "systemd-pam",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "252-79.el9_9.1.alma.1",
+    "installed": "252-79.el9_9.alma.1",
+    "name": "systemd-rpm-macros",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:1.34-13.el9_8",
+    "installed": "2:1.34-13.el9_8",
+    "name": "tar",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.2.3-1.el9",
+    "installed": "3.2.3-1.el9",
+    "name": "tpm2-tss",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2026f-1.el9_9",
+    "installed": "2026f-1.el9_9",
+    "name": "tzdata",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "util-linux",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.37.4-28.el9_9.1",
+    "installed": "2.37.4-28.el9_9.1",
+    "name": "util-linux-core",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:8.2.2637-44.el9_9",
+    "installed": "2:8.2.2637-43.el9_9",
+    "name": "vim-minimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.2.5-8.el9_9.1",
+    "installed": "5.2.5-8.el9_9.1",
+    "name": "xz",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.2.5-8.el9_9.1",
+    "installed": "5.2.5-8.el9_9.1",
+    "name": "xz-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "4.14.0-37.el9.alma.1",
+    "installed": "4.14.0-37.el9.alma.1",
+    "name": "yum",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.2.11-40.el9",
+    "installed": "1.2.11-40.el9",
+    "name": "zlib",
+    "no_repository": false,
+    "versions": []
+   }
+  ],
+  "truncated": false
+ },
+ "reboot": {
+  "container": "docker",
+  "kernel": null,
+  "pkgs": [],
+  "required": false,
+  "since_age_s": null
+ },
+ "repo_errors": [],
+ "repositories": [
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 3,
+   "date": "2026-12-18T13:06:03Z",
+   "has_metadata": true,
+   "host": "mirrors.almalinux.org",
+   "id": "appstream",
+   "key": "9e56cc2d1f494eb9a7f3b9fab49bb74f1afa75dfebfcd75f1993afbce8a16ca0",
+   "loaded": true,
+   "metadata_expire_s": 86400,
+   "name": "AlmaLinux 9 - AppStream",
+   "release_package": "almalinux-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "mirrorlist"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 3,
+   "date": "2026-12-17T16:41:12Z",
+   "has_metadata": true,
+   "host": "mirrors.almalinux.org",
+   "id": "baseos",
+   "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+   "loaded": true,
+   "metadata_expire_s": 86400,
+   "name": "AlmaLinux 9 - BaseOS",
+   "release_package": "almalinux-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "mirrorlist"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 3,
+   "date": "2026-11-25T14:58:35Z",
+   "has_metadata": true,
+   "host": "mirrors.almalinux.org",
+   "id": "extras",
+   "key": "1b141a95149df32195ed0c007787db2603a5518cfd5a1974b242f2a797a2d84c",
+   "loaded": true,
+   "metadata_expire_s": 86400,
+   "name": "AlmaLinux 9 - Extras",
+   "release_package": "almalinux-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "mirrorlist"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 3,
+   "date": "2026-12-21T01:09:34Z",
+   "has_metadata": true,
+   "host": null,
+   "id": "fivenines-probe",
+   "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Probe local repository",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "file",
+   "url_kind": "baseurl"
+  }
+ ],
+ "status": "ok",
+ "truncated": {
+  "excluded": false,
+  "reboot_pkgs": false,
+  "repo_errors": false,
+  "repositories": false
+ },
+ "tz": "UTC",
+ "upgrade": {
+  "complete": true,
+  "excluded": [
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "1.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-both",
+    "to": "2.0-1",
+    "withheld_by": "unknown"
+   },
+   {
+    "advisories": [
+     {
+      "id": "PROBE-2026:0004",
+      "severity": null,
+      "type": "newpackage"
+     }
+    ],
+    "arch": "noarch",
+    "from": "1.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-excluded",
+    "to": "2.0-1",
+    "withheld_by": "exclude"
+   },
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "1.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-locked",
+    "to": "2.0-1",
+    "withheld_by": "versionlock"
+   }
+  ],
+  "hash": "d5fa274dd748659096aefee9058cbb9862568f6a000d242e7eb036efcd2cabfd",
+  "install": [
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:100686",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "7.76.1-43.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "curl-minimal",
+    "to": "7.76.1-44.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:113916",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1:1.12.20-10.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "dbus",
+    "to": "1:1.12.20-10.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:113916",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "noarch",
+    "from": "1:1.12.20-10.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "dbus-common",
+    "to": "1:1.12.20-10.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:113916",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1:1.12.20-10.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "dbus-libs",
+    "to": "1:1.12.20-10.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:100679",
+      "severity": "Important",
+      "type": "security"
+     },
+     {
+      "id": "ALSA-2026:115016",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.5.0-9.el9_9.4",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "expat",
+    "to": "2.5.0-9.el9_9.11"
+   },
+   {
+    "advisories": [
+     {
+      "id": "PROBE-2026:0001",
+      "severity": "Important",
+      "type": "security"
+     },
+     {
+      "id": "PROBE-2026:0002",
+      "severity": null,
+      "type": "bugfix"
+     }
+    ],
+    "arch": "noarch",
+    "from": "1.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-a-package-name-long-enough-to-wrap-the-columns",
+    "to": "2.0-1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "PROBE-2026:0003",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "noarch",
+    "from": "2:1.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-epoch",
+    "to": "2:2.0-1"
+   },
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "2.0-1",
+    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
+    "name": "fivenines-probe-kernel",
+    "to": "3.0-1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:109517",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.68.4-29.el9_9.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "glib2",
+    "to": "2.68.4-29.el9_9.2"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:110819",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.34-290.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "glibc",
+    "to": "2.34-290.el9_9.3"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:110819",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.34-290.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "glibc-common",
+    "to": "2.34-290.el9_9.3"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:110819",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.34-290.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "glibc-minimal-langpack",
+    "to": "2.34-290.el9_9.3"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:113965",
+      "severity": "Low",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.3.3-5.el9_7",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "gnupg2",
+    "to": "2.3.3-6.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:99715",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.21.1-10.el9_8.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "krb5-libs",
+    "to": "1.21.1-10.el9_9.2"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:100686",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "7.76.1-43.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "libcurl-minimal",
+    "to": "7.76.1-44.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:106120",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.13.0-2.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "libmodulemd",
+    "to": "2.13.0-3.el9_9"
+   },
+   {
+    "advisories": [],
+    "arch": "x86_64",
+    "from": "2.9.13-18.el9_9.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "libxml2",
+    "to": "2.9.13-18.el9_9.2"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:109348",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.5.5-1.el9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "libzstd",
+    "to": "1.5.5-1.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111466",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1:3.5.9-1.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "openssl",
+    "to": "1:3.5.10-1.el9_9"
+   },
+   {
+    "advisories": [],
+    "arch": "x86_64",
+    "from": "1:3.5.9-1.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "openssl-fips-provider",
+    "to": "1:3.5.10-1.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111466",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1:3.5.9-1.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "openssl-libs",
+    "to": "1:3.5.10-1.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:109345",
+      "severity": "Important",
+      "type": "security"
+     },
+     {
+      "id": "ALSA-2026:104736",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "3.9.25-16.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "python3",
+    "to": "3.9.25-17.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:109345",
+      "severity": "Important",
+      "type": "security"
+     },
+     {
+      "id": "ALSA-2026:104736",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "3.9.25-16.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "python3-libs",
+    "to": "3.9.25-17.el9_9.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111400",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.16.1.3-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "python3-rpm",
+    "to": "4.16.1.3-45.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111400",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.16.1.3-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "rpm",
+    "to": "4.16.1.3-45.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111400",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.16.1.3-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "rpm-build-libs",
+    "to": "4.16.1.3-45.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111400",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.16.1.3-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "rpm-libs",
+    "to": "4.16.1.3-45.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:111400",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.16.1.3-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "rpm-sign-libs",
+    "to": "4.16.1.3-45.el9_9"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:104830",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "3.34.1-11.el9_8",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "sqlite-libs",
+    "to": "3.34.1-12.el9_9"
+   },
+   {
+    "advisories": [],
+    "arch": "x86_64",
+    "from": "252-79.el9_9.alma.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "systemd",
+    "to": "252-79.el9_9.1.alma.1"
+   },
+   {
+    "advisories": [],
+    "arch": "x86_64",
+    "from": "252-79.el9_9.alma.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "systemd-libs",
+    "to": "252-79.el9_9.1.alma.1"
+   },
+   {
+    "advisories": [],
+    "arch": "x86_64",
+    "from": "252-79.el9_9.alma.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "systemd-pam",
+    "to": "252-79.el9_9.1.alma.1"
+   },
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "252-79.el9_9.alma.1",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "systemd-rpm-macros",
+    "to": "252-79.el9_9.1.alma.1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "ALSA-2026:100487",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2:8.2.2637-43.el9_9",
+    "key": "c551684214663a7069f22fd157331c831f8cddd53f044afb425123f6e6377ab8",
+    "name": "vim-minimal",
+    "to": "2:8.2.2637-44.el9_9"
+   }
+  ],
+  "truncated": {
+   "advisories": false,
+   "excluded": false,
+   "install": false
+  }
+ }
+}

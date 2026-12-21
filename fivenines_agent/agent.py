@@ -224,13 +224,15 @@ _DRY_RUN_CONFIG = {
     # worker thread, never carried in /collect.
     "apt": True,
     # The dnf state (DNF.3): on a Red Hat-like host without apt-get, the same
-    # read through the dnf reader, printed under the same key.
+    # read through the dnf reader, printed under the same key; `dnf_pending`
+    # (DNF.5) adds its step 2 sections, `upgrade` and `policy`.
     "dnf": True,
+    "dnf_pending": True,
     # The yum state (YUM.1): on Amazon Linux 2 and the EL 7 family, the yum
     # reader, printed under the same key.
     "yum": True,
     # The Windows Update state (WIN.1): on Windows, the windows_update reader
-    # in place of apt and dnf, printed under the same key.
+    # in place of the apt, dnf and yum readers, printed under the same key.
     "windows_update": True,
 }
 
@@ -365,9 +367,10 @@ class Agent:
             )
             self.image_inventory_uploader.start()
 
-        # The apt state (agent #347): its own worker thread and endpoint, idle
-        # until the server's config carries the top-level `apt` key. Hourly,
-        # off the collection loop (WatchdogSec=90). On Windows the same slot
+        # The package state (agent #347, DNF.3, YUM.1): its own worker thread
+        # and endpoint, idle until the server's config carries the top-level
+        # `apt`, `dnf` or `yum` key. Hourly, off the collection loop
+        # (WatchdogSec=90). On Windows the same slot
         # holds the Windows Update reader (WIN.1), idle until the top-level
         # `windows_update` key: one package-state worker per host.
         if self.synchronizer is None:

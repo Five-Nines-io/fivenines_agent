@@ -1,0 +1,5 @@
+{
+ "about": "SYNTHETIC, derived from rocky9_step2_clean, replayed with the body budget lowered from 6,000,000 to 30,000 bytes (the replay's `budget`) to show E30's cut: each upgrade row keeps its most severe advisory (upgrade.truncated.advisories true), then policy rows are cut from the end of their (name, arch) order (policy.truncated true) until the body fits; the section hashes are taken after the cut.",
+ "base": "rocky9_step2_clean",
+ "budget": 30000
+}

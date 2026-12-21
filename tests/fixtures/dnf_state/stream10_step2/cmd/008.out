@@ -1,0 +1,22 @@
+base-module(platform:el10)
+centos-release = 10.0-23.el10
+centos-release-eula
+centos-stream-release = 10.0-23.el10
+config(centos-stream-release) = 10.0-23.el10
+redhat-release = 10.0-23.el10
+redhat-release-eula
+rpm_macro(centos)
+rpm_macro(centos_ver)
+rpm_macro(dist)
+rpm_macro(dist_bug_report_url)
+rpm_macro(dist_debuginfod_url)
+rpm_macro(dist_home_url)
+rpm_macro(dist_name)
+rpm_macro(dist_purl_namespace)
+rpm_macro(dist_vendor)
+rpm_macro(distcore)
+rpm_macro(el10)
+rpm_macro(rhel)
+system-release = 10.0-23.el10
+system-release(releasever) = 10
+system-release(releasever_major) = 10

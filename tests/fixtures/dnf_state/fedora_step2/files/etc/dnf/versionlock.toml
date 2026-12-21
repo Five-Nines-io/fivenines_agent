@@ -1,0 +1,11 @@
+version = "1.0"
+
+[[packages]]
+name = "fivenines-probe-locked"
+comment = "Added by 'versionlock add' command on 2026-12-21 01:10:00"
+
+[[packages.conditions]]
+key = "evr"
+comparator = "="
+value = "1.0-1"
+

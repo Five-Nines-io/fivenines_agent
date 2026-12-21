@@ -1,0 +1,18 @@
+{
+  "obsoleting_packages":[
+    {
+      "name":"fivenines-probe-new",
+      "arch":"noarch",
+      "evr":"1.0-1",
+      "repository":"fivenines-probe",
+      "obsoletes":[
+        {
+          "name":"fivenines-probe-old",
+          "arch":"noarch",
+          "evr":"1.0-1",
+          "repository":"<unknown>"
+        }
+      ]
+    }
+  ]
+}

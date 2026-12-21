@@ -1,0 +1,275 @@
+{
+ "about": "Rocky Linux 8.10 (dnf 4.7.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null. Real Rocky updates pending, one row with more than 8 advisories: its list is capped at 8, upgrade.truncated.advisories true.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/012.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True --setopt=autocheck_running_kernel=False check-update --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 100,
+   "stderr": "",
+   "stdout_file": "cmd/015.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True list --extras": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/014.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/013.out"
+  },
+  "dnf -C -q --setopt=skip_if_unavailable=True updateinfo list --updates --disableexcludes=all --disableplugin=versionlock": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/016.out"
+  },
+  "rpm -q --provides rocky-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/011.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/010.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/Rocky-AppStream.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/Rocky-BaseOS.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/Rocky-Extras.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/008.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/fivenines-probe.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/009.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "rc": 1,
+   "stderr": "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down\n",
+   "stdout": ""
+  }
+ },
+ "dirs": {
+  "/etc/dnf/vars": 1716903459000000000,
+  "/etc/yum.repos.d": 1797815438926675594,
+  "/proc/1": 1797815389094665233,
+  "/var/cache/dnf": 1797815431085278340,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe": 1797815419236678913,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/packages": 1797815422372778953,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata": 1797815389620356400,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b": 1797815415836538669,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/packages": 1797815428567677710,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata": 1797815396767432374,
+  "/var/cache/dnf/deadprobe-0b543af61f3e7cd4": 1797815431083678166,
+  "/var/cache/dnf/extras-b5feef55fd8cf39e": 1797815414186657029,
+  "/var/cache/dnf/extras-b5feef55fd8cf39e/repodata": 1797815414054341341,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6": 1797815425803471810,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata": 1797815425801551778
+ },
+ "empty": {
+  "/usr/lib/python3.6/site-packages/dnf-plugins/versionlock.py": 1797815389618663447,
+  "/usr/lib/python3.6/site-packages/dnf/const.py": 1797815389618663447,
+  "/var/cache/dnf/.gpgkeyschecked.yum": 1797815418322679272,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/36e78c6aa8ba280c4ecba91a4b54d2272f0b911661531995d31320ea92a5272e-primary.xml.gz": 1797815430148677997,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/5906406a6005dd413407b4e3ca5cdea4e2f94e77c83a719a7188fa89e6cb68d7-modules.yaml.xz": 1797815390256661272,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/a71692e9cb81694820a5eb93bec650a2a3b4b19b739b117249fa7ebc56563e55-filelists.xml.gz": 1797815390983658794,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/c2da3cef22a3e3dc41707a18dd25d06a8aada96d1c81c4dfa1051b737056b1d5-updateinfo.xml.gz": 1797815390562660229,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/ec2fa1982439f4b0ca7dc86f882f18657457a2d42f06ac6718298c7f7528df43-comps-AppStream.x86_64.xml": 1797815390172661558,
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/repodata/repomd.xml": 1797815389618663447,
+  "/var/cache/dnf/appstream-filenames.solvx": 1797815395892674105,
+  "/var/cache/dnf/appstream-updateinfo.solvx": 1797815396231673165,
+  "/var/cache/dnf/appstream.solv": 1797815415284680539,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata/2e126bb0db35a87fe1903134c64b788de95567262f73d4e42360c707a238087c-filelists.xml.gz": 1797815401929671742,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata/594ac191c9ed05b44b8d9aae35ba29fa141db0c1bf6780f45b26ae49889225cf-primary.xml.gz": 1797815430388678041,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata/71f62d6dadfbf3238ce701da43cb69958ce4c546cc370f92e70ba933f3193c23-comps-BaseOS.x86_64.xml": 1797815397646669243,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata/c1ee4b3cac387fd1622308b5c2a9737a50f31ff25f3906963cac98760a2cdb02-updateinfo.xml.gz": 1797815398627666524,
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/repodata/repomd.xml": 1797815396765671685,
+  "/var/cache/dnf/baseos-filenames.solvx": 1797815413658681298,
+  "/var/cache/dnf/baseos-updateinfo.solvx": 1797815413843681211,
+  "/var/cache/dnf/baseos.solv": 1797815415487680444,
+  "/var/cache/dnf/expired_repos.json": 1797815431814430845,
+  "/var/cache/dnf/extras-b5feef55fd8cf39e/repodata/4e89be8d36a78d0c27aaa3adc765198685793cd5cde453f3eb0eb99109ffb69a-primary.xml.gz": 1797815430885678131,
+  "/var/cache/dnf/extras-b5feef55fd8cf39e/repodata/73f4870e4aa4b16fa57643517f64fec57b790241d2c9a250e6029aab642bf6ce-filelists.xml.gz": 1797815414162681063,
+  "/var/cache/dnf/extras-b5feef55fd8cf39e/repodata/repomd.xml": 1797815414052681114,
+  "/var/cache/dnf/extras-filenames.solvx": 1797815414251681021,
+  "/var/cache/dnf/extras.solv": 1797815415519680429,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/09e853f9b77197cbb3b671b28da603b81653f438e757a293e5405293f1e69c12-updateinfo.xml.gz": 1797815425802872189,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/4214e1a3134300f6561e2cc3259f33cf592c9a623394c57100b7dff978c1bc93-filelists.xml.gz": 1797815425802465675,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/b63bde21f4b3bf981da2af3403e77e5e26f6fb556001589c762a6924758e5582-primary.xml.gz": 1797815430888217244,
+  "/var/cache/dnf/fivenines-probe-1833cdfe976cf4a6/repodata/repomd.xml": 1797815425801337900,
+  "/var/cache/dnf/fivenines-probe-filenames.solvx": 1797815425841677216,
+  "/var/cache/dnf/fivenines-probe-updateinfo.solvx": 1797815425859677219,
+  "/var/cache/dnf/fivenines-probe.solv": 1797815426332677305,
+  "/var/cache/dnf/packages.db": 1797815429731677921,
+  "/var/cache/dnf/tempfiles.json": 1797815428572039259,
+  "/var/lib/rpm/Packages": 1797815438933675591
+ },
+ "files": {
+  "/.dockerenv": {
+   "from": "files/.dockerenv",
+   "mtime_ns": 1797815386769056719
+  },
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1797815424567311002
+  },
+  "/etc/dnf/plugins/versionlock.conf": {
+   "from": "files/etc/dnf/plugins/versionlock.conf",
+   "mtime_ns": 1618241434000000000
+  },
+  "/etc/dnf/plugins/versionlock.list": {
+   "from": "files/etc/dnf/plugins/versionlock.list",
+   "mtime_ns": 1797815429775677929
+  },
+  "/etc/dnf/vars/contentdir": {
+   "from": "files/etc/dnf/vars/contentdir",
+   "mtime_ns": 1712196510000000000
+  },
+  "/etc/dnf/vars/infra": {
+   "from": "files/etc/dnf/vars/infra",
+   "mtime_ns": 1716903459000000000
+  },
+  "/etc/dnf/vars/rltype": {
+   "from": "files/etc/dnf/vars/rltype",
+   "mtime_ns": 1712196510000000000
+  },
+  "/etc/dnf/vars/sigcontentdir": {
+   "from": "files/etc/dnf/vars/sigcontentdir",
+   "mtime_ns": 1712196510000000000
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1712196510000000000
+  },
+  "/etc/yum.repos.d/Rocky-AppStream.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-AppStream.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-BaseOS.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-BaseOS.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Debuginfo.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Debuginfo.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Devel.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Devel.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Extras.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Extras.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-HighAvailability.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-HighAvailability.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Media.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Media.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-NFV.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-NFV.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Plus.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Plus.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-PowerTools.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-PowerTools.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-RT.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-RT.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-ResilientStorage.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-ResilientStorage.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/Rocky-Sources.repo": {
+   "from": "files/etc/yum.repos.d/Rocky-Sources.repo",
+   "mtime_ns": 1712196407000000000
+  },
+  "/etc/yum.repos.d/fivenines-probe.repo": {
+   "from": "files/etc/yum.repos.d/fivenines-probe.repo",
+   "mtime_ns": 1797815424565676984
+  },
+  "/proc/stat": {
+   "from": "files/proc/stat",
+   "mtime_ns": 1797815432044678341
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1712196510000000000
+  },
+  "/usr/share/zoneinfo/UTC": {
+   "from": "files/usr/share/zoneinfo/UTC",
+   "mtime_ns": 1706917949000000000
+  },
+  "/var/cache/dnf/appstream-62ae9a0bbea44fbe/mirrorlist": {
+   "from": "files/var/cache/dnf/appstream-62ae9a0bbea44fbe/mirrorlist",
+   "mtime_ns": 1797815389396664204
+  },
+  "/var/cache/dnf/baseos-3e608afeebc9a90b/mirrorlist": {
+   "from": "files/var/cache/dnf/baseos-3e608afeebc9a90b/mirrorlist",
+   "mtime_ns": 1797815396391672722
+  },
+  "/var/cache/dnf/extras-b5feef55fd8cf39e/mirrorlist": {
+   "from": "files/var/cache/dnf/extras-b5feef55fd8cf39e/mirrorlist",
+   "mtime_ns": 1797815413929681172
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797815431845678305
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797815439,
+ "pending": true,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "../usr/share/zoneinfo/UTC",
+  "/etc/os-release": "../usr/lib/os-release",
+  "/etc/yum/vars": "../dnf/vars"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}

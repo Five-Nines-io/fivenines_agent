@@ -115,9 +115,19 @@ def _reader_of(choice):
     return "apt" if kind == "apt" else "dnf"
 
 
+def _reader_options(manager, config):
+    """What collect() takes beside checks and version: the dnf reader's step
+    2 under the top-level `dnf_pending` key (G1); the yum reader takes
+    nothing."""
+    if manager == dnf_state.MANAGER and dnf_state.pending_requested(config):
+        return {"pending": True}
+    return {}
+
+
 def dry_run_payload(journal_readable, config=None):
     """--dry-run: one read of the chosen reader, printed with the tick's
-    data (apt's dry run, or the dnf reader with the dry run's check budget)."""
+    data: apt's dry run, or the dnf or yum reader with the dry run's check
+    budget (the dnf reader's step 2 too under `dnf_pending`)."""
     choice = choose(config if config is not None else {"apt": True})
     if choice is None:
         return None
@@ -133,6 +143,7 @@ def dry_run_payload(journal_readable, config=None):
         reader.RepositoryChecks(),
         detail,
         check_budget=apt_state.DRY_RUN_CHECK_BUDGET,
+        **_reader_options(kind, config),
     )
 
 
@@ -145,15 +156,18 @@ class PackageStateWorker(AptStateWorker):
         self._apt = False
         self._dnf = False
         self._yum = False
+        self._dnf_pending = False
         self._unavailable_last = None
 
     def update(self, config, journal_readable):
         """AptStateWorker.update, and a read at once when the key of the
-        reader this host gets appears: one wake per update."""
+        reader this host gets appears (for the dnf reader, `dnf_pending` too:
+        its step 2 sections at once): one wake per update."""
         enabled = requested(config)
         apt = apt_requested(config)
         dnf = dnf_state.dnf_requested(config)
         yum = yum_state.yum_requested(config)
+        pending = dnf_state.pending_requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)
@@ -162,10 +176,13 @@ class PackageStateWorker(AptStateWorker):
             newly_apt = apt and not self._apt
             newly_dnf = dnf and not self._dnf
             newly_yum = yum and not self._yum
+            newly_pending = pending and not self._dnf_pending
             self._apt, self._dnf, self._yum = apt, dnf, yum
+            self._dnf_pending = pending
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
+        newly_dnf = newly_dnf or newly_pending
         if not newly and (newly_apt or newly_dnf or newly_yum):
             choice = choose(config)
             if choice is None:
@@ -260,7 +277,8 @@ class PackageStateWorker(AptStateWorker):
         checks = self._reader_checks.get(manager)
         if checks is None:
             checks = self._reader_checks[manager] = reader.RepositoryChecks()
-        payload = reader.collect(checks, version)
+        options = _reader_options(manager, config)
+        payload = reader.collect(checks, version, **options)
         with self._lock:
             enabled = self._enabled
             latest = self._config
@@ -268,6 +286,14 @@ class PackageStateWorker(AptStateWorker):
             return None
         if not reader.requested(latest):
             # The reader's key withdrawn during the read: post nothing.
+            return None
+        if _reader_options(manager, latest) != options:
+            # What the read answers changed during it (`dnf_pending` withdrawn
+            # or given): post nothing and read again at once.
+            with self._lock:
+                self._next_run = 0.0
+                self._wakes += 1
+            self._wake.set()
             return None
         if payload["status"] == "unavailable":
             # The reader cannot read this host's manager (a dnf5 without

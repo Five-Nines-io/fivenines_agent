@@ -1,0 +1,229 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade, versionlock
+DNF version: 4.20.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (CentOS Stream 10; generic; Linux.x86_64)'
+repo: using cache for: baseos
+baseos: using metadata from Tue Dec 15 15:55:26 2026.
+repo: using cache for: appstream
+appstream: using metadata from Tue Dec 15 15:57:37 2026.
+repo: using cache for: extras-common
+extras-common: using metadata from Tue Nov 10 11:33:46 2026.
+repo: using cache for: fivenines-probe
+fivenines-probe: using metadata from Mon Dec 21 01:09:34 2026.
+Last metadata expiration check: 0:00:01 ago on Mon Dec 21 01:10:07 2026.
+Excludes from versionlock plugin were not applied
+Excludes in dnf.conf: fivenines-probe-both, fivenines-probe-excluded*
+Repo-id            : appstream
+Repo-name          : CentOS Stream 10 - AppStream
+Repo-status        : enabled
+Repo-revision      : 10-stream
+Repo-distro-tags      : [cpe:/o:centos-stream:centos-stream:10]:  ,  , 0, 1, C, O, S, S, a, e, e, m, n, r, t, t
+Repo-updated       : Tue Dec 15 15:57:37 2026
+Repo-pkgs          : 16340
+Repo-available-pkgs: 16340
+Repo-unique-NEVRAs : 16340
+Repo-size          : 30 G
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-10-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 01:10:07 2026
+Repo-baseurl       : https://mirror.shomepower.com/centos-stream/10-stream/AppStream/x86_64/os/ (28 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 01:10:07 2026)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : appstream-debuginfo
+Repo-name          : CentOS Stream 10 - AppStream - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : appstream-source
+Repo-name          : CentOS Stream 10 - AppStream - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos
+Repo-name          : CentOS Stream 10 - BaseOS
+Repo-status        : enabled
+Repo-revision      : 10-stream
+Repo-distro-tags      : [cpe:/o:centos-stream:centos-stream:10]:  ,  , 0, 1, C, O, S, S, a, e, e, m, n, r, t, t
+Repo-updated       : Tue Dec 15 15:55:26 2026
+Repo-pkgs          : 4175
+Repo-available-pkgs: 4175
+Repo-unique-NEVRAs : 4175
+Repo-size          : 7.0 G
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-10-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 01:10:06 2026
+Repo-baseurl       : http://ftp2.osuosl.org/pub/centos-stream/10-stream/BaseOS/x86_64/os/ (28 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 01:10:06 2026)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos-debuginfo
+Repo-name          : CentOS Stream 10 - BaseOS - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos-source
+Repo-name          : CentOS Stream 10 - BaseOS - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb
+Repo-name          : CentOS Stream 10 - CRB
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb-debuginfo
+Repo-name          : CentOS Stream 10 - CRB - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb-source
+Repo-name          : CentOS Stream 10 - CRB - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : deadprobe
+Repo-name          : Probe dead repository
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-does-not-exist/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : extras-common
+Repo-name          : CentOS Stream 10 - Extras packages
+Repo-status        : enabled
+Repo-revision      : 1794310426
+Repo-updated       : Tue Nov 10 11:33:46 2026
+Repo-pkgs          : 82
+Repo-available-pkgs: 82
+Repo-unique-NEVRAs : 82
+Repo-size          : 795 k
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-extras-sig-extras-common-10-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 01:10:07 2026
+Repo-baseurl       : http://ftp2.osuosl.org/pub/centos-stream/SIGs/10-stream/extras/x86_64/extras-common/ (30 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 01:10:07 2026)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : extras-common-source
+Repo-name          : CentOS Stream 10 - Extras packages - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-extras-sig-extras-common-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : fivenines-probe
+Repo-name          : Probe local repository
+Repo-status        : enabled
+Repo-revision      : 1797815374
+Repo-updated       : Mon Dec 21 01:09:34 2026
+Repo-pkgs          : 7
+Repo-available-pkgs: 5
+Repo-unique-NEVRAs : 7
+Repo-size          : 41 k
+Repo-baseurl       : file:///srv/probe-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 01:10:07 2026)
+Repo-filename      : /etc/yum.repos.d/fivenines-probe.repo
+
+Repo-id            : highavailability
+Repo-name          : CentOS Stream 10 - HighAvailability
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : highavailability-debuginfo
+Repo-name          : CentOS Stream 10 - HighAvailability - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : highavailability-source
+Repo-name          : CentOS Stream 10 - HighAvailability - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv
+Repo-name          : CentOS Stream 10 - NFV
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv-debuginfo
+Repo-name          : CentOS Stream 10 - NFV - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv-source
+Repo-name          : CentOS Stream 10 - NFV - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nocacheprobe
+Repo-name          : Probe never cached
+Repo-status        : disabled
+Repo-baseurl       : https://dl.rockylinux.org/pub/dnf3-probe-never-fetched/
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/zz-probe.repo
+
+Repo-id            : resilientstorage
+Repo-name          : CentOS Stream 10 - ResilientStorage
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : resilientstorage-debuginfo
+Repo-name          : CentOS Stream 10 - ResilientStorage - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : resilientstorage-source
+Repo-name          : CentOS Stream 10 - ResilientStorage - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt
+Repo-name          : CentOS Stream 10 - RT
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt-debuginfo
+Repo-name          : CentOS Stream 10 - RT - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-debug-10-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt-source
+Repo-name          : CentOS Stream 10 - RT - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-source-10-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+Total packages: 20604
