@@ -1093,6 +1093,9 @@ _BASIC = base64.b64encode(("alice:" + _PW).encode()).decode()
         ("method=GET authorization=basic password=" + _PW + " user=bob", _PW),
         ("Authorization: Negotiate token=" + _PW, _PW),
         ("Authorization: Bearer password=" + _PW, _PW),
+        ("Authorization: Bearer " + _PW + "-token=", _PW),
+        ("Authorization: Bearer " + _PW + '_pwd="', _PW),
+        ("authorization=basic key=AQBdUIBdAAAAABAA9kq8f2" + _PW, _PW),
         # A doubled scheme word is no token.
         ("auth=basic Basic " + _BASIC, _BASIC),
         ("Authorization: Basic Basic " + _BASIC, _BASIC),
