@@ -16,6 +16,13 @@
 # it, 2 when the check cannot run (no readelf, no ELF file found).
 set -eu
 
+# readelf's headers and field names are translated under a locale binutils has
+# a catalog for; matched in another language, no file would read as needing
+# anything and the check would pass without checking.
+LC_ALL=C
+export LC_ALL
+unset LANGUAGE
+
 dir="${1:?usage: check-glibc-floor.sh DIR [FLOOR]}"
 floor="${2:-2.17}"
 
