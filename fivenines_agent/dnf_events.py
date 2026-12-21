@@ -75,7 +75,8 @@ BACKFILL = 7 * 86400
 MAX_EVENTS = 5000
 MAX_EVENTS_BYTES = 1_500_000
 DRY_RUN_TRANSACTIONS = 5
-# A primary waiting for its partner holds this long after its own line.
+# A primary waiting for its partner holds this long after its transaction's
+# newest change line.
 OPEN_HOLD = 3600
 # A line this recent holds the cursor: rpm's error line for it may follow.
 SETTLE = 120
