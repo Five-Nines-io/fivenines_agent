@@ -523,6 +523,132 @@ def test_transaction_guards():
     assert _ps_constant("AgentInstallDir") == "$PSScriptRoot"
 
 
+# Value: protects=failed/disk_space: every volume a transaction writes on checked before it writes there (the download's from its Content-Length, then the files' size from the MSI before staging, then once more before msiexec /i), a write that finds no room told by its Win32 code or HRESULT and never by its localized message, backed off like a download and never held against the release, the same spare as the Linux updater; fails_when=a check moves after what it guards, a catch turns the refusal into download or no_rollback_target, the code test reads a message, or disk_space enters the failed set; why_new=the Windows updater had no disk_space reason; seam=none; no_claim=that the checks behave, which ci/test-windows-updater.ps1 checks on scripted volumes and a real disk image
+def test_disk_space():
+    assert (
+        int(_ps_constant("DiskSpare")) == int(_sh_constant("DOWNLOAD_SPARE_KB")) * 1024
+    )
+    assert "disk_space" in _read("tests/fixtures/agent_update_contract_payload.json")
+    transaction = _function(UPDATER, "Invoke-Transaction")
+    staged = transaction.index(
+        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Stage -Keep:(-not $Kept))"
+    )
+    # The install's peak, apart from the image's (gone by then).
+    assert (
+        "$installNeeds = @(Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)"
+        in transaction
+        and "Bytes = -$packageBytes" in transaction
+    )
+    installing = transaction.index(
+        "Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Install)"
+    )
+    assert (
+        transaction.index(
+            "Get-VerifiedRelease -Version $Target -Directory $scratch -Install"
+        )
+        < transaction.index("$filesBytes = Get-MsiFilesSize $release.Path")
+        < staged
+        < transaction.index("Invoke-Preflight -MsiPath")
+        < transaction.index('"refused" "installed_changed"')
+        < installing
+        < transaction.index("Save-Journal $journal")
+    )
+    download = _function(UPDATER, "Get-Download")
+    assert (
+        download.index("$response.ContentLength -gt $Cap")
+        < download.index(
+            "Assert-DownloadRoom -Path $Path -Length $response.ContentLength -Cap $Cap -After $After"
+        )
+        < download.index("New-Object System.IO.FileStream")
+        < download.index("(Test-DiskFullError $_.Exception)")
+        < download.index('"failed" "disk_space"')
+    )
+    release = _function(UPDATER, "Get-VerifiedRelease")
+    assert (
+        release.count(
+            'if ($_.Exception.Data["UpdaterReason"] -eq "disk_space") { throw }'
+        )
+        == 3
+    )
+    assert (
+        "-After @{ Stage = [bool]$Install; Keep = $true; Install = [bool]$Install }"
+        in release
+    )
+    assert "Get-VerifiedRelease -Version $Installed.Version -Directory $Scratch\n" in (
+        _function(UPDATER, "Confirm-RollbackTarget") + "\n"
+    )
+    rollback = _function(UPDATER, "Confirm-RollbackTarget")
+    assert (
+        '-in @("download", "disk_space") -or (Test-DiskFullError $_.Exception)'
+        in rollback
+    )
+    preflight = _function(UPDATER, "Invoke-Preflight")
+    assert (
+        preflight.index("$code -eq 112 -or $code -eq 39")
+        < preflight.index('"failed" "disk_space"')
+        < preflight.index('"failed" "msiexec"')
+    )
+    failed = _function(UPDATER, "Resolve-FailedInstall")
+    full = failed.split("if ($Code -eq 112 -or $Code -eq 39)", 1)[1].split("return", 1)[
+        0
+    ]
+    assert '"failed" "disk_space"' in full and "Add-Failed" not in full
+    # Once the earlier release is gone, the rollback keeps the reason...
+    assert (
+        'Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })'
+        in failed
+    )
+    # ...and is not held against the release.
+    finish = _function(UPDATER, "Finish-Rollback")
+    host = finish.split('if ($Journal["reason"] -eq "disk_space")', 1)[1].split(
+        "return", 1
+    )[0]
+    assert '"failed" "disk_space"' in host and "Add-Failed" not in host
+    assert finish.index("return") < finish.index("Add-Failed")
+    rollback_fn = _function(UPDATER, "Invoke-Rollback")
+    # The copy's file before the journal, its index only after it.
+    assert (
+        rollback_fn.index("Remove-Item -LiteralPath (Get-KeptMsiPath $target)")
+        < rollback_fn.index("Save-Journal")
+        < rollback_fn.index("Remove-FailedKeptMsi $target")
+    )
+    assert rollback_fn.count("Set-DoublingBackoff $target $DownloadBackoffMin") == 2
+    assert rollback_fn.count("Add-Failed") == 2
+    assert rollback_fn.count("if ($hostFailure) {") == 3
+    # The MSI installs into its own INSTALLFOLDER, whatever the service's.
+    needs = _function(UPDATER, "Get-TransactionNeeds")
+    assert "$MsiInstallDir" in needs and "Get-AgentInstallDir" not in needs
+    full_code = _function(UPDATER, "Test-DiskFullError")
+    for code in ("112", "39", "-2147024784", "-2147024857"):
+        assert code in full_code
+    assert ".Message" not in full_code
+    request = _function(UPDATER, "Invoke-Request")
+    assert (
+        'if (Test-DiskFullError $_.Exception) { "disk_space" } else { "error" }'
+        in request
+    )
+    branch = request.split('"disk_space" {', 1)[1].split("}", 1)[0]
+    assert branch.index("Remove-FailedKeptMsi $Target") < branch.index(
+        "Set-DoublingBackoff $Target $DownloadBackoffMin"
+    )
+    assert "Add-Failed" not in branch
+    kept = _function(UPDATER, "Add-KeptMsi")
+    assert (
+        kept.index("Copy-Item")
+        < kept.index("Remove-Item -LiteralPath $path")
+        < kept.index("throw")
+    )
+    index = kept.split("Save-KeptMsis $kept", 1)[1]
+    assert "Remove-Item -LiteralPath $path" in index and "throw" in index
+    removal = _function(UPDATER, "Remove-KeptMsi")
+    assert removal.index("Remove-Item") < removal.index("Save-KeptMsis")
+    # The harness's local mirrors go through the same room check.
+    assert (
+        "Assert-DownloadRoom -Path $Path -Length $length -Cap $Cap -After $After"
+        in _read("ci/test-windows-updater.ps1")
+    )
+
+
 # Value: protects=Windows PowerShell 5.1 reading the script alike on every install language; fails_when=a non-ASCII byte lands in it; why_new=new script (tests/test_windows_installer.py's check covers it through its glob too); seam=none; no_claim=none
 def test_updater_is_ascii():
     data = (REPO_ROOT / UPDATER).read_bytes()

@@ -143,11 +143,21 @@ $SmokeTimeout = 120
 $KeepMsis = 3
 # The updater's own log, rotated past this size.
 $LogCap = 1048576
+# Free space left on every volume a transaction writes to (the Linux
+# updater's DOWNLOAD_SPARE_KB): what it writes there, and this, must be
+# free before it writes, else failed/disk_space.
+$DiskSpare = 52428800
 
 $ProgramDataDir = [Environment]::GetFolderPath("CommonApplicationData")
 $AgentConfigDir = Join-Path $ProgramDataDir "fivenines_agent"
 $StateDir = Join-Path $ProgramDataDir "fivenines_updater"
 $MsiDir = Join-Path $StateDir "msi"
+# Where Windows Installer keeps its copy of every package it installs.
+$WindowsDir = [Environment]::GetFolderPath("Windows")
+$InstallerCacheDir = Join-Path $WindowsDir "Installer"
+# Where the MSI installs the agent: its INSTALLFOLDER, which the updater
+# never sets (an earlier custom folder is not kept by an upgrade).
+$MsiInstallDir = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "fivenines-agent"
 
 $VersionPattern = '^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\z'
 $NoncePattern = '^[A-Za-z0-9:._-]{1,64}\z'
@@ -689,14 +699,28 @@ function Add-KeptMsi {
     param([string]$Version, [string]$Source, [string]$Sha, [string]$Code, [bool]$Signed, [bool]$Committed)
 
     $path = Get-KeptMsiPath $Version
-    if ($Source -ne $path) { Copy-Item -LiteralPath $Source -Destination $path -Force }
+    if ($Source -ne $path) {
+        try {
+            Copy-Item -LiteralPath $Source -Destination $path -Force
+        } catch {
+            # Never a partial copy left behind (a disk that filled up).
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            throw
+        }
+    }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha) {
         Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         throw "the copy of $Version's MSI does not have its digest"
     }
     $kept = Get-KeptMsis
     $kept[$Version] = @{ Version = $Version; Sha = $Sha; Code = $Code; Signed = $Signed; Committed = $Committed }
-    Save-KeptMsis $kept
+    try {
+        Save-KeptMsis $kept
+    } catch {
+        # Never a copy its index does not name (a disk that filled up).
+        if ($Source -ne $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        throw
+    }
 }
 
 function Set-KeptMsiCommitted {
@@ -712,12 +736,14 @@ function Set-KeptMsiCommitted {
 function Remove-KeptMsi {
     param([string]$Version)
 
+    # The file first: its room comes back even when the index cannot be
+    # written (a full disk), and an entry whose file is gone is no kept MSI.
+    Remove-Item -LiteralPath (Get-KeptMsiPath $Version) -Force -ErrorAction SilentlyContinue
     $kept = Get-KeptMsis
     if ($kept.ContainsKey($Version)) {
         $kept.Remove($Version)
         Save-KeptMsis $kept
     }
-    Remove-Item -LiteralPath (Get-KeptMsiPath $Version) -Force -ErrorAction SilentlyContinue
 }
 
 # A release that failed here: its MSI goes unless it was committed healthy
@@ -1241,13 +1267,222 @@ function Test-AgentTokenPresent {
 }
 
 # ---------------------------------------------------------------------------
+# Room on the disk. A transaction writes on up to four volumes: the work
+# directory (the download, then msiexec /a's image of the release), the
+# state directory (the kept MSI), the agent's folder (the installed files)
+# and Windows' own (Windows Installer's copy of the package). Each is
+# checked before anything is written there: what the transaction will still
+# write on it, and $DiskSpare, must be free, else failed/disk_space, a
+# host's failure that is never held against the release. A write that finds
+# no room all the same (another process filled the disk meanwhile) ends the
+# same way, told by its Win32 code, never by its message (localized).
+
+function Initialize-VolumeType {
+    if ("FiveninesVolume" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $script:CompileDir
+    $env:TMP = $script:CompileDir
+    try {
+        Add-Type -TypeDefinition @"
+        using System;
+        using System.ComponentModel;
+        using System.Runtime.InteropServices;
+        using System.Text;
+        using Microsoft.Win32.SafeHandles;
+
+        public static class FiveninesVolume {
+            const uint FILE_READ_ATTRIBUTES = 0x80, FILE_SHARE_ALL = 7, OPEN_EXISTING = 3;
+            const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, VOLUME_NAME_GUID = 0x1;
+
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern bool GetDiskFreeSpaceExW(string path, out ulong available, out ulong total, out ulong free);
+
+            // The volume holding directory path, links and mounted folders
+            // followed, as its \\?\Volume{GUID}\ name, and the bytes free
+            // there to this process.
+            public static object[] Room(string path) {
+                using (SafeFileHandle handle = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)) {
+                    if (handle.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error(), path + " cannot be opened"); }
+                    StringBuilder name = new StringBuilder(1024);
+                    uint length = GetFinalPathNameByHandleW(handle, name, (uint)name.Capacity, VOLUME_NAME_GUID);
+                    if (length == 0 || length >= name.Capacity) { throw new Win32Exception(Marshal.GetLastWin32Error(), "the volume of " + path + " has no name"); }
+                    string full = name.ToString();
+                    // \\?\Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}\ is 49 characters.
+                    if (full.Length < 49 || !full.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) || full[48] != '\\') {
+                        throw new InvalidOperationException("the volume of " + path + " has no GUID name");
+                    }
+                    string volume = full.Substring(0, 49);
+                    ulong available, total, free;
+                    if (!GetDiskFreeSpaceExW(volume, out available, out total, out free)) {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "the free space of " + path + " cannot be read");
+                    }
+                    return new object[] { volume.ToLowerInvariant(), (long)Math.Min(available, (ulong)long.MaxValue) };
+                }
+            }
+        }
+"@
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
+# The volume of $Path (its nearest directory that exists) and the bytes free
+# there: @{ Volume; Free }. Throws when it cannot be read.
+function Get-VolumeRoom {
+    param([string]$Path)
+
+    $dir = [System.IO.Path]::GetFullPath($Path)
+    while ($dir -and -not [System.IO.Directory]::Exists($dir)) { $dir = [System.IO.Path]::GetDirectoryName($dir) }
+    if (-not $dir) { throw "no directory of $Path exists" }
+    Initialize-VolumeType
+    $room = [FiveninesVolume]::Room($dir)
+    return @{ Volume = [string]$room[0]; Free = [long]$room[1] }
+}
+
+# What a transaction still writes, as needs for Assert-DiskRoom: $Package
+# bytes (the MSI), $Files bytes (its files, installed or extracted). -Stage:
+# msiexec /a's image in the work directory; -Keep: the MSI kept for a
+# rollback; -Install: msiexec /i (the files in the MSI's INSTALLFOLDER,
+# Windows Installer's copy of the package in its own folder).
+function Get-TransactionNeeds {
+    param([long]$Package, [long]$Files, [switch]$Stage, [switch]$Keep, [switch]$Install)
+
+    $needs = @()
+    if ($Stage) { $needs += @{ Path = $WorkRoot; Bytes = $Files; What = "the release's image" } }
+    if ($Keep) { $needs += @{ Path = $MsiDir; Bytes = $Package; What = "the kept MSI" } }
+    if ($Install) {
+        $needs += @{ Path = $MsiInstallDir; Bytes = $Files; What = "the installed files" }
+        $needs += @{ Path = $InstallerCacheDir; Bytes = $Package; What = "Windows Installer's copy of the MSI" }
+    }
+    return $needs
+}
+
+# Throws failed/disk_space unless every volume of $Needs (@{ Path; Bytes;
+# What }, several on one volume added up) has their bytes and $DiskSpare
+# free. A volume whose free space cannot be read has none (the Linux
+# updater's rule).
+function Assert-DiskRoom {
+    param([object[]]$Needs)
+
+    $volumes = [ordered]@{}
+    foreach ($need in @($Needs)) {
+        try {
+            $room = Get-VolumeRoom $need.Path
+        } catch {
+            throw (New-UpdaterFailure "failed" "disk_space" ("the free space of {0} cannot be read: {1}" -f $need.Path, $_.Exception.GetBaseException().Message))
+        }
+        if (-not $volumes.Contains($room.Volume)) {
+            $volumes[$room.Volume] = @{ Free = $room.Free; Bytes = [long]0; What = @() }
+        } elseif ($room.Free -lt $volumes[$room.Volume].Free) {
+            # The least it was seen to hold (another process writing there).
+            $volumes[$room.Volume].Free = $room.Free
+        }
+        $volumes[$room.Volume].Bytes += [long]$need.Bytes
+        $volumes[$room.Volume].What += ("{0} ({1})" -f $need.What, $need.Path)
+    }
+    foreach ($volume in $volumes.Values) {
+        if ($volume.Free -lt $volume.Bytes + $DiskSpare) {
+            throw (New-UpdaterFailure "failed" "disk_space" ("{0} bytes free where {1} need {2} bytes and {3} spare" -f $volume.Free, ($volume.What -join ", "), $volume.Bytes, $DiskSpare))
+        }
+    }
+}
+
+# Before a download writes anything: room where it lands for its $Length
+# bytes (the response's Content-Length; $Cap when the server sent none),
+# and, when $After names them (@{ Stage; Keep; Install }), for what the
+# transaction writes after it, its files counted as the MSI's size (no
+# more is known before it is read: the exact check comes before staging).
+function Assert-DownloadRoom {
+    param([string]$Path, [long]$Length, [long]$Cap, [hashtable]$After)
+
+    $bytes = if ($Length -ge 0) { $Length } else { $Cap }
+    $download = @{ Path = [System.IO.Path]::GetDirectoryName($Path); Bytes = $bytes; What = "the download" }
+    if (-not $After) {
+        Assert-DiskRoom @($download)
+        return
+    }
+    # Two peaks, never at once: the download and the pre-flight's image
+    # beside the kept copy, then the install beside it (the download and the
+    # image are gone by then).
+    $keep = [bool]$After.Keep
+    Assert-DiskRoom (@($download) + @(Get-TransactionNeeds -Package $bytes -Files $bytes -Stage:([bool]$After.Stage) -Keep:$keep))
+    Assert-DiskRoom @(Get-TransactionNeeds -Package $bytes -Files $bytes -Keep:$keep -Install:([bool]$After.Install))
+}
+
+# Whether $Exception, or one it carries, is a write that found no room:
+# ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL (39), as a Win32 code or
+# its HRESULT (0x80070070, 0x80070027).
+function Test-DiskFullError {
+    param([System.Exception]$Exception)
+
+    $pending = New-Object System.Collections.Queue
+    $pending.Enqueue($Exception)
+    $seen = 0
+    while ($pending.Count -gt 0 -and $seen -lt 32) {
+        $e = $pending.Dequeue()
+        if (-not $e) { continue }
+        $seen++
+        $codes = @($e.HResult)
+        if ($e -is [System.ComponentModel.Win32Exception]) { $codes += $e.NativeErrorCode }
+        foreach ($code in $codes) {
+            if ($code -in @(112, 39, -2147024784, -2147024857)) { return $true }
+        }
+        $pending.Enqueue($e.InnerException)
+        if ($e -is [System.Management.Automation.IContainsErrorRecord] -and $e.ErrorRecord -and $e.ErrorRecord.Exception -ne $e) {
+            $pending.Enqueue($e.ErrorRecord.Exception)
+        }
+    }
+    return $false
+}
+
+# The bytes the files of the MSI at $MsiPath take once installed or
+# extracted (its File table's sizes); 0 for a package without a File table.
+function Get-MsiFilesSize {
+    param([string]$MsiPath)
+
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($MsiPath, 0))
+    $views = New-Object System.Collections.ArrayList
+    try {
+        $tables = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("SELECT ``Name`` FROM ``_Tables`` WHERE ``Name`` = 'File'"))
+        [void]$views.Add($tables)
+        [void]$tables.GetType().InvokeMember("Execute", "InvokeMethod", $null, $tables, $null)
+        $found = $tables.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $tables, $null)
+        if (-not $found) { return [long]0 }
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($found)
+        $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("SELECT ``FileSize`` FROM ``File``"))
+        [void]$views.Add($view)
+        [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
+        [long]$total = 0
+        while ($record = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)) {
+            $total += [Math]::Max([long]0, [long]$record.GetType().InvokeMember("IntegerData", "GetProperty", $null, $record, 1))
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($record)
+        }
+        return $total
+    } finally {
+        foreach ($v in $views) { [void]$v.GetType().InvokeMember("Close", "InvokeMethod", $null, $v, $null) }
+        foreach ($com in (@($views.ToArray()) + @($database, $installer))) {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com)
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Downloads: HTTPS only, a byte cap, a timeout, into the run's private work
 # directory. A redirect is followed (GitHub serves release files from its
 # object store); what was fetched is trusted only once checked against the
-# signed manifest.
+# signed manifest. Nothing is written before Assert-DownloadRoom passed
+# ($After: what the transaction writes after it), and a write that finds no
+# room is failed/disk_space.
 
 function Get-Download {
-    param([string]$Url, [string]$Path, [long]$Cap, [int]$TimeoutSeconds = 600)
+    param([string]$Url, [string]$Path, [long]$Cap, [int]$TimeoutSeconds = 600, [hashtable]$After)
 
     if (-not $Url.StartsWith("https://")) { throw "not an https URL: $Url" }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
@@ -1263,6 +1498,7 @@ function Get-Download {
     try {
         if (-not $response.ResponseUri.AbsoluteUri.StartsWith("https://")) { throw "redirected off https: $Url" }
         if ($response.ContentLength -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
+        Assert-DownloadRoom -Path $Path -Length $response.ContentLength -Cap $Cap -After $After
         $in = $response.GetResponseStream()
         $out = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
         try {
@@ -1280,6 +1516,9 @@ function Get-Download {
         }
     } catch {
         Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if (-not $_.Exception.Data["UpdaterReason"] -and (Test-DiskFullError $_.Exception)) {
+            throw (New-UpdaterFailure "failed" "disk_space" ("{0}: no room to write it: {1}" -f $Url, $_.Exception.GetBaseException().Message))
+        }
         throw
     } finally {
         $response.Close()
@@ -1292,9 +1531,11 @@ function Get-Download {
 # Mirror }. Throws an updater failure: refused/signature, refused/hash,
 # refused/version_mismatch, refused/authenticode, refused/unsupported_msi
 # (a release that cannot be updated unattended: an MSI that does not say it
-# installs without TOKEN), failed/download (no mirror served it).
+# installs without TOKEN), failed/download (no mirror served it),
+# failed/disk_space (no room for it, or for what follows: its kept copy,
+# and with -Install its image and its install).
 function Get-VerifiedRelease {
-    param([string]$Version, [string]$Directory)
+    param([string]$Version, [string]$Directory, [switch]$Install)
 
     $errors = @()
     foreach ($mirror in $ReleaseMirrors) {
@@ -1309,6 +1550,7 @@ function Get-VerifiedRelease {
             Get-Download -Url ($base + "SHA256SUMS") -Path $sums -Cap $SmallCap
             Get-Download -Url ($base + "SHA256SUMS.sig") -Path $sig -Cap 1024
         } catch {
+            if ($_.Exception.Data["UpdaterReason"] -eq "disk_space") { throw }
             $errors += ("{0}: {1}" -f $mirror, $_.Exception.Message)
             continue
         }
@@ -1328,6 +1570,7 @@ function Get-VerifiedRelease {
         try {
             Get-Download -Url ($base + "VERSION") -Path $versionFile -Cap 64
         } catch {
+            if ($_.Exception.Data["UpdaterReason"] -eq "disk_space") { throw }
             throw (New-UpdaterFailure "failed" "download" ("{0}VERSION: {1}" -f $base, $_.Exception.Message))
         }
         if ((Get-FileHash -LiteralPath $versionFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $versionDigest) {
@@ -1338,8 +1581,9 @@ function Get-VerifiedRelease {
             throw (New-UpdaterFailure "refused" "version_mismatch" ("{0} serves release '{1}', not {2}" -f $base, $signedVersion, $Version))
         }
         try {
-            Get-Download -Url ($base + $MsiName) -Path $msi -Cap $MsiCap
+            Get-Download -Url ($base + $MsiName) -Path $msi -Cap $MsiCap -After @{ Stage = [bool]$Install; Keep = $true; Install = [bool]$Install }
         } catch {
+            if ($_.Exception.Data["UpdaterReason"] -eq "disk_space") { throw }
             throw (New-UpdaterFailure "failed" "download" ("{0}{1}: {2}" -f $base, $MsiName, $_.Exception.Message))
         }
         $sha = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1466,6 +1710,9 @@ function Invoke-Preflight {
     $code = Invoke-Msiexec -Arguments @("/a", "`"$MsiPath`"", "TARGETDIR=`"$image`"") -Quiet
     if ($code -eq 1601 -or $code -eq 1618) {
         throw (New-UpdaterFailure "failed" "locked" ("the Windows Installer service is busy (msiexec /a exit {0})" -f $code))
+    }
+    if ($code -eq 112 -or $code -eq 39) {
+        throw (New-UpdaterFailure "failed" "disk_space" ("msiexec /a exit {0}: the disk is full" -f $code))
     }
     if ($code -ne 0) {
         throw (New-UpdaterFailure "failed" "msiexec" ("msiexec /a exit {0}" -f $code))
@@ -1696,7 +1943,7 @@ function Confirm-RollbackTarget {
     try {
         $release = Get-VerifiedRelease -Version $Installed.Version -Directory $Scratch
     } catch {
-        if ($_.Exception.Data["UpdaterReason"] -eq "download") { throw }
+        if ($_.Exception.Data["UpdaterReason"] -in @("download", "disk_space") -or (Test-DiskFullError $_.Exception)) { throw }
         throw (New-UpdaterFailure "refused" "no_rollback_target" ("the installed release {0} cannot be kept for a rollback: {1}" -f $Installed.Version, $_.Exception.Message))
     }
     if ($release.Code -ne $Installed.ProductCode) {
@@ -1727,11 +1974,22 @@ function Complete-Transaction {
 function Invoke-Rollback {
     param([hashtable]$Journal, [string]$Reason)
 
+    $target = $Journal["target"]
+    $from = $Journal["from"]
+    # A full disk: the target's uncommitted copy goes first (the rollback
+    # installs the earlier release's), its room for the journal and that
+    # install; its file only, the index rewritten once the reason is
+    # journalled (an entry whose file is gone is no kept MSI).
+    $hostFailure = $Reason -eq "disk_space"
+    if ($hostFailure) {
+        $entry = (Get-KeptMsis)[$target]
+        if (-not ($entry -and $entry.Committed)) {
+            Remove-Item -LiteralPath (Get-KeptMsiPath $target) -Force -ErrorAction SilentlyContinue
+        }
+    }
     $Journal["phase"] = "rolling_back"
     $Journal["reason"] = $Reason
     Save-Journal $Journal
-    $target = $Journal["target"]
-    $from = $Journal["from"]
     Write-UpdaterLog ("rolling back from {0} to {1} ({2})" -f $target, $from, $Reason)
     $installed = Get-InstalledAgent
     if ($installed -and $installed.Version -eq $from) {
@@ -1744,7 +2002,12 @@ function Invoke-Rollback {
         # Someone installed another release meanwhile: not this
         # transaction's to undo.
         Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
-        Add-Failed $target $Journal["nonce"]
+        if ($hostFailure) {
+            Remove-FailedKeptMsi $target
+            Set-DoublingBackoff $target $DownloadBackoffMin
+        } else {
+            Add-Failed $target $Journal["nonce"]
+        }
         Set-LastOutcome $target $from "failed" "interrupted"
         Clear-Journal
         return
@@ -1752,7 +2015,12 @@ function Invoke-Rollback {
     $entry = Get-VerifiedKeptMsi $from
     if (-not $entry) {
         Write-UpdaterLog ("no kept MSI of {0} to roll back to: {1} stays installed" -f $from, $target)
-        Add-Failed $target $Journal["nonce"]
+        if ($hostFailure) {
+            Remove-FailedKeptMsi $target
+            Set-DoublingBackoff $target $DownloadBackoffMin
+        } else {
+            Add-Failed $target $Journal["nonce"]
+        }
         Set-LastOutcome $target $from "failed" "no_rollback_target"
         Clear-Journal
         return
@@ -1800,8 +2068,17 @@ function Finish-Rollback {
         $verdict = Wait-AgentHealth -Journal $Journal -Want $from -Since $since -Local
         Write-UpdaterLog ("after the rollback {0}: {1}" -f $from, $verdict)
     }
-    Add-Failed $target $Journal["nonce"]
     Remove-FailedKeptMsi $target
+    if ($Journal["reason"] -eq "disk_space") {
+        # msiexec /i found the disk full after the earlier release was
+        # removed: the host's, never held against the release, which never
+        # ran (failed/disk_space, as before the switch).
+        Set-DoublingBackoff $target $DownloadBackoffMin
+        Set-LastOutcome $target $from "failed" "disk_space"
+        Clear-Journal
+        return
+    }
+    Add-Failed $target $Journal["nonce"]
     $reason = if ($Journal["reason"] -cmatch '^[a-z][a-z_]{0,31}\z') { $Journal["reason"] } else { "health_timeout" }
     Set-LastOutcome $target $from "rolled_back" $reason
     Clear-Journal
@@ -1855,13 +2132,25 @@ function Invoke-Transaction {
         if ($Kept) {
             $release = @{ Path = (Get-KeptMsiPath $Target); Sha = $Kept.Sha; Code = $Kept.Code; Signed = $Kept.Signed }
         } else {
-            $release = Get-VerifiedRelease -Version $Target -Directory $scratch
+            $release = Get-VerifiedRelease -Version $Target -Directory $scratch -Install
         }
         # Once the installed release's MSI was Authenticode-signed, an
         # unsigned one never replaces it.
         if ($rollbackTarget.Signed -and -not $release.Signed) {
             throw (New-UpdaterFailure "refused" "authenticode" ("release {0}'s MSI is not Authenticode-signed, the installed one's was" -f $Target))
         }
+        # The exact room, before staging: the files' size from the MSI's own
+        # File table (the download's check could only count the MSI's), at
+        # each of the two peaks (the image is gone before msiexec /i).
+        $packageBytes = (Get-Item -LiteralPath $release.Path).Length
+        $filesBytes = Get-MsiFilesSize $release.Path
+        Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Stage -Keep:(-not $Kept))
+        $installNeeds = @(Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Keep:(-not $Kept) -Install)
+        if (-not $Kept) {
+            # The download, on the disk now, is gone before msiexec /i.
+            $installNeeds += @{ Path = $scratch; Bytes = -$packageBytes; What = "the download, removed before the install" }
+        }
+        Assert-DiskRoom $installNeeds
         Invoke-Preflight -MsiPath $release.Path -Version $Target -Account $account -Scratch $scratch
         if (-not (Test-AgentTokenPresent)) {
             throw (New-UpdaterFailure "refused" "no_token" "the config directory holds no TOKEN the install could keep")
@@ -1881,6 +2170,9 @@ function Invoke-Transaction {
     if (-not $now -or $now.ProductCode -ne $Installed.ProductCode -or $now.Version -ne $Installed.Version -or (Get-AgentServiceSid) -ne $account.Sid) {
         throw (New-UpdaterFailure "refused" "installed_changed" "the installed agent or its service account changed during the pre-flight")
     }
+    # The image is gone: the install's own room, once more, before anything
+    # changes (the pre-flight took minutes).
+    Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Install)
 
     $progress = Read-Progress
     $journal = @{
@@ -1931,12 +2223,19 @@ function Resolve-FailedInstall {
     if ($installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]) {
         Wait-AgentService | Out-Null
         Clear-Journal
-        Add-Failed $target $Journal["nonce"]
         Remove-FailedKeptMsi $target
+        if ($Code -eq 112 -or $Code -eq 39) {
+            # The disk is full (ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL): the
+            # host's, never held against the release.
+            Set-DoublingBackoff $target $DownloadBackoffMin
+            Set-LastOutcome $target $from "failed" "disk_space"
+            return
+        }
+        Add-Failed $target $Journal["nonce"]
         Set-LastOutcome $target $from "failed" "msiexec"
         return
     }
-    Invoke-Rollback $Journal "msiexec"
+    Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })
 }
 
 # An open journal, before anything else: a crash, a kill or a reboot in any
@@ -2083,12 +2382,20 @@ function Invoke-Request {
         $reason = $_.Exception.Data["UpdaterReason"]
         if (-not $result) {
             $result = "failed"
-            $reason = "error"
+            $reason = if (Test-DiskFullError $_.Exception) { "disk_space" } else { "error" }
         }
         Write-UpdaterLog ("{0}/{1}: {2}" -f $result, $reason, $_.Exception.Message)
         if ($null -ne (Get-Journal)) { throw }
         switch ($reason) {
             "download" { Set-DoublingBackoff $Target $DownloadBackoffMin }
+            # The host's disk: backed off like a download, never held against
+            # the release, its copy not kept (the room it takes).
+            "disk_space" {
+                # The copy first: the room it frees lets the state files
+                # below be written.
+                Remove-FailedKeptMsi $Target
+                Set-DoublingBackoff $Target $DownloadBackoffMin
+            }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
             # The release itself failed here (not a mirror serving
             # another release's files, which is refused/version_mismatch).

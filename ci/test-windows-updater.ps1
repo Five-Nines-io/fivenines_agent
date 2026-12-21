@@ -473,9 +473,10 @@ function Invoke-Com {
 
     return $Object.GetType().InvokeMember($Method, "InvokeMethod", $null, $Object, $Arguments)
 }
-# A minimal MSI database: a Property table with what the updater reads.
+# A minimal MSI database: a Property table with what the updater reads, and
+# a File table of those sizes when $FileSizes names some.
 function New-TestMsi {
-    param([string]$Path, [hashtable]$Properties)
+    param([string]$Path, [hashtable]$Properties, [hashtable]$FileSizes)
 
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $database = Invoke-Com $installer "OpenDatabase" @([string]$Path, 3)
@@ -483,6 +484,12 @@ function New-TestMsi {
         $statements = @("CREATE TABLE ``Property`` (``Property`` CHAR(72) NOT NULL, ``Value`` LONGCHAR NOT NULL PRIMARY KEY ``Property``)")
         foreach ($name in $Properties.Keys) {
             $statements += ("INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('{0}', '{1}')" -f $name, $Properties[$name])
+        }
+        if ($FileSizes) {
+            $statements += "CREATE TABLE ``File`` (``File`` CHAR(72) NOT NULL, ``FileSize`` LONG NOT NULL PRIMARY KEY ``File``)"
+            foreach ($name in $FileSizes.Keys) {
+                $statements += ("INSERT INTO ``File`` (``File``, ``FileSize``) VALUES ('{0}', {1})" -f $name, [long]$FileSizes[$name])
+            }
         }
         foreach ($sql in $statements) {
             $view = Invoke-Com $database "OpenView" @($sql)
@@ -523,7 +530,7 @@ function Publish-TestRelease {
     param(
         [string]$Mirror, [string]$Version, [string]$MsiVersion = $Version, [string]$SignedVersion = $Version,
         [switch]$NoUnattended, [switch]$NoVersionListed, [string]$SignWith = $releaseKey, [string]$ServedVersion,
-        [string]$CopyMsiFrom, [scriptblock]$BeforeSigning
+        [string]$CopyMsiFrom, [scriptblock]$BeforeSigning, [hashtable]$FileSizes
     )
 
     $dir = Join-Path $MirrorRoot ("{0}\releases\v{1}" -f $Mirror, $Version)
@@ -535,7 +542,7 @@ function Publish-TestRelease {
     } else {
         $properties = @{ ProductVersion = $MsiVersion; ProductCode = (Get-TestCode $MsiVersion); UpgradeCode = "{22222222-2222-2222-2222-222222222222}" }
         if (-not $NoUnattended) { $properties["UNATTENDEDUPGRADE"] = "1" }
-        New-TestMsi $msi $properties
+        New-TestMsi $msi $properties $FileSizes
     }
     if ($BeforeSigning) { & $BeforeSigning $msi }
     $versionFile = Join-Path $dir "VERSION"
@@ -555,14 +562,19 @@ Check "the real Get-Download refuses a plain http URL" {
     Assert-True ($refusal -match "not an https URL") "an http URL was fetched: $refusal"
 }
 $script:Downloads = New-Object System.Collections.ArrayList
+# The local mirrors' Get-Download: the file's length stands for the
+# response's Content-Length, checked by the updater's own Assert-DownloadRoom
+# before anything is written.
 function Get-Download {
-    param([string]$Url, [string]$Path, [long]$Cap, [int]$TimeoutSeconds = 600)
+    param([string]$Url, [string]$Path, [long]$Cap, [int]$TimeoutSeconds = 600, [hashtable]$After)
 
     [void]$script:Downloads.Add($Url)
     if (-not $Url.StartsWith("https://")) { throw "not an https URL: $Url" }
     $source = Join-Path $MirrorRoot ($Url.Substring(8) -replace '/', '\')
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "404: $Url" }
-    if ((Get-Item -LiteralPath $source).Length -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
+    $length = (Get-Item -LiteralPath $source).Length
+    if ($length -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
+    Assert-DownloadRoom -Path $Path -Length $length -Cap $Cap -After $After
     Copy-Item -LiteralPath $source -Destination $Path
 }
 function Assert-Failure {
@@ -711,6 +723,7 @@ $script:Preflights = New-Object System.Collections.ArrayList
 $script:TokenPresent = $true
 $script:Boot = "boot-1"
 function Get-AgentServiceAccount { return @{ Bare = "fivenines-agent"; Sid = $script:AgentSid } }
+$script:RealPreflight = ${function:Invoke-Preflight}
 function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
@@ -727,6 +740,7 @@ function Invoke-AgentInstall {
     Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
     $code = if ($script:InstallCodes.ContainsKey($Version)) { $script:InstallCodes[$Version] } else { 0 }
     if ($code -eq 0 -or $code -eq 3010) { $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version } }
+    elseif ($script:RemovedOnFailure) { $script:Installed = $null }
     return $code
 }
 function Wait-AgentService { return $true }
@@ -739,6 +753,41 @@ function Wait-AgentHealth {
 }
 function Get-BootId { return $script:Boot }
 function Test-InstallInProgress { return $false }
+# The volumes: the real ones, or, while $script:FakeVolumes lists some
+# (@{ Prefix; Name; Free }, longest prefix first), the first whose prefix
+# starts the path.
+$script:FakeVolumes = $null
+$script:RealVolumeRoom = ${function:Get-VolumeRoom}
+function Get-VolumeRoom {
+    param([string]$Path)
+
+    if (-not $script:FakeVolumes) { return & $script:RealVolumeRoom $Path }
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
+    foreach ($volume in $script:FakeVolumes) {
+        if ($full.StartsWith($volume.Prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($null -eq $volume.Free) { throw "the free space cannot be read" }
+            return @{ Volume = $volume.Name; Free = [long]$volume.Free }
+        }
+    }
+    throw "no fake volume holds $Path"
+}
+# The four volumes a transaction writes on, each with $Free bytes free
+# unless named in $Low (bytes free there); -Shared puts them on one volume.
+function Set-FakeVolumes {
+    param([hashtable]$Low = @{}, [long]$Free = 10GB, [switch]$Shared)
+
+    $volumes = @(
+        @{ Prefix = $WorkRoot; Name = "work" },
+        @{ Prefix = $StateDir; Name = "state" },
+        @{ Prefix = $MsiInstallDir; Name = "install" },
+        @{ Prefix = $InstallerCacheDir; Name = "system" }
+    )
+    $script:FakeVolumes = @($volumes | Sort-Object { $_.Prefix.Length } -Descending | ForEach-Object {
+        $name = if ($Shared) { "shared" } else { $_.Name }
+        $bytes = if ($Low.ContainsKey($_.Name)) { $Low[$_.Name] } else { $Free }
+        @{ Prefix = $_.Prefix.TrimEnd('\') + '\'; Name = $name; Free = $bytes }
+    })
+}
 
 function Reset-Machine {
     param([string]$Installed = "1.2.3")
@@ -751,11 +800,13 @@ function Reset-Machine {
     $script:Preflights.Clear()
     $script:Downloads.Clear()
     $script:InstallCodes = @{}
+    $script:RemovedOnFailure = $false
     $script:Verdicts = @{}
     $script:PreflightFailure = $null
     $script:PreflightHook = $null
     $script:TokenPresent = $true
     $script:Boot = "boot-1"
+    $script:FakeVolumes = $null
     Set-UpdaterEnabled $true
 }
 function Request-Version {
@@ -911,6 +962,363 @@ Check "a download failure backs off, doubling, and is never held against the rel
     Request-Version "1.9.9"
     Assert-True ((Get-Backoffs)["1.9.9"].Until -le (Get-Epoch) + 21600 -and (Get-Backoffs)["1.9.9"].Until -ge $before + 21600) "the backoff is not capped at 6 h"
 }
+# --- Room on the disk (the volumes scripted, then a real disk image). --------
+
+$script:TestMsiBytes = [long](@("1.2.3", "1.2.4") | ForEach-Object {
+    (Get-Item -LiteralPath (Join-Path $MirrorRoot ("mirror-one.test\releases\v{0}\{1}" -f $_, $MsiName))).Length
+} | Measure-Object -Maximum).Maximum
+function Get-WorkFileCount { return @(Get-ChildItem -LiteralPath $WorkRoot -Recurse -File -Force -ErrorAction SilentlyContinue).Count }
+function Assert-RefusedForRoom {
+    param([string]$Version, [int]$WorkFiles, [string]$What)
+
+    Assert-Last $Version "failed" "disk_space"
+    Assert-Equal $script:Installs.Count 0 "msiexec ran ($What)"
+    Assert-True ($null -eq (Get-Journal)) "a journal was opened ($What)"
+    Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath $Version))) "the MSI of $Version is kept ($What)"
+    Assert-True (-not (Get-FailedSet).ContainsKey($Version)) "$Version went into the failed set ($What)"
+    Assert-Equal (Get-WorkFileCount) $WorkFiles "files left in the work directory ($What)"
+    $backoff = (Get-Backoffs)[$Version]
+    Assert-True ($backoff -and $backoff.Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no download backoff ($What)"
+}
+
+# Value: protects=a transaction that would fill a volume (the work directory's download and image, the kept MSI, the agent's folder, Windows Installer's copy) is refused failed/disk_space before anything is written there, backed off from 5 min, never held against the release, and goes ahead with room; fails_when=a volume is not checked, the check comes after the download or the pre-flight, the refusal reads failed/error or enters the failed set, or the room check refuses a host with room; why_new=the Windows updater had no disk_space reason; seam=Get-VolumeRoom scripted; no_claim=the real free space (the disk image's checks below)
+Check "too little room on any volume: refused before the download, nothing written" {
+    foreach ($name in @("work", "state", "install", "system")) {
+        Reset-Machine
+        $files = Get-WorkFileCount
+        Set-FakeVolumes -Low @{ $name = $DiskSpare + $script:TestMsiBytes - 1 }
+        Request-Version "1.2.4"
+        Assert-RefusedForRoom "1.2.4" $files $name
+        Assert-Equal $script:Preflights.Count 0 "the pre-flight ran ($name)"
+        Assert-Equal $script:Installed.Version "1.2.3" "installed ($name)"
+        $fetches = $script:Downloads.Count
+        Request-Version "1.2.4"
+        Assert-Equal $script:Downloads.Count $fetches "fetched during the backoff ($name)"
+    }
+    # The room back: the next try (once backed off) installs.
+    Save-Backoffs @{ "1.2.4" = @{ Until = (Get-Epoch) - 1; Count = 0 } }
+    Set-FakeVolumes
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "installed" ""
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
+}
+# Value: protects=what a transaction writes on one volume is added up (download, image, kept copy, install, Windows Installer's copy on one C:); fails_when=each need is checked alone, so a host where each fits but not all is let through to fill its disk; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=the exact peak (the sum is a bound)
+Check "the volumes a transaction shares are added up" {
+    # One volume, files counted as the MSI's size before it is read: the
+    # download, the image and the kept copy at the pre-flight's peak, the
+    # kept copy, the installed files and Windows Installer's copy at the
+    # install's (the download and the image are gone by then): 3 MSIs each,
+    # never the two peaks added up (5 or 6).
+    Reset-Machine
+    $files = Get-WorkFileCount
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 3 * $script:TestMsiBytes - 1)
+    Request-Version "1.2.4"
+    Assert-RefusedForRoom "1.2.4" $files "one volume"
+    Reset-Machine
+    Set-FakeVolumes -Shared -Free ($DiskSpare + 3 * $script:TestMsiBytes)
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "installed" ""
+}
+# Value: protects=the installed files' size, read from the MSI's File table once it is downloaded, is checked before msiexec /a stages them and before msiexec /i installs them; fails_when=only the MSI's size is checked, so a release whose files do not fit is staged or installed; why_new=new check; seam=Get-VolumeRoom scripted, a File table of declared sizes; no_claim=that the File table is the real image's size (cluster rounding is the spare's)
+Check "the files' size from the MSI is checked before staging" {
+    foreach ($m in @("mirror-one.test", "mirror-two.test")) { Publish-TestRelease $m "1.5.1" -FileSizes @{ a = 600MB; b = 400MB } | Out-Null }
+    foreach ($name in @("work", "install")) {
+        Reset-Machine
+        $files = Get-WorkFileCount
+        Set-FakeVolumes -Low @{ $name = $DiskSpare + 500MB }
+        Request-Version "1.5.1"
+        Assert-RefusedForRoom "1.5.1" $files $name
+        Assert-Equal $script:Preflights.Count 0 "the pre-flight ran ($name)"
+    }
+    Reset-Machine
+    Set-FakeVolumes -Low @{ work = $DiskSpare + 1001MB; install = $DiskSpare + 1001MB }
+    Request-Version "1.5.1"
+    Assert-Last "1.5.1" "installed" ""
+}
+# Value: protects=the room is read again after the pre-flight, before msiexec /i, and a refusal then drops the copy just kept; fails_when=a volume that filled during the pre-flight's minutes reaches msiexec, or the refused release's MSI stays on the full disk; why_new=new check; seam=Get-VolumeRoom scripted from the pre-flight; no_claim=none
+Check "room gone during the pre-flight: refused before msiexec /i" {
+    Reset-Machine
+    $files = Get-WorkFileCount
+    Set-FakeVolumes
+    # Windows Installer's copy of the package (the test MSIs list no files).
+    $script:PreflightHook = { Set-FakeVolumes -Low @{ system = $DiskSpare } }
+    Request-Version "1.2.4"
+    Assert-Equal $script:Preflights.Count 1 "pre-flights"
+    Assert-RefusedForRoom "1.2.4" $files "after the pre-flight"
+}
+# Value: protects=a volume whose free space cannot be read is one without room (the Linux updater's rule); fails_when=an unreadable volume lets the transaction write there blind, or ends failed/error; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
+Check "a volume whose free space cannot be read has no room" {
+    Reset-Machine
+    $files = Get-WorkFileCount
+    Set-FakeVolumes -Low @{ system = $null }
+    Request-Version "1.2.4"
+    Assert-RefusedForRoom "1.2.4" $files "unreadable"
+    # The next refusal, once backed off, waits twice as long.
+    Save-Backoffs @{ "1.2.4" = @{ Until = (Get-Epoch) - 1; Count = (Get-Backoffs)["1.2.4"].Count } }
+    $before = Get-Epoch
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "failed" "disk_space"
+    Assert-True ((Get-Backoffs)["1.2.4"].Until -ge $before + 2 * $DownloadBackoffMin) "the backoff did not double"
+}
+# Value: protects=a download whose length the server does not send is counted at its cap; fails_when=an unknown length (-1) is counted as nothing, so a response without Content-Length fills the disk; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
+Check "a download of unknown length counts its cap" {
+    Reset-Machine
+    Set-FakeVolumes -Low @{ work = $DiskSpare + 1000 }
+    $path = Join-Path $WorkRoot "unknown-length"
+    Assert-DownloadRoom -Path $path -Length 999 -Cap 5000
+    $failure = $null
+    try { Assert-DownloadRoom -Path $path -Length -1 -Cap 5000 } catch { $failure = $_.Exception }
+    Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq "disk_space") "an unknown length was let through: $failure"
+}
+# Value: protects=msiexec /a (the pre-flight's staging) ending ERROR_DISK_FULL or ERROR_HANDLE_DISK_FULL is the host's disk, while its other failures stay msiexec; fails_when=112/39 read as msiexec (into the failed set) or 1603 as disk_space; why_new=new reason; seam=the real Invoke-Preflight with msiexec's exit scripted; no_claim=that msiexec /a exits 112 on a full disk
+Check "msiexec /a ending with the disk full is disk_space" {
+    foreach ($code in @(112, 39, 1603)) {
+        function Invoke-Msiexec { param([string[]]$Arguments, [switch]$Quiet) return $code }
+        $failure = $null
+        try { & $script:RealPreflight -MsiPath (Join-Path $root "none.msi") -Version "1.2.4" -Account @{} -Scratch (Join-Path $root "preflight-a") } catch { $failure = $_.Exception }
+        $expected = if ($code -eq 1603) { "msiexec" } else { "disk_space" }
+        Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq $expected) "msiexec /a exit $code read as $($failure.Data['UpdaterReason']): $failure"
+    }
+}
+# Value: protects=a switch back to a release whose MSI is already kept asks no room for a second copy of it; fails_when=the kept path counts the copy again, so a host with a full state volume can never go back; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
+Check "a switch back to a kept MSI needs no room for another copy" {
+    Reset-Machine
+    Request-Version "1.2.4"
+    Request-Version "1.2.6"
+    Set-FakeVolumes -Low @{ state = $DiskSpare }
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "installed" ""
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.6,1.2.4<" "installs"
+}
+# Value: protects=msiexec /i ending ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL (39) with the earlier release in place is the host's disk, not the release's (1603 stays msiexec: its cause is only in the localized log); fails_when=it enters the failed set as msiexec, or the kept copy stays on the full disk; why_new=new reason; seam=msiexec's exit scripted; no_claim=that msiexec exits 112 on a full disk
+Check "msiexec /i ending with the disk full, the earlier release in place" {
+    foreach ($code in @(112, 39)) {
+        Reset-Machine
+        $script:InstallCodes["1.2.4"] = $code
+        Request-Version "1.2.4" "n1"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release ($code)"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "the copy is kept ($code)"
+        Assert-True ((Get-Backoffs)["1.2.4"].Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no backoff ($code)"
+        Assert-Equal $script:Installed.Version "1.2.3" "installed ($code)"
+        Assert-True ($null -eq (Get-Journal)) "the journal is still open ($code)"
+    }
+}
+# Value: protects=msiexec /i finding the disk full after the earlier release was removed is rolled back and still the host's, never held against the release; fails_when=the rollback's reason is msiexec, so a release that never ran enters the failed set until a new retry nonce; why_new=new reason; seam=msiexec's exit scripted, the earlier release gone with it; no_claim=that Windows Installer leaves the product removed on a full disk
+Check "msiexec /i ending with the disk full, the earlier release removed" {
+    foreach ($code in @(112, 39)) {
+        Reset-Machine
+        $script:InstallCodes["1.2.4"] = $code
+        $script:RemovedOnFailure = $true
+        Request-Version "1.2.4" "n1"
+        Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs ($code)"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release ($code)"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "the copy is kept ($code)"
+        Assert-True ((Get-Backoffs)["1.2.4"].Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no backoff ($code)"
+        Assert-Equal $script:Installed.Version "1.2.3" "installed ($code)"
+        Assert-True ($null -eq (Get-Journal)) "the journal is still open ($code)"
+    }
+    # Any other failure there is still the release's.
+    Reset-Machine
+    $script:InstallCodes["1.2.4"] = 1603
+    $script:RemovedOnFailure = $true
+    Request-Version "1.2.4" "n1"
+    Assert-Last "1.2.4" "rolled_back" "msiexec"
+    Assert-True ((Get-FailedSet).ContainsKey("1.2.4")) "1603 is not held against the release"
+}
+# Value: protects=a disk_space rollback that cannot complete (another release installed meanwhile, or no kept MSI to go back to) still never holds the release that never ran against it, and the target's copy goes before the rollback needs room; fails_when=those paths Add-Failed the target, so it waits for a new retry nonce after the host has room again; why_new=new reason; seam=Invoke-Rollback driven with a journal; no_claim=none
+Check "a disk_space rollback that cannot finish is not held against the release" {
+    foreach ($case in @("another", "no_kept")) {
+        Reset-Machine
+        $staged = Join-Path $root "rollback-1.2.4.msi"
+        [System.IO.File]::WriteAllText($staged, "staged")
+        Add-KeptMsi -Version "1.2.4" -Source $staged -Sha (Get-Sha256 $staged) -Code (Get-TestCode "1.2.4") -Signed $false -Committed $false
+        $journal = @{ phase = "installing"; target = "1.2.4"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent"; nonce = "n1" }
+        Save-Journal $journal
+        if ($case -eq "another") { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" } } else { $script:Installed = $null }
+        Invoke-Rollback $journal "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release ($case)"
+        Assert-True ((Get-Backoffs)["1.2.4"].Until -ge (Get-Epoch) + $DownloadBackoffMin - 5) "no backoff ($case)"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "the target's copy is kept ($case)"
+        Assert-True ($null -eq (Get-Journal)) "the journal is still open ($case)"
+        Assert-Equal $script:Installs.Count 0 "installs ($case)"
+    }
+}
+# Value: protects=an index of the kept MSIs that cannot be written takes the copy it would name with it; fails_when=a copy no index names stays on a full disk, found by no later run; why_new=the copy alone was cleaned; seam=Save-KeptMsis throwing; no_claim=none
+Check "a kept copy whose index cannot be written leaves nothing" {
+    Reset-Machine
+    $source = Join-Path $root "index-1.2.4.msi"
+    [System.IO.File]::WriteAllText($source, "kept")
+    function Save-KeptMsis { throw (New-Object System.IO.IOException("x", -2147024784)) }
+    $failure = $null
+    try { Add-KeptMsi -Version "1.2.4" -Source $source -Sha (Get-Sha256 $source) -Code (Get-TestCode "1.2.4") -Signed $false -Committed $false } catch { $failure = $_.Exception }
+    Assert-True (Test-DiskFullError $failure) "the index's failure was not thrown: $failure"
+    Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "a copy no index names was left"
+}
+# Value: protects=a write that finds no room is told by its Win32 code or HRESULT, whatever the message's language, and nothing else is; fails_when=a localized message is matched, a wrapped exception is not unwrapped, or another IOException reads as a full disk; why_new=new classification; seam=the exceptions thrown from the pre-flight; no_claim=the real exceptions (the disk image's checks below)
+Check "a write that finds the disk full is disk_space, whatever its message" {
+    $full = @(
+        (New-Object System.IO.IOException("Espace insuffisant sur le disque.", -2147024784)),
+        (New-Object System.ComponentModel.Win32Exception(112)),
+        (New-Object System.Management.Automation.MethodInvocationException("Write", (New-Object System.IO.IOException("x", -2147024857))))
+    )
+    foreach ($exception in $full) {
+        Reset-Machine
+        $script:PreflightHook = { throw $exception }
+        Request-Version "1.2.4"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release"
+    }
+    Reset-Machine
+    $script:PreflightHook = { throw (New-Object System.IO.IOException("There is not enough space on the disk.", -2147024893)) }
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "failed" "error"
+}
+
+# A disk image of 128 MB (NTFS leaves about 117 MB of it free: room past
+# $DiskSpare), the nearly full volume.
+$script:SmallVolume = $null
+$script:ImagePath = Join-Path $root "small.vhdx"
+Check "a 128 MB disk image is attached" {
+    $commands = Join-Path $root "diskpart.txt"
+    @("create vdisk file=$($script:ImagePath) maximum=128 type=expandable") | Set-Content -LiteralPath $commands -Encoding ascii
+    & diskpart /s $commands | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "diskpart exited $LASTEXITCODE" }
+    Mount-DiskImage -ImagePath $script:ImagePath | Out-Null
+    $number = (Get-DiskImage -ImagePath $script:ImagePath | Get-Disk).Number
+    Initialize-Disk -Number $number -PartitionStyle MBR
+    $volume = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter | Format-Volume -FileSystem NTFS -Confirm:$false
+    $script:SmallVolume = "{0}:\" -f $volume.DriveLetter
+    Assert-True (Test-Path -LiteralPath $script:SmallVolume) "the image's volume is not mounted"
+}
+function Fill-Volume {
+    param([string]$Path, [long]$Leave)
+
+    for ($i = 0; $i -lt 32; $i++) {
+        $free = (& $script:RealVolumeRoom $Path).Free
+        if ($free -le $Leave + 4096) { return }
+        $want = $free - $Leave
+        $stream = [System.IO.File]::Create((Join-Path $Path ("fill-{0}.bin" -f $i)))
+        try {
+            while ($want -ge 4096) {
+                try { $stream.SetLength($want); break } catch { $want = [long]($want / 2) }
+            }
+        } finally {
+            $stream.Dispose()
+        }
+    }
+    # Then a cluster at a time until the volume refuses one.
+    for ($i = 0; $i -lt 256; $i++) {
+        try { [System.IO.File]::WriteAllBytes((Join-Path $Path ("tail-{0}.bin" -f $i)), (New-Object byte[] 4096)) } catch { return }
+    }
+}
+function Clear-SmallVolume {
+    Get-ChildItem -LiteralPath $script:SmallVolume -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @("System Volume Information", '$RECYCLE.BIN') } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# Value: protects=the real free space and volume of a path: the image's own volume (its GUID name) and free bytes, through a junction on another volume, for a path not made yet; fails_when=GetFinalPathNameByHandle's volume or GetDiskFreeSpaceEx is read for the wrong volume (the runner's), a link is not followed, or a missing directory throws; why_new=new reader; seam=none (a real NTFS volume); no_claim=network shares (no GUID name: refused)
+Check "the real free space of a volume, links followed" {
+    $small = & $script:RealVolumeRoom $script:SmallVolume
+    $runner = & $script:RealVolumeRoom $root
+    Assert-True ($small.Volume -cmatch '^\\\\\?\\volume\{[0-9a-f-]{36}\}\\\z') ("the image's volume name: {0}" -f $small.Volume)
+    Assert-True ($small.Volume -ne $runner.Volume) "the image read as the runner's volume"
+    Assert-True ($small.Free -gt 1MB -and $small.Free -lt 128MB) ("the image's free space: {0}" -f $small.Free)
+    Assert-True ($runner.Free -gt 128MB) ("the runner's free space: {0}" -f $runner.Free)
+    $inside = Join-Path $script:SmallVolume "inside"
+    New-Item -ItemType Directory -Path $inside -Force | Out-Null
+    $junction = Join-Path $root "into-the-image"
+    & cmd.exe /c mklink /J "$junction" "$inside" | Out-Null
+    try {
+        Assert-Equal (& $script:RealVolumeRoom (Join-Path $junction "not\made\yet")).Volume $small.Volume "through a junction"
+    } finally {
+        & cmd.exe /c rmdir "$junction" | Out-Null
+    }
+    Assert-Equal (& $script:RealVolumeRoom (Join-Path $script:SmallVolume "a\b")).Volume $small.Volume "a path not made yet"
+}
+# Value: protects=the room check against a real volume: refused past its free space less the spare, two needs there added up, failed/disk_space; fails_when=the spare is not kept, the needs are not added, or the check refuses what fits; why_new=new check; seam=none; no_claim=none
+Check "the room check on the image" {
+    $free = (& $script:RealVolumeRoom $script:SmallVolume).Free
+    $fits = $free - $DiskSpare - 1MB
+    Assert-True ($fits -gt 2MB) "the image has no room for the test ($free)"
+    Assert-DiskRoom @(@{ Path = $script:SmallVolume; Bytes = $fits; What = "fits" }, @{ Path = $root; Bytes = 1MB; What = "elsewhere" })
+    Assert-Failure { Assert-DiskRoom @(@{ Path = $script:SmallVolume; Bytes = $free - $DiskSpare + 1; What = "too big" }) } "failed" "disk_space"
+    Assert-Failure { Assert-DiskRoom @(@{ Path = $script:SmallVolume; Bytes = $fits; What = "one" }, @{ Path = (Join-Path $script:SmallVolume "x"); Bytes = 2MB; What = "two" }) } "failed" "disk_space"
+}
+# Value: protects=the real exceptions of a write past a full volume (Copy-Item, File.WriteAllBytes, a FileStream) are recognized by their code; fails_when=PowerShell or .NET wraps them where Test-DiskFullError does not look; why_new=new classification; seam=none (a real full volume); no_claim=a localized Windows (only the code is read)
+Check "a write past a full volume is told by its code" {
+    $big = Join-Path $root "big.bin"
+    $stream = [System.IO.File]::Create($big)
+    try { $stream.SetLength(200MB) } finally { $stream.Dispose() }
+    try {
+        $failure = $null
+        try { Copy-Item -LiteralPath $big -Destination (Join-Path $script:SmallVolume "big.bin") } catch { $failure = $_.Exception }
+        Assert-True $failure "a 200 MB copy fit in a 128 MB image"
+        Assert-True (Test-DiskFullError $failure) ("Copy-Item's failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
+        Clear-SmallVolume
+        $failure = $null
+        try { [System.IO.File]::WriteAllBytes((Join-Path $script:SmallVolume "bytes.bin"), (New-Object byte[] 160MB)) } catch { $failure = $_.Exception }
+        Assert-True $failure "160 MB written in a 128 MB image"
+        Assert-True (Test-DiskFullError $failure) ("WriteAllBytes' failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
+        Clear-SmallVolume
+        $failure = $null
+        $out = New-Object System.IO.FileStream((Join-Path $script:SmallVolume "stream.bin"), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $buffer = New-Object byte[] 65536
+            for ($i = 0; $i -lt 3000; $i++) { $out.Write($buffer, 0, $buffer.Length) }
+            $out.Flush()
+        } catch {
+            $failure = $_.Exception
+        } finally {
+            try { $out.Dispose() } catch { if (-not $failure) { $failure = $_.Exception } }
+        }
+        Assert-True $failure "188 MB streamed into a 128 MB image"
+        Assert-True (Test-DiskFullError $failure) ("a FileStream's failure: {0} 0x{1:X8}" -f $failure.GetType().FullName, $failure.HResult)
+        Assert-True (-not (Test-DiskFullError (New-Object System.IO.IOException("There is not enough space on the disk.")))) "a message read as the code"
+    } finally {
+        Remove-Item -LiteralPath $big -Force -ErrorAction SilentlyContinue
+        Clear-SmallVolume
+    }
+}
+# Value: protects=a kept copy that finds the disk full after the room check (another process filled it) ends failed/disk_space with no part of the copy left, for the installed release's copy and the target's; fails_when=a partial MSI is left on the full disk, the rollback target's failure reads no_rollback_target, or a raw IOException reads failed/error; why_new=new write path; seam=Assert-DiskRoom passes (the room was there when checked), MsiDir on the image; no_claim=none
+Check "a kept copy that finds the disk full leaves no part of it" {
+    $MsiDir = Join-Path $script:SmallVolume "msi"
+    function Assert-DiskRoom { }
+    try {
+        Reset-Machine
+        Fill-Volume $script:SmallVolume 4096
+        Assert-True ((& $script:RealVolumeRoom $script:SmallVolume).Free -lt $script:TestMsiBytes) ("the image is not full: {0} bytes free, the MSI {1}" -f (& $script:RealVolumeRoom $script:SmallVolume).Free, $script:TestMsiBytes)
+        Request-Version "1.2.4"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-Equal @(Get-ChildItem -LiteralPath $MsiDir -Force).Count 0 "a part of the installed release's copy is left"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.4")) "held against the release"
+        Clear-SmallVolume
+        Reset-Machine
+        $source = Join-Path $MirrorRoot ("mirror-one.test\releases\v1.2.3\{0}" -f $MsiName)
+        Add-KeptMsi -Version "1.2.3" -Source $source -Sha (Get-Sha256 $source) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+        Fill-Volume $script:SmallVolume 4096
+        Request-Version "1.2.4"
+        Assert-Last "1.2.4" "failed" "disk_space"
+        Assert-True (-not (Test-Path -LiteralPath (Get-KeptMsiPath "1.2.4"))) "a part of the target's copy is left"
+        Assert-True ($null -ne (Get-VerifiedKeptMsi "1.2.3")) "the installed release's copy is gone"
+        Assert-Equal $script:Installs.Count 0 "msiexec ran"
+    } finally {
+        Clear-SmallVolume
+    }
+}
+# Value: protects=the files' size is read from a real MSI database's File table, 0 without one; fails_when=the query, the sum or the missing-table case breaks; why_new=new reader; seam=none; no_claim=a release MSI's real table (smoke-msi installs one)
+Check "the files' size is read from the MSI's File table" {
+    $with = Join-Path $root "files.msi"
+    New-TestMsi $with @{ ProductVersion = "1.0.0" } @{ a = 1000; b = 2345; c = 0 }
+    Assert-Equal (Get-MsiFilesSize $with) 3345 "with a File table"
+    $without = Join-Path $root "nofiles.msi"
+    New-TestMsi $without @{ ProductVersion = "1.0.0" }
+    Assert-Equal (Get-MsiFilesSize $without) 0 "without one"
+}
+Dismount-DiskImage -ImagePath $script:ImagePath -ErrorAction SilentlyContinue | Out-Null
+
 # Value: protects=updater.log stays near 1 MB (rotated to updater.log.1); fails_when=the rotation never triggers; why_new=no test wrote past the cap; seam=none; no_claim=a full disk
 Check "updater.log is rotated past 1 MB" {
     $log = Join-Path $StateDir "updater.log"
