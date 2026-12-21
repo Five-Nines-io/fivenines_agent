@@ -797,7 +797,51 @@ def test_a_concurrent_marker_splits_an_install_only_transaction(tmp_path):
     assert [e["transaction"] for e in events] == [iso(t), iso(t + 20)]
 
 
+def test_a_live_transaction_over_an_hour_keeps_its_primary_waiting(tmp_path):
+    """p3/adversarial-native#1/2#1: rpm logs the old versions last, so a dnf
+    4 upgrade running more than an hour logs its Upgraded line more than
+    OPEN_HOLD after its Upgrade line. While the transaction logs changes it
+    is running: neither the read's clock nor a concurrent marker (makecache)
+    times its primary out."""
+    host = Host(tmp_path)
+    t = NOW - 7200
+    host.append(
+        marker(t)
+        + change(t + 100, "Upgrade", "foo-2-1.noarch")
+        + change(t + 3000, "Installed", "bar-1-1.noarch")
+        + marker(t + 3800)
+        + change(NOW - 300, "Installed", "baz-1-1.noarch")
+    )
+    events, _ = host.read()
+    assert events == []
+    host.append(change(NOW - 200, "Upgraded", "foo-1-1.noarch"))
+    events, _ = host.read()
+    assert summary(events) == [
+        ("upgrade", "foo", "noarch", "1-1", "2-1"),
+        ("install", "bar", "noarch", None, "1-1"),
+        ("install", "baz", "noarch", None, "1-1"),
+    ]
+    assert {e["transaction"] for e in events} == {iso(t)}
+
+
+def test_markers_never_keep_a_killed_primary_waiting(tmp_path):
+    """Markers are not the transaction's changes: makecache writes one every
+    hour, and a killed dnf's primary would otherwise wait for ever."""
+    host = Host(tmp_path)
+    t = NOW - 3700
+    host.append(
+        marker(t)
+        + change(t, "Upgrade", "p7-kill-2.0-1.noarch")
+        + marker(t + 1800)
+        + marker(NOW - 200)
+    )
+    events, _ = host.read()
+    assert summary(events) == [("upgrade", "p7-kill", "noarch", None, "2.0-1")]
+
+
 def test_a_marker_past_open_hold_closes_a_killed_transaction(tmp_path):
+    """The marker comes more than OPEN_HOLD after the killed transaction's
+    newest change line (a's, at t + 600)."""
     host = Host(tmp_path)
     t = NOW - 3 * 3600
     host.append(
@@ -805,9 +849,9 @@ def test_a_marker_past_open_hold_closes_a_killed_transaction(tmp_path):
         + change(t, "Upgrade", "p7-kill-2.0-1.noarch")
         + marker(t + 600)
         + change(t + 600, "Installed", "a-1-1.noarch")
-        + marker(t + 3700)
-        + change(t + 3700, "Upgraded", "p7-kill-1.0-1.noarch")
-        + change(t + 3700, "Installed", "b-1-1.noarch")
+        + marker(t + 4300)
+        + change(t + 4300, "Upgraded", "p7-kill-1.0-1.noarch")
+        + change(t + 4300, "Installed", "b-1-1.noarch")
     )
     events, _ = host.read()
     assert summary(events) == [
@@ -817,7 +861,7 @@ def test_a_marker_past_open_hold_closes_a_killed_transaction(tmp_path):
     ]
     # Until the closing marker, the next transaction's lines group under
     # the killed one.
-    assert [e["transaction"] for e in events] == [iso(t), iso(t), iso(t + 3700)]
+    assert [e["transaction"] for e in events] == [iso(t), iso(t), iso(t + 4300)]
 
 
 # --- dnf 4: rpm's error lines (F2) and the settle hold -----------------------

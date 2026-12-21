@@ -11,7 +11,9 @@ command slot (R7). Two sources:
   root dnf process writes that marker, a command that runs no transaction
   too, so a marker closes the open transaction only when none of its
   primaries (Upgrade, Downgrade, Reinstall) waits for its partner, or when
-  it comes more than OPEN_HOLD after the oldest one that waits (F1): a
+  it comes more than OPEN_HOLD after the transaction's newest change line
+  (F1; markers never count, makecache writes one every hour, and a dnf
+  still logging changes is still running, p3/adversarial-native#1/2#1): a
   concurrent marker is otherwise ignored, which can split an install-only
   transaction's grouping in two (no event lost or repeated). rpm's error
   lines drop the change it did not make (F2): `Error in PREIN scriptlet` and
@@ -19,7 +21,8 @@ command slot (R7). Two sources:
   `Error in PREUN scriptlet` the newest removal. A line dated less than
   SETTLE before the read's clock holds the cursor (its error line may still
   come), and so does a primary waiting for its partner, until OPEN_HOLD
-  after its own line (then sent with `from` null: a killed transaction).
+  after its transaction's newest change line (then sent with `from` null: a
+  killed transaction).
 - dnf5: `history list --json`, then `history info <ids> --json`
   (`Dnf5History`). An `Ok` transaction gives its events (E29); a running
   one (end_time 0) holds the cursor while it is the newest, and is passed
@@ -652,6 +655,9 @@ class _Scan:
         # its primaries no partner took yet, by (word, name).
         self.current = []
         self.unpaired = {}
+        # The time of the open transaction's newest change line: a waiting
+        # primary is taken for killed only OPEN_HOLD after it.
+        self.last_change = None
         # The transaction a marker just closed: its items stay held until
         # the next change line, since rpm's error line for its last change
         # may come after a concurrent dnf's marker.
@@ -685,7 +691,7 @@ class _Scan:
 
     def marker(self, epoch):
         waiting = [i for i in self.current if i.state == "waiting"]
-        if waiting and epoch - min(i.epoch for i in waiting) <= OPEN_HOLD:
+        if waiting and epoch - self.last_change <= OPEN_HOLD:
             # A dnf that runs no transaction, beside one that does (F1).
             return
         for item in waiting:
@@ -699,6 +705,7 @@ class _Scan:
             self.previous = self.current
         self.current = []
         self.unpaired = {}
+        self.last_change = None
         self.transaction = epoch
         self.runs += 1
 
@@ -712,6 +719,7 @@ class _Scan:
         if match is None:
             return
         self._release()
+        self.last_change = epoch
         word, nevra = match.groups()
         if word in _PARTNER:
             self.partner(word, nevra)
@@ -806,10 +814,11 @@ class _Scan:
         return True
 
     def finish(self):
-        """The end of the read: a primary waiting past OPEN_HOLD (by the
-        read's clock) is sent with `from` null; what settled goes."""
+        """The end of the read: a primary waiting while its transaction
+        logged no change for OPEN_HOLD (by the read's clock) is sent with
+        `from` null; what settled goes."""
         for item in self.current:
-            if item.state == "waiting" and abs(self.now - item.epoch) > OPEN_HOLD:
+            if item.state == "waiting" and abs(self.now - self.last_change) > OPEN_HOLD:
                 item.state = "done"
         self.flush(closed=True)
 
