@@ -391,6 +391,50 @@ def test_a_partner_of_another_arch_pairs_only_through_noarch(tmp_path):
     ]
 
 
+def test_an_error_line_after_a_concurrent_marker_still_drops_its_change(tmp_path):
+    """F4 (p1/outside-voice#3): a concurrent dnf's marker between an
+    Installed line and rpm's PREIN error for it closes the transaction
+    (nothing waits); the closed transaction's changes stay held until the
+    next change line, so the error still drops the install."""
+    host = Host(tmp_path, cursor=False)
+    t = NOW - 900
+    host.append(
+        marker(t)
+        + change(t + 1, "Installed", "ok-1-1.noarch")
+        + change(t + 2, "Installed", "bad-1-1.noarch")
+        + marker(t + 2)
+        + error(t + 2, "Error in PREIN scriptlet in rpm package bad")
+        + change(t + 3, "Installed", "next-1-1.noarch")
+        + marker(t + 60)
+    )
+    events, _ = host.read()
+    assert [(e["name"], e["transaction"]) for e in events] == [
+        ("ok", iso(t)),
+        ("next", iso(t + 2)),
+    ]
+
+
+@pytest.mark.parametrize("between", ["change", "marker"])
+def test_the_closed_transaction_is_released_by_the_next_line(tmp_path, between):
+    """Held only until the next change line or marker: an error line after
+    one of those no longer reaches the closed transaction (the limit)."""
+    host = Host(tmp_path, cursor=False)
+    t = NOW - 900
+    following = (
+        change(t + 3, "Installed", "b-1-1.noarch") if between == "change" else marker(t + 3)
+    )
+    host.append(
+        marker(t)
+        + change(t + 1, "Installed", "a-1-1.noarch")
+        + marker(t + 2)
+        + following
+        + error(t + 3, "Error in PREIN scriptlet in rpm package a")
+        + marker(t + 60)
+    )
+    events, _ = host.read()
+    assert [e["name"] for e in events] == (["a", "b"] if between == "change" else ["a"])
+
+
 def test_commit_keeps_the_cursor_in_memory_when_it_cannot_be_written(tmp_path):
     host = Host(tmp_path)
     host.append(marker(NOW - 3600) + change(NOW - 3600, "Installed", "a-1-1.noarch"))

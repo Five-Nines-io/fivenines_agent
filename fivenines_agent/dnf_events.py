@@ -607,6 +607,10 @@ class _Scan:
         # its primaries no partner took yet, by (word, name).
         self.current = []
         self.unpaired = {}
+        # The transaction a marker just closed: its items stay held until
+        # the next change line, since rpm's error line for its last change
+        # may come after a concurrent dnf's marker.
+        self.previous = []
         self.position = None
         self.time = None
         self.cut = None
@@ -642,16 +646,22 @@ class _Scan:
         for item in waiting:
             # Killed before its partner: sent with `from` null.
             item.state = "done"
-        for item in self.current:
-            item.open = False
+        self._release()
+        self.previous = self.current
         self.current = []
         self.unpaired = {}
         self.transaction = epoch
+
+    def _release(self):
+        for item in self.previous:
+            item.open = False
+        self.previous = []
 
     def change(self, log_file, begin, epoch, logged, message):
         match = _CHANGE.fullmatch(message)
         if match is None:
             return
+        self._release()
         word, nevra = match.groups()
         if word in _PARTNER:
             self.partner(word, nevra)
@@ -697,7 +707,7 @@ class _Scan:
             if match is None:
                 continue
             package = match.group(1)
-            for item in reversed(self.current):
+            for item in reversed(self.previous + self.current):
                 if item.word not in sides or item.state in ("dropped", "none"):
                     continue
                 if package in (item.name, item.nevra):
