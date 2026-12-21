@@ -1087,7 +1087,7 @@ _BASIC = base64.b64encode(("alice:" + _PW).encode()).decode()
         ('{"msg":"{\\"refresh_token\\":\\"' + _PW + '\\"}"}', _PW),
         # A connection string's password holding a raw `@`: the last `@`
         # before the host ends it.
-        ("postgres://u:p@" + _PW + "@db:5432/app", _PW),
+        ("postgres://u:" + "p" + "@" + _PW + "@db:5432/app", _PW),
         ("postgres://u:" + _PW + "@x@db", _PW),
         # A label after the scheme is the generic rule's (logfmt).
         ("method=GET authorization=basic password=" + _PW + " user=bob", _PW),
