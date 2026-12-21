@@ -1,0 +1,12 @@
+2026-12-21T19:47:46+0000 INFO Running transaction test
+2026-12-21T19:47:46+0000 INFO Transaction test succeeded.
+2026-12-21T19:47:46+0000 DDEBUG timer: transaction test: 1 ms
+2026-12-21T19:47:46+0000 INFO Running transaction
+2026-12-21T19:47:46+0000 DDEBUG RPM transaction start.
+2026-12-21T19:47:46+0000 DDEBUG RPM transaction over.
+2026-12-21T19:47:46+0000 DDEBUG timer: verify transaction: 9 ms
+2026-12-21T19:47:46+0000 DDEBUG timer: transaction: 16 ms
+2026-12-21T19:47:46+0000 DEBUG Installed: p9-rot6-1.0-1.noarch
+2026-12-21T19:47:46+0000 INFO Complete!
+2026-12-21T19:47:46+0000 DDEBUG Cleaning up.
+2026-12-21T19:47:46+0000 DDEBUG Plugins were unloaded.

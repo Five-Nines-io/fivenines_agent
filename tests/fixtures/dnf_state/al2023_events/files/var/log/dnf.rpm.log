@@ -1,0 +1,66 @@
+2026-12-21T19:43:53+0000 INFO --- logging initialized ---
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: systemd-libs-252.23-16.amzn2023.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: util-linux-core-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libsemanage-3.4-5.amzn2023.0.2.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: shadow-utils-2:4.9-12.amzn2023.0.5.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libutempter-1.2.1-4.amzn2023.0.2.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libfdisk-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libeconf-0.7.9-1.amzn2023.0.1.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libdb-5.3.28-49.amzn2023.0.2.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: gzip-1.12-1.amzn2023.0.1.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: cracklib-2.9.6-27.amzn2023.0.2.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: pam-1.5.1-8.amzn2023.0.8.x86_64
+2026-12-21T19:44:07+0000 SUBDEBUG Installed: libpwquality-1.4.4-6.amzn2023.0.2.x86_64
+2026-12-21T19:44:08+0000 SUBDEBUG Installed: util-linux-2.37.4-1.amzn2023.0.7.x86_64
+2026-12-21T19:44:08+0000 INFO warning: /etc/adjtime created as /etc/adjtime.rpmnew
+
+2026-12-21T19:44:08+0000 SUBDEBUG Installed: procps-ng-3.3.17-1.amzn2023.0.2.x86_64
+2026-12-21T19:44:08+0000 SUBDEBUG Installed: findutils-1:4.8.0-2.amzn2023.0.2.x86_64
+2026-12-21T19:44:09+0000 INFO --- logging initialized ---
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: python3.12-pip-wheel-23.2.1-4.amzn2023.0.12.noarch
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: mpdecimal-2.5.1-3.amzn2023.0.3.x86_64
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: python3.12-3.12.16-2.amzn2023.0.2.x86_64
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: python3.12-libs-3.12.16-2.amzn2023.0.2.x86_64
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: python3.12-setuptools-68.2.2-4.amzn2023.0.3.noarch
+2026-12-21T19:44:10+0000 SUBDEBUG Installed: python3.12-pip-23.2.1-4.amzn2023.0.12.noarch
+2026-12-21T19:44:12+0000 INFO --- logging initialized ---
+2026-12-21T19:44:13+0000 INFO --- logging initialized ---
+2026-12-21T19:44:13+0000 SUBDEBUG Installed: p9-up-1.0-1.noarch
+2026-12-21T19:44:13+0000 SUBDEBUG Installed: p9-rm-1.0-1.noarch
+2026-12-21T19:44:13+0000 SUBDEBUG Installed: p9-epoch-3:1.0-1.noarch
+2026-12-21T19:44:13+0000 SUBDEBUG Installed: p9-arch-1.0-1.x86_64
+2026-12-21T19:44:13+0000 INFO --- logging initialized ---
+2026-12-21T19:44:14+0000 SUBDEBUG Upgrade: p9-up-3.0-1.noarch
+2026-12-21T19:44:14+0000 SUBDEBUG Upgrade: p9-epoch-3:2.0-1.noarch
+2026-12-21T19:44:14+0000 SUBDEBUG Upgrade: p9-arch-2.0-1.x86_64
+2026-12-21T19:44:14+0000 SUBDEBUG Upgraded: p9-up-1.0-1.noarch
+2026-12-21T19:44:14+0000 SUBDEBUG Upgraded: p9-epoch-3:1.0-1.noarch
+2026-12-21T19:44:14+0000 SUBDEBUG Upgraded: p9-arch-1.0-1.x86_64
+2026-12-21T19:44:14+0000 INFO --- logging initialized ---
+2026-12-21T19:44:14+0000 SUBDEBUG Downgrade: p9-up-2.0-1.noarch
+2026-12-21T19:44:14+0000 SUBDEBUG Downgraded: p9-up-3.0-1.noarch
+2026-12-21T19:44:14+0000 INFO --- logging initialized ---
+2026-12-21T19:44:15+0000 SUBDEBUG Reinstall: p9-up-2.0-1.noarch
+2026-12-21T19:44:15+0000 SUBDEBUG Reinstalled: p9-up-2.0-1.noarch
+2026-12-21T19:44:15+0000 INFO --- logging initialized ---
+2026-12-21T19:44:15+0000 SUBDEBUG Erase: p9-rm-1.0-1.noarch
+2026-12-21T19:44:15+0000 INFO --- logging initialized ---
+2026-12-21T19:44:15+0000 SUBDEBUG Installed: p9-new-1.0-1.noarch
+2026-12-21T19:44:15+0000 SUBDEBUG Obsoleted: p9-old-1.0-1.noarch
+2026-12-21T20:44:15+0100 INFO --- logging initialized ---
+2026-12-21T20:44:16+0100 SUBDEBUG Installed: p9-tz-1.0-1.noarch
+2026-12-21T19:44:16+0000 INFO --- logging initialized ---
+2026-12-21T19:44:16+0000 SUBDEBUG Installed: p9-ok-1.0-1.noarch
+2026-12-21T19:44:16+0000 SUBDEBUG Installed: p9-fail-1.0-1.noarch
+2026-12-21T19:44:16+0000 INFO CANARY-PRE-OUTPUT
+error: %prein(p9-fail-1.0-1.noarch) scriptlet failed, exit status 1
+
+2026-12-21T19:44:16+0000 ERROR Error in PREIN scriptlet in rpm package p9-fail
+2026-12-21T19:44:16+0000 INFO --- logging initialized ---
+2026-12-21T19:44:17+0000 SUBDEBUG Installed: p9-post-1.0-1.noarch
+2026-12-21T19:44:17+0000 INFO CANARY-POST-OUTPUT
+warning: %post(p9-post-1.0-1.noarch) scriptlet failed, exit status 1
+
+2026-12-21T19:44:17+0000 ERROR Error in POSTIN scriptlet in rpm package p9-post
+2026-12-21T19:44:17+0000 INFO --- logging initialized ---
+2026-12-21T19:44:17+0000 SUBDEBUG Installed: p9-slow-1.0-1.noarch

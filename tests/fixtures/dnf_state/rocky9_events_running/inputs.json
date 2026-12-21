@@ -1,0 +1,203 @@
+{
+ "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill), 25 s into `upgrade p9-slow` to 2.0, whose %post sleeps 90 s: its `Upgrade:` line is logged, its `Upgraded:` partner not yet, so the read holds the cursor at it (OPEN_HOLD: from null only past an hour): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+ "checks_enabled": false,
+ "commands": {
+  "dnf -C -q --setopt=skip_if_unavailable=True repolist --all -v": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  },
+  "rpm -q --provides rocky-release": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/007.out"
+  },
+  "rpm -q --whatprovides system-release(releasever) --qf %{NAME}|%{VERSION}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/006.out"
+  },
+  "rpm -qa --qf %{NAME}|%{ARCH}|%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}|%{INSTALLTIME}\\n": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/p9.repo": {
+   "rc": 1,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/rocky-extras.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/004.out"
+  },
+  "rpm -qf --qf %{NAME}\\n /etc/yum.repos.d/rocky.repo": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/005.out"
+  },
+  "systemctl show -p UnitsLoadStartTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.service -p Result -p ExecMainStatus -p ExecMainExitTimestamp": {
+   "missing": true
+  },
+  "systemctl show dnf-makecache.timer -p UnitFileState -p LastTriggerUSec": {
+   "missing": true
+  }
+ },
+ "dirs": {
+  "/etc/dnf/vars": 1794529794000000000,
+  "/etc/yum.repos.d": 1797882244026149835,
+  "/proc/1": 1797882233960691176,
+  "/var/cache/dnf": 1797882374427056949,
+  "/var/cache/dnf/appstream-25485261a76941d3": 1797882239857097014,
+  "/var/cache/dnf/appstream-25485261a76941d3/packages": 1797882243050056680,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata": 1797882236070691570,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff": 1797882238892182171,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/packages": 1797882243050688176,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata": 1797882234362691443,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b": 1797882238448767034,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata": 1797882238314690479,
+  "/var/cache/dnf/p9-a964a55aab27a8c1": 1797882244111081023,
+  "/var/cache/dnf/p9-a964a55aab27a8c1/repodata": 1797882244109729688
+ },
+ "empty": {
+  "/var/cache/dnf/.gpgkeyschecked.yum": 1797882234100215709,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/15df2f9011be9267a7103b28a4dd24f98e5b23e3855da61c78762f4230d3f5df-modules.yaml.xz": 1797882236295691460,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/2929bbf89e7b7578edfd75180dd28b3a4dd1880e529d9d46a0e4742668446aa6-comps-AppStream.x86_64.xml": 1797882236317691450,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/3998f4757576b28a2a45490311d532e3a40bc39375a8f9946c2fdca9d7802cfa-primary.xml.gz": 1797882244654140121,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/53af8f8cec187e88cf3c63fc979b82b0cb309c5e3b989e66d3e4d53ffb89af00-updateinfo.xml.gz": 1797882236340691438,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/d0d629b601295e18db291b9a4418dc2eebf23058634228d832a92746dbde28e7-filelists.xml.gz": 1797882236212691501,
+  "/var/cache/dnf/appstream-25485261a76941d3/repodata/repomd.xml": 1797882236070691570,
+  "/var/cache/dnf/appstream-filenames.solvx": 1797882237883690688,
+  "/var/cache/dnf/appstream-updateinfo.solvx": 1797882238070690597,
+  "/var/cache/dnf/appstream.solv": 1797882238811690237,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/370bd00fee648eb0ea5f1d817c5a113529ca57a3c0e073c37414ea0197752d6f-comps-BaseOS.x86_64.xml": 1797882234661691641,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/3fb64522baf764b420aeeaabd7bc203a076208741526f6c8cf2aa20a77d65f20-primary.xml.gz": 1797882244389817617,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/7390081a391b3d4415895371329e63e559d7578a2307109dabdae3fcb3dbd67f-filelists.xml.gz": 1797882234760691707,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/bbc5362cd620ddd35c0783852df744ceca5504214f40d9d2144e27e06a7fe9a3-updateinfo.xml.gz": 1797882234807691738,
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/repodata/repomd.xml": 1797882234362691443,
+  "/var/cache/dnf/baseos-filenames.solvx": 1797882235800691701,
+  "/var/cache/dnf/baseos-updateinfo.solvx": 1797882235873691665,
+  "/var/cache/dnf/baseos.solv": 1797882238718690282,
+  "/var/cache/dnf/clean_command.lock": 1797882234100215709,
+  "/var/cache/dnf/expired_repos.json": 1797882247626783512,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/05a7de7d01c8a2aa13daeb799542a9a58db7451d8c5568263b601fcb3202a28a-filelists.xml.gz": 1797882238446690415,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/2feeebfb0dd43219f1c43f77652aca4b7ca4680de820200c59d6674ff4602176-primary.xml.gz": 1797882244972685843,
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/repodata/repomd.xml": 1797882238314690479,
+  "/var/cache/dnf/extras-filenames.solvx": 1797882238496690390,
+  "/var/cache/dnf/extras.solv": 1797882238842690222,
+  "/var/cache/dnf/p9-a964a55aab27a8c1/repodata/8ed44f96cd4397a9d9dd73e889835907b50c81b6b914dbc4e7bd7c60454fe30f-filelists.xml.gz": 1797882244110585074,
+  "/var/cache/dnf/p9-a964a55aab27a8c1/repodata/cdfab36fffc0ab77a0f45d9b88ca3c39a2a0ef4754802f421096c7327c2e57f8-primary.xml.gz": 1797882244109957878,
+  "/var/cache/dnf/p9-a964a55aab27a8c1/repodata/repomd.xml": 1797882244109729688,
+  "/var/cache/dnf/p9-filenames.solvx": 1797882244112005402,
+  "/var/cache/dnf/p9.solv": 1797882245017685787,
+  "/var/cache/dnf/tempfiles.json": 1797882247626959585,
+  "/var/lib/rpm/rpmdb.sqlite": 1797882247626959585
+ },
+ "events": true,
+ "files": {
+  "/.dockerenv": {
+   "from": "files/.dockerenv",
+   "mtime_ns": 1797882232702798799
+  },
+  "/etc/dnf/dnf.conf": {
+   "from": "files/etc/dnf/dnf.conf",
+   "mtime_ns": 1794529794000000000
+  },
+  "/etc/dnf/vars/contentdir": {
+   "from": "files/etc/dnf/vars/contentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/infra": {
+   "from": "files/etc/dnf/vars/infra",
+   "mtime_ns": 1794529794000000000
+  },
+  "/etc/dnf/vars/rltype": {
+   "from": "files/etc/dnf/vars/rltype",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/sigcontentdir": {
+   "from": "files/etc/dnf/vars/sigcontentdir",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/dnf/vars/stream": {
+   "from": "files/etc/dnf/vars/stream",
+   "mtime_ns": 1794319487000000000
+  },
+  "/etc/yum.repos.d/p9.repo": {
+   "from": "files/etc/yum.repos.d/p9.repo",
+   "mtime_ns": 1797882244027298298
+  },
+  "/etc/yum.repos.d/rocky-addons.repo": {
+   "from": "files/etc/yum.repos.d/rocky-addons.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-devel.repo": {
+   "from": "files/etc/yum.repos.d/rocky-devel.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-extras.repo": {
+   "from": "files/etc/yum.repos.d/rocky-extras.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky-security.repo": {
+   "from": "files/etc/yum.repos.d/rocky-security.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/etc/yum.repos.d/rocky.repo": {
+   "from": "files/etc/yum.repos.d/rocky.repo",
+   "mtime_ns": 1794319425000000000
+  },
+  "/proc/stat": {
+   "from": "files/proc/stat",
+   "mtime_ns": 1797882372786716281
+  },
+  "/usr/lib/os-release": {
+   "from": "files/usr/lib/os-release",
+   "mtime_ns": 1794319486000000000
+  },
+  "/usr/share/zoneinfo/Etc/UTC": {
+   "from": "files/usr/share/zoneinfo/Etc/UTC",
+   "mtime_ns": 1793829497000000000
+  },
+  "/var/cache/dnf/appstream-25485261a76941d3/mirrorlist": {
+   "from": "files/var/cache/dnf/appstream-25485261a76941d3/mirrorlist",
+   "mtime_ns": 1797882235983691612
+  },
+  "/var/cache/dnf/baseos-522ed8e2b2f761ff/mirrorlist": {
+   "from": "files/var/cache/dnf/baseos-522ed8e2b2f761ff/mirrorlist",
+   "mtime_ns": 1797882234211691344
+  },
+  "/var/cache/dnf/extras-90dfbd6ba528f77b/mirrorlist": {
+   "from": "files/var/cache/dnf/extras-90dfbd6ba528f77b/mirrorlist",
+   "mtime_ns": 1797882238187690540
+  },
+  "/var/lib/rpm/rpmdb.sqlite-wal": {
+   "from": "files/var/lib/rpm/rpmdb.sqlite-wal",
+   "mtime_ns": 1797882374505716548
+  },
+  "/var/log/dnf.log": {
+   "from": "files/var/log/dnf.log",
+   "mtime_ns": 1797882374502716547
+  },
+  "/var/log/dnf.rpm.log": {
+   "from": "files/var/log/dnf.rpm.log",
+   "mtime_ns": 1797882374504716548
+  }
+ },
+ "http": {},
+ "machine": "x86_64",
+ "now": 1797882399,
+ "pending": false,
+ "run_id": "00000000000000000000000000000000",
+ "symlinks": {
+  "/etc/localtime": "/usr/share/zoneinfo/Etc/UTC",
+  "/etc/os-release": "../usr/lib/os-release",
+  "/etc/yum/vars": "../dnf/vars"
+ },
+ "uname_release": "7.0.0-1020-azure",
+ "version": 4
+}

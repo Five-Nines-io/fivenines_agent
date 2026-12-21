@@ -1,0 +1,361 @@
+{
+ "basearch": "x86_64",
+ "checks": {
+  "age_s": null,
+  "enabled": false,
+  "run_id": null
+ },
+ "dnf_version": 4,
+ "excluded": [],
+ "hash": "41b4dff656b6d9594b9bf6baf1aab5a6d7771ff2ebb7322c897004e8fb3dad30",
+ "manager": "dnf",
+ "os": {
+  "id": "rhel",
+  "version_id": "9.9"
+ },
+ "package_events": [
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "2b32152d056063e19d5a8137c13b4f1aa5da895547bc2ec17d1230a098e5f76d",
+   "name": "procps-ng",
+   "time": "2026-12-21T19:44:00Z",
+   "to": "3.3.17-15.el9",
+   "transaction": "2026-12-21T19:43:57Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "9f28c48cb82a92813316bdeffd1900d65d78af8cc5b304c071903ca6b249fd5b",
+   "name": "libtirpc",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "1.3.3-9.el9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "f7849034257919fc73391f7131b2e1454bcc9892b8eb979a7874664eb396b28f",
+   "name": "libnsl2",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "2.0.0-1.el9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "611492a4abbb645cd483e9f889bbf14832148514e30d1178de909bd8b6cfe8aa",
+   "name": "python3.12-pip-wheel",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "a17d1a87e2b9cdaafa9887fd233f068605877f04fc2cc773b953bf3f5ebdf3cf",
+   "name": "mpdecimal",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "2.5.1-3.el9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "7a390df88bccb37a30849a9fd345c41b2707f1e8dc55ae5f1075b411d5d0d578",
+   "name": "python3.12",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "3.12.16-2.el9_9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "dd1ee49fc928f4e1a8e2f3e441d4438d4d3f68a1f5ec9cba5d07a724d7212f4c",
+   "name": "python3.12-libs",
+   "time": "2026-12-21T19:44:01Z",
+   "to": "3.12.16-2.el9_9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "a6c9065e7d0c63875b40bd7080cba42030b86917528003afd494c3c755a6306a",
+   "name": "python3.12-setuptools",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "68.2.2-5.el9_6",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "e19700ccbd2c52d3529fd5cb1a6316905923168809b444c592e732a40f54a324",
+   "name": "python3.12-pip",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:00Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "17f20a60da4f3f30c354ec5934f83d7d0f9ba578881b845c915f5196432bb990",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:05Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "cab6948e6d4b8128fadb04a2655e2b9dacbd9cbae9f9b1d420dcbee3c5764e16",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:05Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "6b60a609f39617f75115b0a127b84bae5721a2a1f30c377f8df8a1ccb8ec688c",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:05Z",
+   "to": "3:1.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "3ede3709aa60a445e6cb4b973186ced9950a30528588b954155c59210ea999c4",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:05Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "2c0f78af0c2481bf5b295c00493161c0b95062dc653d5bf1f0586e3786fee7b1",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "3.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "3:1.0-1",
+   "key": "821996cb2d7484d00c789a1aa18576be6e8e67d341e9d147446cdb6119d43a1a",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "3:2.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "x86_64",
+   "from": "1.0-1",
+   "key": "18dcbc7e5c3ed32b6c0e2991454f7d156d7606efcd5183f58cbd7c862f1549de",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:05Z"
+  },
+  {
+   "action": "downgrade",
+   "arch": "noarch",
+   "from": "3.0-1",
+   "key": "f159226756199263423d0ab0bb84b2b6523c78cf409e2ffc3deca0d3014ddb15",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "reinstall",
+   "arch": "noarch",
+   "from": "2.0-1",
+   "key": "5feee0e93dfa274f34bdb56b202cc23757f8b5a5ebaee8df8a0df4d61bacd8e3",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "046b8ae907efe9d6f183c1e093d07aee4e04c95bb506cd37650d087bd80bfe22",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:07Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "3dbbf043ffa1bcd8934860dee4ee18d63ab485f54dcef8b3f24eaea9f7d3d7a4",
+   "name": "p9-new",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "39189b3ba527e6013c275fba03d78f099926172aa943a241d0bc5315ba714325",
+   "name": "p9-old",
+   "time": "2026-12-21T19:44:07Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "0c5bc4d64dcd0c2b0593b1b2a8e64f1870805c6ba4b70f14a5eba4b848187c58",
+   "name": "p9-tz",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "f8c4da33a5c3d497ba895298156cdf390b74174becd68a19187a97692baf6abe",
+   "name": "p9-ok",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "111a326a5a1f368364f37c25481aafc9188ce2a40590627879a79d1942c82c9a",
+   "name": "p9-post",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "37dcef19fc9b5ab2dde6c64defadc6948ed0620a52e0fb48fcaccdb4a3ac4868",
+   "name": "p9-slow",
+   "time": "2026-12-21T19:44:09Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:09Z"
+  }
+ ],
+ "periodic": null,
+ "reboot": {
+  "container": "docker",
+  "kernel": null,
+  "pkgs": [],
+  "required": false,
+  "since_age_s": null
+ },
+ "repo_errors": [],
+ "repositories": [
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 130,
+   "date": "2026-12-21T19:43:40Z",
+   "has_metadata": true,
+   "host": null,
+   "id": "p9",
+   "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "p9 probe",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "file",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 129,
+   "date": "2026-12-21T14:24:39Z",
+   "has_metadata": true,
+   "host": "cdn-ubi.redhat.com",
+   "id": "ubi-9-appstream-rpms",
+   "key": "6307db1f6abc814b9c80516d2fbae42dae154b47cf72d8f1305eb41ab056ad97",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Red Hat Universal Base Image 9 (RPMs) - AppStream",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 130,
+   "date": "2026-12-21T14:23:29Z",
+   "has_metadata": true,
+   "host": "cdn-ubi.redhat.com",
+   "id": "ubi-9-baseos-rpms",
+   "key": "5507bee32158a83a55bf857fffae607e0d7b52501eb8959862e0750370889943",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Red Hat Universal Base Image 9 (RPMs) - BaseOS",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 129,
+   "date": "2026-12-16T02:07:07Z",
+   "has_metadata": true,
+   "host": "cdn-ubi.redhat.com",
+   "id": "ubi-9-codeready-builder-rpms",
+   "key": "6cca12c286289faffb2800e6578209454ff42833851dbc3789a79f514528ff1f",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Red Hat Universal Base Image 9 (RPMs) - CodeReady Builder",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "baseurl"
+  }
+ ],
+ "status": "ok",
+ "subscription": {
+  "consumer_certificate": "absent",
+  "manager_installed": true,
+  "plugin_enabled": true
+ },
+ "truncated": {
+  "excluded": false,
+  "package_events": false,
+  "reboot_pkgs": false,
+  "repo_errors": false,
+  "repositories": false
+ },
+ "tz": null
+}

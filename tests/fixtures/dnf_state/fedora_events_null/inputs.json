@@ -1,0 +1,11 @@
+{
+ "about": "SYNTHETIC, derived from fedora_events: `history list --json` exits 1 with nothing on stdout. The history cannot be read: package_events is null (that read failed, never []), truncated.package_events false, and the rest of the payload is the base's, its status ok (a step 3 failure is never dnf_failed). No `history info` runs.",
+ "base": "fedora_events",
+ "commands": {
+  "dnf5 -C -q --setopt=skip_if_unavailable=True history list --json": {
+   "rc": 1,
+   "stderr": "",
+   "stdout": ""
+  }
+ }
+}

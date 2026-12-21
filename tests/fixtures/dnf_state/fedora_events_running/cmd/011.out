@@ -1,0 +1,152 @@
+[
+  {
+    "id":15,
+    "command_line":"dnf5 -y upgrade p9-slow",
+    "start_time":1797882380,
+    "end_time":0,
+    "user_id":0,
+    "status":"Started",
+    "releasever":"45",
+    "altered_count":2
+  },
+  {
+    "id":14,
+    "command_line":"dnf5 -y install p9-slow-1.0",
+    "start_time":1797882251,
+    "end_time":1797882251,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":1
+  },
+  {
+    "id":13,
+    "command_line":"dnf5 -y install p9-post",
+    "start_time":1797882250,
+    "end_time":1797882250,
+    "user_id":0,
+    "status":"Error",
+    "releasever":"45",
+    "altered_count":1
+  },
+  {
+    "id":12,
+    "command_line":"dnf5 -y install p9-ok p9-fail",
+    "start_time":1797882250,
+    "end_time":1797882250,
+    "user_id":0,
+    "status":"Error",
+    "releasever":"45",
+    "altered_count":2
+  },
+  {
+    "id":11,
+    "command_line":"dnf5 -y install p9-tz",
+    "start_time":1797882249,
+    "end_time":1797882249,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":1
+  },
+  {
+    "id":10,
+    "command_line":"dnf5 -y install p9-new",
+    "start_time":1797882248,
+    "end_time":1797882249,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":2
+  },
+  {
+    "id":9,
+    "command_line":"dnf5 -y remove p9-rm",
+    "start_time":1797882248,
+    "end_time":1797882248,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":1
+  },
+  {
+    "id":8,
+    "command_line":"dnf5 -y reinstall p9-up",
+    "start_time":1797882248,
+    "end_time":1797882248,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":2
+  },
+  {
+    "id":7,
+    "command_line":"dnf5 -y downgrade p9-up",
+    "start_time":1797882247,
+    "end_time":1797882247,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":2
+  },
+  {
+    "id":6,
+    "command_line":"dnf5 -y upgrade p9-up p9-epoch p9-arch",
+    "start_time":1797882247,
+    "end_time":1797882247,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":6
+  },
+  {
+    "id":5,
+    "command_line":"dnf5 -y install p9-up-1.0 p9-rm p9-epoch-1.0 p9-arch-1.0",
+    "start_time":1797882246,
+    "end_time":1797882246,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":4
+  },
+  {
+    "id":4,
+    "command_line":"dnf5 -y install python3 python3-pip",
+    "start_time":1797882244,
+    "end_time":1797882244,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":7
+  },
+  {
+    "id":3,
+    "command_line":"dnf5 -y install util-linux shadow-utils findutils procps-ng tzdata",
+    "start_time":1797882242,
+    "end_time":1797882242,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":4
+  },
+  {
+    "id":2,
+    "command_line":"dnf5 --config \/kiwi_dnf5.config -y --disable-plugin=priorities,versionlock --releasever=45 --setopt=clean_requirements_on_remove=true remove systemd-standalone-tmpfiles",
+    "start_time":1793515662,
+    "end_time":1793515662,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":1
+  },
+  {
+    "id":1,
+    "command_line":"dnf5 --config \/builddir\/result\/image\/build\/image-root\/kiwi_dnf5.config -y --disable-plugin=priorities,versionlock --installroot \/builddir\/result\/image\/build\/image-root --releasever=45 --setopt=install_weak_deps=False --setopt=group_package_types=mandatory --exclude=*-firmware --exclude=dosfstools --exclude=e2fsprogs --exclude=fuse-libs --exclude=geolite2-city --exclude=geolite2-country --exclude=glibc-langpack-en --exclude=gnupg2-smime --exclude=grubby --exclude=kernel --exclude=langpacks-en --exclude=langpacks-en_GB --exclude=libss --exclude=pinentry --exclude=pinentry --exclude=shared-mime-info --exclude=sssd-client --exclude=trousers --exclude=xkeyboard-config install bash bzip2 coreutils dnf5 dnf5-plugins fedora-release-container filesystem gawk glibc-minimal-langpack gzip rootfiles rpm shadow-utils sudo systemd-standalone-sysusers systemd-standalone-tmpfiles tar tzdata util-linux-core vim-minimal xz zstd",
+    "start_time":1793515653,
+    "end_time":1793515662,
+    "user_id":0,
+    "status":"Ok",
+    "releasever":"45",
+    "altered_count":149
+  }
+]

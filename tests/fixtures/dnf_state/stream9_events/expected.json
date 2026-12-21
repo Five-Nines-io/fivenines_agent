@@ -1,0 +1,356 @@
+{
+ "basearch": "x86_64",
+ "checks": {
+  "age_s": null,
+  "enabled": false,
+  "run_id": null
+ },
+ "dnf_version": 4,
+ "excluded": [],
+ "hash": "e769bd3f1998079c9f314889fc7ff11d2dbee6cfb25a22f218b04d7ec052d6b6",
+ "manager": "dnf",
+ "os": {
+  "id": "centos",
+  "version_id": "9"
+ },
+ "package_events": [
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "9e6efc9cea66c4fce8bceb8f0b55a6be9e4f7e9cc6e3f8e5c427b199360e83f4",
+   "name": "procps-ng",
+   "time": "2026-12-21T19:44:03Z",
+   "to": "3.3.17-15.el9",
+   "transaction": "2026-12-21T19:43:57Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "7d9d1595ce0fa64fb76210ff17a2f2e21ec03fd073be2acaae32771a3f2bb74b",
+   "name": "libtirpc",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "1.3.3-10.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "0eeee267fce21ec170ae66c38df3fa16a010ccd65bfd8cfdc3000801139b68ac",
+   "name": "libnsl2",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "2.0.0-1.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "27164d670dcfb92c010f389f67a14f30f2f2c9eefddde96ed005582150456eba",
+   "name": "python3.12-pip-wheel",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "ce16e65c4ea4042caff605c9f8894565addc2dad4a06e88dae2e148cee129f73",
+   "name": "mpdecimal",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "2.5.1-3.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "4ca931e34aa2e06001ef604addaf28ef52f6f485b751e10d47b9c055a0773b09",
+   "name": "python3.12",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "3.12.16-2.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "8d52db629aa09725bc95c18dbea7e9424c870c6e7e58a3db980d8150e751dbed",
+   "name": "python3.12-libs",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "3.12.16-2.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "ef269ea4d842b696dac11303827d1ffcaeed1cbdb8f9be38b72c35dcd2004c62",
+   "name": "python3.12-setuptools",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "68.2.2-5.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "526a634ca43539fd62dec45fb6bffff192c4c8c6636f7ea0f959b12f77d2a4e9",
+   "name": "python3.12-pip",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:03Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "a61b3c9f3a8cc5d2e1540c9d03c5217cd88e8efd32396d976aea48413ebb4c02",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "df4f28b3da5ae6a885e7e9b443a8ce8e5759f1313e4b5fb5a07cc4512356f7f1",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "e01e6e0020e8790912a7c876a30f09613a644c626c06a11aab6f24b78755be29",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "3:1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "69bb8b8c848158e7309278b257f79e16011129f8dc326296f2600a1b66988198",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "2e75fff358099a941c8b5cfd1a3bc0941b9925bff09f6b6d172508ce90f7f29e",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "3.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "3:1.0-1",
+   "key": "d70dbde7e8e035906f576bf1bae5c17e4a47312e96d67e5aa0cf71bd6fe6ad21",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "3:2.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "x86_64",
+   "from": "1.0-1",
+   "key": "38282563c59a789848bc0e4402616af909a3e9008878a6bc05903a9b7e000bb8",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "downgrade",
+   "arch": "noarch",
+   "from": "3.0-1",
+   "key": "4c56ca77352fbee8f57e393cbf526ef68704657f3e4e7618356945720f4f65e4",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "reinstall",
+   "arch": "noarch",
+   "from": "2.0-1",
+   "key": "387d782edafa850d76d5a662b848823629f49a2e7382f81be8aed2ffc8b558b6",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "e451d8d30752abe263001692179caafe4ccff19650b14504c22822b160cf7c35",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:08Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "366c7ec0680006b975c9b3a0ff8d02f0ac8a0cb3a1db7d61af3efbaf7388c009",
+   "name": "p9-new",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "1bf1e8a2f13a051c6cf1a741c22f74e085955dccc0edffef2afacdf3af60c2bb",
+   "name": "p9-old",
+   "time": "2026-12-21T19:44:08Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "f4d4a79e4c8dceda18a7ea9473a26fe48dd1a210f8ff6f2a875b1ef8a4a9952f",
+   "name": "p9-tz",
+   "time": "2026-12-21T19:44:09Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "2a975e0774d411cc2a709e63fa033d36d509c834a5be09a64bd1e440f635f46c",
+   "name": "p9-ok",
+   "time": "2026-12-21T19:44:09Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:09Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "020bd7bb0265a47762b095fa47abe1113bcb21f9b99a1790d15dd921eaec3c8e",
+   "name": "p9-post",
+   "time": "2026-12-21T19:44:09Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:09Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "28773d44919d584fb56b4cd9ce038a54e0fd9867cd47073f8d18fdffdbe52492",
+   "name": "p9-slow",
+   "time": "2026-12-21T19:44:10Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:09Z"
+  }
+ ],
+ "periodic": null,
+ "reboot": {
+  "container": "docker",
+  "kernel": null,
+  "pkgs": [],
+  "required": false,
+  "since_age_s": null
+ },
+ "repo_errors": [],
+ "repositories": [
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 129,
+   "date": "2026-12-15T15:16:39Z",
+   "has_metadata": true,
+   "host": "mirrors.centos.org",
+   "id": "appstream",
+   "key": "27ec7c6d15b1dd5a83cdd3f2855b4b88dd829c6269ae3638d97fbf74b3594104",
+   "loaded": true,
+   "metadata_expire_s": 21600,
+   "name": "CentOS Stream 9 - AppStream",
+   "release_package": "centos-stream-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "metalink"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 130,
+   "date": "2026-12-15T15:13:42Z",
+   "has_metadata": true,
+   "host": "mirrors.centos.org",
+   "id": "baseos",
+   "key": "cb2400b95384e9d24512e57c911c7d264dd403e1ee634e767e046230ba2d80c3",
+   "loaded": true,
+   "metadata_expire_s": 21600,
+   "name": "CentOS Stream 9 - BaseOS",
+   "release_package": "centos-stream-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "metalink"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 129,
+   "date": "2026-11-10T11:45:53Z",
+   "has_metadata": true,
+   "host": "mirrors.centos.org",
+   "id": "extras-common",
+   "key": "4c43d4d662add739a7e125dfd5513d3651aa92cf984a3dbdc5c83697af3ce4f7",
+   "loaded": true,
+   "metadata_expire_s": 21600,
+   "name": "CentOS Stream 9 - Extras packages",
+   "release_package": "centos-stream-repos",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "metalink"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 129,
+   "date": "2026-12-21T19:43:40Z",
+   "has_metadata": true,
+   "host": null,
+   "id": "p9",
+   "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "p9 probe",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "file",
+   "url_kind": "baseurl"
+  }
+ ],
+ "status": "ok",
+ "truncated": {
+  "excluded": false,
+  "package_events": false,
+  "reboot_pkgs": false,
+  "repo_errors": false,
+  "repositories": false
+ },
+ "tz": "Etc/UTC"
+}

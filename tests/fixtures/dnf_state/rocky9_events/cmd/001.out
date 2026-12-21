@@ -1,0 +1,318 @@
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (Rocky Linux 9.9; generic; Linux.x86_64)'
+repo: using cache for: p9
+p9: using metadata from Mon Dec 21 19:43:40 2026.
+repo: using cache for: baseos
+baseos: using metadata from Fri Dec 18 13:08:30 2026.
+repo: using cache for: appstream
+appstream: using metadata from Fri Dec 18 13:08:51 2026.
+repo: using cache for: extras
+extras: using metadata from Fri Dec 11 20:08:53 2026.
+Last metadata expiration check: 0:02:08 ago on Mon Dec 21 19:44:04 2026.
+Repo-id            : appstream
+Repo-name          : Rocky Linux 9 - AppStream
+Repo-status        : enabled
+Repo-revision      : 9.9
+Repo-distro-tags      : [cpe:/o:rocky:rocky:9.9]:  ,  , ., 9, 9, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Fri Dec 18 13:08:51 2026
+Repo-pkgs          : 7914
+Repo-available-pkgs: 6973
+Repo-size          : 19 G
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=AppStream-9
+Repo-baseurl       : https://us.mirrors.cicku.me/rocky/9.9/AppStream/x86_64/os/ (34 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:04 2026)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : appstream-debuginfo
+Repo-name          : Rocky Linux 9 - AppStream - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=AppStream-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : appstream-source
+Repo-name          : Rocky Linux 9 - AppStream - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=AppStream-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : baseos
+Repo-name          : Rocky Linux 9 - BaseOS
+Repo-status        : enabled
+Repo-revision      : 9.9
+Repo-distro-tags      : [cpe:/o:rocky:rocky:9.9]:  ,  , ., 9, 9, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Fri Dec 18 13:08:30 2026
+Repo-pkgs          : 1887
+Repo-available-pkgs: 1887
+Repo-size          : 6.7 G
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-9
+Repo-baseurl       : http://mirror.rnet.missouri.edu/rocky/9.9/BaseOS/x86_64/os/ (34 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:04 2026)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : baseos-debuginfo
+Repo-name          : Rocky Linux 9 - BaseOS - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : baseos-source
+Repo-name          : Rocky Linux 9 - BaseOS - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=BaseOS-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : crb
+Repo-name          : Rocky Linux 9 - CRB
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=CRB-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : crb-debuginfo
+Repo-name          : Rocky Linux 9 - CRB - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=CRB-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : crb-source
+Repo-name          : Rocky Linux 9 - CRB - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=CRB-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky.repo
+
+Repo-id            : devel
+Repo-name          : Rocky Linux 9 - Devel WARNING! FOR BUILDROOT ONLY DO NOT LEAVE ENABLED
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=devel-9
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-devel.repo
+
+Repo-id            : devel-debuginfo
+Repo-name          : Rocky Linux 9 - Devel Debug WARNING! FOR BUILDROOT ONLY DO NOT LEAVE ENABLED
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=devel-9-debug
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-devel.repo
+
+Repo-id            : devel-source
+Repo-name          : Rocky Linux 9 - Devel Source WARNING! FOR BUILDROOT ONLY DO NOT LEAVE ENABLED
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=devel-9-source
+Repo-expire        : 172800 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-devel.repo
+
+Repo-id            : extras
+Repo-name          : Rocky Linux 9 - Extras
+Repo-status        : enabled
+Repo-revision      : 9.9
+Repo-distro-tags      : [cpe:/o:rocky:rocky:9.9]:  ,  , ., 9, 9, L, R, c, i, k, n, o, u, x, y
+Repo-updated       : Fri Dec 11 20:08:53 2026
+Repo-pkgs          : 62
+Repo-available-pkgs: 62
+Repo-size          : 3.5 M
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=extras-9
+Repo-baseurl       : https://rocky-linux-us-west1.production.gcp.mirrors.ctrliq.cloud/pub/rocky//9.9/extras/x86_64/os/ (34 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:04 2026)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : extras-debuginfo
+Repo-name          : Rocky Linux 9 - Extras Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=extras-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : extras-source
+Repo-name          : Rocky Linux 9 - Extras Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=extras-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : highavailability
+Repo-name          : Rocky Linux 9 - High Availability
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=HighAvailability-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : highavailability-debuginfo
+Repo-name          : Rocky Linux 9 - High Availability - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=HighAvailability-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : highavailability-source
+Repo-name          : Rocky Linux 9 - High Availability - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=HighAvailability-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : nfv
+Repo-name          : Rocky Linux 9 - NFV
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=NFV-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : nfv-debuginfo
+Repo-name          : Rocky Linux 9 - NFV Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : nfv-source
+Repo-name          : Rocky Linux 9 - NFV Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : p9
+Repo-name          : p9 probe
+Repo-status        : enabled
+Repo-revision      : 1797882220
+Repo-updated       : Mon Dec 21 19:43:40 2026
+Repo-pkgs          : 21
+Repo-available-pkgs: 21
+Repo-size          : 122 k
+Repo-baseurl       : file:///srv/p9-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 19:44:04 2026)
+Repo-filename      : /etc/yum.repos.d/p9.repo
+
+Repo-id            : plus
+Repo-name          : Rocky Linux 9 - Plus
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=plus-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : plus-debuginfo
+Repo-name          : Rocky Linux 9 - Plus - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=plus-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : plus-source
+Repo-name          : Rocky Linux 9 - Plus - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=plus-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo
+
+Repo-id            : resilientstorage
+Repo-name          : Rocky Linux 9 - Resilient Storage
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=ResilientStorage-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : resilientstorage-debuginfo
+Repo-name          : Rocky Linux 9 - Resilient Storage - Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=ResilientStorage-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : resilientstorage-source
+Repo-name          : Rocky Linux 9 - Resilient Storage - Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=source&repo=ResilientStorage-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : rt
+Repo-name          : Rocky Linux 9 - Realtime
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : rt-debuginfo
+Repo-name          : Rocky Linux 9 - Realtime Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : rt-source
+Repo-name          : Rocky Linux 9 - Realtime Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=RT-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : sap
+Repo-name          : Rocky Linux 9 - SAP
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAP-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : sap-debuginfo
+Repo-name          : Rocky Linux 9 - SAP Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAP-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : sap-source
+Repo-name          : Rocky Linux 9 - SAP Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAP-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : saphana
+Repo-name          : Rocky Linux 9 - SAPHANA
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAPHANA-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : saphana-debuginfo
+Repo-name          : Rocky Linux 9 - SAPHANA Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAPHANA-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : saphana-source
+Repo-name          : Rocky Linux 9 - SAPHANA Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=SAPHANA-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-addons.repo
+
+Repo-id            : security
+Repo-name          : Rocky Linux 9 - Security
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=security-9
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-security.repo
+
+Repo-id            : security-debuginfo
+Repo-name          : Rocky Linux 9 - Security Debug
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=security-9-debug
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-security.repo
+
+Repo-id            : security-source
+Repo-name          : Rocky Linux 9 - Security Source
+Repo-status        : disabled
+Repo-mirrors       : https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=security-9-source
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/rocky-security.repo
+Total packages: 9884

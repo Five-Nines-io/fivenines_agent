@@ -1,0 +1,3683 @@
+{
+ "_agent_min_version_note": "Unreleased: the first agent release carrying DNF.7 sets it. An agent before it never reads the `dnf_events` key and sends neither `package_events` nor `truncated.package_events`: treat their absence as an agent that predates them.",
+ "ack": {
+  "bytes": "{\"status\": \"ok\", \"package_events\": \"stored\"}",
+  "examples": [
+   {
+    "answer": {
+     "package_events": "stored",
+     "status": "ok"
+    },
+    "moves": true
+   },
+   {
+    "answer": {
+     "package_events": "stored",
+     "status": "ok",
+     "x": 1
+    },
+    "moves": true
+   },
+   {
+    "answer": {
+     "status": "ok"
+    },
+    "moves": false
+   },
+   {
+    "answer": {
+     "dpkg_events": "stored",
+     "status": "ok"
+    },
+    "moves": false
+   },
+   {
+    "answer": {
+     "package_events": "stored",
+     "status": "ignored"
+    },
+    "moves": false
+   },
+   {
+    "answer": {
+     "package_events": "ignored",
+     "status": "ok"
+    },
+    "moves": false
+   },
+   {
+    "answer": [
+     "ok"
+    ],
+    "moves": false
+   },
+   {
+    "answer": null,
+    "moves": false
+   }
+  ],
+  "rule": "The agent moves its cursor past the events it sent ONLY on a 200 whose JSON object has \"status\": \"ok\" AND \"package_events\": \"stored\" (the bytes above, or any JSON object holding both members; other members are ignored). Send it to a full dnf payload under the key whose package_events were stored (all of them, the duplicates the unique index dropped included; [] and null included: nothing to store is stored), and to an unchanged message from a dnf agent under the key. Never send it with an answer that stores nothing (`ignored`, an error, a list over 5,000 events, the host's cap): the agent then sends the same events again, under the same keys, until it is acknowledged or the events are older than 7 days. `dpkg_events: 'stored'` moves no dnf cursor, and `package_events: 'stored'` no dpkg one."
+ },
+ "agent_min_version": null,
+ "config_contract": "The agent reads the TOP-LEVEL `dnf_events` key of /collect's config, never nested (G2): any truthy value (true) adds `package_events` and `truncated.package_events` to the dnf reader's full payload, and step 3's reads to its read. It is read only where the dnf reader runs (under `dnf`, on a Red Hat-like host without apt-get, rpm_state's config_contract): it changes nothing for apt (whose dpkg_events are apt_state's), for yum (a yum host never reads a change history, whatever the server sends) or for Windows. Absent or false, a dnf host's payload, the commands it runs and the files it reads are byte for byte step 1's (plus step 2's under `dnf_pending`): no rpm log read, no `history` command, no `package_events` key, no cursor file. `dnf_events` and `dnf_pending` are independent. The key appearing wakes the worker at once, once per change. Send it last and alone: an agent that predates DNF.7 ignores it.",
+ "description": "Shared rpm step 3 contract fixture between fivenines-agent and fivenines-server (DNF.7, epic fivenines_server#3245, issue #3246, design docs/designs/package-updates-rpm.md in the server repo): `package_events`, every package change dnf made, timed, in the dnf reader's full payload. Source of truth: fivenines-agent tests/fixtures/rpm_events_contract_payload.json, asserted by tests/test_rpm_events_contract.py: each scenario's recorded inputs (tests/fixtures/dnf_state/<scenario>/: the commands' outputs by exact argv, the host files with their mtimes) are replayed through the real dnf reader, which must produce scenario['payload'] exactly. The step 1 fields are rpm_state's (rpm_state_contract_payload.json), the step 2 sections rpm_pending's; this fixture states only what step 3 adds. The server copies it byte for byte (DNF.8).",
+ "field_contract": {
+  "event": {
+   "action": "install, upgrade, downgrade, reinstall or remove (rpm has no purge). An obsolete is an install of the new name plus a remove of the obsoleted one (dnf 4 logs Installed plus Obsoleted, dnf5 Install plus an unpaired Replaced: measured on every recorded system).",
+   "arch": "Its arch (at most 64 characters).",
+   "from": "The version it replaced, `[epoch:]version-release` with a leading `0:` dropped (step 2's rule): upgrade, downgrade and reinstall from their partner (a reinstall's `from` equals its `to`), remove its own version, install null. Also null for an upgrade, downgrade or reinstall whose partner was never logged (R1): a dnf 4 process killed between the two lines, sent once OPEN_HOLD passed, or a dnf5 primary no Replaced pairs with.",
+   "key": "sha256, lowercase hex: see key_contract. Unique per host.",
+   "name": "The package name, as rpm spells it (at most 256 characters).",
+   "time": "When the change was logged, ISO 8601 UTC with `Z`: dnf 4 the line's own time converted from the offset dnf wrote with it (a `+0100` line is sent an hour earlier, `Z`); dnf5 the transaction's start_time (dnf5 times no single change).",
+   "to": "The version installed, same spelling; null for remove.",
+   "transaction": "The transaction's start, ISO 8601 UTC: groups the events of one dnf run. dnf 4 the time of the `--- logging initialized ---` line that opened it; dnf5 its start_time. Not an id: two runs started in the same second share it (dnf 4), and so can the two halves of a split grouping (limits)."
+  },
+  "package_events": "A list, oldest first: the changes since the last acknowledged read, or of the last 7 days on the first read (BACKFILL); no event older than 7 days by the agent's clock is ever sent. [] = the history was read and nothing changed since the cursor (store nothing, delete nothing). null = the history could not be read this time (a log or a `history` command that failed, did not parse or timed out, a rotation during the read): unknown, never 'no change'; the rest of the payload is read and sent as usual (its status ok: a step 3 failure is never `dnf_failed`), and the same events come in a later read. Events are facts, never a state: an event already stored is never removed by a later payload's absence of it.",
+  "truncated.package_events": "true when the read stopped at MAX_EVENTS (5,000) events or MAX_EVENTS_BYTES (1,500,000 bytes of the list's JSON as the agent serializes it): the oldest are sent, the rest follow in the next read, 10 minutes later once this one is acknowledged (the drain). Outside fit_budget: the 6,000,000-byte budget of steps 1 and 2 never cuts the events, which keep their own bound. false when null."
+ },
+ "key_contract": "sha256 (lowercase hex) of the UTF-8 of the fields joined by a newline: the manager `dnf` (both versions), the time AS LOGGED (dnf 4: the line's own time text with its offset, never the converted `time`; dnf5: the transaction's start_time as an integer), the action word as logged (dnf 4: Installed, Upgrade, Downgrade, Reinstall, Erase, Obsoleted; dnf5: Install, Upgrade, Downgrade, Reinstall, Remove, Replaced), the nevra as logged (dnf5 writes the epoch, `0:` included) and, for an upgrade, downgrade or reinstall with its partner, the partner's nevra. One change read twice gives one key: after an agent reinstall, a lost or stale cursor, an unacknowledged payload or a dnf 4 log re-read from the cursor's second. The key carries no host: index it per host. apt's keys (dpkg_events) are apt_state's five fields, without a manager.",
+ "key_examples": [
+  {
+   "key": "2a44c7f056565823b40df6a05cc391b1ef83f92fe6884331d69e66e27f2f5fe2",
+   "key_string": "dnf\n2026-12-21T19:44:05+0000\nUpgrade\np9-epoch-3:2.0-1.noarch\np9-epoch-3:1.0-1.noarch"
+  },
+  {
+   "key": "e29ae7b7e06b997c5e301fa8a6ce47e892beae832445d2ad15aab201ae790b63",
+   "key_string": "dnf\n2026-12-21T20:44:06+0100\nInstalled\np9-tz-1.0-1.noarch"
+  },
+  {
+   "key": "db7ce78f0bc8fbcac91bf7de2572875d545141c734d25e5d8633b759239be8bc",
+   "key_string": "dnf\n1797882247\nUpgrade\np9-up-0:3.0-1.noarch\np9-up-0:1.0-1.noarch"
+  }
+ ],
+ "limits": [
+  "Only changes made through dnf are seen: an `rpm -i` / `rpm -U` outside dnf (the recordings' p9-old), PackageKit when its backend writes neither dnf log, or a change made while the log was elsewhere.",
+  "Split grouping (F1): every root dnf process writes the opening marker, one that runs no transaction too. A marker inside a transaction whose primary still waits for its partner is ignored (it belongs to a concurrent dnf), unless it comes more than OPEN_HOLD (1 h) after the oldest waiting one; one that comes while nothing waits closes the transaction. So an install-only transaction with a concurrent dnf started mid-way is sent as two `transaction` values. No event is lost or repeated.",
+  "Holds: a dnf 4 line dated less than SETTLE (120 s) before the agent's clock holds the cursor at it, the lines after it too (rpm's error line for it may still come); a line dated more than OPEN_HOLD after the clock counts as settled (the clock moved back). A primary waiting for its partner holds the cursor until OPEN_HOLD after its own line (by the agent's clock), then is sent with `from` null.",
+  "dnf5 Error transactions (F3): a package changed again before the read (upgraded, removed or reinstalled since) is not proven and gives no event for that transaction; a removal in an Error transaction gives no event even when it happened.",
+  "dnf 4's rpm log is read at its fixed path, /var/log/dnf.rpm.log (dnf's logdir option moving it is not followed): elsewhere the history reads as an empty log."
+ ],
+ "messages": {
+  "full": "rpm_state's full payload (plus rpm_pending's two sections under `dnf_pending`) plus `package_events`, always present under `dnf_events` (null when unread, below), and `truncated.package_events`, a fifth flag beside rpm_state's four, always present under the key. `hash` (apt_state's payload_hash) covers package_events whole, so a read that found events never carries the hash of a read that did not.",
+  "unchanged": "{hash, unchanged: true, manager: 'dnf', dnf_version}, rpm_state's message, sent under `dnf_events` only when the read's hash equals the stored `apt_state_hash` AND its package_events is [] or null (R6): while events are pending the full payload goes, even when its hash is the stored one. Answer it with the acknowledgment below (`package_events: 'stored'`): there was nothing to store."
+ },
+ "recording": "The recorded scenarios (every *_events, *_events_running, *_events_pending and rocky9_events_rotated) were recorded on GitHub-hosted runners in each distribution's official container image on 2026-12-21 (probe branch probe/dnf7-record, deleted once its output was committed here): probe packages p9-* built once (scriptlets that fail, an epoch, an arch, an obsolete), each system set up as root, the transactions run, then 125 s later the real reader run as an unprivileged user under LC_ALL=C TZ=UTC recording every command with its exact argv and output and every file it reads with its mtime; the replay of each equals the payload the reader produced live on its runner. Each scenario's `about` says what it holds. The SYNTHETIC ones (rocky9_events_truncated, fedora_events_null, fedora_events_empty) are derived from a recorded one and say what they change. Scriptlet output (CANARY lines) is in the recorded logs and in no payload.",
+ "scenario_map": {
+  "+0100 line": [
+   "rocky9_events",
+   "install p9-tz at 19:44:06Z"
+  ],
+  "ack bytes": [
+   "ack",
+   "{\"status\": \"ok\", \"package_events\": \"stored\"}"
+  ],
+  "dnf4 upgrade pair": [
+   "rocky9_events",
+   "upgrade p9-epoch 3:1.0-1 -> 3:2.0-1"
+  ],
+  "dnf5 Replaced": [
+   "fedora_events",
+   "upgrade, downgrade, reinstall of p9-up"
+  ],
+  "dnf5 failed": [
+   "fedora_events",
+   "id 12: p9-ok sent, p9-fail not"
+  ],
+  "dnf5 running": [
+   "fedora_events_running",
+   "upgrade p9-slow held"
+  ],
+  "empty list": [
+   "fedora_events_empty",
+   "cursor at the newest"
+  ],
+  "erase": [
+   "rocky9_events",
+   "remove p9-rm"
+  ],
+  "null read": [
+   "fedora_events_null",
+   "history list exits 1"
+  ],
+  "obsolete": [
+   "rocky9_events",
+   "install p9-new, remove p9-old"
+  ],
+  "reinstall": [
+   "rocky9_events",
+   "reinstall p9-up 2.0-1 -> 2.0-1"
+  ],
+  "rotation": [
+   "rocky9_events_rotated",
+   "dnf.rpm.log.1, then dnf.rpm.log"
+  ],
+  "truncated batch": [
+   "rocky9_events_truncated",
+   "10 of 25"
+  ]
+ },
+ "scenarios": {
+  "al2023_events": {
+   "about": "Amazon Linux 2023 (dnf 4.14.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/al2023_events/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "0e8e1404b163cbe0e0248018ea01b16ced58b653369d3e3f9f3a38b1dce332c2",
+    "manager": "dnf",
+    "os": {
+     "id": "amzn",
+     "version_id": "2023"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "26647fed96c3847da595b37848d66e6c7c893bbc9e11f1a0caa3a384074419e2",
+      "name": "systemd-libs",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "252.23-16.amzn2023",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "ea5964b8e2e81eda1e3f244a47edbcb404c4136a62853985c53eba4372e9b4bd",
+      "name": "util-linux-core",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.37.4-1.amzn2023.0.7",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "376fac03944ae20a4078318d4302426c91d900e8629840d3da990b4a72fba6c4",
+      "name": "libsemanage",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "3.4-5.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "4eea5d176c0e3cfb40e0a0eddf4954a1a9110d98a501af8778450c224bbef32f",
+      "name": "shadow-utils",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2:4.9-12.amzn2023.0.5",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "e1a029853bd5af7ff6ab806bf835e3e86993d6d95458489347fceac292c52bc3",
+      "name": "libutempter",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.2.1-4.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "f9f87390e5bb1890e4db20bf6de7cabd27769dd94e27c7db9a0fad0381ec8568",
+      "name": "libfdisk",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.37.4-1.amzn2023.0.7",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "51258bac157f42845187f07eca6c7f0cfc52038963c7da1e74020f716bc1293b",
+      "name": "libeconf",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "0.7.9-1.amzn2023.0.1",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cacf23d0828d7d82c08357fbf964c09a0891e3394a7db82da272effcc4213a57",
+      "name": "libdb",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "5.3.28-49.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "fd3ae0ce79c56dc6206bc8c22dc8eb536d55af0a9d562266ea055b2ceb39614e",
+      "name": "gzip",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.12-1.amzn2023.0.1",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "9420a8ddbc0720f8517292e07d6c5c9d0581b821d6d0c72e29378d7ecaa5386a",
+      "name": "cracklib",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.9.6-27.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "8a1dbc1dd814d6f5a9ff4e08f48b7ba5742cfdd593c04e6b6cdcbcaf59ae2b08",
+      "name": "pam",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.5.1-8.amzn2023.0.8",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "01d3a2c22653bd1bc3ae31587d37cf8e2c1bbc3bccfb43d5a61cd385c7bc1342",
+      "name": "libpwquality",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.4.4-6.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "a5ce301d402891000994afc2b4fbb4cb0dc566488a6974a96963a98ad7a2b442",
+      "name": "util-linux",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "2.37.4-1.amzn2023.0.7",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "482c34b11255ef4a09d12a5ac362adff3971d584ed07d1fe8d04fc633d68a3d3",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "3.3.17-1.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "19f4c2a9a8e22c9e5499dfa2feec1584a6ad5b7b1a6791ce1da33da0f964b11e",
+      "name": "findutils",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "1:4.8.0-2.amzn2023.0.2",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "603ddfccf0fb9ff2c7f55e3dc7b0cc667df729dd1565f5a67dd4a45ebf73f39e",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "23.2.1-4.amzn2023.0.12",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "aa35e176da8d7e3ffecfecb0e7eaf1c0f6724c570bebe469380ce7e97e0e62b6",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "2.5.1-3.amzn2023.0.3",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "de0806b7b7994fba54204c4feef54204c1886572d83f68be9f1d551914dcb026",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "3.12.16-2.amzn2023.0.2",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "b1c172496529b1f443b9c9159c44a93bbc892cc7b1664518e8092d301e8184d0",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "3.12.16-2.amzn2023.0.2",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "5231c82d62a0187114a47fce2fe3776ab25d13f79582e228037d8a7594955edd",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "68.2.2-4.amzn2023.0.3",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f2fc0324fdbdf1ed66a38af00c4edd7140472d0cdbdd9f355f9dcac47e91b92a",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "23.2.1-4.amzn2023.0.12",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "12c3f6629e12d22be4760ad52541351bf69a3e7503a03146b9ccf67fc8faf9a4",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cf2400e30f91de97a47f856c63534da6ae4764de88e532051fe06c33a982b2c9",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "0397d5c37058f8157153ebe149b0dd58288b2fe327791e3dc9d9afa5b7ab2ed1",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "a6dd846058a17c7a9d5694a81b80ac9d9518b052e2e8c5ba3fef1c635ae937d5",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "54ad7fabd4b44effcbdf8d2006a4feed6691ffc94ba111417cac15bfb01526c2",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "25e49d96ad3dfbe5dc60a434760a7724417bcea7a171867bec9ae9654a2d0581",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "1d1b4367fb044fa6507f31b2508c6ef269f25766ef2a0d72dced79d9c282d133",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "b5cc66547d0539c4cc6253a923d7e5ad16cb152b6eba3ae0eb7cc3c90603eabc",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:14Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "444679f5a75ef3bdd2e738d3617e9027b8ab784c01c517b5b5555c12c32996c2",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:15Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:14Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "6c540d0869d72e495781ed6bd1a641d9356033c29881be5f5b6e709574bdc887",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:15Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:15Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e2d4c86bfd73f4f1f2d460ebaeae222c2caba6a671922128259250c3d3daf773",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:15Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:15Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "b687d5d6221efd71a588a3d5b622e88aa407c70997b464697681cd6362d7e575",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:15Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:15Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b16ceea02e4dd8ab6424157a588bf7c1cdca3976d6e995d62ddaacecc2663970",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:16Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:15Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "100006dc39f70ef941ff385af56cfc6f82e7e6229a9080d40fdd95ed24763057",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:16Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:16Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "76aa030ed6265ef4aa9f818cd959d21094f67548065f896d89b23c67ee930c5f",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:17Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:16Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "3ac994c52c29cfe50c6885d069e085ce0949f4e8eb070a61f6f4e3f4e8514fd4",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:17Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:17Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "release": {
+     "installed": "2023.12.20261217",
+     "releasever": "2023.12.20261217"
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 131,
+      "date": "2026-12-16T20:26:08Z",
+      "has_metadata": true,
+      "host": "cdn.amazonlinux.com",
+      "id": "amazonlinux",
+      "key": "2369c2ec6fe24275e048722fe715922b5e35acb9676692406b585f040217251a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "Amazon Linux 2023 repository",
+      "release_package": "amazon-linux-repo-cdn",
+      "releasever": "2023.12.20261217",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 130,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "2023.12.20261217",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": null
+   }
+  },
+  "fedora_events": {
+   "about": "Fedora 45 (dnf5 5.4.6.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill): the events come from `history list --json` and `history info <ids> --json` (the image's own two transactions are older than 7 days and never asked). Ids 12 (p9-ok with p9-fail) and 13 (p9-post) are Error transactions whose rpmdb changed: p9-ok and p9-post are sent, proven by step 1's rpm -qa (INSTALLTIME in the transaction's window, F3), p9-fail is not. The obsolete reads Install p9-new plus Replaced p9-old: an install and a remove, as dnf 4 logs it.",
+   "inputs": "tests/fixtures/dnf_state/fedora_events/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 5,
+    "excluded": [],
+    "hash": "f7ae580f3796e7bb7eeea9088a1e142dc91660ad334d2ff37489984380c130b7",
+    "manager": "dnf",
+    "os": {
+     "id": "fedora",
+     "version_id": "45"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "28d11b0afcb1760af819cc915d619c2f1dfd463013047104c62d86d8a96334b5",
+      "name": "util-linux",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "fe2f196c90f8082bcbad3a2767944215fda6a37a3d476df50d5041c700dd9249",
+      "name": "libfdisk",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "21c5c4753b722160f2e4bb746cc586777ec748bc176753f1a63bf6fc76c14819",
+      "name": "liblastlog2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "f6346bba7247f54826326a31462445c5d0b2684cf34737711f2943a2aa4ff4e6",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "4.0.6-2.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "13518bdb266d5832eaad798525a57f4729fd9838d75a23987a9d15e686848ad2",
+      "name": "python3-pip",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "26.1.2-5.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "ffcad0b4ae26e3b9afc9f7147fb8782c90b7cb82d9d97e23b5d2441de0fd7194",
+      "name": "python3",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "33604f6ba6ea47390ae869cb07cc8a042b82f950d721bc775c8b146b9641f0ff",
+      "name": "python3-libs",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "c825061b850948c5d204130fb705f43b1fe864c7d3dc4f09c59d272e4073bfa5",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "4.0.1-4.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "565baced2a89531b91419bd45bf70395fb48356c88d499248309172e44e07053",
+      "name": "python-pip-wheel",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "26.1.2-5.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "dcac095461ffdec849d1f3b5d2bc0d2c65de4058fef78b93c48ab18e885d09ab",
+      "name": "expat",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "2.11.0-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cd0a32164f95148627f81249ab23da9cca63ee3fa076f3292c3a97b87bed81e3",
+      "name": "python-unversioned-command",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f511ab5cc0027a887e2c53395810b367f9a756f0cbd0731aa9f26d558c9a22df",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b0a0604fe7a7d5e3bf057ab9292d960b0b975c8b6c5cd6ee110a45f2e92063fe",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "bade32c1ca400ba4afaa1f4b3ff7f87c64a4f0d4943f0575a2e529200a253f35",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "c511c8d9b756523fb0062e90e6dc574ebe181fed122d42d554849e7a5989219b",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "765ecd59866fc4ac82640e9eb9d2f097156289635635fbf9730387131ae4437b",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "a437c110416c9704b4c71f5c81adc1d2037e270ebc685b7bac2b16a906574e8c",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "db7ce78f0bc8fbcac91bf7de2572875d545141c734d25e5d8633b759239be8bc",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "63c1bcd1fe70d2d0fab240e3c12cd9fa57812b07de9ca2b2af8b7099c7cd533d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "5d8900484ca3e50f4e54fafc45774668f4b92b1d618642f8b793cb21e61adc6a",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "84b7857a20bec0feb8e33f5f28ebd7cb3114f8bbafed09c023b9e22c129123b7",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:08Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b22e49aa3cdafd22f0cc0f560bee6f24e05f94e6e8cef9b56c2ad859b49549ac",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "72cba8d535ecc67709d205678133ec0ed41c5d24a4cb4682ba918d8666053557",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:08Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "bf90a2a94b649b6530edf861454bf89cbe8650988b753dd2cbe846515689ac6e",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:09Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "3b429a1a5a21aae75ba0117eff064aee7db1a4e410b7f3359cf7978517cee4e4",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:10Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "68db9c52afb5f9a3d3dd351a9c3bd09c45890313340963755feb6bb3528a8ec3",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:10Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6251a97e3d4f699b71ef7c59fb8c5f6b8158f28a63604513d5a72939dd298bdf",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:11Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-10-28T20:17:49Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora",
+      "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+      "loaded": true,
+      "metadata_expire_s": 604800,
+      "name": "Fedora 45 - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 140,
+      "date": "2026-03-24T10:56:00Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora-cisco-openh264",
+      "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+      "loaded": true,
+      "metadata_expire_s": 1209600,
+      "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 131,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "45",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-12-21T01:02:58Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "updates",
+      "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Fedora 45 - x86_64 - Updates",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "fedora_events_empty": {
+   "about": "SYNTHETIC, derived from fedora_events: the read starts from the cursor fedora_events' read left (`events_cursor`: id 14 acknowledged, the newest transaction). Nothing changed since: package_events is [], no `history info` runs.",
+   "inputs": "tests/fixtures/dnf_state/fedora_events_empty/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 5,
+    "excluded": [],
+    "hash": "2004ec827bd613281642cf6bbfbc0843aa7bc096e5b245641d6040dda82ff8d4",
+    "manager": "dnf",
+    "os": {
+     "id": "fedora",
+     "version_id": "45"
+    },
+    "package_events": [],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-10-28T20:17:49Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora",
+      "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+      "loaded": true,
+      "metadata_expire_s": 604800,
+      "name": "Fedora 45 - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 140,
+      "date": "2026-03-24T10:56:00Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora-cisco-openh264",
+      "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+      "loaded": true,
+      "metadata_expire_s": 1209600,
+      "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 131,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "45",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-12-21T01:02:58Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "updates",
+      "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Fedora 45 - x86_64 - Updates",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "fedora_events_null": {
+   "about": "SYNTHETIC, derived from fedora_events: `history list --json` exits 1 with nothing on stdout. The history cannot be read: package_events is null (that read failed, never []), truncated.package_events false, and the rest of the payload is the base's, its status ok (a step 3 failure is never dnf_failed). No `history info` runs.",
+   "inputs": "tests/fixtures/dnf_state/fedora_events_null/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 5,
+    "excluded": [],
+    "hash": "cd02c774c6cc39a65276fdbac690c5d582acdc73beccd230d0a1590ae71821a8",
+    "manager": "dnf",
+    "os": {
+     "id": "fedora",
+     "version_id": "45"
+    },
+    "package_events": null,
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-10-28T20:17:49Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora",
+      "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+      "loaded": true,
+      "metadata_expire_s": 604800,
+      "name": "Fedora 45 - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 140,
+      "date": "2026-03-24T10:56:00Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora-cisco-openh264",
+      "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+      "loaded": true,
+      "metadata_expire_s": 1209600,
+      "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 131,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "45",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 139,
+      "date": "2026-12-21T01:02:58Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "updates",
+      "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Fedora 45 - x86_64 - Updates",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "fedora_events_running": {
+   "about": "Fedora 45 (dnf5 5.4.6.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill), 25 s into `upgrade p9-slow` to 2.0, whose %post sleeps 90 s: `history list` shows it Started with end_time 0, the newest transaction: the cursor holds before it: the events come from `history list --json` and `history info <ids> --json` (the image's own two transactions are older than 7 days and never asked). Ids 12 (p9-ok with p9-fail) and 13 (p9-post) are Error transactions whose rpmdb changed: p9-ok and p9-post are sent, proven by step 1's rpm -qa (INSTALLTIME in the transaction's window, F3), p9-fail is not. The obsolete reads Install p9-new plus Replaced p9-old: an install and a remove, as dnf 4 logs it.",
+   "inputs": "tests/fixtures/dnf_state/fedora_events_running/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 5,
+    "excluded": [],
+    "hash": "f7ae580f3796e7bb7eeea9088a1e142dc91660ad334d2ff37489984380c130b7",
+    "manager": "dnf",
+    "os": {
+     "id": "fedora",
+     "version_id": "45"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "28d11b0afcb1760af819cc915d619c2f1dfd463013047104c62d86d8a96334b5",
+      "name": "util-linux",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "fe2f196c90f8082bcbad3a2767944215fda6a37a3d476df50d5041c700dd9249",
+      "name": "libfdisk",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "21c5c4753b722160f2e4bb746cc586777ec748bc176753f1a63bf6fc76c14819",
+      "name": "liblastlog2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.42.4-1.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "f6346bba7247f54826326a31462445c5d0b2684cf34737711f2943a2aa4ff4e6",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "4.0.6-2.fc45",
+      "transaction": "2026-12-21T19:44:02Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "13518bdb266d5832eaad798525a57f4729fd9838d75a23987a9d15e686848ad2",
+      "name": "python3-pip",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "26.1.2-5.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "ffcad0b4ae26e3b9afc9f7147fb8782c90b7cb82d9d97e23b5d2441de0fd7194",
+      "name": "python3",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "33604f6ba6ea47390ae869cb07cc8a042b82f950d721bc775c8b146b9641f0ff",
+      "name": "python3-libs",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "c825061b850948c5d204130fb705f43b1fe864c7d3dc4f09c59d272e4073bfa5",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "4.0.1-4.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "565baced2a89531b91419bd45bf70395fb48356c88d499248309172e44e07053",
+      "name": "python-pip-wheel",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "26.1.2-5.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "dcac095461ffdec849d1f3b5d2bc0d2c65de4058fef78b93c48ab18e885d09ab",
+      "name": "expat",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "2.11.0-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cd0a32164f95148627f81249ab23da9cca63ee3fa076f3292c3a97b87bed81e3",
+      "name": "python-unversioned-command",
+      "time": "2026-12-21T19:44:04Z",
+      "to": "3.15.3-1.fc45",
+      "transaction": "2026-12-21T19:44:04Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f511ab5cc0027a887e2c53395810b367f9a756f0cbd0731aa9f26d558c9a22df",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b0a0604fe7a7d5e3bf057ab9292d960b0b975c8b6c5cd6ee110a45f2e92063fe",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "bade32c1ca400ba4afaa1f4b3ff7f87c64a4f0d4943f0575a2e529200a253f35",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "c511c8d9b756523fb0062e90e6dc574ebe181fed122d42d554849e7a5989219b",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "765ecd59866fc4ac82640e9eb9d2f097156289635635fbf9730387131ae4437b",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "a437c110416c9704b4c71f5c81adc1d2037e270ebc685b7bac2b16a906574e8c",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "db7ce78f0bc8fbcac91bf7de2572875d545141c734d25e5d8633b759239be8bc",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "63c1bcd1fe70d2d0fab240e3c12cd9fa57812b07de9ca2b2af8b7099c7cd533d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "5d8900484ca3e50f4e54fafc45774668f4b92b1d618642f8b793cb21e61adc6a",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "84b7857a20bec0feb8e33f5f28ebd7cb3114f8bbafed09c023b9e22c129123b7",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:08Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b22e49aa3cdafd22f0cc0f560bee6f24e05f94e6e8cef9b56c2ad859b49549ac",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:08Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "72cba8d535ecc67709d205678133ec0ed41c5d24a4cb4682ba918d8666053557",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:08Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:08Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "bf90a2a94b649b6530edf861454bf89cbe8650988b753dd2cbe846515689ac6e",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:09Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:09Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "3b429a1a5a21aae75ba0117eff064aee7db1a4e410b7f3359cf7978517cee4e4",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:10Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "68db9c52afb5f9a3d3dd351a9c3bd09c45890313340963755feb6bb3528a8ec3",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:10Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:10Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6251a97e3d4f699b71ef7c59fb8c5f6b8158f28a63604513d5a72939dd298bdf",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:11Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 167,
+      "date": "2026-10-28T20:17:49Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora",
+      "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+      "loaded": true,
+      "metadata_expire_s": 604800,
+      "name": "Fedora 45 - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 168,
+      "date": "2026-03-24T10:56:00Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "fedora-cisco-openh264",
+      "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+      "loaded": true,
+      "metadata_expire_s": 1209600,
+      "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 159,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "45",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 167,
+      "date": "2026-12-21T01:02:58Z",
+      "has_metadata": true,
+      "host": "mirrors.fedoraproject.org",
+      "id": "updates",
+      "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Fedora 45 - x86_64 - Updates",
+      "release_package": "fedora-repos",
+      "releasever": "45",
+      "scheme": "https",
+      "url_kind": "metalink"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "rocky8_events": {
+   "about": "Rocky Linux 8.10 (dnf 4.7.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/rocky8_events/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "8198cb796661e07f88087af189593c3549020fbc999f511573a830f39403d728",
+    "manager": "dnf",
+    "os": {
+     "id": "rocky",
+     "version_id": "8.10"
+    },
+    "package_events": [
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "01a20126f8de6e3825c5733c5af3e9a7743c6f15c8cf4dd14cbc67ce8459a493",
+      "name": "libuuid",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "f7afc7484a349af584c1113c5f7b8b881e9922df510b49fd05d4d6bcbac1ca80",
+      "name": "libblkid",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "536993046c49f9476d91aaad7fbbda07d095222b83679fe09f94d0b61ad9868d",
+      "name": "libfdisk",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "a43cfd01e0111ce7825a6de0ab7b80f709a1b29f5fea5f7dfb9a4a66fd97b118",
+      "name": "libmount",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "5f8d4e8972a6c7ce175df0208746366ac4892ec6d1cddfab8cb98404e58a530a",
+      "name": "libsmartcols",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.32.1-46.el8",
+      "key": "6ceb625dd7e5bf9b7d602d9065939eeadea70cfa29a98e721410bc01a09c2c12",
+      "name": "util-linux",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2.32.1-50.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "2024a-1.el8",
+      "key": "c8ad609e70a555308e9d070d21ac246e1e79524ae07926ded95ae38b506326b5",
+      "name": "tzdata",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2026f-1.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2:4.6-22.el8",
+      "key": "71739f7c2b35af14c850e5815aaec7439d1d77acdc5aeec1d9c18a7f029c6e4c",
+      "name": "shadow-utils",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "2:4.6-23.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "a63c8814b7822f5f8554d6974c5c351b605b97451d684a1932a9467287cc3c41",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "3.3.15-14.el8",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "8c12e95bd070ad0ddd6af3f3dc503f36e0db5d69665cf55657dec84314420a5c",
+      "name": "findutils",
+      "time": "2026-12-21T19:44:21Z",
+      "to": "1:4.6.0-24.el8_10",
+      "transaction": "2026-12-21T19:44:01Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "2.2.5-13.el8_10",
+      "key": "5556bab3a8cac6bc93e6c976ea17a58ce6116dec8514a691199c30ee21cd2e68",
+      "name": "expat",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "2.5.0-12.el8_10",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "64ee610e3374de5c90d54b96143c49cfeb48764a099efc9a506fc72c91ec7e19",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "23.2.1-4.el8",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cf28c1deb60111e1d6fd10a135eb32b0e56b838c9a944f512e502c11da1da6f5",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "2.5.1-3.el8",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "e7e304514825be93a1d2392475cff7b7dea02951d81d9e090898e1ec92eea492",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "3.12.16-2.el8_10",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "6b4104f6292162e43eb8adcc2ba81f367e618e756f9bde67b7a44fc411527fc8",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "3.12.16-2.el8_10",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "2b85a52f68924b5118ee1047e46c73d3aa469027eea80a75b2b67432e6a06739",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:24Z",
+      "to": "68.2.2-5.el8_10",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "4dda373f6f13dd4ed267aa80320028223481c252ad0329bc466311a3facd261d",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:25Z",
+      "to": "23.2.1-4.el8",
+      "transaction": "2026-12-21T19:44:21Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "55ce69ab1d7b2e583d2be7d93403afd984676b0b936fa8f06a6372c83c570ae0",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:29Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:28Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "77630db61a889d4388b35ef7a5b80e55cc70f99dbfd3700f3edc54f5b3d5feca",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:29Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:28Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f4b4973f68be8d4ec45ef025c7362ce55b1edd7e90db80b7a2b433aef36b2c79",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:29Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:28Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "f1397ca982ed77eb01968158cd7e65d87fe14d1aff099b971c73f570b764f012",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:29Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:28Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "913713f6de43c4bf54920b39a315e9ae1c204f4e3e15ddf15f2c57b92b68b22d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:30Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:29Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "50db4c795bf2904ea61be8a9d18c61fd90f17db0c5b7facff8ae8416add520f5",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:30Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:29Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "7cb2544089e5aa56a5d31ef9713f521c7b721760a7c976ee77b909c696de16a4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:30Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:29Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "c13a45aaec9958e58a05188efd7a0ec44501ffb82b8f6877153ea7d677392fe6",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:31Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:30Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "807c7abec7ecebfcbf1de5f8ca87e602737a0d680882d81e5df46d84f2b8d551",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:32Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:31Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "29943ed7ce3de858c6056682d0ed05eed2c51f032cd51f5fc04a35fff9e50fc4",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:32Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:32Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "36021de7b6181f25a8b8ab8948a54c622251998315b01c315cc75c636fb15364",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:33Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:32Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "d3c9e3964b11d3482e6d7e843bde9f557d39b28767c35af42474d7a35eee6b6d",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:33Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:32Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "691834e3021c67b85ca6d822f4e2692a14ed76fbd4bfe4fddb34e0b1df5ce19d",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:34Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:33Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "140f2d53002ba884cb48974f62f29d401b129a92b3c876eee1d44a2c86b4f032",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:35Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:34Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "8e8544ea621fb300b49efda700bbc07a961f38787b80fc56fee08a7d82a17f49",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:36Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:36Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "2948a862640524d5552a2052f5f2835825ec1252738427c5ebe050c9605c3d78",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:38Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:37Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 137,
+      "date": "2026-12-18T13:18:21Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "appstream",
+      "key": "d002659909f126468c9dbb33df26c2c812beb284ec8524c3a5b3f9eaf52ddb86",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "Rocky Linux 8 - AppStream",
+      "release_package": "rocky-repos",
+      "releasever": "8",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 136,
+      "date": "2026-12-18T13:16:06Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "baseos",
+      "key": "7de37276f206dc26fc0132847713dd97d6d85c71a0d9fce62cc76d50f9811cd9",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "Rocky Linux 8 - BaseOS",
+      "release_package": "rocky-repos",
+      "releasever": "8",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 136,
+      "date": "2026-12-01T12:13:30Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "extras",
+      "key": "6be2a9974c9fd9e715bcab83d21dcd68fa5f82c2d32a95493b61658313cff6ba",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "Rocky Linux 8 - Extras",
+      "release_package": "rocky-repos",
+      "releasever": "8",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 136,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "8",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "UTC"
+   }
+  },
+  "rocky9_events": {
+   "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/rocky9_events/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "dd9229d547d5ebd5d9ddfceed1bf3fa006fae3aba04e03a72f316b8bbcff95bf",
+    "manager": "dnf",
+    "os": {
+     "id": "rocky",
+     "version_id": "9.9"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "17691e6e6b03a7a1e6392d0261bb6b10ce71ead4813c0c454c02833843759fef",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:43:59Z",
+      "to": "3.3.17-15.el9",
+      "transaction": "2026-12-21T19:43:54Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "1a6f0635439150927d9a0cd7c6a2a38d667e2cb8c1aee9db8988ba6a80d072e9",
+      "name": "libtirpc",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "1.3.3-9.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "65b913497016c81109a2926d670d069e59a534ef7eb7acd48d7bf64ec1446f03",
+      "name": "libnsl2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.0.0-1.el9.0.1",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "d22be90c71d9fdf810952920b549e6adcc3b45085ee033af2a8d35ea6ad3db5d",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "7f15305ea8b763a8b0c40b8a5915a25ce4144f4ea4ac245e026b0e3f5e426cbd",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.5.1-3.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cb2c8eacc73d30b6da0c4d8d78ed5aacf01fd14f094fa2b04dd7b13e1e48f7cd",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "978ca2fcc975b90718e2c0a669e2c230c655de2a286691d8bbb4db7baa320cdf",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a6c9065e7d0c63875b40bd7080cba42030b86917528003afd494c3c755a6306a",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "68.2.2-5.el9_6",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e19700ccbd2c52d3529fd5cb1a6316905923168809b444c592e732a40f54a324",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17f20a60da4f3f30c354ec5934f83d7d0f9ba578881b845c915f5196432bb990",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cab6948e6d4b8128fadb04a2655e2b9dacbd9cbae9f9b1d420dcbee3c5764e16",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6b60a609f39617f75115b0a127b84bae5721a2a1f30c377f8df8a1ccb8ec688c",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "3ede3709aa60a445e6cb4b973186ced9950a30528588b954155c59210ea999c4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "4b121998a7866ff5a5afa27bf77b8792b0143ce815f59d0bf3a93a58abf6a276",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "2a44c7f056565823b40df6a05cc391b1ef83f92fe6884331d69e66e27f2f5fe2",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "8476aaf596bd581386d00649899a5ea23fff1cf1880e6c7a56fb5c23b38a65a4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "4a6b840e83e7cf95ac58499e9864888731eba2d59045fd643bb06f521519b17d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "5feee0e93dfa274f34bdb56b202cc23757f8b5a5ebaee8df8a0df4d61bacd8e3",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "ebfbd841f8c0e75b8469c68cd23e3f1562bb301dcbf149ab7a8e3191a55d28f1",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b4c9233f812e1ed89873d1f225aa52c730fd2df8af87c6de830a865a81ff81c2",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "1246097571ca34ad45f91ea870c400992e27128c271d03ac9849ab8eea3f9c68",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e29ae7b7e06b997c5e301fa8a6ce47e892beae832445d2ad15aab201ae790b63",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "46aaae7451a73aa9af5ffa8e0c45ca9859d209c0187e5b2b244c84ad979c360a",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f9864b7dd94ccf904d71f251bb822fa235c9c26a8f765e536dcf85ec04bb84d8",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17501048b28af34f8e24740a1b6320cfdc6f76223b1b89bd078f0bdad3dccabc",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-18T13:08:51Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "appstream",
+      "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - AppStream",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-18T13:08:30Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "baseos",
+      "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - BaseOS",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-11T20:08:53Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "extras",
+      "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - Extras",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "9",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "rocky9_events_rotated": {
+   "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill). Then dnf.conf's log_size set to 3000 and six more transactions (p9-rot1 to p9-rot6): dnf rotated its own log once, renaming it dnf.rpm.log.1 (uncompressed, the same inode) mid-way through them, and the read, 125 s after the last one, goes from .1 into the new dnf.rpm.log (the first read: no cursor; a rotation under a cursor is the unit tests'): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/rocky9_events_rotated/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "452f65d8f817529dcf45c98bfdae344ca3946f7a4520c727fa6f0131eec0b088",
+    "manager": "dnf",
+    "os": {
+     "id": "rocky",
+     "version_id": "9.9"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "17691e6e6b03a7a1e6392d0261bb6b10ce71ead4813c0c454c02833843759fef",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:43:59Z",
+      "to": "3.3.17-15.el9",
+      "transaction": "2026-12-21T19:43:54Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "1a6f0635439150927d9a0cd7c6a2a38d667e2cb8c1aee9db8988ba6a80d072e9",
+      "name": "libtirpc",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "1.3.3-9.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "65b913497016c81109a2926d670d069e59a534ef7eb7acd48d7bf64ec1446f03",
+      "name": "libnsl2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.0.0-1.el9.0.1",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "d22be90c71d9fdf810952920b549e6adcc3b45085ee033af2a8d35ea6ad3db5d",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "7f15305ea8b763a8b0c40b8a5915a25ce4144f4ea4ac245e026b0e3f5e426cbd",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.5.1-3.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cb2c8eacc73d30b6da0c4d8d78ed5aacf01fd14f094fa2b04dd7b13e1e48f7cd",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "978ca2fcc975b90718e2c0a669e2c230c655de2a286691d8bbb4db7baa320cdf",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a6c9065e7d0c63875b40bd7080cba42030b86917528003afd494c3c755a6306a",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "68.2.2-5.el9_6",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e19700ccbd2c52d3529fd5cb1a6316905923168809b444c592e732a40f54a324",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17f20a60da4f3f30c354ec5934f83d7d0f9ba578881b845c915f5196432bb990",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cab6948e6d4b8128fadb04a2655e2b9dacbd9cbae9f9b1d420dcbee3c5764e16",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6b60a609f39617f75115b0a127b84bae5721a2a1f30c377f8df8a1ccb8ec688c",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "3ede3709aa60a445e6cb4b973186ced9950a30528588b954155c59210ea999c4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "4b121998a7866ff5a5afa27bf77b8792b0143ce815f59d0bf3a93a58abf6a276",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "2a44c7f056565823b40df6a05cc391b1ef83f92fe6884331d69e66e27f2f5fe2",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "8476aaf596bd581386d00649899a5ea23fff1cf1880e6c7a56fb5c23b38a65a4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "4a6b840e83e7cf95ac58499e9864888731eba2d59045fd643bb06f521519b17d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "5feee0e93dfa274f34bdb56b202cc23757f8b5a5ebaee8df8a0df4d61bacd8e3",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "ebfbd841f8c0e75b8469c68cd23e3f1562bb301dcbf149ab7a8e3191a55d28f1",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b4c9233f812e1ed89873d1f225aa52c730fd2df8af87c6de830a865a81ff81c2",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "1246097571ca34ad45f91ea870c400992e27128c271d03ac9849ab8eea3f9c68",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e29ae7b7e06b997c5e301fa8a6ce47e892beae832445d2ad15aab201ae790b63",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "46aaae7451a73aa9af5ffa8e0c45ca9859d209c0187e5b2b244c84ad979c360a",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f9864b7dd94ccf904d71f251bb822fa235c9c26a8f765e536dcf85ec04bb84d8",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17501048b28af34f8e24740a1b6320cfdc6f76223b1b89bd078f0bdad3dccabc",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "03c3308ac103cb59982b367734e89f2191547293a45987eb8964ce8a3cf0ea19",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:46:14Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:46:14Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "156e7b9ccb29e3fa57da9a749314458bb21234739ad0a8086ffc0fb61281ffaa",
+      "name": "p9-rot1",
+      "time": "2026-12-21T19:47:44Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:44Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "7990220a732209dfbe14ab887c6d2d048347d2498dbf4242035abd1fdc57d350",
+      "name": "p9-rot2",
+      "time": "2026-12-21T19:47:45Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:44Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "3b65e27cd95a9e898aea07805c53f4d0ca3672100cc337571764aa1ff61b9b86",
+      "name": "p9-rot3",
+      "time": "2026-12-21T19:47:45Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:45Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a48db1baaf7f53eb79eabd0b59fa3a035154b7e9857e246c7c9aa6ff3227cec0",
+      "name": "p9-rot4",
+      "time": "2026-12-21T19:47:45Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:45Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "9429c57fb7e65219884f22ea25c11cc4727136acd8f5fb15817ab6b9f9f9a611",
+      "name": "p9-rot5",
+      "time": "2026-12-21T19:47:45Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:45Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a64c3e6eb709741c8ef1dbd220b9336927ea1bcf81e9f0c694a9eda15d659cfe",
+      "name": "p9-rot6",
+      "time": "2026-12-21T19:47:46Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:47:45Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 347,
+      "date": "2026-12-18T13:08:51Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "appstream",
+      "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - AppStream",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 347,
+      "date": "2026-12-18T13:08:30Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "baseos",
+      "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - BaseOS",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 347,
+      "date": "2026-12-11T20:08:53Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "extras",
+      "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - Extras",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 347,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "9",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "rocky9_events_running": {
+   "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill), 25 s into `upgrade p9-slow` to 2.0, whose %post sleeps 90 s: its `Upgrade:` line is logged, its `Upgraded:` partner not yet, so the read holds the cursor at it (OPEN_HOLD: from null only past an hour): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/rocky9_events_running/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "dd9229d547d5ebd5d9ddfceed1bf3fa006fae3aba04e03a72f316b8bbcff95bf",
+    "manager": "dnf",
+    "os": {
+     "id": "rocky",
+     "version_id": "9.9"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "17691e6e6b03a7a1e6392d0261bb6b10ce71ead4813c0c454c02833843759fef",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:43:59Z",
+      "to": "3.3.17-15.el9",
+      "transaction": "2026-12-21T19:43:54Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "1a6f0635439150927d9a0cd7c6a2a38d667e2cb8c1aee9db8988ba6a80d072e9",
+      "name": "libtirpc",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "1.3.3-9.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "65b913497016c81109a2926d670d069e59a534ef7eb7acd48d7bf64ec1446f03",
+      "name": "libnsl2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.0.0-1.el9.0.1",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "d22be90c71d9fdf810952920b549e6adcc3b45085ee033af2a8d35ea6ad3db5d",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "7f15305ea8b763a8b0c40b8a5915a25ce4144f4ea4ac245e026b0e3f5e426cbd",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.5.1-3.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cb2c8eacc73d30b6da0c4d8d78ed5aacf01fd14f094fa2b04dd7b13e1e48f7cd",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "978ca2fcc975b90718e2c0a669e2c230c655de2a286691d8bbb4db7baa320cdf",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a6c9065e7d0c63875b40bd7080cba42030b86917528003afd494c3c755a6306a",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "68.2.2-5.el9_6",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e19700ccbd2c52d3529fd5cb1a6316905923168809b444c592e732a40f54a324",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17f20a60da4f3f30c354ec5934f83d7d0f9ba578881b845c915f5196432bb990",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "cab6948e6d4b8128fadb04a2655e2b9dacbd9cbae9f9b1d420dcbee3c5764e16",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6b60a609f39617f75115b0a127b84bae5721a2a1f30c377f8df8a1ccb8ec688c",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "3ede3709aa60a445e6cb4b973186ced9950a30528588b954155c59210ea999c4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "4b121998a7866ff5a5afa27bf77b8792b0143ce815f59d0bf3a93a58abf6a276",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "2a44c7f056565823b40df6a05cc391b1ef83f92fe6884331d69e66e27f2f5fe2",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "8476aaf596bd581386d00649899a5ea23fff1cf1880e6c7a56fb5c23b38a65a4",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "4a6b840e83e7cf95ac58499e9864888731eba2d59045fd643bb06f521519b17d",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "5feee0e93dfa274f34bdb56b202cc23757f8b5a5ebaee8df8a0df4d61bacd8e3",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "ebfbd841f8c0e75b8469c68cd23e3f1562bb301dcbf149ab7a8e3191a55d28f1",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b4c9233f812e1ed89873d1f225aa52c730fd2df8af87c6de830a865a81ff81c2",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "1246097571ca34ad45f91ea870c400992e27128c271d03ac9849ab8eea3f9c68",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:06Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e29ae7b7e06b997c5e301fa8a6ce47e892beae832445d2ad15aab201ae790b63",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "46aaae7451a73aa9af5ffa8e0c45ca9859d209c0187e5b2b244c84ad979c360a",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:06Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "f9864b7dd94ccf904d71f251bb822fa235c9c26a8f765e536dcf85ec04bb84d8",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17501048b28af34f8e24740a1b6320cfdc6f76223b1b89bd078f0bdad3dccabc",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:07Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:07Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 155,
+      "date": "2026-12-18T13:08:51Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "appstream",
+      "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - AppStream",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 155,
+      "date": "2026-12-18T13:08:30Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "baseos",
+      "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - BaseOS",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 155,
+      "date": "2026-12-11T20:08:53Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "extras",
+      "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - Extras",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 155,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "9",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "rocky9_events_truncated": {
+   "about": "SYNTHETIC, derived from rocky9_events: MAX_EVENTS lowered to 10 for the read (`events_max`), the cap the agent applies at 5,000 events or 1,500,000 bytes. The oldest 10 events are sent, truncated.package_events is true, and the cursor stops after the tenth: the next read, 10 minutes later, resumes there.",
+   "inputs": "tests/fixtures/dnf_state/rocky9_events_truncated/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "7ea7f52c3e31af5626c1b2f05b9c742982cd82810c84e14a133c3dec4562e4f4",
+    "manager": "dnf",
+    "os": {
+     "id": "rocky",
+     "version_id": "9.9"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "17691e6e6b03a7a1e6392d0261bb6b10ce71ead4813c0c454c02833843759fef",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:43:59Z",
+      "to": "3.3.17-15.el9",
+      "transaction": "2026-12-21T19:43:54Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "1a6f0635439150927d9a0cd7c6a2a38d667e2cb8c1aee9db8988ba6a80d072e9",
+      "name": "libtirpc",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "1.3.3-9.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "65b913497016c81109a2926d670d069e59a534ef7eb7acd48d7bf64ec1446f03",
+      "name": "libnsl2",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.0.0-1.el9.0.1",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "d22be90c71d9fdf810952920b549e6adcc3b45085ee033af2a8d35ea6ad3db5d",
+      "name": "python3.12-pip-wheel",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "7f15305ea8b763a8b0c40b8a5915a25ce4144f4ea4ac245e026b0e3f5e426cbd",
+      "name": "mpdecimal",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "2.5.1-3.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "cb2c8eacc73d30b6da0c4d8d78ed5aacf01fd14f094fa2b04dd7b13e1e48f7cd",
+      "name": "python3.12",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "978ca2fcc975b90718e2c0a669e2c230c655de2a286691d8bbb4db7baa320cdf",
+      "name": "python3.12-libs",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "3.12.16-2.el9_9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "a6c9065e7d0c63875b40bd7080cba42030b86917528003afd494c3c755a6306a",
+      "name": "python3.12-setuptools",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "68.2.2-5.el9_6",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e19700ccbd2c52d3529fd5cb1a6316905923168809b444c592e732a40f54a324",
+      "name": "python3.12-pip",
+      "time": "2026-12-21T19:44:02Z",
+      "to": "23.2.1-5.el9",
+      "transaction": "2026-12-21T19:43:59Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "17f20a60da4f3f30c354ec5934f83d7d0f9ba578881b845c915f5196432bb990",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:05Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-18T13:08:51Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "appstream",
+      "key": "628949a90fe597dc67c03549660736b473c8a370ab2533d5b9535dfd70248abd",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - AppStream",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-18T13:08:30Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "baseos",
+      "key": "9c030fe112a4814899551060653b871ef1b8f259ad6a595bc3f9b0596f672823",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - BaseOS",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-11T20:08:53Z",
+      "has_metadata": true,
+      "host": "mirrors.rockylinux.org",
+      "id": "extras",
+      "key": "0bf0bacfebce9ff413e2b3541c7c3172d6008748c39d9c999da3e179fb3e8035",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "Rocky Linux 9 - Extras",
+      "release_package": "rocky-repos",
+      "releasever": "9",
+      "scheme": "https",
+      "url_kind": "mirrorlist"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 128,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "9",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": true,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  },
+  "stream10_events": {
+   "about": "CentOS Stream 10 (dnf 4.20.0). Set up as root on top of the image: the tools the probe needs installed (a first transaction or two, the image's own history before them), a local file:// repository p9, then one dnf transaction each: an install of p9-up 1.0, p9-rm, p9-epoch 3:1.0 and p9-arch 1.0 (x86_64); p9-old installed by `rpm -i` outside dnf (never seen); an upgrade of p9-up to 3.0, p9-epoch to 3:2.0 and p9-arch to 2.0; a downgrade of p9-up to 2.0; its reinstall; the removal of p9-rm; the install of p9-new, which obsoletes p9-old (an install and a remove); p9-tz installed under TZ=Europe/Paris; p9-ok with p9-fail, whose %pre exits 1; p9-post, whose %post exits 1 (installed all the same); p9-slow 1.0. Each scriptlet prints a CANARY line, which dnf writes into its logs. Then, 125 s later, the real reader run as an unprivileged user under LC_ALL=C TZ=UTC with no cursor (the first read: 7 days of backfill): the events come from /var/log/dnf.rpm.log. p9-fail's install is dropped by its `Error in PREIN scriptlet` line (F2), p9-post's kept (POSTIN). The p9-tz line is logged +0100 and sent at its UTC time.",
+   "inputs": "tests/fixtures/dnf_state/stream10_events/ (agent-side, the server ignores it)",
+   "payload": {
+    "basearch": "x86_64",
+    "checks": {
+     "age_s": null,
+     "enabled": false,
+     "run_id": null
+    },
+    "dnf_version": 4,
+    "excluded": [],
+    "hash": "f6f3f74e67467ca3b6702e1d498af56bcf54af2726e0ca10e70253820ff1b93a",
+    "manager": "dnf",
+    "os": {
+     "id": "centos",
+     "version_id": "10"
+    },
+    "package_events": [
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "8be1f61fa4e055df2353476cf3c542ae5f318c3e096cf0d6740a34cf6c1b2f78",
+      "name": "procps-ng",
+      "time": "2026-12-21T19:44:05Z",
+      "to": "4.0.4-13.el10",
+      "transaction": "2026-12-21T19:43:53Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "bbe359cc2c64a9bcef1fff7dca72a132de4ef33ffc38b58bd5f74db0d25be8db",
+      "name": "python3-pip",
+      "time": "2026-12-21T19:44:06Z",
+      "to": "23.3.2-11.el10",
+      "transaction": "2026-12-21T19:44:05Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "66227db3ba3baceaf372f8c7a5e417c4b50eae7a7099c785118720dfadcdf5ce",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "d91a23ed7d6867d8734f2a8c0040977c17af68c9a10f07c73825fa241f12a881",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "e93569f94159f15fc1fba91d3ba24c60a6ed638d960e0224246e3356f319973d",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "3:1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     },
+     {
+      "action": "install",
+      "arch": "x86_64",
+      "from": null,
+      "key": "d4e18c20e1e8f11eda479046024a007f52c41fd358dbbc82ff744936f1ab5790",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:11Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "ce103c47c98d1c025e09ddbca3993953ab75cd9f8b29608152357fe9d3728689",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "3.0-1",
+      "transaction": "2026-12-21T19:44:12Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "noarch",
+      "from": "3:1.0-1",
+      "key": "548913f1b0c4caf98a400e32dc19b9f10eea528df7e8ce0da4656eb4f3b18c4b",
+      "name": "p9-epoch",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "3:2.0-1",
+      "transaction": "2026-12-21T19:44:12Z"
+     },
+     {
+      "action": "upgrade",
+      "arch": "x86_64",
+      "from": "1.0-1",
+      "key": "0adf6e16903383f2b68d604c76aa0231853a31dc6033619173f5402c6680786c",
+      "name": "p9-arch",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:12Z"
+     },
+     {
+      "action": "downgrade",
+      "arch": "noarch",
+      "from": "3.0-1",
+      "key": "fcfa3d50af3140f34c1d5507a31f46092377b2293209adad4a1bafdcdd55a52e",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:12Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:12Z"
+     },
+     {
+      "action": "reinstall",
+      "arch": "noarch",
+      "from": "2.0-1",
+      "key": "1e61dfa0df53dd7bead9cd56392da3d533052713b11196330aac0f7c5f9e4348",
+      "name": "p9-up",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "2.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "608f97256d2104b9da67929ef9eba39db6d710807d74ced0f45d3b6a39b5554b",
+      "name": "p9-rm",
+      "time": "2026-12-21T19:44:13Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "6cf8903b3949eefa046da6edf4c6fb411f349a36d5f564a92423814acc4868c1",
+      "name": "p9-new",
+      "time": "2026-12-21T19:44:13Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "remove",
+      "arch": "noarch",
+      "from": "1.0-1",
+      "key": "a411e2f672349c7da3afd815199c61d719571262fe4670e5b6d1802443e45489",
+      "name": "p9-old",
+      "time": "2026-12-21T19:44:13Z",
+      "to": null,
+      "transaction": "2026-12-21T19:44:13Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "b90912bd90caab9addbf05a514f40291713145276fd168ff8aee8cb80795156c",
+      "name": "p9-tz",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:14Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "3e764207759e9d3a9f7764f214421f0d4fddf4229aa200f08c8fd7ad3bc35f1c",
+      "name": "p9-ok",
+      "time": "2026-12-21T19:44:14Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:14Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "df66ab9bac0acddc9c46ad2eac73291492622be8a40da38e2364f4034df1f481",
+      "name": "p9-post",
+      "time": "2026-12-21T19:44:15Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:14Z"
+     },
+     {
+      "action": "install",
+      "arch": "noarch",
+      "from": null,
+      "key": "2210c8cdadad3059a39214ed0babc6218bf4212574757404e841eedd5f34b246",
+      "name": "p9-slow",
+      "time": "2026-12-21T19:44:15Z",
+      "to": "1.0-1",
+      "transaction": "2026-12-21T19:44:15Z"
+     }
+    ],
+    "periodic": null,
+    "reboot": {
+     "container": "docker",
+     "kernel": null,
+     "pkgs": [],
+     "required": false,
+     "since_age_s": null
+    },
+    "repo_errors": [],
+    "repositories": [
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 129,
+      "date": "2026-12-15T15:57:37Z",
+      "has_metadata": true,
+      "host": "mirrors.centos.org",
+      "id": "appstream",
+      "key": "cb244c7a93e3fcb5a8adb658db6f68673b589169be29b9efed08d9d22650438a",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "CentOS Stream 10 - AppStream",
+      "release_package": "centos-stream-repos",
+      "releasever": "10",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 131,
+      "date": "2026-12-15T15:55:26Z",
+      "has_metadata": true,
+      "host": "mirrors.centos.org",
+      "id": "baseos",
+      "key": "ae091660bd6b5d56e3b88204686639c3c58833d3e2dcf9feb0b5594988d83fbf",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "CentOS Stream 10 - BaseOS",
+      "release_package": "centos-stream-repos",
+      "releasever": "10",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 129,
+      "date": "2026-11-10T11:33:46Z",
+      "has_metadata": true,
+      "host": "mirrors.centos.org",
+      "id": "extras-common",
+      "key": "57efc9a7adfe650fdf3f0b72afed6e6df5197854f3cc4e119ebf50758dde2621",
+      "loaded": true,
+      "metadata_expire_s": 21600,
+      "name": "CentOS Stream 10 - Extras packages",
+      "release_package": "centos-stream-repos",
+      "releasever": "10",
+      "scheme": "https",
+      "url_kind": "metalink"
+     },
+     {
+      "check": null,
+      "client_certificate": false,
+      "confirmed_age_s": 129,
+      "date": "2026-12-21T19:43:40Z",
+      "has_metadata": true,
+      "host": null,
+      "id": "p9",
+      "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+      "loaded": true,
+      "metadata_expire_s": 172800,
+      "name": "p9 probe",
+      "release_package": null,
+      "releasever": "10",
+      "scheme": "file",
+      "url_kind": "baseurl"
+     }
+    ],
+    "status": "ok",
+    "truncated": {
+     "excluded": false,
+     "package_events": false,
+     "reboot_pkgs": false,
+     "repo_errors": false,
+     "repositories": false
+    },
+    "tz": "Etc/UTC"
+   }
+  }
+ },
+ "sources": {
+  "dnf4": "/var/log/dnf.rpm.log and its rotated files (dnf rotates it itself at log_size, 1 MB, keeping log_rotate, 4, as .1 to .4; log_compress=True makes .N.gz instead, read too; no logrotate rule names it on any recorded image), oldest first by mtime, read as the agent's user: `<time><offset> SUBDEBUG <Action>: <nevra>` lines, a transaction opened by `INFO --- logging initialized ---`. Upgrade, Downgrade and Reinstall pair with the Upgraded, Downgraded and Reinstalled of the same name and arch in their transaction (else of the same name, when only one waits). rpm's error lines drop a change it did not make (F2): `Error in PREIN scriptlet in rpm package <name>` and `Error unpacking rpm package <nevra>` the newest install-side line of that package, `Error in PREUN scriptlet in rpm package <name>` the newest removal; POSTIN, POSTUN and trigger errors keep it (the package was installed or removed). A dropped primary's partner gives nothing.",
+  "dnf5": "`dnf5 -C -q --setopt=skip_if_unavailable=True history list --json`, then `history info <ids> --json` for the finished transactions after the cursor (at most 100 ids a command), read as the agent's user. Of each transaction only id, start_time, end_time, status, rpmdb_version_begin/end and each package's action and nevra are read. An `Ok` transaction gives its events (E29). A running one (end_time 0, status Started) holds the cursor while it is the newest, and is passed once a later one exists (dnf5 holds a lock: it died). An `Error` transaction whose rpmdb changed (rpmdb_version_begin != end) gives the events of its install-side entries that `rpm -qa` shows installed with an INSTALLTIME in [start_time, end_time] (F3), from the read's own rpm -qa (step 1's), taken after its end_time, else held until a later read; its removals give none. Any other transaction gives none and is passed."
+ }
+}

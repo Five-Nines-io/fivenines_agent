@@ -2,6 +2,8 @@
 the messages it posts for each (E1, E7, E26, Y2, Y20, Y34, Y43; rulings
 A1-A3, R2)."""
 
+import json
+import os
 import time
 
 import pytest
@@ -1025,3 +1027,345 @@ def test_dnf_pending_changing_during_the_read_posts_nothing(
     w.update(after, False)
     monkeypatch.setattr(dnf_state, "collect", lambda checks, version, **o: full())
     assert w.message(after, True)["hash"] == "h1"
+
+
+# --- step 3 (DNF.7) -----------------------------------------------------------
+
+STORED = {"status": "ok", "package_events": "stored"}
+EVENT = {
+    "key": "k1",
+    "time": "2026-12-21T19:44:05Z",
+    "transaction": "2026-12-21T19:44:05Z",
+    "action": "install",
+    "name": "a",
+    "arch": "noarch",
+    "from": None,
+    "to": "1-1",
+}
+
+
+def test_dnf_events_appearing_on_a_dnf_host_reads_at_once(host):
+    """DNF.8's flip: `dnf_events` added beside `dnf` wakes the worker once;
+    again, or withdrawn, moves nothing; with `dnf_pending` at once, one
+    wake."""
+    w = worker()
+    w.update({"dnf": True}, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    wakes = w._wakes
+    w.update({"dnf": True, "dnf_events": True}, False)
+    assert w._wake.is_set() and w._next_run == 0.0 and w._wakes == wakes + 1
+    w._wake.clear()
+    w._next_run = 1e12
+    w.update({"dnf": True, "dnf_events": True}, False)
+    w.update({"dnf": True}, False)
+    assert not w._wake.is_set() and w._wakes == wakes + 1
+    fresh = worker()
+    fresh.update({"dnf": True, "dnf_pending": True, "dnf_events": True}, False)
+    assert fresh._wakes == 1
+    fresh._wake.clear()
+    fresh._next_run = 1e12
+    fresh.update({"dnf": True}, False)
+    fresh.update({"dnf": True, "dnf_pending": True, "dnf_events": True}, False)
+    assert fresh._wakes == 2
+
+
+@pytest.mark.parametrize(
+    "apt_get,found,yum",
+    [(True, ("dnf", 4), None), (False, YUM, ("yum", 3))],
+)
+def test_dnf_events_on_a_host_dnf_does_not_read_moves_nothing(
+    host, apt_get, found, yum
+):
+    """An apt host or a yum host never reads a change history through dnf:
+    the key appearing wakes nothing."""
+    host.update(apt=apt_get, dnf=found, yum=yum)
+    w = worker()
+    config = {"apt": True, "dnf": True, "yum": True}
+    w.update(config, False)
+    w._wake.clear()
+    w._next_run = 1e12
+    wakes = w._wakes
+    w.update(dict(config, dnf_events=True), False)
+    assert not w._wake.is_set() and w._wakes == wakes
+
+
+def test_reader_options_step_3():
+    both = {"dnf": True, "dnf_pending": True, "dnf_events": True}
+    assert package_state._reader_options("dnf", both) == {
+        "pending": True,
+        "events": True,
+    }
+    assert package_state._reader_options("dnf", {"dnf": True, "dnf_events": 1}) == {
+        "events": True
+    }
+    assert package_state._reader_options("yum", both) == {}
+    assert package_state._reader_options("dnf", {"dnf_events": False}) == {}
+
+
+def test_events_log_per_version(tmp_path):
+    from fivenines_agent import dnf_events
+
+    four = package_state.events_log(4)
+    assert type(four) is dnf_events.DnfRpmLog and four.cursor_path is None
+    five = package_state.events_log(5, str(tmp_path / "c"), newest=True)
+    assert type(five) is dnf_events.Dnf5History
+    assert five.cursor_path == str(tmp_path / "c") and five.newest
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_dry_run_reads_step_3_under_dnf_events(host, monkeypatch, version):
+    """The dry run's step 3: the last transactions, no cursor read or
+    written."""
+    from fivenines_agent import dnf_events
+
+    host.update(apt=False, dnf=("dnf", version))
+    seen = []
+
+    def collect(checks, version, check_budget, **options):
+        seen.append(options)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    package_state.dry_run_payload(True, {"dnf": True, "dnf_events": True})
+    package_state.dry_run_payload(True, {"dnf": True})
+    reader = seen[0]["events"]
+    source = dnf_events.Dnf5History if version == 5 else dnf_events.DnfRpmLog
+    assert type(reader) is source
+    assert reader.newest and reader.cursor_path is None
+    assert seen[1] == {}
+
+
+def test_the_agent_s_dry_run_config_asks_step_3():
+    from fivenines_agent import agent
+
+    assert agent._DRY_RUN_CONFIG["dnf_events"] is True
+
+
+@pytest.fixture
+def events_reads(host, monkeypatch, tmp_path):
+    """dnf_state.collect answering the queued payloads; each read with
+    `events` marks a cursor pending (and cut when the payload says so), as
+    the real reader does."""
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    payloads = []
+    readers = []
+
+    def collect(checks, version, events=None, **options):
+        payload = payloads.pop(0)
+        readers.append(events)
+        if events is not None and payload.get("status") == "ok":
+            # A null read keeps no cursor (dnf_events: pending None).
+            events.pending = (
+                None if payload["package_events"] is None else {"marker": len(readers)}
+            )
+            events.pending_truncated = payload["truncated"]["package_events"]
+        return payload
+
+    monkeypatch.setattr(dnf_state, "collect", collect)
+    return payloads, readers
+
+
+def events_full(hash_="h1", events=(), cut=False):
+    payload = full(hash_)
+    payload["truncated"] = {"package_events": cut}
+    payload["package_events"] = None if events is None else list(events)
+    return payload
+
+
+def committed(tmp_path):
+    from fivenines_agent import dnf_events
+
+    path = tmp_path / dnf_events.CURSOR_FILE
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_step_3_commits_only_on_package_events_stored(events_reads, tmp_path):
+    from fivenines_agent import dnf_events
+
+    payloads, readers = events_reads
+    answers = []
+    w = worker(lambda message: answers.pop(0))
+    config = {"dnf": True, "dnf_events": True}
+    w.update(config, False)
+    for answer in (
+        {"status": "ok"},
+        {"status": "ok", "dpkg_events": "stored"},
+        {"status": "ignored", "package_events": "stored"},
+        {"status": "ok", "package_events": "ignored"},
+        {},
+    ):
+        payloads.append(events_full(events=[EVENT]))
+        answers.append(answer)
+        assert w.cycle(config, False)
+        assert committed(tmp_path) is None
+    payloads.append(events_full(events=[EVENT]))
+    answers.append(dict(STORED))
+    assert w.cycle(config, False)
+    assert committed(tmp_path) == {"marker": 6}
+    # One reader per version, kept between reads, its cursor in the config
+    # dir.
+    assert len({id(r) for r in readers}) == 1
+    assert readers[0].cursor_path == str(tmp_path / dnf_events.CURSOR_FILE)
+    assert type(readers[0]) is dnf_events.DnfRpmLog
+
+
+def test_a_failed_send_or_read_commits_nothing(events_reads, tmp_path):
+    payloads, _ = events_reads
+    w = worker(lambda message: None)
+    config = {"dnf": True, "dnf_events": True}
+    w.update(config, False)
+    payloads.append(events_full(events=[EVENT]))
+    assert not w.cycle(config, False)
+    assert committed(tmp_path) is None
+    error = {"status": "error", "reason": "busy", "manager": "dnf", "dnf_version": 4}
+    w = worker(lambda message: dict(STORED))
+    w.update(config, False)
+    payloads.append(error)
+    assert w.cycle(config, False)
+    assert committed(tmp_path) is None
+
+
+def test_no_unchanged_ping_while_events_wait(events_reads, tmp_path):
+    """R6: under the stored hash the full payload goes while events are
+    pending; with none ([] or null) the unchanged ping goes, and its
+    acknowledgment moves the cursor."""
+    payloads, _ = events_reads
+    sent = []
+    w = worker(lambda message: sent.append(message) or dict(STORED))
+    config = {"dnf": True, "dnf_events": True, "apt_state_hash": "h1"}
+    w.update(config, False)
+    payloads.append(events_full(events=[EVENT]))
+    assert w.cycle(config, False)
+    assert sent[-1]["package_events"] == [EVENT]
+    assert committed(tmp_path) == {"marker": 1}
+    for events, marker in (([], 2), (None, 3)):
+        payloads.append(events_full(events=events))
+        assert w.cycle(config, False)
+        assert sent[-1] == {
+            "hash": "h1",
+            "unchanged": True,
+            "manager": "dnf",
+            "dnf_version": 4,
+        }
+    assert committed(tmp_path) == {"marker": 2}
+
+
+def test_a_cut_read_drains_ten_minutes_later(events_reads, tmp_path):
+    payloads, _ = events_reads
+    w = worker(lambda message: dict(STORED))
+    config = {"dnf": True, "dnf_events": True}
+    w.update(config, False)
+    payloads.append(events_full(events=[EVENT], cut=True))
+    assert w.cycle(config, False)
+    assert w._draining()
+    payloads.append(events_full(events=[EVENT]))
+    assert w.cycle(config, False)
+    assert not w._draining()
+    # Cut but not acknowledged: no drain (the retry is the POST's).
+    w = worker(lambda message: {"status": "ok"})
+    w.update(config, False)
+    payloads.append(events_full(events=[EVENT], cut=True))
+    assert w.cycle(config, False)
+    assert not w._draining()
+
+
+def test_the_drain_sets_the_schedule(events_reads, monkeypatch):
+    payloads, _ = events_reads
+    w = worker(lambda message: dict(STORED))
+    config = {"dnf": True, "dnf_events": True}
+    payloads.append(events_full(events=[EVENT], cut=True))
+    w.update(config, False)
+
+    def cycle(config, journal_readable):
+        ok = package_state.PackageStateWorker.cycle(w, config, journal_readable)
+        w._stop_event.set()
+        return ok
+
+    monkeypatch.setattr(w, "cycle", cycle)
+    before = time.monotonic()
+    w.run()
+    assert w._next_run >= before + apt_state.DRAIN_INTERVAL
+    assert w._next_run < before + apt_state.RUN_INTERVAL
+
+
+def test_without_the_key_no_cursor_and_no_commit(events_reads, tmp_path):
+    """G2 at the worker: no reader passed, nothing committed whatever the
+    answer, no cursor file."""
+    payloads, readers = events_reads
+    w = worker(lambda message: dict(STORED))
+    config = {"dnf": True}
+    w.update(config, False)
+    payloads.append(full())
+    assert w.cycle(config, False)
+    assert readers == [None]
+    assert w._events_used is None
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_cycle_without_step_3_commits_no_earlier_reader(events_reads, tmp_path):
+    payloads, _ = events_reads
+    w = worker(lambda message: dict(STORED))
+    w.update({"dnf": True, "dnf_events": True}, False)
+    payloads.append(events_full(events=[EVENT], cut=True))
+    assert w.cycle({"dnf": True, "dnf_events": True}, False)
+    reader = w._events_used
+    reader.pending = {"stale": True}
+    payloads.append(full())
+    assert w.cycle({"dnf": True}, False)
+    assert w._events_used is None and not w._draining()
+    assert committed(tmp_path) == {"marker": 1}
+
+
+def test_an_apt_message_never_commits_the_dnf_cursor(host, monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    host.update(apt=True)
+    monkeypatch.setattr(
+        apt_state,
+        "collect_apt_state",
+        lambda *a, **k: {"status": "ok", "hash": "a1"},
+    )
+    w = worker(lambda message: {"status": "ok", "package_events": "stored"})
+    reader = w._events_log(4)
+    reader.pending = {"x": 1}
+    w._events_used = reader
+    config = {"apt": True, "dnf": True, "dnf_events": True}
+    w.update(config, False)
+    assert w.cycle(config, False)
+    assert committed(tmp_path) is None
+
+
+def test_a_dnf_message_without_a_hash_commits_nothing(events_reads, tmp_path):
+    w = worker()
+    reader = w._events_log(4)
+    reader.pending = {"x": 1}
+    w._events_used = reader
+    w._acknowledge({"status": "unavailable", "manager": "dnf"}, dict(STORED))
+    w._acknowledge({"hash": "h", "manager": "yum"}, dict(STORED))
+    assert committed(tmp_path) is None
+    w._acknowledge({"hash": "h", "manager": "dnf"}, dict(STORED))
+    assert committed(tmp_path) == {"x": 1}
+
+
+def test_yum_never_reads_step_3(yum_reads, monkeypatch, tmp_path):
+    """A yum host reads no change history whatever the server sends: its
+    collect gets no reader (yum_reads' takes none), nothing is committed,
+    no cursor file."""
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    payloads, calls = yum_reads
+    w = worker(lambda message: dict(STORED))
+    config = {"yum": True, "dnf": True, "dnf_events": True, "dnf_pending": True}
+    w.update(config, False)
+    payloads.append(yum_full())
+    assert w.cycle(config, False)
+    assert len(calls) == 1 and w._events_used is None
+    assert w._events_logs == {} and os.listdir(tmp_path) == []
+    seen = []
+
+    def collect(checks, version, check_budget, **options):
+        seen.append(options)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(yum_state, "collect", collect)
+    package_state.dry_run_payload(True, config)
+    assert seen == [{}]
