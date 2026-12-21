@@ -77,9 +77,10 @@ def test_resolve_returns_none_on_dns_exception():
 
 def test_resolve_forgets_the_resolver_on_failure():
     """A DNS failure drops the resolver, cache included: dnspython caches
-    NEGATIVE results too, and an NXDOMAIN with no SOA gets a ~136-year TTL --
-    one bad answer (captive portal, spoofed packet) would otherwise be served
-    from cache forever and silence the agent until restart. The next lookup
+    NEGATIVE results too (an NXDOMAIN with no SOA for 300s since dnspython
+    2.9.1, for the life of the process before) -- one bad answer (captive
+    portal, spoofed packet) would otherwise be served from cache and silence
+    the agent meanwhile. The next lookup
     builds a fresh one, with an empty cache and the system's current servers."""
     failing = MagicMock()
     failing.resolve.side_effect = dns.exception.DNSException("nxdomain")

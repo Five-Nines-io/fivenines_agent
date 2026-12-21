@@ -16,7 +16,7 @@ make test      # the test suite, with the coverage gate
 poetry run pytest tests/test_collectors.py -v   # one file
 ```
 
-The agent supports Python 3.10 to 3.13. Source files are ASCII-only, which CI
+The agent supports Python 3.11 to 3.13. Source files are ASCII-only, which CI
 enforces.
 
 The linters are not Poetry dependencies, so `make install` does not provide

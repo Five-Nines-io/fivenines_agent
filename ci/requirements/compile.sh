@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regenerate the hash-pinned build-tool requirements from their .in files.
-# Resolution is universal (every OS, glibc and musl, Python 3.10+), because the
+# Resolution is universal (every OS, glibc and musl, Python 3.11+), because the
 # same files serve the manylinux, Alpine and Windows builds. Every install from
 # them uses `pip install --require-hashes --no-deps`, so a file that no longer
 # matches what the index serves fails the build instead of installing it.
@@ -13,7 +13,7 @@ compile() {
     name="$1"
     shift
     uv pip compile "$name.in" --output-file "$name.txt" \
-        --universal --python-version 3.10 --generate-hashes \
+        --universal --python-version 3.11 --generate-hashes \
         --custom-compile-command "sh ci/requirements/compile.sh" --quiet "$@"
 }
 

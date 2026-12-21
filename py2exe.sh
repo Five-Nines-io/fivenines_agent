@@ -184,36 +184,50 @@ poetry export --without-hashes -o requirements.txt || {
 fi
 
 #
-# Build libpython3.10.so from source for PyInstaller.
+# Build libpython3.11.so from source for PyInstaller.
 # Normally a no-op in CI: the builder Docker image (Dockerfile / Dockerfile.arm)
-# pre-bakes this shared library into /opt/python/cp310-cp310/lib, so the guard
+# pre-bakes this shared library into /opt/python/cp311-cp311/lib, so the guard
 # below finds it and skips the multi-minute compile. This block is the fallback
 # for local/non-image builds and MUST stay in sync with the Dockerfile step
-# (same CPython 3.10.18, same configure flags, same install layout).
+# (same CPython 3.11.18, same configure flags, same install layout).
 #
-echo "=== Building libpython3.10.so from source (skipped if pre-baked in image) ==="
+echo "=== Building libpython3.11.so from source (skipped if pre-baked in image) ==="
 
-PYTHON_LIB_DIR="/opt/python/cp310-cp310/lib"
-LIBPYTHON_PATH="$PYTHON_LIB_DIR/libpython3.10.so"
+PYTHON_LIB_DIR="/opt/python/cp311-cp311/lib"
+LIBPYTHON_PATH="$PYTHON_LIB_DIR/libpython3.11.so"
+
+# The library is built from 3.11.18 (here or in the image) and the binary
+# pairs it with the standard library and extension modules of the interpreter
+# that runs PyInstaller, so that interpreter must be /opt/python/cp311-cp311 at
+# 3.11.18 too, whether the library is pre-baked or not (see the Dockerfile
+# step): a library of one patch release beside the extension modules of
+# another can fail on a module --check-imports never loads.
+BUILD_PY=$(python -c 'import platform; print(platform.python_version())')
+BUILD_PREFIX=$(python -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')
+IMAGE_PREFIX=$(cd -P /opt/python/cp311-cp311 && pwd -P)
+if [ "$BUILD_PY" != "3.11.18" ] || [ "$BUILD_PREFIX" != "$IMAGE_PREFIX" ]; then
+    echo "ERROR: PyInstaller runs on CPython $BUILD_PY from $BUILD_PREFIX, libpython is built from 3.11.18 for $IMAGE_PREFIX: update the pins (Dockerfile, Dockerfile.arm, py2exe.sh) to the image's CPython"
+    exit 1
+fi
 
 if [ ! -f "$LIBPYTHON_PATH" ]; then
-    echo "Building Python 3.10.18 shared library from source..."
+    echo "Building Python 3.11.18 shared library from source..."
 
     cd /tmp
 
-    # Download Python 3.10.18 source
-    if ! wget -q --timeout=30 --tries=3 "https://www.python.org/ftp/python/3.10.18/Python-3.10.18.tgz"; then
+    # Download Python 3.11.18 source
+    if ! wget -q --timeout=30 --tries=3 "https://www.python.org/ftp/python/3.11.18/Python-3.11.18.tgz"; then
         echo "Failed to download Python source"
         exit 1
     fi
     # Same pinned digest as the Dockerfile step (GPG-verified upstream release).
-    echo "1b19ab802518eb36a851f5ddef571862c7a31ece533109a99df6d5af0a1ceb99  Python-3.10.18.tgz" | sha256sum -c - || {
+    echo "5f62711b12470fd435f83f1451c1b1ef4a179aebc715c716874b0967567d814e  Python-3.11.18.tgz" | sha256sum -c - || {
         echo "Python source failed its checksum. Exiting."
         exit 1
     }
 
-    tar xzf Python-3.10.18.tgz
-    cd Python-3.10.18
+    tar xzf Python-3.11.18.tgz
+    cd Python-3.11.18
 
     # Configure for shared library build - minimal configuration
     echo "Configuring Python build for shared library..."
@@ -234,20 +248,20 @@ if [ ! -f "$LIBPYTHON_PATH" ]; then
 
     # Build only the shared library target
     echo "Building shared library (this may take a few minutes)..."
-    make libpython3.10.so -j$(nproc) || {
+    make libpython3.11.so -j$(nproc) || {
         echo "Failed to build shared library"
         exit 1
     }
 
     # Verify the shared library was created and check its dependencies
-    if [ -f "libpython3.10.so" ]; then
-        echo "Successfully built libpython3.10.so"
+    if [ -f "libpython3.11.so" ]; then
+        echo "Successfully built libpython3.11.so"
         echo "Checking shared library dependencies:"
-        ldd libpython3.10.so || echo "ldd check failed"
+        ldd libpython3.11.so || echo "ldd check failed"
 
         # Check if it depends on libcrypt.so.2
-        if ldd libpython3.10.so | grep -q "libcrypt.so.2"; then
-            echo "WARNING: libpython3.10.so depends on libcrypt.so.2"
+        if ldd libpython3.11.so | grep -q "libcrypt.so.2"; then
+            echo "WARNING: libpython3.11.so depends on libcrypt.so.2"
             echo "Available libcrypt libraries:"
             find /lib64 /usr/lib64 -name "libcrypt*" 2>/dev/null || echo "No libcrypt found"
 
@@ -259,13 +273,13 @@ if [ ! -f "$LIBPYTHON_PATH" ]; then
         fi
 
         # Copy to the expected location
-        cp libpython3.10.so "$LIBPYTHON_PATH"
+        cp libpython3.11.so "$LIBPYTHON_PATH"
 
         # Create versioned symlink
-        ln -sf libpython3.10.so "$PYTHON_LIB_DIR/libpython3.10.so.1.0"
+        ln -sf libpython3.11.so "$PYTHON_LIB_DIR/libpython3.11.so.1.0"
 
         echo "Installed shared library:"
-        ls -la "$PYTHON_LIB_DIR"/libpython3.10.so*
+        ls -la "$PYTHON_LIB_DIR"/libpython3.11.so*
         file "$LIBPYTHON_PATH"
 
     else
@@ -275,16 +289,16 @@ if [ ! -f "$LIBPYTHON_PATH" ]; then
 
     # Clean up
     cd /workspace
-    rm -rf /tmp/Python-3.10.18*
+    rm -rf /tmp/Python-3.11.18*
 
     # Update library cache
     echo "$PYTHON_LIB_DIR" > /etc/ld.so.conf.d/python-shared.conf
     ldconfig
 
-    echo "libpython3.10.so ready for PyInstaller"
+    echo "libpython3.11.so ready for PyInstaller"
 
 else
-    echo "libpython3.10.so already exists"
+    echo "libpython3.11.so already exists"
 fi
 
 #
@@ -299,7 +313,7 @@ if [ -z "${SYNOLOGY:-}" ]; then
     python -c "import libvirt; print('libvirt module path:', libvirt.__file__); print('libvirt version:', libvirt.getVersion())"
 fi
 
-PYTHON_LIB=$(find /opt/python/cp310-cp310/lib -name "libpython3.10.so*" -type f | head -1)
+PYTHON_LIB=$(find /opt/python/cp311-cp311/lib -name "libpython3.11.so*" -type f | head -1)
 if [ -z "$PYTHON_LIB" ]; then
     echo "Python shared library not found after build attempt"
     exit 1
@@ -346,7 +360,7 @@ else
     CHECK_IMPORTS=(pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding libvirt pynvml proxmoxer.backends.https systemd_watchdog)
 fi
 
-LD_LIBRARY_PATH="/opt/python/cp310-cp310/lib:$LD_LIBRARY_PATH" pyinstaller \
+LD_LIBRARY_PATH="/opt/python/cp311-cp311/lib:$LD_LIBRARY_PATH" pyinstaller \
     "${PYI_BASE[@]}" "${PYI_EXTRA[@]}" ./py2exe_entrypoint.py || {
     echo "PyInstaller failed. Exiting."
     exit 1
@@ -385,6 +399,17 @@ case "$VERSION_OUTPUT" in
         exit 1
         ;;
 esac
+
+# CentOS 7 (glibc 2.17) must keep running every manylinux build: refuse the
+# tree when any ELF file in it (the bootloader, libpython, a bundled library or
+# extension module) needs a newer glibc symbol version. Here because every
+# manylinux variant passes here, the arm64 and Synology ones included, which no
+# centos:7 runtime test covers on their own.
+echo "=== glibc floor check (CentOS 7: glibc 2.17) ==="
+if ! sh ci/check-glibc-floor.sh "./build/$BINARY_NAME" 2.17; then
+    echo "glibc floor check FAILED: the build would not run on CentOS 7 (the files are listed above). Aborting."
+    exit 1
+fi
 
 # The modules this smoke check named, shipped beside the binary: the updater
 # runs the same --check-imports, as the agent account, before it switches

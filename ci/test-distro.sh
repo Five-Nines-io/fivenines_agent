@@ -47,6 +47,30 @@ TARBALL_PATH="/tmp/${BINARY_NAME}.tar.gz"
 # "user-install FAIL | exit code 1", which reads like an agent regression and
 # is not one. Log the real error, and let the tests that need a prerequisite
 # skip on a missing one.
+#
+# CentOS 7 is end of life and mirrorlist.centos.org is gone, so the image's
+# repositories answer nothing and the dry run used to SKIP there (#473): the
+# platform the manylinux builds keep glibc 2.17 for never ran a collection
+# tick. Its last release, 7.9.2009, stays on vault.centos.org (aarch64 under
+# altarch/). Only the base URL changes: gpgcheck and the gpgkey lines stay as
+# the image ships them, so every package is still checked against the image's
+# own CentOS 7 keys.
+use_centos7_vault() {
+  grep -q '^CentOS Linux release 7\.' /etc/centos-release 2> /dev/null || return 0
+  for repo in /etc/yum.repos.d/CentOS-*.repo; do
+    [ -f "$repo" ] || continue
+    # The dollar signs are yum's own variables, matched literally.
+    # shellcheck disable=SC2016
+    sed -i \
+      -e 's|^mirrorlist=|#mirrorlist=|' \
+      -e 's|^#\{0,1\}baseurl=http://mirror\.centos\.org/centos/\$releasever/|baseurl=https://vault.centos.org/7.9.2009/|' \
+      -e 's|^#\{0,1\}baseurl=http://mirror\.centos\.org/altarch/\$releasever/|baseurl=https://vault.centos.org/altarch/7.9.2009/|' \
+      "$repo"
+  done
+  echo "CentOS 7 repositories pointed at vault.centos.org (7.9.2009):"
+  grep -h -E '^\[|^baseurl=|^gpgcheck=|^gpgkey=|^enabled=' /etc/yum.repos.d/CentOS-Base.repo || true
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
@@ -55,7 +79,7 @@ install_test_deps() {
     # Fedora / Rocky 9+
     dnf install -y -q python3 wget util-linux openssl sudo findutils
   elif command -v yum > /dev/null 2>&1; then
-    # CentOS 7
+    # CentOS 7 (use_centos7_vault ran first)
     yum install -y -q python3 wget openssl sudo
   elif command -v apt-get > /dev/null 2>&1; then
     # Debian / Ubuntu. Check-Valid-Until=false accepts an expired Release file,
@@ -72,6 +96,7 @@ install_test_deps() {
   fi
 }
 
+use_centos7_vault
 echo "Installing test dependencies..."
 DEPS_LOG="${OUTPUT_DIR}/test_deps.log"
 if install_test_deps > "$DEPS_LOG" 2>&1; then
@@ -207,6 +232,16 @@ fi
 echo ""
 echo "=== Test 3: Dry-run ==="
 
+# What the tick logged (everything above debug) and how long it ran, so the
+# job log shows what a passing dry run collected, not only that it exited 0.
+show_dry_run_summary() {
+  echo "--- dry-run log lines (info and above) ---"
+  grep -E '^\[(INFO|WARN|ERROR|CRITICAL)\]' "${OUTPUT_DIR}/dryrun_output" || true
+  echo "--- dry-run payload: $(wc -c < "${OUTPUT_DIR}/dryrun_output") bytes, $(grep -c '"duration_ms"' "${OUTPUT_DIR}/dryrun_output") collectors timed ---"
+  grep -E '"(running_time|version)":' "${OUTPUT_DIR}/dryrun_output" | head -n 2 || true
+  echo "--- end dry-run summary ---"
+}
+
 # Start mock API server
 if command -v python3 > /dev/null 2>&1; then
   python3 "${SCRIPTS_DIR}/ci/mock_api_server.py" "$MOCK_API_PORT" &
@@ -223,6 +258,7 @@ if command -v python3 > /dev/null 2>&1; then
 
   if timeout 60 "$AGENT_EXECUTABLE" --dry-run > "${OUTPUT_DIR}/dryrun_output" 2>&1; then
     record_result "dry-run" "PASS" "completed successfully"
+    show_dry_run_summary
   else
     EXIT_CODE=$?
     # Exit code 2 means TOKEN file not found (different config dir)
@@ -232,6 +268,7 @@ if command -v python3 > /dev/null 2>&1; then
     chmod 600 "$HOME/.config/fivenines_agent/TOKEN"
     if timeout 60 "$AGENT_EXECUTABLE" --dry-run > "${OUTPUT_DIR}/dryrun_output" 2>&1; then
       record_result "dry-run" "PASS" "completed (user config dir)"
+      show_dry_run_summary
     else
       record_result "dry-run" "FAIL" "exit code $EXIT_CODE"
       echo "--- dry-run output ---"
@@ -243,6 +280,95 @@ if command -v python3 > /dev/null 2>&1; then
   kill "$MOCK_PID" 2>/dev/null || true
 else
   record_result "dry-run" "SKIP" "python3 not available"
+fi
+
+# ---------------------------------------------------------------
+# Test 3b: TLS handshake (CentOS 7 only)
+# ---------------------------------------------------------------
+# The dry run never contacts the API, so it resolves no name and makes no TLS
+# handshake. On CentOS 7 (glibc 2.17, the floor) run the binary for real for
+# a moment against ip.fivenines.io with a dummy TOKEN in a config directory of
+# its own: the startup config fetch resolves the name with the bundled
+# dnspython, connects, and runs the TLS handshake with the bundled OpenSSL,
+# verifying the certificate against the bundled certifi. ip.fivenines.io
+# answers every path, so the fetch then reads a status. Required, in order:
+#   Trying A (...) / Trying AAAA (...)     the name resolved
+#   Connected via A (...) / AAAA (...)     logged only once wrap_socket (the
+#                                          handshake) returned
+#   Sync time: ... ms                      logged only on a status 200
+#   or "failed: HTTP <code>"               any other status
+# One retry, so a network blip does not fail a release.
+echo ""
+echo "=== Test 3b: TLS handshake ==="
+
+TLS_TOKEN="ci-tls-handshake-dummy-token"
+
+# Prints the three lines, in order, of what log $1 holds; fails when one is
+# missing.
+tls_handshake_lines() {
+  awk '
+    step == 0 && /\] Trying (A|AAAA) \(/ { print; step = 1; next }
+    step == 1 && /\] Connected via (A|AAAA) \(/ { print; step = 2; next }
+    step == 2 && (/\] Sync time: / || /failed: HTTP [0-9][0-9][0-9]/) { print; step = 3; exit }
+    END { exit step == 3 ? 0 : 1 }
+  ' "$1"
+}
+
+# One attempt: start the agent, wait up to 40 s for the three lines, then
+# stop it (TERM, then KILL after 15 s) and remove its config directory.
+tls_handshake_attempt() {
+  tls_dir=$(mktemp -d) || return 1
+  printf '%s' "$TLS_TOKEN" > "$tls_dir/TOKEN"
+  chmod 600 "$tls_dir/TOKEN"
+  env CONFIG_DIR="$tls_dir" API_URL=ip.fivenines.io LOG_LEVEL=debug \
+    "$AGENT_EXECUTABLE" > "$tls_dir/agent.log" 2>&1 < /dev/null &
+  tls_pid=$!
+  tls_found=1
+  tls_waited=0
+  while [ "$tls_waited" -lt 40 ]; do
+    if tls_handshake_lines "$tls_dir/agent.log" > "$tls_dir/found"; then
+      tls_found=0
+      break
+    fi
+    kill -0 "$tls_pid" 2> /dev/null || break
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  kill -TERM "$tls_pid" 2> /dev/null || true
+  tls_waited=0
+  while kill -0 "$tls_pid" 2> /dev/null && [ "$tls_waited" -lt 15 ]; do
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  kill -KILL "$tls_pid" 2> /dev/null || true
+  wait "$tls_pid" 2> /dev/null || true
+  # Never show the token, whatever a line holds.
+  if [ "$tls_found" -eq 0 ]; then
+    echo "--- lines found ---"
+    sed "s/$TLS_TOKEN/[TOKEN]/g" "$tls_dir/found"
+  else
+    echo "--- agent log (info and above, and the connection lines) ---"
+    grep -E '^\[(INFO|WARN|ERROR|CRITICAL)\]|\] (Trying|Connected via|Failed to connect via|Sync time)' \
+      "$tls_dir/agent.log" | sed "s/$TLS_TOKEN/[TOKEN]/g" | head -n 60
+  fi
+  rm -rf "$tls_dir"
+  return "$tls_found"
+}
+
+if grep -q '^CentOS Linux release 7\.' /etc/centos-release 2> /dev/null; then
+  if tls_handshake_attempt; then
+    record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io"
+  else
+    echo "First attempt failed, retrying in 10 s"
+    sleep 10
+    if tls_handshake_attempt; then
+      record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io (second attempt)"
+    else
+      record_result "tls-handshake" "FAIL" "no handshake with ip.fivenines.io after two attempts"
+    fi
+  fi
+else
+  record_result "tls-handshake" "SKIP" "CentOS 7 only"
 fi
 
 # ---------------------------------------------------------------
