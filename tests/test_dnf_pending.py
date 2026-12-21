@@ -406,6 +406,27 @@ def test_spec_forms():
         "a-2:1.0-1.noarch",
     }
     assert "a-1.0-1.x" in dnf_state._spec_forms("a", "x", "1.0-1")
+    # p2 specialist-batched#1: no epoch is epoch 0, which dnf also matches
+    # spelled `0:`.
+    assert {"a-0:1.0", "a-0:1.0-1", "a-0:1.0-1.x"} <= dnf_state._spec_forms(
+        "a", "x", "1.0-1"
+    )
+
+
+def test_an_epoch_0_exclude_spec_matches_an_extras_row(root):
+    packages = [("zero", "noarch", "0:1.0-1", 10), ("plain", "noarch", "1.0-1", 10)]
+    extras = "Extra Packages\nzero.noarch 1.0-1 @System\nplain.noarch 1.0-1 @System\n"
+    s = state(packages, main={"exclude": "zero-0:1.0-1 plain-0:*"})
+    pending = dnf_state.read_pending(Reader(dnf4_answers(extras=(0, extras, ""))), 4, s)
+    rows = {r["name"]: r for r in pending.policy["rows"]}
+    assert rows["zero"]["no_repository"] is None
+    assert rows["plain"]["no_repository"] is None
+    assert (
+        dnf_state.withheld_by(
+            "plain", "noarch", "2.0-1", "k", [("exclude", "", "plain-0:*")]
+        )
+        == "exclude"
+    )
 
 
 @pytest.mark.parametrize(

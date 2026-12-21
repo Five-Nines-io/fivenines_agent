@@ -2717,13 +2717,14 @@ def _by_package(advisories):
 def _spec_forms(name, arch, evr):
     """The spellings dnf matches a package spec against (E34): name,
     name.arch, name-[epoch:]version, name-[epoch:]version-release and the
-    full nevra, each with and without its epoch."""
+    full nevra, each with and without its epoch, an absent one spelled `0:`
+    (hawkey reads `foo-0:*` as matching every epoch 0 package)."""
     epoch, colon, rest = evr.partition(":")
     if not colon:
         epoch, rest = "", evr
     version = rest.rsplit("-", 1)[0]
     forms = {name, f"{name}.{arch}"}
-    prefixes = [""] + ([f"{epoch}:"] if epoch else [])
+    prefixes = ["", f"{epoch or '0'}:"]
     for prefix in prefixes:
         forms.add(f"{name}-{prefix}{version}")
         forms.add(f"{name}-{prefix}{rest}")
