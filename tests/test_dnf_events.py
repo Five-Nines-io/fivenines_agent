@@ -459,6 +459,26 @@ def test_the_closed_transaction_is_released_by_the_next_line(tmp_path, between):
     assert [e["name"] for e in events] == (["a", "b"] if between == "change" else ["a"])
 
 
+@pytest.mark.parametrize(
+    "logdir, read",
+    [(None, True), ("/var/log", True), ("/var/log/", True), ("/srv/log", False), ("", False)],
+)
+def test_a_logdir_other_than_var_log_reads_null(tmp_path, logdir, read):
+    """F12 (p1/adversarial-native#1/2#2): dnf.conf's [main] logdir moves
+    dnf's log; the agent never follows it, and the default path would read
+    as no change: null, reason logdir."""
+    host = Host(tmp_path)
+    host.append(marker(NOW - 900) + change(NOW - 900, "Installed", "a-1-1.noarch"))
+    main = {"gpgcheck": "1"} if logdir is None else {"logdir": logdir}
+    with mock.patch.object(dnf_events, "log") as log:
+        events, _ = host.reader.read(NOW, None, None, main)
+    if read:
+        assert [e["name"] for e in events] == ["a"]
+    else:
+        assert events is None
+        assert log.call_args[0] == ("dnf_events: dnf.rpm.log not read: logdir", "error")
+
+
 def test_commit_keeps_the_cursor_in_memory_when_it_cannot_be_written(tmp_path):
     host = Host(tmp_path)
     host.append(marker(NOW - 3600) + change(NOW - 3600, "Installed", "a-1-1.noarch"))
@@ -1931,6 +1951,21 @@ def test_a_stalled_step3_leaves_steps_1_and_2_whole(tmp_path, monkeypatch):
         k: v for k, v in payload.items() if k not in ("package_events", "hash")
     } == {k: v for k, v in full.items() if k not in ("package_events", "hash")}
     assert not any(" history " in k for k in seen)
+
+
+def test_the_dnf4_read_passes_dnf_confs_logdir(tmp_path):
+    from tests.dnf_state_replay import collect
+
+    config_dnf4 = dnf_state._config_dnf4
+
+    def moved(repo_files):
+        config = config_dnf4(repo_files)
+        config.main["logdir"] = "/srv/log"
+        return config
+
+    with mock.patch.object(dnf_state, "_config_dnf4", moved):
+        payload = collect("rocky9_events", tmp_path, [])
+    assert payload["status"] == "ok" and payload["package_events"] is None
 
 
 def _failing_first_rpm_qa():

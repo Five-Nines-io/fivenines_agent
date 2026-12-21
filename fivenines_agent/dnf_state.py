@@ -3355,6 +3355,7 @@ def _read_events(events, reader, state):
         _now(),
         lambda argv: step3.run(argv, events=True),
         Installed(state.packages, state.packages_at),
+        state.config.main,
     )
 
 

@@ -1626,7 +1626,9 @@ The agent works without sudo, but these features will be unavailable (this is al
   sent an hour later without that version; on dnf5, a transaction that
   ended in error is sent only for the packages rpm shows it installed
   (still installed at the read, at the version it installed), never for
-  what it removed; dnf 4's log is read at its default path only.
+  what it removed; dnf 4's log is read at its default path only: where
+  `/etc/dnf/dnf.conf` sets `logdir` elsewhere, the change history is sent
+  as unknown and the configured path is never followed.
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the

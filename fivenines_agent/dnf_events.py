@@ -77,7 +77,8 @@ OPEN_HOLD = 3600
 # A line this recent holds the cursor: rpm's error line for it may follow.
 SETTLE = 120
 
-RPM_LOG = "/var/log/dnf.rpm.log"
+RPM_LOG_DIR = "/var/log"
+RPM_LOG = RPM_LOG_DIR + "/dnf.rpm.log"
 MAX_ROTATED = 64
 # A rotated file older than the floor by more than this is not read.
 MTIME_SLACK = 86400
@@ -346,6 +347,7 @@ class _EventLog:
         self._save_failed = False
         self._committed = None
         self._installed = None
+        self._main = {}
 
     def _cursor(self):
         if self.newest or self.cursor_path is None:
@@ -354,12 +356,14 @@ class _EventLog:
             return self._committed
         return load_cursor(self.cursor_path, self.DNF_VERSION)
 
-    def read(self, now, run=None, installed=None):
+    def read(self, now, run=None, installed=None, main=None):
         """(events, truncated): events None when the history cannot be read.
         run: the command runner (dnf5), argv -> (exit status, stdout,
         stderr). installed: the read's `Installed` (dnf5's Error
-        transactions are judged against it)."""
+        transactions are judged against it). main: dnf 4's [main] options
+        as the read found them (its logdir)."""
         self._installed = installed if installed is not None else Installed()
+        self._main = main or {}
         self.pending = None
         self.pending_truncated = False
         try:
@@ -547,6 +551,11 @@ class DnfRpmLog(_EventLog):
         self.log_path = log_path
 
     def _read(self, now, run):
+        logdir = self._main.get("logdir")
+        if logdir is not None and os.path.normpath(logdir) != RPM_LOG_DIR:
+            # dnf writes its log elsewhere: never followed, and the default
+            # path would read as an empty log (no change), so unknown.
+            raise Unreadable("logdir")
         log_path = self.log_path or apt_state._path(RPM_LOG)
         logs = open_logs(log_path)
         try:
