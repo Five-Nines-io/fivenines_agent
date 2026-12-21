@@ -1471,14 +1471,13 @@ def test_versionlock_behind_a_denied_directory_is_unknown(root, monkeypatch):
     "pattern",
     ["proxy_password=s3cret", "abcdefghij0123456789abcdefghij0123456789"],
 )
-def test_excluded_never_sends_a_configuration_line(root, monkeypatch, pattern):
+def test_excluded_never_sends_a_configuration_line(root, pattern):
     """An indented line after exclude= continues it (dnf.conf, a .repo):
     a pattern holding `=`, or one the log redaction would change, makes the
     list unknown, never sent and never shorter."""
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: [])
     config = dnf_state._Config({"exclude": "kernel*"}, {"a": {}}, {}, True)
     a = repo("a")
-    assert dnf_state._excluded(config, [a], {"a": "ka"}, 4)[0] == [
+    assert dnf_state._excluded(config, [a], {"a": "ka"}, 4, [])[0] == [
         {"pattern": "kernel*", "kind": "exclude", "key": None}
     ]
     for main, repos in (
@@ -1486,12 +1485,13 @@ def test_excluded_never_sends_a_configuration_line(root, monkeypatch, pattern):
         ({}, {"a": {"excludepkgs": "x " + pattern}}),
     ):
         config = dnf_state._Config(main, repos, {}, True)
-        assert dnf_state._excluded(config, [a], {"a": "ka"}, 4) == (None, False)
+        assert dnf_state._excluded(config, [a], {"a": "ka"}, 4, []) == (None, False)
     assert dnf_state._excluded(
         dnf_state._Config({}, {}, {}, True),
         [repo("a", excludes=[pattern])],
         {"a": "ka"},
         5,
+        [],
     ) == (None, False)
 
 
@@ -1520,8 +1520,7 @@ def test_excluded(root, monkeypatch):
         {},
         True,
     )
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["curl"])
-    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4)
+    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4, ["curl"])
     assert rows == [
         {"pattern": "curl", "kind": "exclude", "key": None},
         {"pattern": "expat*", "kind": "exclude", "key": None},
@@ -1530,28 +1529,30 @@ def test_excluded(root, monkeypatch):
         {"pattern": "curl", "kind": "versionlock", "key": None},
     ]
     assert truncated is False
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf5", lambda: [])
-    rows, _ = dnf_state._excluded(config, [a, b], keys, 5)
+    rows, _ = dnf_state._excluded(config, [a, b], keys, 5, [])
     assert {"pattern": "x*", "kind": "exclude", "key": "ka"} in rows
     assert all(r["key"] != "kb" for r in rows)
     monkeypatch.setattr(dnf_state, "MAX_EXCLUDED", 1)
-    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4)
+    rows, truncated = dnf_state._excluded(config, [a, b], keys, 4, ["curl"])
     assert len(rows) == 1 and truncated is True
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: None)
-    assert dnf_state._excluded(config, [a], keys, 4) == (None, False)
+    assert dnf_state._excluded(config, [a], keys, 4, None) == (None, False)
     unreadable = dnf_state._Config({}, {}, {}, False)
-    assert dnf_state._excluded(unreadable, [a], keys, 4) == (None, False)
+    assert dnf_state._excluded(unreadable, [a], keys, 4, []) == (None, False)
     # dnf 4: a repository whose file could not be read has unknown excludes,
     # so the list is unknown, never shorter. dnf5 reads them from its listing.
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: [])
     a_unread = dnf_state._Config({}, {"b": {}}, {}, True)
-    assert dnf_state._excluded(a_unread, [a, b], keys, 4) == (None, False)
-    assert dnf_state._excluded(a_unread, [a, b], keys, 5)[0] is not None
-    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["\0"])
-    assert dnf_state._excluded(dnf_state._Config({}, {}, {}, True), [], {}, 4) == (
-        [],
-        False,
-    )
+    assert dnf_state._excluded(a_unread, [a, b], keys, 4, []) == (None, False)
+    assert dnf_state._excluded(a_unread, [a, b], keys, 5, [])[0] is not None
+    assert dnf_state._excluded(
+        dnf_state._Config({}, {}, {}, True), [], {}, 4, ["\0"]
+    ) == ([], False)
+
+
+def test_versionlock_reads_the_generation_s_list(root, monkeypatch):
+    monkeypatch.setattr(dnf_state, "_versionlock_dnf4", lambda: ["four"])
+    monkeypatch.setattr(dnf_state, "_versionlock_dnf5", lambda: ["five"])
+    assert dnf_state._versionlock(4) == ["four"]
+    assert dnf_state._versionlock(5) == ["five"]
 
 
 # --- repo_errors (E14) --------------------------------------------------------

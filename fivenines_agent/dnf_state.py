@@ -1456,11 +1456,19 @@ def _versionlock_dnf5():
     return names
 
 
-def _excluded(config, repos, keys, version):
+def _versionlock(version):
+    """The version lock's names (dnf5's or dnf 4's), read once inside the
+    consistent read (_State.locked): step 1's `excluded` and step 2's
+    `withheld_by` then name the same list."""
+    return _versionlock_dnf5() if version == 5 else _versionlock_dnf4()
+
+
+def _excluded(config, repos, keys, version, locked):
     """[{pattern, kind, key}]: the main excludes (key null), each
-    repository's own (its key), the version lock's names; None when the main
-    configuration or the lock list cannot be read."""
-    rows = _exclusion_rows(config, repos, keys, version)
+    repository's own (its key), the version lock's names (locked, None
+    unknown); None when the main configuration or the lock list cannot be
+    read."""
+    rows = _exclusion_rows(config, repos, keys, version, locked)
     if rows is None:
         return None, False
     out = []
@@ -1471,7 +1479,7 @@ def _excluded(config, repos, keys, version):
     return out[:MAX_EXCLUDED], len(out) > MAX_EXCLUDED
 
 
-def _exclusion_rows(config, repos, keys, version):
+def _exclusion_rows(config, repos, keys, version, locked):
     """The sorted (kind, key, pattern) rows of `_excluded`, uncut and as
     read ("" the main key), or None when unknown."""
     if not config.readable:
@@ -1480,7 +1488,6 @@ def _exclusion_rows(config, repos, keys, version):
         # A repository's own excludes come from its file: one unread is an
         # unknown list, never a shorter one.
         return None
-    locked = _versionlock_dnf5() if version == 5 else _versionlock_dnf4()
     if locked is None:
         return None
     rows = set()
@@ -2966,7 +2973,7 @@ def read_pending(reader, version, state):
     else:
         installed = _installed(state.packages)
     keys = {r.id: repository_key(r.id, r.source or "") for r in state.repos}
-    exclusions = _exclusion_rows(state.config, state.repos, keys, version)
+    exclusions = _exclusion_rows(state.config, state.repos, keys, version, state.locked)
     if exclusions is not None and _includes_set(state.config, state.repos, version):
         # A lifted read lifts the include lists too, and would read a package
         # kept out of a repository by choice as withheld: unknown (step 1's
@@ -3155,6 +3162,9 @@ class _State:
         self.unread_files = False
         # Step 2's sections, read between the same snapshots (DNF.5).
         self.pending = None
+        # The version lock's names (None unknown), read between the same
+        # snapshots: never again after the repository checks.
+        self.locked = None
 
 
 def _read_once(reader, version, osr, config):
@@ -3168,6 +3178,7 @@ def _read_once(reader, version, osr, config):
         state.repos, state.unknown_stderr = read_dnf4_listing(reader)
         state.config = _config_dnf4({r.id: r.file for r in state.repos})
         state.unread_files = _unread_repo_files(state.config)
+    state.locked = _versionlock(version)
     stdout = reader.optional(["rpm", "-qa", "--qf", RPM_QA_QF])
     state.packages = None if stdout is None else parse_rpm_qa(stdout)
     state.owners = _release_packages(reader, [r.file for r in _shown(state.repos)])
@@ -3351,7 +3362,7 @@ def _collect(reader, checks, version, run_checks, check_budget, pending=False):
     repo_errors, errors_truncated = _repo_errors(
         version, repos, keys, cache_dir, now, identities
     )
-    excluded, excluded_truncated = _excluded(config, repos, keys, version)
+    excluded, excluded_truncated = _excluded(config, repos, keys, version, state.locked)
     reboot, reboot_truncated = _reboot(state, boot, now, identities)
     periodic = _periodic(units, config, boot, now, identities)
 

@@ -501,3 +501,31 @@ def test_a_stalled_step_2_command_never_costs_step_1(tmp_path, monkeypatch):
     # The stall is the first step 2 command; none reached the host after it.
     assert len(stalled) == 1
     assert not any(is_step2(k) for k in seen)
+
+
+@pytest.mark.parametrize(
+    "name, lock",
+    [
+        ("rocky9_step2", "etc/dnf/plugins/versionlock.list"),
+        ("fedora_step2", "etc/dnf/versionlock.toml"),
+    ],
+)
+def test_a_lock_changed_after_the_read_moves_neither_section(name, lock, tmp_path):
+    """p3 outside-voice#1: the version lock is read once, inside the
+    consistent read. A lock emptied afterwards (during the repository
+    checks) changes neither step 1's `excluded` nor step 2's `withheld_by`,
+    so the two never disagree."""
+    real = dnf_state._repo_errors
+
+    def repo_errors(*args):
+        (tmp_path / lock).write_text("")
+        return real(*args)
+
+    with mock.patch.object(dnf_state, "_repo_errors", repo_errors):
+        payload = collect(name, tmp_path)
+    assert (tmp_path / lock).read_text() == ""
+    assert payload == expected(name)
+    locked = {r["pattern"] for r in payload["excluded"] if r["kind"] == "versionlock"}
+    assert "fivenines-probe-locked" in locked
+    withheld = {r["name"]: r["withheld_by"] for r in payload["upgrade"]["excluded"]}
+    assert withheld["fivenines-probe-locked"] == "versionlock"

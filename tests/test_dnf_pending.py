@@ -65,6 +65,8 @@ def state(packages, repos=None, main=None, repo_options=None):
     options = repo_options or {r.id: {} for r in s.repos}
     s.config = dnf_state._Config(main or {}, options, {}, True)
     s.packages = packages
+    # The version lock on disk, as the consistent read captures it.
+    s.locked = dnf_state._versionlock(4)
     return s
 
 
@@ -885,7 +887,7 @@ def test_an_include_list_makes_the_exclusions_unknown(root, main, options):
     assert rows["extra"]["no_repository"] is None
     assert rows["extra"]["candidate"] is None
     assert rows["c"]["no_repository"] is False
-    step1 = dnf_state._excluded(s.config, s.repos, {"r": key()}, 4)
+    step1 = dnf_state._excluded(s.config, s.repos, {"r": key()}, 4, s.locked)
     expected = [{"kind": "exclude", "key": None, "pattern": "held"}]
     assert step1[0] == (expected if "exclude" in main else [])
 
@@ -945,7 +947,7 @@ def test_an_exclude_past_the_repository_cut_still_runs_the_lifted_reads(root):
     shown = dnf_state._shown(repos)
     assert ids[-1] not in {r.id for r in shown}
     shown_keys = {r.id: key(r.id, f"https://h.example/{r.id}/") for r in shown}
-    assert dnf_state._excluded(s.config, shown, shown_keys, 4)[0] == []
+    assert dnf_state._excluded(s.config, shown, shown_keys, 4, s.locked)[0] == []
     answers = dnf4_answers(
         upgrade_lifted=(100, CHECK_UPDATE + f"held.noarch   2.0-1      {ids[-1]}\n", "")
     )
@@ -1000,6 +1002,7 @@ def dnf5_state(root):
         'version = "1.0"\n[[packages]]\nname = "held"\n'
     )
     s = state(PACKAGES)
+    s.locked = dnf_state._versionlock(5)
     s.config.main["system_cachedir"] = CACHE5
     return s
 
