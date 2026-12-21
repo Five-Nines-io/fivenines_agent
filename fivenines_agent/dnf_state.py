@@ -3031,7 +3031,11 @@ def read_pending(reader, version, state):
     obsoleters = obsoleting
     if version == 5 and rows is not None:
         obsoleters, noisy = _read_obsoletes(reader, argvs["obsoletes"], "obsoletes")
-        complete = complete and obsoleters == frozenset() and not noisy
+        if noisy:
+            # A line on stderr: what obsoletes is unknown, for complete and
+            # for the withheld comparison alike.
+            obsoleters = None
+        complete = complete and obsoleters == frozenset()
     advisories = None
     if rows is not None:
         advisories, noisy = _read_advisories(
@@ -3085,6 +3089,9 @@ def read_pending(reader, version, state):
                     )
                     if noisy:
                         lifted_obsoleting = None
+                    # Failed or written on stderr: an install no row shows
+                    # may be missed (E20), and the withheld set is unknown.
+                    complete = complete and lifted_obsoleting is not None
                 withheld_obsoleter = (
                     obsoleters is None
                     or lifted_obsoleting is None

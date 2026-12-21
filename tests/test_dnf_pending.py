@@ -1346,3 +1346,29 @@ def test_a_recursion_error_in_a_json_parse_nulls_both_sections(root):
         Reader(dnf5_answers(upgrade=(0, deep, ""))), 5, dnf5_state(root)
     )
     assert pending.upgrade is None and pending.policy is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"obsoletes": (0, "{}", "warning\n")},
+        {"obsoletes": (1, "", "")},
+        {"obsoletes_lifted": (0, "{}", "warning\n")},
+        {"obsoletes_lifted": (1, "", "")},
+    ],
+)
+def test_a_dnf5_obsoletes_read_unknown_is_incomplete_and_cuts_excluded(root, change):
+    """p3 outside-voice#5: a dnf5 obsoletes read, plain or lifted, that
+    fails or writes stderr makes upgrade.complete false and, where the
+    lifted reads run, truncated.excluded true (the withheld set is
+    unknown)."""
+    pending = dnf_state.read_pending(
+        Reader(dnf5_answers(**change)), 5, dnf5_state(root)
+    )
+    assert pending.upgrade["complete"] is False
+    assert pending.upgrade["truncated"]["excluded"] is True
+    assert [r["name"] for r in pending.upgrade["excluded"]] == ["held"]
+    # Both answered whole and empty: complete, nothing cut.
+    pending = dnf_state.read_pending(Reader(dnf5_answers()), 5, dnf5_state(root))
+    assert pending.upgrade["complete"] is True
+    assert pending.upgrade["truncated"]["excluded"] is False
