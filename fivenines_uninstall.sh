@@ -79,9 +79,14 @@ remove_selinux_modules() {
   # module of its own; semodule before 2.4 has none and lists "name version").
   # The optional ones first: they require a type of the main one, and semodule
   # removes no module another one still needs (#481).
-  rsm_loaded=$(semodule --list-modules=full 2>/dev/null | awk '{print $1, $2}')
-  if [ -z "$rsm_loaded" ]; then
-    rsm_loaded=$(semodule -l 2>/dev/null | awk '{print "-", $1}')
+  if rsm_loaded=$(semodule --list-modules=full 2>/dev/null); then
+    rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print $1, $2}')
+  elif rsm_loaded=$(semodule -l 2>&1); then
+    rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print "-", $1}')
+  else
+    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):"
+    printf '%s\n' "$rsm_loaded" | sed 's/^/  /'
+    return 0
   fi
   rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '
     $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print }

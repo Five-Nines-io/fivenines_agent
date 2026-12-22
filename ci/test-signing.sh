@@ -2603,8 +2603,10 @@ done
 printf '#!/bin/sh\n[ "$1 $2" = "passwd fivenines" ] && [ -z "${MOVE_NO_GETENT:-}" ] || exit 2\nif [ -n "${MOVE_LEGACY_HOME:-}" ]; then echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; else echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; fi\n' \
   "$(id -u)" "$MOVE/u-home" "$(id -u)" "$MOVE/u-opt" > "$MOVE/uninstbin/getent"
 chmod 755 "$MOVE/uninstbin/"*
-# SELinux reads as disabled, so no policy module is touched.
-printf '#!/bin/sh\necho Disabled\n' > "$MOVE/uninstbin/getenforce"
+# SELinux reads as disabled, so no policy module is touched, but where a check
+# sets MOVE_SELINUX.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "${MOVE_SELINUX:-Disabled}"\n' > "$MOVE/uninstbin/getenforce"
 chmod 755 "$MOVE/uninstbin/getenforce"
 # Runs the uninstaller ($1 fail: userdel fails), every path it removes
 # rewritten into the scratch directory (it believes it is root: on a host with
@@ -2670,6 +2672,7 @@ system_uninstall() {
     cd "$MOVE/run" || exit 99
     if [ "${1:-}" = fail ]; then MOVE_USERDEL_FAILS=1 && export MOVE_USERDEL_FAILS; fi
     if [ -n "${MOVE_SETPRIV:-}" ]; then export MOVE_SETPRIV; fi
+    if [ -n "${MOVE_SELINUX:-}" ]; then export MOVE_SELINUX; fi
     # The stubs, for this run only.
     # shellcheck disable=SC2031
     FIVENINES_TEST_MODE=1 PATH="$MOVE/uninstbin:$PATH" sh ./fivenines_uninstall.sh > "$MOVE/out" 2>&1
@@ -2691,6 +2694,27 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh removes what the account owns through setpriv, without su, where setpriv is there" \
     "$(MOVE_SETPRIV=1 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')|$([ -e "$MOVE/u-etc" ] && echo kept)" \
     "0|setpriv --reuid=$(id -u) u-etc setpriv --reuid=$(id -u) u-opt |"
+  # Value: protects=an uninstall under SELinux goes to its end, exit 0, whatever semodule does, and says what it could not do and why (#481);
+  #   fails_when=a missing or failing semodule ends the uninstall early, changes its exit status, or is said nowhere;
+  #   why_new=the VM and the checks of remove_selinux_modules run a semodule that works; seam=getenforce and semodule stubbed;
+  #   no_claim=a real semodule (ci/test-selinux-vm.sh)
+  for _semodule in missing list-fails remove-fails; do
+    rm -f "$MOVE/uninstbin/semodule"
+    case "$_semodule" in
+      list-fails) printf '#!/bin/sh\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+      remove-fails) printf '#!/bin/sh\n[ "$1" = --list-modules=full ] && { echo "400 fivenines_agent pp"; exit 0; }\necho "store is read-only" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+    esac
+    [ ! -f "$MOVE/uninstbin/semodule" ] || chmod 755 "$MOVE/uninstbin/semodule"
+    case "$_semodule" in
+      missing) _said='' ;;
+      list-fails) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):,  store is broken,' ;;
+      remove-fails) _said='WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  store is read-only,' ;;
+    esac
+    check "fivenines_uninstall.sh goes to its end under SELinux, semodule $_semodule" \
+      "$(MOVE_SELINUX=Enforcing system_uninstall)|$([ -e "$MOVE/u-etc" ] && echo kept)$([ -e "$MOVE/u-opt" ] && echo kept)|$(grep -c 'Cleaning up SELinux' "$MOVE/out")|$(sed -n '/^WARNING: the SELinux/,/^  /p' "$MOVE/out" | tr '\n' ',')" \
+      "0||fivenines agent uninstallation complete.||1|$_said"
+  done
+  rm -f "$MOVE/uninstbin/semodule"
   # Value: protects=an /opt/fivenines that is a link root cannot follow safely (its directories not root's alone) goes alone, what it names left and said, never removed by root through it (#399);
   #   fails_when=the uninstaller removes through such a link, or leaves the link;
   #   why_new=a link at /opt/fivenines was never uninstalled here; seam=the scratch directories, which are not root's;
