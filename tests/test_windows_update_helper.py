@@ -1048,3 +1048,85 @@ def test_win32com_loaded_names_what_the_process_loaded():
         assert helper.win32com_loaded() == ""
         sys.modules["win32com"] = types.ModuleType("win32com")
         assert helper.win32com_loaded() == "win32com"
+
+
+# Value: protects=the helper's COM calls never load win32com, which pythoncom imports for its VARIANT class at its first argument conversion (gencache, gen_py under SYSTEM's TEMP); fails_when=a call with arguments runs without the stand-in, the stand-in outlives its call, or it replaces a real module; why_new=pythoncom's lookup runs only on Windows, and the E2E reads only the frozen run's list; seam=a fake IDispatch that imports as pythoncom does (PyImport_ImportModule: __import__ with a fromlist); no_claim=that pythoncom keeps the class it found, which the frozen E2E's "win32com: none" proves
+
+
+class PythoncomLikeDispatch:
+    """Converts its arguments as pythoncom does: the first one makes it
+    import win32com.client for its VARIANT class, kept once found."""
+
+    def __init__(self):
+        self.variant = None
+        self.calls = []
+
+    def GetIDsOfNames(self, name):
+        return 7
+
+    def Invoke(self, dispid, lcid, flags, result, *args):
+        self.calls.append((dispid, flags, result, args))
+        if args and self.variant is None:
+            module = __import__(helper.VARIANT_MODULE, fromlist=["__doc__"])
+            self.variant = module.VARIANT
+        if args and any(isinstance(a, self.variant) for a in args):
+            raise AssertionError("a value read as a VARIANT")
+        return 3
+
+
+def _without_win32com():
+    return {n: m for n, m in sys.modules.items() if not n.startswith("win32com")}
+
+
+def test_com_calls_with_arguments_answer_pythoncoms_variant_lookup():
+    with patch.dict(sys.modules, _without_win32com(), clear=True):
+        disp = PythoncomLikeDispatch()
+        late = helper.Late(disp)
+        assert late.get("Count") == 3  # no argument: nothing converted
+        assert disp.variant is None
+        late.put("ClientApplicationID", helper.CLIENT_ID)
+        late.call("Search", "IsInstalled=0")
+        assert late.items(limit=2) == [3, 3]
+        assert disp.variant is helper._NoVariant
+        assert helper.VARIANT_MODULE not in sys.modules
+        assert helper.win32com_loaded() == ""
+        assert [c[3] for c in disp.calls] == [
+            (),
+            (helper.CLIENT_ID,),
+            ("IsInstalled=0",),
+            (),
+            (0,),
+            (1,),
+        ]
+
+
+def test_the_variant_stand_in_lasts_one_call_and_leaves_a_module_there():
+    modules = {}
+    with helper.variant_lookup_stand_in(modules):
+        assert modules[helper.VARIANT_MODULE] is helper._VARIANT_STAND_IN
+        with helper.variant_lookup_stand_in(modules):  # nested: kept
+            assert helper.VARIANT_MODULE in modules
+        assert helper.VARIANT_MODULE in modules
+    assert modules == {}
+    # Gone even when the call raises.
+    with pytest.raises(RuntimeError):
+        with helper.variant_lookup_stand_in(modules):
+            raise RuntimeError("com_error")
+    assert modules == {}
+    # A module already there (a real one) is left as it is.
+    real = types.ModuleType(helper.VARIANT_MODULE)
+    modules = {helper.VARIANT_MODULE: real}
+    with helper.variant_lookup_stand_in(modules):
+        assert modules[helper.VARIANT_MODULE] is real
+    assert modules == {helper.VARIANT_MODULE: real}
+    # One another thread put there meanwhile is not removed.
+    modules = {}
+    with helper.variant_lookup_stand_in(modules):
+        modules[helper.VARIANT_MODULE] = real
+    assert modules == {helper.VARIANT_MODULE: real}
+    # By default, the process's modules.
+    with patch.dict(sys.modules, _without_win32com(), clear=True):
+        with helper.variant_lookup_stand_in():
+            assert sys.modules[helper.VARIANT_MODULE] is helper._VARIANT_STAND_IN
+        assert helper.VARIANT_MODULE not in sys.modules
+    assert not isinstance("x", helper._NoVariant)

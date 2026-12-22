@@ -16,7 +16,11 @@ WIN.3 rulings R6):
   and the two `windows_update_*` modules only: nothing of the agent that reads
   the config directory, the token, an environment-driven path or the logs.
 - It never imports `win32com`: COM is late-bound through `pythoncom`'s
-  IDispatch alone.
+  IDispatch alone. pythoncom itself imports `win32com.client` the first time
+  it converts a Python value to a VARIANT, only to read its `VARIANT` class
+  (pywin32's oleargs.cpp, MaybeExtractPyVariant), which would load gencache
+  and gen_py; each call with arguments runs with a stand-in for that module
+  (`variant_lookup_stand_in`), which pythoncom keeps as its answer.
 - Its first call restricts DLL loading to the system directories and the
   application's own (SetDefaultDllDirectories), never PATH.
 - It logs to the Application event log only (source
@@ -40,6 +44,8 @@ import secrets
 import sys
 import threading
 import time
+import types
+from contextlib import contextmanager
 
 from fivenines_agent import windows_update_common as common
 from fivenines_agent.windows_update_files import (
@@ -109,6 +115,36 @@ _KB = re.compile(r"(?:KB)?([0-9]{1,10})", re.IGNORECASE)
 
 # --- Late-bound COM, pythoncom only -------------------------------------------------
 
+# The module pythoncom imports for its VARIANT class, and what it gets instead.
+VARIANT_MODULE = "win32com.client"
+
+
+class _NoVariant:
+    """No value is an instance: pythoncom converts every value as itself."""
+
+
+_VARIANT_STAND_IN = types.ModuleType(VARIANT_MODULE)
+_VARIANT_STAND_IN.VARIANT = _NoVariant  # type: ignore[attr-defined]
+
+
+@contextmanager
+def variant_lookup_stand_in(modules=None):
+    """For the length of one COM call with arguments, `win32com.client` is a
+    stand-in whose VARIANT class nothing is an instance of. pythoncom keeps
+    the class it found (a static, read once), so no later call imports the
+    real module. A module already there (ours, nested, or a real one) is left
+    as it is."""
+    modules = sys.modules if modules is None else modules
+    if VARIANT_MODULE in modules:
+        yield
+        return
+    modules[VARIANT_MODULE] = _VARIANT_STAND_IN
+    try:
+        yield
+    finally:
+        if modules.get(VARIANT_MODULE) is _VARIANT_STAND_IN:
+            del modules[VARIANT_MODULE]
+
 
 class Late:
     """An IDispatch object called by name, as win32com.client.dynamic would,
@@ -120,16 +156,20 @@ class Late:
     def _id(self, name):
         return self._disp.GetIDsOfNames(name)
 
+    def _invoke(self, dispid, flags, result, *args):
+        if not args:
+            return self._disp.Invoke(dispid, 0, flags, result)
+        with variant_lookup_stand_in():
+            return self._disp.Invoke(dispid, 0, flags, result, *args)
+
     def get(self, name, *args):
-        return wrap(
-            self._disp.Invoke(self._id(name), 0, DISPATCH_PROPERTYGET, True, *args)
-        )
+        return wrap(self._invoke(self._id(name), DISPATCH_PROPERTYGET, True, *args))
 
     def call(self, name, *args):
-        return wrap(self._disp.Invoke(self._id(name), 0, DISPATCH_METHOD, True, *args))
+        return wrap(self._invoke(self._id(name), DISPATCH_METHOD, True, *args))
 
     def put(self, name, value):
-        self._disp.Invoke(self._id(name), 0, DISPATCH_PROPERTYPUT, False, value)
+        self._invoke(self._id(name), DISPATCH_PROPERTYPUT, False, value)
 
     def items(self, limit=None):
         """The first `limit` items (all when None) of a COM collection."""
@@ -137,11 +177,7 @@ class Late:
         if limit is not None:
             count = min(count, limit)
         return [
-            wrap(
-                self._disp.Invoke(
-                    0, 0, DISPATCH_PROPERTYGET | DISPATCH_METHOD, True, index
-                )
-            )
+            wrap(self._invoke(0, DISPATCH_PROPERTYGET | DISPATCH_METHOD, True, index))
             for index in range(count)
         ]
 
