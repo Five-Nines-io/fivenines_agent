@@ -19,11 +19,13 @@ ranges=${FN_ISO_RANGES:-16}
 # One range, written at its place in the file. --max-filesize refuses, before
 # the body, an answer longer than the range asked for (a 200 with the whole
 # file); the status is checked too, for an answer with no length. A failed
-# try starts the range again: curl's own --retry would append to the pipe.
+# try starts the range again: curl's own --retry would append to the pipe. A
+# range that stalls for a minute has failed too.
 fetch_range() {
     local first=$1 last=$2 status=$3 try
     for try in 1 2 3; do
-        if curl -fsS --max-filesize $((last - first + 1)) -r "$first-$last" \
+        if curl -fsS --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+            --max-filesize $((last - first + 1)) -r "$first-$last" \
             -w '%{stderr}%{http_code}\n' "$final_url" 2> "$status" |
             dd of="$out" bs=1M seek="$first" oflag=seek_bytes conv=notrunc status=none &&
             [ "$(tail -n 1 "$status")" = 206 ]; then

@@ -3715,7 +3715,7 @@ jobs:
   # QEMU/KVM on a Linux runner, installed in English and in German, promoted
   # to the first DC of a new forest. It first reproduces the failure a trial
   # reported with v1.22.0, then plays every account scenario a DC meets
-  # (ci/windows-dc/stage2.ps1). About an hour, so it runs only on a push that
+  # (ci/windows-dc/stage2.ps1). About 25 minutes, so it runs only on a push that
   # changed the installer (installer-changed above), or on request:
   #   gh workflow run windows.yml --ref <branch> -f domain_controller=true
   # A release never waits for it: it downloads Microsoft's evaluation ISOs,

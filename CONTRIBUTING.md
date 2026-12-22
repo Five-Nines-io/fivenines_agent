@@ -33,7 +33,7 @@ the built Linux binaries across a matrix of distributions (`build-release.yml`).
 Once a branch changes the Windows installer or its CI (the paths are listed in
 `windows/installer/README.md`, "Domain controllers"), that push and every later
 push of the branch also run the MSI on real domain controllers (`windows.yml`'s
-DC job, about an hour).
+DC job, about 25 minutes).
 
 ## Security checks
 
