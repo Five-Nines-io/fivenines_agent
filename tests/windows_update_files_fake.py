@@ -10,6 +10,7 @@ import struct
 
 from fivenines_agent import windows_update_files as files
 
+
 SYSTEM = "S-1-5-18"
 ADMINS = "S-1-5-32-544"
 USERS = "S-1-5-32-545"
@@ -88,6 +89,7 @@ class FakeApi:
         self.next_handle = 100
         self.calls = []
         self.rename_statuses = []
+        self.rename_kinds = []
         self.fail = {}
         if helper:
             self.add_directory("fivenines_update_helper", sd or trusted_descriptor())
@@ -196,8 +198,9 @@ class FakeApi:
     def flush(self, handle):
         self.calls.append("flush")
 
-    def rename(self, handle, root, name):
+    def rename(self, handle, root, name, posix=True):
         self.calls.append(("rename", name))
+        self.rename_kinds.append(posix)
         self._maybe_fail("rename")
         if self.rename_statuses:
             status = self.rename_statuses.pop(0)

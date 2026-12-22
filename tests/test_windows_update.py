@@ -19,8 +19,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import fivenines_agent.windows_update as wu
+from fivenines_agent import payload_json
 from fivenines_agent.apt_state import AptStateWorker
 from tests.windows_update_replay import ReplayBackend, ReplayError
+
 
 NOW = 1797619000.0
 WU = "9482f4b4-e343-43b6-b170-9a65bc822c77"
@@ -687,8 +689,11 @@ def test_the_operational_read_is_capped(monkeypatch):
 def test_fit_budget_cuts_installed_kbs_from_its_end():
     payload = _collect()
     payload.pop("hash")
-    size = len(json.dumps(payload, separators=(",", ":")))
-    wu.fit_budget(payload, budget=size - 10)
+    # Measured as the synchronizer encodes it, with the payload hash's room.
+    size = len(payload_json.encode(payload)) + wu.HASH_ROOM
+    wu.fit_budget(payload, budget=size)
+    assert payload["truncated"]["installed_kbs"] is False
+    wu.fit_budget(payload, budget=size - 1)
     assert [row["id"] for row in payload["installed_kbs"]] == ["KB5011048"]
     assert payload["truncated"]["installed_kbs"] is True
     wu.fit_budget(payload, budget=10)

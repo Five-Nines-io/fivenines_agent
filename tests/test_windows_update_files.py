@@ -4,6 +4,7 @@ DLLs."""
 
 import ctypes
 import struct
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +23,7 @@ from tests.windows_update_files_fake import (
     sid_bytes,
     trusted_descriptor,
 )
+
 
 # --- The security descriptor ----------------------------------------------------------
 
@@ -276,6 +278,30 @@ def test_replace_retries_a_refused_rename_then_fails():
     assert api.file("snapshot.json") == b"new"
     assert api.file("snapshot.json.tmp") == b"newer"
     assert len(api.handles) == 1
+
+
+def test_replace_renames_with_posix_semantics():
+    api = FakeApi()
+    directory = _open(api, write=True)
+    directory.replace("snapshot.json", "snapshot.json.tmp", b"new")
+    assert api.rename_kinds == [True]
+
+
+@pytest.mark.parametrize("status", files.RENAME_EX_UNSUPPORTED)
+def test_replace_falls_back_to_the_plain_rename_where_posix_is_unsupported(status):
+    # Server 2016 has no FileRenameInformationEx: the same attempt renames
+    # with FileRenameInformation, and the retries after it keep to it.
+    api = FakeApi()
+    directory = _open(api, write=True)
+    api.rename_statuses = [status]
+    directory.replace("snapshot.json", "snapshot.json.tmp", b"new")
+    assert api.file("snapshot.json") == b"new"
+    assert api.rename_kinds == [True, False]
+    api.rename_kinds.clear()
+    api.rename_statuses = [status, 0xC0000022]
+    directory.replace("snapshot.json", "snapshot.json.tmp", b"newer")
+    assert api.file("snapshot.json") == b"newer"
+    assert api.rename_kinds == [True, False, False]
 
 
 def test_a_kill_between_write_and_rename_leaves_only_the_temp_file():
@@ -552,9 +578,17 @@ def test_api_read_write_flush_rename_close(dlls):
         api.flush(0)
     assert api.rename(5, 9, "snapshot.json") == 0
     handle, raw, size, info_class = dlls["ntdll"].rename
-    assert info_class == files.FILE_RENAME_INFORMATION and size == 20 + 26
-    assert raw[0] == 1 and struct.unpack_from("<Q", raw, 8)[0] == 9
+    # FileRenameInformationEx: REPLACE_IF_EXISTS | POSIX_SEMANTICS, a ULONG.
+    assert info_class == files.FILE_RENAME_INFORMATION_EX and size == 20 + 26
+    assert struct.unpack_from("<I", raw, 0)[0] == 0x3
+    assert struct.unpack_from("<Q", raw, 8)[0] == 9
     assert struct.unpack_from("<I", raw, 16)[0] == 26
+    assert raw[20:].decode("utf-16-le") == "snapshot.json"
+    assert api.rename(5, 9, "snapshot.json", posix=False) == 0
+    handle, raw, size, info_class = dlls["ntdll"].rename
+    # FileRenameInformation: ReplaceIfExists, a BOOLEAN.
+    assert info_class == files.FILE_RENAME_INFORMATION and size == 20 + 26
+    assert raw[0] == 1 and raw[1:4] == b"\0\0\0"
     assert raw[20:].decode("utf-16-le") == "snapshot.json"
     assert api.rename(5, None, "a") == 0
     assert dlls["ntdll"].rename[2] == 24
@@ -565,3 +599,28 @@ def test_api_read_write_flush_rename_close(dlls):
 def test_api_read_stops_at_end_of_file(dlls):
     dlls["kernel32"].data = b""
     assert files.Api().read(5, 10) == b""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real NTFS rename")
+def test_replace_goes_through_a_reader_holding_the_old_file(tmp_path):
+    # The agent's read holds snapshot.json open (reading, sharing reading
+    # and deletion) while the helper renames the new one over it: the POSIX
+    # rename goes through and the reader keeps reading the old content.
+    (tmp_path / "snapshot.json").write_bytes(b"old")
+    api = files.Api()
+    directory = files.HelperDirectory(api, write=True, sleep=lambda _s: None)
+    directory.handle = api.open_directory(str(tmp_path))
+    reader = directory._open_file(
+        "snapshot.json",
+        files.GENERIC_READ | files.READ_CONTROL,
+        files.FILE_SHARE_READ | files.FILE_SHARE_DELETE,
+        files.FILE_OPEN,
+    )
+    try:
+        directory.replace("snapshot.json", "snapshot.json.tmp", b"new")
+        assert api.read(reader, 16) == b"old"
+    finally:
+        api.close(reader)
+        directory.close()
+    assert (tmp_path / "snapshot.json").read_bytes() == b"new"
+    assert not (tmp_path / "snapshot.json.tmp").exists()

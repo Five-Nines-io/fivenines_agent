@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CREATE_ACCOUNT = "windows/installer/CreateServiceAccount.ps1"
@@ -1496,18 +1497,23 @@ def test_upgrade_stops_the_old_agent_before_removing_its_release():
     assert command.startswith('"powershell.exe" -NoProfile -NonInteractive ')
     script = command.split(" -Command ", 1)[1].strip('"')
     steps = [step.strip() for step in script.split(";")]
-    assert steps[:4] == [
+    assert steps[:5] == [
         "$env:PSModulePath = $PSHOME + '\\Modules'",
+        # The Windows Update helper's run uses the same executable: stopped
+        # first, before Get-Service (which ends the command on a host
+        # without the service), the wait below then covering it.
+        "Stop-ScheduledTask -TaskPath '\\Fivenines\\'"
+        " -TaskName 'fivenines-agent-update-helper' -ErrorAction SilentlyContinue",
         "$s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop",
         "& sc.exe stop 'fivenines-agent' | Out-Null",
         "$s.WaitForStatus('Stopped', '00:01:00')",
     ], steps
     # Stopped is reported before WinSW and the agent it killed have exited.
     assert (
-        steps[4]
+        steps[5]
         == "$names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'"
     )
-    assert steps[5] == (
+    assert steps[6] == (
         "Get-Process -Name $names -ErrorAction SilentlyContinue"
         " | Wait-Process -Timeout 60"
     )

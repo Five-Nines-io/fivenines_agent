@@ -22,6 +22,7 @@ import struct
 
 from fivenines_agent.windows_update_common import HELPER_DIR_NAME, trust_refusal
 
+
 # --- Win32 and NT constants --------------------------------------------------------
 
 FILE_LIST_DIRECTORY = 0x1
@@ -51,6 +52,9 @@ FILE_OPEN_REPARSE_POINT = 0x00200000
 OBJ_CASE_INSENSITIVE = 0x40
 FILE_ATTRIBUTE_NORMAL = 0x80
 FILE_RENAME_INFORMATION = 10
+FILE_RENAME_INFORMATION_EX = 65
+FILE_RENAME_REPLACE_IF_EXISTS = 0x1
+FILE_RENAME_POSIX_SEMANTICS = 0x2
 
 OWNER_SECURITY_INFORMATION = 1
 DACL_SECURITY_INFORMATION = 4
@@ -61,6 +65,10 @@ STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
 STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A
 STATUS_NOT_A_DIRECTORY = 0xC0000103
 STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
+STATUS_INVALID_INFO_CLASS = 0xC0000003
+STATUS_NOT_SUPPORTED = 0xC00000BB
+# What a Windows without FileRenameInformationEx (Server 2016) answers.
+RENAME_EX_UNSUPPORTED = (STATUS_INVALID_INFO_CLASS, STATUS_NOT_SUPPORTED)
 ERROR_FILE_NOT_FOUND = 2
 ERROR_INSUFFICIENT_BUFFER = 122
 INVALID_HANDLE_VALUE = -1
@@ -74,8 +82,12 @@ FOLDERID_PROGRAM_DATA = (
     (0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97),
 )
 
-# A rename the agent's read holds back (it shares deletion, so only a
-# reader of another kind would) is tried again this many times.
+# The rename replaces snapshot.json with POSIX semantics: measured on
+# Server 2022 and 2025, it goes through while the agent's read holds the
+# old file open (the reader keeps reading the old content), where the plain
+# FileRenameInformation fails with STATUS_ACCESS_DENIED. A rename still
+# held back (a reader that shares no deletion, or the plain rename where
+# the POSIX one is not supported) is tried again this many times.
 RENAME_ATTEMPTS = 5
 RENAME_PAUSE = 0.2
 
@@ -361,14 +373,22 @@ class Api:
         if not self.kernel32.FlushFileBuffers(handle):
             raise self._error("FlushFileBuffers")
 
-    def rename(self, handle, root, name):
+    def rename(self, handle, root, name, posix=True):
         """NTSTATUS of renaming the open file to `name` in `root`, replacing
-        what is there. FILE_RENAME_INFORMATION on x64: ReplaceIfExists at 0,
-        RootDirectory at 8, FileNameLength at 16, FileName at 20."""
+        what is there: FILE_RENAME_INFORMATION_EX with REPLACE_IF_EXISTS
+        and POSIX_SEMANTICS (Flags, a ULONG at 0) when `posix`, else
+        FILE_RENAME_INFORMATION (ReplaceIfExists, a BOOLEAN at 0). Both on
+        x64: RootDirectory at 8, FileNameLength at 16, FileName at 20."""
         encoded = name.encode("utf-16-le")
         size = max(24, 20 + len(encoded))
         buffer = ctypes.create_string_buffer(size)
-        struct.pack_into("<B", buffer, 0, 1)
+        if posix:
+            flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+            struct.pack_into("<I", buffer, 0, flags)
+            info_class = FILE_RENAME_INFORMATION_EX
+        else:
+            struct.pack_into("<B", buffer, 0, 1)
+            info_class = FILE_RENAME_INFORMATION
         struct.pack_into("<Q", buffer, 8, root or 0)
         struct.pack_into("<I", buffer, 16, len(encoded))
         end = 20 + len(encoded)
@@ -379,7 +399,7 @@ class Api:
 
         status = IoStatusBlock()
         result = self.ntdll.NtSetInformationFile(
-            handle, ctypes.byref(status), buffer, size, FILE_RENAME_INFORMATION
+            handle, ctypes.byref(status), buffer, size, info_class
         )
         return _ntstatus(result)
 
@@ -526,8 +546,12 @@ class HelperDirectory:
         try:
             self.api.write(handle, data)
             self.api.flush(handle)
+            posix = True
             for attempt in range(RENAME_ATTEMPTS):
-                status = self.api.rename(handle, self.handle, name)
+                status = self.api.rename(handle, self.handle, name, posix)
+                if posix and status in RENAME_EX_UNSUPPORTED:
+                    posix = False
+                    status = self.api.rename(handle, self.handle, name, posix)
                 if not status & 0x80000000:
                     return
                 if attempt + 1 < RENAME_ATTEMPTS:

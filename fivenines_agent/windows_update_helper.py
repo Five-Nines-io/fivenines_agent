@@ -50,6 +50,7 @@ from fivenines_agent.windows_update_files import (
     TooLarge,
 )
 
+
 EVENT_SOURCE = "fivenines-agent-update-helper"
 CLIENT_ID = "fivenines-agent-update-helper"
 
@@ -102,7 +103,8 @@ REBOOT_BEHAVIORS = {
     1: "always_requires_reboot",
     2: "can_request_reboot",
 }
-_KB = re.compile(r"^(?:KB)?(\d{1,13})$", re.IGNORECASE)
+# The reader takes KB and 1 to 10 digits (windows_update_common._KB).
+_KB = re.compile(r"(?:KB)?([0-9]{1,10})", re.IGNORECASE)
 
 
 # --- Late-bound COM, pythoncom only -------------------------------------------------
@@ -247,7 +249,7 @@ def update_record(update):
         cut = True
         raw_kbs = []
     for raw in raw_kbs:
-        match = _KB.match(raw.strip()) if isinstance(raw, str) else None
+        match = _KB.fullmatch(raw.strip()) if isinstance(raw, str) else None
         if not match:
             cut = True
         elif len(kbs) < common.MAX_KBS:
@@ -315,11 +317,23 @@ def _rows(updates, cap):
 
 # --- The searches ---------------------------------------------------------------------
 
+# ISearchResult.ResultCode (OperationResultCode). A search can come back
+# without a COM error and still not be whole: SucceededWithErrors keeps
+# what it found, as not all of it; anything but Succeeded or that (Failed,
+# Aborted, a code that cannot be read) is the search's failure.
+RESULT_SUCCEEDED = 2
+RESULT_SUCCEEDED_WITH_ERRORS = 3
+# The HRESULT a search that failed without a COM error is named by (E_FAIL).
+RESULT_FAILED_HRESULT = "0x80004005"
+
 
 def cached_search(com, monotonic=time.monotonic):
     """The two searches of Windows Update's local data store: pending, then
-    hidden. A COM failure is the search's error with its HRESULT."""
+    hidden. A COM failure is the search's error with its HRESULT, and so is
+    a search whose ResultCode is a failure (E_FAIL); one that succeeded
+    with errors marks both lists truncated."""
     started = monotonic()
+    partial = False
     try:
         lists = []
         for criteria, cap in (
@@ -327,6 +341,15 @@ def cached_search(com, monotonic=time.monotonic):
             (CRITERIA_HIDDEN, common.MAX_HIDDEN),
         ):
             result = com.searcher(False).call("Search", criteria)
+            code = _read(lambda: result.get("ResultCode"))
+            if code not in (RESULT_SUCCEEDED, RESULT_SUCCEEDED_WITH_ERRORS):
+                return {
+                    "outcome": "error",
+                    "reason": "search_failed",
+                    "hresult": RESULT_FAILED_HRESULT,
+                    "duration_s": round(monotonic() - started, 3),
+                }
+            partial = partial or code == RESULT_SUCCEEDED_WITH_ERRORS
             lists.append(_rows(result.get("Updates").items(cap + 1), cap))
     except com.com_error as error:
         return {
@@ -341,7 +364,10 @@ def cached_search(com, monotonic=time.monotonic):
         "duration_s": round(monotonic() - started, 3),
         "updates": updates,
         "hidden": hidden,
-        "truncated": {"updates": updates_cut, "hidden": hidden_cut},
+        "truncated": {
+            "updates": updates_cut or partial,
+            "hidden": hidden_cut or partial,
+        },
     }
 
 
@@ -370,15 +396,23 @@ def _check(source_key, now, duration_s, outcome, hresult, found, service_id, sel
 
 def online_check(com, source_key, now=time.time, monotonic=time.monotonic):
     """The daily online search (Windows' default server selection, so the
-    service Windows itself uses): what it found, or its HRESULT."""
+    service Windows itself uses): what it found, or its HRESULT (E_FAIL for
+    a search whose ResultCode is anything but Succeeded: a count of a
+    search not whole is no count)."""
     started = monotonic()
     searcher = None
     outcome, hresult, found = "ok", None, None
     try:
         searcher = com.searcher(True)
-        found = searcher.call("Search", CRITERIA_PENDING).get("Updates").get("Count")
-        if not (isinstance(found, int) and not isinstance(found, bool) and found >= 0):
-            found = 0
+        result = searcher.call("Search", CRITERIA_PENDING)
+        if _read(lambda: result.get("ResultCode")) != RESULT_SUCCEEDED:
+            outcome, hresult = "error", RESULT_FAILED_HRESULT
+        else:
+            found = result.get("Updates").get("Count")
+            if not (
+                isinstance(found, int) and not isinstance(found, bool) and found >= 0
+            ):
+                found = 0
     except com.com_error as error:
         outcome, hresult, found = "error", hresult_of(error) or "0x80004005", None
     service_id = selection = None
@@ -684,13 +718,25 @@ def run(
     else:
         events.info(
             EVENT_OK,
-            "snapshot written: {} pending, {} hidden{}".format(
+            "snapshot written: {} pending, {} hidden{}; win32com: {}".format(
                 len(search["updates"]),
                 len(search["hidden"]),
                 ", online check {}".format(state["check"]["outcome"]) if due else "",
+                win32com_loaded() or "none",
             ),
         )
     return EXIT_OK
+
+
+def win32com_loaded(modules=None):
+    """The win32com modules this process has loaded, comma-separated ("" for
+    none): the helper never imports it, and its event says so, which the
+    Windows E2E reads on the built executable (a PyInstaller runtime hook
+    a later hooks package adds would load it before the helper runs)."""
+    names = sys.modules if modules is None else modules
+    return ",".join(
+        sorted(n for n in names if n == "win32com" or n.startswith("win32com."))
+    )
 
 
 def harden_dll_search(kernel32=None):

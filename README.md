@@ -544,11 +544,14 @@ that does it as `SYSTEM`, **only on a host where you turn it on**:
 .\setup.ps1 -Token TOKEN -UpdateHelper
 msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx UPDATEHELPER=1 /qn /norestart
 
-# On an installed agent (elevated)
-& "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Enable
-& "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Disable
-& "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Status
+# On an installed agent (elevated; Windows PowerShell 5.1, also from PowerShell 7)
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Enable
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Disable
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Status
 ```
+
+`UpdateHelper.ps1` runs under Windows PowerShell 5.1 only, as the MSI runs
+it: started from PowerShell 7, it refuses and prints the command above.
 
 `setup.ps1` recommends it when it is off; `-NoUpdateHelper` (or
 `UPDATEHELPER=0`) removes it. The choice is kept as `UpdateHelper` under
@@ -579,12 +582,20 @@ What it does:
   DLL loading to the system directories and its own, never `PATH`, and as a
   PyInstaller build it ignores the `PYTHON*` environment variables. It logs
   to the Application event log, source `fivenines-agent-update-helper`.
-- The task is registered only when the agent's executable and every folder
-  above it are writable by `SYSTEM`, Administrators and TrustedInstaller
-  alone (the default `%ProgramFiles%` passes).
+- The task is registered only when the install folder and everything in it
+  (the executable and the runtime it loads from `_internal`) are owned by
+  `SYSTEM`, Administrators or TrustedInstaller, hold no junction or symbolic
+  link and are writable by them alone, and the folders above it can be
+  changed by them alone (the default `%ProgramFiles%` passes). On a first
+  install with `UPDATEHELPER=1` a refusal fails the install; on an upgrade
+  it is only logged, the agent stays installed and the helper stays off
+  (`setup.ps1 -UpdateHelper` then reports it).
 
 Uninstalling the agent removes the task, the directory, the event source
-and the recorded choice; so does `fivenines_uninstall.ps1`. Known limits: a
+and the recorded choice; so does `fivenines_uninstall.ps1`. Only the
+helper's own files are removed from the directory: one holding anything
+else is left with it, and so is a directory or a file at that path that
+another account owns. Known limits: a
 downgrade to a release older than the helper leaves its task in place, and
 that release's agent refuses `--windows-update-snapshot` (the task then fails
 hourly until you run `fivenines_uninstall.ps1` or reinstall a newer release).

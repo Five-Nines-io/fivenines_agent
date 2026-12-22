@@ -29,6 +29,7 @@ from tests.windows_update_helper_replay import (
     recorded_com,
 )
 
+
 S2022 = load("server2022")
 S2025 = load("server2025")
 NOW = 1766400000.0
@@ -278,6 +279,9 @@ def test_update_record_fields_and_cuts():
     assert len(many["kb"]) == common.MAX_KBS and many["cut"] is True
     odd = helper.update_record(_update(KBArticleIDs=Collection(["12", "12", "x1", 7])))
     assert odd["kb"] == ["KB12"] and odd["cut"] is True
+    # Past the 10 digits the reader takes, a KB is cut, never written.
+    long = helper.update_record(_update(KBArticleIDs=Collection(["12345678901", "1"])))
+    assert long["kb"] == ["KB1"] and long["cut"] is True
     categories = helper.update_record(
         _update(
             Categories=Collection(
@@ -423,6 +427,49 @@ def test_cached_search_caps_its_lists():
     assert search["truncated"] == {"updates": True, "hidden": True}
 
 
+def test_cached_search_that_succeeded_with_errors_marks_both_lists_truncated():
+    # Its rows are real but not all of them: the server must not prune.
+    partial = dict(S2025["after_online_pending"], result_code=3)
+    com = RecordedCom(
+        {(PENDING, False): [partial], (HIDDEN, False): [S2025["after_online_hidden"]]}
+    )
+    search = helper.cached_search(com, Clock())
+    assert search["outcome"] == "ok" and search["updates"] == [DEFENDER]
+    assert search["truncated"] == {"updates": True, "hidden": True}
+    common.check_search(search)
+
+
+@pytest.mark.parametrize("code", [4, 5, 0, None])
+@pytest.mark.parametrize("which", ["pending", "hidden"])
+def test_cached_search_whose_result_code_is_a_failure_fails(code, which):
+    failed = {"updates": [], "searcher_after": {}, "result_code": code}
+    runs = {
+        (PENDING, False): [
+            failed if which == "pending" else S2025["after_online_pending"]
+        ],
+        (HIDDEN, False): [failed],
+    }
+    search = helper.cached_search(RecordedCom(runs), Clock(step=2))
+    assert search == {
+        "outcome": "error",
+        "reason": "search_failed",
+        "hresult": "0x80004005",
+        "duration_s": 2,
+    }
+    common.check_search(search)
+
+
+@pytest.mark.parametrize("code", [3, 4, 5, None])
+def test_online_check_whose_result_code_is_not_succeeded_is_an_error(code):
+    run = dict(S2025["online"], result_code=code)
+    check = helper.online_check(
+        RecordedCom({(PENDING, True): [run]}), "microsoft", lambda: NOW, Clock()
+    )
+    assert check["outcome"] == "error" and check["hresult"] == "0x80004005"
+    assert check["found"] is None
+    common.check_check(check)
+
+
 def test_online_check_finds_what_the_service_offers():
     check = helper.online_check(
         recorded_com(S2025, [], [], "online"),
@@ -478,7 +525,11 @@ def test_online_check_odd_answers():
     assert check["server_selection"] is None
     # A count that is not one reads 0 found; an error without an HRESULT E_FAIL.
     weird = RecordedCom(
-        {(PENDING, True): [lambda: Object({"Updates": Object({"Count": "many"})})]}
+        {
+            (PENDING, True): [
+                lambda: Object({"Updates": Object({"Count": "many"}), "ResultCode": 2})
+            ]
+        }
     )
     assert helper.online_check(weird, "microsoft", lambda: NOW, Clock())["found"] == 0
 
@@ -679,7 +730,11 @@ def test_a_first_run_on_server_2025_searches_then_checks():
         and dict(watchdog.phases)["online check"] == 600
     )
     assert events.lines == [
-        ("info", 1, "snapshot written: 1 pending, 0 hidden, online check ok")
+        (
+            "info",
+            1,
+            "snapshot written: 1 pending, 0 hidden, online check ok; win32com: none",
+        )
     ]
     assert (
         api.file("snapshot.json.tmp") is None and api.file("schedule.json") is not None
@@ -730,7 +785,9 @@ def test_the_check_is_carried_between_daily_runs():
     assert second["run_id"] != first["run_id"]
     assert second["search"]["hidden"] == [DEFENDER]
     assert (PENDING, True) not in com.searches
-    assert events.lines == [("info", 1, "snapshot written: 0 pending, 1 hidden")]
+    assert events.lines == [
+        ("info", 1, "snapshot written: 0 pending, 1 hidden; win32com: none")
+    ]
 
 
 def test_an_unparsable_previous_snapshot_carries_nothing_and_checks_again():
@@ -971,3 +1028,14 @@ def test_main_logs_a_failure_and_a_refused_dll_hardening(windows, monkeypatch):
         ("warning", 5, "SetDefaultDllDirectories failed"),
         ("error", 5, "failed: RuntimeError: 'caf\\xe9'"),
     ]
+
+
+def test_win32com_loaded_names_what_the_process_loaded():
+    assert helper.win32com_loaded({"pythoncom": 1, "win32com_x": 1}) == ""
+    assert (
+        helper.win32com_loaded({"win32com.client": 1, "win32com": 1, "os": 1})
+        == "win32com,win32com.client"
+    )
+    # By default, what this process has loaded.
+    with patch.dict(sys.modules, {"win32com": object()}):
+        assert helper.win32com_loaded() == "win32com"

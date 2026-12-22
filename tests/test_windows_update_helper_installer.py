@@ -27,6 +27,7 @@ from tests.test_windows_installer import (
     _xml_without_comments,
 )
 
+
 HELPER = "windows/installer/UpdateHelper.ps1"
 
 
@@ -186,7 +187,19 @@ def test_choice_semantics():
     # 0 records off and removes; absent keeps the recorded choice; 1 fails
     # on a refusal and records on only once installed.
     assert install.index('if ($asked -eq "0")') < install.index("Install-Helper")
-    assert 'if ($asked -eq "" -and -not (Get-HelperChoice)) { exit 0 }' in install
+    # 0 records off only once the task is gone.
+    zero = install[
+        install.index('if ($asked -eq "0")') : install.index('if ($asked -eq "")')
+    ]
+    assert zero.index("Remove-Helper") < zero.index("exit 1")
+    assert zero.index("exit 1") < zero.index("Set-HelperChoice $false")
+    # Absent: no recorded choice changes nothing; a recorded off takes a
+    # task an earlier removal left.
+    absent = install[
+        install.index('if ($asked -eq "")') : install.index("$refusal = Install-Helper")
+    ]
+    assert "if ($null -eq $choice) { exit 0 }" in absent
+    assert "if (Get-HelperTask) { Remove-Helper }" in absent
     one = install[install.index('if ($asked -eq "1")') :]
     assert one.index("exit 1") < one.index("Set-HelperChoice $true")
     assert '$MyInvocation.InvocationName -eq "."' in script
@@ -207,6 +220,7 @@ def test_msi_runs_the_helper_after_the_account_step():
     )
     returns = {
         "InstallUpdateHelper": "check",
+        "InstallUpdateHelperOnUpgrade": "ignore",
         "KeepUpdateHelper": "ignore",
         "RemoveUpdateHelper": "ignore",
     }
@@ -216,19 +230,32 @@ def test_msi_runs_the_helper_after_the_account_step():
         assert 'Execute="deferred"' in custom.group(1)
         assert 'Impersonate="no"' in custom.group(1)
         assert 'Return="%s"' % returned in custom.group(1)
-    for action in ("InstallUpdateHelper", "KeepUpdateHelper"):
+    for action in (
+        "InstallUpdateHelper",
+        "InstallUpdateHelperOnUpgrade",
+        "KeepUpdateHelper",
+    ):
         value = re.search(r'<SetProperty Id="%s"\s+Value="([^"]*)"' % action, wxs)
         assert value and value.group(1) == command
     remove = re.search(r'<SetProperty Id="RemoveUpdateHelper"\s+Value="([^"]*)"', wxs)
     assert remove and remove.group(1).endswith(
         "&quot;[#UpdateHelperPs1]&quot; -Uninstall"
     )
+    # A refusal fails a first install (the operator asked for it); on an
+    # upgrade the earlier release is already removed, outside this install's
+    # rollback, so a refusal there is only logged.
     assert (
         '<Custom Action="InstallUpdateHelper" After="RegisterUpdaterTask" '
-        'Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot;" />' in wxs
+        'Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; '
+        'AND NOT WIX_UPGRADE_DETECTED" />' in wxs
     )
     assert (
-        '<Custom Action="KeepUpdateHelper" After="InstallUpdateHelper" '
+        '<Custom Action="InstallUpdateHelperOnUpgrade" After="InstallUpdateHelper" '
+        'Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; '
+        'AND WIX_UPGRADE_DETECTED" />' in wxs
+    )
+    assert (
+        '<Custom Action="KeepUpdateHelper" After="InstallUpdateHelperOnUpgrade" '
         'Condition="NOT Installed AND NOT UPDATEHELPER = &quot;1&quot;" />' in wxs
     )
     assert (
@@ -254,6 +281,12 @@ def test_setup_offers_the_helper():
     )
     assert "Recommended: the Windows Update helper." in script
     assert '$mode = if ($UpdateHelper) { "-Enable" } else { "-Disable" }' in script
+    # The command it prints runs the script under Windows PowerShell 5.1.
+    assert (
+        "-NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable\" -f (Join-Path "
+        '([Environment]::SystemDirectory) "WindowsPowerShell\\v1.0\\powershell.exe")'
+        in script
+    )
     # The update keeps the recorded choice (KeepUpdateHelper): it passes
     # nothing.
     assert "UPDATEHELPER" not in _read(UPDATE)
@@ -271,3 +304,92 @@ def test_uninstall_removes_what_the_helper_leaves():
     # The helper module logs under the same event source.
     helper = _read("fivenines_agent/windows_update_helper.py")
     assert '"%s"' % source in helper
+
+
+# Value: protects=the SYSTEM task never runs a binary or a library another account can change; fails_when=the install tree check is dropped, skips the _internal tree, follows a link, or lets an inherit-only or create-right grant through; why_new=the refusal itself runs only on a Windows runner (smoke-msi-helper); seam=none; no_claim=that the walk reads every ACL right, which the Windows run proves
+def test_install_tree_is_checked_before_the_task_is_registered():
+    install = _function(HELPER, "Install-Helper")
+    assert install.index("Get-UnsafeScriptPath") < install.index(
+        "Get-UnsafeInstallTreePath $AgentInstallDir"
+    )
+    assert install.index("Get-UnsafeInstallTreePath") < install.index(
+        "Register-ScheduledTask"
+    )
+    tree = _function(HELPER, "Get-UnsafeInstallTreePath")
+    assert "$mask = 0x%X" % common.WRITE_MASK in tree
+    # A reparse point anywhere refuses, never followed.
+    assert "-band 0x400) -ne 0) { return $item.FullName }" in tree
+    # SYSTEM, Administrators, TrustedInstaller own and write, no one else.
+    trusted = re.search(r"\$trusted = @\(([^)]*)\)", tree).group(1)
+    assert re.findall(r'"([^"]+)"', trusted)[:2] == ["S-1-5-18", "S-1-5-32-544"]
+    assert "S-1-5-80-956008885-" in trusted
+    assert "$owner.Value -notin $trusted) { return $item.FullName }" in tree
+    # Every allow ACE counts, inherit-only ones included.
+    assert "InheritOnly" not in tree and "PropagationFlags" not in tree
+    assert "GetAccessRules($true, $true," in tree
+    # What cannot be read refuses.
+    assert tree.count("return $item.FullName") >= 5
+
+
+# Value: protects=a run of the helper in progress is stopped before the directory is secured, and a task disabled or changed is registered again; fails_when=Ensure runs beside a run holding the directory, or a disabled task is kept as registered; why_new=the Start-then-Enable case runs only on a Windows runner; seam=none; no_claim=that Stop-ScheduledTask ends the process, which the Windows run proves
+def test_install_stops_a_run_and_keeps_only_the_registered_task():
+    install = _function(HELPER, "Install-Helper")
+    assert install.index("$existing = Get-HelperTask") < install.index(
+        "Stop-HelperTask $existing"
+    )
+    assert install.index("Stop-HelperTask $existing") < install.index("::Ensure(")
+    assert "$actions.Count -eq 1" in install
+    assert "$triggers.Count -eq 1" in install
+    assert 'Repetition.Interval -eq "PT1H"' in install
+    assert (
+        '$enabled = $existing -and $existing.Settings.Enabled -and $existing.State -ne "Disabled"'
+        in install
+    )
+    assert "$enabled -and $hourly) {" in install
+    stop = _function(HELPER, "Stop-HelperTask")
+    assert "$StopWaitSeconds" in stop and "*--windows-update-snapshot*" in stop
+    assert _read(HELPER).count("$StopWaitSeconds = 30") == 1
+    # A lookup that fails is never read as no task.
+    lookup = _function(HELPER, "Get-HelperTask")
+    assert "ErrorCategory]::ObjectNotFound) { return $null }" in lookup
+    assert lookup.rstrip("}").rstrip().endswith("throw\n    }")
+    remove = _function(HELPER, "Unregister-HelperTask")
+    assert "Get-HelperTask" in remove and "Stop-HelperTask" in remove
+
+
+# Value: protects=the script refuses PowerShell 7, where its Add-Type and scheduled-task calls differ, before it changes anything; fails_when=the refusal moves after an action; why_new=no runner runs it under pwsh; seam=none; no_claim=that 5.1 runs it, which the Windows run proves
+def test_refuses_powershell_core_first():
+    script = _read(HELPER)
+    core = script.index('if ($PSVersionTable.PSEdition -eq "Core") {')
+    assert core < script.index("if ($Install) {")
+    assert "WindowsPowerShell\\v1.0\\powershell.exe" in script[core : core + 400]
+
+
+# Value: protects=the removal deletes only the helper's own files and never a directory or file another account owns; fails_when=Remove deletes before reading the owner, or the uninstaller goes back to a recursive removal; why_new=the removal runs only on a Windows runner; seam=none; no_claim=that the NT calls behave, which the Windows run proves
+def test_removal_keeps_what_the_helper_did_not_write():
+    source = _csharp()
+    remove = re.search(
+        r"(?s)public static string Remove\(.*?\n        \}\n", source
+    ).group(0)
+    assert remove.index("FILE_ATTRIBUTE_REPARSE_POINT") < remove.index(
+        "Trusted(found.Owner)"
+    )
+    assert remove.index("Trusted(found.Owner)") < remove.index(
+        "FILE_ATTRIBUTE_DIRECTORY) == 0"
+    )
+    assert "foreach (string file in Files)" in remove
+    assert "STATUS_DIRECTORY_NOT_EMPTY" in remove
+    uninstall = _read(UNINSTALL)
+    function = _function(UNINSTALL, "Remove-UpdateHelperDirectory")
+    names = re.search(r"foreach \(\$name in @\(([^)]*)\)\)", function).group(1)
+    assert re.findall(r'"([^"]+)"', names) == [
+        common.SNAPSHOT_NAME,
+        common.SNAPSHOT_TEMP_NAME,
+        common.SCHEDULE_NAME,
+        common.SCHEDULE_TEMP_NAME,
+    ]
+    assert '@("S-1-5-18", "S-1-5-32-544")) { return "refused" }' in function
+    assert "[System.IO.Directory]::Delete($item.FullName, $false)" in function
+    assert "Remove-UpdateHelperDirectory $helperDirectory" in uninstall
+    assert "Remove-UpdaterStateDirectory $helperDirectory" not in uninstall
+    assert "-Recurse" not in function

@@ -10,10 +10,12 @@ from unittest.mock import MagicMock
 import pytest
 
 import fivenines_agent.windows_update as wu
+from fivenines_agent import payload_json
 from fivenines_agent import windows_update_common as common
 from fivenines_agent import windows_update_files as files
 from tests.windows_update_files_fake import FakeApi
 from tests.windows_update_replay import ReplayBackend
+
 
 NOW = 1797619603.0
 RUN = "a" * 32
@@ -258,7 +260,7 @@ def test_a_failed_search_ships_its_reason_and_the_check(reason, hresult):
 # BAD_* lists of test_windows_update_common name chosen values, not every
 # field with every type; seam=none; no_claim=JSON-shaped values only (what
 # json.loads can return), not a byte-level fuzz of the decoder
-_WRONG_VALUES = (
+_WRONG_VALUES: tuple = (
     None,
     True,
     0,
@@ -447,6 +449,22 @@ def test_fit_budget_cuts_hidden_then_pending_then_installed_kbs():
     )
 
 
+@pytest.mark.parametrize("over", [0, 1, 500])
+def test_the_body_as_sent_fits_the_budget(monkeypatch, over):
+    # The message the worker posts (hashes included) is encoded by
+    # payload_json.encode: at the budget exactly nothing is cut, past it
+    # the cut leaves a body within it.
+    rows = [_row(revision=n) for n in range(40)]
+    whole, _ = _collect(_data(_snapshot(rows, rows)))
+    budget = len(payload_json.encode(whole)) - over
+    original = wu.fit_budget
+    monkeypatch.setattr(wu, "fit_budget", lambda payload: original(payload, budget))
+    sent, _ = _collect(_data(_snapshot(rows, rows)))
+    assert len(payload_json.encode(sent)) <= budget
+    assert (sent == whole) is (over == 0)
+    assert sent["pending"]["truncated"]["hidden"] is (over > 0)
+
+
 def test_a_cut_pending_section_hashes_what_ships(monkeypatch):
     rows = [_row(revision=n) for n in range(40)]
     whole, _ = _collect(_data(_snapshot(rows)))
@@ -525,8 +543,34 @@ def test_the_gate_appearing_wakes_the_worker_once():
     worker._wake.clear()
     worker.update(config, False)
     assert worker._wakes == 2 and not worker._wake.is_set()
+    # The gate going wakes it too: a read made under it is posted by none.
+    worker._wake.clear()
     worker.update({"windows_update": True}, False)
-    assert not worker._pending and worker._wakes == 2
+    assert not worker._pending and worker._wakes == 3 and worker._wake.is_set()
+
+
+def test_a_read_made_under_a_gate_that_changed_meanwhile_posts_nothing(monkeypatch):
+    monkeypatch.setattr(wu, "available", lambda: True)
+    payload, _ = _collect(_data(_snapshot([_row()])))
+    worker = _worker()
+    gated = {"windows_update": True, "windows_update_pending": True}
+    asked = []
+
+    def read_then_switch(pending=False):
+        asked.append(pending)
+        worker.update({"windows_update": True} if pending else gated, False)
+        return copy.deepcopy(payload)
+
+    monkeypatch.setattr(wu, "read", read_then_switch)
+    worker.update(gated, False)
+    assert worker.message(gated, False) is None
+    assert worker._next_run == 0.0 and worker._wake.is_set()
+    # And the other way: the gate appearing during a read made without it.
+    plain = {"windows_update": True}
+    assert worker.message(plain, False) is None
+    assert asked == [True, False]
+    monkeypatch.setattr(wu, "read", lambda pending=False: copy.deepcopy(payload))
+    assert worker.message(gated, False)["pending"] == payload["pending"]
 
 
 def test_the_worker_reads_the_sections_only_under_the_gate(monkeypatch):

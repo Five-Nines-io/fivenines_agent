@@ -7,6 +7,7 @@ import pytest
 
 from fivenines_agent import windows_update_common as common
 
+
 SYSTEM, ADMINS, USERS = "S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"
 WSUS_KEY = common.wu_server("http://wsus01.corp.example:8530")["key"]
 
@@ -184,6 +185,13 @@ BAD_UPDATES = [
     update(kb="KB1"),
     update(kb=["KB1"] * 17),
     update(kb=[""]),
+    update(update_id=None),
+    update(update_id=5),
+    update(kb=["not a KB"]),
+    update(kb=["kb5034441"]),
+    update(kb=["KB"]),
+    update(kb=["KB12345678901"]),
+    update(kb=["KB5034441\n"]),
     update(title=""),
     update(title="x" * 257),
     update(categories={}),
@@ -224,6 +232,9 @@ BAD_CHECKS = [
     check(service_id="{3DA21691-E39D-4DA6-8A4B-B43877BCB1B7}"),
     check(server_selection=4),
     check(source_key="Microsoft"),
+    check(run_id="a" * 32 + "\n"),
+    check(source_key="wsus\n"),
+    check(outcome="error", hresult="0x80240438\n", found=None),
 ]
 
 
@@ -250,6 +261,12 @@ BAD_SEARCHES = [
         "duration_s": 1,
     },
     {"outcome": "error", "reason": "timeout", "hresult": None, "duration_s": -1},
+    {
+        "outcome": "error",
+        "reason": "search_failed",
+        "hresult": "0x80248014\n",
+        "duration_s": 1,
+    },
     {"outcome": "ok"},
     _search(outcome="fine"),
     _search(duration_s="1"),
@@ -275,6 +292,9 @@ BAD_SNAPSHOTS = [
     snapshot(written_at="now"),
     snapshot(written_at=1e13),
     snapshot(source_key="wsus01"),
+    snapshot(run_id="b" * 32 + "\n"),
+    snapshot(source_key="microsoft\n"),
+    snapshot(source_key="a" * 64 + "\n"),
     snapshot(search=None),
     snapshot(check={"run_id": "a" * 32}),
 ]

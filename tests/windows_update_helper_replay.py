@@ -16,6 +16,7 @@ import pathlib
 from datetime import datetime
 from decimal import Decimal
 
+
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "windows_update_helper"
 
 
@@ -136,8 +137,13 @@ class Searcher:
             raise com_error(
                 run["com_error"]["hresult"], run["com_error"]["excepinfo_scode"]
             )
+        # The recordings hold no ResultCode: a recorded search that came
+        # back reads Succeeded (2) unless its run names one (a known limit).
         return Object(
-            {"Updates": Collection(RecordedUpdate(r) for r in run["updates"])}
+            {
+                "Updates": Collection(RecordedUpdate(r) for r in run["updates"]),
+                "ResultCode": run.get("result_code", 2),
+            }
         )
 
     def get(self, name):

@@ -125,6 +125,54 @@ function Get-UnsafeScriptPath {
     return $null
 }
 
+# The first entry of the install folder (the folder itself and everything
+# below it, a link never followed) that is a junction or a symbolic link,
+# that an account other than SYSTEM, Administrators or TrustedInstaller
+# owns, or that grants another account a write right (creating a file or a
+# subdirectory included, and an inherit-only ACE too: it is what a file
+# created there gets), else $null. The task runs the onedir build as SYSTEM,
+# which loads its runtime from this tree (_internal), not the executable
+# alone; Get-UnsafeScriptPath still checks the directories above it.
+function Get-UnsafeInstallTreePath {
+    param([string]$Root)
+
+    $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    # The reader's WRITE_MASK (windows_update_common.WRITE_MASK).
+    $mask = 0x520D0156
+    $sections = [System.Security.AccessControl.AccessControlSections]"Owner, Access"
+    $pending = New-Object System.Collections.Stack
+    try {
+        $pending.Push((Get-Item -LiteralPath $Root -Force -ErrorAction Stop))
+    } catch {
+        return $Root
+    }
+    while ($pending.Count -gt 0) {
+        $item = $pending.Pop()
+        if (([int]$item.Attributes -band 0x400) -ne 0) { return $item.FullName }
+        try {
+            $acl = $item.GetAccessControl($sections)
+            $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+            $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        } catch {
+            return $item.FullName
+        }
+        if (-not $owner -or $owner.Value -notin $trusted) { return $item.FullName }
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -ne "Allow" -or $rule.IdentityReference.Value -in $trusted) { continue }
+            if (([int]$rule.FileSystemRights -band $mask) -ne 0) { return $item.FullName }
+        }
+        if ($item -is [System.IO.DirectoryInfo]) {
+            try {
+                $children = $item.GetFileSystemInfos()
+            } catch {
+                return $item.FullName
+            }
+            foreach ($child in $children) { $pending.Push($child) }
+        }
+    }
+    return $null
+}
+
 # ---------------------------------------------------------------------------
 # The helper's directory, through handles.
 
@@ -397,9 +445,11 @@ function Add-HelperDirectoryType {
                 uint access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER;
                 int status = 0;
                 // Shared for reading only: no other handle may add a file
-                // while the directory is checked and secured (the helper's
-                // own run holds it so for a moment: tried again for up to
-                // two seconds).
+                // while the directory is checked and secured. The helper's
+                // run holds it for the whole run (sharing reading and
+                // writing), so Install-Helper stops the task's run first;
+                // another handle held for a moment is tried again for up to
+                // two seconds.
                 for (int attempt = 0; attempt < 10; attempt++) {
                     if (attempt > 0) { System.Threading.Thread.Sleep(200); }
                     status = Open(root, Name, access, FILE_SHARE_READ, FILE_OPEN_IF, FILE_DIRECTORY_FILE, descriptor, out handle, out created);
@@ -453,9 +503,10 @@ function Add-HelperDirectoryType {
         }
 
         // Removes the helper's files and the directory, through handles.
-        // A link at its name is removed (never what it names); a directory
-        // another account owns is left, and so is one still holding other
-        // files. Returns what was done, for the log.
+        // A link at its name is removed (never what it names); a plain file
+        // or a directory another account owns is left, and so is a
+        // directory still holding other files. Returns what was done, for
+        // the log.
         public static string Remove(string programData) {
             string path = programData.TrimEnd('\\') + "\\" + Name;
             using (SafeFileHandle root = OpenRoot(programData)) {
@@ -468,13 +519,17 @@ function Add-HelperDirectoryType {
                 using (handle) {
                     FileInformation info;
                     if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + path); }
-                    if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (info.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
                         Dispose(handle);
-                        return "removed " + path + " (a link or a file, not what it names)";
+                        return "removed " + path + " (a link, not what it names)";
                     }
                     RawSecurityDescriptor found = Read(handle, path);
                     if (found.Owner == null || !Trusted(found.Owner)) {
                         return "left " + path + ": owned by " + (found.Owner == null ? "none" : found.Owner.Value);
+                    }
+                    if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                        Dispose(handle);
+                        return "removed " + path + " (a file, not the helper's directory)";
                     }
                     foreach (string file in Files) {
                         SafeFileHandle child;
@@ -586,10 +641,49 @@ function Get-HelperTaskXml {
 "@
 }
 
+# The helper's task, or $null when there is none. A Task Scheduler that
+# cannot answer is an error, never "no task": the choice would then be
+# recorded off with the task still registered.
+function Get-HelperTask {
+    try {
+        return Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction Stop
+    } catch {
+        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) { return $null }
+        throw
+    }
+}
+
+# How long Stop-HelperTask waits for a run to end.
+$StopWaitSeconds = 30
+
+# Stops the helper's run in progress, if any, and waits for it to end, at
+# most $StopWaitSeconds: a run holds the helper's directory open (Ensure and
+# Remove could not change it meanwhile) and runs the agent's executable.
+# Returns whether no run is left (a run an administrator started by hand is
+# waited for too, never stopped).
+function Stop-HelperTask {
+    param($Task)
+
+    if ($Task) { Stop-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue }
+    $deadline = [DateTime]::UtcNow.AddSeconds($StopWaitSeconds)
+    while ($true) {
+        $runs = @(Get-CimInstance Win32_Process -Filter ("Name = '{0}'" -f $AgentExeName) -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*--windows-update-snapshot*" })
+        if ($runs.Count -eq 0) { return $true }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            Write-Warning ("The update helper still runs after {0} s (process {1})." -f $StopWaitSeconds, (($runs | ForEach-Object { $_.ProcessId }) -join ", "))
+            return $false
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# Removes the helper's task, its run in progress stopped first. Throws when
+# Task Scheduler cannot tell or the removal fails.
 function Unregister-HelperTask {
-    $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
+    $existing = Get-HelperTask
     if ($existing) {
-        Stop-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
+        Stop-HelperTask $existing | Out-Null
         Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -Confirm:$false
         Write-Host ("Removed the scheduled task {0}{1}." -f $TaskFolder, $TaskName)
     }
@@ -613,12 +707,17 @@ function Install-Helper {
     $exe = Join-Path $AgentInstallDir $AgentExeName
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return ("{0} is not installed" -f $exe) }
     $unsafe = Get-UnsafeScriptPath $exe
+    if (-not $unsafe) { $unsafe = Get-UnsafeInstallTreePath $AgentInstallDir }
     if ($unsafe) {
         Unregister-HelperTask
         return ("{0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM: install the agent in a directory only administrators can change" -f $unsafe)
     }
     $agentSid = Get-AgentServiceSid
     if (-not $agentSid) { return "the agent's service account is not known (the service is missing or runs as a built-in account)" }
+    $existing = Get-HelperTask
+    # A run in progress holds the directory: stopped first (the next hourly
+    # run writes a snapshot again).
+    Stop-HelperTask $existing | Out-Null
     Initialize-HelperDirectoryType
     $refusal = [FiveninesUpdateHelperDirectory]::Ensure((Get-ProgramData), $agentSid)
     if ($refusal) {
@@ -628,8 +727,22 @@ function Install-Helper {
     if (-not [System.Diagnostics.EventLog]::SourceExists($EventSource)) {
         [System.Diagnostics.EventLog]::CreateEventSource($EventSource, "Application")
     }
-    $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
-    $action = if ($existing) { @($existing.Actions)[0] } else { $null }
+    $actions = if ($existing) { @($existing.Actions) } else { @() }
+    $action = if ($actions.Count -eq 1) { $actions[0] } else { $null }
+    # Kept only as registered: enabled, one hourly trigger (its minute kept
+    # when the task is registered again).
+    $triggers = if ($existing) { @($existing.Triggers) } else { @() }
+    $minute = $null
+    $hourly = $false
+    if ($triggers.Count -eq 1) {
+        try {
+            $minute = ([DateTime]$triggers[0].StartBoundary).Minute
+        } catch {
+            $minute = $null
+        }
+        $hourly = $triggers[0].Enabled -and $triggers[0].Repetition -and $triggers[0].Repetition.Interval -eq "PT1H"
+    }
+    $enabled = $existing -and $existing.Settings.Enabled -and $existing.State -ne "Disabled"
     # The principal compared by SID (its name is the OS language's).
     $principalSid = $null
     if ($existing) {
@@ -643,10 +756,11 @@ function Install-Helper {
         }
     }
     if ($action -and $action.Execute -eq $exe -and $action.Arguments -eq "--windows-update-snapshot" -and
-            $action.WorkingDirectory -eq $AgentInstallDir -and $principalSid -eq "S-1-5-18") {
+            $action.WorkingDirectory -eq $AgentInstallDir -and $principalSid -eq "S-1-5-18" -and
+            $enabled -and $hourly) {
         Write-Host "The update helper task is registered."
     } else {
-        $minute = Get-Random -Minimum 0 -Maximum 60
+        if ($null -eq $minute) { $minute = Get-Random -Minimum 0 -Maximum 60 }
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -Xml (Get-HelperTaskXml $exe $minute) -Force | Out-Null
         Write-Host ("Registered the scheduled task {0}{1}, hourly at minute {2}." -f $TaskFolder, $TaskName, $minute)
     }
@@ -686,6 +800,11 @@ if (-not (Test-Elevated)) {
     Write-Error "Run UpdateHelper.ps1 from an elevated PowerShell session (or as SYSTEM)." -ErrorAction Continue
     exit 1
 }
+if ($PSVersionTable.PSEdition -eq "Core") {
+    Write-Error ("Run UpdateHelper.ps1 from Windows PowerShell 5.1: {0} -NoProfile -ExecutionPolicy Bypass -File `"{1}`"" -f
+        (Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"), $PSCommandPath) -ErrorAction Continue
+    exit 1
+}
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     Write-Error "Run UpdateHelper.ps1 from the 64-bit PowerShell (%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe)." -ErrorAction Continue
     exit 1
@@ -702,11 +821,25 @@ if ($Install) {
         $asked = ""
     }
     if ($asked -eq "0") {
+        # Recorded off only once the task is gone.
+        try {
+            Remove-Helper
+        } catch {
+            Write-Error ("The Windows Update helper was not removed: {0}" -f $_.Exception.Message) -ErrorAction Continue
+            exit 1
+        }
         Set-HelperChoice $false
-        Remove-Helper
         exit 0
     }
-    if ($asked -eq "" -and -not (Get-HelperChoice)) { exit 0 }
+    if ($asked -eq "") {
+        $choice = Get-HelperChoice
+        if ($null -eq $choice) { exit 0 }
+        if (-not $choice) {
+            # Off: a task an earlier removal could not take is taken now.
+            if (Get-HelperTask) { Remove-Helper }
+            exit 0
+        }
+    }
     $refusal = Install-Helper
     if ($asked -eq "1") {
         if ($refusal) {
@@ -721,9 +854,15 @@ if ($Install) {
 }
 
 if ($Uninstall) {
-    Remove-Helper
+    $code = 0
+    try {
+        Remove-Helper
+    } catch {
+        Write-Warning ("The Windows Update helper's task was not removed: {0}" -f $_.Exception.Message)
+        $code = 1
+    }
     Remove-ItemProperty -LiteralPath $ChoiceKey -Name $ChoiceValue -ErrorAction SilentlyContinue
-    exit 0
+    exit $code
 }
 
 if ($Enable) {
@@ -738,15 +877,20 @@ if ($Enable) {
 }
 
 if ($Disable) {
+    try {
+        Remove-Helper
+    } catch {
+        Write-Error ("The Windows Update helper was not removed: {0}" -f $_.Exception.Message) -ErrorAction Continue
+        exit 1
+    }
     Set-HelperChoice $false
-    Remove-Helper
     Write-Output "The Windows Update helper is off: its task and its directory are removed."
     exit 0
 }
 
 $choice = Get-HelperChoice
 Write-Output ("choice={0}" -f $(if ($null -eq $choice) { "unset" } elseif ($choice) { "on" } else { "off" }))
-$task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
+$task = Get-HelperTask
 if ($task) {
     $info = Get-ScheduledTaskInfo -TaskPath $TaskFolder -TaskName $TaskName
     Write-Output ("task={0} last_run={1} last_result=0x{2:X8}" -f $task.State, $info.LastRunTime, [uint32]$info.LastTaskResult)

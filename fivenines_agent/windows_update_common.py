@@ -16,6 +16,7 @@ import hashlib
 import re
 from urllib.parse import urlsplit
 
+
 # --- The update source -------------------------------------------------------------
 
 _GUID = re.compile(r"^\{?([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\}?$")
@@ -189,9 +190,12 @@ def trust_refusal(attributes, owner, aces, directory, links=1):
 
 # --- The snapshot -----------------------------------------------------------------
 
-_HEX32 = re.compile(r"^[0-9a-f]{32}$")
-_SOURCE_KEY = re.compile(r"^(?:microsoft|wsus|[0-9a-f]{64})$")
-_HRESULT = re.compile(r"^0x[0-9A-F]{8}$")
+# Matched whole (fullmatch): a "$" would also take a trailing newline.
+_HEX32 = re.compile(r"[0-9a-f]{32}")
+_SOURCE_KEY = re.compile(r"microsoft|wsus|[0-9a-f]{64}")
+_HRESULT = re.compile(r"0x[0-9A-F]{8}")
+# A KB as the helper writes it (KB_MAX bounds the string too).
+_KB = re.compile(r"KB[0-9]{1,10}")
 UPDATE_TYPES = ("software", "driver")
 REBOOT_BEHAVIORS = ("never_reboots", "always_requires_reboot", "can_request_reboot")
 SEARCH_REASONS = ("search_failed", "timeout")
@@ -254,11 +258,18 @@ def _string(value, max_len, nullable=True):
 
 def check_update(update):
     _expect(isinstance(update, dict) and tuple(update) == UPDATE_KEYS, "update keys")
-    _expect(_guid(update["update_id"]) == update["update_id"], "update_id")
+    _expect(
+        isinstance(update["update_id"], str)
+        and _guid(update["update_id"]) == update["update_id"],
+        "update_id",
+    )
     _expect(_is_int(update["revision"]) and 0 <= update["revision"] < 2**31, "revision")
     kbs = update["kb"]
     _expect(isinstance(kbs, list) and len(kbs) <= MAX_KBS, "kb")
-    _expect(all(_string(kb, KB_MAX, False) for kb in kbs), "kb entry")
+    _expect(
+        all(_string(kb, KB_MAX, False) and _KB.fullmatch(kb) for kb in kbs),
+        "kb entry",
+    )
     _expect(_string(update["title"], TITLE_MAX), "title")
     categories = update["categories"]
     _expect(
@@ -290,7 +301,7 @@ def check_check(check):
     """The daily online check's block."""
     _expect(isinstance(check, dict) and tuple(check) == CHECK_KEYS, "check keys")
     _expect(
-        isinstance(check["run_id"], str) and _HEX32.match(check["run_id"]),
+        isinstance(check["run_id"], str) and _HEX32.fullmatch(check["run_id"]),
         "check run_id",
     )
     _expect(_is_number(check["checked_at"]), "checked_at")
@@ -298,7 +309,9 @@ def check_check(check):
     hresult = check["hresult"]
     if check["outcome"] == "error":
         # A failed online search names its HRESULT, never null (S-A3).
-        _expect(isinstance(hresult, str) and _HRESULT.match(hresult), "check hresult")
+        _expect(
+            isinstance(hresult, str) and _HRESULT.fullmatch(hresult), "check hresult"
+        )
         _expect(check["found"] is None, "check found")
     else:
         _expect(hresult is None, "check hresult")
@@ -312,7 +325,8 @@ def check_check(check):
         "server_selection",
     )
     _expect(
-        isinstance(check["source_key"], str) and _SOURCE_KEY.match(check["source_key"]),
+        isinstance(check["source_key"], str)
+        and _SOURCE_KEY.fullmatch(check["source_key"]),
         "check source_key",
     )
 
@@ -327,7 +341,8 @@ def check_search(search):
         _expect(search["reason"] in SEARCH_REASONS, "search reason")
         hresult = search["hresult"]
         _expect(
-            hresult is None or (isinstance(hresult, str) and _HRESULT.match(hresult)),
+            hresult is None
+            or (isinstance(hresult, str) and _HRESULT.fullmatch(hresult)),
             "search hresult",
         )
         _expect(
@@ -366,13 +381,13 @@ def check_snapshot(snapshot):
     )
     _expect(snapshot["format"] == SNAPSHOT_FORMAT, "format")
     _expect(
-        isinstance(snapshot["run_id"], str) and _HEX32.match(snapshot["run_id"]),
+        isinstance(snapshot["run_id"], str) and _HEX32.fullmatch(snapshot["run_id"]),
         "run_id",
     )
     _expect(_is_number(snapshot["written_at"]), "written_at")
     _expect(
         isinstance(snapshot["source_key"], str)
-        and _SOURCE_KEY.match(snapshot["source_key"]),
+        and _SOURCE_KEY.fullmatch(snapshot["source_key"]),
         "source_key",
     )
     check_search(snapshot["search"])

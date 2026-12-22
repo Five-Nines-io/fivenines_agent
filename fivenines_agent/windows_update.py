@@ -42,7 +42,7 @@ import sys
 import time
 from datetime import date, datetime, timezone
 
-from fivenines_agent import apt_state
+from fivenines_agent import apt_state, payload_json
 from fivenines_agent import windows_update_common as common
 from fivenines_agent.apt_state import UNAVAILABLE_INTERVAL, AptStateWorker
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
@@ -60,6 +60,7 @@ from fivenines_agent.windows_update_common import (
     _int,
     wu_server,
 )
+
 
 # Re-exported: these moved to windows_update_common for the helper, and
 # WIN.1's tests still read them from this module.
@@ -104,6 +105,11 @@ SHORT_MAX = 64
 # The body budget without the history (rpm's E30 number): far above what these
 # sections reach (512 KBs at ~80 bytes), cut from the end of installed_kbs.
 BODY_BUDGET = 6_000_000
+# What the hashes add to the encoded body after fit_budget: the payload's
+# member, `"hash": "<64 hex>", ` in front, and the pending section's, whose
+# null placeholder becomes the 64 hex digits in quotes.
+HASH_ROOM = len('"hash": "' + "0" * 64 + '", ')
+PENDING_HASH_ROOM = len('"' + "0" * 64 + '"') - len("null")
 
 DAY = 86400
 
@@ -537,10 +543,15 @@ def fit_budget(payload, budget=BODY_BUDGET):
     """Cut the lists from the end of the design's size order until the body
     fits: the helper's hidden updates, then its pending ones, then
     installed_kbs, each from its end, naming each cut (`pending.truncated`,
-    the top-level `truncated`)."""
+    the top-level `truncated`). The body is measured as the synchronizer
+    encodes it (payload_json.encode), with room for the hashes added after:
+    the payload's, and the pending section's when there is one."""
+    room = HASH_ROOM
+    if isinstance(payload.get("pending"), dict):
+        room += PENDING_HASH_ROOM
 
     def size():
-        return len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        return len(payload_json.encode(payload)) + room
 
     pending = payload.get("pending")
     cuts = []
@@ -1122,8 +1133,9 @@ class WindowsUpdateWorker(AptStateWorker):
         with self._lock:
             self._config = config
             # A read now when the key appears, and when G3 appears beside
-            # it (the helper's sections need not wait an hour).
-            newly = (enabled and not self._enabled) or (pending and not self._pending)
+            # it or goes (the helper's sections need not wait an hour, and
+            # a read made under a G3 since removed is posted by none).
+            newly = (enabled and not self._enabled) or pending != self._pending
             self._enabled = enabled
             self._pending = pending
             if newly:
@@ -1149,9 +1161,16 @@ class WindowsUpdateWorker(AptStateWorker):
                 return None
             return _unavailable()
         self._unavailable_sent_at = None
-        payload = read(pending=pending_requested(config))
+        asked = pending_requested(config)
+        payload = read(pending=asked)
         if self._switched_off():
             # Stopped, or switched off during the read: post nothing.
+            return None
+        with self._lock:
+            pending = self._pending
+        if pending != asked:
+            # G3 changed during the read: the wake it made reads again
+            # under the current config.
             return None
         if payload["status"] != "ok":
             return payload

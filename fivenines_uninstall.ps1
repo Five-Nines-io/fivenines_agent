@@ -372,6 +372,49 @@ function Remove-UpdaterStateDirectory {
     return "removed"
 }
 
+# Removes the Windows Update helper's directory the way the MSI's removal
+# does (UpdateHelper.ps1's FiveninesUpdateHelperDirectory.Remove, gone with
+# the MSI by now): a link at its name goes itself, never what it names; a
+# file or a directory another account than SYSTEM or Administrators owns
+# stays; in the helper's directory only its own files go (snapshot.json,
+# schedule.json and their temporary files), and the directory only once
+# that leaves it empty. Returns "removed", "absent", "kept" (other files
+# stay in it) or "refused" (left as it is).
+function Remove-UpdateHelperDirectory {
+    param([string]$Path)
+
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return "absent" }
+    if (([int]$item.Attributes -band 0x400) -ne 0) {
+        if ($item.PSIsContainer) { [System.IO.Directory]::Delete($item.FullName, $false) } else { [System.IO.File]::Delete($item.FullName) }
+        return "removed"
+    }
+    $owner = (Get-Acl -LiteralPath $item.FullName).GetOwner([System.Security.Principal.SecurityIdentifier])
+    if (-not $owner -or $owner.Value -notin @("S-1-5-18", "S-1-5-32-544")) { return "refused" }
+    if (-not $item.PSIsContainer) {
+        [System.IO.File]::Delete($item.FullName)
+        return "removed"
+    }
+    foreach ($name in @("snapshot.json", "snapshot.json.tmp", "schedule.json", "schedule.json.tmp")) {
+        $entry = Get-Item -LiteralPath (Join-Path $item.FullName $name) -Force -ErrorAction SilentlyContinue
+        if (-not $entry) { continue }
+        $link = ([int]$entry.Attributes -band 0x400) -ne 0
+        try {
+            if ($entry.PSIsContainer -and $link) {
+                [System.IO.Directory]::Delete($entry.FullName, $false)
+            } elseif (-not $entry.PSIsContainer) {
+                [System.IO.File]::Delete($entry.FullName)
+            }
+        } catch { }
+    }
+    try {
+        [System.IO.Directory]::Delete($item.FullName, $false)
+    } catch {
+        return "kept"
+    }
+    return "removed"
+}
+
 # The Windows updater's leftovers: its scheduled task and its state directory
 # (kept MSIs, journal, status), which the MSI's own removal takes too
 # (UnregisterUpdaterTask, Return="ignore"), and the local veto, AutoUpdate
@@ -390,19 +433,29 @@ switch (Remove-UpdaterStateDirectory $updaterState) {
 # The Windows Update helper's leftovers (WIN.3), which the MSI's own removal
 # takes too (RemoveUpdateHelper, Return="ignore"; a downgrade to a release
 # before the helper leaves them to this script): its scheduled task, its
-# directory (only when it is the one the helper's installer makes, the
-# check above), its event source and the recorded choice, UpdateHelper
-# under the agent's registry key.
+# directory (its own files only, Remove-UpdateHelperDirectory), its event
+# source and the recorded choice, UpdateHelper under the agent's registry
+# key. A run in progress is stopped and waited for (at most 30 s): it holds
+# the directory open.
 $helperTask = Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue
 if ($helperTask) {
     Stop-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -Confirm:$false
     Write-Host "Removed the Windows Update helper's scheduled task."
 }
+$helperDeadline = [DateTime]::UtcNow.AddSeconds(30)
+while ([DateTime]::UtcNow -lt $helperDeadline -and @(Get-CimInstance Win32_Process -Filter "Name = 'fivenines-agent-windows-amd64.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*--windows-update-snapshot*" }).Count -gt 0) {
+    Start-Sleep -Milliseconds 500
+}
 $helperDirectory = Join-Path $env:ProgramData "fivenines_update_helper"
-switch (Remove-UpdaterStateDirectory $helperDirectory) {
-    "partial" { Write-Warning ("Could not remove all of {0}." -f $helperDirectory) }
-    "refused" { Write-Warning ("{0} is not the Windows Update helper's own directory (a link, another owner, or write access for another account): left as it is." -f $helperDirectory) }
+try {
+    switch (Remove-UpdateHelperDirectory $helperDirectory) {
+        "kept" { Write-Warning ("{0} holds files the Windows Update helper did not write: its own were removed, the directory and the rest left as they are." -f $helperDirectory) }
+        "refused" { Write-Warning ("{0} is not the Windows Update helper's (another owner than SYSTEM or Administrators): left as it is." -f $helperDirectory) }
+    }
+} catch {
+    Write-Warning ("The Windows Update helper's directory {0} was not removed: {1}" -f $helperDirectory, $_.Exception.Message)
 }
 try {
     if ([System.Diagnostics.EventLog]::SourceExists("fivenines-agent-update-helper")) {

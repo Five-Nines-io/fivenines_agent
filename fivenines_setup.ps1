@@ -1068,7 +1068,7 @@ if (-not $helperOn -and $helperScript) {
     Write-Host "  the update service the host already uses), and writes what it finds to"
     Write-Host "  $env:ProgramData\fivenines_update_helper, which the agent reads."
     Write-Host "  It is not installed. To install it:"
-    Write-Host ("    & '{0}' -Enable" -f $helperScript)
+    Write-Host ("    & '{0}' -NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable" -f (Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"), $helperScript)
     Write-Host "  (or run this script again with -UpdateHelper). -Disable, or -NoUpdateHelper"
     Write-Host "  here, removes it."
 }
