@@ -11,6 +11,7 @@ agent.
 
 import importlib.util
 import io
+import json
 import os
 import re
 import runpy
@@ -79,7 +80,9 @@ def test_get_args_is_none_before_parse_args():
 def test_parse_args_without_flags(monkeypatch):
     _argv(monkeypatch)
     args = cli.parse_args()
-    assert args == Namespace(dry_run=False, check_imports=None)
+    assert args == Namespace(
+        dry_run=False, check_imports=None, windows_update_snapshot=False
+    )
     assert cli.get_args() is args
 
 
@@ -128,7 +131,9 @@ def test_parse_args_unknown_flag_exits_with_usage_error(monkeypatch, capsys):
 
 def test_start_parses_args_before_building_and_running_the_agent(monkeypatch):
     calls = MagicMock()
-    calls.parse_args.return_value = Namespace(dry_run=False, check_imports=None)
+    calls.parse_args.return_value = Namespace(
+        dry_run=False, check_imports=None, windows_update_snapshot=False
+    )
     monkeypatch.setattr(
         main_module, "escape_unencodable_output", calls.escape_unencodable_output
     )
@@ -157,7 +162,11 @@ def test_start_ends_through_exit_now_when_the_agent_cannot_be_built(
     monkeypatch.setattr(
         main_module,
         "parse_args",
-        MagicMock(return_value=Namespace(dry_run=False, check_imports=None)),
+        MagicMock(
+            return_value=Namespace(
+                dry_run=False, check_imports=None, windows_update_snapshot=False
+            )
+        ),
     )
     monkeypatch.setattr(
         "fivenines_agent.agent.Agent",
@@ -179,7 +188,11 @@ def test_start_ends_through_exit_now_even_when_stderr_fails(monkeypatch):
     monkeypatch.setattr(
         main_module,
         "parse_args",
-        MagicMock(return_value=Namespace(dry_run=True, check_imports=None)),
+        MagicMock(
+            return_value=Namespace(
+                dry_run=True, check_imports=None, windows_update_snapshot=False
+            )
+        ),
     )
     monkeypatch.setattr("fivenines_agent.env.dry_run", lambda: True)
     monkeypatch.setattr(
@@ -596,7 +609,9 @@ def _run_main_module(monkeypatch, run_name):
     # (this file imports it above); monkeypatch puts the entry back afterwards.
     monkeypatch.delitem(sys.modules, "fivenines_agent.__main__", raising=False)
     calls = MagicMock()
-    calls.parse_args.return_value = Namespace(dry_run=False, check_imports=None)
+    calls.parse_args.return_value = Namespace(
+        dry_run=False, check_imports=None, windows_update_snapshot=False
+    )
     # runpy runs start() in globals of its own, where the fixture would never
     # find (and close) a real lock descriptor: the lock is not taken here.
     with patch("fivenines_agent.cli.parse_args", calls.parse_args), patch(
@@ -638,7 +653,9 @@ LOCK = object()
 
 def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
     agent_cls, acquire = _start_with(
-        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
+        monkeypatch,
+        Namespace(dry_run=False, check_imports=None, windows_update_snapshot=False),
+        ("held", LOCK),
     )
 
     handlers = []
@@ -671,7 +688,9 @@ def test_start_takes_the_lock_before_building_the_agent(monkeypatch):
 
 def test_start_puts_back_the_default_action_of_a_term_inherited_ignored(monkeypatch):
     _, acquire = _start_with(
-        monkeypatch, Namespace(dry_run=False, check_imports=None), ("held", LOCK)
+        monkeypatch,
+        Namespace(dry_run=False, check_imports=None, windows_update_snapshot=False),
+        ("held", LOCK),
     )
     handlers = []
     monkeypatch.setattr(
@@ -696,7 +715,9 @@ def test_start_puts_back_the_default_action_of_a_term_inherited_ignored(monkeypa
 
 def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
     agent_cls, _ = _start_with(
-        monkeypatch, Namespace(dry_run=False, check_imports=None), ("busy", None)
+        monkeypatch,
+        Namespace(dry_run=False, check_imports=None, windows_update_snapshot=False),
+        ("busy", None),
     )
     with pytest.raises(SystemExit) as exc:
         main_module.start()
@@ -707,7 +728,9 @@ def test_start_exits_when_another_agent_holds_the_lock(monkeypatch, capsys):
 
 def test_start_runs_without_the_lock_when_it_cannot_be_taken(monkeypatch):
     agent_cls, _ = _start_with(
-        monkeypatch, Namespace(dry_run=False, check_imports=None), ("error", None)
+        monkeypatch,
+        Namespace(dry_run=False, check_imports=None, windows_update_snapshot=False),
+        ("error", None),
     )
     main_module.start()
     agent_cls.return_value.run.assert_called_once_with()
@@ -785,3 +808,172 @@ def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
     assert second.returncode == 0
     assert "Another agent of this installation is running" not in out
     assert out.strip().endswith("built")
+
+
+# --- --windows-update-snapshot (WIN.3) -----------------------------------------------------
+
+# A fresh interpreter faking just enough of Windows to run the helper's mode
+# through start(), over the COM answers recorded on Server 2025 and an
+# in-memory helper directory. It prints what the run touched.
+_SNAPSHOT_PROBE = r"""
+import ctypes, json, os, sys, types
+
+config_dir = sys.argv[1]
+touched = []
+
+def audit(event, args):
+    if event in ("open", "os.listdir", "os.scandir", "os.chdir", "os.remove"):
+        path = args[0] if args else None
+        if isinstance(path, (str, bytes, os.PathLike)):
+            path = os.fsdecode(path)
+            if os.path.realpath(path).startswith(os.path.realpath(config_dir)):
+                touched.append((event, path))
+
+sys.addaudithook(audit)
+
+
+class Win32ComFinder:
+    # Any import of win32com, even one that fails, is a regression.
+    def find_spec(self, name, path=None, target=None):
+        if name == "win32com" or name.startswith("win32com."):
+            touched.append(("import", name))
+        return None
+
+
+sys.meta_path.insert(0, Win32ComFinder())
+for name in ("pythoncom", "pywintypes", "win32evtlog"):
+    sys.modules[name] = types.ModuleType(name)
+winreg = types.ModuleType("winreg")
+winreg.HKEY_LOCAL_MACHINE = 0
+winreg.KEY_READ = winreg.KEY_WOW64_64KEY = 0
+def open_key(*_):
+    raise FileNotFoundError(2, "no policy")
+winreg.OpenKey = open_key
+sys.modules["winreg"] = winreg
+
+from fivenines_agent import windows_update_helper as helper
+from tests.windows_update_files_fake import FakeApi
+from tests.windows_update_helper_replay import load, recorded_com
+
+api = FakeApi()
+com = recorded_com(load("server2025"), "after_online_pending", "after_online_hidden")
+helper.Api = lambda: api
+helper.Com = lambda pythoncom, pywintypes: com
+sys.platform = "win32"
+sys.argv = ["fivenines_agent", "--windows-update-snapshot"]
+try:
+    from fivenines_agent.__main__ import start
+    start()
+except SystemExit as exc:
+    code = exc.code
+sys.platform = "linux"
+forbidden = [
+    "fivenines_agent.agent",
+    "fivenines_agent.env",
+    "fivenines_agent.debug",
+    "fivenines_agent.bounded",
+    "fivenines_agent.apt_state",
+    "fivenines_agent.windows_update",
+    "fivenines_agent.synchronizer",
+    "dotenv",
+    "requests",
+    "win32com",
+]
+print(json.dumps({
+    "code": code,
+    "touched": touched,
+    "loaded": sorted(m for m in forbidden if m in sys.modules),
+    "poison": os.environ.get("FIVENINES_POISON"),
+    "snapshot": json.loads(api.file("snapshot.json"))["search"]["outcome"],
+}))
+"""
+
+
+def test_the_snapshot_mode_reads_nothing_of_the_agent_s(tmp_path):
+    """E2: the SYSTEM helper's mode imports nothing that reads the config
+    directory, its .env, TOKEN or the agent's logs, and never imports
+    win32com (whose generated-code cache is a path other accounts can
+    write). Checked with a .env and a TOKEN in CONFIG_DIR and an
+    audit hook on every open and listing."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / ".env").write_text("FIVENINES_POISON=1\nAPI_URL=http://x\n")
+    (config_dir / "TOKEN").write_text("token")
+    env = dict(os.environ, CONFIG_DIR=str(config_dir))
+    env.pop("FIVENINES_POISON", None)
+    result = subprocess.run(
+        [sys.executable, "-c", _SNAPSHOT_PROBE, str(config_dir)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO_ROOT,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout.splitlines()[-1])
+    assert report == {
+        "code": 0,
+        "touched": [],
+        "loaded": [],
+        "poison": None,
+        "snapshot": "ok",
+    }
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--windows-update-snapshot", "--dry-run"],
+        ["--dry-run", "--windows-update-snapshot"],
+        ["--windows-update"],
+        ["--windows-update-snap"],
+    ],
+)
+def test_the_snapshot_mode_runs_only_when_given_alone(argv):
+    """An abbreviation argparse accepts, or another option beside it, exits
+    2 before the helper (or the agent) is imported."""
+    probe = (
+        "import sys\n"
+        f"sys.argv = ['fivenines_agent'] + {argv!r}\n"
+        "from fivenines_agent.__main__ import start\n"
+        "try:\n"
+        "    start()\n"
+        "except SystemExit as exc:\n"
+        "    print(exc.code)\n"
+        "print(sorted(m for m in ('fivenines_agent.windows_update_helper',"
+        " 'fivenines_agent.agent') if m in sys.modules))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO_ROOT,
+    )
+    assert result.stdout.splitlines() == ["2", "[]"], result.stderr
+    assert "--windows-update-snapshot takes no other argument" in result.stderr
+
+
+def test_start_runs_the_helper_and_exits_with_its_code(monkeypatch):
+    _argv(monkeypatch, "--windows-update-snapshot")
+    from fivenines_agent import windows_update_helper
+
+    monkeypatch.setattr(windows_update_helper, "main", lambda: 3)
+    with pytest.raises(SystemExit) as exc:
+        main_module.start()
+    assert exc.value.code == 3
+
+
+def test_start_refuses_the_helper_beside_another_argument(monkeypatch, capsys):
+    # In process (the fresh-interpreter tests above check nothing is
+    # imported): another option beside it runs nothing and exits 2.
+    _argv(monkeypatch, "--windows-update-snapshot", "--dry-run")
+    from fivenines_agent import windows_update_helper
+
+    monkeypatch.setattr(
+        windows_update_helper, "main", lambda: pytest.fail("the helper ran")
+    )
+    with pytest.raises(SystemExit) as exc:
+        main_module.start()
+    assert exc.value.code == 2
+    assert "takes no other argument" in capsys.readouterr().err

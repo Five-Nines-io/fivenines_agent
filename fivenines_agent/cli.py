@@ -19,7 +19,8 @@ _args = None
 
 
 def parse_args():
-    """Parse command-line arguments. Handles --version, --dry-run and --check-imports.
+    """Parse command-line arguments. Handles --version, --dry-run, --check-imports
+    and --windows-update-snapshot.
 
     Keep this module light: __main__.start() runs it before importing the
     agent, so whatever it imports is paid by every --version.
@@ -34,6 +35,12 @@ def parse_args():
         metavar='MODULE',
         help='Import the agent, the modules it loads lazily and each optional MODULE given '
         '(e.g. libvirt), then exit without running (binary smoke check)',
+    )
+    parser.add_argument(
+        '--windows-update-snapshot',
+        action='store_true',
+        help='Windows, as SYSTEM: write the Windows Update helper snapshot and exit '
+        '(run by the opt-in scheduled task; given alone)',
     )
     _args = parser.parse_args()
     return _args
