@@ -12,6 +12,17 @@ must be numbered (the runner has no Storage Spaces pool), and every row must
 carry exactly the keys agents sent before DiskNumber existed, plus DiskNumber.
 The rows carrying reliability counters must be exactly the non-image disks
 the Storage cmdlets (Get-StorageReliabilityCounter) give counters to.
+
+The collector's own bounds leave the numbers and the counters out on a host
+whose Storage provider is slow, which a runner sometimes is, so three
+collections run here:
+
+- with the agent's bounds, timed: whatever the runner's speed, its numbers are
+  either the right ones or all missing;
+- with UNHURRIED, wide enough for any runner: everything above is checked on
+  this one;
+- with the MSFT_Disk read skipped, as on a slow host: every row is still there,
+  the images included, and no disk is numbered.
 """
 
 import json
@@ -21,9 +32,23 @@ import time
 
 import psutil
 
-from fivenines_agent.disk_health_windows import disk_health_windows
+from fivenines_agent.disk_health_windows import (
+    DEFAULT_BOUNDS,
+    Bounds,
+    disk_health_windows,
+)
 
 FILE_BACKED_VIRTUAL = 15
+# Every bound is given, so the agent's defaults play no part. A provider that
+# cannot answer inside these is broken, not slow: that fails the check.
+UNHURRIED = Bounds(
+    process_seconds=180,
+    msft_disk_skip_after_ms=90_000,
+    reliability_budget_ms=90_000,
+    operation_seconds=30,
+)
+# What the collector does once MSFT_PhysicalDisk used its whole budget.
+SKIPPING = UNHURRIED._replace(msft_disk_skip_after_ms=0)
 KEYS = {
     "FriendlyName",
     "MediaType",
@@ -57,22 +82,61 @@ def _disks_with_counters():
     return {parsed} if isinstance(parsed, str) else set(parsed)
 
 
-def main(expected):
-    rows = None
-    # The Storage WMI provider's first query after boot can take seconds: the
-    # collector's 5s bound may cut it, so give it three ticks, and print each
-    # one's time so a slow query shows in the log.
-    for attempt in range(1, 4):
-        started = time.monotonic()
-        rows = disk_health_windows()
-        elapsed = time.monotonic() - started
-        print(
-            f"attempt {attempt}: {elapsed:.2f}s, {'ok' if rows is not None else 'None'}"
-        )
-        if rows is not None:
-            break
+def _collect(label, bounds):
+    started = time.monotonic()
+    rows = disk_health_windows(bounds)
+    elapsed = time.monotonic() - started
     if rows is None:
-        sys.exit("disk_health_windows() returned None three times")
+        outcome = "None"
+    else:
+        numbered = sum(row["DiskNumber"] is not None for row in rows)
+        outcome = f"{len(rows)} disks, {numbered} numbered"
+    print(f"{label}: {elapsed:.2f}s, {outcome}")
+    return rows
+
+
+def _by_object_id(rows, *keys):
+    return {row["ObjectId"]: tuple(row[key] for key in keys) for row in rows}
+
+
+def _agent_bounds_failures(rows, numbered):
+    """None and no number at all are what a slow provider gives; a number, once
+    there is one, is right for every disk."""
+    if not rows or all(row["DiskNumber"] is None for row in rows):
+        return []
+    got = _by_object_id(rows, "DiskNumber")
+    want = _by_object_id(numbered, "DiskNumber")
+    return [] if got == want else [f"with the agent's bounds: {got}, not {want}"]
+
+
+def _skipped_failures(rows, numbered):
+    """The numbers are the only thing a skipped MSFT_Disk read costs."""
+    if rows is None:
+        return ["MSFT_Disk skipped: the collector returned None"]
+    failures = []
+    if any(row["DiskNumber"] is not None for row in rows):
+        failures.append("MSFT_Disk skipped: a disk is still numbered")
+    kept = ("BusType", "FriendlyName", "Size")
+    if _by_object_id(rows, *kept) != _by_object_id(numbered, *kept):
+        failures.append(f"MSFT_Disk skipped: the rows differ: {rows}")
+    if any(set(row) - {"reliability"} != KEYS for row in rows):
+        failures.append("MSFT_Disk skipped: a row's keys differ")
+    if _with_counters(rows) != _with_counters(numbered):
+        failures.append("MSFT_Disk skipped: the reliability counters differ")
+    return failures
+
+
+def _with_counters(rows):
+    return {row["ObjectId"] for row in rows if "reliability" in row}
+
+
+def main(expected):
+    # First, so that it also times a provider no one has queried yet.
+    agent_rows = _collect("agent's bounds", DEFAULT_BOUNDS)
+    rows = _collect("unhurried", UNHURRIED)
+    if rows is None:
+        sys.exit("disk_health_windows() returned None")
+    skipped = _collect("MSFT_Disk skipped", SKIPPING)
     io_keys = set(psutil.disk_io_counters(perdisk=True))
     for row in rows:
         shown = {
@@ -110,7 +174,7 @@ def main(expected):
     # (images aside) must carry them, and no other. A runner whose virtual
     # disks have no counters checks the "none" side only.
     expected_counters = _disks_with_counters()
-    got_counters = {r["ObjectId"] for r in rows if "reliability" in r}
+    got_counters = _with_counters(rows)
     print(
         f"reliability: cmdlets {len(expected_counters)}, collector {len(got_counters)}"
     )
@@ -118,6 +182,8 @@ def main(expected):
         failures.append(
             f"reliability on {sorted(got_counters)}, cmdlets give {sorted(expected_counters)}"
         )
+    failures += _agent_bounds_failures(agent_rows, rows)
+    failures += _skipped_failures(skipped, rows)
     if failures:
         sys.exit("\n".join(failures))
     print(
