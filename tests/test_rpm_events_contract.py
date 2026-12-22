@@ -106,7 +106,7 @@ def test_scenarios_cover_the_probed_systems():
     assert on_disk == set(RECORDED) | set(DERIVED)
     for name in OUTSIDE:
         assert os.path.exists(os.path.join(FIXTURE_DIR, name, "expected.json"))
-    assert CONTRACT["agent_min_version"] is None
+    assert CONTRACT["agent_min_version"] == "1.24.11"
 
 
 @pytest.mark.parametrize("name", sorted(RECORDED + DERIVED))
