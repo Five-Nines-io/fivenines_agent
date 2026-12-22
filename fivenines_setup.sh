@@ -2184,6 +2184,48 @@ write_pve_ceph_conf() {
     )
 }
 
+remove_selinux_modules() {
+  # The agent's policy modules, as "priority name" (each priority holds a
+  # module of its own; semodule before 2.4 has none and lists "name version").
+  # The optional ones first: they require a type of the main one, and semodule
+  # removes no module another one still needs (#481).
+  rsm_loaded=$(semodule --list-modules=full 2>/dev/null | awk '{print $1, $2}')
+  if [ -z "$rsm_loaded" ]; then
+    rsm_loaded=$(semodule -l 2>/dev/null | awk '{print "-", $1}')
+  fi
+  rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '
+    $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print }
+    $2 == "fivenines_agent" { last = last $0 "\n" }
+    END { printf "%s", last }')
+  [ -n "$rsm_loaded" ] || return 0
+
+  # All in one transaction: the policy is rebuilt once, seconds each time.
+  set --
+  while read -r rsm_priority rsm_name; do
+    [ "$rsm_priority" = "-" ] || set -- "$@" -X "$rsm_priority"
+    set -- "$@" -r "$rsm_name"
+  done <<RSM_EOF
+$rsm_loaded
+RSM_EOF
+  semodule "$@" >/dev/null 2>&1 && return 0
+
+  # Refused as a whole: remove what can be, and say what stays and why.
+  while read -r rsm_priority rsm_name; do
+    if [ "$rsm_priority" = "-" ]; then
+      set -- -r "$rsm_name"
+    else
+      set -- -X "$rsm_priority" -r "$rsm_name"
+    fi
+    if ! rsm_error=$(semodule "$@" 2>&1); then
+      echo "WARNING: the SELinux module $rsm_name could not be removed (semodule $*):"
+      printf '%s\n' "$rsm_error" | sed 's/^/  /'
+    fi
+  done <<RSM_EOF
+$rsm_loaded
+RSM_EOF
+  return 0
+}
+
 setup_selinux_contexts() {
   # Detect SELinux mode using getenforce (part of libselinux-utils, guaranteed
   # on every SELinux system). Falls back to sestatus if getenforce is missing.
@@ -2268,19 +2310,15 @@ setup_selinux_contexts() {
     if [ -f "$SELINUX_TMP/fivenines_agent.pp" ]; then
       # Remove any existing module from ALL priorities to avoid typeattributeset errors
       # (a stale copy at priority 400 will override the new one at 100 and fail)
-      # NOTE: keep in sync with cleanup_selinux_contexts() in fivenines_uninstall.sh
-      semodule -X 400 -r fivenines_agent 2>/dev/null || true
-      semodule -X 100 -r fivenines_agent 2>/dev/null || true
-      semodule -r fivenines_agent 2>/dev/null || true
+      remove_selinux_modules
       if semodule -i "$SELINUX_TMP/fivenines_agent.pp" -X 100 2>/dev/null; then
         print_success "SELinux policy module fivenines_agent loaded."
       else
-        print_warning "Failed to load SELinux module. Run: semodule -r fivenines_agent; semodule -i fivenines_agent.pp -X 100"
+        print_warning "Failed to load SELinux module. Run: semodule -i fivenines_agent.pp -X 100"
       fi
 
       # Load optional Docker module if built and container-selinux types exist
       if [ -f "$SELINUX_TMP/fivenines_agent_docker.pp" ]; then
-        semodule -r fivenines_agent_docker 2>/dev/null || true
         if semodule -i "$SELINUX_TMP/fivenines_agent_docker.pp" -X 100 2>/dev/null; then
           print_success "SELinux optional module fivenines_agent_docker loaded."
         else
@@ -2290,7 +2328,6 @@ setup_selinux_contexts() {
 
       # Load optional libvirt module if built and libvirt types exist
       if [ -f "$SELINUX_TMP/fivenines_agent_libvirt.pp" ]; then
-        semodule -r fivenines_agent_libvirt 2>/dev/null || true
         if semodule -i "$SELINUX_TMP/fivenines_agent_libvirt.pp" -X 100 2>/dev/null; then
           print_success "SELinux optional module fivenines_agent_libvirt loaded."
         else

@@ -249,6 +249,11 @@ check_function_pair setup_lock_script \
 check_function_pair setup_lock_script \
     "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_uninstall.sh"
 
+# How the agent's SELinux modules are unloaded, by the setup before it loads
+# its own and by the uninstaller (#481).
+check_function_pair remove_selinux_modules \
+    "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_uninstall.sh"
+
 # Constants two scripts must agree on, each a whole line. STATE_FILES and
 # STATE_FILE_MAX: what fivenines_setup.sh --from-user and
 # fivenines_setup_user.sh --from-system carry from one installation to the

@@ -5074,5 +5074,74 @@ check "--no-auto-update is an option word of both user installers, never the tok
   "$(grep -c '^        --no-auto-update) AUTO_UPDATE=0 ;;$' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | tr '\n' ' ')" \
   "$ROOT/fivenines_setup_user.sh:1 $ROOT/fivenines_update_user.sh:1 "
 echo ""
+echo "== the SELinux modules are unloaded whatever is loaded (#481) =="
+# remove_selinux_modules against a stand-in for semodule: a store of
+# "priority name", one transaction per call, refused when a module left in it
+# needs a removed one, as the real one is ("Failed to resolve
+# typeattributeset statement"). The real semodule runs in
+# ci/test-selinux-vm.sh, Tests 6 and 7.
+SEMOD="$WORK/semod"
+export SEMOD
+mkdir -p "$SEMOD/bin"
+cat > "$SEMOD/bin/semodule" <<'EOF'
+#!/bin/sh
+store="$SEMOD/store"
+case "$1" in
+  --list-modules=full)
+    [ ! -f "$SEMOD/old" ] || { echo "semodule: unrecognized option" >&2; exit 1; }
+    sed 's/$/ pp /' "$store"; exit 0 ;;
+  -l) sed "s/^[0-9]* //; s/\$/$(printf '\t')1.4/" "$store" | sort -u; exit 0 ;;
+esac
+echo "$*" >> "$SEMOD/calls"
+priority=400
+cp "$store" "$store.new"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X) [ ! -f "$SEMOD/old" ] || exit 1; priority=$2 ;;
+    -r)
+      grep -qx "$priority $2" "$store.new" || { echo "Unable to remove module $2 at priority $priority."; exit 1; }
+      grep -vx "$priority $2" "$store.new" > "$store.tmp"; mv "$store.tmp" "$store.new" ;;
+    *) exit 1 ;;
+  esac
+  shift 2
+done
+if ! grep -q ' fivenines_agent$' "$store.new" && grep -E ' (fivenines_agent_|operator)' "$store.new" > "$SEMOD/needs"; then
+  echo "Failed to resolve typeattributeset statement at $(sed 's/ .*//; q' "$SEMOD/needs")"
+  echo "semodule:  Failed!"
+  exit 1
+fi
+mv "$store.new" "$store"
+EOF
+chmod 755 "$SEMOD/bin/semodule"
+sed -n '/^remove_selinux_modules()/,/^}/p' "$ROOT/fivenines_uninstall.sh" > "$SEMOD/fn.sh"
+
+# unload MODULE...: what is left, how many removals ran, and what was said,
+# under the set -e the installers run with.
+unload() {
+  printf '%s\n' "$@" | sed '/^$/d' > "$SEMOD/store"
+  : > "$SEMOD/calls"
+  PATH="$SEMOD/bin:$PATH" sh -ec '. "$1"; remove_selinux_modules; echo "exit 0"' sh "$SEMOD/fn.sh" > "$SEMOD/out" 2>&1 \
+    || echo "exit $?" >> "$SEMOD/out"
+  printf '%s|%s|%s' "$(tr '\n' ',' < "$SEMOD/store")" "$(grep -c . "$SEMOD/calls")" "$(tr '\n' ',' < "$SEMOD/out")"
+}
+check "all three modules go in one transaction, without a word" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|1|exit 0,"
+check "the main module and one optional go" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_libvirt" "400 other")" "400 other,|1|exit 0,"
+check "the main module alone goes" "$(unload "400 fivenines_agent")" "|1|exit 0,"
+check "no module loaded: nothing is run nor said" "$(unload "400 other" "400 fivenines_agent_mine")" \
+  "400 other,400 fivenines_agent_mine,|0|exit 0,"
+check "modules at two priorities go in the same transaction" \
+  "$(unload "100 fivenines_agent_docker" "400 fivenines_agent" "100 fivenines_agent" "400 fivenines_agent_libvirt")" "|1|exit 0,"
+check "a module something else needs stays, said with semodule's reason, the others go" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 operator")" \
+  "400 fivenines_agent,400 operator,|3|WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  Failed to resolve typeattributeset statement at 400,  semodule:  Failed!,exit 0,"
+: > "$SEMOD/old"
+check "a semodule without priorities unloads them too" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|1|exit 0,"
+rm -f "$SEMOD/old"
+check "the setup and the uninstaller remove a module nowhere else" \
+  "$(grep -c 'semodule .*-r ' "$ROOT/fivenines_setup.sh")|$(grep -c 'semodule .*-r ' "$ROOT/fivenines_uninstall.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_setup.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_uninstall.sh")" "0|0|1|1"
+echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
