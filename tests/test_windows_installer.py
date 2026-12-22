@@ -1821,17 +1821,25 @@ def test_msi_refuses_a_repair():
 def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
     """A plain `msiexec /x` run without looking at its exit code let a failed
     uninstall pass. Only the updater step's cleanup, in its finally block after
-    the checked uninstall, ignores it."""
+    the checked uninstall, ignores it. A run that accepts 3010 passes
+    /norestart: under /qn alone msiexec would restart the runner itself."""
     lines = _read(WINDOWS_WORKFLOW).splitlines()
     unchecked, checked = [], 0
     for i, line in enumerate(lines):
         if not re.search(r'Start-Process msiexec -ArgumentList "/x ', line):
             continue
-        if re.search(r"\.ExitCode\s*$", line):  # $code = (Start-Process ...).ExitCode
-            wanted = r"if \(\$code -ne 0\) \{ throw "
-        else:
-            wanted = r"if \(\$p\.ExitCode (-ne 0|-notin 0, 3010)\) \{ throw "
-        if "-PassThru" in line and re.search(wanted, "\n".join(lines[i:][1:3])):
+        run = re.match(
+            r"\s*\$(p|code) = \(?Start-Process .* -Wait -PassThru(\)\.ExitCode)?$", line
+        )
+        guard = None
+        if run:
+            exit_code = r"\$code" if run.group(1) == "code" else r"\$p\.ExitCode"
+            guard = re.search(
+                rf"^\s*if \({exit_code} (-ne 0|-notin 0, 3010)\) \{{ throw ",
+                "\n".join(lines[i:][1:3]),
+                re.M,
+            )
+        if guard and ("3010" not in guard.group(1) or " /norestart " in line):
             checked += 1
         else:
             unchecked.append(line.strip())
@@ -1840,3 +1848,15 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
     ]
     assert checked == 7
+
+
+def test_the_uninstall_step_fails_on_a_surviving_install_directory():
+    """The step used to print what stayed and pass."""
+    name = "- name: Verify uninstall removed the service and the install directory"
+    step = _read(WINDOWS_WORKFLOW).split(name)[1].split("\n      - name: ")[0]
+    assert re.search(
+        r'\$installDir = Join-Path \$env:ProgramFiles "fivenines-agent"\n'
+        r"\s*if \(Test-Path -LiteralPath \$installDir\) \{\n"
+        r"[^}]*\n\s*throw ",
+        step,
+    )

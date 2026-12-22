@@ -2953,7 +2953,7 @@ jobs:
       - name: Uninstall MSI silently
         shell: pwsh
         run: |
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall.log" -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall.log" -Wait -PassThru
           Write-Host "msiexec /x exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x failed: $($p.ExitCode)" }
 
@@ -3109,7 +3109,7 @@ jobs:
           if ($after.Description -ne $kept.Description) { throw "the reinstall retagged a member server's account: '$($after.Description)'" }
           if (-not $after.PasswordLastSet -or $after.PasswordLastSet -le $kept.PasswordLastSet) { throw "the password was not rotated" }
           Write-Host "Reinstalled over the kept account: rotated, same SID and tag, service Running."
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-rotate.log" -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall-rotate.log" -Wait -PassThru
           Write-Host "msiexec /x (uninstall-rotate.log) exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-rotate.log) failed: $($p.ExitCode)" }
 
@@ -3127,7 +3127,7 @@ jobs:
           Write-Host "Reinstalled as $sid with the operator's password, granted once, service Running."
 
           # 3. The uninstall script.
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall2.log" -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall2.log" -Wait -PassThru
           Write-Host "msiexec /x (uninstall2.log) exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall2.log) failed: $($p.ExitCode)" }
           & .\fivenines_uninstall.ps1 -LogFile uninstall-script.log
@@ -3312,7 +3312,7 @@ jobs:
             foreach ($p in $newTokens) {
               if (($p.privileges -join ",") -ne "SeChangeNotifyPrivilege (enabled)") { throw "after the upgrade from v$v, $($p.name) runs with $($p.privileges -join ', ')" }
             }
-            $p = Start-Process msiexec -ArgumentList "/x fivenines-agent-next.msi /qn /l*v uninstall-upgrade-$v.log" -Wait -PassThru
+            $p = Start-Process msiexec -ArgumentList "/x fivenines-agent-next.msi /qn /norestart /l*v uninstall-upgrade-$v.log" -Wait -PassThru
             Write-Host "msiexec /x (uninstall-upgrade-$v.log) exit code: $($p.ExitCode)"
             if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-upgrade-$v.log) failed: $($p.ExitCode)" }
           }
@@ -3421,7 +3421,7 @@ jobs:
           if ((Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId -ne $first -or $stops.Count -ne 0) {
             throw "the downgraded agent did not keep running on one process"
           }
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-downgrade.log" -Wait -PassThru
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall-downgrade.log" -Wait -PassThru
           Write-Host "msiexec /x (uninstall-downgrade.log) exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-downgrade.log) failed: $($p.ExitCode)" }
           if (@(Get-Products).Count -ne 0) { throw "the downgraded agent did not uninstall" }
