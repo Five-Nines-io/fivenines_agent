@@ -1866,7 +1866,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         "if (@(Get-Products).Count -gt 0) "
         '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
     ]
-    assert checked == 7
+    assert checked == 10
 
 
 def test_the_uninstall_step_fails_on_a_surviving_install_directory():
