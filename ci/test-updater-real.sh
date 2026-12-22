@@ -186,7 +186,7 @@ make_release() {
     cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     mr_dir="$MIRROR/$2"
     mkdir -p "$mr_dir"
-    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    (cd "$mr_tree" && tar -cf "$mr_dir/$BIN.tar" "$BIN" && gzip -1 "$mr_dir/$BIN.tar")
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
     for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
@@ -241,7 +241,7 @@ wait_for() {
         if eval "$2"; then
             return 0
         fi
-        sleep 5
+        sleep 1
     done
     return 1
 }

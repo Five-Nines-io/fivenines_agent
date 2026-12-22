@@ -162,10 +162,18 @@ fi
 # FIVENINES_AGENT_SHA256. The pin is what makes the scripts run their real
 # verification path here: without it they take the "this source publishes no
 # checksum" branch and check nothing, so every distro in the matrix would
-# silently skip verification. gzip output is not guaranteed byte-stable, so
-# the digest is recomputed on every rebuild.
+# silently skip verification. The agent tree is mounted read-only, so it is
+# compressed once and copied into place each time (compressing it for each of
+# the 14 calls took about half of this script's run); the digest is taken from
+# the copy the scripts read.
+TARBALL_MASTER="$(mktemp -d)/${BINARY_NAME}.tar.gz"
 make_tarball() {
-  ( cd "$AGENT_DIR" && tar -czf "$TARBALL_PATH" "${BINARY_NAME}/" )
+  if [ ! -f "$TARBALL_MASTER" ]; then
+    ( cd "$AGENT_DIR" && tar -czf "$TARBALL_MASTER.part" "${BINARY_NAME}/" ) &&
+      mv "$TARBALL_MASTER.part" "$TARBALL_MASTER"
+  fi
+  rm -f "$TARBALL_PATH"
+  cp "$TARBALL_MASTER" "$TARBALL_PATH"
   FIVENINES_AGENT_SHA256=$(test_sha256 "$TARBALL_PATH")
   export FIVENINES_AGENT_SHA256
 }
