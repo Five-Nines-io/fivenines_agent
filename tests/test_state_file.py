@@ -11,7 +11,13 @@ from unittest.mock import patch
 
 import pytest
 
-from fivenines_agent import dpkg_events, machine_id, state_file, sudo_refusals
+from fivenines_agent import (
+    dnf_events,
+    dpkg_events,
+    machine_id,
+    state_file,
+    sudo_refusals,
+)
 from fivenines_agent.docker_image_inventory import ImageInventoryCoordinator
 from fivenines_agent.log_capture import CaptureCoordinator
 from tests.test_synchronizer_security_scan import make_synchronizer
@@ -121,6 +127,7 @@ def test_every_writer_survives_a_refused_fchmod(tmp_path, monkeypatch):
         capture._persist("cap-1")
         images._persist()
         dpkg_events.save_cursor(str(tmp_path / "dpkg_log_cursor"), {"a": 1})
+        dnf_events.save_cursor(str(tmp_path / "dnf_events_cursor"), {"b": 2})
         with patch.object(sudo_refusals, "config_dir", return_value=str(tmp_path)):
             with patch.object(sudo_refusals, "dry_run", return_value=False):
                 sudo_refusals._save_state({("wg",): ("fp", 1.0, "refused")})
@@ -130,11 +137,13 @@ def test_every_writer_survives_a_refused_fchmod(tmp_path, monkeypatch):
     assert (tmp_path / "last_capture_id").read_text() == "cap-1"
     assert (tmp_path / "image_inventory_done").read_text() == "sha256:abc"
     assert (tmp_path / "dpkg_log_cursor").read_text() == '{"a": 1}'
+    assert (tmp_path / "dnf_events_cursor").read_text() == '{"b": 2}'
     assert (tmp_path / "sudo_refusals").exists()
     assert (tmp_path / "MACHINE_ID").read_text() == "id"
     assert sorted(os.listdir(tmp_path)) == [
         "MACHINE_ID",
         "TOKEN",
+        "dnf_events_cursor",
         "dpkg_log_cursor",
         "image_inventory_done",
         "last_capture_id",
@@ -161,6 +170,7 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
     CaptureCoordinator(str(tmp_path / "last_capture_id"))._persist("cap-1")
     ImageInventoryCoordinator(str(tmp_path / "image_inventory_done"))._persist()
     dpkg_events.save_cursor(str(tmp_path / "dpkg_log_cursor"), {"a": 1})
+    dnf_events.save_cursor(str(tmp_path / "dnf_events_cursor"), {"b": 2})
     with patch.object(sudo_refusals, "config_dir", return_value=str(tmp_path)):
         with patch.object(sudo_refusals, "dry_run", return_value=False):
             sudo_refusals._save_state({})
@@ -170,6 +180,7 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
         r"\.last_capture_id\.fivenines-tmp\.[a-z0-9_]{8}",
         r"image_inventory_done\.tmp",
         r"dpkg_log_cursor\.tmp",
+        r"dnf_events_cursor\.tmp",
         r"sudo_refusals\.[a-z0-9_]{8}",
         r"\.MACHINE_ID\.fivenines-tmp\.[a-z0-9_]{8}",
     ]
@@ -251,7 +262,8 @@ def test_the_file_is_owner_only(tmp_path, temp_name):
 # of another mode) is replaced, never written through; fails_when=the
 # fixed temp file is opened without O_EXCL (a link followed, a 0644 file
 # kept); why_new=the fixed names image_inventory_done.tmp and
-# dpkg_log_cursor.tmp; seam=none; no_claim=Windows links.
+# dpkg_log_cursor.tmp (dnf_events_cursor.tmp too); seam=none; no_claim=Windows
+# links.
 @posix_only
 def test_a_leftover_fixed_temp_file_is_never_followed(tmp_path):
     target = tmp_path / "elsewhere"

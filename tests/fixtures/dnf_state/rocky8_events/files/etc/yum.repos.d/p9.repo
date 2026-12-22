@@ -1,0 +1,5 @@
+[p9]
+name=p9 probe
+baseurl=file:///srv/p9-repo/
+enabled=1
+gpgcheck=0

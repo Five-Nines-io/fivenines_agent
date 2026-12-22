@@ -298,10 +298,17 @@ def _identities(log_path):
 
 def open_logs(log_path):
     """The log's files, opened, oldest first ([] when there is none)."""
-    directory = os.path.dirname(log_path)
+    return open_files(os.path.dirname(log_path), _names(log_path) or [])
+
+
+def open_files(directory, names):
+    """Each (name, compressed) of names in directory, opened in that order:
+    regular files only, never blocking on a FIFO, a plain one over
+    LOG_MAX_BYTES refused by its size; a name gone since the listing is
+    left out (the identity check after the read sees it)."""
     logs = []
     try:
-        for name, compressed in _names(log_path) or []:
+        for name, compressed in names:
             path = os.path.join(directory, name)
             try:
                 # O_NONBLOCK: open() on a FIFO would wait for a writer.

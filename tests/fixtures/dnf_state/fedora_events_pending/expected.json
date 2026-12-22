@@ -1,0 +1,2349 @@
+{
+ "basearch": "x86_64",
+ "checks": {
+  "age_s": null,
+  "enabled": false,
+  "run_id": null
+ },
+ "dnf_version": 5,
+ "excluded": [],
+ "hash": "80f1ed06801f5c13606185c60b65107b4753c7ade31b769c045629e337598b60",
+ "manager": "dnf",
+ "os": {
+  "id": "fedora",
+  "version_id": "45"
+ },
+ "package_events": [
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "28d11b0afcb1760af819cc915d619c2f1dfd463013047104c62d86d8a96334b5",
+   "name": "util-linux",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "2.42.4-1.fc45",
+   "transaction": "2026-12-21T19:44:02Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "fe2f196c90f8082bcbad3a2767944215fda6a37a3d476df50d5041c700dd9249",
+   "name": "libfdisk",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "2.42.4-1.fc45",
+   "transaction": "2026-12-21T19:44:02Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "21c5c4753b722160f2e4bb746cc586777ec748bc176753f1a63bf6fc76c14819",
+   "name": "liblastlog2",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "2.42.4-1.fc45",
+   "transaction": "2026-12-21T19:44:02Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "f6346bba7247f54826326a31462445c5d0b2684cf34737711f2943a2aa4ff4e6",
+   "name": "procps-ng",
+   "time": "2026-12-21T19:44:02Z",
+   "to": "4.0.6-2.fc45",
+   "transaction": "2026-12-21T19:44:02Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "13518bdb266d5832eaad798525a57f4729fd9838d75a23987a9d15e686848ad2",
+   "name": "python3-pip",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "26.1.2-5.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "ffcad0b4ae26e3b9afc9f7147fb8782c90b7cb82d9d97e23b5d2441de0fd7194",
+   "name": "python3",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "3.15.3-1.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "33604f6ba6ea47390ae869cb07cc8a042b82f950d721bc775c8b146b9641f0ff",
+   "name": "python3-libs",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "3.15.3-1.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "c825061b850948c5d204130fb705f43b1fe864c7d3dc4f09c59d272e4073bfa5",
+   "name": "mpdecimal",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "4.0.1-4.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "565baced2a89531b91419bd45bf70395fb48356c88d499248309172e44e07053",
+   "name": "python-pip-wheel",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "26.1.2-5.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "dcac095461ffdec849d1f3b5d2bc0d2c65de4058fef78b93c48ab18e885d09ab",
+   "name": "expat",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "2.11.0-1.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "cd0a32164f95148627f81249ab23da9cca63ee3fa076f3292c3a97b87bed81e3",
+   "name": "python-unversioned-command",
+   "time": "2026-12-21T19:44:04Z",
+   "to": "3.15.3-1.fc45",
+   "transaction": "2026-12-21T19:44:04Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "f511ab5cc0027a887e2c53395810b367f9a756f0cbd0731aa9f26d558c9a22df",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "b0a0604fe7a7d5e3bf057ab9292d960b0b975c8b6c5cd6ee110a45f2e92063fe",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "bade32c1ca400ba4afaa1f4b3ff7f87c64a4f0d4943f0575a2e529200a253f35",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "3:1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "c511c8d9b756523fb0062e90e6dc574ebe181fed122d42d554849e7a5989219b",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:06Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:06Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "x86_64",
+   "from": "1.0-1",
+   "key": "765ecd59866fc4ac82640e9eb9d2f097156289635635fbf9730387131ae4437b",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "3:1.0-1",
+   "key": "a437c110416c9704b4c71f5c81adc1d2037e270ebc685b7bac2b16a906574e8c",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "3:2.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "db7ce78f0bc8fbcac91bf7de2572875d545141c734d25e5d8633b759239be8bc",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "3.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "downgrade",
+   "arch": "noarch",
+   "from": "3.0-1",
+   "key": "63c1bcd1fe70d2d0fab240e3c12cd9fa57812b07de9ca2b2af8b7099c7cd533d",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:07Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:07Z"
+  },
+  {
+   "action": "reinstall",
+   "arch": "noarch",
+   "from": "2.0-1",
+   "key": "5d8900484ca3e50f4e54fafc45774668f4b92b1d618642f8b793cb21e61adc6a",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "84b7857a20bec0feb8e33f5f28ebd7cb3114f8bbafed09c023b9e22c129123b7",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:08Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "b22e49aa3cdafd22f0cc0f560bee6f24e05f94e6e8cef9b56c2ad859b49549ac",
+   "name": "p9-new",
+   "time": "2026-12-21T19:44:08Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "72cba8d535ecc67709d205678133ec0ed41c5d24a4cb4682ba918d8666053557",
+   "name": "p9-old",
+   "time": "2026-12-21T19:44:08Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:08Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "bf90a2a94b649b6530edf861454bf89cbe8650988b753dd2cbe846515689ac6e",
+   "name": "p9-tz",
+   "time": "2026-12-21T19:44:09Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:09Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "3b429a1a5a21aae75ba0117eff064aee7db1a4e410b7f3359cf7978517cee4e4",
+   "name": "p9-ok",
+   "time": "2026-12-21T19:44:10Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:10Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "68db9c52afb5f9a3d3dd351a9c3bd09c45890313340963755feb6bb3528a8ec3",
+   "name": "p9-post",
+   "time": "2026-12-21T19:44:10Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:10Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "6251a97e3d4f699b71ef7c59fb8c5f6b8158f28a63604513d5a72939dd298bdf",
+   "name": "p9-slow",
+   "time": "2026-12-21T19:44:11Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:11Z"
+  }
+ ],
+ "periodic": null,
+ "policy": {
+  "complete": true,
+  "hash": "03d480073668f6c986322b02fc6e67d08c342aadfc4d41c4f519cdc0c1c9c25f",
+  "rows": [
+   {
+    "arch": "x86_64",
+    "candidate": "1.33-6.fc45",
+    "installed": "1.33-6.fc45",
+    "name": "alternatives",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.2.2-2.fc45",
+    "installed": "4.2.1-2.fc45",
+    "name": "audit-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.8.0-1.fc45",
+    "installed": "1.8.0-1.fc45",
+    "name": "authselect",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.8.0-1.fc45",
+    "installed": "1.8.0-1.fc45",
+    "name": "authselect-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.3.15-2.fc45",
+    "installed": "5.3.15-2.fc45",
+    "name": "bash",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.0.8-24.fc45",
+    "installed": "1.0.8-24.fc45",
+    "name": "bzip2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.0.8-24.fc45",
+    "installed": "1.0.8-24.fc45",
+    "name": "bzip2-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2026.2.94_v10.0.405-1.fc45",
+    "installed": "2026.2.92_v9.0.319-2.fc45",
+    "name": "ca-certificates",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "9.11-6.fc45",
+    "installed": "9.11-6.fc45",
+    "name": "coreutils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "9.11-6.fc45",
+    "installed": "9.11-6.fc45",
+    "name": "coreutils-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.10.3-2.fc45",
+    "installed": "2.10.3-2.fc45",
+    "name": "cracklib",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "20260713-2.gitc42da77.fc45",
+    "installed": "20260713-2.gitc42da77.fc45",
+    "name": "crypto-policies",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.21.0-13.fc45",
+    "installed": "8.21.0-8.fc45",
+    "name": "curl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.1.28-37.fc45",
+    "installed": "2.1.28-37.fc45",
+    "name": "cyrus-sasl-lib",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.10.0-1.fc45",
+    "installed": "5.4.6.0-3.fc45",
+    "name": "dnf5",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.10.0-1.fc45",
+    "installed": "5.4.6.0-3.fc45",
+    "name": "dnf5-plugins",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.197-1.fc45",
+    "installed": "0.196-1.fc45",
+    "name": "elfutils-libelf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.197-1.fc45",
+    "installed": "0.196-1.fc45",
+    "name": "elfutils-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.11.0-1.fc45",
+    "installed": "2.11.0-1.fc45",
+    "name": "expat",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "45-1",
+    "installed": "45-1",
+    "name": "fedora-gpg-keys",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "45-14",
+    "installed": "45-14",
+    "name": "fedora-release-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "45-14",
+    "installed": "45-14",
+    "name": "fedora-release-container",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "45-14",
+    "installed": "45-14",
+    "name": "fedora-release-identity-container",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "45-1",
+    "installed": "45-1",
+    "name": "fedora-repos",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.48-3.fc45",
+    "installed": "5.48-3.fc45",
+    "name": "file-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.18-59.fc45",
+    "installed": "3.18-59.fc45",
+    "name": "filesystem",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:4.11.0-2.fc45",
+    "installed": "1:4.11.0-2.fc45",
+    "name": "findutils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.5.3-2.fc45",
+    "installed": "1.5.3-2.fc45",
+    "name": "fips-provider",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "12.1.0-3.fc45",
+    "installed": "12.1.0-3.fc45",
+    "name": "fmt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.1-1.fc45",
+    "installed": "5.4.1-1.fc45",
+    "name": "gawk",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:1.23-12.fc45",
+    "installed": "1:1.23-12.fc45",
+    "name": "gdbm",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:1.23-12.fc45",
+    "installed": "1:1.23-12.fc45",
+    "name": "gdbm-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.90.2-1.fc45",
+    "installed": "2.90.1-1.fc45",
+    "name": "glib2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.44-3.fc45",
+    "installed": "2.44-2.fc45",
+    "name": "glibc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.44-3.fc45",
+    "installed": "2.44-2.fc45",
+    "name": "glibc-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.44-3.fc45",
+    "installed": "2.44-2.fc45",
+    "name": "glibc-minimal-langpack",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:6.3.0-6.fc45",
+    "installed": "1:6.3.0-6.fc45",
+    "name": "gmp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "20241231-4.fc45",
+    "installed": "20241231-4.fc45",
+    "name": "gnulib-l10n",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2-dirmngr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2-gpg-agent",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2-gpgconf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2-keyboxd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.9-18.fc45",
+    "installed": "2.4.9-18.fc45",
+    "name": "gnupg2-verify",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.8.14-1.fc45",
+    "installed": "3.8.13-3.fc45",
+    "name": "gnutls",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.12-4.fc45",
+    "installed": "3.12-4.fc45",
+    "name": "grep",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.14-4.fc45",
+    "installed": "1.14-4.fc45",
+    "name": "gzip",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.7-1.fc45",
+    "installed": "1.6.2-12.fc45",
+    "name": "ima-evm-utils-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.18-9.fc45",
+    "installed": "0.18-9.fc45",
+    "name": "json-c",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.3-8.fc45",
+    "installed": "1.6.3-8.fc45",
+    "name": "keyutils-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.22.3-1.fc45",
+    "installed": "1.22.2-11.fc45",
+    "name": "krb5-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.4.0-2.fc45",
+    "installed": "2.4.0-2.fc45",
+    "name": "libacl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.8.9-2.fc45",
+    "installed": "3.8.9-2.fc45",
+    "name": "libarchive",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.7-6.fc45",
+    "installed": "2.5.7-6.fc45",
+    "name": "libassuan",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.6.0-2.fc45",
+    "installed": "2.6.0-2.fc45",
+    "name": "libattr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "libblkid",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.2.1-1.fc45",
+    "installed": "1.2.1-1.fc45",
+    "name": "libbrotli",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.78-2.fc45",
+    "installed": "2.78-2.fc45",
+    "name": "libcap",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.0-1.fc45",
+    "installed": "0.9.6-1.fc45",
+    "name": "libcap-ng",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.14.0-3.fc45",
+    "installed": "0.14.0-3.fc45",
+    "name": "libcbor",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.47.4-2.fc45",
+    "installed": "1.47.4-2.fc45",
+    "name": "libcom_err",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.21.0-13.fc45",
+    "installed": "8.21.0-8.fc45",
+    "name": "libcurl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.10.0-1.fc45",
+    "installed": "5.4.6.0-3.fc45",
+    "name": "libdnf5",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.4.10.0-1.fc45",
+    "installed": "5.4.6.0-3.fc45",
+    "name": "libdnf5-cli",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.7.9-4.fc45",
+    "installed": "0.7.9-4.fc45",
+    "name": "libeconf",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.1.13-1.fc45",
+    "installed": "2.1.13-1.fc45",
+    "name": "libevent",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "libfdisk",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.5.2-3.fc45",
+    "installed": "3.5.2-3.fc45",
+    "name": "libffi",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.17.0-6.fc45",
+    "installed": "1.17.0-6.fc45",
+    "name": "libfido2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.7-4.fc45",
+    "installed": "1.7-4.fc45",
+    "name": "libfsverity",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "16.2.1-3.fc45",
+    "installed": "16.2.1-3.fc45",
+    "name": "libgcc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.12.2-2.fc45",
+    "installed": "1.12.2-2.fc45",
+    "name": "libgcrypt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "16.2.1-3.fc45",
+    "installed": "16.2.1-3.fc45",
+    "name": "libgomp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.61-2.fc45",
+    "installed": "1.61-2.fc45",
+    "name": "libgpg-error",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.3.8-4.fc45",
+    "installed": "2.3.8-4.fc45",
+    "name": "libidn2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.8.0-3.fc45",
+    "installed": "1.8.0-3.fc45",
+    "name": "libksba",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "liblastlog2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.15.4-1.fc45",
+    "installed": "2.15.3-3.fc45",
+    "name": "libmodulemd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "libmount",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.69.0-6.fc45",
+    "installed": "1.69.0-6.fc45",
+    "name": "libnghttp2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.19.0-1.fc45",
+    "installed": "1.18.0-1.fc45",
+    "name": "libnghttp3",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.0.1-6.fc45",
+    "installed": "2.0.1-6.fc45",
+    "name": "libnsl2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.23.1-1.fc45",
+    "installed": "0.23.1-1.fc45",
+    "name": "libpsl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.4.5-18.fc45",
+    "installed": "1.4.5-18.fc45",
+    "name": "libpwquality",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.22.1-1.fc45",
+    "installed": "1.21.2-2.fc45",
+    "name": "librepo",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.11-5.fc45",
+    "installed": "3.11-5.fc45",
+    "name": "libselinux",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.11-4.fc45",
+    "installed": "3.11-4.fc45",
+    "name": "libsemanage",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.11-2.fc45",
+    "installed": "3.11-2.fc45",
+    "name": "libsepol",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "libsmartcols",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.7.41-1.fc45",
+    "installed": "0.7.41-1.fc45",
+    "name": "libsolv",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.12.2-1.fc45",
+    "installed": "0.12.2-1.fc45",
+    "name": "libssh",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "0.12.2-1.fc45",
+    "installed": "0.12.2-1.fc45",
+    "name": "libssh-config",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "16.2.1-3.fc45",
+    "installed": "16.2.1-3.fc45",
+    "name": "libstdc++",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.21.0-2.fc45",
+    "installed": "4.21.0-2.fc45",
+    "name": "libtasn1",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.3.8-0.rc1.fc45",
+    "installed": "1.3.8-0.fc45",
+    "name": "libtirpc",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.5.4-11.fc45",
+    "installed": "2.5.4-11.fc45",
+    "name": "libtool-ltdl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.1-12.fc45",
+    "installed": "1.1-12.fc45",
+    "name": "libunistring",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.0.30-2.fc45",
+    "installed": "1.0.30-2.fc45",
+    "name": "libusb1",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "libuuid",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.3.2-13.fc45",
+    "installed": "0.3.2-13.fc45",
+    "name": "libverto",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.5.2-4.fc45",
+    "installed": "4.5.2-4.fc45",
+    "name": "libxcrypt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.15.4-1.fc45",
+    "installed": "2.15.4-1.fc45",
+    "name": "libxml2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.2.5-19.fc45",
+    "installed": "0.2.5-19.fc45",
+    "name": "libyaml",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.0-1.fc45",
+    "installed": "1.5.7-6.fc45",
+    "name": "libzstd",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "5.5.1-2.fc45",
+    "installed": "5.5.1-2.fc45",
+    "name": "lua-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.10.0-5.fc45",
+    "installed": "1.10.0-5.fc45",
+    "name": "lz4-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.0.1-4.fc45",
+    "installed": "4.0.1-4.fc45",
+    "name": "mpdecimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.2.2-4.fc45",
+    "installed": "4.2.2-4.fc45",
+    "name": "mpfr",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "6.6-3.fc45",
+    "installed": "6.6-3.fc45",
+    "name": "ncurses-base",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.6-3.fc45",
+    "installed": "6.6-3.fc45",
+    "name": "ncurses-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.0-5.fc45",
+    "installed": "4.0-5.fc45",
+    "name": "nettle",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.22.1-3.fc45",
+    "installed": "1.22.1-3.fc45",
+    "name": "ngtcp2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.22.1-3.fc45",
+    "installed": "1.22.1-3.fc45",
+    "name": "ngtcp2-crypto-ossl",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.8-5.fc45",
+    "installed": "1.8-5.fc45",
+    "name": "npth",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.6.16-1.fc45",
+    "installed": "2.6.15-1.fc45",
+    "name": "openldap",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:4.0.4-1.fc45",
+    "installed": "1:4.0.3-1.fc45",
+    "name": "openssl-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.26.6-1.fc45",
+    "installed": "0.26.5-1.fc45",
+    "name": "p11-kit",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "0.26.6-1.fc45",
+    "installed": "0.26.5-1.fc45",
+    "name": "p11-kit-trust",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.0-1",
+    "installed": "2.0-1",
+    "name": "p9-arch",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "3:2.0-1",
+    "installed": "3:2.0-1",
+    "name": "p9-epoch",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "p9-new",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "p9-ok",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "p9-post",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2.0-1",
+    "installed": "1.0-1",
+    "name": "p9-slow",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "1.0-1",
+    "installed": "1.0-1",
+    "name": "p9-tz",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "3.0-1",
+    "installed": "2.0-1",
+    "name": "p9-up",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.7.2-4.fc45",
+    "installed": "1.7.2-4.fc45",
+    "name": "pam",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.7.2-4.fc45",
+    "installed": "1.7.2-4.fc45",
+    "name": "pam-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "10.49-1.fc45",
+    "installed": "10.47-1.fc45.2",
+    "name": "pcre2",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "10.49-1.fc45",
+    "installed": "10.47-1.fc45.2",
+    "name": "pcre2-syntax",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.19-11.fc45",
+    "installed": "1.19-11.fc45",
+    "name": "popt",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.0.6-2.fc45",
+    "installed": "4.0.6-2.fc45",
+    "name": "procps-ng",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "20261213-1.fc45",
+    "installed": "20260624-2.fc45",
+    "name": "publicsuffix-list-dafsa",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "26.1.2-5.fc45",
+    "installed": "26.1.2-5.fc45",
+    "name": "python-pip-wheel",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "3.15.3-1.fc45",
+    "installed": "3.15.3-1.fc45",
+    "name": "python-unversioned-command",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.15.3-1.fc45",
+    "installed": "3.15.3-1.fc45",
+    "name": "python3",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.15.3-1.fc45",
+    "installed": "3.15.3-1.fc45",
+    "name": "python3-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "26.1.2-5.fc45",
+    "installed": "26.1.2-5.fc45",
+    "name": "python3-pip",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "8.3-6.fc45",
+    "installed": "8.3-6.fc45",
+    "name": "readline",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "102-4.fc45",
+    "installed": "102-3.fc45",
+    "name": "redhat-systemd-presets",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "102-4.fc45",
+    "installed": "102-3.fc45",
+    "name": "redhat-systemd-presets-common",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "9.0-8.fc45",
+    "installed": "9.0-8.fc45",
+    "name": "rootfiles",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.1.0-1.fc45",
+    "installed": "6.1.0-1.fc45",
+    "name": "rpm",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.1.0-1.fc45",
+    "installed": "6.1.0-1.fc45",
+    "name": "rpm-build-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.1.0-1.fc45",
+    "installed": "6.1.0-1.fc45",
+    "name": "rpm-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.10.3-2.fc45",
+    "installed": "1.10.3-1.fc45",
+    "name": "rpm-sequoia",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "6.1.0-1.fc45",
+    "installed": "6.1.0-1.fc45",
+    "name": "rpm-sign-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.3.1-3.fc45",
+    "installed": "2.3.1-3.fc45",
+    "name": "sdbus-cpp",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.10-2.fc45",
+    "installed": "4.10-2.fc45",
+    "name": "sed",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2.15.1-2.fc45",
+    "installed": "2.15.1-2.fc45",
+    "name": "setup",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:4.20.5-1.fc45",
+    "installed": "2:4.20.0-2.fc45",
+    "name": "shadow-utils",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "3.54.1-2.fc45",
+    "installed": "3.53.4-1.fc45",
+    "name": "sqlite-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.9.17-19.p2.fc45",
+    "installed": "1.9.17-18.p2.fc45",
+    "name": "sudo",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "262.2-1.fc45",
+    "installed": "262.1-1.fc45",
+    "name": "systemd-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "262.2-1.fc45",
+    "installed": "262.1-1.fc45",
+    "name": "systemd-standalone-sysusers",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:1.35-10.fc45",
+    "installed": "2:1.35-10.fc45",
+    "name": "tar",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "4.2.3-1.fc45",
+    "installed": "4.2.0-1.fc45",
+    "name": "tpm2-tss",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2026f-1.fc45",
+    "installed": "2026e-1.fc45",
+    "name": "tzdata",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "util-linux",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.42.4-1.fc45",
+    "installed": "2.42.4-1.fc45",
+    "name": "util-linux-core",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "noarch",
+    "candidate": "2:9.2.1514-1.fc45",
+    "installed": "2:9.2.1202-1.fc45",
+    "name": "vim-data",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2:9.2.1514-1.fc45",
+    "installed": "2:9.2.1202-1.fc45",
+    "name": "vim-minimal",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:5.8.3-2.fc45",
+    "installed": "1:5.8.3-2.fc45",
+    "name": "xz",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1:5.8.3-2.fc45",
+    "installed": "1:5.8.3-2.fc45",
+    "name": "xz-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.5.5-1.fc45",
+    "installed": "1.5.5-1.fc45",
+    "name": "zchunk-libs",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "2.3.3-6.fc45",
+    "installed": "2.3.3-6.fc45",
+    "name": "zlib-ng-compat",
+    "no_repository": false,
+    "versions": []
+   },
+   {
+    "arch": "x86_64",
+    "candidate": "1.6.0-1.fc45",
+    "installed": "1.5.7-6.fc45",
+    "name": "zstd",
+    "no_repository": false,
+    "versions": []
+   }
+  ],
+  "truncated": false
+ },
+ "reboot": {
+  "container": "docker",
+  "kernel": null,
+  "pkgs": [],
+  "required": false,
+  "since_age_s": null
+ },
+ "repo_errors": [],
+ "repositories": [
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 140,
+   "date": "2026-10-28T20:17:49Z",
+   "has_metadata": true,
+   "host": "mirrors.fedoraproject.org",
+   "id": "fedora",
+   "key": "a460924d25584979273da8f0af253a13ee3c375d09e82e2799cecdebc6f722c3",
+   "loaded": true,
+   "metadata_expire_s": 604800,
+   "name": "Fedora 45 - x86_64",
+   "release_package": "fedora-repos",
+   "releasever": "45",
+   "scheme": "https",
+   "url_kind": "metalink"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 141,
+   "date": "2026-03-24T10:56:00Z",
+   "has_metadata": true,
+   "host": "mirrors.fedoraproject.org",
+   "id": "fedora-cisco-openh264",
+   "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
+   "loaded": true,
+   "metadata_expire_s": 1209600,
+   "name": "Fedora 45 openh264 (From Cisco) - x86_64",
+   "release_package": "fedora-repos",
+   "releasever": "45",
+   "scheme": "https",
+   "url_kind": "metalink"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 132,
+   "date": "2026-12-21T19:43:40Z",
+   "has_metadata": true,
+   "host": null,
+   "id": "p9",
+   "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "p9 probe",
+   "release_package": null,
+   "releasever": "45",
+   "scheme": "file",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 140,
+   "date": "2026-12-21T01:02:58Z",
+   "has_metadata": true,
+   "host": "mirrors.fedoraproject.org",
+   "id": "updates",
+   "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+   "loaded": true,
+   "metadata_expire_s": 21600,
+   "name": "Fedora 45 - x86_64 - Updates",
+   "release_package": "fedora-repos",
+   "releasever": "45",
+   "scheme": "https",
+   "url_kind": "metalink"
+  }
+ ],
+ "status": "ok",
+ "truncated": {
+  "excluded": false,
+  "package_events": false,
+  "reboot_pkgs": false,
+  "repo_errors": false,
+  "repositories": false
+ },
+ "tz": "Etc/UTC",
+ "upgrade": {
+  "complete": true,
+  "excluded": [],
+  "hash": "4c63b9aea6f0beb99766050c8617bad641b71b099adbfc6c2286785723e95f57",
+  "install": [
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-a29b1d3d00",
+      "severity": "Low",
+      "type": "bugfix"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.2.1-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "audit-libs",
+    "to": "4.2.2-2.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-b8e4fc4239",
+      "severity": null,
+      "type": "bugfix"
+     }
+    ],
+    "arch": "noarch",
+    "from": "2026.2.92_v9.0.319-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "ca-certificates",
+    "to": "2026.2.94_v10.0.405-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-37b304a832",
+      "severity": "Low",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "8.21.0-8.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "curl",
+    "to": "8.21.0-13.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-cc8188283e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "5.4.6.0-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "dnf5",
+    "to": "5.4.10.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-cc8188283e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "5.4.6.0-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "dnf5-plugins",
+    "to": "5.4.10.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-eb674199d1",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "0.196-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "elfutils-libelf",
+    "to": "0.197-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-eb674199d1",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "0.196-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "elfutils-libs",
+    "to": "0.197-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-e8cc934aae",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.90.1-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "glib2",
+    "to": "2.90.2-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-831899478b",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.44-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "glibc",
+    "to": "2.44-3.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-831899478b",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.44-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "glibc-common",
+    "to": "2.44-3.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-831899478b",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.44-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "glibc-minimal-langpack",
+    "to": "2.44-3.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-ae936f0b8e",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "3.8.13-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "gnutls",
+    "to": "3.8.14-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-a0fdc350bf",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.6.2-12.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "ima-evm-utils-libs",
+    "to": "1.7-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-8226b937ab",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.22.2-11.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "krb5-libs",
+    "to": "1.22.3-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-e4ded01d28",
+      "severity": "Low",
+      "type": "bugfix"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "0.9.6-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libcap-ng",
+    "to": "1.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-37b304a832",
+      "severity": "Low",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "8.21.0-8.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libcurl",
+    "to": "8.21.0-13.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-cc8188283e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "5.4.6.0-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libdnf5",
+    "to": "5.4.10.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-cc8188283e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "5.4.6.0-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libdnf5-cli",
+    "to": "5.4.10.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-946f33e2c8",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.15.3-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libmodulemd",
+    "to": "2.15.4-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-4f4a3e345c",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.18.0-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libnghttp3",
+    "to": "1.19.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-5173d29313",
+      "severity": null,
+      "type": "bugfix"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.21.2-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "librepo",
+    "to": "1.22.1-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-136e2f18de",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.3.8-0.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libtirpc",
+    "to": "1.3.8-0.rc1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-679c43d99e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.5.7-6.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "libzstd",
+    "to": "1.6.0-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-e8c7b8b794",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2.6.15-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "openldap",
+    "to": "2.6.16-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-61d65ce769",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1:4.0.3-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "openssl-libs",
+    "to": "1:4.0.4-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-6c94f2c915",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "0.26.5-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "p11-kit",
+    "to": "0.26.6-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-6c94f2c915",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "0.26.5-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "p11-kit-trust",
+    "to": "0.26.6-1.fc45"
+   },
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "1.0-1",
+    "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+    "name": "p9-slow",
+    "to": "2.0-1"
+   },
+   {
+    "advisories": [],
+    "arch": "noarch",
+    "from": "2.0-1",
+    "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+    "name": "p9-up",
+    "to": "3.0-1"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-3dc7e56d1e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "10.47-1.fc45.2",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "pcre2",
+    "to": "10.49-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-3dc7e56d1e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "noarch",
+    "from": "10.47-1.fc45.2",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "pcre2-syntax",
+    "to": "10.49-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-a29a1fa0ae",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "noarch",
+    "from": "20260624-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "publicsuffix-list-dafsa",
+    "to": "20261213-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-461d7012f3",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "noarch",
+    "from": "102-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "redhat-systemd-presets",
+    "to": "102-4.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-461d7012f3",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "noarch",
+    "from": "102-3.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "redhat-systemd-presets-common",
+    "to": "102-4.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-47958caa3e",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.10.3-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "rpm-sequoia",
+    "to": "1.10.3-2.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-a14ab01c47",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2:4.20.0-2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "shadow-utils",
+    "to": "2:4.20.5-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-4a1f77f0d2",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "3.53.4-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "sqlite-libs",
+    "to": "3.54.1-2.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-aa6a1888c9",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.9.17-18.p2.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "sudo",
+    "to": "1.9.17-19.p2.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-0340e84915",
+      "severity": null,
+      "type": "bugfix"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "262.1-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "systemd-libs",
+    "to": "262.2-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-0340e84915",
+      "severity": null,
+      "type": "bugfix"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "262.1-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "systemd-standalone-sysusers",
+    "to": "262.2-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-a1f5e7d867",
+      "severity": "Moderate",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "4.2.0-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "tpm2-tss",
+    "to": "4.2.3-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-b01c01326d",
+      "severity": null,
+      "type": "unspecified"
+     }
+    ],
+    "arch": "noarch",
+    "from": "2026e-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "tzdata",
+    "to": "2026f-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-c115d8c462",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "noarch",
+    "from": "2:9.2.1202-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "vim-data",
+    "to": "2:9.2.1514-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-c115d8c462",
+      "severity": null,
+      "type": "enhancement"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "2:9.2.1202-1.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "vim-minimal",
+    "to": "2:9.2.1514-1.fc45"
+   },
+   {
+    "advisories": [
+     {
+      "id": "FEDORA-2026-679c43d99e",
+      "severity": "Important",
+      "type": "security"
+     }
+    ],
+    "arch": "x86_64",
+    "from": "1.5.7-6.fc45",
+    "key": "903892e02d445759b0406a4e7908f413590012ddcce67564927768ee8e839062",
+    "name": "zstd",
+    "to": "1.6.0-1.fc45"
+   }
+  ],
+  "truncated": {
+   "advisories": false,
+   "excluded": false,
+   "install": false
+  }
+ }
+}

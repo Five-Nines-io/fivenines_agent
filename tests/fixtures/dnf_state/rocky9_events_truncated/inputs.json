@@ -1,0 +1,5 @@
+{
+ "about": "SYNTHETIC, derived from rocky9_events: MAX_EVENTS lowered to 10 for the read (`events_max`), the cap the agent applies at 5,000 events or 1,500,000 bytes. The oldest 10 events are sent, truncated.package_events is true, and the cursor stops after the tenth: the next read, 10 minutes later, resumes there.",
+ "base": "rocky9_events",
+ "events_max": 10
+}

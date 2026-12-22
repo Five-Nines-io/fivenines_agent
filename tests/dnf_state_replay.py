@@ -8,7 +8,11 @@ The recordings come from the probe branch probe/DNF.3-replay (deleted after
 its output was committed): each image set up as root (a refresh, a repository
 answering 404 and one whose host does not resolve, refreshed twice, one never
 fetched, an id defined twice, an exclude), then every command of the read run
-as user fivenines and every file it opens copied with its mtime."""
+as user fivenines and every file it opens copied with its mtime.
+
+A step 3 scenario (DNF.7, `events` true) reads the package events too, with
+no cursor (the first read) unless it carries `events_cursor`, written to a
+cursor file under the root; `events_max` lowers MAX_EVENTS for its read."""
 
 import json
 import os
@@ -16,7 +20,7 @@ import subprocess
 from contextlib import contextmanager
 from unittest import mock
 
-from fivenines_agent import apt_state, dnf_state
+from fivenines_agent import apt_state, dnf_events, dnf_state, package_state
 
 FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "dnf_state")
 CONTRACT_PATH = os.path.join(
@@ -136,8 +140,9 @@ def fake_fetch(scenario_dir, inputs):
 
 
 @contextmanager
-def replayed(name, root, seen=None):
-    """Patch the reader's boundaries for scenario name; yields its inputs."""
+def replayed(name, root, seen=None, opened=None):
+    """Patch the reader's boundaries for scenario name; yields its inputs.
+    opened: a list each host path the reader asks for is appended to."""
     scenario_dir = os.path.join(FIXTURE_DIR, name)
     inputs = load_inputs(name)
     materialize(root, scenario_dir, inputs)
@@ -163,16 +168,46 @@ def replayed(name, root, seen=None):
         dnf_state,
         "BODY_BUDGET_BYTES",
         inputs.get("budget", dnf_state.BODY_BUDGET_BYTES),
+    ), mock.patch.object(
+        dnf_events, "MAX_EVENTS", inputs.get("events_max", dnf_events.MAX_EVENTS)
+    ), mock.patch.object(
+        apt_state, "_path", _recording(apt_state._path, opened)
     ):
         yield inputs
 
 
-def collect(name, root, seen=None):
-    """The payload the reader builds for scenario name."""
-    with replayed(name, root, seen) as inputs:
+def _recording(path, opened):
+    if opened is None:
+        return path
+
+    def recorded(host_path):
+        opened.append(host_path)
+        return path(host_path)
+
+    return recorded
+
+
+def events_reader(inputs, root):
+    """The step 3 reader of a scenario (None without `events`)."""
+    if not inputs.get("events"):
+        return None
+    cursor_path = None
+    if "events_cursor" in inputs:
+        cursor_path = os.path.join(str(root), "cfg", dnf_events.CURSOR_FILE)
+        os.makedirs(os.path.dirname(cursor_path), exist_ok=True)
+        dnf_events.save_cursor(cursor_path, inputs["events_cursor"])
+    return package_state.events_log(inputs["version"], cursor_path)
+
+
+def collect(name, root, seen=None, opened=None, **override):
+    """The payload the reader builds for scenario name. override: `pending`
+    or `events` (a bool) in place of the scenario's own."""
+    with replayed(name, root, seen, opened) as inputs:
+        inputs = dict(inputs, **override)
         return dnf_state.collect(
             dnf_state.RepositoryChecks(),
             inputs["version"],
             run_checks=inputs["checks_enabled"],
             pending=inputs.get("pending", False),
+            events=events_reader(inputs, root),
         )

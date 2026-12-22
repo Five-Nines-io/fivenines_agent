@@ -1,0 +1,12 @@
+{
+ "about": "SYNTHETIC, derived from fedora_events: the read starts from the cursor fedora_events' read left (`events_cursor`: id 14 acknowledged, the newest transaction). Nothing changed since: package_events is [], no `history info` runs.",
+ "base": "fedora_events",
+ "events_cursor": {
+  "dnf_version": 5,
+  "first_start_time": 1793515653,
+  "id": 14,
+  "sent": null,
+  "start_time": 1797882251,
+  "version": 1
+ }
+}

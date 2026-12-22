@@ -57,6 +57,8 @@ MANAGER = "dnf"
 COMMAND_TIMEOUT = 60
 COMMAND_GRACE = 2
 READ_BUDGET = 240
+# Step 3 (package_events): its own budget, after step 1's read (R7).
+EVENTS_BUDGET = 60
 
 MAX_REPOSITORIES = 64
 MAX_REPO_ERRORS = 64
@@ -359,6 +361,12 @@ def dnf_requested(config):
 requested = dnf_requested
 
 
+def events_requested(config):
+    """True when the server reads step 3's `package_events` (top-level
+    `dnf_events` key, G2): the history is read only then."""
+    return isinstance(config, dict) and bool(config.get("dnf_events"))
+
+
 def pending_requested(config):
     """True when the server reads step 2's sections (top-level `dnf_pending`
     key, G1): `upgrade` and `policy` are read only then."""
@@ -368,9 +376,11 @@ def pending_requested(config):
 # --- Commands -----------------------------------------------------------------
 
 # A command abandoned at its deadline and still running: step 1's, and step
-# 2's apart, so a stalled step 2 command never holds back the step 1 read.
+# 2's and step 3's apart, so a stalled step 2 or step 3 command never holds
+# back the step 1 read.
 _stalled_command = None
 _stalled_pending = None
+_stalled_events = None
 
 
 class _Reader:
@@ -385,17 +395,22 @@ class _Reader:
         self.deadline = time.monotonic() + budget
         self.home = home
 
-    def run(self, argv, pending=False):
-        """(exit status, stdout, stderr). pending: a step 2 command, single
-        flight on its own slot."""
-        global _stalled_command, _stalled_pending
+    def run(self, argv, pending=False, events=False):
+        """(exit status, stdout, stderr). pending: a step 2 command, events:
+        a step 3 one, each single flight on its own slot."""
+        global _stalled_command, _stalled_pending, _stalled_events
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise DnfStateError("timeout")
-        stalled = _stalled_pending if pending else _stalled_command
+        if events:
+            stalled = _stalled_events
+        else:
+            stalled = _stalled_pending if pending else _stalled_command
         if stalled is not None and stalled.is_alive():
             raise DnfStateError("timeout")
-        if pending:
+        if events:
+            _stalled_events = None
+        elif pending:
             _stalled_pending = None
         else:
             _stalled_command = None
@@ -414,7 +429,9 @@ class _Reader:
                 name="dnf-state-command",
             )
         except WorkerTimeout as e:
-            if pending:
+            if events:
+                _stalled_events = e.worker
+            elif pending:
                 _stalled_pending = e.worker
             else:
                 _stalled_command = e.worker
@@ -3190,6 +3207,9 @@ class _State:
         self.unknown_stderr = False
         self.config = None
         self.packages = None
+        # The clock just before that rpm -qa ran (step 3 judges dnf5's Error
+        # transactions against it, F3).
+        self.packages_at = None
         self.owners = {}
         self.release = (None, None, None)
         self.container = None
@@ -3216,6 +3236,7 @@ def _read_once(reader, version, osr, config):
         state.config = _config_dnf4({r.id: r.file for r in state.repos})
         state.unread_files = _unread_repo_files(state.config)
     state.locked = _versionlock(version)
+    state.packages_at = _now()
     stdout = reader.optional(["rpm", "-qa", "--qf", RPM_QA_QF])
     state.packages = None if stdout is None else parse_rpm_qa(stdout)
     state.owners = _release_packages(reader, [r.file for r in _shown(state.repos)])
@@ -3324,16 +3345,42 @@ def naming(version):
     return {"manager": MANAGER, "dnf_version": version}
 
 
+def _read_events(events, reader, state):
+    """(package_events, truncated) of step 3's reader."""
+    # Lazy: dnf_events imports this module.
+    from fivenines_agent.dnf_events import Installed
+
+    step3 = _Reader(budget=EVENTS_BUDGET, home=reader.home)
+    return events.read(
+        _now(),
+        lambda argv: step3.run(argv, events=True),
+        Installed(state.packages, state.packages_at),
+        state.config.main,
+        # dnf.conf there but not read: where dnf 4 logs is unknown.
+        state.config.readable or _absent(_path(DNF4_CONF)),
+    )
+
+
 def collect(
-    checks, version, run_checks=None, check_budget=CHECK_RUN_BUDGET, pending=False
+    checks,
+    version,
+    run_checks=None,
+    check_budget=CHECK_RUN_BUDGET,
+    pending=False,
+    events=None,
 ):
     """One read: the full payload or {status: error, reason}, each naming its
     manager (E26); {status: unavailable, manager} for a dnf5 whose listing
     takes no --json. dnf5 runs with a private home for its user state, removed
     after the read. pending: step 2's `upgrade` and `policy` too (the
-    server's `dnf_pending`, G1); without it neither key is sent."""
+    server's `dnf_pending`, G1); without it neither key is sent. events:
+    step 3's reader (dnf_events, under the server's `dnf_events`, G2):
+    `package_events` and its `truncated` flag; without it neither key is
+    sent and the history is not read."""
     if version != 5:
-        return _collect(_Reader(), checks, version, run_checks, check_budget, pending)
+        return _collect(
+            _Reader(), checks, version, run_checks, check_budget, pending, events
+        )
     try:
         private = tempfile.TemporaryDirectory(
             prefix="fivenines-dnf5-", ignore_cleanup_errors=True
@@ -3344,11 +3391,19 @@ def collect(
         return {"status": "error", "reason": "command_failed", **naming(version)}
     with private as home:
         return _collect(
-            _Reader(home=home), checks, version, run_checks, check_budget, pending
+            _Reader(home=home),
+            checks,
+            version,
+            run_checks,
+            check_budget,
+            pending,
+            events,
         )
 
 
-def _collect(reader, checks, version, run_checks, check_budget, pending=False):
+def _collect(
+    reader, checks, version, run_checks, check_budget, pending=False, events=None
+):
     named = naming(version)
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
@@ -3377,6 +3432,13 @@ def _collect(reader, checks, version, run_checks, check_budget, pending=False):
         return {"status": "unavailable", "manager": MANAGER}
     except DnfStateError as e:
         return {"status": "error", "reason": e.reason, **named}
+
+    if events is not None:
+        # Step 3 after the consistent read and before the checks (R7), with
+        # its own budget and command slot: a failure is `package_events`
+        # null, never the read's error. dnf5's Error transactions are judged
+        # against step 1's rpm -qa (step 2 reads that one too).
+        package_events, events_cut = _read_events(events, reader, state)
 
     if run_checks:
         heads = [
@@ -3463,6 +3525,10 @@ def _collect(reader, checks, version, run_checks, check_budget, pending=False):
     if pending:
         payload["upgrade"] = state.pending.upgrade
         payload["policy"] = state.pending.policy
+    if events is not None:
+        # Outside fit_budget: the events keep their own 1,500,000 bytes.
+        payload["truncated"]["package_events"] = events_cut
+        payload["package_events"] = package_events
     payload = fit_budget(payload)
     if pending:
         # Each section with its own hash (apt's rule): the payload hash

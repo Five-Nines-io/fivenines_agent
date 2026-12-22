@@ -1,0 +1,209 @@
+Loaded plugins: builddep, changelog, config-manager, copr, debug, debuginfo-install, download, generate_completion_cache, groups-manager, needs-restarting, playground, repoclosure, repodiff, repograph, repomanage, reposync, system-upgrade
+DNF version: 4.14.0
+cachedir: /var/cache/dnf
+User-Agent: constructed: 'libdnf (CentOS Stream 9; generic; Linux.x86_64)'
+repo: using cache for: baseos
+baseos: using metadata from Tue Dec 15 15:13:42 2026.
+repo: using cache for: appstream
+appstream: using metadata from Tue Dec 15 15:16:39 2026.
+repo: using cache for: extras-common
+extras-common: using metadata from Tue Nov 10 11:45:53 2026.
+repo: using cache for: p9
+p9: using metadata from Mon Dec 21 19:43:40 2026.
+Last metadata expiration check: 0:02:09 ago on Mon Dec 21 19:44:06 2026.
+Repo-id            : appstream
+Repo-name          : CentOS Stream 9 - AppStream
+Repo-status        : enabled
+Repo-revision      : 9-stream
+Repo-distro-tags      : [cpe:/o:centos-stream:centos-stream:9]:  ,  , 9, C, O, S, S, a, e, e, m, n, r, t, t
+Repo-updated       : Tue Dec 15 15:16:39 2026
+Repo-pkgs          : 21224
+Repo-available-pkgs: 19889
+Repo-size          : 49 G
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-9-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 19:44:06 2026
+Repo-baseurl       : https://download.cf.centos.org/9-stream/AppStream/x86_64/os/ (28 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:06 2026)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : appstream-debuginfo
+Repo-name          : CentOS Stream 9 - AppStream - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : appstream-source
+Repo-name          : CentOS Stream 9 - AppStream - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-appstream-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos
+Repo-name          : CentOS Stream 9 - BaseOS
+Repo-status        : enabled
+Repo-revision      : 9-stream
+Repo-distro-tags      : [cpe:/o:centos-stream:centos-stream:9]:  ,  , 9, C, O, S, S, a, e, e, m, n, r, t, t
+Repo-updated       : Tue Dec 15 15:13:42 2026
+Repo-pkgs          : 4919
+Repo-available-pkgs: 4919
+Repo-size          : 7.8 G
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-9-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 19:44:05 2026
+Repo-baseurl       : https://download.cf.centos.org/9-stream/BaseOS/x86_64/os/ (28 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:05 2026)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos-debuginfo
+Repo-name          : CentOS Stream 9 - BaseOS - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : baseos-source
+Repo-name          : CentOS Stream 9 - BaseOS - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-baseos-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb
+Repo-name          : CentOS Stream 9 - CRB
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb-debuginfo
+Repo-name          : CentOS Stream 9 - CRB - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : crb-source
+Repo-name          : CentOS Stream 9 - CRB - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-crb-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos.repo
+
+Repo-id            : extras-common
+Repo-name          : CentOS Stream 9 - Extras packages
+Repo-status        : enabled
+Repo-revision      : 1794311153
+Repo-updated       : Tue Nov 10 11:45:53 2026
+Repo-pkgs          : 115
+Repo-available-pkgs: 115
+Repo-size          : 1.0 M
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-extras-sig-extras-common-9-stream&arch=x86_64&protocol=https,http
+  Updated          : Mon Dec 21 19:44:06 2026
+Repo-baseurl       : https://download.cf.centos.org/SIGs/9-stream/extras/x86_64/extras-common/ (30 more)
+Repo-expire        : 21600 second(s) (last: Mon Dec 21 19:44:06 2026)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : extras-common-source
+Repo-name          : CentOS Stream 9 - Extras packages - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-extras-sig-extras-common-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : highavailability
+Repo-name          : CentOS Stream 9 - HighAvailability
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : highavailability-debuginfo
+Repo-name          : CentOS Stream 9 - HighAvailability - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : highavailability-source
+Repo-name          : CentOS Stream 9 - HighAvailability - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-highavailability-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv
+Repo-name          : CentOS Stream 9 - NFV
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv-debuginfo
+Repo-name          : CentOS Stream 9 - NFV - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : nfv-source
+Repo-name          : CentOS Stream 9 - NFV - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-nfv-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : p9
+Repo-name          : p9 probe
+Repo-status        : enabled
+Repo-revision      : 1797882220
+Repo-updated       : Mon Dec 21 19:43:40 2026
+Repo-pkgs          : 21
+Repo-available-pkgs: 21
+Repo-size          : 122 k
+Repo-baseurl       : file:///srv/p9-repo/
+Repo-expire        : 172800 second(s) (last: Mon Dec 21 19:44:06 2026)
+Repo-filename      : /etc/yum.repos.d/p9.repo
+
+Repo-id            : resilientstorage
+Repo-name          : CentOS Stream 9 - ResilientStorage
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : resilientstorage-debuginfo
+Repo-name          : CentOS Stream 9 - ResilientStorage - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : resilientstorage-source
+Repo-name          : CentOS Stream 9 - ResilientStorage - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-resilientstorage-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt
+Repo-name          : CentOS Stream 9 - RT
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt-debuginfo
+Repo-name          : CentOS Stream 9 - RT - Debug
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-debug-9-stream&arch=x86_64&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+
+Repo-id            : rt-source
+Repo-name          : CentOS Stream 9 - RT - Source
+Repo-status        : disabled
+Repo-metalink      : https://mirrors.centos.org/metalink?repo=centos-rt-source-9-stream&arch=source&protocol=https,http
+Repo-expire        : 21600 second(s) (last: unknown)
+Repo-filename      : /etc/yum.repos.d/centos-addons.repo
+Total packages: 26279

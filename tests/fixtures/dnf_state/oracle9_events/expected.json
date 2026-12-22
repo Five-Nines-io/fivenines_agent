@@ -1,0 +1,329 @@
+{
+ "basearch": "x86_64",
+ "checks": {
+  "age_s": null,
+  "enabled": false,
+  "run_id": null
+ },
+ "dnf_version": 4,
+ "excluded": [],
+ "hash": "8873f9e2b434dfbe7274210ab7b2795501caff3de21043d3aeda239dd11f563b",
+ "manager": "dnf",
+ "os": {
+  "id": "ol",
+  "version_id": "9.9"
+ },
+ "package_events": [
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "3db882f7ff256e400aff3908ae6fb563a378953e13f8e4f05dd675edc5032a84",
+   "name": "libtirpc",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "1.3.3-9.el9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "18f0944764a9b98a1a3a76dba2a9dd9eb65fe8c2aaad172b5b9affafa803b059",
+   "name": "libnsl2",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "2.0.0-1.el9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "fe1080ea74b12a343e4949d028c9f551b455f2bbb5db2bd79824b12dcf6a74f0",
+   "name": "python3.12-pip-wheel",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "fca9e1b73e24b23dd5dc7f5d1f65a62ecc1e5c7f0856cfd5aabccdbf27ed5a01",
+   "name": "mpdecimal",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "2.5.1-3.el9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "11030d93385e5b087220352b9ece971b98d156870b272d551777889e31ab7fb0",
+   "name": "python3.12",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "3.12.16-2.0.1.el9_9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "29a666d1c492a2576207b45508d5bceff048df86899fcd75e3753577b65d5901",
+   "name": "python3.12-libs",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "3.12.16-2.0.1.el9_9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "48d2ad1d92e9de3e4eb0dbb13bf38def386e048fa651e12aa31178a1a5f8f26e",
+   "name": "python3.12-setuptools",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "68.2.2-5.el9_6",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "350f7484024de7996a50482844655ede41dc2549ed3b6ee4fae59e54b0a39541",
+   "name": "python3.12-pip",
+   "time": "2026-12-21T19:44:45Z",
+   "to": "23.2.1-5.el9",
+   "transaction": "2026-12-21T19:44:40Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "40432252243a24cb5749ec8b75ae0f9a686cdce08058f2139c103ce99c1b9b5c",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:49Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:48Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "ed8c9bd47e1f690e3c6c0abfd706651ec6a832323c920df3398ee04afa40abe4",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:49Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:48Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "8648fbe4f4a3b52b4a09ac193f2ec6a1dc9fd0b4c6d75e277934c61251f65779",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:49Z",
+   "to": "3:1.0-1",
+   "transaction": "2026-12-21T19:44:48Z"
+  },
+  {
+   "action": "install",
+   "arch": "x86_64",
+   "from": null,
+   "key": "0944a79a9bce5027a3de65cf3475842051a98ffb676ee1ef9e106b9023a2f797",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:49Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:48Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "031a08dbccd4f8dca4af23a47dbac0b6dad9ac1d0506614f6fd4f3ca17cf0224",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:51Z",
+   "to": "3.0-1",
+   "transaction": "2026-12-21T19:44:50Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "noarch",
+   "from": "3:1.0-1",
+   "key": "164fec950768d46fee880b7543116465125d2b24138e011f9ec8f4f7fb2babd1",
+   "name": "p9-epoch",
+   "time": "2026-12-21T19:44:51Z",
+   "to": "3:2.0-1",
+   "transaction": "2026-12-21T19:44:50Z"
+  },
+  {
+   "action": "upgrade",
+   "arch": "x86_64",
+   "from": "1.0-1",
+   "key": "ac2cb03ac909e8d9f0209a5d64d088bd6ebaca4fc1f64c1bf94c04e632014a0e",
+   "name": "p9-arch",
+   "time": "2026-12-21T19:44:51Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:50Z"
+  },
+  {
+   "action": "downgrade",
+   "arch": "noarch",
+   "from": "3.0-1",
+   "key": "b896037e0f7a8575dd68da3a76741597510c9404b6d0f6316c82c53f848346d3",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:52Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:51Z"
+  },
+  {
+   "action": "reinstall",
+   "arch": "noarch",
+   "from": "2.0-1",
+   "key": "5e36e6837a0e2d8329f498ef9cde78dc415cf27db73a6085f995fbc0a39e6605",
+   "name": "p9-up",
+   "time": "2026-12-21T19:44:53Z",
+   "to": "2.0-1",
+   "transaction": "2026-12-21T19:44:52Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "445f8aac143f7a557aa3216e2abca31ec019c2cd855372b7c6181fc57167c55d",
+   "name": "p9-rm",
+   "time": "2026-12-21T19:44:53Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:53Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "7c16bbbb7cbed90d1211e442086a30c6417a4a8049209a896872a523d2b6ab1b",
+   "name": "p9-new",
+   "time": "2026-12-21T19:44:54Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:53Z"
+  },
+  {
+   "action": "remove",
+   "arch": "noarch",
+   "from": "1.0-1",
+   "key": "535b2df176097d18d7d9e4a08a0ad17f0c053a6c415dbea30d6ac8f94b062bc1",
+   "name": "p9-old",
+   "time": "2026-12-21T19:44:54Z",
+   "to": null,
+   "transaction": "2026-12-21T19:44:53Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "529cd65ed522900d4e06e8dbc0a81a52ca3bbd7cf8ca947378faa4a342436c8f",
+   "name": "p9-tz",
+   "time": "2026-12-21T19:44:55Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:54Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "1d4842d5dc30036ee630190204ec183f46f7f7030302e6170f25f467aa4f7327",
+   "name": "p9-ok",
+   "time": "2026-12-21T19:44:56Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:56Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "d2c4ee1e50dc4207be08ec548e6a9709bee09bd42fec09b533bc276f1652bb3a",
+   "name": "p9-post",
+   "time": "2026-12-21T19:44:58Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:57Z"
+  },
+  {
+   "action": "install",
+   "arch": "noarch",
+   "from": null,
+   "key": "68a3df59c7a70261c102be0e3bea4d41cafae8973163f43660f6eca69ac6686a",
+   "name": "p9-slow",
+   "time": "2026-12-21T19:44:59Z",
+   "to": "1.0-1",
+   "transaction": "2026-12-21T19:44:58Z"
+  }
+ ],
+ "periodic": null,
+ "reboot": {
+  "container": "docker",
+  "kernel": null,
+  "pkgs": [],
+  "required": false,
+  "since_age_s": null
+ },
+ "repo_errors": [],
+ "repositories": [
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 137,
+   "date": "2026-12-21T18:43:12Z",
+   "has_metadata": true,
+   "host": "yum.oracle.com",
+   "id": "ol9_appstream",
+   "key": "d3d169fc81511d9d6a230b2b75cb4efc292557755cb5f2499c5769d3c1d31572",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Oracle Linux 9 Application Stream Packages (x86_64)",
+   "release_package": "oraclelinux-release-el9",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 137,
+   "date": "2026-12-21T18:40:09Z",
+   "has_metadata": true,
+   "host": "yum.oracle.com",
+   "id": "ol9_baseos_latest",
+   "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "Oracle Linux 9 BaseOS Latest (x86_64)",
+   "release_package": "oraclelinux-release-el9",
+   "releasever": "9",
+   "scheme": "https",
+   "url_kind": "baseurl"
+  },
+  {
+   "check": null,
+   "client_certificate": false,
+   "confirmed_age_s": 136,
+   "date": "2026-12-21T19:43:40Z",
+   "has_metadata": true,
+   "host": null,
+   "id": "p9",
+   "key": "6a75ccaa331b0adaf16264d2deea93414c551e064ed8d07e29ad874807e8c46a",
+   "loaded": true,
+   "metadata_expire_s": 172800,
+   "name": "p9 probe",
+   "release_package": null,
+   "releasever": "9",
+   "scheme": "file",
+   "url_kind": "baseurl"
+  }
+ ],
+ "status": "ok",
+ "truncated": {
+  "excluded": false,
+  "package_events": false,
+  "reboot_pkgs": false,
+  "repo_errors": false,
+  "repositories": false
+ },
+ "tz": null
+}

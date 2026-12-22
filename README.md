@@ -1604,6 +1604,59 @@ The agent works without sudo, but these features will be unavailable (this is al
   each update dnf offers or withholds, by name, architecture and version,
   with a hash standing for each repository and each advisory's id, type and
   severity; never a URL, a credential or a raw log line.
+  Once the dashboard asks for that too, the same read also lists every
+  package change dnf made (install, upgrade, downgrade, reinstall, remove),
+  timed and grouped by dnf run: on dnf 4 from `/var/log/dnf.rpm.log` and
+  its rotated files, on dnf5 from `dnf5 -C history list --json` and
+  `history info --json` (the last 7 days on the first read). Each change is
+  sent as its package name, architecture, old and new versions, its time,
+  its run's start and a key; never a user, a command line, a comment, a
+  repository or a raw log line (a scriptlet's output, which dnf writes into
+  its log, included). Only changes made through dnf are seen: an `rpm -i`
+  or `rpm -U` outside dnf is not, nor PackageKit when its backend writes
+  neither dnf log. The agent keeps where it stopped reading in its
+  configuration directory (`dnf_events_cursor`; deleting it only makes the
+  next read send the last 7 days again, which fivenines recognises).
+  Limits: a dnf command started while another one's transaction runs can
+  split that transaction's grouping in two, and the dnf runs started within
+  the hour after a dnf killed mid-upgrade logged its last change are
+  grouped with the killed one
+  (merged, not split; no change lost or repeated in either case); a
+  change is sent 2 minutes after dnf logged it at the earliest, so a
+  package whose install scriptlet fails more than 2 minutes after dnf
+  logged its install is sent as installed, and an
+  upgrade whose dnf was killed before it logged the version it replaced is
+  sent without that version once dnf has logged no change for an hour (an
+  upgrade that runs for hours is waited for while it logs); on dnf5, a transaction that
+  ended in error is sent only for the packages rpm shows it installed
+  (still installed at the read, at the version it installed), never for
+  what it removed, and not at all when it is dated more than an hour ahead
+  of the agent's clock (the clock was moved back); dnf 4's log is read at its default path only: where
+  `/etc/dnf/dnf.conf` sets `logdir` elsewhere, or cannot be read by the
+  agent's user, the change history is sent as unknown and the configured
+  path is never followed; a dnf 4 still running when another dnf rotates
+  the log may go on writing to the rotated file, and what it writes there
+  once the agent has moved on to the new log is not read (and if it keeps
+  that file open across two rotations, the lines of the newer rotated
+  file can be skipped too, since the rotated files are read in the order
+  they were last written); when the clock
+  was moved back by less than an hour and the agent then loses its place
+  (a log rotated by compression, a dnf5 history rebuilt), the changes
+  dated before where it had stopped are not read; changes are dated to
+  the second, so two dnf5 runs started in the same second are grouped as
+  one run, and the same change made twice in one second (the same package
+  reinstalled twice, or installed, removed and installed again), on dnf 4
+  as on dnf5, is sent once, while a retry installing a package in the
+  very second a failed dnf5 transaction ended is sent for both; reading dnf 4's log is bounded by its size
+  (64 MiB a file, 64 rotated files), not by a time limit (the read's 60
+  seconds bound only the commands it runs), and so is the memory the read
+  uses: a dnf run's changes are held until its end, whatever the cap of
+  5,000 changes a message; no change older than 7 days is ever sent, so
+  when more than 5,000 changes fall in that window, those within 10
+  minutes of its edge age out before the next read and are not sent; and
+  an upgrade sent without its old version, whose dnf then logs that
+  version, can be sent a second time with it after the agent loses its
+  place in the log (one extra row).
   dnf is not read when the agent runs as root.
 - yum state on Amazon Linux 2 and on RHEL, CentOS, Oracle Linux and
   Scientific Linux 7 (collected once the dashboard enables it): the

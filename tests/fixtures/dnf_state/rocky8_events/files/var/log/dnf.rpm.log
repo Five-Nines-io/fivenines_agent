@@ -1,0 +1,69 @@
+2026-12-21T19:44:01+0000 INFO --- logging initialized ---
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: libuuid-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: libblkid-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: libfdisk-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: libmount-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: libsmartcols-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: util-linux-2.32.1-50.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: tzdata-2026f-1.el8_10.noarch
+2026-12-21T19:44:21+0000 SUBDEBUG Upgrade: shadow-utils-2:4.6-23.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Installed: procps-ng-3.3.15-14.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Installed: findutils-1:4.6.0-24.el8_10.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: tzdata-2024a-1.el8.noarch
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: util-linux-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: libfdisk-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: libmount-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: libblkid-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: libuuid-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: libsmartcols-2.32.1-46.el8.x86_64
+2026-12-21T19:44:21+0000 SUBDEBUG Upgraded: shadow-utils-2:4.6-22.el8.x86_64
+2026-12-21T19:44:21+0000 INFO --- logging initialized ---
+2026-12-21T19:44:24+0000 SUBDEBUG Upgrade: expat-2.5.0-12.el8_10.x86_64
+2026-12-21T19:44:24+0000 SUBDEBUG Installed: python3.12-pip-wheel-23.2.1-4.el8.noarch
+2026-12-21T19:44:24+0000 SUBDEBUG Installed: mpdecimal-2.5.1-3.el8.x86_64
+2026-12-21T19:44:24+0000 SUBDEBUG Installed: python3.12-3.12.16-2.el8_10.x86_64
+2026-12-21T19:44:24+0000 SUBDEBUG Installed: python3.12-libs-3.12.16-2.el8_10.x86_64
+2026-12-21T19:44:24+0000 SUBDEBUG Installed: python3.12-setuptools-68.2.2-5.el8_10.noarch
+2026-12-21T19:44:25+0000 SUBDEBUG Installed: python3.12-pip-23.2.1-4.el8.noarch
+2026-12-21T19:44:25+0000 SUBDEBUG Upgraded: expat-2.2.5-13.el8_10.x86_64
+2026-12-21T19:44:26+0000 INFO --- logging initialized ---
+2026-12-21T19:44:28+0000 INFO --- logging initialized ---
+2026-12-21T19:44:29+0000 SUBDEBUG Installed: p9-up-1.0-1.noarch
+2026-12-21T19:44:29+0000 SUBDEBUG Installed: p9-rm-1.0-1.noarch
+2026-12-21T19:44:29+0000 SUBDEBUG Installed: p9-epoch-3:1.0-1.noarch
+2026-12-21T19:44:29+0000 SUBDEBUG Installed: p9-arch-1.0-1.x86_64
+2026-12-21T19:44:29+0000 INFO --- logging initialized ---
+2026-12-21T19:44:30+0000 SUBDEBUG Upgrade: p9-up-3.0-1.noarch
+2026-12-21T19:44:30+0000 SUBDEBUG Upgrade: p9-epoch-3:2.0-1.noarch
+2026-12-21T19:44:30+0000 SUBDEBUG Upgrade: p9-arch-2.0-1.x86_64
+2026-12-21T19:44:30+0000 SUBDEBUG Upgraded: p9-up-1.0-1.noarch
+2026-12-21T19:44:30+0000 SUBDEBUG Upgraded: p9-epoch-3:1.0-1.noarch
+2026-12-21T19:44:30+0000 SUBDEBUG Upgraded: p9-arch-1.0-1.x86_64
+2026-12-21T19:44:30+0000 INFO --- logging initialized ---
+2026-12-21T19:44:31+0000 SUBDEBUG Downgrade: p9-up-2.0-1.noarch
+2026-12-21T19:44:31+0000 SUBDEBUG Downgraded: p9-up-3.0-1.noarch
+2026-12-21T19:44:31+0000 INFO --- logging initialized ---
+2026-12-21T19:44:32+0000 SUBDEBUG Reinstall: p9-up-2.0-1.noarch
+2026-12-21T19:44:32+0000 SUBDEBUG Reinstalled: p9-up-2.0-1.noarch
+2026-12-21T19:44:32+0000 INFO --- logging initialized ---
+2026-12-21T19:44:32+0000 SUBDEBUG Erase: p9-rm-1.0-1.noarch
+2026-12-21T19:44:32+0000 INFO --- logging initialized ---
+2026-12-21T19:44:33+0000 SUBDEBUG Installed: p9-new-1.0-1.noarch
+2026-12-21T19:44:33+0000 SUBDEBUG Obsoleted: p9-old-1.0-1.noarch
+2026-12-21T20:44:33+0100 INFO --- logging initialized ---
+2026-12-21T20:44:34+0100 SUBDEBUG Installed: p9-tz-1.0-1.noarch
+2026-12-21T19:44:34+0000 INFO --- logging initialized ---
+2026-12-21T19:44:35+0000 SUBDEBUG Installed: p9-ok-1.0-1.noarch
+2026-12-21T19:44:35+0000 SUBDEBUG Installed: p9-fail-1.0-1.noarch
+2026-12-21T19:44:35+0000 INFO CANARY-PRE-OUTPUT
+error: %prein(p9-fail-1.0-1.noarch) scriptlet failed, exit status 1
+
+2026-12-21T19:44:35+0000 ERROR Error in PREIN scriptlet in rpm package p9-fail
+2026-12-21T19:44:36+0000 INFO --- logging initialized ---
+2026-12-21T19:44:36+0000 SUBDEBUG Installed: p9-post-1.0-1.noarch
+2026-12-21T19:44:36+0000 INFO CANARY-POST-OUTPUT
+warning: %post(p9-post-1.0-1.noarch) scriptlet failed, exit status 1
+
+2026-12-21T19:44:36+0000 ERROR Error in POSTIN scriptlet in rpm package p9-post
+2026-12-21T19:44:37+0000 INFO --- logging initialized ---
+2026-12-21T19:44:38+0000 SUBDEBUG Installed: p9-slow-1.0-1.noarch

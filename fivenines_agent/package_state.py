@@ -20,11 +20,13 @@ offering `collect(checks, version)`, `naming(version)` and its
 `RepositoryChecks`: a third manager plugs in there.
 """
 
+import os
 import time
 
-from fivenines_agent import apt_state, dnf_state, yum_state
+from fivenines_agent import apt_state, dnf_events, dnf_state, yum_state
 from fivenines_agent.apt_state import AptStateWorker, apt_requested
 from fivenines_agent.debug import log
+from fivenines_agent.env import config_dir
 
 READERS = {dnf_state.MANAGER: dnf_state, yum_state.MANAGER: yum_state}
 
@@ -116,18 +118,39 @@ def _reader_of(choice):
 
 
 def _reader_options(manager, config):
-    """What collect() takes beside checks and version: the dnf reader's step
-    2 under the top-level `dnf_pending` key (G1); the yum reader takes
-    nothing."""
-    if manager == dnf_state.MANAGER and dnf_state.pending_requested(config):
-        return {"pending": True}
-    return {}
+    """What the read answers beside step 1: the dnf reader's step 2 under the
+    top-level `dnf_pending` key (G1), its step 3 under `dnf_events` (G2);
+    the yum reader takes nothing (Y46)."""
+    options = {}
+    if manager == dnf_state.MANAGER:
+        if dnf_state.pending_requested(config):
+            options["pending"] = True
+        if dnf_state.events_requested(config):
+            options["events"] = True
+    return options
+
+
+def events_log(version, cursor_path=None, newest=False):
+    """Step 3's reader for this dnf version."""
+    source = dnf_events.Dnf5History if version == 5 else dnf_events.DnfRpmLog
+    return source(cursor_path=cursor_path, newest=newest)
+
+
+def _collect_options(options, log_for):
+    """collect()'s keyword arguments for options: `events` becomes the
+    reader log_for() returns."""
+    kwargs = dict(options)
+    if kwargs.pop("events", False):
+        kwargs["events"] = log_for()
+    return kwargs
 
 
 def dry_run_payload(journal_readable, config=None):
     """--dry-run: one read of the chosen reader, printed with the tick's
     data: apt's dry run, or the dnf or yum reader with the dry run's check
-    budget (the dnf reader's step 2 too under `dnf_pending`)."""
+    budget (the dnf reader's step 2 too under `dnf_pending`, and under
+    `dnf_events` its step 3's last transactions, no cursor read or
+    written)."""
     choice = choose(config if config is not None else {"apt": True})
     if choice is None:
         return None
@@ -143,7 +166,9 @@ def dry_run_payload(journal_readable, config=None):
         reader.RepositoryChecks(),
         detail,
         check_budget=apt_state.DRY_RUN_CHECK_BUDGET,
-        **_reader_options(kind, config),
+        **_collect_options(
+            _reader_options(kind, config), lambda: events_log(detail, newest=True)
+        ),
     )
 
 
@@ -157,17 +182,24 @@ class PackageStateWorker(AptStateWorker):
         self._dnf = False
         self._yum = False
         self._dnf_pending = False
+        self._dnf_events = False
         self._unavailable_last = None
+        # Step 3's reader per dnf version (one cursor file: a cursor of the
+        # other version is ignored), and the one this cycle's read used.
+        self._events_logs = {}
+        self._events_used = None
 
     def update(self, config, journal_readable):
         """AptStateWorker.update, and a read at once when the key of the
-        reader this host gets appears (for the dnf reader, `dnf_pending` too:
-        its step 2 sections at once): one wake per update."""
+        reader this host gets appears (for the dnf reader, `dnf_pending` and
+        `dnf_events` too: its step 2 sections, its step 3 events, at once):
+        one wake per update."""
         enabled = requested(config)
         apt = apt_requested(config)
         dnf = dnf_state.dnf_requested(config)
         yum = yum_state.yum_requested(config)
         pending = dnf_state.pending_requested(config)
+        events = dnf_state.events_requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)
@@ -177,12 +209,14 @@ class PackageStateWorker(AptStateWorker):
             newly_dnf = dnf and not self._dnf
             newly_yum = yum and not self._yum
             newly_pending = pending and not self._dnf_pending
+            newly_events = events and not self._dnf_events
             self._apt, self._dnf, self._yum = apt, dnf, yum
             self._dnf_pending = pending
+            self._dnf_events = events
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
-        newly_dnf = newly_dnf or newly_pending
+        newly_dnf = newly_dnf or newly_pending or newly_events
         if not newly and (newly_apt or newly_dnf or newly_yum):
             choice = choose(config)
             if choice is None:
@@ -272,13 +306,50 @@ class PackageStateWorker(AptStateWorker):
             return None
         return message
 
+    def _events_log(self, version):
+        log_ = self._events_logs.get(version)
+        if log_ is None:
+            log_ = self._events_logs[version] = events_log(
+                version, os.path.join(config_dir(), dnf_events.CURSOR_FILE)
+            )
+        return log_
+
+    def cycle(self, config, journal_readable):
+        self._events_used = None
+        for log_ in self._events_logs.values():
+            log_.more = False
+        return super().cycle(config, journal_readable)
+
+    def _draining(self):
+        """apt's drain, or step 3's: the last acknowledged read was cut."""
+        used = self._events_used
+        return super()._draining() or (used is not None and used.more)
+
+    def _acknowledge(self, message, response):
+        """apt's dpkg events, and step 3's: only a dnf message carrying a
+        hash (full or unchanged) from a read that ran step 3, answered
+        `package_events: "stored"`, moves its cursor."""
+        super()._acknowledge(message, response)
+        used = self._events_used
+        if (
+            used is not None
+            and "hash" in message
+            and message.get("manager") == dnf_state.MANAGER
+            and dnf_events.acknowledged(response)
+        ):
+            used.commit()
+
     def _read(self, manager, version, config):
         reader = READERS[manager]
         checks = self._reader_checks.get(manager)
         if checks is None:
             checks = self._reader_checks[manager] = reader.RepositoryChecks()
         options = _reader_options(manager, config)
-        payload = reader.collect(checks, version, **options)
+        payload = reader.collect(
+            checks,
+            version,
+            **_collect_options(options, lambda: self._events_log(version)),
+        )
         with self._lock:
             enabled = self._enabled
             latest = self._config
@@ -303,9 +374,16 @@ class PackageStateWorker(AptStateWorker):
         if payload["status"] != "ok":
             log(f"package_state: {manager} read failed: {payload['reason']}", "error")
             return payload
-        if payload["hash"] == config.get(
-            "apt_state_hash"
-        ) and apt_state.sections_stored(payload, config):
+        if "package_events" in payload:
+            self._events_used = self._events_log(version)
+        # Never the unchanged ping while events are pending (apt's rule):
+        # the payload stored under that hash may have carried them to a
+        # server that did not store them.
+        if (
+            payload["hash"] == config.get("apt_state_hash")
+            and apt_state.sections_stored(payload, config)
+            and not payload.get("package_events")
+        ):
             return {
                 "hash": payload["hash"],
                 "unchanged": True,

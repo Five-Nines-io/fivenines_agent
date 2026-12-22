@@ -1,0 +1,12 @@
+base-module(platform:el9)
+config(redhat-release) = 9.9-1.0.el9
+redhat-release = 9.9-1.0.el9
+redhat-release(x86-64) = 9.9-1.0.el9
+redhat-release-client
+redhat-release-computenode
+redhat-release-server
+redhat-release-workstation
+system-release = 9.9-1.0.el9
+system-release(releasever) = 9
+system-release(releasever_major) = 9
+system-release(releasever_minor) = 9
