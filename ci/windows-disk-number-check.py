@@ -18,7 +18,7 @@ whose Storage provider is slow, which a runner sometimes is, so three
 collections run here:
 
 - with the agent's bounds, timed: whatever the runner's speed, its numbers are
-  either the right ones or all missing;
+  either the right ones or all missing, and missing is a warning on the run;
 - with UNHURRIED, wide enough for any runner: everything above is checked on
   this one;
 - with the MSFT_Disk read skipped, as on a slow host: every row is still there,
@@ -92,7 +92,11 @@ def _collect(label, bounds):
         numbered = sum(row["DiskNumber"] is not None for row in rows)
         outcome = f"{len(rows)} disks, {numbered} numbered"
     print(f"{label}: {elapsed:.2f}s, {outcome}")
-    return rows
+    return rows, elapsed
+
+
+def _unnumbered(rows):
+    return not rows or all(row["DiskNumber"] is None for row in rows)
 
 
 def _by_object_id(rows, *keys):
@@ -102,7 +106,7 @@ def _by_object_id(rows, *keys):
 def _agent_bounds_failures(rows, numbered):
     """None and no number at all are what a slow provider gives; a number, once
     there is one, is right for every disk."""
-    if not rows or all(row["DiskNumber"] is None for row in rows):
+    if _unnumbered(rows):
         return []
     got = _by_object_id(rows, "DiskNumber")
     want = _by_object_id(numbered, "DiskNumber")
@@ -132,11 +136,19 @@ def _with_counters(rows):
 
 def main(expected):
     # First, so that it also times a provider no one has queried yet.
-    agent_rows = _collect("agent's bounds", DEFAULT_BOUNDS)
-    rows = _collect("unhurried", UNHURRIED)
+    agent_rows, elapsed = _collect("agent's bounds", DEFAULT_BOUNDS)
+    if _unnumbered(agent_rows):
+        # Not a failure, but said on the run's page: were it on every run, the
+        # agent's bounds would no longer suffice on Windows.
+        what = "no disk" if not agent_rows else "no disk number"
+        print(
+            f"::warning title=disk_health under the agent's bounds::{what} after "
+            f"{elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
+        )
+    rows, _ = _collect("unhurried", UNHURRIED)
     if rows is None:
         sys.exit("disk_health_windows() returned None")
-    skipped = _collect("MSFT_Disk skipped", SKIPPING)
+    skipped, _ = _collect("MSFT_Disk skipped", SKIPPING)
     io_keys = set(psutil.disk_io_counters(perdisk=True))
     for row in rows:
         shown = {
