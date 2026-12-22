@@ -108,9 +108,11 @@ def _left_out(rows, whole):
     left_out = []
     if _unnumbered(rows):
         left_out.append("disk number")
-    counters = len(_with_counters(whole) - _with_counters(rows))
-    if counters:
-        left_out.append(f"reliability counters on {counters} disks")
+    # Of the disks it did report: a missing disk is a failure, said as one.
+    reported = {row["ObjectId"] for row in rows}
+    lost = (_with_counters(whole) & reported) - _with_counters(rows)
+    if lost:
+        left_out.append(f"reliability counters on {len(lost)} of {len(rows)} disks")
     return " and no ".join(left_out)
 
 
@@ -160,9 +162,7 @@ def main(expected):
     # First, so that it also times a provider no one has queried yet.
     agent_rows, elapsed = _collect("agent's bounds", DEFAULT_BOUNDS)
     rows, _ = _collect("unhurried", UNHURRIED)
-    if rows is None:
-        sys.exit("disk_health_windows() returned None")
-    missing = _left_out(agent_rows, rows)
+    missing = _left_out(agent_rows, rows or [])
     if missing:
         # Not a failure, but said on the run's page: were it on every run, the
         # agent's bounds would no longer suffice on Windows.
@@ -170,6 +170,8 @@ def main(expected):
             f"::warning title=disk_health under the agent's bounds::no {missing} "
             f"after {elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
         )
+    if rows is None:
+        sys.exit("disk_health_windows() returned None")
     skipped, _ = _collect("MSFT_Disk skipped", SKIPPING)
     io_keys = set(psutil.disk_io_counters(perdisk=True))
     for row in rows:

@@ -65,6 +65,10 @@ def _no_counters(rows):
         row.pop("reliability", None)
 
 
+def _first_without_counters(rows):
+    del rows[0]["reliability"]
+
+
 def _twice(rows):
     rows.insert(0, dict(rows[0], DiskNumber=rows[1]["DiskNumber"]))
 
@@ -84,14 +88,24 @@ def _run(check, monkeypatch, collector):
     return None
 
 
+def _warnings(capsys):
+    lines = capsys.readouterr().out.splitlines()
+    return [line for line in lines if line.startswith("::warning ")]
+
+
 @pytest.mark.parametrize(
     "host_ms, spoil, warned",
     [
         (900, None, None),
         # The counters are read in a process of their own, with its own bounds.
-        (900, _no_counters, "no reliability counters on 2 disks after"),
+        (900, _no_counters, "no reliability counters on 2 of 3 disks after"),
+        (900, _first_without_counters, "no reliability counters on 1 of 3 disks after"),
         # Over the 2.5 s after which the agent leaves the numbers out.
-        (3_000, None, "no disk number and no reliability counters on 2 disks after"),
+        (
+            3_000,
+            None,
+            "no disk number and no reliability counters on 2 of 3 disks after",
+        ),
         # Over the 5 s after which the agent reports no disk at all.
         (20_000, None, "no disk after"),
     ],
@@ -101,11 +115,7 @@ def test_a_slow_host_is_a_warning_never_a_failure(
 ):
     collector = _collector(check, host_ms, spoil, check.DEFAULT_BOUNDS)
     assert _run(check, monkeypatch, collector) is None
-    warnings = [
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("::warning ")
-    ]
+    warnings = _warnings(capsys)
     assert len(warnings) == (warned is not None)
     assert warned is None or warned in warnings[0]
 
@@ -175,6 +185,15 @@ def test_a_wrong_answer_under_the_agents_bounds_alone_fails(
     assert failure is not None and f"agent's bounds: {message}" in failure
 
 
-def test_a_provider_that_never_answers_fails(check, monkeypatch):
+def test_a_missing_disk_is_not_said_to_have_lost_its_counters(
+    check, monkeypatch, capsys
+):
+    collector = _collector(check, 900, lambda rows: rows.pop(0), check.DEFAULT_BOUNDS)
+    assert "agent's bounds: the rows differ" in _run(check, monkeypatch, collector)
+    assert _warnings(capsys) == []
+
+
+def test_a_provider_that_never_answers_fails(check, monkeypatch, capsys):
     failure = _run(check, monkeypatch, _collector(check, 10**9))
     assert failure == "disk_health_windows() returned None"
+    assert "no disk after" in _warnings(capsys)[0]
