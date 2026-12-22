@@ -327,11 +327,13 @@ function Initialize-MsiexecAppData {
     } catch {
         return @{ Warning = $true; Message = ("this account's application data folder ({0}) is not a path; {1}" -f $AppData, $why) }
     }
-    $folder = Join-Path $AppData "Microsoft"
     if (-not $AppData.StartsWith($UserProfile + '\', [StringComparison]::OrdinalIgnoreCase)) {
         # Redirected (a network share): not this account's profile to change.
         return $null
     }
+    # Strings only from here on: Join-Path and Split-Path resolve the drive, and
+    # throw for one this session does not have.
+    $folder = [System.IO.Path]::Combine($AppData, "Microsoft")
     $reach = $folder
     if ($Wow64 -and $SystemRoot) {
         $system32 = $SystemRoot.TrimEnd('\') + '\System32\'
@@ -340,7 +342,7 @@ function Initialize-MsiexecAppData {
         }
     }
     if (Test-Path -LiteralPath $reach) { return $null }
-    $parent = Split-Path -Parent $reach
+    $parent = [System.IO.Path]::GetDirectoryName($reach)
     if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
         return @{ Warning = $true; Message = ("{0} does not exist, so {1} was not created; {2}" -f $AppData, $folder, $why) }
     }

@@ -62,6 +62,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $folder = $null
 $hidden = $null
 $had = $false
+$moved = $false
 $verdict = "FAIL the run ended early"
 try {
     Say ("running as {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
@@ -72,7 +73,12 @@ try {
     $folder = Join-Path $roaming "Microsoft"
     $hidden = "$folder.fn-ci-hidden"
     $had = Test-Path -LiteralPath $folder
-    if ($had) { Rename-Item -LiteralPath $folder -NewName (Split-Path -Leaf $hidden) }
+    if ($had) {
+        if (Test-Path -LiteralPath $hidden) { throw "$hidden is already there: put it back by hand first" }
+        Rename-Item -LiteralPath $folder -NewName (Split-Path -Leaf $hidden)
+        # Only once the rename went through may the cleanup touch $folder.
+        $moved = $true
+    }
     Say ("{0}: {1}, hidden for the run" -f $folder, $(if ($had) { "present" } else { "absent" }))
 
     # The updater, dot-sourced: it defines its functions and runs nothing.
@@ -142,7 +148,7 @@ try {
     Say $_.ScriptStackTrace
 } finally {
     try {
-        if ($had) {
+        if ($moved) {
             if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
             Rename-Item -LiteralPath $hidden -NewName "Microsoft"
         }

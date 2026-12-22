@@ -1080,7 +1080,7 @@ Check "msiexec /a ending with the disk full is disk_space" {
         Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq $expected) "msiexec /a exit $code read as $($failure.Data['UpdaterReason']): $failure"
     }
 }
-# Value: protects=the pre-flight run as SYSTEM on a host whose profile has no AppData\Roaming\Microsoft (msiexec /a then fails with 1603, Error 1805, #484); fails_when=the helper does not make the folder, makes it anywhere but inside the running account's own profile (a redirected roaming folder, a profile whose name only starts like it, the roaming folder itself when it is missing), replaces what stands at its name, makes SysWOW64's copy from a 32-bit PowerShell, or throws when it cannot make it; why_new=new helper; seam=the helper's folder parameters pointed at scratch directories; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows
+# Value: protects=the pre-flight run as SYSTEM on a host whose profile has no AppData\Roaming\Microsoft (msiexec /a then fails with 1603, Error 1805, #484); fails_when=the helper does not make the folder, makes it anywhere but inside the running account's own profile (a redirected roaming folder, a profile whose name only starts like it, the roaming folder itself when it is missing), replaces what stands at its name, throws on a drive the session does not have, makes SysWOW64's copy from a 32-bit PowerShell, or throws when it cannot make it; why_new=new helper; seam=the helper's folder parameters pointed at scratch directories; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows
 Check "the profile folder msiexec /a needs" {
     $base = Join-Path $root "appdata"
     $userProfile = Join-Path $base "profile"
@@ -1108,6 +1108,14 @@ Check "the profile folder msiexec /a needs" {
     Assert-True ($null -eq (Initialize-MsiexecAppData -AppData $sibling -UserProfile $userProfile -Wow64 $false)) "a sibling profile was reported"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $elsewhere "Microsoft")) -and -not (Test-Path -LiteralPath (Join-Path $sibling "Microsoft"))) "a folder was made outside the profile"
 
+    # A drive this session does not have (a folder redirected to a mapped
+    # drive the elevated session lacks): no exception, nothing made.
+    $absent = [char[]](90..68) | Where-Object { -not (Test-Path -LiteralPath "$($_):\") } | Select-Object -First 1
+    Assert-True ($null -ne $absent) "no free drive letter"
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData "$($absent):\Users\x\Roaming" -UserProfile $userProfile -Wow64 $false)) "a folder on an absent drive was reported"
+    $said = Initialize-MsiexecAppData -AppData "$($absent):\Users\x\AppData\Roaming" -UserProfile "$($absent):\Users\x" -Wow64 $false
+    Assert-True ($said -and $said.Warning) "a profile on an absent drive: $($said.Message)"
+
     # The roaming folder itself missing: nothing made, the folder named.
     $missing = Join-Path $userProfile "AppData\Gone"
     $said = Initialize-MsiexecAppData -AppData $missing -UserProfile $userProfile -Wow64 $false
@@ -1118,7 +1126,7 @@ Check "the profile folder msiexec /a needs" {
 
     # A folder it may not make: a warning naming it, never an exception.
     $acl = Get-Acl -LiteralPath $roaming
-    $deny = New-Object System.Security.AccessControl.FileSystemAccessRule($script:AgentSid, "CreateDirectories", "Deny")
+    $deny = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($script:AgentSid)), "CreateDirectories", "Deny")
     $acl.AddAccessRule($deny)
     Set-Acl -LiteralPath $roaming -AclObject $acl
     try {
