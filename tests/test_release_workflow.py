@@ -947,3 +947,35 @@ def test_agent_tarballs_store_root_ownership(tmp_path):
     assert members
     for member in members:
         assert (member.uid, member.gid, member.uname, member.gname) == (0, 0, "", "")
+
+
+def _expected_lists(script, variable):
+    """The number lists a CI script gives each of its parts."""
+    text = (REPO_ROOT / "ci" / script).read_text(encoding="utf-8")
+    found = re.findall(r'(?m)^ +([a-z-]+)\) %s="([0-9 ]+)" ;;$' % variable, text)
+    return text, {part: numbers.split() for part, numbers in found}
+
+
+def test_the_selinux_vms_hold_every_test():
+    # The job's parts run side by side, each in its own VM, and each part only
+    # answers for its own list: a test in none of them would never run.
+    text, parts = _expected_lists("test-selinux-vm.sh", "TESTS_EXPECTED")
+    job = _job("test-selinux-vm")
+    matrix = re.search(r"(?m)^        part: \[(.*)\]$", job).group(1).split(", ")
+    assert "bash ci/test-selinux-vm.sh ${{ matrix.part }}\n" in job
+    assert sorted(matrix) == sorted(set(parts) - {"all"})
+    named = re.findall(r"(?m)^ *begin_test ([0-9]+) ", text)
+    assert named == parts["all"]
+    assert {n for part in matrix for n in parts[part]} == set(named)
+
+
+def test_the_real_updater_parts_hold_every_step():
+    text, parts = _expected_lists("test-updater-real.sh", "STEPS_EXPECTED")
+    named = re.findall(r"(?m)^ *step ([0-9]+) ", text)
+    assert named == parts["all"] == parts["system"] + parts["user"]
+    # The two jobs without a VM name no part: they run every step.
+    for job in ("test-updater-real-systemd", "test-updater-real-openrc"):
+        commands = re.findall(r"test-updater-real\.sh (.*)", _code(_job(job)))
+        assert commands and all(c.endswith(".tar.gz") for c in commands), commands
+    vm = (REPO_ROOT / "ci" / "test-selinux-vm.sh").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^  run_updater_steps ([a-z]+) ", vm) == ["system", "user"]

@@ -5,7 +5,12 @@
 #
 # Usage: AGENT_TARBALL=/path/to/fivenines-agent-linux-amd64.tar.gz \
 #        SCRIPTS_DIR=/path/to/repo \
-#        bash ci/test-selinux-vm.sh
+#        bash ci/test-selinux-vm.sh [all|policy|updater-system|updater-user]
+#
+# The CI runs the three parts side by side, each in a VM of its own; "all",
+# the default, runs them one after the other in one VM. Test 1 (Enforcing) is
+# in every part. The run fails when a test of its part did not run
+# (tests/test_release_workflow.py checks that the CI's parts hold every test).
 #
 # Environment variables:
 #   AGENT_TARBALL  - Path to the agent tarball
@@ -16,6 +21,32 @@
 #   VM_TIMEOUT     - Max seconds to wait for VM boot (default: 300)
 
 set -eu
+
+PART="${1:-all}"
+case "$PART" in
+  all) TESTS_EXPECTED="1 2 3 4 5 6 7 8" ;;
+  policy) TESTS_EXPECTED="1 2 3 4 5 6" ;;
+  updater-system) TESTS_EXPECTED="1 7" ;;
+  updater-user) TESTS_EXPECTED="1 8" ;;
+  *)
+    echo "FAIL: unknown part: $PART"
+    exit 2
+    ;;
+esac
+TESTS_RUN=""
+
+# expected NUMBER: the test belongs to this part.
+expected() {
+  case " $TESTS_EXPECTED " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# begin_test NUMBER TITLE: names the test in the log and records that it ran.
+begin_test() {
+  echo ""
+  echo "=== Test $1: $2 ==="
+  TESTS_RUN="${TESTS_RUN:+$TESTS_RUN }$1"
+}
 
 AGENT_TARBALL="${AGENT_TARBALL:?AGENT_TARBALL must be set}"
 SCRIPTS_DIR="${SCRIPTS_DIR:?SCRIPTS_DIR must be set}"
@@ -35,10 +66,13 @@ cleanup() {
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
   fi
+  # The workflow uploads it when the job fails.
+  cp "$WORK_DIR/vm-console.log" /tmp/vm-console.log 2>/dev/null || true
   rm -rf "$WORK_DIR"
 }
 
 echo "=== SELinux VM Integration Test ==="
+echo "Part: $PART (tests $TESTS_EXPECTED)"
 echo "Agent tarball: $AGENT_TARBALL"
 echo "Scripts dir: $SCRIPTS_DIR"
 echo "Rocky image: $ROCKY_IMAGE"
@@ -61,6 +95,11 @@ instance-id: fivenines-selinux-test
 local-hostname: selinux-test
 METADATA
 
+# selinux-policy-devel builds the policy module. Installed by runcmd, not by
+# cloud-init's own packages list, to leave a mirror under 50 kB/s (4 minutes
+# for these packages once); without the limit should that leave none.
+VM_PACKAGES="policycoreutils-python-utils selinux-policy-devel wget"
+
 cat > "$WORK_DIR/user-data" << USERDATA
 #cloud-config
 users:
@@ -74,14 +113,9 @@ users:
 bootcmd:
   - setenforce 1 || true
 
-# Install selinux-policy-devel for building modules
-packages:
-  - policycoreutils-python-utils
-  - selinux-policy-devel
-  - wget
-
-# Signal that cloud-init is done
+# The last command signals that cloud-init is done
 runcmd:
+  - dnf --setopt=timeout=10 --setopt=minrate=50k install -y ${VM_PACKAGES} || dnf install -y ${VM_PACKAGES}
   - touch /var/tmp/cloud-init-ready
 
 # Ensure SELinux is enforcing in config
@@ -181,8 +215,8 @@ while [ "$ELAPSED" -lt "$VM_TIMEOUT" ]; do
   if ssh $SSH_OPTS testuser@127.0.0.1 "test -f /var/tmp/cloud-init-ready" 2>/dev/null; then
     break
   fi
-  sleep 5
-  ELAPSED=$((ELAPSED + 5))
+  sleep 2
+  ELAPSED=$((ELAPSED + 2))
 done
 
 if [ "$ELAPSED" -ge "$VM_TIMEOUT" ]; then
@@ -206,8 +240,7 @@ vm_sudo() {
 # ---------------------------------------------------------------
 # Step 6: Verify SELinux is Enforcing
 # ---------------------------------------------------------------
-echo ""
-echo "=== Test 1: SELinux is Enforcing ==="
+begin_test 1 "SELinux is Enforcing"
 SELINUX_MODE=$(vm_sudo "getenforce")
 echo "SELinux mode: $SELINUX_MODE"
 if [ "$SELINUX_MODE" = "Enforcing" ]; then
@@ -228,11 +261,11 @@ scp $SCP_OPTS "$AGENT_TARBALL" testuser@127.0.0.1:/tmp/agent.tar.gz
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$SCRIPTS_DIR/fivenines_setup.sh" testuser@127.0.0.1:/tmp/fivenines_setup.sh
 
+if expected 2; then
 # ---------------------------------------------------------------
 # Step 8: Run the setup script
 # ---------------------------------------------------------------
-echo ""
-echo "=== Test 2: Run setup script ==="
+begin_test 2 "Run setup script"
 
 # Instead of running the full setup script (which tries to download service files
 # and ping external hosts -- both hang without internet), we replicate the key
@@ -319,8 +352,7 @@ fi
 # ---------------------------------------------------------------
 # Step 9: Verify file contexts
 # ---------------------------------------------------------------
-echo ""
-echo "=== Test 3: Verify SELinux file contexts ==="
+begin_test 3 "Verify SELinux file contexts"
 
 CONTEXTS_OK=true
 
@@ -363,12 +395,12 @@ else
   echo "[FAIL] Some file contexts incorrect"
 fi
 
+fi
+
 # ---------------------------------------------------------------
 # Step 10: Check for AVC denials
 # ---------------------------------------------------------------
-echo ""
-echo "=== Test 4: Check for AVC denials ==="
-
+# The search serves every part, Test 4 itself only one.
 # Every AVC search of this test goes through this helper. ausearch reads its
 # stdin, not the audit log, when stdin is not a terminal (ssh without -t) and
 # --input-logs is not given, so a bare search found nothing whatever the log
@@ -463,6 +495,9 @@ AVCSEARCH
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/avc_search.sh" testuser@127.0.0.1:/tmp/avc_search.sh
 
+if expected 4; then
+begin_test 4 "Check for AVC denials"
+
 if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines recent"); then
   echo "[FAIL] The audit log could not be searched"
   exit 1
@@ -486,8 +521,7 @@ fi
 # no file_type, so restorecon cannot label the binary, which keeps usr_t, and
 # systemd starts it as unconfined_service_t, #424). Should a later module
 # confine it, these checks hold it to the same dnf read.
-echo ""
-echo "=== Test 5: The agent's dry run under Enforcing (dnf state) ==="
+begin_test 5 "The agent's dry run under Enforcing (dnf state)"
 
 cat > "$WORK_DIR/confined_dry_run.sh" << 'CONFINED'
 #!/bin/sh
@@ -661,8 +695,7 @@ fi
 # ---------------------------------------------------------------
 # Step 12: Test uninstall SELinux cleanup
 # ---------------------------------------------------------------
-echo ""
-echo "=== Test 6: Uninstall SELinux cleanup ==="
+begin_test 6 "Uninstall SELinux cleanup"
 
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$SCRIPTS_DIR/fivenines_uninstall.sh" testuser@127.0.0.1:/tmp/fivenines_uninstall.sh
@@ -700,49 +733,67 @@ else
   fi
 fi
 
+fi
+
 # ---------------------------------------------------------------
 # Step 13: The updater under SELinux Enforcing, with the real systemd
 # ---------------------------------------------------------------
-# ci/test-updater-real.sh in the VM: the full setup (policy module
-# included), an update A->B, a forced rollback, a manual update through the
-# updater and the uninstall, a user installation updated by its own agent,
-# then no AVC denial for the agent (which runs as
-# unconfined_service_t while the policy module does not confine it, #424).
-echo ""
-echo "=== Test 7: The updater under SELinux Enforcing ==="
-UPDATER_SRC="$WORK_DIR/updater-src"
-mkdir -p "$UPDATER_SRC/ci"
-cp "$SCRIPTS_DIR/ci/test-updater-real.sh" "$SCRIPTS_DIR/ci/mock_update_api.py" "$UPDATER_SRC/ci/"
-for f in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
-  fivenines_setup_user.sh fivenines_uninstall_user.sh fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
-  cp "$SCRIPTS_DIR/$f" "$UPDATER_SRC/$f"
-done
-tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .
-# shellcheck disable=SC2086
-scp $SCP_OPTS "$WORK_DIR/updater-src.tar.gz" testuser@127.0.0.1:/tmp/updater-src.tar.gz
-vm_sudo "sh -c 'rm -rf /tmp/updater-src && mkdir /tmp/updater-src && tar -xzf /tmp/updater-src.tar.gz -C /tmp/updater-src'"
-UPDATER_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
-if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz"; then
-  echo "[PASS] The updater under SELinux Enforcing"
-else
-  echo "[FAIL] The updater under SELinux Enforcing"
-  vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS" || true
-  exit 1
+# ci/test-updater-real.sh in the VM, then no AVC denial for the agent (which
+# runs as unconfined_service_t while the policy module does not confine it,
+# #424). Test 7, its system steps: the full setup (policy module included),
+# an update A->B, a forced rollback, a manual update through the updater and
+# the uninstall. Test 8, its user step: a user installation updated by its
+# own agent.
+send_updater_sources() {
+  UPDATER_SRC="$WORK_DIR/updater-src"
+  mkdir -p "$UPDATER_SRC/ci"
+  cp "$SCRIPTS_DIR/ci/test-updater-real.sh" "$SCRIPTS_DIR/ci/mock_update_api.py" "$UPDATER_SRC/ci/"
+  for f in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines_updater.sh \
+    fivenines_setup_user.sh fivenines_uninstall_user.sh fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
+    cp "$SCRIPTS_DIR/$f" "$UPDATER_SRC/$f"
+  done
+  tar -czf "$WORK_DIR/updater-src.tar.gz" -C "$UPDATER_SRC" .
+  # shellcheck disable=SC2086
+  scp $SCP_OPTS "$WORK_DIR/updater-src.tar.gz" testuser@127.0.0.1:/tmp/updater-src.tar.gz
+  vm_sudo "sh -c 'rm -rf /tmp/updater-src && mkdir /tmp/updater-src && tar -xzf /tmp/updater-src.tar.gz -C /tmp/updater-src'"
+}
+
+# run_updater_steps system|user WHAT
+run_updater_steps() {
+  send_updater_sources
+  UPDATER_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
+  if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz $1"; then
+    echo "[PASS] $2 under SELinux Enforcing"
+  else
+    echo "[FAIL] $2 under SELinux Enforcing"
+    vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS" || true
+    exit 1
+  fi
+  # Every AVC since the updates started, not only those naming the agent: a
+  # child of the updater or of an installer can be denied on a file of
+  # another type, in another domain. The VM runs nothing else meanwhile (the
+  # 1434 AVCs of that window, once it was read, were all the #424 denial the
+  # helper counts).
+  if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS"); then
+    echo "[FAIL] The audit log could not be searched"
+    exit 1
+  elif [ -z "$AVC_UPDATER" ]; then
+    echo "[PASS] No AVC denial during the updates"
+  else
+    echo "[FAIL] AVC denials during the updates:"
+    echo "$AVC_UPDATER"
+    exit 1
+  fi
+}
+
+if expected 7; then
+  begin_test 7 "The updater under SELinux Enforcing"
+  run_updater_steps system "The updater"
 fi
-# Every AVC since the updates started, not only those naming the agent: a
-# child of the updater or of an installer can be denied on a file of
-# another type, in another domain. The VM runs nothing else meanwhile (the
-# 1434 AVCs of that window, once it was read, were all the #424 denial the
-# helper counts).
-if ! AVC_UPDATER=$(vm_sudo "sh /tmp/avc_search.sh . $UPDATER_TS"); then
-  echo "[FAIL] The audit log could not be searched"
-  exit 1
-elif [ -z "$AVC_UPDATER" ]; then
-  echo "[PASS] No AVC denial during the updates"
-else
-  echo "[FAIL] AVC denials during the updates:"
-  echo "$AVC_UPDATER"
-  exit 1
+
+if expected 8; then
+  begin_test 8 "The user installation's updater under SELinux Enforcing"
+  run_updater_steps user "The user installation's updater"
 fi
 
 # ---------------------------------------------------------------
@@ -750,8 +801,13 @@ fi
 # ---------------------------------------------------------------
 echo ""
 echo "========================================"
-echo "  SELINUX VM TEST COMPLETE"
+echo "  SELINUX VM TEST COMPLETE ($PART)"
 echo "========================================"
 echo "  VM: RockyLinux 9 (SELinux Enforcing)"
-echo "  All tests completed."
+echo "  Tests expected: $TESTS_EXPECTED"
+echo "  Tests run:      $TESTS_RUN"
 echo "========================================"
+if [ "$TESTS_RUN" != "$TESTS_EXPECTED" ]; then
+  echo "[FAIL] The tests run are not the tests expected"
+  exit 1
+fi
