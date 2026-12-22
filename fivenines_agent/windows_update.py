@@ -48,7 +48,7 @@ from fivenines_agent.apt_state import UNAVAILABLE_INTERVAL, AptStateWorker
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log
 from fivenines_agent.scrub import log_safe, scrub_str
-from fivenines_agent.windows_update_common import (  # noqa: F401  (WIN.1 names)
+from fivenines_agent.windows_update_common import (
     _DEFAULT_PORTS,
     _GUID,
     _HOST,
@@ -60,6 +60,10 @@ from fivenines_agent.windows_update_common import (  # noqa: F401  (WIN.1 names)
     _int,
     wu_server,
 )
+
+# Re-exported: these moved to windows_update_common for the helper, and
+# WIN.1's tests still read them from this module.
+__all__ = ["_DEFAULT_PORTS", "_GUID", "_HOST", "_IPV6"]
 
 MANAGER = "windows_update"
 # G3 (WIN.3): the server reads the helper's sections.

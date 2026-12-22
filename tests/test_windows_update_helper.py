@@ -854,6 +854,7 @@ def test_the_watchdog_waits_and_stops():
     watchdog.start()
     time.sleep(0.05)
     watchdog.phase("read", 60)
+    # gstack-timing-ok: the sleep only lets the poll loop turn; the test proves the watchdog does not fire on entering a phase
     time.sleep(0.05)
     watchdog.stop()
     watchdog.thread.join(1)
