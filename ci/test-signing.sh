@@ -2704,17 +2704,19 @@ if [ "$(id -u)" != "0" ]; then
   #   fails_when=a missing or failing semodule ends the uninstall early, changes its exit status, or is said nowhere;
   #   why_new=the VM and the checks of remove_selinux_modules run a semodule that works; seam=getenforce and semodule stubbed;
   #   no_claim=a real semodule (ci/test-selinux-vm.sh)
-  for _semodule in missing list-fails remove-fails; do
+  for _semodule in missing list-fails list-fails-mute remove-fails; do
     MOVE_NO_SEMODULE=''
     rm -f "$MOVE/uninstbin/semodule"
     case "$_semodule" in
-      list-fails) printf '#!/bin/sh\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
-      remove-fails) printf '#!/bin/sh\n[ "$1" = --list-modules=full ] && { echo "400 fivenines_agent pp"; exit 0; }\necho "store is read-only" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+      list-fails) printf '#!/bin/sh\n[ "$1" = --help ] && { echo " -X,--priority=PRIORITY"; exit 0; }\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+      list-fails-mute) printf '#!/bin/sh\nexit 3\n' > "$MOVE/uninstbin/semodule" ;;
+      remove-fails) printf '#!/bin/sh\n[ "$1" = --help ] && { echo " -X,--priority=PRIORITY"; exit 0; }\n[ "$1" = --list-modules=full ] && { echo "400 fivenines_agent pp"; exit 0; }\necho "store is read-only" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
     esac
     [ ! -f "$MOVE/uninstbin/semodule" ] || chmod 755 "$MOVE/uninstbin/semodule"
     case "$_semodule" in
       missing) _said=''; MOVE_NO_SEMODULE=1 ;;
-      list-fails) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):,  store is broken,' ;;
+      list-fails) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):,  store is broken,' ;;
+      list-fails-mute) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):,  exit status 3,' ;;
       remove-fails) _said='WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  store is read-only,' ;;
     esac
     check "fivenines_uninstall.sh goes to its end under SELinux, semodule $_semodule" \
@@ -5118,13 +5120,16 @@ cat > "$SEMOD/bin/semodule" <<'EOF'
 #!/bin/sh
 store="$SEMOD/store"
 case "$1" in
+  --help) [ -f "$SEMOD/old" ] || echo "  -X,--priority=PRIORITY set priority for following operations (1-999)"; exit 0 ;;
   --list-modules=full)
+    [ ! -f "$SEMOD/busy" ] || { echo "semodule: store is locked" >&2; exit 1; }
     [ ! -f "$SEMOD/old" ] || { echo "semodule: unrecognized option" >&2; exit 1; }
     sed 's/$/ pp /' "$store"; exit 0 ;;
   -l) sed "s/^[0-9]* //; s/\$/$(printf '\t')1.4/" "$store" | sort -u; exit 0 ;;
 esac
 echo "$*" >> "$SEMOD/calls"
 [ ! -f "$SEMOD/mute" ] || exit 42
+if [ -f "$SEMOD/single" ]; then case "$*" in *-r*-r*) exit 1 ;; esac; fi
 priority=400
 cp "$store" "$store.new"
 while [ "$#" -gt 0 ]; do
@@ -5174,7 +5179,19 @@ check "a module something else needs stays, said with semodule's reason, the oth
 : > "$SEMOD/old"
 check "a semodule without priorities unloads them too" \
   "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|1|exit 0,"
+check "a semodule without priorities is asked for each module without one when it refuses them all" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 operator")" \
+  "400 fivenines_agent,400 operator,|3|WARNING: the SELinux module fivenines_agent could not be removed (semodule -r fivenines_agent):,  Failed to resolve typeattributeset statement at 400,  semodule:  Failed!,exit 0,"
 rm -f "$SEMOD/old"
+: > "$SEMOD/busy"
+check "a listing that fails on a semodule with priorities removes nothing, and says so" \
+  "$(unload "100 fivenines_agent" "400 fivenines_agent")" \
+  "100 fivenines_agent,400 fivenines_agent,|0|WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):,  semodule: store is locked,exit 0,"
+rm -f "$SEMOD/busy"
+: > "$SEMOD/single"
+check "one by one, the optional modules go before the main one" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|4|exit 0,"
+rm -f "$SEMOD/single"
 : > "$SEMOD/mute"
 check "a semodule that fails without a word has its exit status said" \
   "$(unload "400 fivenines_agent")" \

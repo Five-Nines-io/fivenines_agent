@@ -2185,26 +2185,28 @@ write_pve_ceph_conf() {
 }
 
 remove_selinux_modules() {
-  # The agent's policy modules, as "priority name" (each priority holds a
-  # module of its own; semodule before 2.4 has none and lists "name version").
+  # The agent's policy modules, as "priority name": each priority holds a
+  # module of its own, but in a semodule before 2.4, which has none, says so
+  # in its help and lists "name version" ("-" stands for the priority then).
   # The optional ones first: they require a type of the main one, and semodule
   # removes no module another one still needs (#481). Only at the priorities
   # the agent's modules have been installed at: 400, semodule's default, and
   # 100. One of the same name at another priority is the administrator's own.
-  if rsm_loaded=$(semodule --list-modules=full 2>/dev/null); then
-    rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print $1, $2}')
-  elif rsm_loaded=$(semodule -l 2>&1); then
-    rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print "-", $1}')
+  rsm_list="--list-modules=full"
+  semodule --help 2>&1 | grep -q -e --priority || rsm_list="-l"
+  if rsm_loaded=$(semodule "$rsm_list" 2>&1); then
+    :
   else
     rsm_status=$?
-    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):"
+    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule $rsm_list):"
     printf '%s\n' "${rsm_loaded:-exit status $rsm_status}" | sed 's/^/  /'
     return 0
   fi
-  rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '
+  rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk -v list="$rsm_list" '
+    list == "-l" { $0 = "- " $1 }
     $1 != "-" && $1 != 100 && $1 != 400 { next }
-    $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print }
-    $2 == "fivenines_agent" { last = last $0 "\n" }
+    $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print $1, $2 }
+    $2 == "fivenines_agent" { last = last $1 " " $2 "\n" }
     END { printf "%s", last }')
   [ -n "$rsm_loaded" ] || return 0
 
