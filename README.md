@@ -955,8 +955,9 @@ against the signed `SHA256SUMS` before running it as root.
 | `FIVENINES_REQUIRE_SIGNATURE=1` | Abort even when the installer embeds no public key at all (the rotation escape hatch). A signature that cannot be checked is already fatal by default. |
 | `FIVENINES_SKIP_VERIFY=1` | Install without verifying anything -- the agent tarball and the startup definitions alike. Unsupported; intended only for a host that has no `sha256sum`, `shasum` or `openssl` at all. |
 
-On Windows the artifact to verify is the MSI, which `SHA256SUMS` also covers;
-`fivenines_setup.ps1` does not yet check it.
+On Windows the artifact to verify is the MSI, which `SHA256SUMS` also covers:
+`fivenines_setup.ps1` and `fivenines_update.ps1` check it before they install
+it (see [Windows Installation](#windows-installation)).
 
 ## Update
 

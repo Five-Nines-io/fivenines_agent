@@ -1380,6 +1380,7 @@ jobs:
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-ReleaseManifestSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-ManifestDigest', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Save-ReleaseFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Confirm-ReleaseMsi', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-PreflightVerdict', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Invoke-AccountPreflight', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1984,7 +1985,7 @@ jobs:
         timeout-minutes: 15
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Confirm-ReleaseMsi')) {
+          foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Save-ReleaseFile', 'Confirm-ReleaseMsi')) {
             $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
             Invoke-Expression $m.Value
@@ -2050,7 +2051,7 @@ jobs:
             New-Item -ItemType Directory -Path $work | Out-Null
             $url = "file:///" + $Dir.Replace('\', '/') + "/" + $msiName
             $downloaded = Join-Path $work $msiName
-            Invoke-WebRequest -Uri $url -OutFile $downloaded -UseBasicParsing
+            Save-ReleaseFile -Uri $url -OutFile $downloaded
             return Confirm-ReleaseMsi -MsiPath $downloaded -MsiUrl $url -WorkDir $work -Installed $Installed -InstalledVersion $InstalledVersion
           }
           function Assert-Refused([string]$Label, [string]$Pattern, [scriptblock]$Call) {
