@@ -96,10 +96,10 @@ else
   # every image so far, named in case one drops them.
   python=python3
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
-  dnf install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
+  dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
   if [ "$ID" = rocky ]; then
-    dnf install -y -q epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
+    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
   fi
 fi
 python3 --version 2>&1 | sed 's/^/  /'

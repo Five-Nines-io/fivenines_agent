@@ -76,8 +76,10 @@ install_test_deps() {
     # Alpine
     apk add --no-cache python3 wget shadow openssl sudo
   elif command -v dnf > /dev/null 2>&1; then
-    # Fedora / Rocky 9+
-    dnf install -y -q python3 wget util-linux openssl sudo findutils
+    # Fedora / Rocky. Left to its defaults, dnf stays on a mirror as slow as
+    # 1 kB/s for as long as it takes: under 50 kB/s for 10 seconds, it goes to
+    # the next one. The other ci/ scripts pass the same two options.
+    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q python3 wget util-linux openssl sudo findutils
   elif command -v yum > /dev/null 2>&1; then
     # CentOS 7 (use_centos7_vault ran first)
     yum install -y -q python3 wget openssl sudo

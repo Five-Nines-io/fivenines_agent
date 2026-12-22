@@ -198,7 +198,13 @@ make_release() {
     cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     mr_dir="$MIRROR/$2"
     mkdir -p "$mr_dir"
-    (cd "$mr_tree" && tar -cf "$mr_dir/$BIN.tar" "$BIN" && gzip -1 "$mr_dir/$BIN.tar")
+    # gzip -1: the tarball is read back on this host, right away. Over the
+    # one before it, for "latest", which is made again for each version.
+    if ! (cd "$mr_tree" && tar -cf "$mr_dir/$BIN.tar" "$BIN" \
+        && gzip -1 -c "$mr_dir/$BIN.tar" > "$mr_dir/$BIN.tar.gz" && rm "$mr_dir/$BIN.tar"); then
+        echo "FAIL: the release $1 could not be packed"
+        exit 1
+    fi
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
     for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do

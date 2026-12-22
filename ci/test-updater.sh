@@ -60,7 +60,7 @@ elif command -v apt-get > /dev/null 2>&1; then
     apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
-    dnf install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
+    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
     LIBC=linux
 else
     echo "no package manager known here"

@@ -36,7 +36,7 @@ if [ "$(id -u)" -eq 0 ]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
     elif command -v dnf > /dev/null 2>&1; then
-        dnf install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
+        dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
     else
         echo "no package manager known here"
         exit 2
