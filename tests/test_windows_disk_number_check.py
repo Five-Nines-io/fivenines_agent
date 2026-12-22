@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "ci" / "windows-disk-number-check.py"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "ci/windows-disk-number-check.py"
 IMAGE = 2
 
 
