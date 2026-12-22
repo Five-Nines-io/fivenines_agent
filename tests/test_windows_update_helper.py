@@ -703,9 +703,12 @@ def _run(com, api=None, now=NOW, source="microsoft", watchdog=None):
     api = api or FakeApi()
     events = Events()
     watchdog = watchdog or NoWatchdog()
-    code = helper.run(
-        com, directory(api), source, events, watchdog, lambda: now, Clock(step=0.25)
-    )
+    # The test process may have loaded win32com (other tests import it on a
+    # Windows runner); the helper's own process is the E2E's to read.
+    with patch.object(helper, "win32com_loaded", return_value=""):
+        code = helper.run(
+            com, directory(api), source, events, watchdog, lambda: now, Clock(step=0.25)
+        )
     return code, api, events, watchdog
 
 
@@ -949,7 +952,9 @@ def test_harden_dll_search():
     kernel32.SetDefaultDllDirectories.assert_called_once_with(0x1000)
     kernel32.SetDefaultDllDirectories.return_value = 0
     assert helper.harden_dll_search(kernel32) is False
-    assert helper.harden_dll_search() is False  # no ctypes.WinDLL off Windows
+    # kernel32 cannot be loaded (off Windows there is no ctypes.WinDLL).
+    with patch("ctypes.WinDLL", create=True, side_effect=OSError("no kernel32")):
+        assert helper.harden_dll_search() is False
     with patch("ctypes.WinDLL", create=True) as dll:
         dll.return_value.SetDefaultDllDirectories.return_value = 1
         assert helper.harden_dll_search() is True
@@ -1036,6 +1041,10 @@ def test_win32com_loaded_names_what_the_process_loaded():
         helper.win32com_loaded({"win32com.client": 1, "win32com": 1, "os": 1})
         == "win32com,win32com.client"
     )
-    # By default, what this process has loaded.
-    with patch.dict(sys.modules, {"win32com": object()}):
+    # By default, what this process has loaded (other tests may have loaded
+    # win32com and its submodules into this one).
+    loaded = {n: m for n, m in sys.modules.items() if not n.startswith("win32com")}
+    with patch.dict(sys.modules, loaded, clear=True):
+        assert helper.win32com_loaded() == ""
+        sys.modules["win32com"] = types.ModuleType("win32com")
         assert helper.win32com_loaded() == "win32com"
