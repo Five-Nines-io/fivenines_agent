@@ -171,6 +171,18 @@ for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines
     fivenines_setup_user.sh fivenines_uninstall_user.sh; do
     patch_script "$SRC/$s" "$T/scripts/$s"
 done
+# The OpenRC loop of the test's updater sleeps 5 seconds between two looks at
+# the request, not the shipped 60: the steps below wait for it. Exactly one
+# line may change, so a renamed or reworded setting stops the run instead of
+# leaving it at another value (ci/test-signing.sh holds the shipped 60). The
+# health window and every delay of a rollback stay the product's.
+loop_lines=$(grep 'LOOP_SLEEP=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')
+sed -i 's/^LOOP_SLEEP=60$/LOOP_SLEEP=5/' "$T/scripts/fivenines_updater.sh"
+loop_lines="$loop_lines> $(grep 'LOOP_SLEEP=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')"
+if [ "$loop_lines" != "LOOP_SLEEP=60 > LOOP_SLEEP=5 " ]; then
+    echo "FAIL: the test must turn exactly one line of fivenines_updater.sh from LOOP_SLEEP=60 into LOOP_SLEEP=5, got: $loop_lines"
+    exit 1
+fi
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
 
 # make_release VERSION DIR: the CI tarball with its version and its updater

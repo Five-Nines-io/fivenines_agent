@@ -1006,7 +1006,7 @@ jobs:
       - name: Install QEMU and cloud-init tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage netcat-openbsd
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage netcat-openbsd
 
       - name: Enable KVM access
         run: |

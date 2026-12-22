@@ -62,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         config = {
             "enabled": True,
-            "interval": 10,
+            "interval": 3,
             "cpu": True,
             "memory": True,
             "load_average": True,
