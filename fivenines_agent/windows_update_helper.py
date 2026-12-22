@@ -19,8 +19,9 @@ WIN.3 rulings R6):
   IDispatch alone. pythoncom itself imports `win32com.client` the first time
   it converts a Python value to a VARIANT, only to read its `VARIANT` class
   (pywin32's oleargs.cpp, MaybeExtractPyVariant), which would load gencache
-  and gen_py; each call with arguments runs with a stand-in for that module
-  (`variant_lookup_stand_in`), which pythoncom keeps as its answer.
+  and gen_py, and with it the package `win32com`, whose import alone sets up
+  gen_py; each call with arguments runs with a stand-in for both
+  (`variant_lookup_stand_in`), whose class pythoncom keeps as its answer.
 - Its first call restricts DLL loading to the system directories and the
   application's own (SetDefaultDllDirectories), never PATH.
 - It logs to the Application event log only (source
@@ -115,35 +116,41 @@ _KB = re.compile(r"(?:KB)?([0-9]{1,10})", re.IGNORECASE)
 
 # --- Late-bound COM, pythoncom only -------------------------------------------------
 
-# The module pythoncom imports for its VARIANT class, and what it gets instead.
+# The module pythoncom imports for its VARIANT class, and the package that
+# import loads first: PyImport_ImportModule("a.b") imports "a" when it is not
+# loaded, even with "a.b" already there.
 VARIANT_MODULE = "win32com.client"
+VARIANT_PACKAGE = "win32com"
 
 
 class _NoVariant:
     """No value is an instance: pythoncom converts every value as itself."""
 
 
-_VARIANT_STAND_IN = types.ModuleType(VARIANT_MODULE)
-_VARIANT_STAND_IN.VARIANT = _NoVariant  # type: ignore[attr-defined]
+_VARIANT_STAND_INS = {
+    VARIANT_PACKAGE: types.ModuleType(VARIANT_PACKAGE),
+    VARIANT_MODULE: types.ModuleType(VARIANT_MODULE),
+}
+_VARIANT_STAND_INS[VARIANT_MODULE].VARIANT = _NoVariant  # type: ignore[attr-defined]
 
 
 @contextmanager
 def variant_lookup_stand_in(modules=None):
-    """For the length of one COM call with arguments, `win32com.client` is a
-    stand-in whose VARIANT class nothing is an instance of. pythoncom keeps
-    the class it found (a static, read once), so no later call imports the
-    real module. A module already there (ours, nested, or a real one) is left
-    as it is."""
+    """For the length of one COM call with arguments, `win32com` and
+    `win32com.client` are stand-ins, the second with a VARIANT class nothing
+    is an instance of. pythoncom keeps the class it found (a static, read
+    once), so no later call imports the real module. A module already there
+    under either name (ours, nested, or a real one) is left as it is."""
     modules = sys.modules if modules is None else modules
-    if VARIANT_MODULE in modules:
-        yield
-        return
-    modules[VARIANT_MODULE] = _VARIANT_STAND_IN
+    added = [name for name in _VARIANT_STAND_INS if name not in modules]
+    for name in added:
+        modules[name] = _VARIANT_STAND_INS[name]
     try:
         yield
     finally:
-        if modules.get(VARIANT_MODULE) is _VARIANT_STAND_IN:
-            del modules[VARIANT_MODULE]
+        for name in added:
+            if modules.get(name) is _VARIANT_STAND_INS[name]:
+                del modules[name]
 
 
 class Late:
