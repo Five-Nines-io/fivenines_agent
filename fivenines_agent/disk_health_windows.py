@@ -18,6 +18,7 @@ file path holding a user name.
 
 import json
 import subprocess
+from typing import NamedTuple
 
 from fivenines_agent.debug import debug, log
 from fivenines_agent.env import is_windows
@@ -38,24 +39,56 @@ WMI_TIMEOUT_SECONDS = 5
 # form too.
 MSFT_DISK_SKIP_AFTER_MS = 2500
 
-_PHYSICAL_DISK_QUERY = (
-    "$ErrorActionPreference = 'Stop'; "
-    "$sw = [Diagnostics.Stopwatch]::StartNew(); "
-    "$ns = 'root/Microsoft/Windows/Storage'; "
-    "$physical = @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk | "
-    "Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus, "
-    "Size, SerialNumber, BusType, SpindleSpeed, ObjectId, DeviceId, UniqueId); "
-    "$disks = $null; "
-    f"if ($sw.ElapsedMilliseconds -lt {MSFT_DISK_SKIP_AFTER_MS}) {{ "
-    "try { $disks = @(Get-CimInstance -Namespace $ns -ClassName MSFT_Disk "
-    "-Property Number, UniqueId -OperationTimeoutSec 1 | "
-    "Select-Object Number, UniqueId) } catch { $disks = $null } }; "
-    "@{ PhysicalDisk = $physical; Disk = $disks } | "
-    "ConvertTo-Json -Compress -Depth 4"
-)
+# The reliability walk stops after this much of its own process (see
+# _reliability_query).
+RELIABILITY_BUDGET_MS = 2500
+
+# One MSFT_Disk read, or one disk's counters.
+OPERATION_TIMEOUT_SECONDS = 1
+
+
+class Bounds(NamedTuple):
+    """The collector's time bounds. The agent always runs the defaults: the
+    collector is registered with pass_kwargs=False, so no config value reaches
+    them. Only ci/windows-disk-number-check.py passes others, to test the
+    numbering whatever the speed of the runner."""
+
+    process_seconds: int = WMI_TIMEOUT_SECONDS
+    msft_disk_skip_after_ms: int = MSFT_DISK_SKIP_AFTER_MS
+    reliability_budget_ms: int = RELIABILITY_BUDGET_MS
+    operation_seconds: int = OPERATION_TIMEOUT_SECONDS
+
+
+DEFAULT_BOUNDS = Bounds()
+
+
+def _physical_disk_query(bounds):
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        "$sw = [Diagnostics.Stopwatch]::StartNew(); "
+        "$ns = 'root/Microsoft/Windows/Storage'; "
+        "$physical = @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk | "
+        "Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus, "
+        "Size, SerialNumber, BusType, SpindleSpeed, ObjectId, DeviceId, UniqueId); "
+        "$disks = $null; "
+        f"if ($sw.ElapsedMilliseconds -lt {bounds.msft_disk_skip_after_ms}) {{ "
+        "try { $disks = @(Get-CimInstance -Namespace $ns -ClassName MSFT_Disk "
+        f"-Property Number, UniqueId -OperationTimeoutSec {bounds.operation_seconds} | "
+        "Select-Object Number, UniqueId) } catch { $disks = $null } }; "
+        "@{ PhysicalDisk = $physical; Disk = $disks } | "
+        "ConvertTo-Json -Compress -Depth 4"
+    )
+
 
 # Read for the join only, never sent.
 _JOIN_KEYS = ("DeviceId", "UniqueId")
+
+_COUNTER_FIELDS = (
+    "DeviceId, Temperature, TemperatureMax, PowerOnHours, "
+    "ReadErrorsTotal, ReadErrorsCorrected, ReadErrorsUncorrected, "
+    "WriteErrorsTotal, WriteErrorsCorrected, WriteErrorsUncorrected, Wear"
+)
+
 
 # The counters are reached through the MSFT_PhysicalDiskToStorageReliabilityCounter
 # association, one physical disk at a time: enumerating the class directly
@@ -68,32 +101,26 @@ _JOIN_KEYS = ("DeviceId", "UniqueId")
 # with what it has; one disk's failure skips that disk only. A non-administrator
 # (the MSI's service account) is refused the counters by the provider: the
 # association returns nothing and no row carries reliability.
-RELIABILITY_BUDGET_MS = 2500
-
-_COUNTER_FIELDS = (
-    "DeviceId, Temperature, TemperatureMax, PowerOnHours, "
-    "ReadErrorsTotal, ReadErrorsCorrected, ReadErrorsUncorrected, "
-    "WriteErrorsTotal, WriteErrorsCorrected, WriteErrorsUncorrected, Wear"
-)
-
-_RELIABILITY_QUERY = (
-    "$ErrorActionPreference = 'Stop'; "
-    "$sw = [Diagnostics.Stopwatch]::StartNew(); "
-    "$ns = 'root/Microsoft/Windows/Storage'; "
-    "$pairs = New-Object System.Collections.ArrayList; "
-    "foreach ($pd in @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk)) { "
-    f"if ($sw.ElapsedMilliseconds -ge {RELIABILITY_BUDGET_MS}) {{ break }}; "
-    "if ($pd.BusType -eq 15) { continue }; "
-    "try { foreach ($rc in @(Get-CimAssociatedInstance -InputObject $pd "
-    "-ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 1)) { "
-    "[void]$pairs.Add([pscustomobject]@{ ObjectId = $pd.ObjectId; "
-    f"Counter = ($rc | Select-Object {_COUNTER_FIELDS}) }}) }} }} "
-    "catch { } }; "
-    "@($pairs) | ConvertTo-Json -Compress -Depth 4"
-)
+def _reliability_query(bounds):
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        "$sw = [Diagnostics.Stopwatch]::StartNew(); "
+        "$ns = 'root/Microsoft/Windows/Storage'; "
+        "$pairs = New-Object System.Collections.ArrayList; "
+        "foreach ($pd in @(Get-CimInstance -Namespace $ns -ClassName MSFT_PhysicalDisk)) { "
+        f"if ($sw.ElapsedMilliseconds -ge {bounds.reliability_budget_ms}) {{ break }}; "
+        "if ($pd.BusType -eq 15) { continue }; "
+        "try { foreach ($rc in @(Get-CimAssociatedInstance -InputObject $pd "
+        "-ResultClassName MSFT_StorageReliabilityCounter "
+        f"-OperationTimeoutSec {bounds.operation_seconds})) {{ "
+        "[void]$pairs.Add([pscustomobject]@{ ObjectId = $pd.ObjectId; "
+        f"Counter = ($rc | Select-Object {_COUNTER_FIELDS}) }}) }} }} "
+        "catch { } }; "
+        "@($pairs) | ConvertTo-Json -Compress -Depth 4"
+    )
 
 
-def _run_powershell(query):
+def _run_powershell(query, timeout):
     """Run a PowerShell command with a hard timeout; return parsed JSON or None.
 
     Returns the parsed JSON as is ([] for an empty output). Returns None on
@@ -103,12 +130,12 @@ def _run_powershell(query):
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
             capture_output=True,
-            timeout=WMI_TIMEOUT_SECONDS,
+            timeout=timeout,
             env=get_clean_env(),
         )
     except subprocess.TimeoutExpired:
         log(
-            f"disk_health_windows: PowerShell timed out after {WMI_TIMEOUT_SECONDS}s",
+            f"disk_health_windows: PowerShell timed out after {timeout}s",
             "debug",
         )
         return None
@@ -203,7 +230,7 @@ def _counters_by_object_id(pairs):
 
 
 @debug("disk_health_windows")
-def disk_health_windows():
+def disk_health_windows(bounds=DEFAULT_BOUNDS):
     """Collect Windows disk health + reliability counters.
 
     Returns None on non-Windows hosts and on a hard WMI failure. On success,
@@ -215,7 +242,7 @@ def disk_health_windows():
     if not is_windows():
         return None
 
-    result = _run_powershell(_PHYSICAL_DISK_QUERY)
+    result = _run_powershell(_physical_disk_query(bounds), bounds.process_seconds)
     if not isinstance(result, dict):
         if result is not None:
             log("disk_health_windows: unexpected JSON shape", "debug")
@@ -227,7 +254,7 @@ def disk_health_windows():
     confirmed = _confirmed_numbers(_rows(result.get("Disk")) or [])
 
     counter_by_object_id = _counters_by_object_id(
-        _rows(_run_powershell(_RELIABILITY_QUERY)) or []
+        _rows(_run_powershell(_reliability_query(bounds), bounds.process_seconds)) or []
     )
 
     for disk in disks:
