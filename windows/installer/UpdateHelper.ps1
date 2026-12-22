@@ -136,7 +136,13 @@ function Get-UnsafeScriptPath {
 function Get-UnsafeInstallTreePath {
     param([string]$Root)
 
+    # The first entry of the install tree another account could change, with
+    # why ("<path> (<reason>)"), or $null.
     $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    # CREATOR OWNER and CREATOR GROUP grant only to whoever creates a child,
+    # which needs a create right this walk refuses to anyone else. Every
+    # other inherit-only ACE counts (OWNER RIGHTS included).
+    $creators = @("S-1-3-0", "S-1-3-1")
     # The reader's WRITE_MASK (windows_update_common.WRITE_MASK).
     $mask = 0x520D0156
     $sections = [System.Security.AccessControl.AccessControlSections]"Owner, Access"
@@ -144,28 +150,31 @@ function Get-UnsafeInstallTreePath {
     try {
         $pending.Push((Get-Item -LiteralPath $Root -Force -ErrorAction Stop))
     } catch {
-        return $Root
+        return ("{0} (cannot be read)" -f $Root)
     }
     while ($pending.Count -gt 0) {
         $item = $pending.Pop()
-        if (([int]$item.Attributes -band 0x400) -ne 0) { return $item.FullName }
+        if (([int]$item.Attributes -band 0x400) -ne 0) { return ("{0} (a link)" -f $item.FullName) }
         try {
             $acl = $item.GetAccessControl($sections)
             $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
             $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
         } catch {
-            return $item.FullName
+            return ("{0} (cannot be read)" -f $item.FullName)
         }
-        if (-not $owner -or $owner.Value -notin $trusted) { return $item.FullName }
+        if (-not $owner) { return ("{0} (no owner)" -f $item.FullName) }
+        if ($owner.Value -notin $trusted) { return ("{0} (owner {1})" -f $item.FullName, $owner.Value) }
         foreach ($rule in $rules) {
-            if ($rule.AccessControlType -ne "Allow" -or $rule.IdentityReference.Value -in $trusted) { continue }
-            if (([int]$rule.FileSystemRights -band $mask) -ne 0) { return $item.FullName }
+            $sid = $rule.IdentityReference.Value
+            if ($rule.AccessControlType -ne "Allow" -or $sid -in $trusted -or $sid -in $creators) { continue }
+            $rights = [int]$rule.FileSystemRights
+            if (($rights -band $mask) -ne 0) { return ("{0} ({1} may write: 0x{2:X8})" -f $item.FullName, $sid, $rights) }
         }
         if ($item -is [System.IO.DirectoryInfo]) {
             try {
                 $children = $item.GetFileSystemInfos()
             } catch {
-                return $item.FullName
+                return ("{0} (cannot be listed)" -f $item.FullName)
             }
             foreach ($child in $children) { $pending.Push($child) }
         }

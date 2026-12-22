@@ -318,17 +318,29 @@ def test_install_tree_is_checked_before_the_task_is_registered():
     tree = _function(HELPER, "Get-UnsafeInstallTreePath")
     assert "$mask = 0x%X" % common.WRITE_MASK in tree
     # A reparse point anywhere refuses, never followed.
-    assert "-band 0x400) -ne 0) { return $item.FullName }" in tree
+    assert '-band 0x400) -ne 0) { return ("{0} (a link)" -f $item.FullName) }' in tree
     # SYSTEM, Administrators, TrustedInstaller own and write, no one else.
     trusted = re.search(r"\$trusted = @\(([^)]*)\)", tree).group(1)
     assert re.findall(r'"([^"]+)"', trusted)[:2] == ["S-1-5-18", "S-1-5-32-544"]
     assert "S-1-5-80-956008885-" in trusted
-    assert "$owner.Value -notin $trusted) { return $item.FullName }" in tree
-    # Every allow ACE counts, inherit-only ones included.
+    assert (
+        '$owner.Value -notin $trusted) { return ("{0} (owner {1})" -f $item.FullName, $owner.Value) }'
+        in tree
+    )
+    # Every allow ACE counts, inherit-only ones included, but CREATOR OWNER
+    # and CREATOR GROUP: exactly those two (OWNER RIGHTS, S-1-3-4, counts).
     assert "InheritOnly" not in tree and "PropagationFlags" not in tree
     assert "GetAccessRules($true, $true," in tree
-    # What cannot be read refuses.
-    assert tree.count("return $item.FullName") >= 5
+    creators = re.search(r"\$creators = @\(([^)]*)\)", tree).group(1)
+    assert re.findall(r'"([^"]+)"', creators) == ["S-1-3-0", "S-1-3-1"]
+    assert "S-1-3-4" not in tree
+    assert tree.count("$creators") == 2
+    assert "$sid -in $trusted -or $sid -in $creators) { continue }" in tree
+    # The refusal names the ACE's SID and its rights in hex.
+    assert '"{0} ({1} may write: 0x{2:X8})" -f $item.FullName, $sid, $rights' in tree
+    # What cannot be read refuses, and says so.
+    assert tree.count("(cannot be read)") == 2
+    assert "(cannot be listed)" in tree and "(no owner)" in tree
 
 
 # Value: protects=a run of the helper in progress is stopped before the directory is secured, and a task disabled or changed is registered again; fails_when=Ensure runs beside a run holding the directory, or a disabled task is kept as registered; why_new=the Start-then-Enable case runs only on a Windows runner; seam=none; no_claim=that Stop-ScheduledTask ends the process, which the Windows run proves
