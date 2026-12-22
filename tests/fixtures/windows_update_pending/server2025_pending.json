@@ -1,0 +1,87 @@
+{
+  "about": "Server 2025, the helper's first run (its cached search before any online scan finds nothing; its online check finds the Defender platform update) then the next hourly run, 600 s before the reader's read, whose cached search lists that update. Each run is the helper's own over the searches recorded as SYSTEM.",
+  "base": "tests/fixtures/windows_update/server2025_baseline.json",
+  "runs": [
+    {
+      "recording": "server2025",
+      "pending": "cold_pending",
+      "hidden": "cold_hidden",
+      "online": "online",
+      "at_s": -4200
+    },
+    {
+      "recording": "server2025",
+      "pending": "after_online_pending",
+      "hidden": "after_online_hidden",
+      "online": "online",
+      "at_s": -600
+    }
+  ],
+  "run_ids": [
+    "00000000000000000000000000001001",
+    "00000000000000000000000000001002",
+    "00000000000000000000000000001003",
+    "00000000000000000000000000001004",
+    "00000000000000000000000000001005",
+    "00000000000000000000000000001006"
+  ],
+  "snapshot": [
+    "data",
+    {
+      "format": 1,
+      "run_id": "00000000000000000000000000001004",
+      "written_at": 1797619003.2075374,
+      "source_key": "microsoft",
+      "search": {
+        "outcome": "ok",
+        "duration_s": 0.25,
+        "updates": [
+          {
+            "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
+            "revision": 200,
+            "kb": [
+              "KB4052623"
+            ],
+            "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
+            "categories": [
+              {
+                "name": "Definition Updates",
+                "type": "UpdateClassification"
+              },
+              {
+                "name": "Microsoft Defender Antivirus",
+                "type": "Product"
+              }
+            ],
+            "cut": false,
+            "msrc_severity": null,
+            "type": "software",
+            "reboot_behavior": "never_reboots",
+            "downloaded": false,
+            "mandatory": false,
+            "browse_only": false,
+            "auto_select": true,
+            "deadline": null,
+            "max_download_bytes": 32236168
+          }
+        ],
+        "hidden": [],
+        "truncated": {
+          "updates": false,
+          "hidden": false
+        }
+      },
+      "check": {
+        "run_id": "00000000000000000000000000001002",
+        "checked_at": 1797615403.2075374,
+        "outcome": "ok",
+        "hresult": null,
+        "found": 1,
+        "duration_s": 0.25,
+        "service_id": null,
+        "server_selection": 0,
+        "source_key": "microsoft"
+      }
+    }
+  ]
+}

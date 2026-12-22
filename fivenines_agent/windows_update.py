@@ -35,22 +35,37 @@ LastWriteTime, the Operational log's RecordIds), never the ages.
 The contract is tests/fixtures/windows_update_contract_payload.json.
 """
 
-import hashlib
 import importlib
 import json
 import re
 import sys
 import time
 from datetime import date, datetime, timezone
-from urllib.parse import urlsplit
 
 from fivenines_agent import apt_state
+from fivenines_agent import windows_update_common as common
 from fivenines_agent.apt_state import UNAVAILABLE_INTERVAL, AptStateWorker
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log
 from fivenines_agent.scrub import log_safe, scrub_str
+from fivenines_agent.windows_update_common import (  # noqa: F401  (WIN.1 names)
+    _DEFAULT_PORTS,
+    _GUID,
+    _HOST,
+    _IPV6,
+    POLICY,
+    POLICY_AU,
+    _guid,
+    _hresult,
+    _int,
+    wu_server,
+)
 
 MANAGER = "windows_update"
+# G3 (WIN.3): the server reads the helper's sections.
+PENDING_KEY = "windows_update_pending"
+# The pending section's hash, compared as apt's `upgrade` is.
+PENDING_HASH_KEY = "apt_upgrade_hash"
 
 # What the reader imports (py2exe_windows.ps1's --check-imports names them).
 PYWIN32_MODULES = (
@@ -91,8 +106,6 @@ DAY = 86400
 # --- Where Windows keeps it -------------------------------------------------------
 
 CURRENT_VERSION = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
-POLICY = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
-POLICY_AU = POLICY + r"\AU"
 UPDATE_POLICY = r"SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\Settings"
 WU_REBOOT_REQUIRED = (
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update"
@@ -148,10 +161,6 @@ NEVER_YEAR = 1601
 # 100 ns intervals between 1601-01-01 and 1970-01-01 (a FILETIME's epoch).
 FILETIME_EPOCH = 116444736000000000
 
-_GUID = re.compile(r"^\{?([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\}?$")
-_HOST = re.compile(r"^[a-z0-9._-]{1,253}$")
-_IPV6 = re.compile(r"^[0-9a-f:.]{2,45}$")
-_DEFAULT_PORTS = {"http": 80, "https": 443}
 _QFE_US_DATE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
 _QFE_FILETIME = re.compile(r"^[0-9A-Fa-f]{16}$")
 
@@ -166,6 +175,13 @@ def windows_update_requested(config):
     """True when the server asked for the Windows Update state (the
     top-level `windows_update` key; never nested, never splatted)."""
     return isinstance(config, dict) and bool(config.get(MANAGER))
+
+
+def pending_requested(config):
+    """True when the server also asked for the helper's sections (G3: the
+    TOP-LEVEL `windows_update_pending` key, meaningful only beside
+    `windows_update`; never nested, never splatted)."""
+    return windows_update_requested(config) and bool(config.get(PENDING_KEY))
 
 
 def available():
@@ -191,18 +207,6 @@ def _scrub(value, max_len=FIELD_MAX):
     return value or None
 
 
-def _int(value):
-    """A DWORD policy value; a decimal string is read too (an administrator's
-    REG_SZ), anything else is null."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and re.fullmatch(r"\d{1,10}", value.strip()):
-        return int(value.strip())
-    return None
-
-
 def _age(then, now):
     """Whole seconds since `then`, never negative."""
     return max(0, int(now - then))
@@ -226,52 +230,6 @@ def _iso_epoch(text):
         return None
     fraction = float("0." + match.group(2)) if match.group(2) else 0.0
     return moment.replace(tzinfo=timezone.utc).timestamp() + fraction
-
-
-def _guid(value):
-    match = _GUID.match(value.strip()) if isinstance(value, str) else None
-    return match.group(1).lower() if match else None
-
-
-def _hresult(value):
-    """An HRESULT as 0x followed by 8 uppercase hex digits; None if not one."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, str):
-        text = value.strip()
-        try:
-            value = int(text, 16) if text.lower().startswith("0x") else int(text)
-        except ValueError:
-            return None
-    if not isinstance(value, int) or not -(2**31) <= value < 2**32:
-        return None
-    return f"0x{value & 0xFFFFFFFF:08X}"
-
-
-def wu_server(raw):
-    """The WSUS a `WUServer` policy names: {label: host:port, key: sha256 of
-    the lowercased scheme://host:port}, or None when it is not an http(s) URL
-    with a plain host. Never its path, query or userinfo."""
-    if not isinstance(raw, str):
-        return None
-    try:
-        split = urlsplit(raw.strip())
-        port = split.port
-    except ValueError:
-        return None
-    scheme = split.scheme.lower()
-    host = (split.hostname or "").lower()
-    if scheme not in _DEFAULT_PORTS:
-        return None
-    if ":" in host:
-        if not _IPV6.match(host):
-            return None
-        host = f"[{host}]"
-    elif not _HOST.match(host):
-        return None
-    label = f"{host}:{port or _DEFAULT_PORTS[scheme]}"
-    digest = hashlib.sha256(f"{scheme}://{label}".encode("ascii")).hexdigest()
-    return {"label": label, "key": digest}
 
 
 def qfe_date(raw):
@@ -572,24 +530,155 @@ def _bounded_qfe(backend):
 
 
 def fit_budget(payload, budget=BODY_BUDGET):
-    """Cut installed_kbs from its end until the body fits (the last section
-    in the design's size order), naming the cut in `truncated`."""
+    """Cut the lists from the end of the design's size order until the body
+    fits: the helper's hidden updates, then its pending ones, then
+    installed_kbs, each from its end, naming each cut (`pending.truncated`,
+    the top-level `truncated`)."""
 
     def size():
         return len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
 
-    kbs = payload.get("installed_kbs")
-    while isinstance(kbs, list) and kbs and size() > budget:
-        half = len(kbs) // 2
-        del kbs[half:]
-        payload["truncated"]["installed_kbs"] = True
+    pending = payload.get("pending")
+    cuts = []
+    if isinstance(pending, dict):
+        cuts += [
+            (pending, "hidden", pending["truncated"]),
+            (pending, "updates", pending["truncated"]),
+        ]
+    cuts.append((payload, "installed_kbs", payload["truncated"]))
+    for holder, name, flags in cuts:
+        rows = holder.get(name)
+        while isinstance(rows, list) and rows and size() > budget:
+            half = len(rows) // 2
+            del rows[half:]
+            flags[name] = True
     return payload
 
 
-def collect(backend):
+# --- The helper's snapshot (WIN.3) ----------------------------------------------------
+
+HELPER_FIELDS = ("status", "reason", "hresult", "age_s", "run_id", "source_key")
+SEARCH_REASONS = ("search_failed", "timeout")
+
+
+def _helper_status(status, reason=None, snapshot=None, now=None, hresult=None):
+    helper = dict.fromkeys(HELPER_FIELDS)
+    helper.update(status=status, reason=reason, hresult=hresult)
+    if snapshot is not None:
+        written = snapshot["written_at"]
+        helper["age_s"] = _age(written, now) if written <= now else None
+        helper["run_id"] = snapshot["run_id"]
+        helper["source_key"] = snapshot["source_key"]
+    return helper
+
+
+def _pending_row(row, now):
+    """A snapshot row as sent: strings scrubbed, the deadline a signed age
+    (negative for a deadline ahead), never a timestamp."""
+    deadline = row["deadline"]
+    return {
+        "update_id": row["update_id"],
+        "revision": row["revision"],
+        "kb": list(row["kb"]),
+        "title": _scrub(row["title"]),
+        "categories": [
+            {"name": _scrub(c["name"], SHORT_MAX), "type": _scrub(c["type"], SHORT_MAX)}
+            for c in row["categories"]
+        ],
+        "cut": row["cut"],
+        "msrc_severity": _scrub(row["msrc_severity"], SHORT_MAX),
+        "type": row["type"],
+        "reboot_behavior": row["reboot_behavior"],
+        "downloaded": row["downloaded"],
+        "mandatory": row["mandatory"],
+        "browse_only": row["browse_only"],
+        "auto_select": row["auto_select"],
+        "deadline_age_s": None if deadline is None else int(now - deadline),
+        "max_download_bytes": row["max_download_bytes"],
+    }
+
+
+def _check_block(check, now):
+    return {
+        "run_id": check["run_id"],
+        "age_s": _age(check["checked_at"], now),
+        "outcome": check["outcome"],
+        "hresult": check["hresult"],
+        "found": check["found"],
+        "duration_s": check["duration_s"],
+        "service_id": check["service_id"],
+        "server_selection": check["server_selection"],
+        "source_key": check["source_key"],
+    }
+
+
+def helper_sections(raw, now):
+    """(helper, check, pending, deadlines) from what backend.snapshot() read:
+    ("absent", None), ("untrusted", reason), ("unreadable", None),
+    ("too_large", None) or ("data", bytes). `deadlines` holds each pending
+    row's deadline as the snapshot dates it (the hash's identity for the
+    signed age), {"updates": [...], "hidden": [...]}."""
+    kind, value = raw
+    if kind == "absent":
+        return _helper_status("absent"), None, None, None
+    if kind == "untrusted":
+        return _helper_status("untrusted", value), None, None, None
+    if kind != "data":
+        return _helper_status("error", kind), None, None, None
+    try:
+        snapshot = json.loads(value)
+        common.check_snapshot(snapshot)
+    except (ValueError, RecursionError):
+        return _helper_status("error", "malformed"), None, None, None
+    written = snapshot["written_at"]
+    if written > now + common.FUTURE_TOLERANCE:
+        return _helper_status("stale", "ahead", snapshot, now), None, None, None
+    if now - written > common.STALE_AFTER:
+        return _helper_status("stale", "old", snapshot, now), None, None, None
+    check = _check_block(snapshot["check"], now) if snapshot["check"] else None
+    search = snapshot["search"]
+    if search["outcome"] == "error":
+        helper = _helper_status(
+            "error", search["reason"], snapshot, now, search["hresult"]
+        )
+        return helper, check, None, None
+    pending = {
+        "hash": None,
+        "updates": [_pending_row(row, now) for row in search["updates"]],
+        "hidden": [_pending_row(row, now) for row in search["hidden"]],
+        "truncated": dict(search["truncated"]),
+    }
+    deadlines = {
+        name: [row["deadline"] for row in search[name]]
+        for name in ("updates", "hidden")
+    }
+    return _helper_status("ok", None, snapshot, now), check, pending, deadlines
+
+
+def pending_hash(pending, deadlines):
+    """The pending section's own hash: its content without the signed ages,
+    with the deadlines they are measured from, so a new snapshot that lists
+    the same updates hashes the same and an age that only grew changes
+    nothing."""
+    material = {"truncated": pending["truncated"]}
+    for name in ("updates", "hidden"):
+        material[name] = [
+            {
+                **{k: v for k, v in row.items() if k != "deadline_age_s"},
+                "deadline": deadline,
+            }
+            for row, deadline in zip(pending[name], deadlines[name])
+        ]
+    return apt_state.section_hash(material)
+
+
+def collect(backend, pending=False):
     """One read: the full payload {hash, status: ok, manager, os, source,
     scans, reboot, installed_kbs, truncated}. A section whose reads failed is
-    null; the rest ships."""
+    null; the rest ships. Under G3 (`pending`) the helper's snapshot is read
+    too (once, never otherwise) and the payload carries `helper` (always an
+    object), `check` and `pending` (null when nothing was read), in the
+    design's size order."""
     now = backend.now()
     identities = {}
     truncated = {"installed_kbs": False, "scan_services": False, "scan_records": False}
@@ -607,12 +696,37 @@ def collect(backend):
             ),
         },
         "reboot": _reboot(backend, now, identities),
-        "installed_kbs": _installed_kbs(backend, truncated),
-        "truncated": truncated,
     }
+    deadlines = None
+    if pending:
+        helper, check, section, deadlines = helper_sections(_snapshot(backend), now)
+        payload.update(helper=helper, check=check)
+        identities["helper_run_id"] = helper["run_id"]
+        identities["check_run_id"] = check["run_id"] if check else None
+    payload["installed_kbs"] = _installed_kbs(backend, truncated)
+    if pending:
+        payload["pending"] = section
+    payload["truncated"] = truncated
     fit_budget(payload)
-    digest = apt_state.payload_hash(payload, identities)
+    if deadlines is not None:
+        payload["pending"]["hash"] = pending_hash(payload["pending"], deadlines)
+    view = payload
+    if pending and payload["pending"] is not None:
+        view = {**payload, "pending": {"hash": payload["pending"]["hash"]}}
+    digest = apt_state.payload_hash(view, identities)
     return {"hash": digest, **payload}
+
+
+def _snapshot(backend):
+    """What backend.snapshot() read; a failure of its own is `unreadable`."""
+    try:
+        return backend.snapshot()
+    except Exception as e:
+        log(
+            f"windows_update: the helper's snapshot: {type(e).__name__}: {log_safe(e)}",
+            "debug",
+        )
+        return ("unreadable", None)
 
 
 def _error(reason):
@@ -637,6 +751,32 @@ class WindowsBackend:
 
     def now(self):
         return time.time()
+
+    def snapshot(self):
+        """The helper's snapshot, read through handles in its trusted
+        directory (S-A1): ("data", bytes), or ("absent" | "untrusted" |
+        "unreadable" | "too_large", detail)."""
+        from fivenines_agent.windows_update_files import (
+            Api,
+            HelperDirectory,
+            Missing,
+            Refused,
+            TooLarge,
+        )
+
+        try:
+            with HelperDirectory(Api()) as directory:
+                return "data", directory.read(
+                    common.SNAPSHOT_NAME, common.SNAPSHOT_MAX_BYTES
+                )
+        except Missing:
+            return "absent", None
+        except Refused as refusal:
+            return "untrusted", refusal.reason
+        except TooLarge:
+            return "too_large", None
+        except OSError:
+            return "unreadable", None
 
     def product_type(self):
         # getattr: the function exists on Windows only.
@@ -884,20 +1024,20 @@ def event_record(xml):
 # --- The pass -------------------------------------------------------------------------
 
 
-def _pass(backend):
+def _pass(backend, pending):
     import pythoncom
 
     pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
     try:
-        return collect(backend)
+        return collect(backend, pending)
     finally:
         pythoncom.CoUninitialize()
 
 
-def read(backend=None):
+def read(backend=None, pending=False):
     """One bounded pass: the full payload, or {status: error, reason:
     timeout} when it outlived PASS_TIMEOUT or an earlier abandoned one still
-    runs."""
+    runs. `pending`: G3, the helper's sections too."""
     global _stalled_pass
     if _stalled_pass is not None and _stalled_pass.is_alive():
         log("windows_update: an earlier read still runs; not starting another", "error")
@@ -905,23 +1045,30 @@ def read(backend=None):
     _stalled_pass = None
     backend = backend if backend is not None else WindowsBackend()
     try:
-        return call_bounded(lambda: _pass(backend), PASS_TIMEOUT, name="windows-update")
+        return call_bounded(
+            lambda: _pass(backend, pending), PASS_TIMEOUT, name="windows-update"
+        )
     except WorkerTimeout as stalled:
         _stalled_pass = stalled.worker
         log(f"windows_update: the read did not finish within {PASS_TIMEOUT}s", "error")
         return _error("timeout")
 
 
-def dry_run_payload():
-    """--dry-run: one read, printed with the tick's data."""
+def dry_run_payload(config=None):
+    """--dry-run: one read, printed with the tick's data (the helper's
+    sections when the config carries G3)."""
     if not available():
         return _unavailable()
-    return read()
+    return read(pending=pending_requested(config))
 
 
-def probe_access():
+def probe_access(com=True):
     """(available, reason) for the `windows_update` capability: the reader's
-    registry open and its COM read answer, within PROBE_TIMEOUT."""
+    registry open and its COM read answer, within PROBE_TIMEOUT. `com` False
+    (the `windows_update` key off, N4) skips the COM read: an AutoUpdate read
+    can demand-start a manual wuauserv, which a host that never asked for
+    the reader should not see; the capability then reads the registry
+    alone, until a probe made with the key on reads COM too."""
     global _stalled_probe
     if not available():
         return False, "pywin32 not installed"
@@ -937,7 +1084,8 @@ def probe_access():
             backend = WindowsBackend()
             if not backend.key(CURRENT_VERSION, ("CurrentBuild",))["exists"]:
                 raise OSError("CurrentVersion key missing")
-            backend.au_results()
+            if com:
+                backend.au_results()
         finally:
             pythoncom.CoUninitialize()
 
@@ -962,13 +1110,18 @@ class WindowsUpdateWorker(AptStateWorker):
     def __init__(self, send_fn):
         super().__init__(send_fn)
         self.name = "windows-update"
+        self._pending = False
 
     def update(self, config, journal_readable):
         enabled = windows_update_requested(config)
+        pending = pending_requested(config)
         with self._lock:
             self._config = config
-            newly = enabled and not self._enabled
+            # A read now when the key appears, and when G3 appears beside
+            # it (the helper's sections need not wait an hour).
+            newly = (enabled and not self._enabled) or (pending and not self._pending)
             self._enabled = enabled
+            self._pending = pending
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
@@ -992,12 +1145,30 @@ class WindowsUpdateWorker(AptStateWorker):
                 return None
             return _unavailable()
         self._unavailable_sent_at = None
-        payload = read()
+        payload = read(pending=pending_requested(config))
         if self._switched_off():
             # Stopped, or switched off during the read: post nothing.
             return None
         if payload["status"] != "ok":
             return payload
-        if payload["hash"] == config.get("apt_state_hash"):
-            return {"hash": payload["hash"], "unchanged": True, "manager": MANAGER}
-        return payload
+        return unchanged_message(payload, config)
+
+
+def unchanged_message(payload, config):
+    """What a full payload is sent as: {hash, unchanged: true} when the
+    server stores it (its hash is the top-level `apt_state_hash`) and holds
+    its pending section too; else the payload, its pending section
+    {hash, unchanged: true} when the server stores that one
+    (`apt_upgrade_hash`). The payload hash covers pending by its hash only,
+    so a pending section the server stores under another hash is sent
+    whole, never skipped by the payload-wide unchanged."""
+    pending = payload.get("pending")
+    stored = config.get(PENDING_HASH_KEY)
+    pending_stored = not (
+        isinstance(pending, dict) and stored and pending["hash"] != stored
+    )
+    if payload["hash"] == config.get("apt_state_hash") and pending_stored:
+        return {"hash": payload["hash"], "unchanged": True, "manager": MANAGER}
+    if isinstance(pending, dict) and stored and pending["hash"] == stored:
+        return {**payload, "pending": {"hash": pending["hash"], "unchanged": True}}
+    return payload

@@ -851,7 +851,7 @@ def test_read_past_its_bound_is_an_error_and_no_second_pass_starts(monkeypatch):
     release = threading.Event()
     started = []
 
-    def slow_collect(backend):
+    def slow_collect(backend, pending=False):
         started.append(1)
         release.wait(5)
 
@@ -867,7 +867,9 @@ def test_read_past_its_bound_is_an_error_and_no_second_pass_starts(monkeypatch):
         assert started == [1]
         release.set()
         wu._stalled_pass.join(2)
-        monkeypatch.setattr(wu, "collect", lambda backend: {"status": "ok"})
+        monkeypatch.setattr(
+            wu, "collect", lambda backend, pending=False: {"status": "ok"}
+        )
         assert wu.read(ReplayBackend(_inputs())) == {"status": "ok"}
     assert wu._stalled_pass is None
 
@@ -875,7 +877,9 @@ def test_read_past_its_bound_is_an_error_and_no_second_pass_starts(monkeypatch):
 def test_read_builds_the_windows_backend(monkeypatch):
     seen = []
     monkeypatch.setattr(
-        wu, "collect", lambda backend: seen.append(backend) or {"status": "ok"}
+        wu,
+        "collect",
+        lambda backend, pending=False: seen.append(backend) or {"status": "ok"},
     )
     with patch.dict(sys.modules, {"pythoncom": _fake_pythoncom()}):
         wu.read()
@@ -1291,6 +1295,14 @@ def test_probe_reads_the_registry_and_com(monkeypatch):
         assert wu.probe_access() == (True, None)
     assert calls == [wu.CURRENT_VERSION, "au"]
     assert pythoncom.inits == [0, "un"]
+    # N4: with the windows_update key off, no COM read (an AutoUpdate read
+    # may demand-start a manual wuauserv); the registry open still runs.
+    calls.clear()
+    with patch.object(wu, "available", return_value=True), patch.dict(
+        sys.modules, {"pythoncom": pythoncom}
+    ):
+        assert wu.probe_access(com=False) == (True, None)
+    assert calls == [wu.CURRENT_VERSION]
 
 
 def test_probe_failures(monkeypatch):
@@ -1342,7 +1354,7 @@ def test_dry_run_payload(monkeypatch):
         "manager": "windows_update",
     }
     monkeypatch.setattr(wu, "available", lambda: True)
-    monkeypatch.setattr(wu, "read", lambda: {"status": "ok"})
+    monkeypatch.setattr(wu, "read", lambda pending=False: {"status": "ok"})
     assert wu.dry_run_payload() == {"status": "ok"}
 
 
@@ -1424,7 +1436,7 @@ def test_worker_switched_off_during_the_availability_check(monkeypatch):
 def test_worker_messages(monkeypatch):
     monkeypatch.setattr(wu, "available", lambda: True)
     payload = _collect()
-    monkeypatch.setattr(wu, "read", lambda: copy.deepcopy(payload))
+    monkeypatch.setattr(wu, "read", lambda pending=False: copy.deepcopy(payload))
     worker = _worker()
     worker._unavailable_sent_at = 1.0
     config = {"windows_update": True}
@@ -1438,7 +1450,7 @@ def test_worker_messages(monkeypatch):
         "manager": "windows_update",
     }
     error = {"status": "error", "reason": "timeout", "manager": "windows_update"}
-    monkeypatch.setattr(wu, "read", lambda: dict(error))
+    monkeypatch.setattr(wu, "read", lambda pending=False: dict(error))
     assert worker.message(stored, False) == error
 
 
@@ -1446,14 +1458,14 @@ def test_worker_posts_nothing_once_switched_off_or_stopped(monkeypatch):
     monkeypatch.setattr(wu, "available", lambda: True)
     worker = _worker()
 
-    def read_then_off():
+    def read_then_off(pending=False):
         worker.update({}, False)
         return {"status": "ok", "hash": "h"}
 
     monkeypatch.setattr(wu, "read", read_then_off)
     worker.update({"windows_update": True}, False)
     assert worker.message({"windows_update": True}, False) is None
-    monkeypatch.setattr(wu, "read", lambda: {"status": "ok", "hash": "h"})
+    monkeypatch.setattr(wu, "read", lambda pending=False: {"status": "ok", "hash": "h"})
     worker.update({"windows_update": True}, False)
     worker.stop()
     assert worker.message({"windows_update": True}, False) is None
@@ -1462,7 +1474,13 @@ def test_worker_posts_nothing_once_switched_off_or_stopped(monkeypatch):
 def test_worker_cycle_posts_and_never_commits_the_dpkg_cursor(monkeypatch):
     monkeypatch.setattr(wu, "available", lambda: True)
     monkeypatch.setattr(
-        wu, "read", lambda: {"status": "ok", "hash": "h", "manager": "windows_update"}
+        wu,
+        "read",
+        lambda pending=False: {
+            "status": "ok",
+            "hash": "h",
+            "manager": "windows_update",
+        },
     )
     send = MagicMock(return_value={"status": "ok", "dpkg_events": "stored"})
     worker = _worker(send)
@@ -1479,7 +1497,13 @@ def test_worker_thread_reads_and_stops(monkeypatch):
     monkeypatch.setattr(wu, "available", lambda: True)
     sent = threading.Event()
     monkeypatch.setattr(
-        wu, "read", lambda: {"status": "ok", "hash": "h", "manager": "windows_update"}
+        wu,
+        "read",
+        lambda pending=False: {
+            "status": "ok",
+            "hash": "h",
+            "manager": "windows_update",
+        },
     )
     worker = _worker(lambda message: sent.set() or {"status": "ok"})
     worker.start()

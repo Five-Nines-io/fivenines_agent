@@ -1,0 +1,47 @@
+{
+  "about": "Server 2022 whose cached search keeps failing (0x80248014) even after the online check: helper status error, reason search_failed, the check shipped. The answers are recorded; their sequence is DERIVED (on the runner the search read after the online scan succeeded).",
+  "base": "tests/fixtures/windows_update/server2022_baseline.json",
+  "runs": [
+    {
+      "recording": "server2022",
+      "pending": "cold_pending",
+      "hidden": "cold_hidden",
+      "online": "online",
+      "at_s": -600
+    }
+  ],
+  "run_ids": [
+    "00000000000000000000000000004001",
+    "00000000000000000000000000004002",
+    "00000000000000000000000000004003",
+    "00000000000000000000000000004004",
+    "00000000000000000000000000004005",
+    "00000000000000000000000000004006"
+  ],
+  "snapshot": [
+    "data",
+    {
+      "format": 1,
+      "run_id": "00000000000000000000000000004004",
+      "written_at": 1797619001.4676368,
+      "source_key": "microsoft",
+      "search": {
+        "outcome": "error",
+        "reason": "search_failed",
+        "hresult": "0x80248014",
+        "duration_s": 0.25
+      },
+      "check": {
+        "run_id": "00000000000000000000000000004002",
+        "checked_at": 1797619001.4676368,
+        "outcome": "ok",
+        "hresult": null,
+        "found": 0,
+        "duration_s": 0.25,
+        "service_id": null,
+        "server_selection": 0,
+        "source_key": "microsoft"
+      }
+    }
+  ]
+}

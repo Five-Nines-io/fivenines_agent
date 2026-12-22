@@ -1,0 +1,9 @@
+{
+  "about": "SYNTHETIC backend answer: the helper directory is there but another owner holds it (the reader's handle checks refuse it: see tests/test_windows_update_files.py and the Windows job). Nothing is read; helper status untrusted with its reason.",
+  "base": "tests/fixtures/windows_update/server2025_baseline.json",
+  "synthetic": "the backend's answer ['untrusted', 'owner'] in place of a read",
+  "snapshot": [
+    "untrusted",
+    "owner"
+  ]
+}

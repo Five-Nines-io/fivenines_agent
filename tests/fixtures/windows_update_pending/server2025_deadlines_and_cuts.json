@@ -1,0 +1,184 @@
+{
+  "about": "SYNTHETIC rows on server2025_pending's snapshot: the recorded Defender update kept, plus a security update whose deadline passed a day before the snapshot, one whose deadline is a week ahead (a negative age), a driver update whose KB list the helper capped (cut: true), a hidden preview, and the pending list cut at the helper's cap (truncated.updates). No runner offered these: the shapes follow the helper's schema and the reader's rules, the values are invented.",
+  "base": "tests/fixtures/windows_update/server2025_baseline.json",
+  "synthetic": "updates, hidden and truncated replaced in server2025_pending's snapshot; every other field as written",
+  "snapshot": [
+    "data",
+    {
+      "format": 1,
+      "run_id": "00000000000000000000000000001004",
+      "written_at": 1797619003.2075374,
+      "source_key": "microsoft",
+      "search": {
+        "outcome": "ok",
+        "duration_s": 0.25,
+        "updates": [
+          {
+            "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
+            "revision": 200,
+            "kb": [
+              "KB4052623"
+            ],
+            "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
+            "categories": [
+              {
+                "name": "Definition Updates",
+                "type": "UpdateClassification"
+              },
+              {
+                "name": "Microsoft Defender Antivirus",
+                "type": "Product"
+              }
+            ],
+            "cut": false,
+            "msrc_severity": null,
+            "type": "software",
+            "reboot_behavior": "never_reboots",
+            "downloaded": false,
+            "mandatory": false,
+            "browse_only": false,
+            "auto_select": true,
+            "deadline": null,
+            "max_download_bytes": 32236168
+          },
+          {
+            "update_id": "6f1c0a9e-2b7d-4c3e-9a51-0d8e7f6a5b4c",
+            "revision": 1,
+            "kb": [
+              "KB5068861"
+            ],
+            "title": "2026-12 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5068861)",
+            "categories": [
+              {
+                "name": "Security Updates",
+                "type": "UpdateClassification"
+              },
+              {
+                "name": "Microsoft Server operating system-24H2",
+                "type": "Product"
+              }
+            ],
+            "cut": false,
+            "msrc_severity": "Critical",
+            "type": "software",
+            "reboot_behavior": "can_request_reboot",
+            "downloaded": false,
+            "mandatory": false,
+            "browse_only": false,
+            "auto_select": true,
+            "deadline": 1797532603.2075374,
+            "max_download_bytes": 741343232
+          },
+          {
+            "update_id": "2a9b8c7d-6e5f-4a3b-8c1d-0e9f8a7b6c5d",
+            "revision": 3,
+            "kb": [
+              "KB5070001"
+            ],
+            "title": "2026-12 Servicing Stack Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5070001)",
+            "categories": [
+              {
+                "name": "Updates",
+                "type": "UpdateClassification"
+              }
+            ],
+            "cut": false,
+            "msrc_severity": null,
+            "type": "software",
+            "reboot_behavior": "never_reboots",
+            "downloaded": false,
+            "mandatory": true,
+            "browse_only": false,
+            "auto_select": true,
+            "deadline": 1798223803.2075374,
+            "max_download_bytes": null
+          },
+          {
+            "update_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+            "revision": 2,
+            "kb": [
+              "KB5071000",
+              "KB5071001",
+              "KB5071002",
+              "KB5071003",
+              "KB5071004",
+              "KB5071005",
+              "KB5071006",
+              "KB5071007",
+              "KB5071008",
+              "KB5071009",
+              "KB5071010",
+              "KB5071011",
+              "KB5071012",
+              "KB5071013",
+              "KB5071014",
+              "KB5071015"
+            ],
+            "title": "Driver update with more KB numbers than the helper keeps",
+            "categories": [
+              {
+                "name": "Drivers",
+                "type": "UpdateClassification"
+              }
+            ],
+            "cut": true,
+            "msrc_severity": null,
+            "type": "driver",
+            "reboot_behavior": "always_requires_reboot",
+            "downloaded": null,
+            "mandatory": false,
+            "browse_only": true,
+            "auto_select": false,
+            "deadline": null,
+            "max_download_bytes": 32236168
+          }
+        ],
+        "hidden": [
+          {
+            "update_id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
+            "revision": 1,
+            "kb": [
+              "KB5069999"
+            ],
+            "title": "2026-11 Preview of Cumulative Update (KB5069999)",
+            "categories": [
+              {
+                "name": "Definition Updates",
+                "type": "UpdateClassification"
+              },
+              {
+                "name": "Microsoft Defender Antivirus",
+                "type": "Product"
+              }
+            ],
+            "cut": false,
+            "msrc_severity": null,
+            "type": "software",
+            "reboot_behavior": "never_reboots",
+            "downloaded": false,
+            "mandatory": false,
+            "browse_only": true,
+            "auto_select": false,
+            "deadline": null,
+            "max_download_bytes": 32236168
+          }
+        ],
+        "truncated": {
+          "updates": true,
+          "hidden": false
+        }
+      },
+      "check": {
+        "run_id": "00000000000000000000000000001002",
+        "checked_at": 1797615403.2075374,
+        "outcome": "ok",
+        "hresult": null,
+        "found": 1,
+        "duration_s": 0.25,
+        "service_id": null,
+        "server_selection": 0,
+        "source_key": "microsoft"
+      }
+    }
+  ]
+}

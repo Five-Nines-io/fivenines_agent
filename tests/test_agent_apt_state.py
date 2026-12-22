@@ -31,6 +31,7 @@ def test_dry_run_config_requests_the_apt_state():
     assert _DRY_RUN_CONFIG.get("apt") is True
     assert _DRY_RUN_CONFIG.get("dnf") is True
     assert _DRY_RUN_CONFIG.get("windows_update") is True
+    assert _DRY_RUN_CONFIG.get("windows_update_pending") is True
 
 
 def test_dry_run_on_windows_reads_windows_update(monkeypatch):
@@ -43,12 +44,15 @@ def test_dry_run_on_windows_reads_windows_update(monkeypatch):
     monkeypatch.setattr(
         agent_module,
         "windows_update_dry_run",
-        lambda: {"status": "ok", "manager": "windows_update"},
+        lambda config: {"status": "ok", "manager": "windows_update", "config": config},
     )
-    agent = _bare_agent({"windows_update": True, "apt": True})
+    config = {"windows_update": True, "apt": True}
+    agent = _bare_agent(config)
     data = {}
     agent._handle_apt_state(data)
-    assert data == {"apt_state": {"status": "ok", "manager": "windows_update"}}
+    assert data == {
+        "apt_state": {"status": "ok", "manager": "windows_update", "config": config}
+    }
     assert "apt_state" in agent._telemetry
     # Without the key, nothing (apt's key alone does not read apt on Windows).
     agent = _bare_agent({"apt": True})
