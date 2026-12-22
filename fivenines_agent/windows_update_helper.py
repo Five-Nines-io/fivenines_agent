@@ -5,7 +5,8 @@ Run hourly as SYSTEM by the scheduled task `\\Fivenines\\fivenines-agent-
 update-helper`, only on a host whose administrator opted in (UPDATEHELPER=1).
 It asks Windows Update, from its local data store, which updates are pending
 and which are hidden (the search an unprivileged account cannot make), once a
-day asks Microsoft's or the WSUS's service itself (the online check), and
+day asks Microsoft's or the WSUS's service itself (the online check; the two
+lists are read again after one that succeeded), and
 writes what it found to `%ProgramData%\\fivenines_update_helper\\snapshot.json`,
 which the agent's account reads (`windows_update`'s `helper`, `pending` and
 `check` sections). It installs, downloads and hides nothing.
@@ -747,11 +748,16 @@ def run(
 
         watchdog.phase("online check", ONLINE_TIMEOUT, checked_late)
         state["check"] = online_check(com, source, now, monotonic)
-        watchdog.phase("write", STEP_TIMEOUT)
-        write(search)
-        if search["outcome"] == "error":
-            # A data store a first online scan has just filled (0x80248014
-            # on a fresh Server 2022): read again now, not an hour later.
+        checked = state["check"]["outcome"] == "ok"
+        if not checked:
+            watchdog.phase("write", STEP_TIMEOUT)
+            write(search)
+        if checked or search["outcome"] == "error":
+            # The check has just updated the data store (it fills an empty
+            # one: 0x80248014 before it on a fresh Server 2022), so the lists
+            # are read again, never written beside a check that succeeded
+            # after them: an update that check found would read as not
+            # offered until the next run.
             search = cached()
     if search["outcome"] == "error":
         events.warning(

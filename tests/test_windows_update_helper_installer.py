@@ -159,7 +159,7 @@ def test_task_runs_the_snapshot_as_system():
     assert "<Command>$(& $escape $ExePath)</Command>" in xml
     assert "<WorkingDirectory>$(& $escape $directory)</WorkingDirectory>" in xml
     assert _constant("AgentExeName") == "fivenines-agent-windows-amd64.exe"
-    install = _function(HELPER, "Install-Helper")
+    install = _function(HELPER, "Register-Helper")
     # Never registered for an exe others can change, and an existing task
     # is kept only when it runs the same thing as SYSTEM (by SID).
     assert install.index("Get-UnsafeScriptPath") < install.index(
@@ -245,7 +245,7 @@ def test_msi_runs_the_helper_after_the_account_step():
     # upgrade the earlier release is already removed, outside this install's
     # rollback, so a refusal there is only logged.
     assert (
-        '<Custom Action="InstallUpdateHelper" After="RegisterUpdaterTask" '
+        '<Custom Action="InstallUpdateHelper" After="StartAgentService" '
         'Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; '
         'AND NOT WIX_UPGRADE_DETECTED" />' in wxs
     )
@@ -266,6 +266,12 @@ def test_msi_runs_the_helper_after_the_account_step():
     # The directory grants the service's account: after its account step.
     assert sequence.index('Action="CreateServiceAccount"') < sequence.index(
         'Action="InstallUpdateHelper"'
+    )
+    # A refusal fails the install, whose rollback removes no scheduled task:
+    # the updater's is registered after the last of the helper's actions.
+    assert (
+        '<Custom Action="RegisterUpdaterTask" After="KeepUpdateHelper" '
+        'Condition="NOT Installed" />' in sequence
     )
 
 
@@ -292,6 +298,46 @@ def test_setup_offers_the_helper():
     assert "UPDATEHELPER" not in _read(UPDATE)
 
 
+# Value: protects=a choice given to setup is never dropped when the installed release has no UpdateHelper.ps1; fails_when=the block goes on, or a Task Scheduler that cannot answer reads as no task; why_new=the E2E runs the block, not the lookup's failure; seam=none; no_claim=what the block prints, which the E2E reads
+def test_setup_without_the_script_says_so():
+    script = _read(SETUP)
+    block = script[
+        script.index("if ($UpdateHelper -and -not $helperScript) {") : script.index(
+            "if (($UpdateHelper -or $NoUpdateHelper) -and $helperScript) {"
+        )
+    ]
+    assert block.index("{0} was not found") < block.index("exit 1")
+    off = block[block.index("if ($NoUpdateHelper -and -not $helperScript) {") :]
+    task = '-TaskPath "%s" -TaskName "%s" -ErrorAction Stop' % (
+        _constant("TaskFolder"),
+        _constant("TaskName"),
+    )
+    assert task in off
+    assert "Category -ne [System.Management.Automation.ErrorCategory]::Object" in off
+    assert off.index("if ($left) {") < off.index("exit 1") < off.index("Write-Host")
+
+
+# Value: protects=whatever stops an install of the helper, the task an earlier one registered goes and the reason is returned; fails_when=an early return or an exception leaves it, or a failed removal is not said; why_new=Install-Helper kept the task on three of its exits; seam=none; no_claim=the removal itself, which the E2E runs
+def test_an_install_that_stops_removes_the_task():
+    install = _function(HELPER, "Install-Helper")
+    assert re.search(
+        r"try \{\s*\$refusal = Register-Helper\s*\} catch \{\s*"
+        r"\$refusal = \$_\.Exception\.Message",
+        install,
+    )
+    # An error without a message is still a reason, never "installed".
+    named = install.index("if (-not $refusal) { $refusal = $_.Exception.GetType()")
+    done = install.index("if (-not $refusal) { return $null }")
+    assert named < done
+    removal = install.index("Unregister-HelperTask")
+    assert done < removal < install.index("was not removed: {3}")
+    assert install.rstrip("}").rstrip().endswith("return $refusal")
+    assert "Set-HelperChoice" not in install
+    script = _read(HELPER)
+    assert script.count("Register-Helper\n") == 1  # Install-Helper's call alone
+    assert "Unregister-HelperTask" not in _function(HELPER, "Register-Helper")
+
+
 def test_uninstall_removes_what_the_helper_leaves():
     script = _read(UNINSTALL)
     task_folder = _constant("TaskFolder")
@@ -308,7 +354,7 @@ def test_uninstall_removes_what_the_helper_leaves():
 
 # Value: protects=the SYSTEM task never runs a binary or a library another account can change; fails_when=the install tree check is dropped, skips the _internal tree, follows a link, or lets an inherit-only or create-right grant through; why_new=the refusal itself runs only on a Windows runner (smoke-msi-helper); seam=none; no_claim=that the walk reads every ACL right, which the Windows run proves
 def test_install_tree_is_checked_before_the_task_is_registered():
-    install = _function(HELPER, "Install-Helper")
+    install = _function(HELPER, "Register-Helper")
     assert install.index("Get-UnsafeScriptPath") < install.index(
         "Get-UnsafeInstallTreePath $AgentInstallDir"
     )
@@ -345,7 +391,7 @@ def test_install_tree_is_checked_before_the_task_is_registered():
 
 # Value: protects=a run of the helper in progress is stopped before the directory is secured, and a task disabled or changed is registered again; fails_when=Ensure runs beside a run holding the directory, or a disabled task is kept as registered; why_new=the Start-then-Enable case runs only on a Windows runner; seam=none; no_claim=that Stop-ScheduledTask ends the process, which the Windows run proves
 def test_install_stops_a_run_and_keeps_only_the_registered_task():
-    install = _function(HELPER, "Install-Helper")
+    install = _function(HELPER, "Register-Helper")
     assert install.index("$existing = Get-HelperTask") < install.index(
         "Stop-HelperTask $existing"
     )

@@ -591,16 +591,18 @@ What it does:
   it is only logged, the agent stays installed and the helper stays off
   (`setup.ps1 -UpdateHelper` then reports it).
 
-Uninstalling the agent removes the task, the directory, the event source
-and the recorded choice; so does `fivenines_uninstall.ps1`. Only the
-helper's own files are removed from the directory: one holding anything
-else is left with it, and so is a directory or a file at that path that
-another account owns. Known limits: a
-downgrade to a release older than the helper leaves its task in place, and
-that release's agent refuses `--windows-update-snapshot` (the task then fails
-hourly until you run `fivenines_uninstall.ps1` or reinstall a newer release).
-After a reinstall under another service account, the agent cannot read the
-last snapshot until the helper's next run rewrites it (within the hour).
+Uninstalling the agent removes the task, the directory, the event source and
+the recorded choice; so does `fivenines_uninstall.ps1`. Only the helper's
+own files are removed from the directory: one holding anything else is left
+with it, and so is a directory or a file at that path that another account
+owns. Known limits: `msiexec` succeeds even when `UPDATEHELPER=0` could not
+remove the helper, and only the MSI log says so (`UpdateHelper.ps1 -Disable`
+reports it and exits 1). A downgrade to a release older than the helper
+leaves its task in place, and that release's agent refuses
+`--windows-update-snapshot` (the task then fails hourly until you run
+`fivenines_uninstall.ps1` or reinstall a newer release). After a reinstall
+under another service account, the agent cannot read the last snapshot until
+the helper's next run rewrites it (within the hour).
 
 #### Service management and logs
 

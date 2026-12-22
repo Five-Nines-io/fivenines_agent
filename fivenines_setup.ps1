@@ -1047,15 +1047,42 @@ if ($svc.Status -ne "Running") {
 # the in-place account step) never runs the MSI's helper actions: the
 # installed UpdateHelper.ps1 applies the choice then, as it would.
 $helperScript = $null
+$helperPath = "UpdateHelper.ps1"
 try {
     $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ImagePath -ErrorAction Stop).ImagePath
     # The service's executable (WinSW), quoted or not: the install folder.
     $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
     $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
-    $helperScript = Join-Path ([System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))) "UpdateHelper.ps1"
-    if (-not (Test-Path -LiteralPath $helperScript -PathType Leaf)) { $helperScript = $null }
+    $helperPath = Join-Path ([System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))) "UpdateHelper.ps1"
+    if (Test-Path -LiteralPath $helperPath -PathType Leaf) { $helperScript = $helperPath }
 } catch {
     $helperScript = $null
+}
+# No script to apply the choice (a release before the helper, or an install
+# folder that cannot be read): never dropped without a word. The agent runs
+# either way.
+if ($UpdateHelper -and -not $helperScript) {
+    Write-Error ("The Windows Update helper was not installed: {0} was not found. The agent is installed and running; a release that has the helper installs that script." -f $helperPath) -ErrorAction Continue
+    exit 1
+}
+if ($NoUpdateHelper -and -not $helperScript) {
+    $helperTask = "\Fivenines\fivenines-agent-update-helper"
+    $left = $null
+    try {
+        if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction Stop) {
+            $left = "its scheduled task {0} is still registered" -f $helperTask
+        }
+    } catch {
+        # Only "not found" is no task: a Task Scheduler that cannot answer is not.
+        if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
+            $left = "its scheduled task {0} could not be looked up ({1})" -f $helperTask, $_.Exception.Message
+        }
+    }
+    if ($left) {
+        Write-Error ("The Windows Update helper was not removed: {0} was not found, and {1}. The agent is installed and running." -f $helperPath, $left) -ErrorAction Continue
+        exit 1
+    }
+    Write-Host "The Windows Update helper is not installed: nothing to turn off."
 }
 if (($UpdateHelper -or $NoUpdateHelper) -and $helperScript) {
     $mode = if ($UpdateHelper) { "-Enable" } else { "-Disable" }

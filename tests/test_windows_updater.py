@@ -406,7 +406,7 @@ def test_msi_gives_the_updater_what_it_needs():
     assert '<?define UpdaterSource = "..\\..\\fivenines_updater.ps1" ?>' in wxs
     assert 'Source="$(var.AgentBinarySource)\\CHECK_IMPORTS"' in wxs
     assert (
-        '<Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />'
+        '<Custom Action="RegisterUpdaterTask" After="KeepUpdateHelper" Condition="NOT Installed" />'
         in wxs
     )
     assert (

@@ -31,8 +31,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
   disk-health collector can query `MSFT_PhysicalDisk` without admin.
 - `UpdateHelper.ps1` - the optional Windows Update helper (WIN.3), off unless
   asked: `UPDATEHELPER=1` installs it (`InstallUpdateHelper`, after
-  `RegisterUpdaterTask`, `Return="check"`: the operator asked, so a refusal
-  fails the install), an install without the property re-applies the choice
+  `StartAgentService`, `Return="check"`: the operator asked, so a refusal
+  fails the install; `RegisterUpdaterTask` runs after the helper's actions,
+  since a rollback removes no scheduled task), an install without the property re-applies the choice
   recorded under `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`
   (`UpdateHelper`; `KeepUpdateHelper`, `Return="ignore"`), `0` removes it, and
   a full uninstall removes it (`RemoveUpdateHelper`, before RemoveFiles, never

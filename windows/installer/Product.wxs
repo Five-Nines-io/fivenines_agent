@@ -686,17 +686,21 @@
                 Start-Service afterwards for idempotency, once they read
                 that the service runs as its own account (a run over this
                 very version never reaches these actions); otherwise they
-                make it demand-start and start nothing. -->
+                make it demand-start and start nothing.
+             6. InstallUpdateHelper, InstallUpdateHelperOnUpgrade,
+                KeepUpdateHelper: at most one of them runs (see above).
+             7. RegisterUpdaterTask, last: InstallUpdateHelper can fail the
+                install, and a rollback does not remove a scheduled task. -->
       <Custom Action="CreateServiceAccount" After="InstallServices" Condition="NOT Installed" />
       <Custom Action="ConfigureServicePrivileges" After="CreateServiceAccount" Condition="NOT Installed" />
       <Custom Action="DelegateWmi" After="ConfigureServicePrivileges" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceStart" After="DelegateWmi" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceRecovery" After="ConfigureServiceStart" Condition="NOT Installed" />
       <Custom Action="StartAgentService" After="ConfigureServiceRecovery" Condition="NOT Installed" />
-      <Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />
-      <Custom Action="InstallUpdateHelper" After="RegisterUpdaterTask" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="InstallUpdateHelper" After="StartAgentService" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="InstallUpdateHelperOnUpgrade" After="InstallUpdateHelper" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; AND WIX_UPGRADE_DETECTED" />
       <Custom Action="KeepUpdateHelper" After="InstallUpdateHelperOnUpgrade" Condition="NOT Installed AND NOT UPDATEHELPER = &quot;1&quot;" />
+      <Custom Action="RegisterUpdaterTask" After="KeepUpdateHelper" Condition="NOT Installed" />
       <Custom Action="UnregisterUpdaterTask" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveUpdateHelper" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

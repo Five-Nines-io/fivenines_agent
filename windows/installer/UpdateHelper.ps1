@@ -712,13 +712,34 @@ function Unregister-HelperTask {
 # Install and remove.
 
 # Installs the helper, or says why not (a string; $null once installed).
+# Whatever stopped it, a refusal or an error, no task is left: one an earlier
+# install registered would go on running as SYSTEM what this run did not
+# check. The recorded choice is the caller's.
 function Install-Helper {
+    try {
+        $refusal = Register-Helper
+    } catch {
+        $refusal = $_.Exception.Message.TrimEnd().TrimEnd(".")
+        # Never empty: an empty reason reads as installed.
+        if (-not $refusal) { $refusal = $_.Exception.GetType().FullName }
+    }
+    if (-not $refusal) { return $null }
+    try {
+        Unregister-HelperTask
+    } catch {
+        return ("{0}; its scheduled task {1}{2} was not removed: {3}" -f $refusal, $TaskFolder, $TaskName, $_.Exception.Message.TrimEnd().TrimEnd("."))
+    }
+    return $refusal
+}
+
+# Install-Helper's steps: the checks, the directory, the event source, then
+# the task. Returns why it stopped, or throws; the caller removes the task.
+function Register-Helper {
     $exe = Join-Path $AgentInstallDir $AgentExeName
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return ("{0} is not installed" -f $exe) }
     $unsafe = Get-UnsafeScriptPath $exe
     if (-not $unsafe) { $unsafe = Get-UnsafeInstallTreePath $AgentInstallDir }
     if ($unsafe) {
-        Unregister-HelperTask
         return ("{0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM: install the agent in a directory only administrators can change" -f $unsafe)
     }
     $agentSid = Get-AgentServiceSid
@@ -729,10 +750,7 @@ function Install-Helper {
     Stop-HelperTask $existing | Out-Null
     Initialize-HelperDirectoryType
     $refusal = [FiveninesUpdateHelperDirectory]::Ensure((Get-ProgramData), $agentSid)
-    if ($refusal) {
-        Unregister-HelperTask
-        return $refusal
-    }
+    if ($refusal) { return $refusal }
     if (-not [System.Diagnostics.EventLog]::SourceExists($EventSource)) {
         [System.Diagnostics.EventLog]::CreateEventSource($EventSource, "Application")
     }

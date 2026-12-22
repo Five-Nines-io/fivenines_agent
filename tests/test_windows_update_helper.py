@@ -713,20 +713,93 @@ def _run(com, api=None, now=NOW, source="microsoft", watchdog=None):
     return code, api, events, watchdog
 
 
+class WritesApi(FakeApi):
+    """A FakeApi that keeps every snapshot.json the run renamed into place."""
+
+    def __init__(self):
+        super().__init__()
+        self.snapshots = []
+
+    def rename(self, *args, **kwargs):
+        before = self.file("snapshot.json")
+        result = super().rename(*args, **kwargs)
+        after = self.file("snapshot.json")
+        if after != before:
+            self.snapshots.append(json.loads(after))
+        return result
+
+
+def _first_run_2025():
+    """A first run in the order the runner recorded it: the data store is
+    empty before the online check, which finds one update."""
+    return recorded_com(
+        S2025,
+        ["cold_pending", "after_online_pending"],
+        ["cold_hidden", "after_online_hidden"],
+    )
+
+
+# Value: protects=the lists written beside an online check that succeeded were read after it; fails_when=the run keeps, or writes even for a moment, the lists read before the check: the update it found then reads as not offered; why_new=the first-run test served the later answer to the earlier search; seam=recorded COM answers; no_claim=an update hidden or shown between the two cached searches
+def test_no_snapshot_holds_a_successful_check_beside_earlier_lists():
+    api = WritesApi()
+    _run(_first_run_2025(), api)
+    assert [(s["check"], s["search"]["updates"]) for s in api.snapshots] == [
+        (None, []),
+        (written(api)["check"], [DEFENDER]),
+    ]
+    assert written(api)["check"]["found"] == 1
+
+
+def test_a_second_search_that_fails_is_written_beside_the_new_check():
+    api = WritesApi()
+    com = _first_run_2025()
+    com.runs[(PENDING, False)][1] = S2022["cold_pending"]
+    _, _, events, _ = _run(com, api)
+    assert [s["check"] and s["check"]["outcome"] for s in api.snapshots] == [None, "ok"]
+    search = api.snapshots[-1]["search"]
+    assert (search["outcome"], search["hresult"]) == ("error", "0x80248014")
+    assert events.lines == [("warning", 3, "the cached search failed: 0x80248014")]
+
+
+def test_a_second_search_past_its_bound_is_written_beside_the_new_check():
+    class Late(NoWatchdog):
+        """Runs the second cached search's timeout, as the watchdog would."""
+
+        def phase(self, name, budget, on_timeout=None):
+            super().phase(name, budget)
+            if [p[0] for p in self.phases].count("cached search") == 2 and on_timeout:
+                on_timeout()
+                raise Killed()
+
+    api = WritesApi()
+    with pytest.raises(Killed):
+        _run(_first_run_2025(), api, watchdog=Late())
+    snap = written(api)
+    assert snap["search"]["reason"] == "timeout" and snap["check"]["outcome"] == "ok"
+    assert len(api.snapshots) == 2
+
+
 def test_a_first_run_on_server_2025_searches_then_checks():
-    com = recorded_com(S2025, "after_online_pending", "after_online_hidden")
+    com = _first_run_2025()
     code, api, events, watchdog = _run(com)
     assert code == 0
     snap = written(api)
     common.check_snapshot(snap)
     assert snap["search"]["updates"] == [DEFENDER]
     assert snap["check"]["outcome"] == "ok" and snap["check"]["found"] == 1
-    assert com.searches == [(PENDING, False), (HIDDEN, False), (PENDING, True)]
+    assert com.searches == [
+        (PENDING, False),
+        (HIDDEN, False),
+        (PENDING, True),
+        (PENDING, False),
+        (HIDDEN, False),
+    ]
     assert [p[0] for p in watchdog.phases] == [
         "read",
         "cached search",
         "write",
         "online check",
+        "cached search",
         "write",
     ]
     assert (
@@ -814,6 +887,8 @@ def test_a_failed_online_check_is_written_with_its_hresult():
         snap["check"]["outcome"] == "error" and snap["check"]["hresult"] == "0x80240438"
     )
     assert snap["check"]["source_key"] == WSUS
+    # A check that failed changed nothing: the lists read before it stand.
+    assert com.searches == [(PENDING, False), (HIDDEN, False), (PENDING, True)]
 
 
 # --- The watchdog ------------------------------------------------------------------------

@@ -3879,6 +3879,69 @@ jobs:
           if ($trigger.Count -ne 1 -or $trigger[0].Repetition.Interval -ne "PT1H") { throw "unexpected trigger" }
           if (([DateTime]$trigger[0].StartBoundary).Minute -ne $minute) { throw "-Enable did not keep the task's minute" }
 
+      # Value: protects=an install of the helper that stops before its task is registered, by a refusal or by an error, removes the task an earlier install registered, says why and keeps the recorded choice; fails_when=Install-Helper returns or throws with the task still registered; why_new=only Task Scheduler holds the task; seam=Get-AgentServiceSid and Initialize-HelperDirectoryType replaced to make the step fail; no_claim=a Task Scheduler that refuses the removal, whose message pytest reads
+      - name: A helper install that stops midway leaves no task
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $script = Join-Path $env:ProgramFiles "fivenines-agent\UpdateHelper.ps1"
+          . $script
+          function Get-Task { Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue }
+          function Assert-Stopped([string]$Reason, [string]$Expected) {
+            Write-Host "Install-Helper: $Reason"
+            if (-not $Reason.Contains($Expected)) { throw "the reason is not '$Expected'" }
+            if (Get-Task) { throw "the task is still registered" }
+            $choice = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name UpdateHelper).UpdateHelper
+            if ($choice -ne 1) { throw "the recorded choice changed to $choice" }
+          }
+          if (-not (Get-Task)) { throw "no task to begin with" }
+          function Get-AgentServiceSid { return $null }
+          Assert-Stopped (Install-Helper) "service account is not known"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Enable
+          if ($LASTEXITCODE -ne 0 -or -not (Get-Task)) { throw "-Enable did not register the task again ($LASTEXITCODE)" }
+          . $script
+          function Initialize-HelperDirectoryType { throw "the type did not compile." }
+          Assert-Stopped (Install-Helper) "the type did not compile"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Enable
+          if ($LASTEXITCODE -ne 0 -or -not (Get-Task)) { throw "-Enable did not register the task again ($LASTEXITCODE)" }
+
+      # Value: protects=fivenines_setup.ps1 never drops the operator's choice without a word when the installed release has no UpdateHelper.ps1: -UpdateHelper names it and exits 1, -NoUpdateHelper exits 1 naming the helper's task when there is one and 0 when there is none; fails_when=the block goes on without the script; why_new=the block reads the real service and Task Scheduler; seam=the block alone, cut out of the script; no_claim=the rest of the setup, which the smoke job runs
+      - name: fivenines_setup.ps1 without UpdateHelper.ps1 says so
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), '(?ms)^\$helperScript = \$null\r?\n.*?(?=^\$helperOn = )')
+          if (-not $m.Success) { throw "the helper block was not found in fivenines_setup.ps1" }
+          $block = Join-Path $env:RUNNER_TEMP "setup-helper-block.ps1"
+          Set-Content -LiteralPath $block -Encoding ASCII -Value ("param([switch]`$UpdateHelper, [switch]`$NoUpdateHelper)`r`n`$ErrorActionPreference = 'Stop'`r`n" + $m.Value + "`r`nexit 0`r`n")
+          $script = Join-Path $env:ProgramFiles "fivenines-agent\UpdateHelper.ps1"
+          # Beside itself, so its owner and permissions stay the installer's.
+          $aside = Join-Path $env:ProgramFiles "fivenines-agent\UpdateHelper.aside.ps1"
+          function Invoke-Block([string]$Option, [int]$Code, [string]$Expected) {
+            # Its errors come on stderr, which 5.1 turns into error records.
+            $ErrorActionPreference = "Continue"
+            $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $block $Option 2>&1
+            $exit = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+            $output | ForEach-Object { Write-Host $_ }
+            $flat = (($output | ForEach-Object { "$_" }) -join "") -replace "\s", ""
+            if ($exit -ne $Code) { throw "$Option exited $exit" }
+            if (-not $flat.Contains(($Expected -replace "\s", ""))) { throw "$Option did not say '$Expected'" }
+          }
+          Move-Item -LiteralPath $script -Destination $aside
+          try {
+            Invoke-Block "-UpdateHelper" 1 "$script was not found"
+            Invoke-Block "-NoUpdateHelper" 1 "\Fivenines\fivenines-agent-update-helper is still registered"
+            Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -Confirm:$false
+            Invoke-Block "-NoUpdateHelper" 0 "nothing to turn off"
+          } finally {
+            Move-Item -LiteralPath $aside -Destination $script
+          }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Enable
+          if ($LASTEXITCODE -ne 0) { throw "-Enable exited $LASTEXITCODE" }
+
       # Value: protects=an upgrade keeps the operator's choice (KeepUpdateHelper re-runs the install from the recorded value); fails_when=the upgrade removes the task or directory, or the removal of the earlier release (UPGRADINGPRODUCTCODE) takes them; why_new=only a real major upgrade runs both sequences; seam=none; no_claim=an upgrade from a release before the helper, which has no choice to keep
       - name: An upgrade without UPDATEHELPER keeps the helper
         shell: powershell
@@ -3982,7 +4045,7 @@ jobs:
             Remove-LocalUser -Name $other
           }
 
-      # Value: protects=a directory another account created first is refused, never taken over, by -Enable and by an MSI install with UPDATEHELPER=1 (Return="check"); fails_when=the trust check on an existing directory goes; why_new=the refusal needs a real owner and ACL; seam=none; no_claim=a directory made by a member of Administrators, which passes the check
+      # Value: protects=a directory another account created first is refused, never taken over, by -Enable and by an MSI install with UPDATEHELPER=1 (Return="check"), which leaves no updater task either; fails_when=the trust check on an existing directory goes, or RegisterUpdaterTask runs before the helper's action; why_new=the refusal needs a real owner and ACL; seam=none; no_claim=a directory made by a member of Administrators, which passes the check
       - name: A helper directory another account made is refused by -Enable and the MSI
         shell: powershell
         timeout-minutes: 15
@@ -4027,6 +4090,7 @@ jobs:
             $log = [System.IO.File]::ReadAllText((Resolve-Path helper-install-refused.log)) -replace "(?m)^WixQuietExec(64)?:", "" -replace "\s", ""
             if (-not $log.Contains("isnotthehelper's(owner,owner" + $user.SID.Value)) { throw "helper-install-refused.log does not name the owner" }
             if ((Get-Acl -LiteralPath $dir).Sddl -ne $sddl) { throw "the refused install changed the directory" }
+            if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue) { throw "the refused install left the updater's task" }
             Write-Host "Refused by -Enable and by the install (msiexec $($p.ExitCode)), the directory left as it was."
             # What the refused install left, for the next step's install.
             $service = Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue
@@ -4173,6 +4237,7 @@ jobs:
             $log = [System.IO.File]::ReadAllText((Resolve-Path helper-install-folder.log)) -replace "(?m)^WixQuietExec(64)?:", "" -replace "\s", ""
             if (-not $log.Contains("canbechangedbyanotheraccountthanSYSTEMandAdministrators")) { throw "helper-install-folder.log does not give the refusal" }
             if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue) { throw "a task was registered" }
+            if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue) { throw "the refused install left the updater's task" }
             Write-Host "Refused (msiexec $($p.ExitCode)), no task."
           } finally {
             Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
