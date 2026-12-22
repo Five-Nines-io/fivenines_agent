@@ -71,7 +71,7 @@ FAIL=0
 # with its group's checks only.
 check_groups() {
   cat << 'EOF'
-stand-in 36 a sleep that runs under another name, pgrep, ps, bash and /proc
+stand-in 37 a sleep that runs under another name, pgrep, ps, bash and /proc
 not-root 21 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
@@ -90,7 +90,8 @@ groups_short() {
       if (ran[name] > want) print "MISCOUNTED: check_groups says " want " for " name ", " ran[name] " ran"
       delete ran[name]
     }
-    END { for (name in ran) print "MISCOUNTED: check_groups has no group " name }' "$1" -
+    END { for (name in ran) print "MISCOUNTED: check_groups has no group " name }' "$1" - \
+    || echo "MISCOUNTED: the record of the groups that ran cannot be read"
 }
 check() {
   [ -z "$GROUP" ] || echo "$GROUP" >> "$WORK/groups"
@@ -1143,8 +1144,19 @@ if [ -n "$REAL_PGREP" ] && command -v ps > /dev/null 2>&1 && [ -r /proc/self/exe
     fi
   done
 fi
-MOVE_PIDS=""
-trap 'kill $MOVE_PIDS 2> /dev/null; rm -rf "$WORK"' EXIT
+# The processes started here, in a file: move_start runs in a $(...), where a
+# variable would be lost, and a tail -f left behind never ends.
+: > "$MOVE/pids"
+# Ends those still running, told by their command line: a PID may be another
+# process's by now.
+move_stop_all() {
+  while read -r _pid; do
+    case "$(ps -ww -o args= -p "$_pid" 2> /dev/null)" in
+      *"$MOVE/"*) kill "$_pid" 2> /dev/null ;;
+    esac
+  done < "$MOVE/pids"
+}
+trap 'move_stop_all; rm -rf "$WORK"' EXIT
 # move_start agent DIR [VAR=VALUE]: starts DIR's fake agent, with VAR=VALUE
 # in its environment; move_start tail FILE: a tail -f of FILE. Detached (so
 # a stopped one is reaped at once); prints its PID once its command line is in
@@ -1170,7 +1182,7 @@ move_start() {
     sleep 1
     _tries=$((_tries + 1))
   done
-  MOVE_PIDS="$MOVE_PIDS $_pid"
+  echo "$_pid" >> "$MOVE/pids"
   printf '%s' "$_pid"
 }
 # A PID still running, not a zombie waiting to be reaped.
@@ -2953,8 +2965,8 @@ else
   #   why_new=the stub box has no second user, and every agent above is started by the plain path; seam=none;
   #   no_claim=a real second user, whose /proc/PID/exe this account cannot read at all
   _spoof_cmd="$STOP_DIR/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
-  MOVE_SPOOF=$(bash -c 'exec -a "$0" sleep 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd")
-  MOVE_PIDS="$MOVE_PIDS $MOVE_SPOOF"
+  MOVE_SPOOF=$(bash -c 'exec -a "$0" "$1" 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd" "$MOVE_SLEEP")
+  echo "$MOVE_SPOOF" >> "$MOVE/pids"
   ln -sfn "$STOP_DIR" "$MOVE/home/bob/agent-link"
   MOVE_LINKED=$(move_start agent "$MOVE/home/bob/agent-link")
   _tries=0
@@ -2976,8 +2988,8 @@ else
   #   why_new=every agent above has a readable exe link; seam=a readlink on PATH that cannot read /proc/*/exe;
   #   no_claim=a real newgrp, or a process exiting mid-scan
   MOVE_OTHERGID=$(move_start agent "$STOP_DIR")
-  MOVE_NOTAGENT=$(bash -c 'exec -a "$0" sleep 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd")
-  MOVE_PIDS="$MOVE_PIDS $MOVE_NOTAGENT"
+  MOVE_NOTAGENT=$(bash -c 'exec -a "$0" "$1" 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd" "$MOVE_SLEEP")
+  echo "$MOVE_NOTAGENT" >> "$MOVE/pids"
   _tries=0
   while [ "$(ps -ww -o args= -p "$MOVE_NOTAGENT" 2>/dev/null)" != "$_spoof_cmd 300" ] && [ "$_tries" -lt 10 ]; do
     sleep 1
@@ -3129,6 +3141,14 @@ else
   ) | grep '^a' | od -An -c | tr -s ' \n' ' ')
   check "as_user prints what the user's side wrote with its control characters and non-ASCII bytes as ?" \
     "$_shown" " a ? [ 2 J b \t c ? d e ? ? f \n a ? [ 2 J b \t c ? d e ? ? f \n "
+  # Value: protects=a person's machine: each run used to leave its tail -f processes behind for good;
+  #   fails_when=a process started above is not in the file move_stop_all reads;
+  #   why_new=none looked; seam=none; no_claim=a run that is killed
+  move_stop_all
+  sleep 1
+  check "no process started for these checks is left running" \
+    "$(ps -ww -eo args | MOVE_DIR="$MOVE/" awk '
+      { sub(/^tail -f /, "") } index($0, ENVIRON["MOVE_DIR"]) == 1 { n++ } END { print n + 0 }')" "0"
   GROUP=""
 fi
 
@@ -3553,6 +3573,7 @@ read -r PASS FAIL < "$MOVE/counts"
 
 if ! command -v openssl > /dev/null 2>&1; then
   echo "openssl not available - the signed cases and everything after them are left out"
+  groups_short "$WORK/groups"
   echo ""
   echo "PASS=$PASS FAIL=$FAIL"
   [ "$FAIL" -eq 0 ] && [ -z "${CI:-}" ] || exit 1
@@ -5151,6 +5172,8 @@ echo no-such-group >> "$WORK/groups.part"
 check "a group that did not run, one with a check too many and an unknown one are" \
   "$(groups_short "$WORK/groups.part" | cut -d' ' -f1-4 | tr '\n' '|')" \
   "LEFT OUT: $(grep -cx stand-in "$WORK/groups.whole") of|MISCOUNTED: check_groups says $(grep -cx not-root "$WORK/groups.whole")|MISCOUNTED: check_groups has no|"
+check "a record that cannot be read is no whole record" \
+  "$(groups_short "$WORK/no-such-record" 2> /dev/null | grep -c 'cannot be read')" "1"
 _short=$(groups_short "$WORK/groups")
 [ -z "$_short" ] || printf '%s\n' "$_short"
 case "${CI:+CI }$_short" in
