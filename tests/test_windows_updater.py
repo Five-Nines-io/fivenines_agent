@@ -2,7 +2,7 @@
 the MSI and the bootstraps give it.
 
 The updater runs under Windows PowerShell 5.1 as SYSTEM; windows.yml runs
-it for real (smoke-msi: an update through the scheduled task, a rollback,
+it for real (smoke-msi-updater: an update through the scheduled task, a rollback,
 the refusals). These checks pin what no run reads: the order of its checks,
 what it never passes to msiexec, its vocabulary and the agent's.
 """

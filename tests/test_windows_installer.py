@@ -221,7 +221,7 @@ def test_dc_harness_fills_every_template_field_and_ships_its_scripts():
         assert any(c.is_file() for c in candidates), name
 
 
-# Value: protects=what the DC job downloads, and when its hour runs; fails_when=an evaluation ISO or the v1.22.0 MSI loses its pinned SHA-256, the job runs on a push that changed no installer file or on a tag (where a release would then depend on Microsoft's ISOs), or it stops running on a push that changed one; why_new=nothing else reads these pins or the trigger; seam=none; no_claim=that Microsoft still serves the same ISO, or that the path list names every file the DC scenarios exercise
+# Value: protects=what the DC job downloads, and when it runs; fails_when=an evaluation ISO or the v1.22.0 MSI loses its pinned SHA-256, the job runs on a push that changed no installer file or on a tag (where a release would then depend on Microsoft's ISOs), or it stops running on a push that changed one; why_new=nothing else reads these pins or the trigger; seam=none; no_claim=that Microsoft still serves the same ISO, or that the path list names every file the DC scenarios exercise
 def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     workflow = _read(WINDOWS_WORKFLOW)
     start = workflow.index("  smoke-msi-domain-controller:")
@@ -1389,7 +1389,7 @@ def test_msi_does_not_use_the_restart_manager():
     assert found == ["Disable"]
 
 
-# Value: protects=the Windows updater's rollback, which reinstalls the previous release's MSI over the release it rolls back: an MSI decides with its own Upgrade table whether it may replace a newer product, so a release without AllowDowngrades can never be rolled back to; fails_when=AllowDowngrades goes or is not "yes", DowngradeErrorMessage comes back (WiX refuses the two together), the NEWERPRODUCTDETECTED row or its launch condition goes or stops asking for ALLOWDOWNGRADE=1 (a deployment tool reinstalling an assigned MSI would take back every host an update moved forward), DOWNGRADEPROPERTY stops naming it, the bootstraps pass ALLOWDOWNGRADE=1 without their override or stop refusing an MSI that does not name it, the removal is rescheduled after the install (a downgrade would then meet files of the newer release), or smoke-msi stops downgrading this build over the next version, by hand, or stops checking that v1.24.7's MSI, and this build without ALLOWDOWNGRADE=1, refuse and leave the newer release running; why_new=only the Windows E2E installs an MSI over a newer one; seam=none; no_claim=that Windows Installer replaces the newer release and keeps the account, TOKEN and service configuration, which the E2E's downgrade step checks
+# Value: protects=the Windows updater's rollback, which reinstalls the previous release's MSI over the release it rolls back: an MSI decides with its own Upgrade table whether it may replace a newer product, so a release without AllowDowngrades can never be rolled back to; fails_when=AllowDowngrades goes or is not "yes", DowngradeErrorMessage comes back (WiX refuses the two together), the NEWERPRODUCTDETECTED row or its launch condition goes or stops asking for ALLOWDOWNGRADE=1 (a deployment tool reinstalling an assigned MSI would take back every host an update moved forward), DOWNGRADEPROPERTY stops naming it, the bootstraps pass ALLOWDOWNGRADE=1 without their override or stop refusing an MSI that does not name it, the removal is rescheduled after the install (a downgrade would then meet files of the newer release), or smoke-msi-upgrade stops downgrading this build over the next version, by hand, or stops checking that v1.24.7's MSI, and this build without ALLOWDOWNGRADE=1, refuse and leave the newer release running; why_new=only the Windows E2E installs an MSI over a newer one; seam=none; no_claim=that Windows Installer replaces the newer release and keeps the account, TOKEN and service configuration, which the E2E's downgrade step checks
 def test_msi_replaces_a_newer_release():
     wxs = _xml_without_comments(PRODUCT_WXS)
     majors = re.findall(r"<MajorUpgrade\s([^>]*)/>", wxs)
@@ -1438,7 +1438,7 @@ def test_msi_replaces_a_newer_release():
             '(Get-MsiProperty -MsiPath $MsiPath -Name "DOWNGRADEPROPERTY") -cne "ALLOWDOWNGRADE"'
             in text
         ), path
-    smoke = _job(_read(WINDOWS_WORKFLOW), "smoke-msi")
+    smoke = _job(_read(WINDOWS_WORKFLOW), "smoke-msi-upgrade")
     start = smoke.index("      - name: Downgrade from the next version")
     end = smoke.index("      - name: ", start + 1)
     step = smoke[start:end]
@@ -1861,6 +1861,27 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
     ]
     assert checked == 7
+
+
+def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
+    """The E2E's three jobs share no machine: each renames the built-in groups
+    before its first install, or its installs would find them by their English
+    names, and none waits for another."""
+    workflow = _read(WINDOWS_WORKFLOW)
+    first_install = {
+        "smoke-msi": "- name: Install MSI silently",
+        "smoke-msi-upgrade": "- name: Upgrade from v1.22.1",
+        "smoke-msi-updater": "- name: The updater installs, switches back",
+    }
+    for name, step in first_install.items():
+        job = _job(workflow, name)
+        assert _job_needs(job) == ["build-msi"], name
+        rename = job.index("- name: Rename the built-in groups as a German Windows")
+        assert rename < job.index(step), name
+        assert workflow.count(step) == 1, step
+    # Uploading two artifacts of one name in a run fails.
+    names = re.findall(r"(?m)^          name: (msi-logs\S*)$", workflow)
+    assert sorted(names) == ["msi-logs", "msi-logs-updater", "msi-logs-upgrade"]
 
 
 def test_the_uninstall_step_fails_on_a_surviving_install_directory():
