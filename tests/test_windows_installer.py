@@ -231,8 +231,11 @@ def test_dc_stage2_waits_for_a_located_controller_not_for_its_own_restart():
         "Get-ADDomain | Out-Null"
     ]
     assert wait.count("$dfsr.Start()") == 1
-    assert "$restarts -lt 3" in wait and "Restart-Service DFSR" not in wait
-    assert len(re.findall(r"WaitForStatus\(\S+ \[TimeSpan\]", wait)) == 2
+    # Three stops and three starts at most, never of a DFSR that stopped by
+    # itself, and no wait without a limit inside the loop.
+    assert '"Running" -and $stops -lt 3' in wait
+    assert '"Stopped" -and $stops -gt 0 -and $starts -lt 3' in wait
+    assert "Restart-Service" not in wait and "WaitForStatus" not in wait
     deadline = 'throw "Active Directory did not come up: $_"'
     assert wait.index(deadline) < wait.index("$dfsr.Start()")
     assert "$began.AddMinutes(25)" in wait

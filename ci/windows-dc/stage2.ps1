@@ -284,40 +284,45 @@ try {
     # and tries again only 5 minutes later. Until it does, SYSVOL is not
     # shared, Netlogon does not advertise the controller and Get-ADDomain,
     # which locates one, fails. Once the directory answers by name, restarting
-    # DFSR makes it try at once: at most three times, each part of a restart
-    # given a minute. What is waited for is unchanged: a located controller,
-    # or a failure after 25 minutes.
+    # DFSR makes it try at once: at most three stops and three starts, of a
+    # service this loop stopped itself. What is waited for is unchanged: a
+    # located controller, or a failure after 25 minutes.
     $began = Get-Date
     $deadline = $began.AddMinutes(25)
     $restarted = $false
-    $restarts = 0
+    $stops = 0
+    $starts = 0
     while ($true) {
         try {
             Get-ADDomain | Out-Null
             break
         } catch {
             if ((Get-Date) -gt $deadline) { throw "Active Directory did not come up: $_" }
-            if (-not $restarted -and $restarts -lt 3) {
-                $answers = $false
-                try { Get-ADDomain -Server localhost | Out-Null; $answers = $true } catch { }
-                if ($answers) {
-                    $restarts++
-                    Log ("the directory answers after {0:n0} s: restarting DFSR, try {1} of 3" -f ((Get-Date) - $began).TotalSeconds, $restarts)
-                    try {
-                        # Not Restart-Service, which waits for a stop without a limit.
-                        $dfsr = Get-Service DFSR
-                        if ($dfsr.Status -eq "Running") { $dfsr.Stop() }
-                        $dfsr.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(60))
-                        $dfsr.Start()
-                        $dfsr.WaitForStatus("Running", [TimeSpan]::FromSeconds(60))
+            if (-not $restarted) {
+                try {
+                    # Nothing here waits for the service: a stop that takes its
+                    # time is seen at a later pass, and the start then follows.
+                    $dfsr = Get-Service DFSR
+                    $state = [string]$dfsr.Status
+                    $after = "{0:n0} s" -f ((Get-Date) - $began).TotalSeconds
+                    if ($state -eq "Running" -and $starts -gt 0) {
                         $restarted = $true
-                        Log "DFSR restarted at try $restarts"
-                    } catch {
-                        Log "restarting DFSR failed at try ${restarts}: $_"
+                        Log "DFSR runs again after ${after}: start $starts answered"
+                    } elseif ($state -eq "Running" -and $stops -lt 3) {
+                        Get-ADDomain -Server localhost | Out-Null
+                        $stops++
+                        Log "the directory answers after ${after}: stopping DFSR, try $stops of 3"
+                        $dfsr.Stop()
+                    } elseif ($state -eq "Stopped" -and $stops -gt 0 -and $starts -lt 3) {
+                        $starts++
+                        Log "DFSR stopped after ${after}: starting it, try $starts of 3"
+                        $dfsr.Start()
                     }
+                } catch {
+                    if ($stops -gt 0) { Log "restarting DFSR failed, stop $stops, start ${starts}: $_" }
                 }
             }
-            Start-Sleep -Seconds 5
+            Start-Sleep -Seconds $(if ($stops -gt 0 -and -not $restarted) { 1 } else { 5 })
         }
     }
     Log ("a domain controller is located after {0:n0} s" -f ((Get-Date) - $began).TotalSeconds)

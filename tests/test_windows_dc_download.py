@@ -31,10 +31,10 @@ class _Server(http.server.BaseHTTPRequestHandler):
     ignores-later (only the first probe answered with a range), no-length
     (the same, without a length), cuts-once (each range cut the first time),
     stalls-once (each range stopped half-way the first time, its connection
-    kept open), cuts (every range cut), short (every range answered with
-    less than asked, its headers saying so), elsewhere (another range of the
-    same length) or silent-once (the first request of each kind never
-    answered)."""
+    kept open), twice (the size's header sent twice), cuts (every range cut),
+    short (every range answered with less than asked, its headers saying so),
+    elsewhere (another range of the same length) or silent-once (the first
+    request of each kind never answered)."""
 
     def log_message(self, *args):
         pass
@@ -87,7 +87,8 @@ class _Server(http.server.BaseHTTPRequestHandler):
         if mode == "elsewhere" and first > 0:
             first, last = first - 1, last - 1
         self.send_response(206)
-        self.send_header("Content-Range", f"bytes {first}-{last}/{len(CONTENT)}")
+        for _ in range(2 if mode == "twice" and probe else 1):
+            self.send_header("Content-Range", f"bytes {first}-{last}/{len(CONTENT)}")
         self.send_header("Content-Length", str(last - first + 1))
         self.end_headers()
         body = CONTENT[slice(first, last + 1)]
@@ -141,7 +142,13 @@ def _download(tmp_path, mode, digest=None, limit="600"):
 
 @pytest.mark.parametrize(
     "mode, answered",
-    [("ranges", 1), ("cuts-once", 2), ("stalls-once", 2), ("silent-once", 2)],
+    [
+        ("ranges", 1),
+        ("twice", 1),
+        ("cuts-once", 2),
+        ("stalls-once", 2),
+        ("silent-once", 2),
+    ],
 )
 def test_ranges_make_the_file(tmp_path, mode, answered):
     run, out, asked = _download(tmp_path, mode)
@@ -166,6 +173,10 @@ def test_a_server_without_clean_ranges_gets_one_plain_download(tmp_path, mode):
     assert "Downloaded whole" in run.stdout
     assert None in asked
     assert "whole file: try 1 answered" in run.stdout
+    # The ranges log side by side: each line whole, and naming its range.
+    errors = [line for line in run.stdout.splitlines() if "curl: (" in line]
+    assert all(re.match(r"range \d+-\d+: [^:]*curl: ", line) for line in errors)
+    assert all(line.count("range ") == 1 for line in errors)
     assert all(asked.count(r) <= 3 for r in asked if r != "bytes=0-0")
 
 

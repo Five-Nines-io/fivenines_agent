@@ -50,10 +50,11 @@ resolve() {
     final_url=$(request -IL -o /dev/null -w '%{url_effective}' "$url")
 }
 
-# The size is in the answer to the first byte: "bytes 0-0/<size>".
+# The size is in the answer to the first byte: "bytes 0-0/<size>", the last
+# one should the header come twice.
 read_size() {
     request -r 0-0 --max-filesize 1 -o /dev/null -D "$work/headers" "$final_url" || return 1
-    size=$(tr -d '\r' < "$work/headers" | sed -n 's|^[Cc]ontent-[Rr]ange: bytes 0-0/\([1-9][0-9]\{0,11\}\)$|\1|p')
+    size=$(tr -d '\r' < "$work/headers" | sed -n 's|^[Cc]ontent-[Rr]ange: bytes 0-0/\([1-9][0-9]\{0,11\}\)$|\1|p' | tail -n 1)
     [ -n "$size" ]
 }
 
@@ -69,7 +70,7 @@ fetch_range() {
         -w '%{stderr}\n%{http_code} %{size_download} %header{content-range}\n' "$final_url" 2> "$answer" |
         dd of="$out" bs=1M seek="$first" oflag=seek_bytes conv=notrunc status=none &&
         [ "$(tail -n 1 "$answer")" = "206 $length bytes $first-$last/$size" ] && return 0
-    tr -s '\n' ' ' < "$answer"
+    echo "range $first-$last: $(tr -s '\n' ' ' < "$answer")"
     return 1
 }
 
