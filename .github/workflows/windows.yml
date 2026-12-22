@@ -3781,9 +3781,9 @@ jobs:
         run: |
           sudo mkdir -p /mnt/fn
           sudo chown "$(id -u):$(id -g)" /mnt/fn
-          curl -fsSL --retry 3 -o /mnt/fn/server.iso \
-            "https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=${CLCID}&culture=${CULTURE}&country=${COUNTRY}"
-          echo "${ISO_SHA256}  /mnt/fn/server.iso" | sha256sum -c -
+          ci/windows-dc/download-iso.sh \
+            "https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=${CLCID}&culture=${CULTURE}&country=${COUNTRY}" \
+            "$ISO_SHA256" /mnt/fn/server.iso
           curl -fsSL --retry 3 -o /mnt/fn/old.msi "$OLD_MSI_URL"
           echo "${OLD_MSI_SHA256}  /mnt/fn/old.msi" | sha256sum -c -
 

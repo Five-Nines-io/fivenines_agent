@@ -280,16 +280,36 @@ function Get-WmiStorageAces {
 
 try {
     Log "stage2: waiting for Active Directory"
-    $deadline = (Get-Date).AddMinutes(25)
+    # At this first boot DFS Replication starts before the directory answers,
+    # and tries again only 5 minutes later. Until it does, SYSVOL is not
+    # shared, Netlogon does not advertise the controller and Get-ADDomain,
+    # which locates one, fails. Once the directory answers by name, restarting
+    # DFSR makes it try at once. What is waited for is unchanged: a located
+    # controller, or a failure after 25 minutes.
+    $began = Get-Date
+    $deadline = $began.AddMinutes(25)
+    $restarted = $false
     while ($true) {
         try {
             Get-ADDomain | Out-Null
             break
         } catch {
             if ((Get-Date) -gt $deadline) { throw "Active Directory did not come up: $_" }
-            Start-Sleep -Seconds 15
+            if (-not $restarted) {
+                try {
+                    Get-ADDomain -Server localhost | Out-Null
+                    $restarted = $true
+                    Log ("the directory answers after {0:n0} s: restarting DFSR" -f ((Get-Date) - $began).TotalSeconds)
+                    Restart-Service DFSR -Force
+                } catch {
+                    if ($restarted) { Log "restarting DFSR failed, waiting for its own retry: $_" }
+                }
+            }
+            Start-Sleep -Seconds 5
         }
     }
+    Log ("a domain controller is located after {0:n0} s" -f ((Get-Date) - $began).TotalSeconds)
+    Check ([bool](Get-SmbShare -Name "SYSVOL" -ErrorAction SilentlyContinue)) "the domain controller shares SYSVOL"
     $role = (Get-CimInstance Win32_ComputerSystem).DomainRole
     Check ($role -eq 5) "the VM is the primary domain controller (DomainRole $role)"
 
