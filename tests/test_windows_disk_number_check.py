@@ -97,6 +97,7 @@ def _warnings(capsys):
     "host_ms, spoil, warned",
     [
         (900, None, None),
+        (900, _no_number, "no disk number after"),
         # The counters are read in a process of their own, with its own bounds.
         (900, _no_counters, "no reliability counters on 2 of 3 disks after"),
         (900, _first_without_counters, "no reliability counters on 1 of 3 disks after"),
@@ -167,6 +168,7 @@ def test_a_skipped_read_costs_the_numbers_alone(
     "host_ms, spoil, message",
     [
         (900, _swap, "the rows differ"),
+        (900, lambda rows: rows[2].pop("ObjectId"), "the rows differ"),
         (900, _set(0, DiskNumber=None), "the rows differ"),
         (900, _set(1, DiskNumber=True), "the rows differ"),
         (900, _set(2, BusType=17), "the rows differ"),

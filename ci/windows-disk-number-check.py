@@ -109,7 +109,7 @@ def _left_out(rows, whole):
     if _unnumbered(rows):
         left_out.append("disk number")
     # Of the disks it did report: a missing disk is a failure, said as one.
-    reported = {row["ObjectId"] for row in rows}
+    reported = {row.get("ObjectId") for row in rows}
     lost = (_with_counters(whole) & reported) - _with_counters(rows)
     if lost:
         left_out.append(f"reliability counters on {len(lost)} of {len(rows)} disks")
@@ -168,7 +168,7 @@ def main(expected):
         # agent's bounds would no longer suffice on Windows.
         print(
             f"::warning title=disk_health under the agent's bounds::no {missing} "
-            f"after {elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
+            f"after {elapsed:.2f}s within {DEFAULT_BOUNDS}: a slow Storage provider?"
         )
     if rows is None:
         sys.exit("disk_health_windows() returned None")
