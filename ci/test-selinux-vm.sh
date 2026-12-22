@@ -519,8 +519,9 @@ fi
 if [ -z "$AVC_DENIALS" ]; then
   echo "[PASS] No AVC denials for fivenines"
 else
-  echo "[WARN] AVC denials found:"
+  echo "[FAIL] AVC denials found:"
   echo "$AVC_DENIALS"
+  exit 1
 fi
 
 # ---------------------------------------------------------------
@@ -709,38 +710,52 @@ begin_test 6 "Uninstall SELinux cleanup"
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$SCRIPTS_DIR/fivenines_uninstall.sh" testuser@127.0.0.1:/tmp/fivenines_uninstall.sh
 
-echo "Modules before uninstall:"
-vm_sudo "semodule -l 2>/dev/null | grep fivenines" || true
+# agent_modules: the agent's policy modules loaded in the VM, one "PRIORITY
+# NAME" a line, at whatever priority (nothing: none). A listing that fails is
+# no empty one.
+agent_modules() {
+  am_all=$(vm_sudo "semodule --list-modules=full") || return 1
+  [ -n "$am_all" ] || return 1
+  printf '%s\n' "$am_all" | awk '$2 ~ /^fivenines_agent/ { print $1, $2 }'
+}
 
-UNINSTALL_OUTPUT=$(vm_sudo "sh /tmp/fivenines_uninstall.sh 2>&1" || true)
-echo "$UNINSTALL_OUTPUT"
-
-# Wait for semodule policy store rebuild to complete
-sleep 5
-
-echo "Modules after uninstall:"
-vm_sudo "semodule -l 2>/dev/null | grep fivenines" || true
-
-# Also check with --all to see priorities
-echo "Module details (with priority):"
-vm_sudo "semodule --list-modules=full 2>/dev/null | grep fivenines" || echo "(none)"
-
-# Use exact match to avoid false positives from unrelated modules
-MODULE_AFTER=$(vm_sudo "semodule -l 2>/dev/null | grep '^fivenines_agent'" || true)
-if [ -z "$MODULE_AFTER" ]; then
-  echo "[PASS] SELinux module removed after uninstall"
-else
-  echo "[WARN] SELinux module may still be listed (could be stale cache): $MODULE_AFTER"
-  # Try one more removal
-  vm_sudo "semodule -r fivenines_agent 2>/dev/null" || true
-  sleep 3
-  MODULE_RETRY=$(vm_sudo "semodule -l 2>/dev/null | grep '^fivenines_agent'" || true)
-  if [ -z "$MODULE_RETRY" ]; then
-    echo "[PASS] SELinux module removed after retry"
-  else
-    echo "[FAIL] SELinux module persists: $MODULE_RETRY"
-  fi
+if ! MODULES_BEFORE=$(agent_modules); then
+  echo "[FAIL] The SELinux modules could not be listed before the uninstall"
+  exit 1
 fi
+echo "Modules before uninstall:"
+echo "$MODULES_BEFORE"
+# An optional module needs the main one, so the order of their removal
+# matters (#481): the uninstall proves it only while both are loaded.
+for m in 'fivenines_agent' 'fivenines_agent_.*'; do
+  if ! echo "$MODULES_BEFORE" | grep -q "^[0-9]* $m\$"; then
+    echo "[FAIL] The setup left no module $m loaded: the uninstall would prove nothing"
+    exit 1
+  fi
+done
+
+UNINSTALL_STATUS=0
+UNINSTALL_OUTPUT=$(vm_sudo "sh /tmp/fivenines_uninstall.sh 2>&1") || UNINSTALL_STATUS=$?
+echo "$UNINSTALL_OUTPUT"
+if [ "$UNINSTALL_STATUS" != 0 ]; then
+  echo "[FAIL] The uninstaller exited $UNINSTALL_STATUS"
+  exit 1
+fi
+if echo "$UNINSTALL_OUTPUT" | grep -q "^WARNING: the SELinux module"; then
+  echo "[FAIL] The uninstaller could not remove a SELinux module"
+  exit 1
+fi
+
+if ! MODULES_AFTER=$(agent_modules); then
+  echo "[FAIL] The SELinux modules could not be listed after the uninstall"
+  exit 1
+fi
+if [ -n "$MODULES_AFTER" ]; then
+  echo "[FAIL] SELinux modules left after the uninstall:"
+  echo "$MODULES_AFTER"
+  exit 1
+fi
+echo "[PASS] SELinux modules removed by the uninstall: $(echo "$MODULES_BEFORE" | tr '\n' ' ')"
 
 fi
 

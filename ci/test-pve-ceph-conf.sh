@@ -471,7 +471,8 @@ if command -v setsid > /dev/null 2>&1; then
   check "an interrupt in the window: the trap runs after, the directory 0750 again, the copy written" \
     "$(cat "$CASE/trap" 2> /dev/null)|$(mode_of "$CASE/dir")|$(mode_of "$CASE/dir/pve_ceph.conf")" "trapped|750|600"
 else
-  echo "  skip an interrupt in the window: no setsid"
+  FAIL=$((FAIL + 1))
+  echo "  FAIL an interrupt in the window: not run, no setsid here"
 fi
 
 # Value: protects=a link or a file at the config directory's path is not written through;

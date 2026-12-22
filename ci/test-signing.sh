@@ -1803,7 +1803,7 @@ fi
 #   fails_when=--from-system stops taking the lock, takes it as the user, or leaves it behind;
 #   why_new=the lock was fivenines_setup.sh's alone; seam=sudo is the stub (it runs as this user), paths rewritten;
 #   no_claim=that sudo runs it as root
-sed -n '/^exit_with_error()/,/^}/p;/^as_root()/,/^}/p;/^cleanup_on_exit()/,/^}/p;/^setup_lock_script()/,/^}/p;/^acquire_setup_lock()/,/^}/p' \
+sed -n '/^exit_with_error()/,/^}/p;/^as_root()/,/^}/p;/^cleanup_on_exit()/,/^}/p;/^setup_lock_script()/,/^}/p;/^acquire_setup_lock()/,/^}/p;/^release_user_lock()/,/^}/p' \
   "$ROOT/fivenines_setup_user.sh" \
   | sed "s|/run|$MOVE/lockrun|g;s|/etc/fivenines_setup.lock|$MOVE/locketc/fivenines_setup.lock|g" > "$MOVE/lock_user.sh"
 lock_user_run() {
@@ -1820,7 +1820,7 @@ lock_user_run() {
     PATH="$MOVE_BIN:$PATH"
     acquire_setup_lock > "$MOVE/out" 2>&1
     readlink "$MOVE_LOCK" > "$MOVE/lockheld"
-  )
+  ) 2> "$MOVE/lock_user.err"
   # The $1 is the release command's own text.
   # shellcheck disable=SC2016
   printf '%s|%s|%s|%s' "$?" "$([ -s "$MOVE/lockheld" ] && echo held)" \
@@ -1828,6 +1828,9 @@ lock_user_run() {
 }
 rm -f "$MOVE_LOCK" "$MOVE/lockheld"
 check "fivenines_setup_user.sh takes the setup lock through sudo, and releases it through sudo on exit" "$(lock_user_run)" "0|held||1"
+# The run's exit calls release_user_lock too: a function the extraction leaves
+# out only wrote "command not found" in the log, and every check passed.
+check "fivenines_setup_user.sh exits without a word once the setup lock is released" "$(cat "$MOVE/lock_user.err")" ""
 ln -s "$$" "$MOVE_LOCK"
 check "fivenines_setup_user.sh refuses while another run holds the setup lock, and leaves it" \
   "$(lock_user_run)|$(grep -c 'Another fivenines installer holds' "$MOVE/out")" "1||$$|0|1"
@@ -5301,7 +5304,10 @@ check "a record that cannot be read is no whole record" \
 _short=$(groups_short "$WORK/groups")
 [ -z "$_short" ] || printf '%s\n' "$_short"
 case "${CI:+CI }$_short" in
-  *MISCOUNTED:*) check "check_groups has each group's number of checks" "wrong" "right" ;;
+  *MISCOUNTED:*)
+    echo "Checks were added to a group (GROUP=...) or removed from one, by this branch or by main: change its number in check_groups, at the top of this script."
+    check "check_groups has each group's number of checks" "wrong" "right"
+    ;;
   "CI "?*) check "every check runs in CI" "some left out" "none left out" ;;
 esac
 echo ""

@@ -45,8 +45,8 @@ TARBALL_PATH="/tmp/${BINARY_NAME}.tar.gz"
 # What must NOT happen is failing SILENTLY, which is what `|| true` plus
 # /dev/null used to do: the missing wget surfaced two tests later as
 # "user-install FAIL | exit code 1", which reads like an agent regression and
-# is not one. Log the real error, and let the tests that need a prerequisite
-# skip on a missing one.
+# is not one. Log the real error; each test that needs what is missing then
+# counts as a failure that says so (record_result).
 #
 # CentOS 7 is end of life and mirrorlist.centos.org is gone, so the image's
 # repositories answer nothing and the dry run used to SKIP there (#473): the
@@ -79,6 +79,23 @@ dnf_install() {
   dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
 }
 
+# Debian 11's LTS ended in 2026-08: its security suite's packages left
+# deb.debian.org's pool for archive.debian.org (deb.debian.org answers 404 for
+# them, with the suite's index still listing them), so nothing could be
+# installed there and 7 of the tests skipped. Signatures are still checked.
+use_debian11_security_archive() {
+  grep -q '^VERSION_CODENAME=bullseye$' /etc/os-release 2> /dev/null || return 0
+  for list in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+    [ -f "$list" ] || continue
+    sed -i \
+      -e 's|deb\.debian\.org/debian-security|archive.debian.org/debian-security|' \
+      -e 's|security\.debian\.org/debian-security|archive.debian.org/debian-security|' \
+      "$list"
+  done
+  echo "Debian 11's security suite pointed at archive.debian.org:"
+  grep -rh debian-security /etc/apt/sources.list /etc/apt/sources.list.d 2> /dev/null || true
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
@@ -105,13 +122,15 @@ install_test_deps() {
 }
 
 use_centos7_vault
+use_debian11_security_archive
 echo "Installing test dependencies..."
 DEPS_LOG="${OUTPUT_DIR}/test_deps.log"
 if install_test_deps > "$DEPS_LOG" 2>&1; then
   echo "Test dependencies installed"
 else
-  echo "WARNING: test dependency install FAILED - tests needing python3 or a"
-  echo "         downloader will SKIP (the agent binary itself needs neither)"
+  echo "WARNING: test dependency install FAILED - tests needing python3, a"
+  echo "         downloader or sudo will FAIL as not run (the agent binary"
+  echo "         itself needs none of them)"
   echo "--- dependency install output (last 20 lines) ---"
   tail -20 "$DEPS_LOG" 2>/dev/null | sed 's/^/  | /' || true
   echo "--- end output ---"
@@ -130,10 +149,21 @@ SKIP_COUNT=0
 RESULTS=""
 
 # Test result tracking
+# A test that did not run proves nothing, so a SKIP is a failure, but for the
+# two that belong to some images only: ldd is glibc's (not on Alpine), and
+# tls-handshake is CentOS 7's. Seven tests skipped on debian:11 for as long as
+# its mirror served no package, and the job stayed green.
 record_result() {
   test_name="$1"
   status="$2"
   detail="${3:-}"
+  case "$status:$test_name:$SKIP_LDD" in
+    SKIP:ldd:1 | SKIP:tls-handshake:*) ;;
+    SKIP:*)
+      status=FAIL
+      detail="not run: $detail"
+      ;;
+  esac
   case "$status" in
     PASS) PASS_COUNT=$((PASS_COUNT + 1)) ;;
     FAIL) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
@@ -146,7 +176,7 @@ record_result() {
 # Digest tool for the fixture pin. Same fallback chain the install scripts
 # use, so an image with none of them is an unmet PRECONDITION rather than a
 # regression: the scripts would correctly refuse to install there too, and
-# the two checksum tests below SKIP instead of failing.
+# the two checksum tests below say they did not run.
 test_sha256() {
   if command -v sha256sum > /dev/null 2>&1; then
     sha256sum "$1" 2>/dev/null | cut -d' ' -f1
@@ -162,7 +192,7 @@ if [ -n "$(test_sha256 /dev/null)" ]; then
 else
   HAVE_SHA256=0
   echo "WARNING: no sha256sum, shasum or openssl in this image"
-  echo "         the checksum tests will SKIP (the install scripts refuse to"
+  echo "         the checksum tests cannot run (the install scripts refuse to"
   echo "         install without a digest tool, which is correct behaviour)"
 fi
 
