@@ -2953,9 +2953,13 @@ jobs:
       - name: Uninstall MSI silently
         shell: pwsh
         run: |
-          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall.log" -Wait
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall.log" -Wait -PassThru
+          Write-Host "msiexec /x exit code: $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x failed: $($p.ExitCode)" }
 
-      - name: Verify uninstall removed service + config dir
+      # The config and log directories are not checked: msiexec /x leaves the
+      # files in them (#478). What stays is printed.
+      - name: Verify uninstall removed the service and the install directory
         shell: pwsh
         run: |
           $svc = Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue
@@ -2963,10 +2967,15 @@ jobs:
             Write-Error "Service still registered after uninstall"
             exit 1
           }
+          $installDir = Join-Path $env:ProgramFiles "fivenines-agent"
+          if (Test-Path -LiteralPath $installDir) {
+            Get-ChildItem -LiteralPath $installDir -Recurse -Force | Out-String
+            throw "the install directory is still there after the uninstall: $installDir"
+          }
           $configDir = Join-Path $env:ProgramData "fivenines_agent"
-          if (Test-Path $configDir) {
-            Write-Warning "Config dir survived uninstall: $configDir"
-            Get-ChildItem $configDir -Recurse | Out-String
+          if (Test-Path -LiteralPath $configDir) {
+            Write-Host "Left by msiexec /x (#478):"
+            Get-ChildItem -LiteralPath $configDir -Recurse -Force | Out-String
           }
 
       # A config directory another local account created before the first
@@ -3100,7 +3109,9 @@ jobs:
           if ($after.Description -ne $kept.Description) { throw "the reinstall retagged a member server's account: '$($after.Description)'" }
           if (-not $after.PasswordLastSet -or $after.PasswordLastSet -le $kept.PasswordLastSet) { throw "the password was not rotated" }
           Write-Host "Reinstalled over the kept account: rotated, same SID and tag, service Running."
-          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-rotate.log" -Wait | Out-Null
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-rotate.log" -Wait -PassThru
+          Write-Host "msiexec /x (uninstall-rotate.log) exit code: $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-rotate.log) failed: $($p.ExitCode)" }
 
           # 2. Orphaned grant, operator password.
           $orphan = $after.SID.Value
@@ -3116,7 +3127,9 @@ jobs:
           Write-Host "Reinstalled as $sid with the operator's password, granted once, service Running."
 
           # 3. The uninstall script.
-          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall2.log" -Wait | Out-Null
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall2.log" -Wait -PassThru
+          Write-Host "msiexec /x (uninstall2.log) exit code: $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall2.log) failed: $($p.ExitCode)" }
           & .\fivenines_uninstall.ps1 -LogFile uninstall-script.log
           if (Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 kept the account" }
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
@@ -3299,7 +3312,9 @@ jobs:
             foreach ($p in $newTokens) {
               if (($p.privileges -join ",") -ne "SeChangeNotifyPrivilege (enabled)") { throw "after the upgrade from v$v, $($p.name) runs with $($p.privileges -join ', ')" }
             }
-            Start-Process msiexec -ArgumentList "/x fivenines-agent-next.msi /qn /l*v uninstall-upgrade-$v.log" -Wait | Out-Null
+            $p = Start-Process msiexec -ArgumentList "/x fivenines-agent-next.msi /qn /l*v uninstall-upgrade-$v.log" -Wait -PassThru
+            Write-Host "msiexec /x (uninstall-upgrade-$v.log) exit code: $($p.ExitCode)"
+            if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-upgrade-$v.log) failed: $($p.ExitCode)" }
           }
 
       # AllowDowngrades: this build replaces the next version as it replaces
@@ -3406,7 +3421,9 @@ jobs:
           if ((Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'").ProcessId -ne $first -or $stops.Count -ne 0) {
             throw "the downgraded agent did not keep running on one process"
           }
-          Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-downgrade.log" -Wait | Out-Null
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-downgrade.log" -Wait -PassThru
+          Write-Host "msiexec /x (uninstall-downgrade.log) exit code: $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-downgrade.log) failed: $($p.ExitCode)" }
           if (@(Get-Products).Count -ne 0) { throw "the downgraded agent did not uninstall" }
 
       # The updater end to end, through its scheduled task, as SYSTEM: a
