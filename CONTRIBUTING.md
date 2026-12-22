@@ -33,9 +33,39 @@ with tests that cover it. `make test` fails below 100% line coverage of
 (`windows.yml`, where the tests that need Linux skip), and runs the built Linux
 binaries across a matrix of distributions (`build-release.yml`).
 Once a branch changes the Windows installer or its CI (the paths are listed in
-`windows/installer/README.md`, "Domain controllers"), that push and every later
-push of the branch also run the MSI on real domain controllers (`windows.yml`'s
-DC job, about 25 minutes).
+`windows/installer/README.md`, "Domain controllers"), every run of its pull
+request that runs everything also runs the MSI on real domain controllers
+(`windows.yml`'s DC job, about 25 minutes).
+
+## What CI runs on a pull request
+
+A run on a pull request tests your branch joined to `main` as it is then. A
+draft gets the quick tests; mark it ready for everything.
+
+| Pull request | `build-release.yml` runs | `windows.yml` runs |
+|---|---|---|
+| Ready for review | everything a push to `main` runs | everything a push to `main` runs |
+| Draft | the lint, the Python tests and the tests of the scripts | the Python and PowerShell tests |
+| Ready, but from a fork or opened by Dependabot | as for a draft | everything a push to `main` runs |
+
+Each workflow ends with a check of all its jobs: `Linux checks` and
+`Windows checks` after everything, `Linux checks (tests only)` and
+`Windows checks (tests only)` after the quick tests. They are green only when
+every job passed; the domain controllers may be left out, when the installer did
+not change. While the pull request conflicts with `main`, GitHub starts no run
+and the checks are missing.
+
+A push to a branch without a pull request runs nothing, except on `feature/**`,
+where it publishes a pre-release, and `release/**`, where it does that and runs
+`windows.yml` too. Use those names only when you want one. To run a workflow on
+any other branch, start it by hand; that run does not count as a check of a pull
+request.
+
+**A pull request of Dependabot's** does not build the Linux binaries at first:
+those jobs can write to our container registry, so somebody reads the change
+before it runs there. Read the last commit, click "Convert to draft", then
+"Ready for review": that click starts the whole run. After another push by
+Dependabot, read and click again.
 
 ## Security checks
 
@@ -96,8 +126,6 @@ build tool, edit the `.in` file and run `sh ci/requirements/compile.sh`
 (needs [uv](https://docs.astral.sh/uv/)); Dependabot does not update these
 files. A weekly cold build of `main` checks that every download still resolves.
 
-Dependabot's pull requests for action updates run only CodeQL and Bandit: the
-build and release workflows run on pushes to `feature/**`, `fix/**` and
-`release/**` branches, not on pull requests. Before tagging a release that
-includes an action update, push it on a `feature/**` branch so the build, the
-pre-release and its attestation run once with the new version.
+The jobs that publish never run on a pull request. Before tagging a release
+that includes an update of an action they use, push it on a `feature/**` branch
+so the pre-release and its attestation run once with the new version.

@@ -992,6 +992,120 @@ def test_the_sudo_mail_parts_deal_every_image_out_once():
         assert sorted(dealt) == sorted(cases), parts
 
 
+_QUICK = {"lint", "shellcheck-scripts", "test-linux"}
+_PUBLISHING = {"pre-release", "release", "windows-e2e", "sync-to-r2"}
+
+
+def _jobs():
+    return re.findall(r"(?m)^  ([\w-]+):$", _workflow().split("\njobs:\n")[1])
+
+
+def _whole():
+    """The rule that says whether a run does everything, as one line."""
+    text = re.findall(r"(?m)^    if: &whole >-\n((?: {6}.*\n)+)", _workflow())
+    assert len(text) == 1
+    rule = re.fullmatch(r"\$\{\{ (.*) \}\}", " ".join(text[0].split()))
+    return rule.group(1)
+
+
+def test_a_pull_request_runs_everything_only_when_ready_and_read():
+    # The builds push their image: a fork's code, or Dependabot's before a
+    # person marked it ready, must not reach them, and a draft needs no build.
+    assert _whole() == (
+        "github.event_name != 'pull_request' || "
+        "(!github.event.pull_request.draft && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event.pull_request.user.login != 'dependabot[bot]' || "
+        "github.event.action == 'ready_for_review'))"
+    )
+    head = _code(_workflow().split("\njobs:\n")[0])
+    assert (
+        "  pull_request:\n"
+        "    types: [opened, synchronize, reopened, ready_for_review]\n" in head
+    )
+    assert "pull_request_target" not in _code(_workflow())
+
+
+def test_every_job_that_waits_for_none_says_when_it_runs():
+    # One added without the rule would run on a draft, unseen. The jobs behind
+    # them are skipped with them, unless a status function says otherwise.
+    for name in _jobs():
+        head = _code(_job(name)).split("\n    steps:")[0]
+        if name == "linux-checks" or name in _PUBLISHING:
+            continue
+        rule = re.findall(r"(?m)^    if: (.*)$", head)
+        if name in _QUICK or "\n    needs:" in head:
+            assert rule == [], name
+        else:
+            assert rule in (["*whole"], ["&whole >-"]), name
+    for name in _PUBLISHING:
+        rule = _code(_job(name)).split("\n    if: ")[1].split("\n    steps:")[0]
+        assert "refs/tags/v" in rule or "github.event_name == 'push' &&" in rule
+        assert not re.search(r"always\(|cancelled\(|failure\(|\|\| true", rule)
+
+
+def test_the_last_check_waits_for_every_job_and_names_the_run():
+    job = _code(_job("linux-checks"))
+    assert set(_needs(job)) == set(_jobs()) - _PUBLISHING - {"linux-checks"}
+    assert "\n    if: always()\n" in job and "\n    permissions: {}\n" in job
+    assert "          WHOLE: *whole\n" in job
+    # The same rule chooses the name: a draft's must not be the whole run's.
+    name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
+    assert " ".join(name.split()) == (
+        "${{ ( %s ) && 'Linux checks' || 'Linux checks (tests only)' }}" % _whole()
+    )
+
+
+@pytest.mark.parametrize(
+    "whole, others, change, passed",
+    [
+        ("true", "success", {}, True),
+        ("true", "success", {"build-amd64": "failure"}, False),
+        ("true", "success", {"test-selinux-vm": "cancelled"}, False),
+        ("true", "success", {"test-updater": "skipped"}, False),
+        ("true", "success", {"lint": ""}, False),
+        ("", "skipped", {}, False),
+        ("false", "skipped", {}, True),
+        ("false", "skipped", {"lint": "failure"}, False),
+        ("false", "skipped", {"test-linux": "skipped"}, False),
+        ("false", "skipped", {"build-amd64": "failure"}, False),
+        ("false", "skipped", {"build-amd64": "success"}, False),
+        ("true", None, {}, False),
+    ],
+)
+def test_the_last_check_is_red_unless_every_job_passed(
+    tmp_path, whole, others, change, passed
+):
+    job = _job("linux-checks")
+    needs = {n: {"result": "success" if n in _QUICK else others} for n in _needs(job)}
+    needs.update({n: {"result": result} for n, result in change.items()})
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _step_script(_step(job, "Every job must have passed")),
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "WHOLE": whole,
+            "NEEDS": json.dumps(needs) if others else "",
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+    )
+    assert (done.returncode == 0) is passed, done.stdout + done.stderr
+    if passed:
+        said = {
+            "true": "Every job this run needed passed\n",
+            "false": "draft: tests only\n",
+        }[whole]
+        assert done.stdout == said == (tmp_path / "summary").read_text()
+    elif others:
+        for name, result in change.items():
+            assert "::error::%s: %s\n" % (name, result or "no result") in done.stdout
+
+
 def test_no_build_waits_for_lint_and_both_releases_do():
     # The builds start at once; what they no longer wait for must still stop
     # a release.
@@ -1018,7 +1132,7 @@ def test_the_python_tests_on_linux_ask_for_full_coverage():
     for command in (beside, main):
         assert not re.search(r"\s-(?:n|k|m)\b|--deselect", command)
     # Either process failing fails the step.
-    assert '--junitxml=test-results.xml || status=$?\n' in job
+    assert "--junitxml=test-results.xml || status=$?\n" in job
     assert 'wait "$beside" || status=1\n' in job and 'exit "$status"\n' in job
     assert "continue-on-error" not in job
     # A skip leaves pytest green: every one must be known.
