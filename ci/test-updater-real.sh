@@ -171,6 +171,18 @@ for s in fivenines_setup.sh fivenines_update.sh fivenines_uninstall.sh fivenines
     fivenines_setup_user.sh fivenines_uninstall_user.sh; do
     patch_script "$SRC/$s" "$T/scripts/$s"
 done
+# The OpenRC loop of the test's updater sleeps 5 seconds between two looks at
+# the request, not the shipped 60: the steps below wait for it. Exactly one
+# line may change, so a renamed or reworded setting stops the run instead of
+# leaving it at another value (ci/test-signing.sh holds the shipped 60). The
+# health window and every delay of a rollback stay the product's.
+loop_lines=$(grep 'LOOP_SLEEP=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')
+sed -i 's/^LOOP_SLEEP=60$/LOOP_SLEEP=5/' "$T/scripts/fivenines_updater.sh"
+loop_lines="$loop_lines> $(grep 'LOOP_SLEEP=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')"
+if [ "$loop_lines" != "LOOP_SLEEP=60 > LOOP_SLEEP=5 " ]; then
+    echo "FAIL: the test must turn exactly one line of fivenines_updater.sh from LOOP_SLEEP=60 into LOOP_SLEEP=5, got: $loop_lines"
+    exit 1
+fi
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
 
 # make_release VERSION DIR: the CI tarball with its version and its updater
@@ -186,7 +198,13 @@ make_release() {
     cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     mr_dir="$MIRROR/$2"
     mkdir -p "$mr_dir"
-    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    # gzip -1: the tarball is read back on this host, right away. Over the
+    # one before it, for "latest", which is made again for each version.
+    if ! (cd "$mr_tree" && tar -cf "$mr_dir/$BIN.tar" "$BIN" \
+        && gzip -1 -c "$mr_dir/$BIN.tar" > "$mr_dir/$BIN.tar.gz" && rm "$mr_dir/$BIN.tar"); then
+        echo "FAIL: the release $1 could not be packed"
+        exit 1
+    fi
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
     for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
@@ -241,7 +259,7 @@ wait_for() {
         if eval "$2"; then
             return 0
         fi
-        sleep 5
+        sleep 1
     done
     return 1
 }

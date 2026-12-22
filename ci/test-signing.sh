@@ -5073,6 +5073,13 @@ check "fivenines_update_user.sh: verification, then the lock, then the updater, 
 check "--no-auto-update is an option word of both user installers, never the token" \
   "$(grep -c '^        --no-auto-update) AUTO_UPDATE=0 ;;$' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | tr '\n' ' ')" \
   "$ROOT/fivenines_setup_user.sh:1 $ROOT/fivenines_update_user.sh:1 "
+
+# ci/test-updater-real.sh runs a copy whose loop sleeps 5 seconds: the shipped
+# one is held here.
+# The $ is the script's own text.
+# shellcheck disable=SC2016
+check "fivenines_updater.sh: the OpenRC loop ships with 60 seconds between two looks" \
+  "$(grep 'LOOP_SLEEP' "$ROOT/fivenines_updater.sh" | sed 's/^ *//' | tr '\n' '|')" 'LOOP_SLEEP=60|sleep "$LOOP_SLEEP"|'
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
