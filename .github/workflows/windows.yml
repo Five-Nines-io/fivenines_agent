@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       domain_controller:
-        description: "Also run the MSI E2E on real domain controllers (Server 2019 VMs, English and German, ~1h)"
+        description: "Also run the MSI E2E on real domain controllers (Server 2019 VMs, English and German, about 25 minutes)"
         type: boolean
         default: false
 
@@ -3766,12 +3766,16 @@ jobs:
       - name: Install QEMU and image tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage wimtools socat ntfs-3g
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage wimtools socat ntfs-3g python3-pytest
 
       - name: Enable KVM access
         run: |
           ls -la /dev/kvm
           sudo chmod 666 /dev/kvm
+
+      # The Windows test job skips them: the script needs bash and GNU tools.
+      - name: Test the ISO download script (against a local server)
+        run: python3 -m pytest --noconftest -p no:cacheprovider -v tests/test_windows_dc_download.py
 
       - name: Download the evaluation ISO and v1.22.0's MSI (checksums verified)
         env:

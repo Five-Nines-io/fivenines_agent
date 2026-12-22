@@ -230,9 +230,11 @@ def test_dc_stage2_waits_for_a_located_controller_not_for_its_own_restart():
     assert re.findall(r"\n\s*(\S[^\n]*)\n\s*break\n", wait) == [
         "Get-ADDomain | Out-Null"
     ]
-    assert wait.count("Restart-Service DFSR") == 1
+    assert wait.count("$dfsr.Start()") == 1
+    assert "$restarts -lt 3" in wait and "Restart-Service DFSR" not in wait
+    assert len(re.findall(r"WaitForStatus\(\S+ \[TimeSpan\]", wait)) == 2
     deadline = 'throw "Active Directory did not come up: $_"'
-    assert wait.index(deadline) < wait.index("Restart-Service DFSR")
+    assert wait.index(deadline) < wait.index("$dfsr.Start()")
     assert "$began.AddMinutes(25)" in wait
     assert 'Check ([bool](Get-SmbShare -Name "SYSVOL"' in wait
 
@@ -250,6 +252,8 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     assert len(re.findall(r"iso_sha256: [0-9a-f]{64}\n", job)) == 2
     assert re.search(r"OLD_MSI_SHA256: [0-9a-f]{64}\n", job)
     assert "sha256sum -c -" in job
+    # The script's own tests run here only: the Windows test job skips them.
+    assert "-v tests/test_windows_dc_download.py\n" in job
     # The ISO's digest is the last word of the script that downloads it.
     assert '"$ISO_SHA256" /mnt/fn/server.iso' in job
     download = _read("ci/windows-dc/download-iso.sh")

@@ -284,25 +284,37 @@ try {
     # and tries again only 5 minutes later. Until it does, SYSVOL is not
     # shared, Netlogon does not advertise the controller and Get-ADDomain,
     # which locates one, fails. Once the directory answers by name, restarting
-    # DFSR makes it try at once. What is waited for is unchanged: a located
-    # controller, or a failure after 25 minutes.
+    # DFSR makes it try at once: at most three times, each part of a restart
+    # given a minute. What is waited for is unchanged: a located controller,
+    # or a failure after 25 minutes.
     $began = Get-Date
     $deadline = $began.AddMinutes(25)
     $restarted = $false
+    $restarts = 0
     while ($true) {
         try {
             Get-ADDomain | Out-Null
             break
         } catch {
             if ((Get-Date) -gt $deadline) { throw "Active Directory did not come up: $_" }
-            if (-not $restarted) {
-                try {
-                    Get-ADDomain -Server localhost | Out-Null
-                    $restarted = $true
-                    Log ("the directory answers after {0:n0} s: restarting DFSR" -f ((Get-Date) - $began).TotalSeconds)
-                    Restart-Service DFSR -Force
-                } catch {
-                    if ($restarted) { Log "restarting DFSR failed, waiting for its own retry: $_" }
+            if (-not $restarted -and $restarts -lt 3) {
+                $answers = $false
+                try { Get-ADDomain -Server localhost | Out-Null; $answers = $true } catch { }
+                if ($answers) {
+                    $restarts++
+                    Log ("the directory answers after {0:n0} s: restarting DFSR, try {1} of 3" -f ((Get-Date) - $began).TotalSeconds, $restarts)
+                    try {
+                        # Not Restart-Service, which waits for a stop without a limit.
+                        $dfsr = Get-Service DFSR
+                        if ($dfsr.Status -eq "Running") { $dfsr.Stop() }
+                        $dfsr.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(60))
+                        $dfsr.Start()
+                        $dfsr.WaitForStatus("Running", [TimeSpan]::FromSeconds(60))
+                        $restarted = $true
+                        Log "DFSR restarted at try $restarts"
+                    } catch {
+                        Log "restarting DFSR failed at try ${restarts}: $_"
+                    }
                 }
             }
             Start-Sleep -Seconds 5
