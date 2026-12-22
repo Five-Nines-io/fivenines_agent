@@ -118,7 +118,7 @@ try {
     Assert-That ($p.ExitCode -eq 1603 -and $error1805) ("without the folder, msiexec /a exits 1603 with Error 1805 (exit {0})" -f $p.ExitCode)
 
     # 2. The pre-flights without the helper.
-    $failure = Invoke-UpdaterPreflight "updater-without"
+    $failure = Invoke-UpdaterPreflight "updater-without" -WithoutHelper
     Say ("  updater: {0}" -f $failure)
     Assert-That ($failure -and $failure.Data["UpdaterResult"] -eq "failed" -and $failure.Data["UpdaterReason"] -eq "msiexec") ("without the helper, the updater's pre-flight fails as failed/msiexec ({0}/{1})" -f $failure.Data["UpdaterResult"], $failure.Data["UpdaterReason"])
     $warnings = Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper

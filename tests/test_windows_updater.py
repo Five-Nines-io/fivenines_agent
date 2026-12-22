@@ -656,3 +656,30 @@ def test_disk_space():
 def test_updater_is_ascii():
     data = (REPO_ROOT / UPDATER).read_bytes()
     assert all(b < 0x80 for b in data)
+
+
+# Value: protects=the proof that the pre-flights work as SYSTEM without AppData\Roaming\Microsoft (#484): smoke-msi runs ci/windows-preflight-appdata.ps1, which must see both pre-flights fail with the helper made a no-op before it accepts them as shipped, and put SYSTEM's folder back; fails_when=the step goes from smoke-msi, the no-op arm goes (a run where the folder was never really missing would pass), or the folder is not put back (the later steps run as SYSTEM too); why_new=new CI script; seam=none; no_claim=what the run finds, which smoke-msi prints
+def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
+    script = "ci/windows-preflight-appdata.ps1"
+    workflow = _read(".github/workflows/windows.yml")
+    smoke = workflow.split("\n  smoke-msi:\n", 1)[1].split(
+        "\n  installer-changed:\n", 1
+    )[0]
+    assert (
+        f"-File {script.replace('/', chr(92))} -Repo . -Msi fivenines-agent.msi"
+        in smoke
+    )
+    body = _code(script)
+    assert '-UserId "NT AUTHORITY\\SYSTEM"' in body
+    without = body.index('Invoke-UpdaterPreflight "updater-without" -WithoutHelper')
+    assert (
+        body.index('Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper')
+        > without
+    )
+    assert body.index('Invoke-UpdaterPreflight "updater-with"') > without
+    assert (
+        "if ($WithoutHelper) { function Initialize-MsiexecAppData { return $null } }"
+        in body
+    )
+    assert 'Rename-Item -LiteralPath $hidden -NewName "Microsoft"' in body
+    assert body.index("Say $verdict") > body.index("} finally {")
