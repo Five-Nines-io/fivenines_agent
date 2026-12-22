@@ -1107,7 +1107,7 @@ def test_bootstraps_run_msiexec_only_through_invoke_msiexec(path):
     assert not re.search(r"(?i)[\"']/q[brf]", helper)
 
 
-# Value: protects=the pre-flight of an update or install run as SYSTEM (the Windows updater's task, Intune, an RMM) on a host whose SYSTEM profile has no AppData\Roaming\Microsoft, where msiexec /a fails with 1603 (Error 1805, #484); fails_when=an msiexec /a runs without the folder being made first, or the helper makes folders elsewhere than in the running account's own profile (its parent, a redirected roaming folder), or a failure to make it throws instead of letting msiexec fail as before (a Join-Path on a drive the session lacks); why_new=new helper; seam=none; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows, nor the helper's branches, which ci/test-windows-updater.ps1 runs
+# Value: protects=the pre-flight of an update or install run as SYSTEM (the Windows updater's task, Intune, an RMM) on a host whose SYSTEM profile has no AppData\Roaming\Microsoft, where msiexec /a fails with 1603 (Error 1805, #484); fails_when=an msiexec /a runs without the folder being made first, or the helper makes folders elsewhere than in the running account's own profile (its parent, a redirected roaming folder, a junction), or a failure to make it throws instead of letting msiexec fail as before (a Join-Path on a drive the session lacks); why_new=new helper; seam=none; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows, nor the helper's branches, which ci/test-windows-updater.ps1 runs
 @pytest.mark.parametrize("path", [SETUP, UPDATE, UPDATER])
 def test_every_administrative_install_makes_the_profile_folder_first(path):
     code = _code(path)
@@ -1135,6 +1135,8 @@ def test_every_administrative_install_makes_the_profile_folder_first(path):
     assert "Join-Path" not in code and "Split-Path" not in code
     assert helper.count("CreateDirectory(") == 1
     assert helper.index("-PathType Container") < helper.index("CreateDirectory(")
+    # Never through a link between the profile and the folder.
+    assert helper.index("ReparsePoint") < helper.index("CreateDirectory(")
     assert "throw" not in _strip_comments(helper)
 
 

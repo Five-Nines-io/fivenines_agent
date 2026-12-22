@@ -193,10 +193,11 @@ function Invoke-Msiexec {
 # (the known folders of this process's token, which Windows Installer
 # resolves the same way; a 32-bit PowerShell on a 64-bit Windows reaches
 # SYSTEM's through Sysnative, or the redirector would create SysWOW64's).
-# Never anything else: a roaming folder redirected out of the profile, or
-# missing itself, is left as it is. Returns $null when there was nothing to
-# do, else @{ Warning; Message } for the caller to log; a folder it could
-# not create is named there, and msiexec then fails as it did before.
+# Never anything else: a roaming folder redirected out of the profile,
+# reached through a link, or missing itself, is left as it is. Returns $null
+# when there was nothing to do, else @{ Warning; Message } for the caller to
+# log; a folder it could not create is named there, and msiexec then fails
+# as it did before.
 # The parameters are there for the tests. Identical in the bootstraps and
 # the updater.
 function Initialize-MsiexecAppData {
@@ -235,6 +236,16 @@ function Initialize-MsiexecAppData {
     $parent = [System.IO.Path]::GetDirectoryName($reach)
     if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
         return @{ Warning = $true; Message = ("{0} does not exist, so {1} was not created; {2}" -f $AppData, $folder, $why) }
+    }
+    # Nor through a link between the profile and the folder (a junction at
+    # AppData\Roaming would take the folder out of the profile).
+    $dir = $parent
+    foreach ($level in $folder.Substring($UserProfile.Length + 1).Split('\') | Select-Object -Skip 1) {
+        try { $attributes = [System.IO.File]::GetAttributes($dir) } catch { $attributes = [System.IO.FileAttributes]::ReparsePoint }
+        if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            return @{ Warning = $true; Message = ("{0} is a link or cannot be read, so {1} was not created; {2}" -f $dir, $folder, $why) }
+        }
+        $dir = [System.IO.Path]::GetDirectoryName($dir)
     }
     try {
         [void][System.IO.Directory]::CreateDirectory($reach)

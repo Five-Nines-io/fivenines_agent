@@ -1080,7 +1080,7 @@ Check "msiexec /a ending with the disk full is disk_space" {
         Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq $expected) "msiexec /a exit $code read as $($failure.Data['UpdaterReason']): $failure"
     }
 }
-# Value: protects=the pre-flight run as SYSTEM on a host whose profile has no AppData\Roaming\Microsoft (msiexec /a then fails with 1603, Error 1805, #484); fails_when=the helper does not make the folder, makes it anywhere but inside the running account's own profile (a redirected roaming folder, a profile whose name only starts like it, the roaming folder itself when it is missing), replaces what stands at its name, throws on a drive the session does not have, makes SysWOW64's copy from a 32-bit PowerShell, or throws when it cannot make it; why_new=new helper; seam=the helper's folder parameters pointed at scratch directories; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows
+# Value: protects=the pre-flight run as SYSTEM on a host whose profile has no AppData\Roaming\Microsoft (msiexec /a then fails with 1603, Error 1805, #484); fails_when=the helper does not make the folder, makes it anywhere but inside the running account's own profile (a redirected roaming folder, a profile whose name only starts like it, the roaming folder itself when it is missing), replaces what stands at its name, follows a junction out of the profile, throws on a drive the session does not have, makes SysWOW64's copy from a 32-bit PowerShell, or throws when it cannot make it; why_new=new helper; seam=the helper's folder parameters pointed at scratch directories; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows
 Check "the profile folder msiexec /a needs" {
     $base = Join-Path $root "appdata"
     $userProfile = Join-Path $base "profile"
@@ -1123,6 +1123,25 @@ Check "the profile folder msiexec /a needs" {
     Assert-True (-not (Test-Path -LiteralPath $missing)) "the missing roaming folder was made"
     $said = Initialize-MsiexecAppData -AppData "" -UserProfile $userProfile -Wow64 $false
     Assert-True ($said -and $said.Warning) "an unknown roaming folder was not said"
+
+    # Through a junction (at Roaming, then at AppData): nothing made where
+    # it points.
+    $outside = Join-Path $base "outside"
+    New-Item -ItemType Directory -Path $outside -Force | Out-Null
+    foreach ($linked in @("AppData\Roaming", "AppData")) {
+        $linkProfile = Join-Path $base ("linked-" + $linked.Replace('\', '-'))
+        $link = Join-Path $linkProfile $linked
+        New-Item -ItemType Directory -Path (Split-Path -Parent $link) -Force | Out-Null
+        if ($linked -eq "AppData") { New-Item -ItemType Directory -Path (Join-Path $outside "Roaming") -Force | Out-Null }
+        New-Item -ItemType Junction -Path $link -Value $outside | Out-Null
+        try {
+            $said = Initialize-MsiexecAppData -AppData (Join-Path $linkProfile "AppData\Roaming") -UserProfile $linkProfile -Wow64 $false
+        } finally {
+            [System.IO.Directory]::Delete($link)
+        }
+        Assert-True ($said -and $said.Warning -and $said.Message -like "*is a link*") "a junction at ${linked}: $($said.Message)"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outside "Microsoft")) -and -not (Test-Path -LiteralPath (Join-Path $outside "Roaming\Microsoft"))) "a folder was made through a junction at $linked"
+    }
 
     # A folder it may not make: a warning naming it, never an exception.
     $acl = Get-Acl -LiteralPath $roaming
