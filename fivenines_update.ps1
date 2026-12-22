@@ -737,6 +737,15 @@ function Get-ManifestDigest {
     return $null
 }
 
+# Downloads one file of the release. Without the progress display, in here
+# alone: Windows PowerShell 5.1 redraws it for every block it writes, which
+# took 35 s for the 21 MB MSI where the download itself takes under one.
+function Save-ReleaseFile {
+    param([string]$Uri, [string]$OutFile)
+    $ProgressPreference = "SilentlyContinue"
+    Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
+}
+
 # Checks the downloaded MSI before anything reads it with msiexec, and
 # returns its ProductVersion. Throws, with nothing changed, when:
 #   * the release's SHA256SUMS, fetched ONCE from the directory the MSI was
@@ -799,8 +808,8 @@ function Confirm-ReleaseMsi {
             $sumsPath = Join-Path $WorkDir "SHA256SUMS"
             $sigPath = Join-Path $WorkDir "SHA256SUMS.sig"
             try {
-                Invoke-WebRequest -Uri ($base + "SHA256SUMS") -OutFile $sumsPath -UseBasicParsing
-                Invoke-WebRequest -Uri ($base + "SHA256SUMS.sig") -OutFile $sigPath -UseBasicParsing
+                Save-ReleaseFile -Uri ($base + "SHA256SUMS") -OutFile $sumsPath
+                Save-ReleaseFile -Uri ($base + "SHA256SUMS.sig") -OutFile $sigPath
             } catch {
                 throw ("Could not download the release's SHA256SUMS and SHA256SUMS.sig from {0}: {1}" -f $base, $_)
             }
@@ -820,7 +829,7 @@ function Confirm-ReleaseMsi {
             }
             $versionPath = Join-Path $WorkDir "VERSION"
             try {
-                Invoke-WebRequest -Uri ($base + "VERSION") -OutFile $versionPath -UseBasicParsing
+                Save-ReleaseFile -Uri ($base + "VERSION") -OutFile $versionPath
             } catch {
                 throw ("Could not download the release's VERSION from {0}: {1}" -f $base, $_)
             }
@@ -1153,7 +1162,7 @@ if (-not (Test-AgentToken $token)) {
 
 Write-Host "Downloading $MsiUrl..."
 try {
-    Invoke-WebRequest -Uri $MsiUrl -OutFile $MsiPath -UseBasicParsing
+    Save-ReleaseFile -Uri $MsiUrl -OutFile $MsiPath
 } catch {
     Write-Error "Download failed: $_"
     exit 1
