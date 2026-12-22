@@ -956,22 +956,34 @@ def _expected_lists(script, variable):
     return text, {part: numbers.split() for part, numbers in found}
 
 
+def _numbered_calls(text, function):
+    """The number each call of `function` gives, every call in one spelling."""
+    calls = [
+        line.strip()
+        for line in _code(text).splitlines()
+        if re.search(r"(?:^|[\s;&|(])%s\s+\S" % function, line)
+    ]
+    found = [re.match(r'%s ([0-9]+) "' % function, call) for call in calls]
+    assert calls and all(found), calls
+    return [match.group(1) for match in found]
+
+
 def test_the_selinux_vms_hold_every_test():
     # The job's parts run side by side, each in its own VM, and each part only
     # answers for its own list: a test in none of them would never run.
     text, parts = _expected_lists("test-selinux-vm.sh", "TESTS_EXPECTED")
-    job = _job("test-selinux-vm")
+    job = _code(_job("test-selinux-vm"))
     matrix = re.search(r"(?m)^        part: \[(.*)\]$", job).group(1).split(", ")
     assert "bash ci/test-selinux-vm.sh ${{ matrix.part }}\n" in job
     assert sorted(matrix) == sorted(set(parts) - {"all"})
-    named = re.findall(r"(?m)^ *begin_test ([0-9]+) ", text)
+    named = _numbered_calls(text, "begin_test")
     assert named == parts["all"]
     assert {n for part in matrix for n in parts[part]} == set(named)
 
 
 def test_the_real_updater_parts_hold_every_step():
     text, parts = _expected_lists("test-updater-real.sh", "STEPS_EXPECTED")
-    named = re.findall(r"(?m)^ *step ([0-9]+) ", text)
+    named = _numbered_calls(text, "step")
     assert named == parts["all"] == parts["system"] + parts["user"]
     # The two jobs without a VM name no part: they run every step.
     for job in ("test-updater-real-systemd", "test-updater-real-openrc"):

@@ -1050,13 +1050,14 @@ jobs:
           SCRIPTS_DIR: ${{ github.workspace }}
           ROCKY_IMAGE: /tmp/rocky9.qcow2
           VM_TIMEOUT: 600
+          CONSOLE_LOG: ${{ runner.temp }}/vm-console.log
 
       - name: Upload VM logs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selinux-vm-test-logs-${{ matrix.part }}
-          path: /tmp/vm-console.log
+          path: ${{ runner.temp }}/vm-console.log
           retention-days: 7
 
   # The updater with a real init system, the real agent and the real

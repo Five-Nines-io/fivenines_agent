@@ -303,6 +303,11 @@ if [ "$INIT" = systemd ]; then
 else
     check "the updater loop runs" "rc-service fivenines-agent-updater status > /dev/null 2>&1"
 fi
+# The setup only warns when the module cannot be built or loaded, and the
+# updater then has none to load again: the steps below would not test it.
+if [ "$(getenforce 2> /dev/null)" = Enforcing ]; then
+    check "the setup loaded the SELinux policy module" "semodule -l | grep -q '^fivenines_agent'"
+fi
 check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0 ]'"
 check "the updater writes its status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
 check "the agent reports the updater's status to the API" "wait_for 90 'grep -q \"\\\"updater\\\": \\\"$INIT\\\"\" \"$API/agent_update\"'"

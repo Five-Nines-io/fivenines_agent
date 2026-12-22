@@ -19,6 +19,7 @@
 #   SSH_PORT       - Local port for SSH forwarding (default: 2222)
 #   VM_MEMORY      - VM memory in MB (default: 2048)
 #   VM_TIMEOUT     - Max seconds to wait for VM boot (default: 300)
+#   CONSOLE_LOG    - Where to keep the VM's console log (default: not kept)
 
 set -eu
 
@@ -67,7 +68,9 @@ cleanup() {
     wait "$QEMU_PID" 2>/dev/null || true
   fi
   # The workflow uploads it when the job fails.
-  cp "$WORK_DIR/vm-console.log" /tmp/vm-console.log 2>/dev/null || true
+  if [ -n "${CONSOLE_LOG:-}" ]; then
+    cp "$WORK_DIR/vm-console.log" "$CONSOLE_LOG" 2>/dev/null || true
+  fi
   rm -rf "$WORK_DIR"
 }
 
@@ -235,6 +238,17 @@ vm_run() {
 vm_sudo() {
   # shellcheck disable=SC2029,SC2086
   ssh $SSH_OPTS testuser@127.0.0.1 "sudo $*"
+}
+
+# require_audit: the audit daemon records, or a search for denials would find
+# nothing whatever happened. Asked before each window that is searched.
+require_audit() {
+  if vm_sudo "systemctl is-active auditd" > /dev/null && vm_sudo "auditctl -s" | grep -qx 'enabled 1'; then
+    echo "[PASS] The audit daemon records"
+  else
+    echo "[FAIL] The audit daemon does not record: an AVC search would find nothing"
+    exit 1
+  fi
 }
 
 # ---------------------------------------------------------------
@@ -643,12 +657,7 @@ else
   echo "[FAIL] SELinux is not Enforcing"
   exit 1
 fi
-if vm_sudo "systemctl is-active auditd" > /dev/null && vm_sudo "auditctl -s" | grep -qx 'enabled 1'; then
-  echo "[PASS] The audit daemon records"
-else
-  echo "[FAIL] The audit daemon does not record: an AVC search would find nothing"
-  exit 1
-fi
+require_audit
 
 CONFINED_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 CONFINED_RUN=$(vm_sudo "sh /tmp/confined_dry_run.sh /var/tmp/fivenines-confined.out" 2>&1 || true)
@@ -761,6 +770,7 @@ send_updater_sources() {
 # run_updater_steps system|user WHAT
 run_updater_steps() {
   send_updater_sources
+  require_audit
   UPDATER_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
   if vm_sudo "sh /tmp/updater-src/ci/test-updater-real.sh /tmp/agent.tar.gz $1"; then
     echo "[PASS] $2 under SELinux Enforcing"
