@@ -113,6 +113,7 @@ def _constant(path, name):
         ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
         ("Test-ReleaseManifestSignature", SETUP, UPDATE),
         ("Get-ManifestDigest", SETUP, UPDATE),
+        ("Save-ReleaseFile", SETUP, UPDATE),
         ("Confirm-ReleaseMsi", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
         ("Invoke-AccountPreflight", SETUP, UPDATE),
@@ -917,7 +918,7 @@ def test_bootstrap_checks_the_password_first_and_hands_it_to_msiexec(path):
     )
     assert convert, f"{path} does not convert -ServiceAccountPassword"
     assert convert.start() < code.index(
-        "Invoke-WebRequest -Uri $MsiUrl"
+        "Save-ReleaseFile -Uri $MsiUrl"
     ), f"{path} downloads the MSI before checking -ServiceAccountPassword"
     msiexec = re.search(r"Invoke-Msiexec -Arguments \$(\w+)", code)
     assert msiexec, f"{path} does not run msiexec"
@@ -943,7 +944,7 @@ def test_bootstrap_resolves_a_relative_msi_path_first(path):
     )
     assert resolve, f"{path} does not resolve -MsiPath"
     assert resolve.start() < code.index(
-        "Invoke-WebRequest -Uri $MsiUrl"
+        "Save-ReleaseFile -Uri $MsiUrl"
     ), f"{path} uses -MsiPath before resolving it"
 
 
@@ -1695,7 +1696,7 @@ def _main(path):
 @pytest.mark.parametrize("path", [SETUP, UPDATE])
 def test_bootstrap_checks_the_msi_before_msiexec_reads_it(path):
     code = _main(path)
-    download = code.index("Invoke-WebRequest -Uri $MsiUrl -OutFile $MsiPath")
+    download = code.index("Save-ReleaseFile -Uri $MsiUrl -OutFile $MsiPath")
     check = re.search(
         r"\$msiVersion = Confirm-ReleaseMsi -MsiPath \$MsiPath -MsiUrl \$MsiUrl -WorkDir \$WorkDir ",
         code,
@@ -1718,14 +1719,26 @@ def test_bootstrap_checks_the_msi_before_msiexec_reads_it(path):
     assert "Join-Path $WorkDir" in helper
 
 
+# Value: protects=the time an install or an update spends downloading under Windows PowerShell 5.1, whose progress display took 35 s for a 21 MB MSI that arrives in under one; fails_when=a bootstrap calls Invoke-WebRequest outside Save-ReleaseFile, or that function shows the progress again, or the whole script stops showing any; why_new=the E2E installs either way, only slower; seam=none; no_claim=the time itself, measured on a runner in the pull request
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstrap_downloads_without_the_progress_display(path):
+    code = _code(path)
+    helper = _strip_comments(_function(path, "Save-ReleaseFile"))
+    assert code.count("Invoke-WebRequest") == helper.count("Invoke-WebRequest") == 1
+    assert code.count("$ProgressPreference") == 1
+    assert helper.index('$ProgressPreference = "SilentlyContinue"') < helper.index(
+        "Invoke-WebRequest"
+    )
+
+
 # Value: protects=msiexec's command line, where TOKEN=<value> is one argument only while the value is one word without a quote; fails_when=a bootstrap passes -Token or the TOKEN file to msiexec unchecked, or with another alphabet than the agent's; why_new=the agent-side check covers only what the agent writes; seam=none; no_claim=that the server's tokens fit, which the server's generators (UUID, hex) do
 @pytest.mark.parametrize("path, variable", [(SETUP, "Token"), (UPDATE, "token")])
 def test_bootstrap_validates_the_token_before_msiexec(path, variable):
     code = _main(path)
     check = code.index("if (-not (Test-AgentToken $%s)) {" % variable)
-    assert check < code.index("Invoke-WebRequest -Uri $MsiUrl")
+    assert check < code.index("Save-ReleaseFile -Uri $MsiUrl")
     assert check < code.index('"TOKEN=$%s"' % variable)
-    download = code.index("Invoke-WebRequest -Uri $MsiUrl")
+    download = code.index("Save-ReleaseFile -Uri $MsiUrl")
     assert "exit 1" in code[:download].split("Test-AgentToken", 1)[1]
     pattern = re.search(
         r"-cmatch '\^(\[[^\]]+\]\{\d+,\d+\})\\z'", _function(path, "Test-AgentToken")
@@ -1822,3 +1835,47 @@ def test_msi_refuses_a_repair():
         "Repairing the Fivenines Monitoring Agent is not supported"
     )
     assert "$after -ne $before" in step
+
+
+def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
+    """A plain `msiexec /x` run without looking at its exit code let a failed
+    uninstall pass. Only the updater step's cleanup, in its finally block after
+    the checked uninstall, ignores it. A run that accepts 3010 passes
+    /norestart: under /qn alone msiexec would restart the runner itself."""
+    lines = _read(WINDOWS_WORKFLOW).splitlines()
+    unchecked, checked = [], 0
+    for i, line in enumerate(lines):
+        if not re.search(r'Start-Process msiexec -ArgumentList "/x ', line):
+            continue
+        run = re.match(
+            r"\s*\$(p|code) = \(?Start-Process .* -Wait -PassThru(\)\.ExitCode)?$", line
+        )
+        guard = None
+        if run:
+            exit_code = r"\$code" if run.group(1) == "code" else r"\$p\.ExitCode"
+            guard = re.search(
+                rf"^\s*if \({exit_code} (-ne 0|-notin 0, 3010)\) \{{ throw ",
+                "\n".join(lines[i:][1:3]),
+                re.M,
+            )
+        if guard and ("3010" not in guard.group(1) or " /norestart " in line):
+            checked += 1
+        else:
+            unchecked.append(line.strip())
+    assert unchecked == [
+        "if (@(Get-Products).Count -gt 0) "
+        '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
+    ]
+    assert checked == 7
+
+
+def test_the_uninstall_step_fails_on_a_surviving_install_directory():
+    """The step used to print what stayed and pass."""
+    name = "- name: Verify uninstall removed the service and the install directory"
+    step = _read(WINDOWS_WORKFLOW).split(name)[1].split("\n      - name: ")[0]
+    assert re.search(
+        r'\$installDir = Join-Path \$env:ProgramFiles "fivenines-agent"\n'
+        r"\s*if \(Test-Path -LiteralPath \$installDir\) \{\n"
+        r"[^}]*\n\s*throw ",
+        step,
+    )

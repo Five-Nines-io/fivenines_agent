@@ -284,9 +284,10 @@ print_warning() { printf '%b\n' "${YELLOW}[!]${NC} $1"; }
 setup_selinux_contexts
 WRAPPER
 
-# Extract setup_selinux_contexts and the two functions it calls from the setup
-# script: make_work_dir, where it builds, and restore_agent_labels (#419)
-sed -n '/^make_work_dir()/,/^}/p;/^setup_selinux_contexts()/,/^}/p;/^restore_agent_labels()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
+# Extract setup_selinux_contexts and the functions it calls from the setup
+# script: make_work_dir, where it builds, remove_selinux_modules, and
+# restore_agent_labels (#419)
+sed -n '/^make_work_dir()/,/^}/p;/^remove_selinux_modules()/,/^}/p;/^setup_selinux_contexts()/,/^}/p;/^restore_agent_labels()/,/^}/p' "$SCRIPTS_DIR/fivenines_setup.sh" > "$WORK_DIR/fivenines_setup_funcs.sh"
 
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$WORK_DIR/run_selinux_setup.sh" testuser@127.0.0.1:/tmp/run_selinux_setup.sh

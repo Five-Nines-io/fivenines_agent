@@ -71,13 +71,21 @@ use_centos7_vault() {
   grep -h -E '^\[|^baseurl=|^gpgcheck=|^gpgkey=|^enabled=' /etc/yum.repos.d/CentOS-Base.repo || true
 }
 
+# dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
+# under 50 kB/s for 10 seconds, it goes to the next one. Should that leave no
+# mirror, the second call takes whatever there is, at dnf's own pace: the
+# limit may only save time, never cost a package.
+dnf_install() {
+  dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q "$@" || dnf install -y -q "$@"
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
     apk add --no-cache python3 wget shadow openssl sudo
   elif command -v dnf > /dev/null 2>&1; then
-    # Fedora / Rocky 9+
-    dnf install -y -q python3 wget util-linux openssl sudo findutils
+    # Fedora / Rocky
+    dnf_install python3 wget util-linux openssl sudo findutils
   elif command -v yum > /dev/null 2>&1; then
     # CentOS 7 (use_centos7_vault ran first)
     yum install -y -q python3 wget openssl sudo
@@ -162,10 +170,22 @@ fi
 # FIVENINES_AGENT_SHA256. The pin is what makes the scripts run their real
 # verification path here: without it they take the "this source publishes no
 # checksum" branch and check nothing, so every distro in the matrix would
-# silently skip verification. gzip output is not guaranteed byte-stable, so
-# the digest is recomputed on every rebuild.
+# silently skip verification. The agent tree is mounted read-only, so it is
+# compressed once and copied into place each time (compressing it for each of
+# the 14 calls took about half of this script's run); the digest is taken from
+# the copy the scripts read.
+TARBALL_MASTER="$(mktemp -d)/${BINARY_NAME}.tar.gz"
 make_tarball() {
-  ( cd "$AGENT_DIR" && tar -czf "$TARBALL_PATH" "${BINARY_NAME}/" )
+  rm -f "$TARBALL_PATH"
+  # Without this tarball the scripts would download the published release, and
+  # every test below would pass on another binary than this build's.
+  if ! { [ -f "$TARBALL_MASTER" ] ||
+      { ( cd "$AGENT_DIR" && tar -czf "$TARBALL_MASTER.part" "${BINARY_NAME}/" ) &&
+        mv "$TARBALL_MASTER.part" "$TARBALL_MASTER"; }; } ||
+    ! cp "$TARBALL_MASTER" "$TARBALL_PATH"; then
+    echo "[FAIL] the tarball of the agent under test could not be made"
+    exit 1
+  fi
   FIVENINES_AGENT_SHA256=$(test_sha256 "$TARBALL_PATH")
   export FIVENINES_AGENT_SHA256
 }
