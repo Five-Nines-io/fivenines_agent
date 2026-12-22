@@ -317,7 +317,7 @@ msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx /qn /norestart
 |---|---|
 | `TOKEN` | Enrollment token (required on a first install; an upgrade over an installed agent keeps its token when none is given). |
 | `AUTOUPDATE` | `0` installs with automatic updates off, `1` turns them back on; absent leaves the setting as it is (see [Automatic updates (Windows)](#automatic-updates-windows)). |
-| `UPDATEHELPER` | `1` installs the optional [Windows Update helper](#windows-update-helper-optional) (a refusal fails the install), `0` removes it; absent keeps the choice an earlier install recorded, so an upgrade keeps it. Off unless asked. |
+| `UPDATEHELPER` | `1` installs the optional [Windows Update helper](#windows-update-helper-optional) (a refusal fails a first install), `0` removes it; absent keeps the choice an earlier install recorded, so an upgrade keeps it. Off unless asked. |
 | `SERVICEACCOUNT` | Use an existing **local** account instead of the MSI-managed one. Domain accounts must be pre-staged by the deployer. |
 | `SERVICEACCOUNTPASSWORD` | Required when `SERVICEACCOUNT` names an account the MSI did not create, so operator-managed credentials are never silently rotated, and on a domain controller whose account the MSI may not rotate (see [Domain controllers](#domain-controllers)). For an existing account it is checked first: a password that does not log the account on is refused. It cannot contain `"`, end with `\` or start with `-`. |
 
