@@ -1140,6 +1140,10 @@ Check "the profile folder msiexec /a needs" {
     Assert-True (Test-Path -LiteralPath (Join-Path $native "Microsoft") -PathType Container) "WOW64: Sysnative's folder was not made"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $win "System32"))) "WOW64: the redirected path was written"
     Assert-True ($made -and $made.Message -like "*$sysProfile\AppData\Roaming\Microsoft*") "WOW64: $($made.Message)"
+    # A profile outside System32 keeps its own path.
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    $made = Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -SystemRoot $win -Wow64 $true
+    Assert-True (Test-Path -LiteralPath $folder -PathType Container) "WOW64: a profile outside System32 did not get its folder"
 }
 # Value: protects=the updater's pre-flight making the profile folder before its msiexec /a; fails_when=the call goes, or comes after msiexec; why_new=new call; seam=the helper and msiexec scripted; no_claim=none
 Check "the pre-flight makes the profile folder before msiexec /a" {
