@@ -18,7 +18,9 @@ import pytest
 import fivenines_agent.disk_health_windows as dhw
 from fivenines_agent.collectors import collect_metrics
 from fivenines_agent.disk_health_windows import (
+    DEFAULT_BOUNDS,
     WMI_TIMEOUT_SECONDS,
+    Bounds,
     _rows,
     _run_powershell,
     disk_health_windows,
@@ -40,7 +42,7 @@ def _completed(stdout="", stderr="", returncode=0):
 def _collect(physical, counters=None):
     """disk_health_windows() on 'Windows', each query served its JSON."""
 
-    def fake_run(query):
+    def fake_run(query, timeout):
         # The reliability query walks MSFT_PhysicalDisk too: test it first.
         if "MSFT_StorageReliabilityCounter" in query:
             return counters
@@ -72,7 +74,7 @@ def test_run_powershell_runs_windows_powershell_with_the_timeout():
     with patch.object(
         dhw.subprocess, "run", return_value=_completed(stdout="[]")
     ) as run:
-        _run_powershell("dummy")
+        _run_powershell("dummy", WMI_TIMEOUT_SECONDS)
     args, kwargs = run.call_args
     assert args[0] == [
         "powershell",
@@ -90,18 +92,18 @@ def test_run_powershell_returns_the_parsed_json_as_is():
     with patch.object(
         dhw.subprocess, "run", return_value=_completed(stdout=json.dumps(payload))
     ):
-        assert _run_powershell("dummy") == payload
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) == payload
 
 
 def test_run_powershell_passes_list_through():
     payload = json.dumps([{"FriendlyName": "SSD"}, {"FriendlyName": "HDD"}])
     with patch.object(dhw.subprocess, "run", return_value=_completed(stdout=payload)):
-        assert len(_run_powershell("dummy")) == 2
+        assert len(_run_powershell("dummy", WMI_TIMEOUT_SECONDS)) == 2
 
 
 def test_run_powershell_empty_output_returns_empty_list():
     with patch.object(dhw.subprocess, "run", return_value=_completed(stdout="")):
-        assert _run_powershell("dummy") == []
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) == []
 
 
 def test_run_powershell_timeout_returns_none():
@@ -109,28 +111,28 @@ def test_run_powershell_timeout_returns_none():
         raise subprocess.TimeoutExpired(cmd="powershell", timeout=WMI_TIMEOUT_SECONDS)
 
     with patch.object(dhw.subprocess, "run", side_effect=raise_timeout):
-        assert _run_powershell("dummy") is None
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) is None
 
 
 def test_run_powershell_missing_powershell_returns_none():
     with patch.object(
         dhw.subprocess, "run", side_effect=FileNotFoundError("powershell not found")
     ):
-        assert _run_powershell("dummy") is None
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) is None
 
 
 def test_run_powershell_nonzero_exit_returns_none():
     with patch.object(
         dhw.subprocess, "run", return_value=_completed(stderr="oops", returncode=1)
     ):
-        assert _run_powershell("dummy") is None
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) is None
 
 
 def test_run_powershell_invalid_json_returns_none():
     with patch.object(
         dhw.subprocess, "run", return_value=_completed(stdout="{not json")
     ):
-        assert _run_powershell("dummy") is None
+        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) is None
 
 
 # --- _rows ---
@@ -156,14 +158,15 @@ def test_rows_rejects_what_is_not_row_shaped(value):
 def test_query_never_reads_location():
     """MSFT_Disk.Location is a file path holding a user name for a profile
     container: never selected, so it cannot be sent or logged."""
-    assert "Location" not in dhw._PHYSICAL_DISK_QUERY
-    assert "Path" not in dhw._PHYSICAL_DISK_QUERY
+    q = dhw._physical_disk_query(DEFAULT_BOUNDS)
+    assert "Location" not in q
+    assert "Path" not in q
 
 
 def test_query_reads_both_classes_in_one_process():
     """One process for MSFT_PhysicalDisk and MSFT_Disk: the 5s bound covers
     both, the tick's worst case stays two processes (this one, reliability)."""
-    q = dhw._PHYSICAL_DISK_QUERY
+    q = dhw._physical_disk_query(DEFAULT_BOUNDS)
     assert "-ClassName MSFT_PhysicalDisk" in q and "-ClassName MSFT_Disk " in q
     assert "$ErrorActionPreference = 'Stop'" in q
     assert "catch { $disks = $null }" in q
@@ -173,11 +176,55 @@ def test_query_never_lets_msft_disk_cost_the_rows():
     """MSFT_Disk is skipped once MSFT_PhysicalDisk has used the budget, asked
     for its two properties only, under a 1s operation timeout: a slow read
     leaves Disk null rather than pushing the process past the 5s bound."""
-    q = dhw._PHYSICAL_DISK_QUERY
+    q = dhw._physical_disk_query(DEFAULT_BOUNDS)
     assert dhw.MSFT_DISK_SKIP_AFTER_MS < WMI_TIMEOUT_SECONDS * 1000
     assert f"if ($sw.ElapsedMilliseconds -lt {dhw.MSFT_DISK_SKIP_AFTER_MS})" in q
     assert "-Property Number, UniqueId -OperationTimeoutSec 1" in q
     assert q.index("$disks = $null;") < q.index("if ($sw.")
+
+
+def test_default_bounds_are_the_agents():
+    assert DEFAULT_BOUNDS == Bounds(
+        process_seconds=5,
+        msft_disk_skip_after_ms=2500,
+        reliability_budget_ms=2500,
+        operation_seconds=1,
+    )
+
+
+def _run_calls(collect):
+    """The (query, timeout) of each PowerShell process collect() spawns."""
+    with patch.object(dhw, "is_windows", return_value=True), patch.object(
+        dhw.subprocess,
+        "run",
+        return_value=_completed(stdout='{"PhysicalDisk": [], "Disk": []}'),
+    ) as run:
+        collect()
+    return [(call.args[0][-1], call.kwargs["timeout"]) for call in run.call_args_list]
+
+
+def test_given_bounds_reach_both_processes():
+    """Every bound is a parameter, so the Windows CI check can lift them all."""
+    physical, reliability = _run_calls(
+        lambda: disk_health_windows(Bounds(71, 72, 73, 74))
+    )
+    assert physical[1] == reliability[1] == 71
+    assert "if ($sw.ElapsedMilliseconds -lt 72)" in physical[0]
+    assert "if ($sw.ElapsedMilliseconds -ge 73) { break }" in reliability[0]
+    for query in (physical[0], reliability[0]):
+        assert query.count("-OperationTimeoutSec 74") == 1
+        assert query.count("-OperationTimeoutSec") == 1
+
+
+@pytest.mark.parametrize(
+    "config", [True, {"bounds": [71, 72, 73, 74]}, {"process_seconds": 71}]
+)
+def test_the_server_config_never_reaches_the_bounds(config):
+    calls = _run_calls(lambda: collect_metrics({"disk_health": config}, {}, {}))
+    assert calls == [
+        (dhw._physical_disk_query(DEFAULT_BOUNDS), WMI_TIMEOUT_SECONDS),
+        (dhw._reliability_query(DEFAULT_BOUNDS), WMI_TIMEOUT_SECONDS),
+    ]
 
 
 def test_collector_spawns_two_processes_at_most():
@@ -365,7 +412,7 @@ def test_reliability_query_walks_the_association_per_disk():
     """Enumerating MSFT_StorageReliabilityCounter returns no row on Windows:
     the counters are read through each physical disk's association, image
     disks skipped, inside a budget, a disk's failure skipping that disk only."""
-    q = dhw._RELIABILITY_QUERY
+    q = dhw._reliability_query(DEFAULT_BOUNDS)
     assert "-ClassName MSFT_StorageReliabilityCounter" not in q
     assert "Get-CimAssociatedInstance -InputObject $pd" in q
     assert "-ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 1" in q
