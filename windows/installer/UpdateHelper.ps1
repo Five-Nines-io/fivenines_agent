@@ -422,9 +422,13 @@ function Add-HelperDirectoryType {
                             return path + " already exists and is not the helper's (" + refusal + ", owner " + owner +
                                 "): remove it, then install the helper again";
                         }
-                        if (!SetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, descriptor)) {
-                            throw Failure("cannot write the security of " + path);
-                        }
+                    }
+                    // Written again on a directory just created too: the
+                    // descriptor given to the create keeps its ACEs but not
+                    // SE_DACL_AUTO_INHERITED (measured: D:P, not D:PAI), which
+                    // only a write with SE_DACL_AUTO_INHERIT_REQ sets.
+                    if (!SetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, descriptor)) {
+                        throw Failure("cannot write the security of " + path);
                     }
                     // Read back: a file system without ACLs drops them silently.
                     RawSecurityDescriptor written = Read(handle, path);
