@@ -74,6 +74,49 @@ printf '%s\n' "$lock_path"
 SETUP_LOCK_EOF
 }
 
+remove_selinux_modules() {
+  # The agent's policy modules, the optional ones first: they require a type
+  # of the main one, and semodule removes no module another one still needs
+  # (#481). Each priority holds a module of its own; only the two the agent's
+  # have been installed at are looked at: 400, semodule's default, and 100.
+  # One of the same name at another priority is the administrator's own.
+  # A semodule before 2.4 has no priorities, so it cannot give this list; it
+  # holds no module of the agent's either, all installed with -X 100.
+  if rsm_loaded=$(semodule --list-modules=full 2>&1); then
+    :
+  else
+    rsm_status=$?
+    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):"
+    printf '%s\n' "${rsm_loaded:-exit status $rsm_status}" | sed 's/^/  /'
+    return 0
+  fi
+  set --
+  for rsm_name in fivenines_agent_docker fivenines_agent_libvirt fivenines_agent; do
+    for rsm_priority in 400 100; do
+      if [ "$(printf '%s\n' "$rsm_loaded" | grep -c "^ *$rsm_priority  *$rsm_name\( \|\$\)")" != 0 ]; then
+        set -- "$@" -X "$rsm_priority" -r "$rsm_name"
+      fi
+    done
+  done
+  [ $# -gt 0 ] || return 0
+
+  # All in one transaction: the policy is rebuilt once, seconds each time.
+  semodule "$@" >/dev/null 2>&1 && return 0
+
+  # Refused as a whole: remove what can be, and say what stays and why.
+  while [ $# -gt 0 ]; do
+    if rsm_error=$(semodule "$1" "$2" "$3" "$4" 2>&1); then
+      :
+    else
+      rsm_status=$?
+      echo "WARNING: the SELinux module $4 could not be removed (semodule $1 $2 $3 $4):"
+      printf '%s\n' "${rsm_error:-exit status $rsm_status}" | sed 's/^/  /'
+    fi
+    shift 4
+  done
+  return 0
+}
+
 cleanup_selinux_contexts() {
   # Detect SELinux using getenforce (same as setup script)
   if command -v getenforce >/dev/null 2>&1; then
@@ -93,14 +136,7 @@ cleanup_selinux_contexts() {
   echo "Cleaning up SELinux policy module and contexts..."
 
   if command -v semodule >/dev/null 2>&1; then
-    # Remove from multiple priorities to match setup behavior.
-    # NOTE: keep in sync with setup_selinux_contexts() in fivenines_setup.sh
-    semodule -X 400 -r fivenines_agent 2>/dev/null || true
-    semodule -X 100 -r fivenines_agent 2>/dev/null || true
-    semodule -r fivenines_agent 2>/dev/null || true
-    # Remove optional modules
-    semodule -r fivenines_agent_docker 2>/dev/null || true
-    semodule -r fivenines_agent_libvirt 2>/dev/null || true
+    remove_selinux_modules
   fi
 
   if command -v semanage >/dev/null 2>&1; then
