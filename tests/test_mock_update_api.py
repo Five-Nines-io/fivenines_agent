@@ -4,6 +4,7 @@ import gzip
 import json
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -35,6 +36,9 @@ def test_the_mock_api_answers_as_the_updater_test_needs(tmp_path):
     server = subprocess.Popen(
         [sys.executable, str(MOCK), "0", str(tmp_path)], stdout=subprocess.PIPE
     )
+    # A mock that never answers ends the test instead of holding it.
+    deadline = threading.Timer(60, server.kill)
+    deadline.start()
     try:
         port = int(server.stdout.readline())
         status, config = _post(port, {"version": "9.0.0"})
@@ -45,5 +49,6 @@ def test_the_mock_api_answers_as_the_updater_test_needs(tmp_path):
         assert _post(port, {"version": "9.0.2"}) == (500, None)
         assert _post(port, {"version": "9.0.2", "get_config": True})[0] == 200
     finally:
+        deadline.cancel()
         server.kill()
         server.communicate()

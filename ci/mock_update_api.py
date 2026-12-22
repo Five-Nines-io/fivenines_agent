@@ -85,5 +85,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler)
-    print(server.server_port, flush=True)
+    sys.stdout.write("%d\n" % server.server_port)
+    sys.stdout.flush()
     server.serve_forever()
