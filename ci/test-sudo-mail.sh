@@ -74,6 +74,14 @@ set -u
 flavor=$1
 fail=0
 
+# dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
+# under 50 kB/s for 10 seconds, it goes to the next one. Should that leave no
+# mirror, the second call takes whatever there is, at dnf's own pace: the
+# limit may only save time, never cost a package.
+dnf_install() {
+  dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q "$@" || dnf install -y -q "$@"
+}
+
 . /etc/os-release
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -96,10 +104,10 @@ else
   # every image so far, named in case one drops them.
   python=python3
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
-  dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
+  dnf_install sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
   if [ "$ID" = rocky ]; then
-    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
+    dnf_install epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
   fi
 fi
 python3 --version 2>&1 | sed 's/^/  /'

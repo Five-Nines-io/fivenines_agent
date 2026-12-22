@@ -52,6 +52,14 @@ fi
 # ---------------------------------------------------------------------------
 # Tools.
 
+# dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
+# under 50 kB/s for 10 seconds, it goes to the next one. Should that leave no
+# mirror, the second call takes whatever there is, at dnf's own pace: the
+# limit may only save time, never cost a package.
+dnf_install() {
+    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q "$@" || dnf install -y -q "$@"
+}
+
 if command -v apk > /dev/null 2>&1; then
     apk add --no-cache openssl python3 procps > /dev/null
     LIBC=alpine
@@ -60,7 +68,7 @@ elif command -v apt-get > /dev/null 2>&1; then
     apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
-    dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
+    dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
     LIBC=linux
 else
     echo "no package manager known here"
