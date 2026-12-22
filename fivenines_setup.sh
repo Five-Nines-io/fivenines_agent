@@ -2188,17 +2188,21 @@ remove_selinux_modules() {
   # The agent's policy modules, as "priority name" (each priority holds a
   # module of its own; semodule before 2.4 has none and lists "name version").
   # The optional ones first: they require a type of the main one, and semodule
-  # removes no module another one still needs (#481).
+  # removes no module another one still needs (#481). Only at the priorities
+  # the agent's modules have been installed at: 400, semodule's default, and
+  # 100. One of the same name at another priority is the administrator's own.
   if rsm_loaded=$(semodule --list-modules=full 2>/dev/null); then
     rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print $1, $2}')
   elif rsm_loaded=$(semodule -l 2>&1); then
     rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '{print "-", $1}')
   else
+    rsm_status=$?
     echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):"
-    printf '%s\n' "$rsm_loaded" | sed 's/^/  /'
+    printf '%s\n' "${rsm_loaded:-exit status $rsm_status}" | sed 's/^/  /'
     return 0
   fi
   rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk '
+    $1 != "-" && $1 != 100 && $1 != 400 { next }
     $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print }
     $2 == "fivenines_agent" { last = last $0 "\n" }
     END { printf "%s", last }')
@@ -2221,9 +2225,12 @@ RSM_EOF
     else
       set -- -X "$rsm_priority" -r "$rsm_name"
     fi
-    if ! rsm_error=$(semodule "$@" 2>&1); then
+    if rsm_error=$(semodule "$@" 2>&1); then
+      continue
+    else
+      rsm_status=$?
       echo "WARNING: the SELinux module $rsm_name could not be removed (semodule $*):"
-      printf '%s\n' "$rsm_error" | sed 's/^/  /'
+      printf '%s\n' "${rsm_error:-exit status $rsm_status}" | sed 's/^/  /'
     fi
   done <<RSM_EOF
 $rsm_loaded
@@ -2313,7 +2320,7 @@ setup_selinux_contexts() {
   if [ -f /usr/share/selinux/devel/Makefile ]; then
     ( cd "$SELINUX_TMP" && make -f /usr/share/selinux/devel/Makefile clean 2>/dev/null; make -f /usr/share/selinux/devel/Makefile )
     if [ -f "$SELINUX_TMP/fivenines_agent.pp" ]; then
-      # Remove any existing module from ALL priorities to avoid typeattributeset errors
+      # Remove any existing module of the agent's to avoid typeattributeset errors
       # (a stale copy at priority 400 will override the new one at 100 and fail)
       remove_selinux_modules
       if semodule -i "$SELINUX_TMP/fivenines_agent.pp" -X 100 2>/dev/null; then

@@ -2607,7 +2607,8 @@ chmod 755 "$MOVE/uninstbin/"*
 # sets MOVE_SELINUX.
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "${MOVE_SELINUX:-Disabled}"\n' > "$MOVE/uninstbin/getenforce"
-chmod 755 "$MOVE/uninstbin/getenforce"
+for _tool in semanage restorecon; do printf '#!/bin/sh\nexit 0\n' > "$MOVE/uninstbin/$_tool"; done
+chmod 755 "$MOVE/uninstbin/getenforce" "$MOVE/uninstbin/semanage" "$MOVE/uninstbin/restorecon"
 # Runs the uninstaller ($1 fail: userdel fails), every path it removes
 # rewritten into the scratch directory (it believes it is root: on a host with
 # an installation it must never reach the real one), and prints its status,
@@ -2632,6 +2633,11 @@ system_uninstall() {
   if [ -n "${MOVE_OPT_MOUNT:-}" ]; then
     sed -i 's|\] \&\& opt_is_mount_point; then|] \&\& true; then|' "$MOVE/run/fivenines_uninstall.sh"
     grep -q '] && true; then' "$MOVE/run/fivenines_uninstall.sh" || { printf 'no mount point check to stand in for|'; return; }
+  fi
+  # MOVE_NO_SEMODULE: a host without semodule, whatever this one has.
+  if [ -n "${MOVE_NO_SEMODULE:-}" ]; then
+    sed -i 's/semodule/semodule-that-is-missing/g' "$MOVE/run/fivenines_uninstall.sh"
+    grep -q 'command -v semodule-that-is-missing ' "$MOVE/run/fivenines_uninstall.sh" || { printf 'no semodule check to stand in for|'; return; }
   fi
   # A path the list above misses would be removed for real: refused instead.
   if grep -nE '/etc/fivenines|/opt/fivenines|/home/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/var/mail|/var/spool/mail|/etc/passwd|/usr/local/libexec|/var/lib/fivenines' \
@@ -2699,6 +2705,7 @@ if [ "$(id -u)" != "0" ]; then
   #   why_new=the VM and the checks of remove_selinux_modules run a semodule that works; seam=getenforce and semodule stubbed;
   #   no_claim=a real semodule (ci/test-selinux-vm.sh)
   for _semodule in missing list-fails remove-fails; do
+    MOVE_NO_SEMODULE=''
     rm -f "$MOVE/uninstbin/semodule"
     case "$_semodule" in
       list-fails) printf '#!/bin/sh\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
@@ -2706,7 +2713,7 @@ if [ "$(id -u)" != "0" ]; then
     esac
     [ ! -f "$MOVE/uninstbin/semodule" ] || chmod 755 "$MOVE/uninstbin/semodule"
     case "$_semodule" in
-      missing) _said='' ;;
+      missing) _said=''; MOVE_NO_SEMODULE=1 ;;
       list-fails) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):,  store is broken,' ;;
       remove-fails) _said='WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  store is read-only,' ;;
     esac
@@ -5117,6 +5124,7 @@ case "$1" in
   -l) sed "s/^[0-9]* //; s/\$/$(printf '\t')1.4/" "$store" | sort -u; exit 0 ;;
 esac
 echo "$*" >> "$SEMOD/calls"
+[ ! -f "$SEMOD/mute" ] || exit 42
 priority=400
 cp "$store" "$store.new"
 while [ "$#" -gt 0 ]; do
@@ -5157,6 +5165,9 @@ check "no module loaded: nothing is run nor said" "$(unload "400 other" "400 fiv
   "400 other,400 fivenines_agent_mine,|0|exit 0,"
 check "modules at two priorities go in the same transaction" \
   "$(unload "100 fivenines_agent_docker" "400 fivenines_agent" "100 fivenines_agent" "400 fivenines_agent_libvirt")" "|1|exit 0,"
+check "the administrator's own module at another priority stays, without a word" \
+  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "500 fivenines_agent" "500 fivenines_agent_docker")" \
+  "500 fivenines_agent,500 fivenines_agent_docker,|1|exit 0,"
 check "a module something else needs stays, said with semodule's reason, the others go" \
   "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 operator")" \
   "400 fivenines_agent,400 operator,|3|WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  Failed to resolve typeattributeset statement at 400,  semodule:  Failed!,exit 0,"
@@ -5164,6 +5175,11 @@ check "a module something else needs stays, said with semodule's reason, the oth
 check "a semodule without priorities unloads them too" \
   "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|1|exit 0,"
 rm -f "$SEMOD/old"
+: > "$SEMOD/mute"
+check "a semodule that fails without a word has its exit status said" \
+  "$(unload "400 fivenines_agent")" \
+  "400 fivenines_agent,|2|WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  exit status 42,exit 0,"
+rm -f "$SEMOD/mute"
 check "the setup and the uninstaller remove a module nowhere else" \
   "$(grep -c 'semodule .*-r ' "$ROOT/fivenines_setup.sh")|$(grep -c 'semodule .*-r ' "$ROOT/fivenines_uninstall.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_setup.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_uninstall.sh")" "0|0|1|1"
 echo ""
