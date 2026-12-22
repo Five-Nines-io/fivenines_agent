@@ -176,12 +176,16 @@ fi
 # the copy the scripts read.
 TARBALL_MASTER="$(mktemp -d)/${BINARY_NAME}.tar.gz"
 make_tarball() {
-  if [ ! -f "$TARBALL_MASTER" ]; then
-    ( cd "$AGENT_DIR" && tar -czf "$TARBALL_MASTER.part" "${BINARY_NAME}/" ) &&
-      mv "$TARBALL_MASTER.part" "$TARBALL_MASTER"
-  fi
   rm -f "$TARBALL_PATH"
-  cp "$TARBALL_MASTER" "$TARBALL_PATH"
+  # Without this tarball the scripts would download the published release, and
+  # every test below would pass on another binary than this build's.
+  if ! { [ -f "$TARBALL_MASTER" ] ||
+      { ( cd "$AGENT_DIR" && tar -czf "$TARBALL_MASTER.part" "${BINARY_NAME}/" ) &&
+        mv "$TARBALL_MASTER.part" "$TARBALL_MASTER"; }; } ||
+    ! cp "$TARBALL_MASTER" "$TARBALL_PATH"; then
+    echo "[FAIL] the tarball of the agent under test could not be made"
+    exit 1
+  fi
   FIVENINES_AGENT_SHA256=$(test_sha256 "$TARBALL_PATH")
   export FIVENINES_AGENT_SHA256
 }
