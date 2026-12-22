@@ -10,7 +10,8 @@ collects), which are answer-class failures, and the updater rolls it back.
 The last agent_update block a payload carried is kept in STATE_DIR/agent_update
 (JSON): what the agent reports of the updater.
 
-Usage: mock_update_api.py PORT STATE_DIR
+Usage: mock_update_api.py PORT STATE_DIR (port 0: any free one; prints the
+port it listens on)
 """
 
 import gzip
@@ -62,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         config = {
             "enabled": True,
-            "interval": 10,
+            "interval": 3,
             "cpu": True,
             "memory": True,
             "load_average": True,
@@ -83,5 +84,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1])
-    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    server = HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler)
+    sys.stdout.write("%d\n" % server.server_port)
+    sys.stdout.flush()
+    server.serve_forever()
