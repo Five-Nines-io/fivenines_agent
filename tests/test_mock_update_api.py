@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fivenines_agent.agent import Agent
 
-MOCK = Path(__file__).resolve().parent.parent / "ci" / "mock_update_api.py"
+MOCK = Path(__file__).resolve().parent.parent / "ci/mock_update_api.py"
 
 
 def _post(port, payload):
