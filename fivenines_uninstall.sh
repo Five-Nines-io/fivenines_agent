@@ -75,58 +75,45 @@ SETUP_LOCK_EOF
 }
 
 remove_selinux_modules() {
-  # The agent's policy modules, as "priority name": each priority holds a
-  # module of its own, but in a semodule before 2.4, which has none, says so
-  # in its help and lists "name version" ("-" stands for the priority then).
-  # The optional ones first: they require a type of the main one, and semodule
-  # removes no module another one still needs (#481). Only at the priorities
-  # the agent's modules have been installed at: 400, semodule's default, and
-  # 100. One of the same name at another priority is the administrator's own.
-  rsm_list="--list-modules=full"
-  semodule --help 2>&1 | grep -q -e --priority || rsm_list="-l"
-  if rsm_loaded=$(semodule "$rsm_list" 2>&1); then
+  # The agent's policy modules, the optional ones first: they require a type
+  # of the main one, and semodule removes no module another one still needs
+  # (#481). Each priority holds a module of its own; only the two the agent's
+  # have been installed at are looked at: 400, semodule's default, and 100.
+  # One of the same name at another priority is the administrator's own.
+  # A semodule before 2.4 has no priorities, so it cannot give this list; it
+  # holds no module of the agent's either, all installed with -X 100.
+  if rsm_loaded=$(semodule --list-modules=full 2>&1); then
     :
   else
     rsm_status=$?
-    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule $rsm_list):"
+    echo "WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):"
     printf '%s\n' "${rsm_loaded:-exit status $rsm_status}" | sed 's/^/  /'
     return 0
   fi
-  rsm_loaded=$(printf '%s\n' "$rsm_loaded" | awk -v list="$rsm_list" '
-    list == "-l" { $0 = "- " $1 }
-    $1 != "-" && $1 != 100 && $1 != 400 { next }
-    $2 == "fivenines_agent_docker" || $2 == "fivenines_agent_libvirt" { print $1, $2 }
-    $2 == "fivenines_agent" { last = last $1 " " $2 "\n" }
-    END { printf "%s", last }')
-  [ -n "$rsm_loaded" ] || return 0
+  set --
+  for rsm_name in fivenines_agent_docker fivenines_agent_libvirt fivenines_agent; do
+    for rsm_priority in 400 100; do
+      if [ "$(printf '%s\n' "$rsm_loaded" | grep -c "^ *$rsm_priority  *$rsm_name\( \|\$\)")" != 0 ]; then
+        set -- "$@" -X "$rsm_priority" -r "$rsm_name"
+      fi
+    done
+  done
+  [ $# -gt 0 ] || return 0
 
   # All in one transaction: the policy is rebuilt once, seconds each time.
-  set --
-  while read -r rsm_priority rsm_name; do
-    [ "$rsm_priority" = "-" ] || set -- "$@" -X "$rsm_priority"
-    set -- "$@" -r "$rsm_name"
-  done <<RSM_EOF
-$rsm_loaded
-RSM_EOF
   semodule "$@" >/dev/null 2>&1 && return 0
 
   # Refused as a whole: remove what can be, and say what stays and why.
-  while read -r rsm_priority rsm_name; do
-    if [ "$rsm_priority" = "-" ]; then
-      set -- -r "$rsm_name"
-    else
-      set -- -X "$rsm_priority" -r "$rsm_name"
-    fi
-    if rsm_error=$(semodule "$@" 2>&1); then
-      continue
+  while [ $# -gt 0 ]; do
+    if rsm_error=$(semodule "$1" "$2" "$3" "$4" 2>&1); then
+      :
     else
       rsm_status=$?
-      echo "WARNING: the SELinux module $rsm_name could not be removed (semodule $*):"
+      echo "WARNING: the SELinux module $4 could not be removed (semodule $1 $2 $3 $4):"
       printf '%s\n' "${rsm_error:-exit status $rsm_status}" | sed 's/^/  /'
     fi
-  done <<RSM_EOF
-$rsm_loaded
-RSM_EOF
+    shift 4
+  done
   return 0
 }
 

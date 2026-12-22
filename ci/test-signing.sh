@@ -2708,15 +2708,15 @@ if [ "$(id -u)" != "0" ]; then
     MOVE_NO_SEMODULE=''
     rm -f "$MOVE/uninstbin/semodule"
     case "$_semodule" in
-      list-fails) printf '#!/bin/sh\n[ "$1" = --help ] && { echo " -X,--priority=PRIORITY"; exit 0; }\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+      list-fails) printf '#!/bin/sh\necho "store is broken" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
       list-fails-mute) printf '#!/bin/sh\nexit 3\n' > "$MOVE/uninstbin/semodule" ;;
-      remove-fails) printf '#!/bin/sh\n[ "$1" = --help ] && { echo " -X,--priority=PRIORITY"; exit 0; }\n[ "$1" = --list-modules=full ] && { echo "400 fivenines_agent pp"; exit 0; }\necho "store is read-only" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
+      remove-fails) printf '#!/bin/sh\ncase "$*" in --list*) echo "400 fivenines_agent pp"; exit 0 ;; esac\necho "store is read-only" >&2\nexit 1\n' > "$MOVE/uninstbin/semodule" ;;
     esac
     [ ! -f "$MOVE/uninstbin/semodule" ] || chmod 755 "$MOVE/uninstbin/semodule"
     case "$_semodule" in
       missing) _said=''; MOVE_NO_SEMODULE=1 ;;
       list-fails) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):,  store is broken,' ;;
-      list-fails-mute) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule -l):,  exit status 3,' ;;
+      list-fails-mute) _said='WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):,  exit status 3,' ;;
       remove-fails) _said='WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  store is read-only,' ;;
     esac
     check "fivenines_uninstall.sh goes to its end under SELinux, semodule $_semodule" \
@@ -5112,7 +5112,7 @@ echo "== the SELinux modules are unloaded whatever is loaded (#481) =="
 # "priority name", one transaction per call, refused when a module left in it
 # needs a removed one, as the real one is ("Failed to resolve
 # typeattributeset statement"). The real semodule runs in
-# ci/test-selinux-vm.sh, Tests 6 and 7.
+# ci/test-selinux-vm.sh, Test 6.
 SEMOD="$WORK/semod"
 export SEMOD
 mkdir -p "$SEMOD/bin"
@@ -5120,12 +5120,9 @@ cat > "$SEMOD/bin/semodule" <<'EOF'
 #!/bin/sh
 store="$SEMOD/store"
 case "$1" in
-  --help) [ -f "$SEMOD/old" ] || echo "  -X,--priority=PRIORITY set priority for following operations (1-999)"; exit 0 ;;
   --list-modules=full)
     [ ! -f "$SEMOD/busy" ] || { echo "semodule: store is locked" >&2; exit 1; }
-    [ ! -f "$SEMOD/old" ] || { echo "semodule: unrecognized option" >&2; exit 1; }
-    sed 's/$/ pp /' "$store"; exit 0 ;;
-  -l) sed "s/^[0-9]* //; s/\$/$(printf '\t')1.4/" "$store" | sort -u; exit 0 ;;
+    sed 's/$/       pp  /' "$store"; exit 0 ;;
 esac
 echo "$*" >> "$SEMOD/calls"
 [ ! -f "$SEMOD/mute" ] || exit 42
@@ -5134,7 +5131,7 @@ priority=400
 cp "$store" "$store.new"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -X) [ ! -f "$SEMOD/old" ] || exit 1; priority=$2 ;;
+    -X) priority=$2 ;;
     -r)
       grep -qx "$priority $2" "$store.new" || { echo "Unable to remove module $2 at priority $priority."; exit 1; }
       grep -vx "$priority $2" "$store.new" > "$store.tmp"; mv "$store.tmp" "$store.new" ;;
@@ -5154,6 +5151,7 @@ sed -n '/^remove_selinux_modules()/,/^}/p' "$ROOT/fivenines_uninstall.sh" > "$SE
 
 # unload MODULE...: what is left, how many removals ran, and what was said,
 # under the set -e the installers run with.
+# shellcheck disable=SC2031
 unload() {
   printf '%s\n' "$@" | sed '/^$/d' > "$SEMOD/store"
   : > "$SEMOD/calls"
@@ -5176,15 +5174,8 @@ check "the administrator's own module at another priority stays, without a word"
 check "a module something else needs stays, said with semodule's reason, the others go" \
   "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 operator")" \
   "400 fivenines_agent,400 operator,|3|WARNING: the SELinux module fivenines_agent could not be removed (semodule -X 400 -r fivenines_agent):,  Failed to resolve typeattributeset statement at 400,  semodule:  Failed!,exit 0,"
-: > "$SEMOD/old"
-check "a semodule without priorities unloads them too" \
-  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 fivenines_agent_libvirt")" "|1|exit 0,"
-check "a semodule without priorities is asked for each module without one when it refuses them all" \
-  "$(unload "400 fivenines_agent" "400 fivenines_agent_docker" "400 operator")" \
-  "400 fivenines_agent,400 operator,|3|WARNING: the SELinux module fivenines_agent could not be removed (semodule -r fivenines_agent):,  Failed to resolve typeattributeset statement at 400,  semodule:  Failed!,exit 0,"
-rm -f "$SEMOD/old"
 : > "$SEMOD/busy"
-check "a listing that fails on a semodule with priorities removes nothing, and says so" \
+check "a listing that fails removes nothing, and says so" \
   "$(unload "100 fivenines_agent" "400 fivenines_agent")" \
   "100 fivenines_agent,400 fivenines_agent,|0|WARNING: the SELinux modules could not be listed, so none was removed (semodule --list-modules=full):,  semodule: store is locked,exit 0,"
 rm -f "$SEMOD/busy"
