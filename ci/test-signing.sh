@@ -66,9 +66,9 @@ FAIL=0
 # Some checks need something the machine may lack. Such a check runs with its
 # group's name in GROUP, and the end of the script holds that every group ran
 # whole: in CI a check left out is a failure, elsewhere a line says how many
-# were, and why. (36 of them stopped running in CI, in a green job, when a new
-# runner image brought a sleep that cannot be copied.) A number here changes
-# with its group's checks only.
+# were, and why. (36 of them never ran in CI for their first month, in a green
+# job: the runner image's sleep does not run under another name.) A number here
+# changes with its group's checks only.
 check_groups() {
   cat << 'EOF'
 stand-in 37 a sleep that runs under another name, pgrep, ps, bash and /proc
