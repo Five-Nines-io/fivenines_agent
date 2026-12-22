@@ -1065,6 +1065,12 @@ jobs:
           name: fivenines-agent-linux-amd64
           path: artifacts
 
+      # The runner image keeps 800 MB of toolchains in /etc/skel, which the
+      # setup's useradd copies into the agent account's home (34 s of this
+      # job). No host the agent runs on has them.
+      - name: Drop the runner's toolchains from /etc/skel
+        run: sudo find /etc/skel -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+
       - name: Run the updater on systemd
         run: sudo sh ci/test-updater-real.sh artifacts/fivenines-agent-linux-amd64.tar.gz
 
