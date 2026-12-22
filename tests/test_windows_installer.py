@@ -117,6 +117,7 @@ def _constant(path, name):
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
         ("Invoke-Msiexec", SETUP, UPDATE),
+        ("Initialize-MsiexecAppData", SETUP, UPDATE),
         ("Invoke-Msiexec", SETUP, UNINSTALL),
         ("New-PrivateWorkDirectory", SETUP, UNINSTALL),
         ("Remove-EarlierWorkDirectories", SETUP, UPDATE),
@@ -1104,6 +1105,32 @@ def test_bootstraps_run_msiexec_only_through_invoke_msiexec(path):
     assert "1601" in helper and "1618" in helper
     # Never a UI level that shows modal boxes (/qb, /qr, /qf).
     assert not re.search(r"(?i)[\"']/q[brf]", helper)
+
+
+# Value: protects=the pre-flight of an update or install run as SYSTEM (the Windows updater's task, Intune, an RMM) on a host whose SYSTEM profile has no AppData\Roaming\Microsoft, where msiexec /a fails with 1603 (Error 1805, #484); fails_when=an msiexec /a runs without the folder being made first, or the helper makes folders elsewhere than in the running account's own profile (its parent, a redirected roaming folder), or a failure to make it throws instead of letting msiexec fail as before; why_new=new helper; seam=none; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows, nor the helper's branches, which ci/test-windows-updater.ps1 runs
+@pytest.mark.parametrize("path", [SETUP, UPDATE, UPDATER])
+def test_every_administrative_install_makes_the_profile_folder_first(path):
+    code = _code(path)
+    calls = [m.start() for m in re.finditer(r'Invoke-Msiexec -Arguments @\("/a"', code)]
+    assert calls, path
+    for at in calls:
+        before = code[: code.rindex("\n", 0, at)].splitlines()
+        # The two lines right before the call: the helper, then its log line.
+        assert before[-2].strip() == "$appData = Initialize-MsiexecAppData", before[-2:]
+        assert "$appData.Message" in before[-1], before[-1]
+    helper = _function(path, "Initialize-MsiexecAppData")
+    # The known folders of this process's token, never an environment
+    # variable the caller set.
+    assert "[Environment+SpecialFolder]::ApplicationData" in helper
+    assert "[Environment+SpecialFolder]::UserProfile" in helper
+    assert "$env:APPDATA" not in helper
+    # Only inside the profile, only the Microsoft folder, and only when its
+    # parent already exists.
+    assert "$AppData.StartsWith($UserProfile + '\\'" in helper
+    assert '$folder = Join-Path $AppData "Microsoft"' in helper
+    assert helper.count("CreateDirectory(") == 1
+    assert helper.index("-PathType Container") < helper.index("CreateDirectory(")
+    assert "throw" not in _strip_comments(helper)
 
 
 # Value: protects=the plan contract between CreateServiceAccount.ps1 -PlanOnly and the bootstraps' preflight; fails_when=one side renames a key (a verdict reading $Plan.verified finds nothing, so every password reads unchecked and every upgrade given one is refused; one reading $Plan.account finds no SID, so every in-place password step is refused); why_new=windows.yml checks each side alone (the real plan line's keys, the verdict on hand-built plans), so a rename on one side passes both; seam=none; no_claim=that the values are right, which those two steps check

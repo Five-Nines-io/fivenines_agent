@@ -58,11 +58,12 @@ def _sh_constant(name):
     return match.group(1)
 
 
-# Value: protects=the helpers the updater shares with the update bootstrap (msiexec's retries and UI level, the release signature check, the service account's SID); fails_when=one copy is fixed and the other not; why_new=new copies; seam=none; no_claim=that the helpers work, which windows.yml proves
+# Value: protects=the helpers the updater shares with the update bootstrap (msiexec's retries and UI level, the profile folder msiexec /a needs, the release signature check, the service account's SID); fails_when=one copy is fixed and the other not; why_new=new copies; seam=none; no_claim=that the helpers work, which windows.yml proves
 @pytest.mark.parametrize(
     "name",
     [
         "Invoke-Msiexec",
+        "Initialize-MsiexecAppData",
         "Get-MsiProperty",
         "Get-ReleaseSigningKey",
         "ConvertFrom-DerEcdsaSignature",
@@ -182,6 +183,8 @@ def test_transaction_order():
 def test_preflight():
     body = _function(UPDATER, "Invoke-Preflight")
     order = [
+        "$appData = Initialize-MsiexecAppData",
+        "if ($appData) { Write-UpdaterLog $appData.Message }",
         'Invoke-Msiexec -Arguments @("/a"',
         '-Arguments @("--version")',
         '(@("--check-imports") + $modules)',
