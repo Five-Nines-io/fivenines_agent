@@ -95,9 +95,10 @@ jobs:
       # attached the way a multi-session host attaches profile containers
       # (diskpart, and Mount-DiskImage then initialized and formatted), and
       # each must come back as BusType 15 under the N of its PhysicalDriveN
-      # io row. No Hyper-V needed. ci/windows-disk-number-check.py gives the
-      # Storage WMI provider three tries, since its first query after boot
-      # can run past the collector's 5s bound.
+      # io row. No Hyper-V needed. The collector leaves the numbers out when
+      # the Storage WMI provider is slow, and some runners are, so
+      # ci/windows-disk-number-check.py checks the numbering under wider
+      # bounds than the agent's, and that skip on its own.
       - name: Verify disk_health numbers attached disk images
         shell: pwsh
         run: |
