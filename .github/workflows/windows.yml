@@ -3963,7 +3963,9 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "the uninstall exited $($p.ExitCode)" }
             $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi TOKEN=ci-helper-token AUTOUPDATE=0 UPDATEHELPER=1 /qn /l*v helper-install-refused.log" -Wait -PassThru
             if ($p.ExitCode -eq 0) { throw "the install went through over a directory another account owns" }
-            $log = [System.IO.File]::ReadAllText((Resolve-Path helper-install-refused.log)) -replace "\s", ""
+            # WixQuietExec writes each line of the action's output after its
+            # own name, the refusal wrapped at the console width.
+            $log = [System.IO.File]::ReadAllText((Resolve-Path helper-install-refused.log)) -replace "(?m)^WixQuietExec(64)?:", "" -replace "\s", ""
             if (-not $log.Contains("isnotthehelper's(owner,owner" + $user.SID.Value)) { throw "helper-install-refused.log does not name the owner" }
             if ((Get-Acl -LiteralPath $dir).Sddl -ne $sddl) { throw "the refused install changed the directory" }
             Write-Host "Refused by -Enable and by the install (msiexec $($p.ExitCode)), the directory left as it was."
