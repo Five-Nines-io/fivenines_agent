@@ -170,6 +170,14 @@
          again; not given, the setting is left as it is. -->
     <Property Id="AUTOUPDATE" Secure="yes" />
 
+    <!-- UPDATEHELPER=1 installs the Windows Update helper (WIN.3, opt-in,
+         founder decision F1): a SYSTEM scheduled task that lists the
+         pending updates hourly in %ProgramData%\fivenines_update_helper
+         for the agent to read (UpdateHelper.ps1). 0 removes it; not given,
+         the choice recorded under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent
+         (UpdateHelper) is kept, so an upgrade keeps it. -->
+    <Property Id="UPDATEHELPER" Secure="yes" />
+
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- Enrollment token: Hidden="yes" keeps it out of installer logs;
@@ -342,6 +350,16 @@
         <File Id="UpdaterPs1"
               Source="$(var.UpdaterSource)"
               Name="fivenines_updater.ps1"
+              KeyPath="yes" />
+      </Component>
+
+      <!-- The Windows Update helper's installer (UpdateHelper.ps1): the
+           task, its directory and its event source, run by
+           InstallUpdateHelper/KeepUpdateHelper and RemoveUpdateHelper. -->
+      <Component Id="UpdateHelperScript">
+        <File Id="UpdateHelperPs1"
+              Source="UpdateHelper.ps1"
+              Name="UpdateHelper.ps1"
               KeyPath="yes" />
       </Component>
 
@@ -582,6 +600,50 @@
                   Return="ignore"
                   BinaryRef="Wix4UtilCA_X64" />
 
+    <!-- The Windows Update helper (UpdateHelper.ps1). Two actions over one
+         command line: with UPDATEHELPER=1 the operator asked for it, so a
+         refusal (a directory another account created first, an install
+         folder others can change) fails the install (Return="check", the
+         reason in the MSI log); otherwise (0 removes it, absent keeps the
+         recorded choice) an agent without its helper still runs
+         (Return="ignore"). After the account step: the directory grants
+         the service's account read. -->
+    <SetProperty Id="InstallUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Install -UpdateHelper &quot;[UPDATEHELPER]&quot;"
+                 Before="InstallUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="InstallUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  BinaryRef="Wix4UtilCA_X64" />
+    <SetProperty Id="KeepUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Install -UpdateHelper &quot;[UPDATEHELPER]&quot;"
+                 Before="KeepUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="KeepUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
+    <!-- A full uninstall removes the helper's task, its directory, its
+         event source and the recorded choice, before the script itself is
+         removed; a removal by a later release (UPGRADINGPRODUCTCODE) leaves
+         them to that release. -->
+    <SetProperty Id="RemoveUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Uninstall"
+                 Before="RemoveUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="RemoveUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
     <InstallExecuteSequence>
       <Custom Action="StopAgentServiceForUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       <!-- Sequence the post-install CAs:
@@ -612,7 +674,10 @@
       <Custom Action="ConfigureServiceRecovery" After="ConfigureServiceStart" Condition="NOT Installed" />
       <Custom Action="StartAgentService" After="ConfigureServiceRecovery" Condition="NOT Installed" />
       <Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />
+      <Custom Action="InstallUpdateHelper" After="RegisterUpdaterTask" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot;" />
+      <Custom Action="KeepUpdateHelper" After="InstallUpdateHelper" Condition="NOT Installed AND NOT UPDATEHELPER = &quot;1&quot;" />
       <Custom Action="UnregisterUpdaterTask" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveUpdateHelper" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="Fivenines Agent" Level="1">

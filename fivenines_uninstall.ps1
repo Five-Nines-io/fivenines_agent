@@ -387,9 +387,44 @@ switch (Remove-UpdaterStateDirectory $updaterState) {
     "partial" { Write-Warning ("Could not remove all of {0}." -f $updaterState) }
     "refused" { Write-Warning ("{0} is not the updater's own directory (a link, another owner, or write access for another account): left as it is." -f $updaterState) }
 }
+# The Windows Update helper's leftovers (WIN.3), which the MSI's own removal
+# takes too (RemoveUpdateHelper, Return="ignore"; a downgrade to a release
+# before the helper leaves them to this script): its scheduled task, its
+# directory (only when it is the one the helper's installer makes, the
+# check above), its event source and the recorded choice, UpdateHelper
+# under the agent's registry key.
+$helperTask = Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue
+if ($helperTask) {
+    Stop-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -Confirm:$false
+    Write-Host "Removed the Windows Update helper's scheduled task."
+}
+$helperDirectory = Join-Path $env:ProgramData "fivenines_update_helper"
+switch (Remove-UpdaterStateDirectory $helperDirectory) {
+    "partial" { Write-Warning ("Could not remove all of {0}." -f $helperDirectory) }
+    "refused" { Write-Warning ("{0} is not the Windows Update helper's own directory (a link, another owner, or write access for another account): left as it is." -f $helperDirectory) }
+}
+try {
+    if ([System.Diagnostics.EventLog]::SourceExists("fivenines-agent-update-helper")) {
+        [System.Diagnostics.EventLog]::DeleteEventSource("fivenines-agent-update-helper")
+    }
+} catch {
+    Write-Warning ("The event source fivenines-agent-update-helper was not removed: {0}" -f $_.Exception.Message)
+}
+# The task folder, the updater's too, once both tasks are gone.
+try {
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $taskRoot = $scheduler.GetFolder("\")
+    $taskFolder = $taskRoot.GetFolder("Fivenines")
+    if ($taskFolder.GetTasks(1).Count -eq 0 -and $taskFolder.GetFolders(0).Count -eq 0) {
+        $taskRoot.DeleteFolder("Fivenines", 0)
+    }
+} catch { }
 $agentKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
 if (Test-Path -LiteralPath $agentKey) {
     Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate" -ErrorAction SilentlyContinue
+    Remove-ItemProperty -LiteralPath $agentKey -Name "UpdateHelper" -ErrorAction SilentlyContinue
     $agentKeyItem = Get-Item -LiteralPath $agentKey
     if ($agentKeyItem.ValueCount -eq 0 -and $agentKeyItem.SubKeyCount -eq 0) {
         Remove-Item -LiteralPath $agentKey -ErrorAction SilentlyContinue
