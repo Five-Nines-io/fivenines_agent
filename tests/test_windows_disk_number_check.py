@@ -22,36 +22,51 @@ def check():
     return module
 
 
-def _collector(check, host_ms, breaks=None):
+def _collector(check, host_ms, spoil=None, only=None):
     """disk_health_windows() on a host whose every Storage read ends host_ms
-    after the process started: two disks with counters and one image."""
+    after the process started: two disks with counters and one image. spoil
+    makes its rows wrong, in the one collection only names or in all three."""
 
     def collect(bounds):
         if host_ms >= bounds.process_seconds * 1000:
             return None
-        skipped = host_ms >= bounds.msft_disk_skip_after_ms
-        numbers = {"a": 0, "b": 1, "image": IMAGE}
-        agents = bounds == check.DEFAULT_BOUNDS
-        if agents and breaks == "wrong with the agent's bounds":
-            numbers = {"a": 1, "b": 0, "image": IMAGE}
-        if breaks == "wrong image":
-            numbers = {"a": 0, "b": IMAGE, "image": 1}
-        if breaks == "never numbered" or (skipped and breaks != "skip ignored"):
-            numbers = dict.fromkeys(numbers)
         rows = []
-        for name, number in numbers.items():
+        for number, name in enumerate(["a", "b", "image"]):
             row = dict.fromkeys(check.KEYS, "x")
             row.update(ObjectId=name, DiskNumber=number)
             row["BusType"] = 15 if name == "image" else 17
-            counted = name != "image" and breaks != "no counters"
-            if counted and host_ms < bounds.reliability_budget_ms:
+            if host_ms >= bounds.msft_disk_skip_after_ms:
+                row["DiskNumber"] = None
+            if name != "image" and host_ms < bounds.reliability_budget_ms:
                 row["reliability"] = {"Wear": 0}
             rows.append(row)
-        if skipped and breaks == "skip loses the image":
-            rows.pop()
+        if spoil and only in (None, bounds):
+            spoil(rows)
         return rows
 
     return collect
+
+
+def _swap(rows):
+    rows[1]["DiskNumber"], rows[2]["DiskNumber"] = 2, 1
+
+
+def _set(index, **fields):
+    return lambda rows: rows[index].update(fields)
+
+
+def _no_number(rows):
+    for row in rows:
+        row["DiskNumber"] = None
+
+
+def _no_counters(rows):
+    for row in rows:
+        row.pop("reliability", None)
+
+
+def _twice(rows):
+    rows.insert(0, dict(rows[0], DiskNumber=rows[1]["DiskNumber"]))
 
 
 def _run(check, monkeypatch, collector):
@@ -94,26 +109,67 @@ def test_a_slow_host_is_a_warning_never_a_failure(
 
 @pytest.mark.parametrize("host_ms", [900, 3_000])
 @pytest.mark.parametrize(
-    "breaks, message",
+    "spoil, message",
     [
-        ("wrong image", "attached image disk 2"),
-        ("never numbered", "DiskNumber is None"),
-        ("no counters", "reliability on []"),
-        ("skip ignored", "a disk is still numbered"),
-        ("skip loses the image", "the rows differ"),
+        (_swap, "attached image disk 2"),
+        (_no_number, "DiskNumber is None"),
+        (_set(0, DiskNumber=None), "DiskNumber is None"),
+        (_no_counters, "reliability on []"),
+        (_set(2, BusType="15"), "BusType is str"),
+        (_set(0, Extra=1), "row keys"),
+        (_twice, "a DiskNumber is reported twice"),
+        (list.pop, "attached image disk 2"),
     ],
 )
 def test_a_wrong_collector_fails_at_any_speed(
-    check, monkeypatch, host_ms, breaks, message
+    check, monkeypatch, host_ms, spoil, message
 ):
-    failure = _run(check, monkeypatch, _collector(check, host_ms, breaks))
+    failure = _run(
+        check, monkeypatch, _collector(check, host_ms, spoil, check.UNHURRIED)
+    )
     assert failure is not None and message in failure
 
 
-def test_wrong_numbers_under_the_agents_bounds_alone_fail(check, monkeypatch):
-    collector = _collector(check, 900, "wrong with the agent's bounds")
+@pytest.mark.parametrize("host_ms", [900, 3_000])
+@pytest.mark.parametrize(
+    "spoil, message",
+    [
+        (_set(0, DiskNumber=0), "a disk is still numbered"),
+        (_no_counters, "the reliability counters differ"),
+        (_set(2, SerialNumber=None), "the rows differ"),
+        (_set(0, Extra=1), "the rows differ"),
+        (_twice, "the rows differ"),
+        (list.pop, "the rows differ"),
+    ],
+)
+def test_a_skipped_read_costs_the_numbers_alone(
+    check, monkeypatch, host_ms, spoil, message
+):
+    collector = _collector(check, host_ms, spoil, check.SKIPPING)
     failure = _run(check, monkeypatch, collector)
-    assert failure is not None and failure.startswith("with the agent's bounds:")
+    assert failure is not None and f"MSFT_Disk skipped: {message}" in failure
+
+
+@pytest.mark.parametrize(
+    "host_ms, spoil, message",
+    [
+        (900, _swap, "the rows differ"),
+        (900, _set(0, DiskNumber=None), "the rows differ"),
+        (900, _set(1, DiskNumber=True), "the rows differ"),
+        (900, _set(2, BusType=17), "the rows differ"),
+        (900, _twice, "the rows differ"),
+        (900, _set(2, reliability={}), "reliability on a disk that has none"),
+        # What a slow host leaves out never takes a disk with it.
+        (3_000, list.pop, "the rows differ"),
+        (3_000, list.clear, "the rows differ"),
+    ],
+)
+def test_a_wrong_answer_under_the_agents_bounds_alone_fails(
+    check, monkeypatch, host_ms, spoil, message
+):
+    collector = _collector(check, host_ms, spoil, check.DEFAULT_BOUNDS)
+    failure = _run(check, monkeypatch, collector)
+    assert failure is not None and f"agent's bounds: {message}" in failure
 
 
 def test_a_provider_that_never_answers_fails(check, monkeypatch):

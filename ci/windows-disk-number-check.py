@@ -17,12 +17,13 @@ The collector's own bounds leave the numbers and the counters out on a host
 whose Storage provider is slow, which a runner sometimes is, so three
 collections run here:
 
-- with the agent's bounds, timed: whatever the runner's speed, its numbers are
-  either the right ones or all missing, and missing is a warning on the run;
+- with the agent's bounds, timed: whatever the runner's speed, its rows are the
+  same, or their numbers are all missing, or there is no answer at all, and
+  these two are a warning on the run;
 - with UNHURRIED, wide enough for any runner: everything above is checked on
   this one;
-- with the MSFT_Disk read skipped, as on a slow host: every row is still there,
-  the images included, and no disk is numbered.
+- with the MSFT_Disk read skipped, as on a slow host: the same rows, the images
+  included, and no disk is numbered.
 """
 
 import json
@@ -96,21 +97,31 @@ def _collect(label, bounds):
 
 
 def _unnumbered(rows):
-    return not rows or all(row["DiskNumber"] is None for row in rows)
+    return all(row["DiskNumber"] is None for row in rows)
 
 
-def _by_object_id(rows, *keys):
-    return {row["ObjectId"]: tuple(row[key] for key in keys) for row in rows}
+def _facts(rows, *left_out):
+    """The rows whole, duplicates kept, in an order two collections share. The
+    reliability counters are compared apart: their values move between reads."""
+    left_out += ("reliability",)
+    return sorted(
+        json.dumps({k: v for k, v in row.items() if k not in left_out}, sort_keys=True)
+        for row in rows
+    )
 
 
 def _agent_bounds_failures(rows, numbered):
-    """None and no number at all are what a slow provider gives; a number, once
-    there is one, is right for every disk."""
-    if _unnumbered(rows):
+    """A slow provider costs the whole answer (None), every number, or
+    counters: never a disk, another field, or one number and not the others."""
+    if rows is None:
         return []
-    got = _by_object_id(rows, "DiskNumber")
-    want = _by_object_id(numbered, "DiskNumber")
-    return [] if got == want else [f"with the agent's bounds: {got}, not {want}"]
+    failures = []
+    left_out = ("DiskNumber",) if _unnumbered(rows) else ()
+    if _facts(rows, *left_out) != _facts(numbered, *left_out):
+        failures.append(f"agent's bounds: the rows differ: {rows}")
+    if not _with_counters(rows) <= _with_counters(numbered):
+        failures.append("agent's bounds: reliability on a disk that has none")
+    return failures
 
 
 def _skipped_failures(rows, numbered):
@@ -118,13 +129,10 @@ def _skipped_failures(rows, numbered):
     if rows is None:
         return ["MSFT_Disk skipped: the collector returned None"]
     failures = []
-    if any(row["DiskNumber"] is not None for row in rows):
+    if not _unnumbered(rows):
         failures.append("MSFT_Disk skipped: a disk is still numbered")
-    kept = ("BusType", "FriendlyName", "Size")
-    if _by_object_id(rows, *kept) != _by_object_id(numbered, *kept):
+    if _facts(rows, "DiskNumber") != _facts(numbered, "DiskNumber"):
         failures.append(f"MSFT_Disk skipped: the rows differ: {rows}")
-    if any(set(row) - {"reliability"} != KEYS for row in rows):
-        failures.append("MSFT_Disk skipped: a row's keys differ")
     if _with_counters(rows) != _with_counters(numbered):
         failures.append("MSFT_Disk skipped: the reliability counters differ")
     return failures
@@ -137,10 +145,10 @@ def _with_counters(rows):
 def main(expected):
     # First, so that it also times a provider no one has queried yet.
     agent_rows, elapsed = _collect("agent's bounds", DEFAULT_BOUNDS)
-    if _unnumbered(agent_rows):
+    if agent_rows is None or _unnumbered(agent_rows):
         # Not a failure, but said on the run's page: were it on every run, the
         # agent's bounds would no longer suffice on Windows.
-        what = "no disk" if not agent_rows else "no disk number"
+        what = "no disk" if agent_rows is None else "no disk number"
         print(
             f"::warning title=disk_health under the agent's bounds::{what} after "
             f"{elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
