@@ -442,7 +442,7 @@ the offending unit(s) -- instead of failing the entire fetch. Locale-independent
 
 ## P3: Docker image caching for CI resilience
 
-Mirror the 14 distro base images used in `test-distro-matrix` to ghcr.io or use
+Mirror the 14 distro base images used in the `test-distro-*` jobs to ghcr.io or use
 a Docker pull-through cache. Currently, all distro tests pull from Docker Hub
 directly. A Docker Hub outage or rate-limit event would block the entire CI
 pipeline.
@@ -862,7 +862,7 @@ never returns and was always 0: it is now the age of the VM's QEMU process.
 
 `build-release.yml` now has a weekly `schedule` trigger (#159): a cold build
 of `main`, the builder images rebuilt without cache, with no release published.
-`test-distro-matrix` has no job-level condition, so it runs on that schedule
+The `test-distro-*` jobs have no job-level condition, so they run on that schedule
 too, against the distro images Docker Hub serves that week. An upstream distro
 change (a new Alpine minor changing BusyBox behavior, a new Ubuntu release
 changing adduser flags) that breaks the installer or the binary now shows up in
