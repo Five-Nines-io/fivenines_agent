@@ -736,11 +736,13 @@ function Install-Helper {
     if (-not [System.Diagnostics.EventLog]::SourceExists($EventSource)) {
         [System.Diagnostics.EventLog]::CreateEventSource($EventSource, "Application")
     }
-    $actions = if ($existing) { @($existing.Actions) } else { @() }
+    # @() outside the if: an if statement used as a value unrolls a
+    # one-element array into the bare CIM object.
+    $actions = @(if ($existing) { $existing.Actions })
     $action = if ($actions.Count -eq 1) { $actions[0] } else { $null }
     # Kept only as registered: enabled, one hourly trigger (its minute kept
     # when the task is registered again).
-    $triggers = if ($existing) { @($existing.Triggers) } else { @() }
+    $triggers = @(if ($existing) { $existing.Triggers })
     $minute = $null
     $hourly = $false
     if ($triggers.Count -eq 1) {
@@ -764,11 +766,22 @@ function Install-Helper {
             $principalSid = $null
         }
     }
-    if ($action -and $action.Execute -eq $exe -and $action.Arguments -eq "--windows-update-snapshot" -and
-            $action.WorkingDirectory -eq $AgentInstallDir -and $principalSid -eq "S-1-5-18" -and
-            $enabled -and $hourly) {
-        Write-Host "The update helper task is registered."
+    # What differs from the task this script registers (none: kept).
+    $differs = @()
+    if ($existing) {
+        if ($actions.Count -ne 1) { $differs += ("{0} actions" -f $actions.Count) }
+        elseif ($action.Execute -ne $exe -or $action.Arguments -ne "--windows-update-snapshot" -or
+                $action.WorkingDirectory -ne $AgentInstallDir) { $differs += "its action" }
+        if ($principalSid -ne "S-1-5-18") { $differs += ("principal {0}" -f $principalSid) }
+        if (-not $enabled) { $differs += "disabled" }
+        if ($triggers.Count -ne 1) { $differs += ("{0} triggers" -f $triggers.Count) }
+        elseif (-not $hourly) { $differs += "not hourly" }
+        if ($null -eq $minute -and $triggers.Count -eq 1) { $differs += ("start {0}" -f $triggers[0].StartBoundary) }
+    }
+    if ($existing -and $differs.Count -eq 0) {
+        Write-Host ("The update helper task is registered, hourly at minute {0}." -f $minute)
     } else {
+        if ($existing) { Write-Host ("The update helper task is registered again: {0}." -f ($differs -join ", ")) }
         if ($null -eq $minute) { $minute = Get-Random -Minimum 0 -Maximum 60 }
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -Xml (Get-HelperTaskXml $exe $minute) -Force | Out-Null
         Write-Host ("Registered the scheduled task {0}{1}, hourly at minute {2}." -f $TaskFolder, $TaskName, $minute)

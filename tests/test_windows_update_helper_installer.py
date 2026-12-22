@@ -165,7 +165,7 @@ def test_task_runs_the_snapshot_as_system():
     assert install.index("Get-UnsafeScriptPath") < install.index(
         "Register-ScheduledTask"
     )
-    assert '$principalSid -eq "S-1-5-18"' in install
+    assert 'if ($principalSid -ne "S-1-5-18") { $differs +=' in install
     assert install.index("::Ensure(") < install.index("Register-ScheduledTask")
 
 
@@ -352,12 +352,27 @@ def test_install_stops_a_run_and_keeps_only_the_registered_task():
     assert install.index("Stop-HelperTask $existing") < install.index("::Ensure(")
     assert "$actions.Count -eq 1" in install
     assert "$triggers.Count -eq 1" in install
+    # Arrays whatever their length: an if statement used as a value unrolls
+    # a one-element array (the second -Enable then lost the minute).
+    assert "$actions = @(if ($existing) { $existing.Actions })" in install
+    assert "$triggers = @(if ($existing) { $existing.Triggers })" in install
+    assert not re.search(r"= if \([^\n]*\{ @\(", _read(HELPER))
+    # A task registered again says what differed.
+    assert install.index("$differs") < install.index("Register-ScheduledTask")
+    assert "$existing -and $differs.Count -eq 0) {" in install
+    assert 'registered again: {0}." -f ($differs -join ", ")' in install
     assert 'Repetition.Interval -eq "PT1H"' in install
     assert (
         '$enabled = $existing -and $existing.Settings.Enabled -and $existing.State -ne "Disabled"'
         in install
     )
-    assert "$enabled -and $hourly) {" in install
+    assert 'if (-not $enabled) { $differs += "disabled" }' in install
+    assert 'elseif (-not $hourly) { $differs += "not hourly" }' in install
+    assert (
+        '$action.Execute -ne $exe -or $action.Arguments -ne "--windows-update-snapshot"'
+        in install
+    )
+    assert "$action.WorkingDirectory -ne $AgentInstallDir" in install
     stop = _function(HELPER, "Stop-HelperTask")
     assert "$StopWaitSeconds" in stop and "*--windows-update-snapshot*" in stop
     assert _read(HELPER).count("$StopWaitSeconds = 30") == 1
