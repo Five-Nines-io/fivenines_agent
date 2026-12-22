@@ -85,19 +85,22 @@ def _run(check, monkeypatch, collector):
 
 
 @pytest.mark.parametrize(
-    "host_ms, warned",
+    "host_ms, spoil, warned",
     [
-        (900, None),
+        (900, None, None),
+        # The counters are read in a process of their own, with its own bounds.
+        (900, _no_counters, "no reliability counters on 2 disks after"),
         # Over the 2.5 s after which the agent leaves the numbers out.
-        (3_000, "no disk number after"),
+        (3_000, None, "no disk number and no reliability counters on 2 disks after"),
         # Over the 5 s after which the agent reports no disk at all.
-        (20_000, "no disk after"),
+        (20_000, None, "no disk after"),
     ],
 )
 def test_a_slow_host_is_a_warning_never_a_failure(
-    check, monkeypatch, capsys, host_ms, warned
+    check, monkeypatch, capsys, host_ms, spoil, warned
 ):
-    assert _run(check, monkeypatch, _collector(check, host_ms)) is None
+    collector = _collector(check, host_ms, spoil, check.DEFAULT_BOUNDS)
+    assert _run(check, monkeypatch, collector) is None
     warnings = [
         line
         for line in capsys.readouterr().out.splitlines()

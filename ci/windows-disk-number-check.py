@@ -18,8 +18,8 @@ whose Storage provider is slow, which a runner sometimes is, so three
 collections run here:
 
 - with the agent's bounds, timed: whatever the runner's speed, its rows are the
-  same, or their numbers are all missing, or there is no answer at all, and
-  these two are a warning on the run;
+  same, or numbers (all of them) or counters are missing, or there is no
+  answer at all, and whatever is missing is a warning on the run;
 - with UNHURRIED, wide enough for any runner: everything above is checked on
   this one;
 - with the MSFT_Disk read skipped, as on a slow host: the same rows, the images
@@ -91,13 +91,27 @@ def _collect(label, bounds):
         outcome = "None"
     else:
         numbered = sum(row["DiskNumber"] is not None for row in rows)
-        outcome = f"{len(rows)} disks, {numbered} numbered"
+        counters = len(_with_counters(rows))
+        outcome = f"{len(rows)} disks, {numbered} numbered, {counters} with counters"
     print(f"{label}: {elapsed:.2f}s, {outcome}")
     return rows, elapsed
 
 
 def _unnumbered(rows):
     return all(row["DiskNumber"] is None for row in rows)
+
+
+def _left_out(rows, whole):
+    """What a slow provider cost an answer under the agent's bounds, '' for nothing."""
+    if rows is None:
+        return "disk"
+    left_out = []
+    if _unnumbered(rows):
+        left_out.append("disk number")
+    counters = len(_with_counters(whole) - _with_counters(rows))
+    if counters:
+        left_out.append(f"reliability counters on {counters} disks")
+    return " and no ".join(left_out)
 
 
 def _facts(rows, *left_out):
@@ -145,17 +159,17 @@ def _with_counters(rows):
 def main(expected):
     # First, so that it also times a provider no one has queried yet.
     agent_rows, elapsed = _collect("agent's bounds", DEFAULT_BOUNDS)
-    if agent_rows is None or _unnumbered(agent_rows):
-        # Not a failure, but said on the run's page: were it on every run, the
-        # agent's bounds would no longer suffice on Windows.
-        what = "no disk" if agent_rows is None else "no disk number"
-        print(
-            f"::warning title=disk_health under the agent's bounds::{what} after "
-            f"{elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
-        )
     rows, _ = _collect("unhurried", UNHURRIED)
     if rows is None:
         sys.exit("disk_health_windows() returned None")
+    missing = _left_out(agent_rows, rows)
+    if missing:
+        # Not a failure, but said on the run's page: were it on every run, the
+        # agent's bounds would no longer suffice on Windows.
+        print(
+            f"::warning title=disk_health under the agent's bounds::no {missing} "
+            f"after {elapsed:.2f}s: the Storage provider was slower than {DEFAULT_BOUNDS}"
+        )
     skipped, _ = _collect("MSFT_Disk skipped", SKIPPING)
     io_keys = set(psutil.disk_io_counters(perdisk=True))
     for row in rows:
