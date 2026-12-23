@@ -2460,8 +2460,15 @@ function Invoke-Request {
         $retry = Get-StateValues "retry_seen"
         $lastRetry = ConvertTo-Count $retry["at"]
         if (-not $Nonce -or $Nonce -eq $failed[$Target] -or ($null -ne $lastRetry -and $now - $lastRetry -lt $RetryInterval)) {
+            # A last record that says how this version failed is kept whole,
+            # its time included: the agent may not have reported it yet
+            # (#512). Not the host's or a mirror's failure of a later attempt
+            # (-UpdateNow, a new nonce), which reads as one tried again. Said
+            # once: the task comes back every five minutes.
             $last = Get-StateValues "last"
-            if ($last["version"] -ne $Target -or $last["reason"] -ne "failed_before") {
+            $said = $last["result"] -eq "rolled_back" -or $last["reason"] -eq "failed_before" -or
+                ($last["result"] -eq "failed" -and $last["reason"] -notin "download", "locked", "disk_space")
+            if ($last["version"] -ne $Target -or -not $said) {
                 Write-UpdaterLog ("{0} failed here before: retried only on a new retry nonce" -f $Target)
                 Set-LastOutcome $Target $installed.Version "refused" "failed_before"
             }

@@ -394,7 +394,7 @@ run_updater
 check "1.30.2 rolled back: api_error, one agent on 1.30.1" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
 check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$INST/updater/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
 run_updater
-check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = failed_before ]"
+check "a failed version is refused again, its rollback still on record" "live_is 1.30.1 && grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result) \$(status_of last_reason)\" = 'rolled_back api_error' ]"
 
 echo "=== a crash loop: the new agent exits at once ==="
 request 1.30.3
@@ -409,6 +409,11 @@ for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.9 vers
     request "$1"
     run_updater
     check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+    if [ "$1" = 1.30.4 ]; then
+        # In the failed set: refused again, the reason still on record (#512).
+        run_updater
+        check "$1 refused again: $2 still on record" "grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
+    fi
 done
 check "no staging directory is left behind" "! ls -A '$INST/releases' | grep -q '^\.staging'"
 request 1.29.0

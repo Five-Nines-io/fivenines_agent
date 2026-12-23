@@ -2992,7 +2992,13 @@ at=$(now)
             clear_backoff "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
         else
-            refuse "$TARGET" "$hr_live" failed_before
+            if failure_recorded "$TARGET"; then
+                # The agent may not have reported it yet: kept whole, its
+                # time included (#512).
+                log "refusing ${TARGET}: failed_before"
+            else
+                refuse "$TARGET" "$hr_live" failed_before
+            fi
             return 1
         fi
     fi
@@ -3050,6 +3056,16 @@ at=$(now)
     J_MODE=update
     J_SIGNED=1
     run_switch
+}
+
+# Does the last record already say how version $1, in the failed set, failed
+# here? The refusals named are those that put a release in it before a switch.
+failure_recorded() {
+    [ "$(kv "${STATE_DIR}/last" version)" = "$1" ] || return 1
+    case "$(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
+        rolled_back\ * | failed\ * | "refused check_imports" | "refused migration_hook" | "refused version_mismatch") return 0 ;;
+    esac
+    return 1
 }
 
 refuse() {

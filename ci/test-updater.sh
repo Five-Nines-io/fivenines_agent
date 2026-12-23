@@ -459,19 +459,28 @@ run_updater
 check "1.30.2 rolled back: api_error" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
 check "the previous unit is back" "! grep -q '# release 1.30.2' '$SBX/etc/systemd/system/fivenines-agent.service'"
 check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$STATE/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
+# The rollback stays the last record, its time included, for the agent to
+# report (#512).
+sed -i 's/^at=.*/at=1700000000/' "$STATE/last"
 run_updater
-check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = failed_before ]"
+check "a failed version is refused again, its rollback still on record" "live_is 1.30.1 && grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason) \$(status_of last_at)\" = '1.30.2 rolled_back api_error 1700000000' ]"
 request 1.30.2 nonce-1
 run_updater
 check "a new retry nonce retries it" "grep -q 'retrying 1.30.2' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && live_is 1.30.1"
 request 1.30.2 nonce-2
 run_updater
-check "another nonce within the hour is refused" "[ \"\$(status_of last_reason)\" = failed_before ]"
+check "another nonce within the hour is refused" "grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ]"
 
 echo "=== health timeout: the new agent never reports ==="
 request 1.30.3
 run_updater
 check "1.30.3 rolled back: health_timeout" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = health_timeout ]"
+request 1.30.2
+run_updater
+check "a failed version asked for after another one: failed_before is the record" "live_is 1.30.1 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
+rm -f "$STATE/last"
+run_updater
+check "a failed version with no last record: failed_before is the record" "[ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
 
 echo "=== refusals ==="
 for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
@@ -481,6 +490,13 @@ for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "
     request "$1"
     run_updater
     check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+    case "$1" in
+        1.30.4 | 1.30.10 | 1.30.8)
+            # In the failed set: refused again, the reason still on record (#512).
+            run_updater
+            check "$1 refused again: $2 still on record" "grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
+            ;;
+    esac
 done
 check "no staging directory is left behind" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
 check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.30.10-\|^1.31.1-'"
@@ -754,12 +770,11 @@ request 1.45.10
 run_updater
 check "crash at restarted, a release that crashes at every start: the run died there" \
     "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
-# Left there, the request would be refused after the rollback, by the same
-# run, over the status read below.
-rm -f "$CFG/update_request"
+# The request is still there: the same run refuses it after the rollback, which
+# stays on record (#512).
 run_updater
 check "the run that resumes it waits for the window's end" \
-    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+    "live_is 1.45.8 && grep -q 'refusing 1.45.10: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while

@@ -977,9 +977,28 @@ Check "a release the API refuses is rolled back to the kept MSI, then held" {
     Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
     Assert-True (-not (Get-KeptMsis).ContainsKey("1.2.5")) "the rejected MSI is kept"
     Assert-Equal (Get-HighWater) "" "a high-water mark from a rolled back release"
+    # The rollback stays the last record, its time included, for the agent to
+    # report, and nothing is logged again at every run (#512).
+    $record = Get-Last
+    $record["at"] = "1700000000"
+    Write-StateText "last" (ConvertTo-KeyValue $record @("version", "from", "result", "reason", "at"))
     Request-Version "1.2.5" "n1"
     Assert-Equal $script:Installs.Count 2 "retried on the same nonce"
+    Assert-Last "1.2.5" "rolled_back" "api_error"
+    Assert-Equal (Get-Last)["at"] "1700000000" "the time of the rollback"
+    Assert-Equal @(Select-String -LiteralPath (Join-Path $StateDir "updater.log") -SimpleMatch "failed here before").Count 0 "refusals logged over a rollback on record"
+    # A last record about another version, or none: the refusal is written.
+    Set-LastOutcome "1.2.9" "1.2.3" "rolled_back" "api_error"
+    Request-Version "1.2.5" "n1"
     Assert-Last "1.2.5" "refused" "failed_before"
+    Remove-Item -LiteralPath (Join-Path $StateDir "last") -Force
+    Request-Version "1.2.5" "n1"
+    Assert-Last "1.2.5" "refused" "failed_before"
+    # Nor a later attempt's download, which reads as one tried again.
+    Set-LastOutcome "1.2.5" "1.2.3" "failed" "download"
+    Request-Version "1.2.5" "n1"
+    Assert-Last "1.2.5" "refused" "failed_before"
+    Assert-Equal $script:Installs.Count 2 "installs after the refusals"
     $script:Verdicts.Remove("1.2.5")
     Request-Version "1.2.5" "n2"
     Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.5" "installs after a new nonce"
@@ -1568,6 +1587,8 @@ Check "a release whose agent fails its pre-flight goes into the failed set" {
     Request-Version "1.2.6" "n1"
     Assert-Last "1.2.6" "failed" "check_imports"
     Assert-Equal (Get-FailedSet)["1.2.6"] "n1" "failed set"
+    Request-Version "1.2.6" "n1"
+    Assert-Last "1.2.6" "failed" "check_imports"
 }
 Check "no TOKEN to keep: refused" {
     Reset-Machine
