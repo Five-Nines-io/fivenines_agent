@@ -2999,6 +2999,16 @@ then, and the dashboard is told that this agent refuses. Any word there but `on`
 `yes`, `true` or `1` refuses as well, and so does a line that starts with that
 name and that the agent cannot read.
 
+On UNRAID, which rebuilds `/etc` at every boot, put that line in
+`/boot/config/custom/fivenines_agent/.env` instead, with every other line you
+want in the agent's `.env`. Add the first of these two to `/boot/config/go`, above
+the one that starts `fivenines_boot`, then run both once yourself:
+
+```bash
+install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env
+bash /boot/config/custom/fivenines_agent/fivenines_boot
+```
+
 ## SNMP Network Device Monitoring
 
 The agent can poll network devices (switches, routers, firewalls, printers) via SNMP when configured from the fivenines dashboard.
