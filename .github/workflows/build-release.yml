@@ -782,6 +782,7 @@ jobs:
             sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
           }
           if ! download; then
+            echo "The first try of the package download failed or took over 60 s: the other servers, then all of them"
             { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
             download || true
             sudo mv "$servers.all" "$servers" || true
@@ -1151,11 +1152,15 @@ jobs:
           # slow server is better than none.
           servers=/etc/apt/apt-mirrors.txt
           if ! download timeout 60; then
+            echo "The first try of the package download failed or took over 60 s: the other servers get one"
             { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
             others=0
             download timeout 60 || others=$?
             sudo mv "$servers.all" "$servers" || true
-            [ "$others" -eq 0 ] || download env
+            if [ "$others" -ne 0 ]; then
+              echo "The second try failed too: every server again, without a limit"
+              download env
+            fi
           fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
