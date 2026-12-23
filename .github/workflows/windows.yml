@@ -2465,6 +2465,16 @@ jobs:
             foreach ($key in @("cpu", "memory", "network", "partitions_usage", "io", "handle_count", "windows_services", "disk_health")) {
               if ($nonNull -notcontains $key) { throw "[$Label] $key is missing or null" }
             }
+            # The checks the server assigns (#494), sent by the service's own
+            # account through the real IP Helper API and real connections.
+            $checks = @($mine | Where-Object { $_.path -eq "/collect" } | ForEach-Object { $_.uptime_checks } | Where-Object { $_ })
+            $checks | ForEach-Object { Write-Host ("[{0}] uptime check {1}" -f $Label, ($_ | ConvertTo-Json -Compress)) }
+            foreach ($expected in @("ping passed ", "ping6 passed ", "open passed ", "closed failed refused")) {
+              $id = $expected.Split(" ")[0]
+              $found = $checks | Where-Object { $_.id -eq $id } | Select-Object -First 1
+              if (("{0} {1} {2}" -f $id, $found.outcome, $found.error) -ne $expected) { throw "[$Label] uptime check: expected '$expected'" }
+              if ($id -like "ping*" -and ($found.sent -ne 3 -or $found.received -ne 3)) { throw "[$Label] $id lost packets on loopback" }
+            }
             return @{ NonNull = $nonNull; Capabilities = $capabilities; Privileges = $privileges; AptStatus = $apt[0].status }
           }
 

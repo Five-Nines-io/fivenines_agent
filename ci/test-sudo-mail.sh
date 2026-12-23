@@ -82,12 +82,40 @@ set -u
 flavor=$1
 fail=0
 
+# Each step that downloads says its seconds, in the log whatever the caller
+# does with its output: a slow run then names its cause.
+exec 3>&1
+timed() {
+  label=$1
+  shift
+  began=$(date +%s)
+  "$@"
+  timed_rc=$?
+  echo "  $(($(date +%s) - began))s $label" >&3
+  return "$timed_rc"
+}
+
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-  dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+  timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+    || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+    || {
+      echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+      return 1
+    }
+  dnf install -y -q "$@"
+}
+
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace. For downloads alone: nothing a check decides on goes
+# through here.
+patient_apt() {
+  timeout -k 10 60 apt-get "$@" || apt-get "$@"
 }
 
 . /etc/os-release
@@ -100,10 +128,12 @@ if command -v apt-get >/dev/null 2>&1; then
     sed -i 's|deb.debian.org/debian-security|archive.debian.org/debian-security|' \
       /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null
   fi
-  apt-get update -qq >/dev/null
+  timed "apt-get update" patient_apt update -qq >/dev/null
   pkg=sudo
   [ "$flavor" = sudo-rs ] && pkg=sudo-rs
-  apt-get install -y -qq "$pkg" python3 >/dev/null || exit 2
+  timed "apt-get install, the download" \
+    patient_apt install -y -qq --download-only "$pkg" python3 >/dev/null || exit 2
+  timed "apt-get install" apt-get install -y -qq "$pkg" python3 >/dev/null || exit 2
 else
   # Rocky 8's python3 is 3.6, which the agent's modules do not run on;
   # python39 takes /usr/bin/python3. findutils (absent from rockylinux:8's
@@ -112,10 +142,11 @@ else
   # every image so far, named in case one drops them.
   python=python3
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
-  dnf_install sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
+  timed "dnf install" \
+    dnf_install sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
   if [ "$ID" = rocky ]; then
-    dnf_install epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
+    timed "dnf install epel-release" dnf_install epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
   fi
 fi
 python3 --version 2>&1 | sed 's/^/  /'
@@ -125,27 +156,59 @@ python3 --version 2>&1 | sed 's/^/  /'
 # Fedora 42 moved /usr/sbin into /usr/bin), read from the package itself and
 # never installed: the stubs below go there, so the installer finds each one
 # through this sudo's secure_path as it would find the real tool.
+tool_packages() {
+  case $1 in
+    smartctl) echo smartmontools ;;
+    nvme) echo nvme-cli ;;
+    mdadm) echo mdadm ;;
+    # On Fedora and EPEL, fail2ban is a metapackage: the client is in
+    # fail2ban-server.
+    fail2ban-client) echo fail2ban fail2ban-server ;;
+    wg) echo wireguard-tools ;;
+  esac
+}
+
+# dnf is asked once for the files of every package, so a slow server is waited
+# for once and not at each tool. Each try has a limit of its own: the first
+# leaves a mirror under 1 MB/s for the next one, the second takes whatever
+# there is, and what a stopped try printed is dropped. With no answer the tests
+# go on, and each tool below says that its path was not read from the package.
+# What dnf complains of is always printed: it can leave a repository out and
+# still end well.
+# The answer names no package; no two of these install a tool of the same name.
+if ! command -v apt-get >/dev/null 2>&1; then
+  packages=$(for tool in smartctl nvme mdadm fail2ban-client wg; do tool_packages "$tool"; done)
+  began=$(date +%s)
+  # A word for each package. 80 seconds, and 10 more for a dnf that ignores TERM.
+  # shellcheck disable=SC2086
+  dnf_files=$(timeout -k 10 80 dnf --setopt=timeout=10 --setopt=minrate=1000k \
+      repoquery -q -l $packages 2>/tmp/repoquery.1) \
+    || dnf_files=$(timeout -k 10 80 dnf repoquery -q -l $packages 2>/tmp/repoquery.2) \
+    || {
+      dnf_files=
+      echo "  info dnf could not list the files of the packages, in two tries of 90s at most"
+    }
+  cat /tmp/repoquery.1 /tmp/repoquery.2 2>/dev/null | tail -5 | sed 's/^/    dnf: /'
+  echo "  $(($(date +%s) - began))s to read the packages' files"
+fi
+
 package_files() {
   if command -v apt-get >/dev/null 2>&1; then
     debs=$(mktemp -d)
     chmod 755 "$debs"
-    (cd "$debs" && apt-get download -qq "$1" >/dev/null 2>&1) || return 1
+    (cd "$debs" && patient_apt download -qq "$1" >/dev/null 2>&1) || return 1
     # Regular files only: field 6 of dpkg-deb -c is the path, as ./usr/...
     dpkg-deb -c "$debs"/*.deb | awk '/^-/ { sub(/^\./, "", $6); print $6 }'
     rm -rf "$debs"
   else
-    dnf repoquery -q --files "$1" 2>/dev/null || dnf repoquery -q -l "$1" 2>/dev/null
+    printf '%s\n' "$dnf_files"
   fi
 }
 tool_path() {
+  pkg=$(tool_packages "$1")
   case $1 in
-    smartctl) pkg=smartmontools fallback=/usr/sbin/smartctl ;;
-    nvme) pkg=nvme-cli fallback=/usr/sbin/nvme ;;
-    mdadm) pkg=mdadm fallback=/usr/sbin/mdadm ;;
-    # On Fedora and EPEL, fail2ban is a metapackage: the client is in
-    # fail2ban-server.
-    fail2ban-client) pkg="fail2ban fail2ban-server" fallback=/usr/bin/fail2ban-client ;;
-    wg) pkg=wireguard-tools fallback=/usr/bin/wg ;;
+    fail2ban-client | wg) fallback=/usr/bin/$1 ;;
+    *) fallback=/usr/sbin/$1 ;;
   esac
   found=$(for p in $pkg; do package_files "$p"; done | grep -E "^/(usr/)?s?bin/$1\$" | sort -u)
   if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
@@ -156,11 +219,11 @@ tool_path() {
     printf '%s' "$fallback"
   fi
 }
-SMARTCTL=$(tool_path smartctl)
-NVME=$(tool_path nvme)
-MDADM=$(tool_path mdadm)
-F2B=$(tool_path fail2ban-client)
-WG=$(tool_path wg)
+SMARTCTL=$(timed "find smartctl" tool_path smartctl)
+NVME=$(timed "find nvme" tool_path nvme)
+MDADM=$(timed "find mdadm" tool_path mdadm)
+F2B=$(timed "find fail2ban-client" tool_path fail2ban-client)
+WG=$(timed "find wg" tool_path wg)
 if [ "$flavor" = sudo-rs ] && ! sudo --version 2>&1 | grep -qi 'sudo-rs'; then
   for candidate in /usr/bin/sudo-rs /usr/lib/cargo/bin/sudo; do
     if [ -x "$candidate" ]; then
@@ -562,9 +625,11 @@ CASE_TIMEOUT=600
 
 # $1 index, $2 image, $3 sudo flavor
 run_case() {
+  start=$(date +%s)
   # The newest build of the tag; `run` tries once more when there is none here.
   timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1 \
     || echo "  (docker pull failed: this may be an older build of the image)" > "$WORK/log.$1"
+  echo "  $(($(date +%s) - start))s docker pull" >> "$WORK/log.$1"
   timeout -s KILL "$CASE_TIMEOUT" docker run --rm --name "sudo-mail-$$-$1" \
     -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
     >> "$WORK/log.$1" 2>&1
@@ -575,6 +640,7 @@ run_case() {
       && echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
   fi
   echo "$rc" > "$WORK/rc.$1"
+  echo "$2: done in $(($(date +%s) - start))s"
 }
 
 FAIL=0

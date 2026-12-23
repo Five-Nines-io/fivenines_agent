@@ -1,6 +1,7 @@
 """Opt-in integration tests for the MySQL collector against a REAL server.
 
-Skipped unless RUN_MYSQL_INTEGRATION is set. tests/test_mysql.py drives the
+Skipped unless RUN_MYSQL_INTEGRATION is set, as CI's test-linux job does
+(ci/test-databases.sh). tests/test_mysql.py drives the
 real PyMySQL against an in-process fake server; these run the collector
 against MySQL or MariaDB itself: the handshake and authentication plugin the
 server really picks (caching_sha2_password on MySQL 8+, with TLS PREFERRED),

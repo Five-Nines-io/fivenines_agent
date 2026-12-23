@@ -6,17 +6,23 @@ class SynchronizationQueue(Queue):
         Queue.__init__(self, maxsize)
 
     def put(self, data):
+        dropped = None
         with self.mutex:
             # Before the insert, so the backlog holds at most maxsize
             # payloads (#238: `>` let it settle at maxsize + 1).
             if 0 < self.maxsize <= self._qsize():
                 log(f'Queue size too big: {self._qsize()}. Dropping oldest data')
-                super()._get()
+                dropped = super()._get()
                 self.unfinished_tasks -= 1
 
             super()._put(data)
             self.unfinished_tasks += 1
             self.not_empty.notify()
+        # A payload that wants to know it will never be sent
+        # (synchronizer.QueuedPayload).
+        settled = getattr(dropped, "settled", None)
+        if settled is not None:
+            settled()
 
     def clear(self):
         with self.mutex:

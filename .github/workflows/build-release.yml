@@ -89,8 +89,9 @@ jobs:
 
   # The Python tests, on the system the agent mostly runs on, with the 100%
   # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
-  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
-  # process, on purpose: some tests time threads and signals.
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. The
+  # agent's own tests stay in one process, on purpose: some time threads and
+  # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -99,6 +100,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # They start while the packages below are installed.
+      - name: Start MySQL and PostgreSQL for the tests that need a real server
+        run: sh ci/test-databases.sh start "$RUNNER_TEMP/databases"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -114,36 +119,56 @@ jobs:
           POETRY_INSTALLER_ONLY_BINARY: ":all:"
         run: poetry install --no-interaction --only main,test
 
+      # The runner's kernel lets no account ping through its ICMP socket (range
+      # "1 0"): opened, tests/test_icmp.py sends real packets through it.
+      - name: Open the kernel's ping range
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
       # -rs names each skipped test and why in the log. The tests of the CI and
-      # installer scripts mostly wait: they run beside the agent's.
+      # installer scripts mostly wait: they run beside the agent's, and so do
+      # those of the two servers.
       - name: Run tests with coverage (100% required)
         env:
           SCRIPT_TESTS: >-
             tests/test_distro_images.py tests/test_pve_ceph_conf_installer.py
             tests/test_release_workflow.py tests/test_windows_dc_download.py
+          DATABASE_TESTS: >-
+            tests/test_mysql_integration.py tests/test_postgresql_integration.py
         run: |
           # Without it bash starts the first pytest with INT and QUIT ignored,
           # and so every script its tests run.
           set -m
           read -ra scripts <<< "$SCRIPT_TESTS"
+          read -ra databases <<< "$DATABASE_TESTS"
           poetry run pytest "${scripts[@]}" -rs --no-cov \
             --junitxml=test-results-scripts.xml > scripts.log 2>&1 &
           beside=$!
+          sh ci/test-databases.sh run "$RUNNER_TEMP/databases" \
+            poetry run pytest "${databases[@]}" -rs --no-cov \
+            --junitxml=test-results-databases.xml > databases.log 2>&1 &
+          servers=$!
           status=0
-          poetry run pytest tests/ "${scripts[@]/#/--ignore=}" -rs \
+          poetry run pytest tests/ "${scripts[@]/#/--ignore=}" \
+            "${databases[@]/#/--ignore=}" -rs \
             --cov=fivenines_agent \
             --cov-report=term-missing:skip-covered \
             --cov-fail-under=100 \
             --junitxml=test-results.xml || status=$?
           wait "$beside" || status=1
+          wait "$servers" || status=1
           echo "::group::The tests of the scripts"
           cat scripts.log
+          echo "::endgroup::"
+          echo "::group::The tests of the MySQL and PostgreSQL servers"
+          cat databases.log
           echo "::endgroup::"
           exit "$status"
 
       # A skip leaves pytest green: only the ones named in the script may.
       - name: Verify that no other test skipped
-        run: python3 ci/check-skipped-tests.py test-results.xml test-results-scripts.xml
+        run: >-
+          python3 ci/check-skipped-tests.py
+          test-results.xml test-results-scripts.xml test-results-databases.xml
 
   build-amd64:
     # What a pull request runs, in one place: every job without `needs` says
@@ -742,7 +767,20 @@ jobs:
           persist-credentials: false
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          # Seconds as a rule. When the machine's first server has not sent it in
+          # a minute, the others get one. The install then has them all again,
+          # without a limit: a slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          download() {
+            sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
+          }
+          if ! download; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            download || true
+            sudo mv "$servers.all" "$servers" || true
+          fi
+          sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
         run: |
@@ -756,10 +794,13 @@ jobs:
             fivenines_common.sh \
             ci/test-distro.sh \
             ci/test-distro-images.sh \
+            ci/test-ping.sh \
+            ci/test-ping-images.sh \
             ci/test-selinux-vm.sh \
             ci/test-signing.sh \
             ci/test-32bit-userland.sh \
             ci/test-sudo-mail.sh \
+            ci/test-databases.sh \
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/check-glibc-floor.sh \
@@ -1016,7 +1057,17 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          download timeout 60 || download timeout 60 || download env
+          # The second try leaves out the first server of the machine's list: it
+          # was as slow again (3 minutes lost once). The last one has them all: a
+          # slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          if ! download timeout 60; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            others=0
+            download timeout 60 || others=$?
+            sudo mv "$servers.all" "$servers" || true
+            [ "$others" -eq 0 ] || download env
+          fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 
