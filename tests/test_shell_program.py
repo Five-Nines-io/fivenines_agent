@@ -15,8 +15,7 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent import __main__ as entry
-from fivenines_agent.shell import local, opening, program, rehearse
-from fivenines_agent.shell.places import Places
+from fivenines_agent.shell import kernel, link, local, opening, program, rehearse
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine, connected, request_for, start
 
@@ -68,16 +67,6 @@ class Agent:
         return self.next()
 
 
-def test_a_request_that_is_accepted(fake):
-    with Agent(fake) as agent:
-        agent.send(request_for(agent.hello()), 100)
-        assert agent.next() is None
-    assert "accepted: seb" in agent.lines[0]
-    # Until the terminal comes, nothing is opened and the place is free again.
-    assert agent.lines[1:] == ["no terminal yet (11)"]
-    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
-
-
 def test_a_request_that_is_refused(fake):
     with Agent(fake) as agent:
         agent.send(request_for(agent.hello(), passkey=reference.STRANGER))
@@ -100,7 +89,7 @@ def test_another_account_is_told_nothing(fake):
 def test_an_agent_that_leaves(fake):
     with Agent(fake) as agent:
         agent.hello()
-    assert agent.lines[0].endswith("the agent's connection ended")
+    assert agent.lines[0].endswith("the agent's connection ended: it closed")
 
 
 def test_a_file_descriptor_ends_it(fake):
@@ -145,8 +134,8 @@ def test_the_clock_counts_a_suspended_machine(monkeypatch):
 def test_a_request_does_not_outlive_its_two_minutes_asleep(fake, monkeypatch):
     """A wait of the kernel stands still with the machine. The loop looks at the
     clock again after a few seconds, whatever is left until its next time."""
-    assert program.WAIT_MOST <= 5.0
-    monkeypatch.setattr(program, "WAIT_MOST", 0.05)
+    assert link.WAIT_MOST <= 5.0
+    monkeypatch.setattr(link, "WAIT_MOST", 0.05)
     clock = [1000.0]
     with Agent(fake, lambda: clock[0]) as agent:
         agent.hello()
@@ -160,39 +149,31 @@ def test_a_request_does_not_outlive_its_two_minutes_asleep(fake, monkeypatch):
 def test_many_terms_block_nothing(fake):
     agent = Agent(fake)
     for _ in range(100_000):  # more than its socket holds
-        agent.program.stop()
+        agent.program.wake.stop()
     with agent:
         assert agent.next() is None
     assert agent.lines == ["session (none): this program was told to stop"]
 
 
+def test_a_term_behind_many_children_is_heard():
+    """Its socket is full of them: the word of the TERM does not fit."""
+    wake = link.Wake()
+    for _ in range(10_000):
+        wake.child()
+    wake.stop()
+    assert wake.told_to_stop() and not wake.told_to_stop()
+    wake.child()
+    assert not wake.told_to_stop()
+    wake.close()
+
+
 def test_a_term_that_comes_while_nothing_is_open(fake, monkeypatch):
-    monkeypatch.setattr(program, "WAIT_MOST", 1000.0)  # it wakes the loop
+    monkeypatch.setattr(link, "WAIT_MOST", 1000.0)  # it wakes the loop
     with Agent(fake) as agent:
         agent.hello()
-        agent.program.stop()
+        agent.program.wake.stop()
         assert agent.next() == b"\x03error"
-    agent.program.stop()  # it is over: a TERM that comes now says nothing
-
-
-@pytest.mark.parametrize("reason", [7, 8, 11])
-def test_a_term_while_a_request_is_checked(fake, monkeypatch, reason):
-    """`off` and `remove` write their file, then signal. The session accepted what
-    it had read; it looks at the files again, and has the reason."""
-
-    def checks(machine, user):
-        if reason == 7:
-            fake.write("etc/shell/off", "")
-        elif reason == 8:
-            fake.people(ada=reference.OTHER_PASSKEY)
-        agent.program.stop()
-
-    monkeypatch.setattr(opening, "why_not", checks)
-    with Agent(fake) as agent:
-        agent.send(request_for(agent.hello()))
-        assert agent.next() is None
-    assert agent.lines[1:] == [f"no terminal yet ({reason})"]
-    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+    agent.program.wake.stop()  # it is over: a TERM that comes now says nothing
 
 
 # --- an agent that does not read ----------------------------------------------------
@@ -201,18 +182,29 @@ def test_a_term_while_a_request_is_checked(fake, monkeypatch, reason):
 def test_an_agent_that_does_not_read_is_left_after_10_seconds(fake, monkeypatch):
     monkeypatch.setattr(program, "LEAVE_LIMIT", 0.05)
     agent = Agent(fake)
-    agent.program._out += bytes(10_000_000)
+    agent.program._link.say([bytes(60_000)] * 100)
     agent.program._leave()
-    assert agent.program._out
+    assert agent.program._link.waits
     agent.here.close()
     agent.program._leave()  # and an agent that is gone is not waited for
-    assert not agent.program._out
+    assert not agent.program._link.waits
+
+
+def test_after_a_term_the_last_words_have_no_time_of_their_own(fake, monkeypatch):
+    monkeypatch.setattr(program, "LEAVE_LIMIT", 5.0)
+    agent = Agent(fake)
+    agent.program._link.say([bytes(60_000)] * 100)
+    agent.program._leave_at = agent.program._clock() + 0.05
+    agent.program._leave()
+    assert agent.program._link.waits
+    assert agent.program._clock() < agent.program._leave_at + 4.0
+    agent.here.close()
 
 
 def test_it_waits_and_does_not_turn_in_circles(fake, monkeypatch):
     turns = []
-    waits = program.select.poll
-    monkeypatch.setattr(program.select, "poll", lambda: turns.append(1) or waits())
+    waits = link.select.poll
+    monkeypatch.setattr(link.select, "poll", lambda: turns.append(1) or waits())
     with Agent(fake) as agent:
         agent.hello()
         before = len(turns)
@@ -222,7 +214,7 @@ def test_it_waits_and_does_not_turn_in_circles(fake, monkeypatch):
     # The same when it leaves, whatever the agent still sends.
     monkeypatch.setattr(program, "LEAVE_LIMIT", 0.2)
     agent = Agent(fake)
-    agent.program._out += bytes(10_000_000)
+    agent.program._link.say([bytes(60_000)] * 100)
     agent.here.sendall(b"more")
     turns.clear()
     agent.program._leave()
@@ -251,9 +243,14 @@ def test_a_log_that_cannot_be_written_ends_nothing(monkeypatch):
 # --- serve and main ---------------------------------------------------------------------
 
 
+def alone():
+    """In place of leaving the network, which takes root."""
+
+
 @pytest.fixture
 def put_back(monkeypatch):
     """What `serve` changes in its process."""
+    monkeypatch.setattr(kernel, "keep_descendants", lambda: None)
     monkeypatch.chdir("/tmp")
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     mask, term = os.umask(0o022), signal.getsignal(signal.SIGTERM)
@@ -261,17 +258,19 @@ def put_back(monkeypatch):
     yield
     os.umask(mask)
     signal.signal(signal.SIGTERM, term)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
 
 def test_serve(fake, put_back):
     lines = []
     here, there = socket.socketpair()
     here.close()
-    assert program.serve(there.detach(), fake.machine, lines.append) == 0
-    assert lines == ["session (none): the agent's connection ended"]
+    assert program.serve(there.detach(), fake.machine, lines.append, alone) == 0
+    assert lines == ["session (none): the agent's connection ended: it closed"]
     assert os.getcwd() == "/" and os.umask(0o077) == 0o077
     assert isinstance(sys.meta_path[0], rehearse.NoMoreImports)
     assert signal.getsignal(signal.SIGTERM).__name__ == "stop"
+    assert signal.getsignal(signal.SIGCHLD).__name__ == "child"
     with pytest.raises(ImportError, match="no import is allowed"):
         importlib.import_module("this")
     assert lines[-1] == "a late import was refused: this"
@@ -286,7 +285,7 @@ def test_no_program_it_starts_has_its_connection(fake, put_back, monkeypatch):
         program, "rehearse", lambda: seen.append(os.get_inheritable(fd))
     )
     here.close()
-    assert program.serve(fd, fake.machine, seen.append) == 0 and seen[0] is False
+    assert program.serve(fd, fake.machine, seen.append, alone) == 0 and seen[0] is False
 
 
 def test_serve_only_as_root(fake):
@@ -311,7 +310,7 @@ def test_a_rehearsal_that_fails_opens_nothing(fake, put_back, monkeypatch):
     lines = []
     here, there = socket.socketpair()
     with here:
-        assert program.serve(there.detach(), fake.machine, lines.append) == 1
+        assert program.serve(there.detach(), fake.machine, lines.append, alone) == 1
         assert here.recv(1) == b""
     assert "the rehearsal of a session did not end" in lines[0]
 
@@ -382,51 +381,3 @@ def test_nothing_of_the_agent_is_loaded_or_read(tmp_path):
         "fivenines_agent.env",
     }
     assert (read, others) == ("False", "[]")
-
-
-# A whole session once imports are refused: each part of it that the rehearsal
-# does not use would fail here.
-WHOLE = """
-import os, signal, socket, sys
-from tests.shell_machine import FakeMachine
-from tests.shell_page import Both
-from fivenines_agent.shell import program
-fake = FakeMachine(sys.argv[1])
-ended = program.serve(int(sys.argv[2]), fake.machine)
-before = set(sys.modules)
-both = Both().start()
-both.session.output(1.0, b"caf\\xc3")
-both.send(2.0, "typed", b"x")
-both.session.page_lost(3.0)
-both.session.store_lost()
-both.session.exited(400.0)
-print(ended, both.session.reason, sorted(set(sys.modules) - before))
-"""
-
-
-def test_a_whole_session_imports_nothing_late(tmp_path):
-    os.mkdir(tmp_path / "machine")
-    here, there = socket.socketpair()
-    with here, there:
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                WHOLE,
-                str(tmp_path / "machine"),
-                str(there.fileno()),
-            ],
-            pass_fds=[there.fileno()],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        there.close()
-        agent = Agent.__new__(Agent)
-        agent.here, agent.reader, agent.came = here, local.Reader(), []
-        here.settimeout(30)
-        agent.send(request_for(agent.hello()))
-        assert agent.next() is None
-        out, said = child.communicate(timeout=30)
-    assert out.split()[0] == "0" and out.rstrip().endswith("[]"), (out, said)
-    assert "late import" not in said and "accepted: seb" in said

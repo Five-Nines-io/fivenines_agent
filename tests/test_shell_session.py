@@ -532,6 +532,31 @@ def test_a_recording_that_is_full_while_the_warning_waits(monkeypatch):
     assert warned_at(monkeypatch, [b"caf\xf0", b"\x9f\x98\x80"]) == "caf\ufffd"
 
 
+def test_the_warning_is_recorded_at_the_size_that_it_is_shown_at(monkeypatch):
+    """The size changes, and comes back, while too much waits to be stored."""
+    both = Both().start()
+    session, page = both.session, both.page
+    while not session._store_is_full:
+        session.output(1.0, b"x" * 32_768)
+        session.page_message(
+            1.0, struct.pack(">BQ", reference.ACK, session._transport._left)
+        )
+    session.page_message(2.0, page.make("resize", struct.pack(">HH", 40, 20)))
+    monkeypatch.setattr(module, "FILE_WARN", session._storage.sealed)
+    session.tick(3.0)
+    session.page_message(4.0, page.make("resize", struct.pack(">HH", 80, 24)))
+    session.end(5.0, 7)
+    both.carry(5.0)
+    _, text, _ = both.store.verdict()
+    events = [reference.event(line) for line in text.splitlines()[-5:-1]]
+    assert events == [
+        ("r", "40x20"),
+        ("m", "near_limit"),
+        ("o", WARNING),
+        ("r", "80x24"),
+    ]
+
+
 def test_the_sealed_file_has_a_limit_of_its_own(monkeypatch):
     monkeypatch.setattr(module, "FILE_WARN", 150_000)
     monkeypatch.setattr(module, "FILE_MAX", 300_000)
@@ -720,6 +745,29 @@ def test_the_time_is_looked_at_before_what_arrives(arrives):
     both.run(0.0, 3599.0)
     arrives(both.session)
     assert (both.session.reason, both.session._ended_at) == (3, 3600.0)
+
+
+def test_the_last_output_comes_between_the_end_and_the_seal():
+    both = Both().start()
+    session = both.session
+    with pytest.raises(ValueError):
+        session.last_output(1.0, b"too early")
+    session.seal(1.0)  # nothing to seal yet
+    assert session.recording_hash == ""
+    session.end(2.0, 11)
+    session.store_message(2.0, both.store.stored())
+    assert not session.recording_whole and session.recording_hash == ""
+    session.last_output(2.1, b"what it held")
+    session.seal(2.2)
+    whole = session.recording_hash
+    session.seal(2.3)  # once
+    with pytest.raises(ValueError):
+        session.last_output(2.3, b"too late")
+    both.carry(2.3)
+    assert session.recording_hash == whole and both.store.ended == 11
+    verdict, text = both.store.verdict()[:2]
+    assert verdict == "whole" and b"what it held" in text
+    assert b"what it held" not in both.page.shown
 
 
 def test_the_last_chunk_is_the_only_last_one():

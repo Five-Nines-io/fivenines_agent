@@ -51,6 +51,7 @@ class Machine:
     machine_id: str = "/etc/machine-id"
     product_uuid: str = "/sys/class/dmi/id/product_uuid"
     shadow: str = "/etc/shadow"
+    languages: tuple[str, ...] = ("/etc/locale.conf", "/etc/default/locale")
     agent: str = "fivenines"
     user: Callable[[str], pwd.struct_passwd] = pwd.getpwnam
     host_name: Callable[[], str] = socket.gethostname

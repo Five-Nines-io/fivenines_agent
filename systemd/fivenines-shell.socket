@@ -1,0 +1,23 @@
+[Unit]
+Description=Five Nines remote shell, where the agent asks for a session
+
+[Socket]
+ListenStream=/run/fivenines-shell/shell.sock
+# The agent's group connects to it, and nobody else. The program asks the
+# kernel who is there as well.
+SocketUser=root
+SocketGroup=fivenines
+SocketMode=0660
+DirectoryMode=0755
+# One program for each session.
+Accept=yes
+# An honest agent has 10 sessions at most and one question at a time, and an agent
+# that starts again finds the 10 of the one before it: 21. Past 32 systemd closes
+# the connection without a word.
+MaxConnections=32
+# No limit on how often it starts one: a burst of connections would make
+# systemd close the socket until somebody opens it again.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

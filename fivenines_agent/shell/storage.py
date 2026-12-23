@@ -25,12 +25,17 @@ class Storage:
         self._reason: int | None = None
         self._end_left = False  # on this connection
         self.answered = False
-        self.whole = False  # it has every byte, and the end had left for it
+        self.whole = False  # it has every byte, and the end was given to its connection
 
     @property
     def sealed(self) -> int:
         """The size of the file so far."""
         return self._stored + len(self._bytes)
+
+    @property
+    def stored(self) -> int:
+        """How much of it the server has."""
+        return self._stored
 
     def is_full(self, more: int = 0) -> bool:
         """Too much waits, with `more` that is not sealed yet: the terminal is not

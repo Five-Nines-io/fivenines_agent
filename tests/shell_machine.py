@@ -34,6 +34,7 @@ class FakeMachine:
             machine_id=self.path("etc/machine-id"),
             product_uuid=self.path("sys/product_uuid"),
             shadow=self.path("etc/shadow"),
+            languages=(self.path("etc/locale.conf"), self.path("etc/default/locale")),
             user=self._user,
             host_name=lambda: "Web-1.",
             date=lambda: self.day * DAY + 1.0,
@@ -72,11 +73,12 @@ class FakeMachine:
 
     def _user(self, name):
         number = self.accounts[name]  # KeyError, as pwd.getpwnam
-        return pwd.struct_passwd((name, "x", number, number, "", "/", "/bin/sh"))
+        group = os.getgid() if number == os.getuid() else number
+        return pwd.struct_passwd((name, "x", number, group, "", "/", "/bin/sh"))
 
 
-def start():
-    return bytes([local.START]) + SESSION_RAW
+def start(session=SESSION_RAW):
+    return bytes([local.START]) + session
 
 
 def connected(which=local.MACHINE):
