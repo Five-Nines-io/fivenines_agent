@@ -517,9 +517,19 @@
         "exit_code": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
         "memory_limit_bytes": { "$ref": "#/$defs/bytes_or_null" }
       },
-      "if": { "properties": { "code": { "enum": ["crash_loop", "oom", "stuck_deleting", "not_ready"] } } },
+      "if": {
+        "anyOf": [
+          { "properties": { "code": { "enum": ["crash_loop", "oom", "stuck_deleting", "not_ready"] } } },
+          {
+            "properties": {
+              "code": { "const": "config" },
+              "reason": { "not": { "const": "CreateContainerConfigError" } }
+            }
+          }
+        ]
+      },
       "then": {
-        "description": "no text for these: the only one Kubernetes has is the container's termination message",
+        "description": "no text for these: the only one Kubernetes has is the container's termination message, or for a config problem the container runtime's own, which can quote the command line",
         "properties": { "message": { "type": "null" } }
       }
     },

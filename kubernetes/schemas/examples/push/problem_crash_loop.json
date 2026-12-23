@@ -181,7 +181,7 @@
         "problem": {
           "code": "crash_loop",
           "container": "storefront",
-          "reason": "CrashLoopBackOff",
+          "reason": "Error",
           "message": null,
           "since": "2026-12-23T09:21:36Z",
           "exit_code": 1,
@@ -219,7 +219,7 @@
         "problem": {
           "code": "crash_loop",
           "container": "storefront",
-          "reason": "CrashLoopBackOff",
+          "reason": "Error",
           "message": null,
           "since": "2026-12-23T09:21:36Z",
           "exit_code": 1,

@@ -178,7 +178,7 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 | `provider` | what stands before `://` in `providerID` (`k3s`, `aws`), never the rest; null when there is none |
 | `internal_ip` | the first `InternalIP` |
 | `machine_digest`, `boot_digest` | section 5 |
-| `virtual` | true when no machine stands behind the node, as with a serverless provider that makes one per pod |
+| `virtual` | true when no machine stands behind the node, as with a serverless provider that makes one per pod. Told by signs such as the node labels `eks.amazonaws.com/compute-type=fargate` and `type=virtual-kubelet` |
 | `capacity`, `allocatable` | `{cpu_millis, memory_bytes, pods}` |
 | `kubelet_cert_not_after` | from the handshake, once the certificate is verified; null otherwise |
 | `usage` | always an object: `{source, error, cpu_millis, memory_bytes, disk_used_bytes, disk_capacity_bytes, image_disk_used_bytes, image_disk_capacity_bytes}` |
@@ -232,13 +232,14 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
 
-`problem.code` is the first of these that applies:
+A pod whose deletion was asked for has one possible problem, `stuck_deleting`, else null: it is on its way out, whatever its
+containers say. For any other, `problem.code` is the first of these that applies:
 
 | Code | When | `message` |
 |---|---|---|
 | `unplaced` | `PodScheduled` is False, reason `Unschedulable` | the scheduler's sentence |
 | `image` | a container waits on `ErrImagePull`, `ImagePullBackOff` or `InvalidImageName` | its text |
-| `config` | a container waits on `CreateContainerConfigError` or `CreateContainerError` | its text |
+| `config` | a container waits on `CreateContainerConfigError` or `CreateContainerError` | the text of `CreateContainerConfigError`; null for the other, whose text comes from the container runtime and can quote the command line |
 | `crash_loop` | a container waits on `CrashLoopBackOff`; or the pod is not ready, restarted at least once and last ended less than 10 min ago (between two waits a looping container reads `Running`) | null |
 | `oom` | last ended by `OOMKilled` less than 1 h ago, and ready again | null |
 | `stuck_deleting` | its deletion was asked for more than its grace period + 10 min ago | null |
@@ -246,6 +247,10 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 
 `container`, `reason` and `since` are null when they do not apply or are unknown; `exit_code` is that of the last end, and
 `memory_limit_bytes` the limit of the container that was killed.
+
+For a `crash_loop`, `reason` is the word of the last end (`Error`, `OOMKilled`, `StartError`), as `exit_code` is its code, and
+`CrashLoopBackOff` only when no last end is known: between two waits the word would otherwise change every minute. `since` is the
+moment the pod stopped being ready.
 
 ### 4.5 `volumes`
 

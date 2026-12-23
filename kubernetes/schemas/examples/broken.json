@@ -91,6 +91,14 @@
     "keyword": "type"
   },
   {
+    "name": "the container runtime's text in a config problem",
+    "base": "push/problem_config.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "CreateContainerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
     "name": "termination message of an out of memory kill",
     "base": "push/problem_oom.json",
     "at": "/pods/items/0/last_oom/message",
