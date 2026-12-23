@@ -38,6 +38,14 @@ postgres://token:pw@host1,host2
 -----BEGIN RSA PRIVATE KEY-----
 -----BEGIN PRIVATE KEY-----
 postgres://user:{s}@db
+# made-up addresses proving that the Kubernetes agent takes passwords out of the
+# texts it sends (tests/test_cluster_values.py, agent #515); no real credential;
+# allowed by the maintainer on 2026-12-23
+https://a:pla?nted@example.com
+https://a:password=pl@nted
+https://bob:planted#x@h.example":
+https://bob:x%zz@h\":
+https://planted:1234#x@h.example
 # made-up addresses proving that a password never reaches a log
 # (tests/test_kubernetes_loop.py; allowed by the maintainer on 2026-12-23;
 # the hook's match runs to the next space or slash)
