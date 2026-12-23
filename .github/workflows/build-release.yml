@@ -904,6 +904,8 @@ jobs:
   # as root in a throwaway container per userland (GNU, BusyBox, RHEL):
   # forged and mixed manifests, older releases, hostile requests, a crash at
   # each journal phase, rollbacks. Signed with a key made for the run.
+  # Each half of the sections on its own runner: the "half" lines of the script
+  # say which section runs in which.
   test-updater:
     if: *whole
     runs-on: ubuntu-latest
@@ -911,6 +913,7 @@ jobs:
       fail-fast: false
       matrix:
         image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+        half: [1, 2]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -924,9 +927,10 @@ jobs:
         timeout-minutes: 25
         env:
           IMAGE: ${{ matrix.image }}
+          HALF: ${{ matrix.half }}
         run: |
           docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
-            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent
+            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent "$HALF"
 
   # The updater in user mode with the user installers, as a user without any
   # privilege (the script makes one, then runs itself as that user), per
