@@ -246,6 +246,8 @@ class Running:
             self._finish_until = now + FINISH_LIMIT
             self._say(f"ended: {WORDS[self._session.reason or ERROR]}")
         if self._lets_finish(now):
+            # A package can stop a daemon and wait until its number is gone.
+            self._more_dead = take_away_others(self._spare)
             self._read_last(now, 1, whole=False)
             return
         if self._clean_until == NEVER:
@@ -318,7 +320,7 @@ class Running:
             if self._terminal and not self._terminal.over:
                 self._terminal.read()
                 wants[self._terminal.fileno()] = select.POLLIN
-            wait(FINISH_EVERY, wants)
+            wait(0 if take_away_others(self._spare) else FINISH_EVERY, wants)
             if self._wake.told_to_stop():
                 self._relayed.all_at_once = True
             now = self._clock()

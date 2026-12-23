@@ -77,15 +77,17 @@ def has_ended(pid: int) -> bool:
 
 def take_away_others(keep: Collection[int]) -> bool:
     """The dead children that are not in `keep`: what a program in the terminal
-    left behind becomes ours, and a dead one holds its number until then. One of
-    `keep` is there, else the kernel has nothing to look at and says so.
+    left behind becomes ours, and a dead one holds its number until then.
 
     True: there may be more. A program can make them as fast as they are taken away,
     and the caller has limits to look at.
     """
     look = os.WEXITED | os.WNOHANG | os.WNOWAIT
     for _ in range(TAKE_MOST):
-        dead = os.waitid(os.P_ALL, 0, look)
+        try:
+            dead = os.waitid(os.P_ALL, 0, look)
+        except ChildProcessError:
+            return False  # there is no child at all
         if not dead or dead.si_pid in keep:
             return False
         os.waitpid(dead.si_pid, 0)

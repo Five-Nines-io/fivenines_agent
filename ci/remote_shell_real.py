@@ -351,8 +351,12 @@ def a_program_that_is_killed():
 
 PACKAGE = "fivenines-shell-test"
 SLOW = """#!/bin/sh
+# It stops what it started, and waits until it is gone.
+daemon=$(setsid sleep 1000 > /dev/null 2>&1 & echo $!)
 touch /run/fivenines-shell-test.begun
 sleep 8
+kill $daemon
+while kill -0 $daemon 2> /dev/null; do sleep 0.1; done
 echo the slow one is done
 """
 

@@ -22,11 +22,18 @@ signal.signal(signal.SIGHUP, signal.SIG_IGN)
 held = open(sys.argv[1], sys.argv[2])
 getattr(fcntl, sys.argv[3])(held, fcntl.LOCK_EX if sys.argv[2] != "r" or
     sys.argv[3] == "flock" else fcntl.LOCK_SH)
+daemon = 0
+if os.path.exists(sys.argv[1] + ".daemon"):
+    daemon = int(os.popen("setsid sleep 60 > /dev/null 2>&1 & echo $!").read())
 print(f"pid={os.getpid()}=", flush=True)
 while not os.path.exists(sys.argv[1] + ".go"):
     time.sleep(0.01)
 if os.path.exists(sys.argv[1] + ".more"):
     print("more" * 50_000, flush=True)  # over what a terminal keeps
+if daemon:  # as the script of a package that stops what it started
+    os.kill(daemon, signal.SIGTERM)
+    while os.path.exists(f"/proc/{daemon}"):
+        time.sleep(0.01)
 print("all is set" + " up", flush=True)
 open(sys.argv[1] + ".done", "w").close()
 """

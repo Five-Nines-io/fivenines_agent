@@ -615,6 +615,7 @@ ENDS = {
 
 @pytest.mark.parametrize("ends", ENDS.values(), ids=ENDS)
 def test_a_package_manager_finishes(fake, agent, lock, ends):
+    open(lock + ".daemon", "w").close()
     pid = works(agent, lock)
     ends(agent)
     said = f"process {pid} holds {lock}: it may finish"
@@ -686,6 +687,7 @@ def test_it_has_ten_minutes(fake, agent, lock, monkeypatch):
 
 @pytest.mark.parametrize("told, over", [(False, False), (False, True), (True, False)])
 def test_it_finishes_after_an_error_of_ours(fake, agent, lock, monkeypatch, told, over):
+    open(lock + ".daemon", "w").close()
     pid = works(agent, lock)
     monkeypatch.setattr("threading.excepthook", lambda hook: None)
 

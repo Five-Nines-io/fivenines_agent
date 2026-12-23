@@ -175,6 +175,14 @@ def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
     assert processes.end_audit_session(AUDIT, 20.0) == 1  # it ended: no more waiting
 
 
+def test_the_dead_when_there_is_no_child(monkeypatch):
+    def none(*_):
+        raise ChildProcessError
+
+    monkeypatch.setattr(os, "waitid", none)
+    assert processes.take_away_others(()) is False
+
+
 def test_reap_only_as_root_and_with_its_directory(fake):
     lines, before = [], os.getcwd()
     other = type(fake.machine)(root=os.getuid() + 1)
