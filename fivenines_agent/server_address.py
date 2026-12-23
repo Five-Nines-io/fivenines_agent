@@ -414,13 +414,17 @@ def known_addresses(server):
 # --- At start -----------------------------------------------------------------
 
 _SETTINGS = ("API_URL", "API_CA_FILE")
+# The operator's veto on reading other servers (node_exporters.py). Found here
+# as the two settings are: a line that python-dotenv drops would lose it.
+NODE_EXPORTER_SWITCH = "NODE_EXPORTER_TARGETS"
+_FOUND = (*_SETTINGS, NODE_EXPORTER_SWITCH)
 # One of them at the start of a line, whatever python-dotenv made of the line:
 # it can be hidden by an open quote of the key before it, or be in quotes
 # whole. Not a longer name in quotes (`'API_URL:old'=x`), which is another one.
 _ENV_LINE = re.compile(
     r"""^[^\S\n]*(?:export[^\S\n]+)?
-    (?!(['"])(?!(?:API_URL|API_CA_FILE)\1)(?:(?!\1)[^\n])*\1[^\S\n]*=)
-    ['"]?(API_URL|API_CA_FILE)['"]?(?=[\s=:]|\Z)([^\S\n]*[=:])?""",
+    (?!(['"])(?!(?:NAMES)\1)(?:(?!\1)[^\n])*\1[^\S\n]*=)
+    ['"]?(NAMES)['"]?(?=[\s=:]|\Z)([^\S\n]*[=:])?""".replace("NAMES", "|".join(_FOUND)),
     re.MULTILINE | re.IGNORECASE | re.VERBOSE,
 )
 # The values of PYTHON_DOTENV_DISABLED for which python-dotenv reads no file.
@@ -436,7 +440,7 @@ def _setting(name):
     """The setting an environment variable *name* is, or None (Windows reads
     these names in any case)."""
     name = name.upper() if is_windows() else name
-    return name if name in _SETTINGS else None
+    return name if name in _FOUND else None
 
 
 def _read_env_file(path):
@@ -472,20 +476,20 @@ def _settings_named(text):
 
 def load_env_file(path):
     """load_dotenv(path), from one read of the file, for every variable but
-    API_URL and API_CA_FILE when it starts with the byte order mark Windows
-    PowerShell 5.1 writes: python-dotenv takes the mark for a part of the first
-    name, which hides an API_URL there. For fivenines.io's own agents nothing
-    changes, that first name included.
+    API_URL, API_CA_FILE and NODE_EXPORTER_TARGETS when it starts with the byte
+    order mark Windows PowerShell 5.1 writes: python-dotenv takes the mark for a
+    part of the first name, which hides an API_URL there. Any other name stays
+    as it was, that first one included.
 
-    A line that names one of the two and gives no value is kept for
+    A line that names one of the first two and gives no value is kept for
     check_settings(): the agent would report to fivenines.io with the
-    customer's token."""
+    customer's token. One that names the third is a veto: somebody wrote it."""
     if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in _DISABLED:
         return
     text = _read_env_file(path)
     if text is None:
         return
-    given = {name for name in _SETTINGS if name in os.environ}
+    given = {name for name in _FOUND if name in os.environ}
     bare = text.removeprefix(_BOM)
     named = _settings_named(bare)
     # Resolved before anything is loaded, as load_dotenv() does: a `${NAME}`
@@ -498,6 +502,9 @@ def load_env_file(path):
         setting = _setting(name)
         if setting and setting not in given and value is not None:
             os.environ[setting] = value
+    if named.get(NODE_EXPORTER_SWITCH) is False and NODE_EXPORTER_SWITCH not in given:
+        # Any word but a yes is a no.
+        os.environ[NODE_EXPORTER_SWITCH] = "unreadable"
     _unread[:] = [
         name for name in _SETTINGS if named.get(name) is False and name not in given
     ]

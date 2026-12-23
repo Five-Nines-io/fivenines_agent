@@ -54,7 +54,7 @@ TIMEOUT = "timeout"
 REFUSED = "refused"
 TLS_ERROR = "tls_error"
 AUTH_FAILED = "auth_failed"
-# Another status than 2xx, or an answer cut before its end, or before its start.
+# Another status than 200, or an answer cut before its end, or before its start.
 HTTP_ERROR = "http_error"
 # A page without a node_ family, or no HTTP at all.
 NOT_NODE_EXPORTER = "not_node_exporter"
@@ -76,8 +76,8 @@ MAX_TIMEOUT = 30
 # check_address refuses what is not one machine. A GET that can carry a header
 # is also what a cloud's metadata service answers to, so for this kind the
 # link-local range is refused, with the metadata addresses outside it (Alibaba
-# Cloud, Azure, AWS and Google Cloud over IPv6), and the two ranges that are
-# nobody's.
+# Cloud and Azure; AWS, Google Cloud, Oracle Cloud and Scaleway over IPv6), and
+# the two ranges that are nobody's.
 _REFUSED = [
     ipaddress.ip_network(network)
     for network in (
@@ -87,7 +87,10 @@ _REFUSED = [
         "100.100.100.200/32",
         "168.63.129.16/32",
         "fe80::/10",
+        "fd00:ec2::23/128",
         "fd00:ec2::254/128",
+        "fd00:c1::a9fe:a9fe/128",
+        "fd00:42::42/128",
         "fd20:ce::254/128",
     )
 ]
@@ -498,8 +501,9 @@ class _Page:
     def _read(self, chunk_size):
         try:
             return self._response.read(chunk_size)
-        except ValueError:
-            # A chunk whose size is below -1: http.client asks for that many.
+        except (ValueError, OverflowError):
+            # A chunk whose size is below -1: http.client asks for that many,
+            # or below what the platform's integer holds.
             raise _Failed(HTTP_ERROR) from None
 
     @property

@@ -202,7 +202,15 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
     assert read_from(old + PAGE[:-1]) == failed("http_error")
 
 
-@pytest.mark.parametrize("size, error", [(b"-1", "too_large"), (b"-2", "http_error")])
+@pytest.mark.parametrize(
+    "size, error",
+    [
+        (b"-1", "too_large"),
+        (b"-2", "http_error"),
+        # More than the platform's integer holds.
+        (b"-10000000000000000", "http_error"),
+    ],
+)
 def test_a_chunk_of_a_negative_size(monkeypatch, size, error):
     """http.client reads the first up to the end of the connection, whatever
     comes, before the page's own limit sees one byte of it."""
@@ -517,7 +525,10 @@ def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
         "::ffff:100.100.100.200",
         "100.100.100.200",
         "168.63.129.16",
+        "fd00:ec2::23",
         "fd00:ec2::254",
+        "fd00:c1::a9fe:a9fe",
+        "fd00:42::42",
         "fd20:ce::254",
         "64:ff9b::169.254.169.254",
         "64:ff9b::e000:1",

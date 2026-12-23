@@ -45,10 +45,8 @@ from fivenines_agent.node_exporter_read import (
     number,
     target,
 )
+from fivenines_agent.server_address import NODE_EXPORTER_SWITCH
 from fivenines_agent.uptime_checks import HARVEST_DEADLINE
-
-# The local veto of whoever runs this machine: "off" and no request leaves.
-SWITCH_ENV = "NODE_EXPORTER_TARGETS"
 
 OVER_LIMIT = "over_limit"
 SWITCHED_OFF = "switched_off"
@@ -178,14 +176,11 @@ def _without_values(method):
 
 
 def allowed():
-    """The local switch. Only an empty value or a plain yes leaves the reads
-    on: somebody who wrote another word there wanted them off. In a .env that
-    starts with the byte order mark Windows PowerShell 5.1 writes, the first
-    name carries that mark (server_address.load_env_file)."""
-    value = os.environ.get(SWITCH_ENV)
-    if value is None:
-        marked = "\ufeff" + SWITCH_ENV
-        value = next((v for name, v in os.environ.items() if name == marked), "")
+    """The local veto of whoever runs this machine: "off" and no request
+    leaves. Only an empty value or a plain yes leaves the reads on: somebody who
+    wrote another word there wanted them off, and so did somebody whose line in
+    .env cannot be read (server_address.load_env_file)."""
+    value = os.environ.get(NODE_EXPORTER_SWITCH, "")
     return value.strip().lower() in ("", "1", "true", "on", "yes")
 
 
@@ -435,7 +430,10 @@ class NodeExporters:
         self._last_problems = problems
         total, dropped, refused, over_limit, switched_off = problems
         if switched_off:
-            log(f"node_exporters: {SWITCH_ENV} is off, {total} entries refused", "warn")
+            log(
+                f"node_exporters: {NODE_EXPORTER_SWITCH} is off, {total} entries refused",
+                "warn",
+            )
         if dropped or refused or over_limit:
             log(
                 f"node_exporters: of {total} entries, {dropped} dropped (no usable "

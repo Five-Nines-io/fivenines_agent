@@ -50,7 +50,7 @@ SECRETS = ("hunter2", "tok-abc", "10.9.8.7", "secret-host", "X-Secret")
 
 @pytest.fixture
 def exporters(monkeypatch):
-    monkeypatch.delenv(node_exporters.SWITCH_ENV, raising=False)
+    monkeypatch.delenv(node_exporters.NODE_EXPORTER_SWITCH, raising=False)
     one = NodeExporters()
     yield one
     one.forget()
@@ -325,17 +325,37 @@ def test_the_local_switch(exporters, answers, monkeypatch, capsys, value):
         (b"NODE_EXPORTER_TARGETS=disabled", False),
         (b"NODE_EXPORTER_TARGETS=ofF # not here", False),
         (b"NODE_EXPORTER_TARGETS=", True),
-        (b"NODE_EXPORTER_TARGETS", True),
         (b"NODE_EXPORTER_TARGETS=True", True),
         (b"OTHER=off", True),
+        (b"# NODE_EXPORTER_TARGETS=off", True),
+        (b"NODE_EXPORTER_TARGETS_OLD=off", True),
+        # Lines that python-dotenv drops when the mark comes first.
+        (b"\xef\xbb\xbfexport NODE_EXPORTER_TARGETS=off", False),
+        (b"\xef\xbb\xbf NODE_EXPORTER_TARGETS=off", False),
+        (b"\xef\xbb\xbf'NODE_EXPORTER_TARGETS'=off", False),
+        (b"\xef\xbb\xbfexport NODE_EXPORTER_TARGETS=on", True),
+        (b"\xef\xbb\xbfOTHER=1\nNODE_EXPORTER_TARGETS=off", False),
+        # It is named, and nobody can read what for.
+        (b"NODE_EXPORTER_TARGETS", False),
+        (b"NODE_EXPORTER_TARGETS: off", False),
+        (b"NODE_EXPORTER_TARGETS off", False),
+        (b'NODE_EXPORTER_TARGETS="off', False),
+        (b'"NODE_EXPORTER_TARGETS=off"', False),
+        (b"\xef\xbb\xbfNODE_EXPORTER_TARGETS: off", False),
+        # The last line that names it counts.
+        (b"NODE_EXPORTER_TARGETS: off\nNODE_EXPORTER_TARGETS=on", True),
     ],
 )
-def test_the_local_switch_as_the_env_file_gives_it(monkeypatch, tmp_path, line, on):
-    environment = {}
+@pytest.mark.parametrize("already", [None, "on", "off"])
+def test_the_local_switch_as_the_env_file_gives_it(
+    monkeypatch, tmp_path, line, on, already
+):
+    """What the process's environment says comes first."""
+    environment = {} if already is None else {"NODE_EXPORTER_TARGETS": already}
     monkeypatch.setattr(os, "environ", environment)
     (tmp_path / ".env").write_bytes(line + b"\n")
     load_env_file(str(tmp_path / ".env"))
-    assert node_exporters.allowed() is on
+    assert node_exporters.allowed() is (on if already is None else already == "on")
 
 
 def test_forgotten_targets_leave_nothing(exporters, answers):
@@ -929,11 +949,12 @@ def test_what_is_dropped_when_one_read_of_each_is_too_much(exporters, monkeypatc
     )
     entries = [*many(4), entry("x9", once=True)]
     world.run(entries, 60, queued=HEAVY)
+    # Half a read of slack: with its random run, one weighs a few bytes more.
     one = max(len(one.entry) for one in exporters._waiting)
-    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 5 * one)
+    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 5 * one + one // 2)
     world.run(entries, 180, queued=HEAVY)
     assert waiting(exporters) == {"t0": [2], "t1": [2], "t2": [2], "t3": [2], "x9": [0]}
-    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 3 * one)
+    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 3 * one + one // 2)
     world.run(entries, 240, queued=HEAVY)
     assert waiting(exporters) == {"t0": [3], "t1": [3], "t2": [3]}
 
