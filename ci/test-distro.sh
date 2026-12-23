@@ -96,6 +96,13 @@ use_debian11_security_archive() {
   grep -rh debian-security /etc/apt/sources.list /etc/apt/sources.list.d 2> /dev/null || true
 }
 
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+  timeout -k 10 60 apt-get "$@" || apt-get "$@"
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
@@ -113,7 +120,8 @@ install_test_deps() {
     # still signature-checked, nothing from these repos reaches the agent under
     # test). The option is repeated inline rather than held in a variable so
     # that the lint job sees no unquoted word splitting.
-    apt-get -o Acquire::Check-Valid-Until=false update -qq \
+    patient_apt -o Acquire::Check-Valid-Until=false update -qq \
+      && patient_apt -o Acquire::Check-Valid-Until=false install -y -qq --download-only python3 wget openssl sudo ca-certificates \
       && apt-get -o Acquire::Check-Valid-Until=false install -y -qq python3 wget openssl sudo ca-certificates
   else
     echo "no supported package manager found"

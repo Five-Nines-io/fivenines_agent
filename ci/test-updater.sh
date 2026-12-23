@@ -60,12 +60,21 @@ dnf_install() {
     dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
 }
 
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+    timeout -k 10 60 apt-get "$@" || apt-get "$@"
+}
+
 if command -v apk > /dev/null 2>&1; then
     apk add --no-cache openssl python3 procps > /dev/null
     LIBC=alpine
 elif command -v apt-get > /dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    patient_apt update -qq > /dev/null \
+        && patient_apt install -y -qq --download-only openssl python3 wget procps > /dev/null \
+        && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
     dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null

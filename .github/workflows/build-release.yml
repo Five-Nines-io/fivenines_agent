@@ -766,7 +766,10 @@ jobs:
           persist-credentials: false
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          # A slow mirror gets a minute, then a second try at its own pace.
+          sudo timeout -k 10 60 apt-get install -y --download-only shellcheck || true
+          sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
         run: |
