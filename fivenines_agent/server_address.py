@@ -22,6 +22,8 @@ checked against the bundled certifi list alone: API_CA_FILE is then ignored,
 with a warning, and none of the rest runs.
 """
 
+import codecs
+import io
 import ipaddress
 import os
 import re
@@ -32,6 +34,8 @@ import threading
 import time
 from typing import NamedTuple
 
+from dotenv import load_dotenv
+from dotenv.main import DotEnv
 from dotenv.parser import parse_stream
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
@@ -106,10 +110,11 @@ def _check_name(value, host):
     host = host.removesuffix(".")
     if not host.isascii():
         try:
+            host = host.lower()
             encoded = host.encode("idna")
             # This codec (IDNA 2003) turns a few letters into others: the
             # German sharp s into `ss`, which can be somebody else's name.
-            if encoded.decode("idna") != host.lower():
+            if encoded.decode("idna") != host:
                 _refuse(value, "needs its host name in its xn-- form")
             host = encoded.decode("ascii")
         except UnicodeError:
@@ -228,7 +233,10 @@ def _read_ca_file(path):
 def _damaged(rest):
     """True when *rest*, a certificate file without its whole certificates,
     still has a line that begins or ends one, or a piece of such a line."""
-    lines = [line.strip() for line in rest.splitlines()]
+    if b"-----BEGIN CERTIFICATE-----" in rest or b"-----END CERTIFICATE-----" in rest:
+        return True
+    # Behind the byte order mark Windows PowerShell 5.1 writes, too.
+    lines = [line.strip() for line in rest.removeprefix(codecs.BOM_UTF8).splitlines()]
     return any(
         line.startswith(b"-----")
         and line.strip(b"-")
@@ -385,44 +393,100 @@ def known_addresses(server):
 
 # --- At start -----------------------------------------------------------------
 
-_ENV_LINE = re.compile(r"\s*(?:export\s+)?['\"]?(API_URL|API_CA_FILE)\b")
+_SETTINGS = ("API_URL", "API_CA_FILE")
+# One of them at the start of a line: a statement python-dotenv could not read
+# runs to the next line it can, so another key's open quote can hide it.
+_ENV_LINE = re.compile(
+    r"^[^\S\n]*(?:export[^\S\n]+)?['\"]?(API_URL|API_CA_FILE)['\"]?(?=[\s=:]|\Z)",
+    re.MULTILINE | re.IGNORECASE,
+)
+_BOM = "\ufeff"
+
+# Set by load_env_file() for check_settings(): the settings `.env` names
+# without a value the agent can read.
+_unread: list = []
 
 
-def read_env_file(path):
-    """Take from `.env` what load_dotenv() left out of the two settings: the
-    name of its first line hides behind the byte order mark Windows PowerShell
-    5.1 writes. SettingError for a line that names one and gives no value (for
-    API_CA_FILE, only beside an API_URL): the agent would report to
-    fivenines.io with the customer's token."""
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            lines = list(parse_stream(f))
-    except (OSError, UnicodeError):
-        return  # load_dotenv() read it, or found none
-    set_before = set(os.environ)
-    unread = []
-    for line in lines:
-        # What is around the name is not shown: it can be a password.
-        named = _ENV_LINE.match(line.original.string)
-        if named is None or named.group(1) in set_before:
+def _setting(name):
+    """The setting an environment variable *name* is, or None (Windows reads
+    these names in any case)."""
+    name = name.upper() if is_windows() else name
+    return name if name in _SETTINGS else None
+
+
+def _read_env_file(path):
+    """The text of `.env` as load_dotenv() reads it, or None."""
+    if not os.path.isfile(path):
+        try:
+            if not stat.S_ISFIFO(os.stat(path).st_mode):
+                return None
+        except OSError:
+            if os.path.islink(path):
+                log(f"The agent's .env links to a file it cannot see: {path}", "error")
+            return None
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _settings_named(text):
+    """{setting: True when the last statement of *text* that names it gives it
+    a value}."""
+    named = {}
+    for statement in parse_stream(io.StringIO(text)):
+        if statement.error:
+            for name in _ENV_LINE.findall(statement.original.string):
+                if _setting(name):
+                    named[_setting(name)] = False
             continue
-        if line.error or line.value is None:
-            unread.append(named.group(1))
-        else:
-            os.environ[named.group(1)] = line.value
-    if "API_URL" in unread or (unread and custom_server()):
+        # python-dotenv reads `API_URL: x?a=b` as the key `API_URL: x?a`, and
+        # keeps double quotes around a name in it.
+        key = statement.key or ""
+        setting = _setting(key.partition(":")[0].strip("'\""))
+        if setting:
+            named[setting] = _setting(key) is not None and statement.value is not None
+    return named
+
+
+def load_env_file(path):
+    """load_dotenv(path), from one read of the file, for every variable but
+    API_URL and API_CA_FILE when it starts with the byte order mark Windows
+    PowerShell 5.1 writes: python-dotenv takes the mark for a part of the first
+    name, which hides an API_URL there. For fivenines.io's own agents nothing
+    changes, that first name included.
+
+    A line that names one of the two and gives no value is kept for
+    check_settings(): the agent would report to fivenines.io with the
+    customer's token."""
+    text = _read_env_file(path)
+    if text is None:
+        return
+    given = {name for name in _SETTINGS if name in os.environ}
+    bare = text.removeprefix(_BOM)
+    named = _settings_named(bare)
+    # Resolved before anything is loaded, as load_dotenv() does: a `${NAME}`
+    # is the environment's first, then the file's.
+    values = {}
+    if named and bare != text:
+        values = DotEnv(None, stream=io.StringIO(bare), override=False).dict()
+    load_dotenv(stream=io.StringIO(text))
+    for name, value in values.items():
+        setting = _setting(name)
+        if setting and setting not in given and value is not None:
+            os.environ[setting] = value
+    _unread[:] = [
+        name for name in _SETTINGS if named.get(name) is False and name not in given
+    ]
+
+
+def check_settings():
+    """Raise SettingError when API_URL or API_CA_FILE cannot be used; say
+    where the agent reports when API_URL is set."""
+    if "API_URL" in _unread or (_unread and custom_server()):
+        # What the line holds is not shown: it can be a password.
         raise SettingError(
-            f"{log_safe(path)} names {unread[0]} without a value the "
-            f"agent can read; write {unread[0]}=value"
+            f"The agent's .env names {_unread[0]} without a value the agent "
+            f"can read; write {_unread[0]}=value"
         )
-
-
-def check_settings(env_path=None):
-    """Raise SettingError when API_URL or API_CA_FILE cannot be used (read
-    *env_path*, the agent's `.env`, first); say where the agent reports when
-    API_URL is set."""
-    if env_path is not None:
-        read_env_file(env_path)
     path = ca_file()
     if not custom_server():
         if path is not None:

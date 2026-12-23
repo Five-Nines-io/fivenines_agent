@@ -23,6 +23,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from dotenv import load_dotenv
 
 from fivenines_agent import __main__ as main_module
 from fivenines_agent import server_address
@@ -30,6 +31,7 @@ from fivenines_agent.server_address import (
     ServerAddress,
     SettingError,
     check_settings,
+    load_env_file,
     parse_address,
 )
 from fivenines_agent.synchronizer import Synchronizer
@@ -53,6 +55,7 @@ from fivenines_agent.synchronizer import Synchronizer
         ("monitoring", ("monitoring", 443, True)),
         ("mon_1.corp", ("mon_1.corp", 443, True)),
         ("m\u00fcnchen.example", ("xn--mnchen-3ya.example", 443, True)),
+        ("m\u00fcnchen.EXAMPLE", ("xn--mnchen-3ya.example", 443, True)),
         ("3com.example", ("3com.example", 443, True)),
         ("10.0.0.5", ("10.0.0.5", 443, True)),
         ("https://10.0.0.5:8443", ("10.0.0.5", 8443, True)),
@@ -607,6 +610,11 @@ def test_a_file_that_is_not_one_is_refused(monkeypatch, authority, tmp_path):
         "utf16": (good.decode().encode("utf-16"), "is not a certificate file"),
         "cut": (good + good[: len(good) // 2], "is cut or damaged"),
         "cut_first_line": (good + b"-----BEGIN CERTIFIC", "is cut or damaged"),
+        "mark_then_cut": (
+            b"\xef\xbb\xbf-----BEGIN CERTIFIC\n" + good,
+            "is cut or damaged",
+        ),
+        "second_on_a_line": (good + b"x -----BEGIN CERTIFICATE-----", "is cut"),
         "no_dash": (good + good[1:], "is cut or damaged"),
         "damaged": (damaged, "is not a certificate file"),
         "cut_der": (der[:-10], "is not a certificate file"),
@@ -780,7 +788,8 @@ def test_without_a_server_of_its_own_an_agent_ignores_the_file(
     monkeypatch.delenv("API_CA_FILE")
     path = tmp_path / ".env"
     path.write_text("API_CA_FILE: /x\n")
-    check_settings(str(path))
+    load_env_file(path)
+    check_settings()
 
 
 def test_an_empty_ca_file_is_an_unset_one(monkeypatch):
@@ -831,8 +840,6 @@ def _start_with_env_file(tmp_path, content):
 def test_the_env_file_names_the_server(tmp_path, content, server):
     result = _start_with_env_file(tmp_path, content)
     assert result.stdout.splitlines()[-1] == f"server {server}", result.stderr
-    server_address.read_env_file(tmp_path / ".env")
-    assert server_address.api_url() == server
 
 
 @pytest.mark.parametrize(
@@ -852,21 +859,155 @@ def test_a_line_of_the_env_file_that_cannot_be_read_stops_the_agent(tmp_path, li
     (said,) = result.stdout.splitlines()
     assert said.startswith("[CRITICAL]") and "without a value" in said
     assert "hunter2" not in said
+
+
+@pytest.fixture
+def own_environ(monkeypatch):
+    """What a .env puts in the environment goes away with the test."""
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+
+
+@pytest.fixture
+def load(own_environ, tmp_path):
+    def _load(content):
+        path = tmp_path / ".env"
+        path.write_text(content, encoding="utf-8", newline="")
+        load_env_file(path)
+
+    return _load
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "API_URL: mon.corp",
+        "API_URL:https://mon.corp/?a=b",
+        '"API_URL"=mon.corp',
+        "API_URL mon.corp",
+        "API_URL",
+        "  export API_URL",
+        'API_URL="mon.corp',
+        "\ufeffAPI_URL: mon.corp",
+        # The open quote of another key hides the line from python-dotenv.
+        'LOG_LEVEL="info\nAPI_URL=mon.corp\nAPI_CA_FILE="/etc/ca.crt"',
+        "API_URL=mon.corp\r\nAPI_CA_FILE: /x\r\n",
+        # The last line that names it is the one python-dotenv keeps.
+        "API_URL=old.corp\nAPI_URL: mon.corp",
+    ],
+)
+def test_a_setting_without_a_value_is_refused(load, content):
+    load(content)
     with pytest.raises(SettingError, match="without a value"):
-        check_settings(str(tmp_path / ".env"))
+        check_settings()
 
 
-def test_the_environment_wins_over_the_env_file(monkeypatch, tmp_path):
-    monkeypatch.setenv("API_URL", "mon.corp")
+@pytest.mark.parametrize(
+    "content",
+    [
+        "API_URL.bak=old.corp",
+        "API_URL-OLD=old.corp",
+        "API_URL_OLD: old.corp",
+        "\ufeffAPI_URL.bak=old.corp",
+        "#API_URL: old.corp",
+        'NOTE="a\nAPI_URL=old.corp\nb"',
+        "LOG_LEVEL: info\nDRY_RUN",
+    ],
+)
+def test_another_line_never_names_the_server(load, content):
+    """Most of all a line put out of use by renaming it."""
+    load(content + "\n")
+    check_settings()
+    assert "API_URL" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "content, server, path",
+    [
+        ("\ufeffAPI_URL=mon.corp", "mon.corp", None),
+        ("\ufeff# ours\r\nAPI_URL=mon.corp\r\n", "mon.corp", None),
+        ("\ufeffAPI_URL=a.corp\nAPI_URL=b.corp", "b.corp", None),
+        ("\ufeffAPI_URL: a.corp\nAPI_URL=b.corp", "b.corp", None),
+        # `${NAME}` reads the file's own first line and the environment.
+        ("\ufeffD=corp\nAPI_URL=mon.${D}", "mon.corp", None),
+        ("\ufeffAPI_URL=m\nAPI_CA_FILE=${HERE}/${API_URL}", "m", "/ca/m"),
+    ],
+)
+def test_the_byte_order_mark_hides_neither_setting(
+    monkeypatch, load, content, server, path
+):
+    monkeypatch.setenv("HERE", "/ca")
+    load(content)
+    assert os.environ["API_URL"] == server
+    assert server_address.ca_file() == path
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "LOG_LEVEL=debug\nA='x y'\nB=${A}-1\nbad line\nC\n",
+        "\ufeffLOG_LEVEL=debug\nA=1\n",
+        "\ufeffLOG_LEVEL=debug\nAPI_CA_FILE=/x\n",
+        "API_URL=mon.corp\nA=1\n",
+        "",
+    ],
+)
+def test_every_other_variable_is_loaded_as_before(
+    monkeypatch, own_environ, tmp_path, content
+):
+    """fivenines.io's agents read the same names and values as they did with
+    python-dotenv alone, the first name behind a byte order mark included."""
     path = tmp_path / ".env"
-    path.write_text("API_URL: other.corp\n")
-    check_settings(str(path))
+    path.write_text(content, encoding="utf-8")
+    before = os.environ.copy()
+    load_dotenv(dotenv_path=path)
+    expected = os.environ.copy()
+    monkeypatch.setattr(os, "environ", before)
+    load_env_file(path)
+    assert os.environ == expected
+
+
+@pytest.mark.parametrize("content", ["API_URL: b.corp\n", "\ufeffAPI_URL=b.corp\n"])
+def test_the_environment_wins_over_the_env_file(monkeypatch, load, content):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    load(content)
+    check_settings()
     assert os.environ["API_URL"] == "mon.corp"
 
 
-def test_without_an_env_file_there_is_nothing_to_read(tmp_path):
-    check_settings(str(tmp_path / ".env"))
+def test_windows_reads_the_names_in_any_case(monkeypatch, load):
+    monkeypatch.setattr(server_address, "is_windows", lambda: False)
+    load("api_url: mon.corp\n")
+    check_settings()
+    monkeypatch.setattr(server_address, "is_windows", lambda: True)
+    load("\ufeffapi_url=mon.corp\n")
+    assert os.environ["API_URL"] == "mon.corp"
+    del os.environ["API_URL"]
+    load("api_url: mon.corp\n")
+    with pytest.raises(SettingError, match="API_URL without a value"):
+        check_settings()
+
+
+def test_without_an_env_file_there_is_nothing_to_read(capsys, tmp_path):
+    load_env_file(tmp_path / ".env")
+    load_env_file(tmp_path)
+    check_settings()
     assert "API_URL" not in os.environ
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs and links are POSIX")
+def test_an_env_file_that_is_a_pipe_or_a_dead_link(own_environ, capsys, tmp_path):
+    pipe, link = tmp_path / "pipe", tmp_path / "link"
+    os.mkfifo(pipe)
+    writer = threading.Thread(target=pipe.write_text, args=("API_URL=mon.corp\n",))
+    writer.start()
+    load_env_file(pipe)
+    writer.join(timeout=10)
+    assert os.environ["API_URL"] == "mon.corp"
+    assert capsys.readouterr().out == ""
+    link.symlink_to(tmp_path / "gone")
+    load_env_file(link)
+    assert "[ERROR]" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -721,7 +721,8 @@ For Synology NAS devices running DSM 7 and higher, the agent is distributed as a
 An agent reports to fivenines.io unless `API_URL` names another server, for a
 Fivenines installed on your own machine. Two lines of the agent's `.env`
 (`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
-installation, `%ProgramData%\fivenines_agent\.env` on Windows):
+installation, `%ProgramData%\fivenines_agent\.env` on Windows,
+`/var/packages/fivenines-agent/etc/.env` on Synology):
 
 ```
 API_URL=monitoring.example.internal
@@ -745,6 +746,17 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   with the token you gave it. The same goes for a
   [move between the two kinds of installation](#switching-between-user-level-and-system-installation),
   which leaves `.env` behind: write it in the new place first.
+- UNRAID rebuilds `/etc` at every boot, and the agent's boot script puts back
+  only its token and machine identity: without `.env` the agent reports to
+  fivenines.io again after a reboot. Keep `.env` and the certificate file on the
+  flash drive, and add these lines to `/boot/config/go`, above the one that
+  starts `fivenines_boot` (run them once yourself too, before you install the
+  agent):
+
+  ```bash
+  install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env
+  install -D -m 0644 /boot/config/custom/fivenines_agent/ca.crt /etc/fivenines_agent/ca.crt
+  ```
 
 Restart the agent after a change of either line, of the file, or of the system's
 list. With a value it cannot use, the agent sends nothing, writes one line that

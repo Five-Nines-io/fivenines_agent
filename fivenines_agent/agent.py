@@ -10,7 +10,6 @@ import traceback
 from threading import Event
 
 import psutil
-from dotenv import load_dotenv
 
 try:
     import systemd_watchdog
@@ -63,6 +62,7 @@ from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.scrub import log_safe
+from fivenines_agent.server_address import load_env_file
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer, serialize_payload
 from fivenines_agent.systemd import (
@@ -84,7 +84,7 @@ MAX_INTERVAL = 86400
 WATCHDOG_FEED_PERIOD = 30
 
 CONFIG_DIR = config_dir()
-load_dotenv(dotenv_path=env_file())
+load_env_file(env_file())
 
 # Exit event for safe shutdown
 exit_event = Event()

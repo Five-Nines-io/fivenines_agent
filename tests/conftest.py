@@ -57,6 +57,7 @@ def _reset_process_caches():
     ip_module._ssl_context = None
     dns_resolver_module._resolver = None
     server_address_module._stalled_lookups.clear()
+    server_address_module._unread.clear()
     docker_module.invalidate_docker_client()
     # qemu's process-global state: the log-once register and the
     # LIBVIRT_AUTOSTART QEMUCollector writes into the real environment, and the

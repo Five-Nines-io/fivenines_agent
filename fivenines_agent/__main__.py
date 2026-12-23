@@ -1,5 +1,4 @@
 import importlib
-import os
 import signal
 import sys
 import traceback
@@ -104,8 +103,7 @@ def start():
     # use. Its supervisor starts it again, so it recovers once that is fixed.
     # After --check-imports returned: the setting is not the release's fault.
     try:
-        # The `.env` agent.py loaded, whatever CONFIG_DIR it set.
-        check_settings(os.path.join(CONFIG_DIR, ".env"))
+        check_settings()
     except SettingError as e:
         log(str(e), "critical")
         if not dry_run():
