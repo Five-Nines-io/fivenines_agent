@@ -188,13 +188,18 @@ def test_line_limit_does_not_depend_on_the_chunks(size):
 
     longest, too_long = line(MAX_LINE_BYTES), line(MAX_LINE_BYTES + 1)
     assert (len(longest), len(too_long)) == (MAX_LINE_BYTES, MAX_LINE_BYTES + 1)
-    samples = _read(longest + b"\n" + too_long + b"\nn 1\n" + too_long, size=size)
-    assert [(name, labels is None, value) for name, labels, value in samples] == [
-        ("m", False, 55.0),
-        ("m", True, None),
-        ("n", False, 1.0),
-        ("m", True, None),
-    ]
+    for end in (b"\n", b"\r\n"):
+        page = longest + end + too_long + end + b"n 1" + end + too_long
+        samples = _read(page, size=size)
+        assert [(name, labels is None, value) for name, labels, value in samples] == [
+            ("m", False, 55.0),
+            ("m", True, None),
+            ("n", False, 1.0),
+            ("m", True, None),
+        ]
+    # A carriage return where the line is cut does not make it a whole one.
+    cut = b"m" + b" " * (MAX_LINE_BYTES - 2) + b"5\r5\r5\n"
+    assert _read(cut, size=size) == [("m", None, None)]
 
 
 @pytest.mark.parametrize("size", [1, 1000, 64 * 1024, None])

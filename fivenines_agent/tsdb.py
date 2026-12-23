@@ -302,7 +302,9 @@ def _parse_exposition(chunks):
 
     for name, labels, value in iter_samples(chunks, wanted):
         if labels is None:
-            unreadable.add(name)
+            # Only these can be in samples; a page can hold any number of others.
+            if name in _NAMES_OF_INTEREST:
+                unreadable.add(name)
             continue
         for prefix in seen:
             if name.startswith(prefix):

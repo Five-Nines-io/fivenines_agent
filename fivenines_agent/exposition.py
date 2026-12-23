@@ -104,8 +104,8 @@ def _iter_lines(chunks):
     """Yield the lines of a page, without their ``\\n``.
 
     A line that runs across chunks is held without the blanks it starts with and
-    up to one byte past MAX_LINE_BYTES, enough for _read_sample to refuse it and
-    for its name to be known. Only the new chunk is searched for a
+    up to two bytes past MAX_LINE_BYTES (a carriage return and one more), enough
+    for _read_sample to refuse it and for its name to be known. Only the new chunk is searched for a
     newline, so a page that arrives byte by byte is not read quadratically.
     """
     held = bytearray()
@@ -120,18 +120,18 @@ def _iter_lines(chunks):
         rest = chunk[end + 1 :]
         if not held:
             rest = rest.lstrip(b" \t")
-        held += rest[: MAX_LINE_BYTES + 1 - len(held)]
+        held += rest[: MAX_LINE_BYTES + 2 - len(held)]
     if held:
         yield bytes(held)
 
 
 def _read_sample(line, name_end):
     """Read what follows the name: ``(labels, value)``, or ``(None, None)``."""
+    if line.endswith(b"\r"):
+        line = line[:-1]
     if len(line) > MAX_LINE_BYTES:
         return None, None
     labels = {}
-    if line.endswith(b"\r"):
-        line = line[:-1]
     rest = line[name_end:].lstrip(b" \t")
     if rest[:1] == b"{":
         text = rest.decode("utf-8", "replace")

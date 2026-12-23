@@ -9,6 +9,7 @@ None.
 
 import json
 import os
+import tracemalloc
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 
@@ -326,6 +327,17 @@ def test_metric_with_an_unreadable_line_is_left_out():
         "version": None,
         "new_series_created_total": 7,
     }
+
+
+def test_unreadable_names_of_no_interest_are_not_held():
+    page = (b"vm_%07d\n" % i for i in range(50_000))
+    tracemalloc.start()
+    try:
+        assert tsdb._parse_exposition(page) == ({}, False, False)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100_000
 
 
 def test_unreadable_lines_tell_no_flavor():
