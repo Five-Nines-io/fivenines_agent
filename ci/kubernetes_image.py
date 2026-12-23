@@ -264,12 +264,10 @@ class Refused(Exception):
     """Nothing was published. The text says why."""
 
 
-# What a registry answers for a version, or a name, it does not have.
-_ABSENT = re.compile(r"manifest unknown|name unknown", re.I)
-# GHCR denies the name of a package nobody made yet (were it another account's,
-# the push would be denied too). It may also deny one read of a version that is
-# there, so this counts when it is the answer each time.
-_MAYBE_ABSENT = re.compile(r"not found|denied", re.I)
+# What a registry answers for a version, or a name, it does not have. GHCR
+# denies the name of a package nobody made yet; were it another account's, the
+# push would be denied too.
+_ABSENT = re.compile(r"manifest unknown|name unknown|not found|denied", re.I)
 TRIES, PAUSE = 4, 15
 
 
@@ -282,18 +280,18 @@ def _skopeo(*args):
 
 
 def published(reference, *options):
-    """The digest behind `reference`, None when the registry has none."""
-    maybe = 0
+    """The digest behind `reference`, None when the registry has none: when it
+    says so at every try. One such answer may be wrong, before a push, which
+    would then replace a version, and right after one."""
+    absent = 0
     for left in reversed(range(TRIES)):
         status, raw, said = _skopeo("inspect", "--raw", *options, reference)
         if status == 0:
             return "sha256:" + hashlib.sha256(raw).hexdigest()
-        if _ABSENT.search(said):
-            return None
-        maybe += bool(_MAYBE_ABSENT.search(said))
+        absent += bool(_ABSENT.search(said))
         if left:
             time.sleep(PAUSE)
-    if maybe == TRIES:
+    if absent == TRIES:
         return None
     raise Refused(f"cannot tell whether {reference} exists: {said.strip()}")
 
@@ -328,6 +326,16 @@ def layout(archives, directory):
     return entry["digest"]
 
 
+def _missing(name, archives, *options):
+    """The architectures whose image the registry does not have: it may well
+    have the index that names them."""
+    return [
+        archive.arch
+        for archive in archives
+        if published(f"docker://{name}@{archive.entry['digest']}", *options) is None
+    ]
+
+
 def publish(name, wanted, *paths):
     """The digest of NAME:VERSION, and of the image of each architecture."""
     archives = sorted(map(Archive, paths), key=lambda archive: archive.arch)
@@ -338,12 +346,13 @@ def publish(name, wanted, *paths):
             raise Refused(f"{archive.path} is version {archive.version}, not {wanted}")
     reference = f"docker://{name}:{wanted}"
     local = name.startswith("localhost:")
+    options = ["--tls-verify=false"] * local
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
-        there = published(reference, *["--tls-verify=false"] * local)
+        there = published(reference, *options)
         if there not in (None, digest):
             raise Refused(f"{name}:{wanted} is already published, as {there}")
-        if there is None:
+        if there is None or _missing(name, archives, *options):
             status, _out, said = _skopeo(
                 "copy",
                 "--all",
@@ -355,9 +364,11 @@ def publish(name, wanted, *paths):
             )
             if status:
                 raise Refused(f"the push failed: {said.strip()}")
-    now = published(reference, *["--tls-verify=false"] * local)
+    now = published(reference, *options)
     if now != digest:
         raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
+    if missing := _missing(name, archives, *options):
+        raise Refused(f"{name}:{wanted} has no image for {' and '.join(missing)}")
     return {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
 
 

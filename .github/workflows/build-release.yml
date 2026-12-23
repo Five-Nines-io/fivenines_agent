@@ -2254,7 +2254,7 @@ jobs:
           fi
 
   # After the release, never before it nor part of it: nothing waits for this
-  # job, and none of the host agent's jobs reads the image.
+  # job.
   publish-kubernetes-image:
     needs: [release, kubernetes-image]
     if: startsWith(github.ref, 'refs/tags/v')

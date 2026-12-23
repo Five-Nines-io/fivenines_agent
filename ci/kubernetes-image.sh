@@ -67,6 +67,7 @@ case $what in
   build)
     [ "$#" -eq 2 ] || usage
     version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
+    [ -n "$version" ] || { echo "::error::pyproject.toml says no version"; exit 1; }
     config=$(mktemp)
     printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR" > "$config"
     pull "$BUILDKIT"

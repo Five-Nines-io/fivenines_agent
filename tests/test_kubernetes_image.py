@@ -352,6 +352,7 @@ if fail.exists():
         fail.unlink()
     sys.exit(said)
 name = here / args[-1].rpartition("/")[2]
+repository = name.name.partition(":")[0]
 if args[0] == "inspect":
     if not name.exists():
         sys.exit("reading manifest 1.2.3 in it: manifest unknown")
@@ -361,8 +362,12 @@ else:
     (entry,) = json.loads((layout / "index.json").read_text())["manifests"]
     index = (layout / "blobs" / entry["digest"].replace(":", "/")).read_bytes()
     for each in json.loads(index)["manifests"]:
-        assert (layout / "blobs" / each["digest"].replace(":", "/")).exists()
+        image = (layout / "blobs" / each["digest"].replace(":", "/")).read_bytes()
+        if not (here / "lose").exists() or each["platform"]["architecture"] != "arm64":
+            (here / f"{{repository}}@{{each['digest']}}").write_bytes(image)
     name.write_bytes(index)
+    if (here / "slow").exists():
+        (here / "slow").rename(here / "fail-inspect")
 """
 
 
@@ -440,12 +445,13 @@ def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
 
 
 @posix
-def test_one_read_denied_does_not_replace_a_published_version(
-    tmp_path, registry, capsys
+@pytest.mark.parametrize("said", ["denied: denied", "manifest unknown", "HTTP 502"])
+def test_a_wrong_answer_does_not_replace_a_published_version(
+    tmp_path, registry, capsys, said
 ):
     assert _publish(tmp_path) == 0
     before = (registry / "it:1.2.3").read_bytes()
-    (registry / "fail-inspect").write_text("denied: denied|3")
+    (registry / "fail-inspect").write_text(f"{said}|3")
     assert _publish(tmp_path, Cmd=["other"]) == 1
     assert "is already published" in capsys.readouterr().out
     assert (registry / "it:1.2.3").read_bytes() == before
@@ -456,7 +462,9 @@ def test_one_read_denied_does_not_replace_a_published_version(
     "said, times, status",
     [
         ("requested access to the resource is denied", 4, 0),  # no such package yet
-        ("received unexpected HTTP status: 502", 3, 0),
+        ("reading manifest: name unknown", 4, 0),
+        # Once is enough to know nothing: the job is run again.
+        ("received unexpected HTTP status: 502", 1, 1),
         ("received unexpected HTTP status: 502", 4, 1),
     ],
 )
@@ -467,6 +475,23 @@ def test_a_registry_that_does_not_say_is_not_written_to(
     assert _publish(tmp_path) == status
     assert len(_calls(registry, "copy")) == 1 - status
     assert ("cannot tell whether" in capsys.readouterr().out) == bool(status)
+
+
+@posix
+def test_a_registry_slow_to_show_what_it_got_is_asked_again(tmp_path, registry):
+    (registry / "slow").write_text("manifest unknown|3")
+    assert _publish(tmp_path) == 0
+
+
+@posix
+def test_an_index_without_one_of_its_images_fails_the_job(tmp_path, registry, capsys):
+    (registry / "lose").write_text("")
+    assert _publish(tmp_path) == 1
+    assert "it:1.2.3 has no image for arm64" in capsys.readouterr().out
+    # Run again, it does not take the index for the whole.
+    (registry / "lose").unlink()
+    assert _publish(tmp_path) == 0
+    assert len(_calls(registry, "copy")) == 2
 
 
 def test_a_denial_among_other_failures_says_nothing(monkeypatch):
@@ -522,14 +547,14 @@ done
 """
 
 
-def _shell(tmp_path, *args, **environ):
+def _shell(tmp_path, *args, script=SCRIPT, **environ):
     """(exit status, output, the calls made to docker)"""
     docker = tmp_path / "docker"
     docker.write_text(DOCKER)
     docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "log"
     done = subprocess.run(
-        ["sh", str(SCRIPT), *args],
+        ["sh", str(script), *args],
         capture_output=True,
         text=True,
         timeout=60,
@@ -558,6 +583,16 @@ def test_the_build_names_the_version_and_attests_nothing_by_itself(tmp_path):
     assert "--platform linux/arm64 " in build
     assert f"--build-arg VERSION={images.version()} " in build
     assert "--provenance=false --sbom=false" in build and "push" not in build
+
+
+@posix
+def test_an_image_without_a_version_is_not_built(tmp_path):
+    (tmp_path / "ci").mkdir()
+    script = tmp_path / "ci/it.sh"
+    script.write_text(SCRIPT.read_text(encoding="utf-8"))
+    (tmp_path / "pyproject.toml").write_text('version = ""\n')
+    status, out, calls = _shell(tmp_path, "build", "amd64", "it.tar", script=script)
+    assert status == 1 and calls == [] and "says no version" in out
 
 
 @posix
@@ -639,6 +674,8 @@ def test_only_a_release_tag_publishes_the_image():
     assert "    needs: [release, kubernetes-image]\n" in job
     assert "    if: startsWith(github.ref, 'refs/tags/v')\n" in job
     # A pre-release's tag, or v1.2.3-rc1, is no version.
+    # Of three tags at once, none is given up for the next.
+    assert "      group: kubernetes-image-publish-${{ github.ref }}\n" in text
     assert "Refuse a tag" in text.split("    steps:\n")[1].split("- name: ")[1]
 
 
@@ -677,7 +714,8 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
 
 
 def test_the_host_agents_release_waits_for_neither_job():
-    """The image never takes the host agent's release down, nor holds it."""
+    """The image's own jobs never take the host agent's release down, nor hold
+    it."""
     build = _workflow("build-release.yml")
     needs = {
         name: set(re.findall(r"[\w-]+", "".join(re.findall(r"(?m)^    needs: (.*)$", _job(build, name)))))  # fmt: skip
@@ -832,5 +870,23 @@ def test_the_program_enrolls_and_pushes_twice(tmp_path, monkeypatch):
         command = [sys.executable, "-c", FASTER]
         return kubernetes_image.Process(command, given, mounts)
 
+    seen = []
+    is_right = kubernetes_image._is_right
+    monkeypatch.setattr(kubernetes_image, "_is_right", lambda *args: seen.append(args))
     figures = kubernetes_image.run(start, tmp_path, cli.VERSION)
     assert re.fullmatch(r"\d+ MiB at rest, \d+ MiB at most", figures)
+    ((stub, version),) = seen
+    is_right(stub, version)
+    # And it sees what goes wrong: a push that is not stored, a row that is lost.
+    second = stub.requests[2]
+    monkeypatch.setitem(second, "answer", "401_unauthorized")
+    with pytest.raises(AssertionError, match="401_unauthorized"):
+        is_right(stub, version)
+    monkeypatch.setitem(second, "answer", "collect_200_stored")
+    stub.requests.append({**second, "answer": "401_unauthorized"})
+    with pytest.raises(AssertionError, match="401_unauthorized"):
+        is_right(stub, version)
+    stub.requests.pop()
+    del second["body"]["pods"]["items"][-1]
+    with pytest.raises(AssertionError, match="'pods': "):
+        is_right(stub, version)

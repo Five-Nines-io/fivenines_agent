@@ -26,6 +26,7 @@ from pathlib import Path
 from tests import kubernetes_api, kubernetes_objects, kubernetes_stub
 from tests.test_cluster_reading import one_of_each
 
+
 KEY = "example-key-planted"
 NODE = "shop-1"
 # The two pushes, of which the second comes 30 seconds after the first.
@@ -240,17 +241,24 @@ def _two_pushes(stub, agent):
         time.sleep(0.05)
 
 
+# What the cluster has one row for each of.
+WHOLE = ("nodes", "deployments", "statefulsets", "daemonsets", "pods")
+
+
 def _is_right(stub, version):
-    """What our server and the cluster received."""
+    """What our server and the cluster received, and what they answered."""
     assert stub.refused == []
-    calls = [request["call"] for request in stub.requests]
-    assert calls[:3] == ["enroll", "collect", "collect"] and "enroll" not in calls[1:]
+    answers = [request["answer"] for request in stub.requests]
+    wanted = ["enroll_200_enrolled", "collect_200_stored", "collect_200_stored"]
+    assert answers[:3] == wanted and set(answers[3:]) <= {wanted[-1]}, answers
     first, second = (request["body"] for request in stub.requests[1:3])
     for body, seq in ((first, 1), (second, 2)):
         assert body["agent"]["version"] == version, body["agent"]
         assert body["agent"]["seq"] == seq and body["agent"]["node"] == NODE
         found = {body[name]["status"] for name in kubernetes_stub.SECTIONS}
         assert found == {"ok"}, found
+        rows = {name: len(body[name]["items"]) for name in WHOLE}
+        assert rows == {name: len(stub.cluster.lists[name]) for name in WHOLE}, rows
         assert body["nodes"]["items"][0]["usage"]["cpu_millis"] == 412
     assert first["agent"]["run_id"] == second["agent"]["run_id"]
 
