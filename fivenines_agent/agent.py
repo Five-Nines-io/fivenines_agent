@@ -54,6 +54,7 @@ from fivenines_agent.log_capture import CaptureCoordinator, evaluate_and_enqueue
 from fivenines_agent.log_uploader import LogUploader
 from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
+from fivenines_agent.machine_identity import get_machine_identity
 from fivenines_agent.mqtt import mqtt_metrics, shutdown_mqtt
 from fivenines_agent.os_info import uname_dict
 from fivenines_agent.package_state import PackageStateWorker, dry_run_payload
@@ -303,6 +304,11 @@ class Agent:
             "user_context": get_user_context(CONFIG_DIR),
             "machine_id": get_machine_id(),
         }
+        # Read once, here: absent (never null) when this machine has neither
+        # digest.
+        machine_identity = get_machine_identity()
+        if machine_identity is not None:
+            self.static_data["machine_identity"] = machine_identity
 
         # Auto-update (step 1 of the design): the request relayed to the
         # updater and the health records it judges a new version by. Neither
