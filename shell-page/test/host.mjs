@@ -12,6 +12,8 @@ import { extname, join, normalize } from 'node:path'
 export const NAME = 'shell.fivenines.io'
 // An empty page with no policy, to see an attack work before seeing it fail.
 export const OPEN = 'open.example'
+// The app, in its place: it writes down where it is asked, and sends the tab where the test says.
+const APP = 'app.fivenines.io'
 const DIST = join(import.meta.dirname, '../dist')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' }
 
@@ -76,9 +78,17 @@ const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', (
 export const startHost = async () => {
   const rules = readRules(readFileSync(join(DIST, '_headers'), 'utf8'))
   const requests = []
-  const site = createTlsServer(certificate(), (request, response) => {
+  const app = { asked: [], answer: () => null, wait: null }
+  const site = createTlsServer(certificate(), async (request, response) => {
     const { pathname } = new URL(request.url, `https://${NAME}`)
     if (request.headers.host === OPEN) return response.writeHead(200, { 'content-type': TYPES['.html'] }).end('<!doctype html><title>Open</title>')
+    if (request.headers.host === APP) {
+      const asked = new URL(request.url, `https://${APP}`)
+      app.asked.push(asked)
+      await app.wait
+      const location = app.answer(asked)
+      return response.writeHead(location ? 302 : 200, { 'content-type': TYPES['.html'], ...(location && { location }) }).end('<!doctype html><title>App</title>')
+    }
     requests.push(request.url)
     const { status, file, location } = resolve(pathname)
     const headers = headersFor(rules, pathname)
@@ -93,7 +103,7 @@ export const startHost = async () => {
   proxy.on('connect', (request, client) => {
     sockets.add(client)
     client.on('error', () => {})
-    if (![NAME, OPEN].some((name) => request.url === `${name}:443`)) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
+    if (![NAME, OPEN, APP].some((name) => request.url === `${name}:443`)) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
     const upstream = connect(sitePort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 OK\r\n\r\n')
       client.pipe(upstream).pipe(client)
@@ -105,6 +115,7 @@ export const startHost = async () => {
   return {
     proxy: `http://127.0.0.1:${proxyPort}`,
     port: sitePort,
+    app,
     requests, // what this site was asked for
     refused, // every other name the browser asked for
     close: () => { sockets.forEach((socket) => socket.destroy()); proxy.close(); site.closeAllConnections(); site.close() }

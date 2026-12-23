@@ -146,6 +146,9 @@ poetry run fivenines_agent --check-imports [MODULE ...]
 - `websockets` is a Linux-only dependency (marker `sys_platform != 'win32'`), bundled in every Linux build and proved by `--check-imports` (`__main__.check_imports` loads `remote_shell_relay` off Windows)
 - Tests: `tests/remote_shell_fakes.py` (a TLS relay and a root side of our own), vectors in `tests/fixtures/remote_shell/relay/` (copied as they are from the server's repository, where a change is made first)
 
+**Remote shell, the protocol (not released; `docs/remote-shell-protocol.md`)**
+- The page is the specification, to the byte, of what a machine's root side and a person's browser exchange. Its vectors, `tests/fixtures/remote_shell/protocol.json`, are written by `tests/remote_shell_reference.py` (`poetry run python tests/remote_shell_reference.py`), a second writing of the page that shares no code with the program it judges: change the page, the reference and the file together, never the file by hand. `tests/test_remote_shell_vectors.py` rebuilds the file and requires each bad vector to break exactly one rule
+
 **Out-of-band Upload Workers (`queue_uploader.py`)**
 - `QueueUploader` is the shared thread body for every off-loop uploader: bounded-queue drain, `None` shutdown sentinel, per-job isolation (a bad job never kills the thread), and exactly one `on_success`/`on_failure` callback per job so a coordinator can retire or retry the work item
 - A daemon thread named after its `label` (#287): the interpreter joins every non-daemon thread at exit without a timeout, so the shutdown's bounded join of an uploader parked in an extraction or a POST bounded nothing. A job the shutdown abandons gets no callback, so its coordinator neither retires nor releases it: the next agent does it again
@@ -203,7 +206,7 @@ poetry run fivenines_agent --check-imports [MODULE ...]
 - Add new metrics here rather than modifying the agent loop
 
 **Shell page (`shell-page/`)**
-- The site of shell.fivenines.io, apart from the agent: plain files served as they are written, no Python, tests and workflow of its own (`shell-page.yml`). `shell-page/README.md` holds its rules: why the terminal lives in a frame without an origin, and what each header is for. Its French and German sentences are the only files of the repository that are not ASCII
+- The site of shell.fivenines.io, apart from the agent: plain files served as they are written, no Python, tests and workflow of its own (`shell-page.yml`). `shell-page/README.md` holds its rules: what the page accepts from a link, why the terminal lives in a frame without an origin, and what each header is for. Its French and German sentences are the only files of the repository that are not ASCII
 
 ### Metric Collectors
 
