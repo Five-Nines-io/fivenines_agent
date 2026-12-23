@@ -54,21 +54,10 @@ fi
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second try takes whatever there is. Each has a limit, and only
-# downloads (under 47 seconds as a rule): the install then takes what they left
-# on the disk, and is never cut in the middle.
+# mirror, the second call takes whatever there is, at dnf's own pace: the
+# limit may only save time, never cost a package.
 dnf_install() {
-    timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
-        || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
-        || return 1
-    dnf install -y -q "$@"
-}
-
-# apt waits for a slow mirror as long as it answers: past a minute (a few
-# seconds as a rule) the download starts again, on what may be another server,
-# then at apt's own pace.
-patient_apt() {
-    timeout -k 10 60 apt-get "$@" || apt-get "$@"
+    dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
 }
 
 if command -v apk > /dev/null 2>&1; then
@@ -76,9 +65,7 @@ if command -v apk > /dev/null 2>&1; then
     LIBC=alpine
 elif command -v apt-get > /dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    patient_apt update -qq > /dev/null \
-        && patient_apt install -y -qq --download-only openssl python3 wget procps > /dev/null \
-        && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
     dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null

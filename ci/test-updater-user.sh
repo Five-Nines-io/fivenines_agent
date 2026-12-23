@@ -37,7 +37,10 @@ TEST_USER=fivenines-test
 dnf_install() {
     timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
         || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
-        || return 1
+        || {
+            echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+            return 1
+        }
     dnf install -y -q "$@"
 }
 
