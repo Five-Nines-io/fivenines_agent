@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import textwrap
 import tomllib
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fivenines_agent import cli
 from fivenines_agent.cluster import alive, loop, settings
 from tests import kubernetes_image, test_kubernetes_loop
+
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE = ROOT / "kubernetes/image"
@@ -173,6 +175,9 @@ def test_python_goes_in_without_what_the_agent_never_loads(tmp_path):
         "lib/python3.11/json/tool.py",
         "lib/python3.11/lib-dynload/_ssl.so",
     }
+    # With its bytecode, never compared with the source: flag 1.
+    (bytecode,) = (out / "lib/python3.11/__pycache__").glob("os.*.pyc")
+    assert bytecode.read_bytes()[4:8] == b"\1\0\0\0"
 
 
 def test_the_pins_are_printed_for_pip(capsys):
@@ -276,6 +281,7 @@ KEY = ec.generate_private_key(ec.SECP256R1()).private_bytes(
         ({"hidden": {"var/cache/apt/pkgcache": b""}}, "left behind"),
         ({"hidden": {"root/.cache/pip/http/1": b""}}, "left behind"),
         ({"hidden": {"tmp/requirements.txt": b""}}, "left behind"),
+        ({"hidden": {"./tmp/it": b""}}, "left behind"),
         ({"hidden": {"etc/fivenines_agent/TOKEN": b"x"}}, "like a secret"),
         ({"hidden": {SITE + "notes": b"x\n" + KEY}}, "like a secret"),
         ({"hidden": {"etc/it": b"ghp_" + b"a1" * 18}}, "like a secret"),
@@ -434,10 +440,22 @@ def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
 
 
 @posix
+def test_one_read_denied_does_not_replace_a_published_version(
+    tmp_path, registry, capsys
+):
+    assert _publish(tmp_path) == 0
+    before = (registry / "it:1.2.3").read_bytes()
+    (registry / "fail-inspect").write_text("denied: denied|3")
+    assert _publish(tmp_path, Cmd=["other"]) == 1
+    assert "is already published" in capsys.readouterr().out
+    assert (registry / "it:1.2.3").read_bytes() == before
+
+
+@posix
 @pytest.mark.parametrize(
     "said, times, status",
     [
-        ("requested access to the resource is denied", 1, 0),  # no such package yet
+        ("requested access to the resource is denied", 4, 0),  # no such package yet
         ("received unexpected HTTP status: 502", 3, 0),
         ("received unexpected HTTP status: 502", 4, 1),
     ],
@@ -449,6 +467,15 @@ def test_a_registry_that_does_not_say_is_not_written_to(
     assert _publish(tmp_path) == status
     assert len(_calls(registry, "copy")) == 1 - status
     assert ("cannot tell whether" in capsys.readouterr().out) == bool(status)
+
+
+def test_a_denial_among_other_failures_says_nothing(monkeypatch):
+    answers = [(1, b"", said) for said in ("denied", "denied", "denied", "HTTP 502")]
+    monkeypatch.setattr(images, "PAUSE", 0)
+    monkeypatch.setattr(images, "_skopeo", lambda *_args: answers.pop())
+    with pytest.raises(images.Refused, match="cannot tell whether"):
+        images.published("it")
+    assert not answers
 
 
 @posix
@@ -488,6 +515,10 @@ DOCKER = """#!/bin/sh
 echo "$*" >> "$LOG"
 case "$*" in *"${DOWN:-nothing is down}"*) exit 1 ;; esac
 case "$1" in run) cat "$LOG" ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in --buildkitd-config) cat "$2" ;; esac
+  shift
+done
 """
 
 
@@ -515,8 +546,12 @@ def _shell(tmp_path, *args, **environ):
 
 @posix
 def test_the_build_names_the_version_and_attests_nothing_by_itself(tmp_path):
-    status, _out, calls = _shell(tmp_path, "build", "arm64", "it.tar")
+    status, out, calls = _shell(tmp_path, "build", "arm64", "it.tar")
     assert status == 0
+    # Where BuildKit takes the base images when Docker Hub does not answer.
+    assert tomllib.loads(out) == {
+        "registry": {"docker.io": {"mirrors": ["mirror.gcr.io"]}}
+    }
     pull, create, build = calls
     assert pull.startswith("pull -q moby/buildkit:")
     assert "--driver-opt image=moby/buildkit:" in create and "@sha256:" in create
@@ -604,8 +639,27 @@ def test_only_a_release_tag_publishes_the_image():
     assert "    needs: [release, kubernetes-image]\n" in job
     assert "    if: startsWith(github.ref, 'refs/tags/v')\n" in job
     # A pre-release's tag, or v1.2.3-rc1, is no version.
+    assert "Refuse a tag" in text.split("    steps:\n")[1].split("- name: ")[1]
+
+
+@posix
+@pytest.mark.parametrize(
+    "ref, status",
+    [
+        ("refs/tags/v1.2.3", 0),
+        ("refs/tags/v1.2.3-rc1", 1),
+        ("refs/tags/v1.2", 1),
+        ("refs/heads/v1.2.3", 1),
+    ],
+)
+def test_a_tag_that_is_no_version_stops_the_publication(ref, status):
+    text = _workflow("kubernetes-image-publish.yml")
     first = text.split("    steps:\n")[1].split("      - name: ")[1]
-    assert "^refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$" in first and "exit 1" in first
+    script = textwrap.dedent(first.split("        run: |\n")[1])
+    done = subprocess.run(
+        ["bash", "-e", "-c", script], env={**os.environ, "GITHUB_REF": ref}
+    )
+    assert done.returncode == status
 
 
 def test_the_workflow_that_builds_the_image_cannot_publish_it():
@@ -654,6 +708,18 @@ def test_what_is_published_is_attested():
         assert ("sbom-path: image/%s.spdx.json" % subject in step) == (
             subject != "digest"
         )
+
+
+def test_a_check_that_fails_is_not_hidden_by_tee():
+    """GitHub's own shell takes the status of the last command of a pipe;
+    `shell: bash` that of any."""
+    found = 0
+    for name in ("kubernetes-image.yml", "kubernetes-image-publish.yml"):
+        for step in _workflow(name).split("      - name: ")[1:]:
+            if "| tee" in step:
+                found += 1
+                assert "        shell: bash\n" in step, step
+    assert found == 2
 
 
 def test_the_workflows_pin_their_actions():
