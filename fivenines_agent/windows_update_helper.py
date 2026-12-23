@@ -132,7 +132,7 @@ _VARIANT_STAND_INS = {
     VARIANT_PACKAGE: types.ModuleType(VARIANT_PACKAGE),
     VARIANT_MODULE: types.ModuleType(VARIANT_MODULE),
 }
-_VARIANT_STAND_INS[VARIANT_MODULE].VARIANT = _NoVariant  # type: ignore[attr-defined]
+_VARIANT_STAND_INS[VARIANT_MODULE].VARIANT = _NoVariant  # type: ignore[attr-defined]  # diff-guard-ok: an empty stand-in module, whose attributes mypy cannot know
 
 
 @contextmanager
