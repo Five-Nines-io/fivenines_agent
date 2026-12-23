@@ -7,6 +7,7 @@ import time
 import pytest
 
 from fivenines_agent.cluster import reading
+from fivenines_agent.cluster.fit import fit
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, SECTIONS, VERSION_PATH
 from tests import kubernetes_objects as k
 from tests.kubernetes_api import KubernetesApi, certificates, uid
@@ -449,6 +450,28 @@ def test_what_has_a_problem_is_kept_first(kubernetes, small_caps):
     found = read(kubernetes)
     assert names(found["pods"]) == ["bad-0", "bad-1"]
     assert (found["pods"]["total"], found["pods"]["problems_complete"]) == (7, False)
+
+
+def test_a_push_that_weighs_too_much_is_cut_as_the_contract_says(
+    kubernetes, monkeypatch
+):
+    evicted = {"status": {"phase": "Failed", "reason": "Evicted", "conditions": None}}
+    recent = {"metadata": {"creationTimestamp": ago(30)}}
+    one_of_each(kubernetes)
+    kubernetes.lists["pods"] += [
+        k.pod(f"bad-{n}", **evicted, **recent) for n in range(3)
+    ]
+    kubernetes.lists["jobs"].append(k.finished_job("failed", ago(5), failed=True))
+    weight = len(json.dumps(read(kubernetes)))
+    complete = []
+    for limit in range(weight, 1500, -700):
+        monkeypatch.setattr(reading, "fit", lambda found: fit(found, limit))
+        found = read(kubernetes)
+        assert len(names(found["nodes"])) == 2
+        complete.append(found["pods"]["problems_complete"])
+    # Whole, then without healthy rows, then without all its problems.
+    assert complete == sorted(complete, reverse=True)
+    assert (complete[0], complete[2], complete[-1]) == (True, True, False)
 
 
 # Loops
