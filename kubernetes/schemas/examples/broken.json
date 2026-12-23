@@ -99,6 +99,158 @@
     "keyword": "type"
   },
   {
+    "name": "an expanded environment variable in a config problem",
+    "base": "push/problem_config.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "unable to provision SubPath `../planted-value-7f3a`: must not contain '..'",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "pattern"
+  },
+  {
+    "name": "text of an image problem whose reason is not listed",
+    "base": "push/problem_image.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "CreateContainerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "text of an unplaced pod whose reason is not listed",
+    "base": "push/problem_unplaced.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "SchedulerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a paused StatefulSet",
+    "base": "push/healthy.json",
+    "at": "/statefulsets/items/0/paused",
+    "value": true,
+    "refused_at": "/statefulsets/items/0/paused",
+    "keyword": "const"
+  },
+  {
+    "name": "a text in a oom problem",
+    "base": "push/problem_oom.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a text in a stuck_deleting problem",
+    "base": "push/problem_stuck_deleting.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a text in a not_ready problem",
+    "base": "push/problem_not_ready.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a paused DaemonSet",
+    "base": "push/healthy.json",
+    "at": "/daemonsets/items/0/paused",
+    "value": true,
+    "refused_at": "/daemonsets/items/0/paused",
+    "keyword": "const"
+  },
+  {
+    "name": "an API that answers and an error",
+    "base": "push/healthy.json",
+    "at": "/cluster/api/error",
+    "value": "timeout",
+    "refused_at": "/cluster/api/error",
+    "keyword": "type"
+  },
+  {
+    "name": "an API that does not answer and no error",
+    "base": "push/api_down.json",
+    "at": "/cluster/api/error",
+    "value": null,
+    "refused_at": "/cluster/api/error",
+    "keyword": "type"
+  },
+  {
+    "name": "figures read from nowhere",
+    "base": "push/dead_node.json",
+    "at": "/nodes/items/1/usage/cpu_millis",
+    "value": 1,
+    "refused_at": "/nodes/items/1/usage/cpu_millis",
+    "keyword": "type"
+  },
+  {
+    "name": "a kubelet that was read and an error",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/usage/error",
+    "value": "timeout",
+    "refused_at": "/nodes/items/0/usage/error",
+    "keyword": "type"
+  },
+  {
+    "name": "no usage of a node and no error",
+    "base": "push/dead_node.json",
+    "at": "/nodes/items/1/usage/error",
+    "value": null,
+    "refused_at": "/nodes/items/1/usage/error",
+    "keyword": "type"
+  },
+  {
+    "name": "a host name as an address",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/internal_ip",
+    "value": "shop-1.example.com",
+    "refused_at": "/nodes/items/0/internal_ip",
+    "keyword": "not"
+  },
+  {
+    "name": "a uid that is not a UUID",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/uid",
+    "value": "abababababababababababababababababab",
+    "refused_at": "/pods/items/0/uid",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a creation time without its zone",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/created_at",
+    "value": "2026-12-19T14:20:55",
+    "refused_at": "/pods/items/0/created_at",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a control character in a name",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/name",
+    "value": "check\tout",
+    "refused_at": "/pods/items/0/name",
+    "keyword": "not"
+  },
+  {
+    "name": "a count past 2^31 - 1",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/restarts",
+    "value": 2147483648,
+    "refused_at": "/pods/items/0/restarts",
+    "keyword": "maximum"
+  },
+  {
+    "name": "a CPU figure past 2^31 - 1",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/requests/cpu_millis",
+    "value": 2147483648,
+    "refused_at": "/pods/items/0/requests/cpu_millis",
+    "keyword": "maximum"
+  },
+  {
     "name": "termination message of an out of memory kill",
     "base": "push/problem_oom.json",
     "at": "/pods/items/0/last_oom/message",

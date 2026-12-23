@@ -11,9 +11,11 @@ import hashlib
 import http.client
 import json
 import re
+import socket
 import subprocess
 import sys
 import threading
+import tomllib
 import urllib.parse
 from contextlib import closing
 from pathlib import Path
@@ -198,7 +200,7 @@ def test_each_row_requires_its_keys_but_the_digests():
         )
 
 
-def test_the_three_workloads_differ_by_stuck_alone():
+def test_the_three_workloads_differ_by_what_only_a_deployment_can_say():
     deployment, statefulset, daemonset = (
         copy.deepcopy(PUSH["$defs"][name])
         for name in ("deployment", "statefulset", "daemonset")
@@ -206,6 +208,7 @@ def test_the_three_workloads_differ_by_stuck_alone():
     assert statefulset == daemonset
     del statefulset["description"]
     deployment["properties"]["rollout"]["enum"].remove("stuck")
+    deployment["properties"]["paused"] = {"const": False}
     assert deployment == statefulset
 
 
@@ -223,7 +226,18 @@ def test_an_enroll_example_is_good(name):
     assert errors_in("enroll", body) == []
     assert body.get("reason") == ("copy" if name == "copy" else None)
     assert body["agent"]["node"] == body["nodes"][0]["name"]
-    assert body["nodes_total"] == len(body["nodes"])
+
+
+def test_an_enroll_is_held_to_its_own_count():
+    body = load("examples/enroll/with_key.json")
+    for total in (2, 4):
+        body["nodes_total"] = total
+        assert errors_in("enroll", body) == [("/nodes_total", "total")]
+    # Only a list cut at 500 can say less than its total.
+    body["nodes"] = [body["nodes"][0]] * 500
+    for total, good in ((499, False), (500, True), (501, True)):
+        body["nodes_total"] = total
+        assert (errors_in("enroll", body) == []) is good
 
 
 @pytest.mark.parametrize("name", ANSWERS)
@@ -301,6 +315,40 @@ def test_a_planted_value_has_no_field():
             assert "planted-value" not in path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "message,good",
+    [
+        ('secret "storefront-settings" not found', True),
+        ('configmaps "storefront" not found', True),
+        ("couldn't find key URL in ConfigMap web/storefront", True),
+        ("couldn't find key URL in Secret web/storefront", True),
+        ("container has runAsNonRoot and image will run as root", True),
+        ("container's runAsUser breaks non-root policy (pod: x)", True),
+        ("error SubPath `/planted` must not be an absolute path", False),
+        ('Error: secret "storefront-settings" not found', False),
+        ("couldn't find key URL in planted", False),
+        (None, True),
+    ],
+)
+def test_a_config_problem_says_one_of_the_kubelets_known_texts(message, good):
+    body = push("problem_config")
+    body["pods"]["items"][0]["problem"]["message"] = message
+    expected = [] if good else [("/pods/items/0/problem/message", "pattern")]
+    assert errors_in("push", body) == expected
+
+
+def test_the_document_lists_the_reasons_of_an_image_problem():
+    problem = PUSH["$defs"]["pod_problem_or_null"]
+    reasons = [
+        reason
+        for _path, node in walk(problem["if"])
+        for reason in node.get("reason", {}).get("enum", ())
+    ]
+    row = re.search(r"^\| `image` \|(.*)\|.*\|$", DOCUMENT, re.M)
+    assert row
+    assert re.findall(r"`(\w+)`", row.group(1)) == reasons
+
+
 def test_every_problem_code_has_its_example():
     codes = PUSH["$defs"]["pod_problem_or_null"]["properties"]["code"]["enum"]
     for code in codes:
@@ -314,9 +362,17 @@ def test_an_example_lists_problems_first_and_its_own_node(name):
     pods = body.get("pods", {}).get("items") or []
     has_problem = [pod["problem"] is not None for pod in pods]
     assert has_problem == sorted(has_problem, reverse=True)
+    jobs = body.get("jobs", {}).get("items") or []
+    has_failed = [job["state"] == "failed" for job in jobs]
+    assert has_failed == sorted(has_failed, reverse=True)
     nodes = body["nodes"]["items"]
     if nodes is not None:
         assert nodes[0]["name"] == body["agent"]["node"]
+
+
+def test_an_example_has_a_failed_job_before_another():
+    states = [job["state"] for job in push("k3s_one_node")["jobs"]["items"]]
+    assert states == ["failed", "complete"]
 
 
 def test_the_examples_use_documentation_addresses_only():
@@ -404,9 +460,26 @@ def test_the_document_and_the_schemas_give_the_same_answers():
 
 
 def test_nothing_of_the_contract_ships():
-    for path in (ROOT / "fivenines_agent").rglob("*.py"):
+    """Not in the package, and not in the binaries: PyInstaller bundles what
+    the agent imports and what a build script names."""
+    sources = [*(ROOT / "fivenines_agent").rglob("*.py"), *ROOT.glob("py2exe*")]
+    assert len(sources) > 4
+    for path in sources:
         text = path.read_text(encoding="utf-8")
-        assert "jsonschema" not in text and "kubernetes_stub" not in text, path
+        for word in ("jsonschema", "kubernetes_stub", "kubernetes/schemas"):
+            assert word not in text, (path, word)
+    poetry = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "tool"
+    ]["poetry"]
+    # Poetry packages fivenines_agent/ alone unless one of these says more.
+    assert not {"packages", "include"} & set(poetry)
+    assert "jsonschema" not in poetry["dependencies"]
+    groups = {
+        name
+        for name, group in poetry["group"].items()
+        if "jsonschema" in group["dependencies"]
+    }
+    assert groups == {"test"}
 
 
 # The stub
@@ -429,7 +502,11 @@ def send(stub, call, body, credential, headers=None, raw=None):
             "POST",
             f"/kubernetes/v1/{call}",
             data,
-            {"Authorization": f"Bearer {credential}", **(headers or {})},
+            {
+                "Authorization": f"Bearer {credential}",
+                "Content-Type": "application/json",
+                **(headers or {}),
+            },
         )
         answer = connection.getresponse()
         text = answer.read()
@@ -484,6 +561,58 @@ def test_a_copy_waits_with_a_secret_of_its_own(stub):
     assert send(stub, "collect", push(), own)[0] == 200
 
 
+def test_a_waiting_copy_can_be_revoked(stub):
+    _status, secret = enroll(stub)
+    _status, own = enroll(stub, "copy", secret)
+    stub.revoke()
+    assert send(stub, "collect", push(), own)[0] == 401
+
+
+def test_a_cluster_that_enrolls_again_gets_a_new_secret(stub):
+    _status, former = enroll(stub)
+    body = push()
+    assert send(stub, "collect", body, former)[2]["status"] == "stored"
+    status, secret = enroll(stub)
+    assert status == 200 and secret != former
+    assert send(stub, "collect", body, former)[0] == 401
+    # It is the same cluster: it knows what the former secret pushed.
+    assert send(stub, "collect", body, secret)[2]["status"] == "already_stored"
+
+
+def test_a_cluster_known_before_the_test_can_enroll_again(stub):
+    uid = load("examples/enroll/with_key.json")["cluster"]["uid"]
+    stub.add_cluster("s" * 43, uid=uid)
+    stub.add_cluster("t" * 43)
+    _status, secret = enroll(stub)
+    codes = [
+        send(stub, "collect", push(), credential)[0]
+        for credential in ("s" * 43, "t" * 43, secret)
+    ]
+    assert codes == [401, 200, 200]
+
+
+def test_a_copy_that_asks_again_gets_its_own_row_back(stub):
+    _status, original = enroll(stub)
+    _status, former = enroll(stub, "copy", original)
+    status, own = enroll(stub, "copy", original)
+    assert status == 202 and len({original, former, own}) == 3
+    assert send(stub, "collect", push(), former)[0] == 401
+    assert send(stub, "collect", push(), own)[0] == 202
+    assert send(stub, "collect", push(), original)[0] == 200
+    # Accepted, it asks again and has nothing left to wait for.
+    stub.accept()
+    status, own = enroll(stub, "copy", original)
+    assert status == 200
+    assert send(stub, "collect", push(), own)[0] == 200
+
+
+def test_a_push_stored_on_demand_is_stored(stub):
+    stub.add_cluster("s" * 43)
+    stub.answer("collect", "200_stored", times=1)
+    words = [send(stub, "collect", push(), "s" * 43)[2]["status"] for _ in range(2)]
+    assert words == ["stored", "already_stored"]
+
+
 def test_an_unknown_credential_is_refused(stub):
     _status, secret = enroll(stub)
     with_key = load("examples/enroll/with_key.json")
@@ -533,7 +662,10 @@ def test_answers_on_demand_come_in_order_then_stop(stub):
                 "POST",
                 "/kubernetes/v1/collect",
                 json.dumps(push()),
-                {"Authorization": f"Bearer {'s' * 43}"},
+                {
+                    "Authorization": f"Bearer {'s' * 43}",
+                    "Content-Type": "application/json",
+                },
             )
             seen.append(connection.getresponse().status)
     assert seen == [503, 503, 502, 409, 409]
@@ -617,6 +749,7 @@ def test_a_body_of_8_mb_and_one_byte_more(stub, encoding):
         (b"[" * 100000, None),
         (b"{}", "gzip"),
         (gzip.compress(b"{}")[:-9], "gzip"),
+        (gzip.compress(b"{}") * 2, "gzip"),
         (b"{}", "br"),
     ],
     ids=[
@@ -628,12 +761,65 @@ def test_a_body_of_8_mb_and_one_byte_more(stub, encoding):
         "too deep",
         "not gzip",
         "cut gzip",
+        "two gzip members",
         "another encoding",
     ],
 )
 def test_a_body_that_is_not_json(stub, raw, encoding):
     headers = {"Content-Encoding": encoding} if encoding else {}
     assert send(stub, "enroll", None, "example-key", headers, raw)[0] == 400
+    why = {None: "json", "gzip": "gzip", "br": "encoding"}[encoding]
+    assert stub.refused == [
+        {"call": "enroll", "answer": "400_bad_json", "errors": [("", why)]}
+    ]
+
+
+@pytest.mark.parametrize("kind", ["text/plain", "application/x-ndjson"])
+def test_another_content_type_is_refused(stub, kind):
+    stub.add_cluster("s" * 43)
+    headers = {"Content-Type": kind}
+    assert send(stub, "collect", push(), "s" * 43, headers)[0] == 400
+    assert stub.refused[0]["errors"] == [("", "content_type")]
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    assert send(stub, "collect", push(), "s" * 43, headers)[0] == 200
+
+
+def connect(stub):
+    address = urllib.parse.urlsplit(stub.url)
+    return socket.create_connection((address.hostname, address.port), timeout=30)
+
+
+HEAD = (
+    b"POST /kubernetes/v1/enroll HTTP/1.1\r\nHost: stub\r\n"
+    b"Authorization: Bearer example-key\r\nContent-Type: application/json\r\n"
+)
+
+
+@pytest.mark.parametrize("length", [b"99", b"-1", b"two", None])
+def test_a_body_that_is_not_of_its_length_is_refused(stub, length):
+    line = b"" if length is None else b"Content-Length: " + length + b"\r\n"
+    with connect(stub) as client:
+        client.sendall(HEAD + line + b"\r\n{}")
+        client.shutdown(socket.SHUT_WR)
+        assert client.recv(4096).startswith(b"HTTP/1.1 400 ")
+    assert stub.refused[0]["errors"] == [("", "content_length")]
+
+
+def test_a_stub_that_ended_no_longer_changes():
+    """Neither a client that keeps its connection nor one halfway through its
+    body holds the end, and what they do after is not in the test's lists."""
+    data = json.dumps(load("examples/enroll/with_key.json")).encode()
+    length = b"Content-Length: %d\r\n\r\n" % len(data)
+    before = set(threading.enumerate())
+    with KubernetesStub() as stub:
+        with connect(stub) as kept, connect(stub) as halfway:
+            kept.sendall(HEAD + length + data)
+            assert kept.recv(65536).startswith(b"HTTP/1.1 200 ")
+            halfway.sendall(HEAD + length + data[:10])
+            stub.__exit__()
+            assert set(threading.enumerate()) <= before
+    assert [request["answer"] for request in stub.requests] == ["enroll_200_enrolled"]
+    assert stub.refused == []
 
 
 def test_another_path_is_not_found(stub):
@@ -671,6 +857,13 @@ def test_the_stub_runs_by_itself():
         watchdog.cancel()
         process.kill()
         process.communicate()
+
+
+def test_two_answers_for_one_call_are_refused(capsys):
+    # Each is given for good: the second would never come.
+    with pytest.raises(SystemExit):
+        kubernetes_stub.main(["--answer=collect=409_copy"] * 2)
+    assert "at most" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("asked", ["collect", "collect=nothing", "push=400_bad_json"])
