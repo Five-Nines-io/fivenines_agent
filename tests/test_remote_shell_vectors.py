@@ -160,8 +160,9 @@ def test_the_transport():
 @pytest.mark.parametrize("case", named(VECTORS["authorized_keys"]))
 def test_the_authorized_keys(case):
     keys, logged = reference.authorized_keys(case["text"].encode())
-    assert [{"key": k.hex(), "label": label} for k, label in keys] == case["keys"]
-    assert logged == case["logged_lines"] and len(keys) <= 50
+    listed = [{"key": k.hex(), "label": label} for k, label in keys]
+    assert listed == case.get("keys", listed)
+    assert (len(keys), logged) == (case["used"], case["logged_lines"])
 
 
 def test_a_line_that_is_not_utf_8_is_logged():

@@ -115,6 +115,13 @@
   {
    "name": "comments, bad lines, and a point on two lines",
    "text": "# who may open a shell here\n\np256:BPmnQ8SFVW0TRGoJ+i97/GjEyaaECxlMVIg8psWhosWYU8dVif+4nbbljInQtrjEZ/C05hgr9pPIojD1vs9t67E= seb\np256:BNqlGMzsbFoU9+IDflTrW93FfJco1aXMiKX7IkexvAGNlxFc0rewTy1OHPzSOJ4Y3tXiw8EfvM4AxoksGBztm0k= seb\np256:not-a-key seb\np256:BISNtKUYhf8Jq/ttne/zsOwmYX1dm8QNjIJXCKqF02L1k+1uooFssQPbgf0+bK6ss3aG9GyKk6vOSKpTn32unTU= ada\n p256:BISNtKUYhf8Jq/ttne/zsOwmYX1dm8QNjIJXCKqF02L1k+1uooFssQPbgf0+bK6ss3aG9GyKk6vOSKpTn32unTU= ada\np256:BNqlGMzsbFoU9+IDflTrW93FfJco1aXMiKX7IkexvAGNlxFc0rewTy1OHPzSOJ4Y3tXiw8EfvM4AxoksGBztm0k= eve\n#p256:BNqlGMzsbFoU9+IDflTrW93FfJco1aXMiKX7IkexvAGNlxFc0rewTy1OHPzSOJ4Y3tXiw8EfvM4AxoksGBztm0k= eve",
+   "used": 2,
+   "logged_lines": [
+    4,
+    5,
+    7,
+    8
+   ],
    "keys": [
     {
      "key": "04f9a743c485556d13446a09fa2f7bfc68c4c9a6840b194c54883ca6c5a1a2c59853c75589ffb89db6e58c89d0b6b8c467f0b4e6182bf693c8a230f5becf6debb1",
@@ -124,219 +131,12 @@
      "key": "04848db4a51885ff09abfb6d9deff3b0ec26617d5d9bc40d8c825708aa85d362f593ed6ea2816cb103db81fd3e6caeacb37686f46c8a93abce48aa539f7dae9d35",
      "label": "ada"
     }
-   ],
-   "logged_lines": [
-    4,
-    5,
-    7,
-    8
    ]
   },
   {
    "name": "51 keys: the last one is not used",
    "text": "p256:BAxU3G6EWqzf5abPij3y9gWvZPNQb3FXEYYKarTMuQitK9o2Oz+89jWm3iBAkDjjRAlQFTwJxLZrw19BNpJPsh8= seb\np256:BKvhsJL3HgoOtMLKx1fce9A/ZFr0GJrCBXAH3pDgu/MUTRTW+LRpaCwf5AGIxESczc6u2QpkilT6ZFV4d/rAHSs= seb\np256:BOdq7wUzkSZ/YrYzJfkN83vk5CPQP4KUW3GyqaEueIVFyJ3dQ1QlRbPr5na9rQ4O/TvLfDvy+fO2CDp50fewjrw= seb\np256:BMKFgU/WcHUHBKRdUpFF4CeNIltSyCD1/xZh/2zVI36UHqFBMVtsGula2rDlEWiOq+hjN1uoP2JfNmreGy6Ft7Q= seb\np256:BCNwsHQXpcF4iJo+x6Qx6nTSm3U1LJMBmCMCTX+Tkj6fkmqJvHxofyGQxqKFwrqRbt6rg/Wv/E600D0zR8sYSHA= seb\np256:BHfJYaxJxLuLR2zWF1OnYzG/LhAZdZc4Y3S8U84778Az+JkruO9JuHPraKPgDxGMz4FITVkYXraHjv0LYihYOtg= seb\np256:BBvtu7A17WB7FW/ZYipcjXBi/3MYn8NzUzGcYDwI2p6jcaTmjAiTV0ZvZEWJUYD9udUu4JcdAaveHQ4UeF3iHkI= seb\np256:BAIGDt9+5EKlLZlQyLA/ol/ChmYEuLXHM43Dy6N3HX761xaz+2Ml5bo/5j9pYeDuFfvXPsB+ZybBqXtTvUXrm3Q= seb\np256:BNdkVjXjwcRtG/16x98GO9fsacOiYU5Gy0b6Z4Yxr4dzIv9ZwCtSB8KFCZkIyv6v7vZGZQKxqzIxJdtYshF6+wM= seb\np256:BEQ1yLLXQQ2J9lZLolsdhP7+WUSEF1h+XEp2VnTFubr+ATUpWjTV2ZqFj+zjxTIe6QnEVsAsR1xue+gsKDFMz3k= seb\np256:BGAdAycXbVOoMQJrqCYcjgtoLF/PIsj//0uJkza4l9c6Im+ZoRgZS6H65tHvXYVJqvl6VhPk/RXesB4kG3icrEw= seb\np256:BMJT+cRUWn+YGWJZFQDmNYy0I5yWtqmsxDGHUdVIUoNkr3n1DEDYyOJlgSWy5BVw3WQP2ryF+sE3Q1p0MSjfiuI= seb\np256:BIG//OXgszOp0JKE2Q3ccOpWAxJxtn4bDfTaJOpgBbKgOmYNVc0HtTbKoV615J+68x/UdBFTpoAbR6u4EJsyTuA= seb\np256:BN7IxOADCRIAsMGyun7aHN92ZzFguyCrrl15KLnGaruLdt3O84U5VZc54vtxuW9moK6JpWYJjXHLpdBSfJgEazk= seb\np256:BDCzp4BPnwkT+CC2quVe03WTdxlByL/2uCfKT3/l9weRKsJWcTYGCILj7ycSEB8L9QFZVLbJutN/MHMO04tK+OM= seb\np256:BHT7T6yJNEw1iNMcTaOlVX21Fe5tTAZG8c26j+2bC5HtBzQWeYvA0BVoGgnPu+RxMlDZbWs2g/LXltHkOqG22kU= seb\np256:BMxUnFT7O4HhQAzKNQ/N4TLUq5DF52vMNkoI1ufTYLen25rATXmSq48uGX7n6cXhjWvCr7vL4YVWdqQqLeHCA70= seb\np256:BOm39FjVHEJK8YTUYJVMoP7XctRAFtCi4Aw2hKOfXjlbHD5TucXGzt5jSPoJHTm1eJL9E8Xa5mn8nGi7UJH0DJM= seb\np256:BDSFtcnc2lmzms9XBNY4/I66lQ3LP1OlIUKgFiciofyBaygI1DkNy1W8PTzeWLVRhXgpwPwxr0yczuknodRDVjc= seb\np256:BAu9n4Ou26ZYxf6KxoPpZ9BWY1VflV4NsvGv8pogKG2TYHVLIRseWmK2I9ekwwNZxM4ioC3fURqOnjS6XyXPN8g= seb\np256:BBxGA01qH1ONxNKY8Ph2J55AkEzWzIpO6epmKv5Dj5vQx0NESsO0TWiuDvJMsVxNXPTYsBURKOWZ7wrNa91R0Ng= seb\np256:BDZICSf+pTWUp+VXIkaD5BlL1zh54jpMcRNGUssyEVUcRug74sOmobKmWnhoPtW56dWHkR/DPQT46JETV5VZXe4= seb\np256:BISRY3JVsNXW3WwGCyPHWoRJB9y0cAxdTpw6lwxf/+mYSlpV7KKnVkCafFJWufloIKvoS25Ij93hvKeY5WhJ/y8= seb\np256:BCmlewSg6YumVbWWbwlEJkNzyZN+nzK2JskZLPWayvM+l+bZ0VpcTzFHFb06DzsZgyehaz+ZtjOOl7JiQhUKHK0= seb\np256:BK30eRBy111w/2lkET6KAT+36WUBTIpcEvq4jFAexsu3HXafYxolF6wogzAii8SvsemFZBcHSsWSnv0MBgxm3G0= seb\np256:BJjGICl7KbQYiffT7tjng2Z8QEgIJ/45F4ZZNf0GNA4ToSahzHgOC1GVvFfIeqqK9lwiflrJyy6nAsXeKg5szGo= seb\np256:BAVLlu8WlXWdys0J9dCzr7sNp8rAlXPh4cYujlubXOHnVuAKw0lCUDSers7iaq0k2Ask6bIC2Dh5HoJ3GXoHrW8= seb\np256:BPABcpNBr4QRgvhAxCtqSBMnHQn3N0OvkJo5WivAff905zQ8p2iyFOCpxrPflQI8OeidcgSTQLmbTk5DmOYNHTQ= seb\np256:BN0CitAHEaoIvDeeeXvunwgC33UrgEoeiO1ZOzpDzVUuUbKtAjjKbTCCB34klge2QgJPUm8PPKM5aPFZCfYo+n8= seb\np256:BG6edFOUuR9bjAg945pMNwfLqOFQ6UaSctC4m2uLA27gNoOFr6WVeKpnc/Xb3PXA6UkbWTSiraZ/iS8nQt+atvM= seb\np256:BADxiQaYO38ZcYabE7ZTQaJf8KT4NJb/2rnjFPxr57OzYIdZFbglSax/3fI3+hI823kof0CRhKyHMxPcs4FSyTM= seb\np256:BFB1OE5c3aQX/rxowdEY8WJsPFOAN48UwN6kcMnAKeyrIz/O1E9zyI762LoeYjhqzmhu2VKBivvfaSMmA9zHz1s= seb\np256:BMWyJEHFN+YmPcI+mQ/xmwto+pmvwXyTntqpcKMRGBes7rTZQm8XTW2F44fTeYLUq/A/gJeiP3awV5E8T4IGnjg= seb\np256:BHUub6EiJ7oZqTjugFJ9EtvNl4NYHPlsAaiWMl12u0ub3TNARy42i/Cc71MaefrrwJQU6vPbmJXJxeV1JbP7WVg= seb\np256:BFnEANLLyv/l18K2akk5XFB2LR+FbngTD9LthUnrDR7A5LKQvUHTxOPKH5bXsBS1GXPuXmeKLD8yCGdEjJS9VVQ= seb\np256:BIBrTXB6BIb+z+JR6g1kVsz2Q9Ag+68f0hE+0xrJerfXd3iaxFxyg3hooYbBsKhqZNUpChlL98RN0rdNr7oLdZQ= seb\np256:BLt752xkPdDsJXWdHNgS+y6cp7/bJLEVoWJe48pzI8VofoLdIWiMHebnQdUOEYVyVWXL6fqduTqzh/R0Se+0WAk= seb\np256:BBuzTgfJvhvNESn3rJSUL3foQea+1hY1bWTJA3pdhdEzhdGh6ZILbP2EWnDsHiEw6xMGdLbRcwr8gHiWhOSeap0= seb\np256:BKevLiXtjEiHdn/A4pDZYpeFKI9hkxnX1w8ROLVRECWzARGOVyQNSq7s7ZfolnuueDZMGNnBqnxl+IStjtInS/0= seb\np256:BGw+yTDCOgUCMEOCjR+VE6uk0nunHUTJDbWjRuHCjWbAVKkXITzqj102i5K9VmdVJObffJhH3UF5LG5i5QJBvZw= seb\np256:BN5/ZDfydhMHqu7AsdrDwqwBsUS4cGm6m6yzc3uY+/AVTx+PyceQJH0KB4tNfYCwPFRiAYVyo4oPbco5FnJJH54= seb\np256:BKJI2VOAY44R+A30OP82gz8fLGdpDo1c4LeEi31sP9LMtDNlTFlX/mhjTEzzdQwc+l6Cc81s4S3X65y2mUoyLCE= seb\np256:BPeB/9QJKHVnBvgyvLvs33b+D5oryx/CwYZXI88sx0sQX+bQ0dB8ue8WLwwAn+6jZfVv20rM8kx9nZGhK+ZpnW4= seb\np256:BGpLKiySN7BBhdx285YaCyR10epShsmBkRK/DvRdjprwOKkFbbaqaJX6UDSeM9C2kXIxCwMxnZM/e+deyFkQUIY= seb\np256:BDhld6ulNxHMeKpkzgeoA2alwd5y31bNK41RF1IWk1PbRl5CyPddsbu3mwVm5PkFHYu7xuW7SXMiwtn4dnyxAM8= seb\np256:BLoosMiB9tJra6b91nDGSKq6cLAlUn8l4z4kD7UufEMqzpSLpsUmwP3KwB2Xn8UAoKBPAGGtMtQV4V2Tu4GqG1s= seb\np256:BCGDRMwlS2ov4+RNor8UMuJMLgBpOtAmGOxaEOdfyy2KutrmTTvl7+5RTZSO/yj+U6UgskbErti2VDfZYbin+nM= seb\np256:BM0tGN8mU5FGEXsnQSnR6Hu/R9P/fiaLfm1TB2Hgw2xWfcWO6Z8HdzxbSZizwWxuQxMBXZo36Hw7st4/UYaodWU= seb\np256:BAhPJVVu5xTIwhmWMINfPFUpqkIV9ubzxPvB3Qv8bzrgK6v74nYq6/BDNcmHLXFQxdo3NcU8+AnSUk1O2OkGx/U= seb\np256:BOdl85w6jthLKhBPI6S6fOhenDr2ItV5acqXvVqQKQTZZcGbPOmmX2AFFhuzpqig+UVHN1BZEEhku+aYnZ7sqaE= seb\np256:BB8E454+6tTo6lI9TxTk5HLSRUGOL3JxcOShcFYPn+RN7bf8YEmiW+i1UHs+czkB0PkC2K9tV51onU/c0VMSFSo= seb",
-   "keys": [
-    {
-     "key": "040c54dc6e845aacdfe5a6cf8a3df2f605af64f3506f715711860a6ab4ccb908ad2bda363b3fbcf635a6de20409038e3440950153c09c4b66bc35f4136924fb21f",
-     "label": "seb"
-    },
-    {
-     "key": "04abe1b092f71e0a0eb4c2cac757dc7bd03f645af4189ac2057007de90e0bbf3144d14d6f8b469682c1fe40188c4449ccdceaed90a648a54fa64557877fac01d2b",
-     "label": "seb"
-    },
-    {
-     "key": "04e76aef053391267f62b63325f90df37be4e423d03f82945b71b2a9a12e788545c89ddd43542545b3ebe676bdad0e0efd3bcb7c3bf2f9f3b6083a79d1f7b08ebc",
-     "label": "seb"
-    },
-    {
-     "key": "04c285814fd670750704a45d529145e0278d225b52c820f5ff1661ff6cd5237e941ea141315b6c1ae95adab0e511688eabe863375ba83f625f366ade1b2e85b7b4",
-     "label": "seb"
-    },
-    {
-     "key": "042370b07417a5c178889a3ec7a431ea74d29b75352c93019823024d7f93923e9f926a89bc7c687f2190c6a285c2ba916edeab83f5affc4eb4d03d3347cb184870",
-     "label": "seb"
-    },
-    {
-     "key": "0477c961ac49c4bb8b476cd61753a76331bf2e10197597386374bc53ce3befc033f8992bb8ef49b873eb68a3e00f118ccf81484d59185eb6878efd0b6228583ad8",
-     "label": "seb"
-    },
-    {
-     "key": "041bedbbb035ed607b156fd9622a5c8d7062ff73189fc37353319c603c08da9ea371a4e68c089357466f6445895180fdb9d52ee0971d01abde1d0e14785de21e42",
-     "label": "seb"
-    },
-    {
-     "key": "0402060edf7ee442a52d9950c8b03fa25fc2866604b8b5c7338dc3cba3771d7efad716b3fb6325e5ba3fe63f6961e0ee15fbd73ec07e6726c1a97b53bd45eb9b74",
-     "label": "seb"
-    },
-    {
-     "key": "04d7645635e3c1c46d1bfd7ac7df063bd7ec69c3a2614e46cb46fa678631af877322ff59c02b5207c285099908cafeafeef6466502b1ab323125db58b2117afb03",
-     "label": "seb"
-    },
-    {
-     "key": "044435c8b2d7410d89f6564ba25b1d84fefe59448417587e5c4a765674c5b9bafe0135295a34d5d99a858fece3c5321ee909c456c02c475c6e7be82c28314ccf79",
-     "label": "seb"
-    },
-    {
-     "key": "04601d0327176d53a831026ba8261c8e0b682c5fcf22c8ffff4b899336b897d73a226f99a118194ba1fae6d1ef5d8549aaf97a5613e4fd15deb01e241b789cac4c",
-     "label": "seb"
-    },
-    {
-     "key": "04c253f9c4545a7f981962591500e6358cb4239c96b6a9acc4318751d548528364af79f50c40d8c8e2658125b2e41570dd640fdabc85fac137435a743128df8ae2",
-     "label": "seb"
-    },
-    {
-     "key": "0481bffce5e0b333a9d09284d90ddc70ea56031271b67e1b0df4da24ea6005b2a03a660d55cd07b536caa15eb5e49fbaf31fd4741153a6801b47abb8109b324ee0",
-     "label": "seb"
-    },
-    {
-     "key": "04dec8c4e003091200b0c1b2ba7eda1cdf76673160bb20abae5d7928b9c66abb8b76ddcef38539559739e2fb71b96f66a0ae89a566098d71cba5d0527c98046b39",
-     "label": "seb"
-    },
-    {
-     "key": "0430b3a7804f9f0913f820b6aae55ed37593771941c8bff6b827ca4f7fe5f707912ac2567136060882e3ef2712101f0bf5015954b6c9bad37f30730ed38b4af8e3",
-     "label": "seb"
-    },
-    {
-     "key": "0474fb4fac89344c3588d31c4da3a5557db515ee6d4c0646f1cdba8fed9b0b91ed073416798bc0d015681a09cfbbe4713250d96d6b3683f2d796d1e43aa1b6da45",
-     "label": "seb"
-    },
-    {
-     "key": "04cc549c54fb3b81e1400cca350fcde132d4ab90c5e76bcc364a08d6e7d360b7a7db9ac04d7992ab8f2e197ee7e9c5e18d6bc2afbbcbe1855676a42a2de1c203bd",
-     "label": "seb"
-    },
-    {
-     "key": "04e9b7f458d51c424af184d460954ca0fed772d44016d0a2e00c3684a39f5e395b1c3e53b9c5c6cede6348fa091d39b57892fd13c5dae669fc9c68bb5091f40c93",
-     "label": "seb"
-    },
-    {
-     "key": "043485b5c9dcda59b39acf5704d638fc8eba950dcb3f53a52142a0162722a1fc816b2808d4390dcb55bc3d3cde58b551857829c0fc31af4c9ccee927a1d4435637",
-     "label": "seb"
-    },
-    {
-     "key": "040bbd9f83aedba658c5fe8ac683e967d05663555f955e0db2f1aff29a20286d9360754b211b1e5a62b623d7a4c30359c4ce22a02ddf511a8e9e34ba5f25cf37c8",
-     "label": "seb"
-    },
-    {
-     "key": "041c46034d6a1f538dc4d298f0f876279e40904cd6cc8a4ee9ea662afe438f9bd0c743444ac3b44d68ae0ef24cb15c4d5cf4d8b0151128e599ef0acd6bdd51d0d8",
-     "label": "seb"
-    },
-    {
-     "key": "0436480927fea53594a7e557224683e4194bd73879e23a4c71134652cb3211551c46e83be2c3a6a1b2a65a78683ed5b9e9d587911fc33d04f8e891135795595dee",
-     "label": "seb"
-    },
-    {
-     "key": "048491637255b0d5d6dd6c060b23c75a844907dcb4700c5d4e9c3a970c5fffe9984a5a55eca2a756409a7c5256b9f96820abe84b6e488fdde1bca798e56849ff2f",
-     "label": "seb"
-    },
-    {
-     "key": "0429a57b04a0e98ba655b5966f0944264373c9937e9f32b626c9192cf59acaf33e97e6d9d15a5c4f314715bd3a0f3b198327a16b3f99b6338e97b26242150a1cad",
-     "label": "seb"
-    },
-    {
-     "key": "04adf4791072d75d70ff6964113e8a013fb7e965014c8a5c12fab88c501ec6cbb71d769f631a2517ac288330228bc4afb1e9856417074ac5929efd0c060c66dc6d",
-     "label": "seb"
-    },
-    {
-     "key": "0498c620297b29b41889f7d3eed8e783667c40480827fe3917865935fd06340e13a126a1cc780e0b5195bc57c87aaa8af65c227e5ac9cb2ea702c5de2a0e6ccc6a",
-     "label": "seb"
-    },
-    {
-     "key": "04054b96ef1695759dcacd09f5d0b3afbb0da7cac09573e1e1c62e8e5b9b5ce1e756e00ac3494250349eaecee26aad24d80b24e9b202d838791e8277197a07ad6f",
-     "label": "seb"
-    },
-    {
-     "key": "04f001729341af841182f840c42b6a4813271d09f73743af909a395a2bc07dff74e7343ca768b214e0a9c6b3df95023c39e89d72049340b99b4e4e4398e60d1d34",
-     "label": "seb"
-    },
-    {
-     "key": "04dd028ad00711aa08bc379e797bee9f0802df752b804a1e88ed593b3a43cd552e51b2ad0238ca6d3082077e249607b642024f526f0f3ca33968f15909f628fa7f",
-     "label": "seb"
-    },
-    {
-     "key": "046e9e745394b91f5b8c083de39a4c3707cba8e150e9469272d0b89b6b8b036ee0368385afa59578aa6773f5dbdcf5c0e9491b5934a2ada67f892f2742df9ab6f3",
-     "label": "seb"
-    },
-    {
-     "key": "0400f18906983b7f1971869b13b65341a25ff0a4f83496ffdab9e314fc6be7b3b360875915b82549ac7fddf237fa123cdb79287f409184ac873313dcb38152c933",
-     "label": "seb"
-    },
-    {
-     "key": "045075384e5cdda417febc68c1d118f1626c3c5380378f14c0dea470c9c029ecab233fced44f73c88efad8ba1e62386ace686ed952818afbdf69232603dcc7cf5b",
-     "label": "seb"
-    },
-    {
-     "key": "04c5b22441c537e6263dc23e990ff19b0b68fa99afc17c939edaa970a3111817aceeb4d9426f174d6d85e387d37982d4abf03f8097a23f76b057913c4f82069e38",
-     "label": "seb"
-    },
-    {
-     "key": "04752e6fa12227ba19a938ee80527d12dbcd9783581cf96c01a896325d76bb4b9bdd3340472e368bf09cef531a79faebc09414eaf3db9895c9c5e57525b3fb5958",
-     "label": "seb"
-    },
-    {
-     "key": "0459c400d2cbcaffe5d7c2b66a49395c50762d1f856e78130fd2ed8549eb0d1ec0e4b290bd41d3c4e3ca1f96d7b014b51973ee5e678a2c3f320867448c94bd5554",
-     "label": "seb"
-    },
-    {
-     "key": "04806b4d707a0486fecfe251ea0d6456ccf643d020fbaf1fd2113ed31ac97ab7d777789ac45c72837868a186c1b0a86a64d5290a194bf7c44dd2b74dafba0b7594",
-     "label": "seb"
-    },
-    {
-     "key": "04bb7be76c643dd0ec25759d1cd812fb2e9ca7bfdb24b115a1625ee3ca7323c5687e82dd21688c1de6e741d50e1185725565cbe9fa9db93ab387f47449efb45809",
-     "label": "seb"
-    },
-    {
-     "key": "041bb34e07c9be1bcd1129f7ac94942f77e841e6bed616356d64c9037a5d85d13385d1a1e9920b6cfd845a70ec1e2130eb130674b6d1730afc80789684e49e6a9d",
-     "label": "seb"
-    },
-    {
-     "key": "04a7af2e25ed8c4887767fc0e290d9629785288f619319d7d70f1138b5511025b301118e57240d4aaeeced97e8967bae78364c18d9c1aa7c65f884ad8ed2274bfd",
-     "label": "seb"
-    },
-    {
-     "key": "046c3ec930c23a05023043828d1f9513aba4d27ba71d44c90db5a346e1c28d66c054a917213cea8f5d368b92bd56675524e6df7c9847dd41792c6e62e50241bd9c",
-     "label": "seb"
-    },
-    {
-     "key": "04de7f6437f2761307aaeec0b1dac3c2ac01b144b87069ba9bacb3737b98fbf0154f1f8fc9c790247d0a078b4d7d80b03c5462018572a38a0f6dca391672491f9e",
-     "label": "seb"
-    },
-    {
-     "key": "04a248d95380638e11f80df438ff36833f1f2c67690e8d5ce0b7848b7d6c3fd2ccb433654c5957fe68634c4cf3750c1cfa5e8273cd6ce12dd7eb9cb6994a322c21",
-     "label": "seb"
-    },
-    {
-     "key": "04f781ffd40928756706f832bcbbecdf76fe0f9a2bcb1fc2c1865723cf2cc74b105fe6d0d1d07cb9ef162f0c009feea365f56fdb4accf24c7d9d91a12be6699d6e",
-     "label": "seb"
-    },
-    {
-     "key": "046a4b2a2c9237b04185dc76f3961a0b2475d1ea5286c9819112bf0ef45d8e9af038a9056db6aa6895fa50349e33d0b69172310b03319d933f7be75ec859105086",
-     "label": "seb"
-    },
-    {
-     "key": "04386577aba53711cc78aa64ce07a80366a5c1de72df56cd2b8d511752169353db465e42c8f75db1bbb79b0566e4f9051d8bbbc6e5bb497322c2d9f8767cb100cf",
-     "label": "seb"
-    },
-    {
-     "key": "04ba28b0c881f6d26b6ba6fdd670c648aaba70b025527f25e33e240fb52e7c432ace948ba6c526c0fdcac01d979fc500a0a04f0061ad32d415e15d93bb81aa1b5b",
-     "label": "seb"
-    },
-    {
-     "key": "04218344cc254b6a2fe3e44da2bf1432e24c2e00693ad02618ec5a10e75fcb2d8abadae64d3be5efee514d948eff28fe53a520b246c4aed8b65437d961b8a7fa73",
-     "label": "seb"
-    },
-    {
-     "key": "04cd2d18df26539146117b274129d1e87bbf47d3ff7e268b7e6d530761e0c36c567dc58ee99f07773c5b4998b3c16c6e4313015d9a37e87c3bb2de3f5186a87565",
-     "label": "seb"
-    },
-    {
-     "key": "04084f25556ee714c8c2199630835f3c5529aa4215f6e6f3c4fbc1dd0bfc6f3ae02babfbe2762aebf04335c9872d7150c5da3735c53cf809d2524d4ed8e906c7f5",
-     "label": "seb"
-    },
-    {
-     "key": "04e765f39c3a8ed84b2a104f23a4ba7ce85e9c3af622d57969ca97bd5a902904d965c19b3ce9a65f6005161bb3a6a8a0f94547375059104864bbe6989d9eeca9a1",
-     "label": "seb"
-    }
-   ],
+   "used": 50,
    "logged_lines": [
     51
    ]

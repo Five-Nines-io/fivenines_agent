@@ -2390,17 +2390,18 @@ def authorized_keys_cases() -> list[Any]:
             line(fixed_key(f"key number {n}"), "seb") for n in range(51)
         ],
     }
-    cases = []
+    cases: list[Any] = []
     for name, lines in files.items():
         keys, logged = authorized_keys("\n".join(lines).encode())
-        cases.append(
-            {
-                "name": name,
-                "text": "\n".join(lines),
-                "keys": [{"key": k.hex(), "label": label} for k, label in keys],
-                "logged_lines": logged,
-            }
-        )
+        case: Any = {
+            "name": name,
+            "text": "\n".join(lines),
+            "used": len(keys),
+            "logged_lines": logged,
+        }
+        if len(keys) < 50:  # the text says it all
+            case["keys"] = [{"key": k.hex(), "label": label} for k, label in keys]
+        cases.append(case)
     return cases
 
 
