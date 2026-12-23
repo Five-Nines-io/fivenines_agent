@@ -29,7 +29,9 @@ reason named.
 - **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an
   integer as one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1`
   and `true` are not integers, and a member named twice, at any depth, is a fault. The page reads with the
-  browser's `JSON.parse`, which sees neither; what it reads, the hello, was signed by the machine.
+  browser's `JSON.parse`, which takes `60.0` for an integer and the last of two members; what it reads, the
+  hello, was signed by the machine. It decodes the bytes so that a wrong one, or a byte order mark, is refused
+  (`new TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`).
 - **The labels.** Everything signed or hashed starts with one, so that a signature made for one use never
   passes for another. Each ends with a zero byte, and none is the beginning of another:
 
@@ -52,7 +54,9 @@ reason named.
   or a digit. The machine puts a host name in lower case by itself.
 - A **session** is a UUID in lower case.
 - A line of the machine's `authorized_keys` is `p256:<point, base64 with its padding> <label>`, with one
-  space, and nothing before or after.
+  space, and nothing before or after. An empty line, or one that starts with `#`, is ignored. Any other line that is
+  not of this form is ignored and logged. **The same point on two lines: neither is used**, and both are logged. The
+  first 50 keys are used, the lines after them logged. The commands that write the file never leave it so.
 - The **fingerprint** of a key, a machine's or a passkey's, is `base64url(SHA-256(point))`, 43 characters.
   Nothing else is hashed.
 
@@ -92,8 +96,12 @@ of its own. That server cannot open it.
 | `21` | recording end | machine | whole size of the sealed file, u64. Why it ended, 1 byte | 10 |
 | `22` | stored | server | how many bytes of the sealed file it holds for good, u64 | 9 |
 
-A session is: the hello, the request, then frames and acks. A refusal takes the place of the hello, or
-follows the request; the connection then ends.
+A session is: the hello, the request, then frames and acks. A refusal takes the place of the hello, or is the
+answer to the request in place of the machine's first frame; the connection then ends.
+
+**Anything else is a fault, and a fault ends the session**, for both ends: a type that is not in the table or
+that does not come from that side, a size that is not in the table, a message out of its turn, a refusal once a
+frame was sent. Nothing is skipped.
 
 **The refusal is not signed**, and the servers between can make one up. It explains, no more: the page
 shows what it knows of the word, and never opens, retries or remembers anything because of it.
@@ -120,10 +128,10 @@ the bytes as they are sent.
 | `max_minutes` | the longest session, 1 to 1,440 |
 | `idle_minutes` | how long without a person before it ends, 1 to 1,440 |
 
-With 50 accounts and the longest names it takes 5,856 bytes.
+With 50 accounts and the longest names it takes less than 6,000 bytes.
 
-The page looks in this order, and stops with the first word that applies: `size`; `form` (strict JSON,
-every member there, of its type and within its limits); `version` (`v` under 1, seen before the other
+The page looks in this order, and stops with the first word that applies: `size`, or another type; `form`
+(strict JSON, every member there, of its type and within its limits); `version` (`v` under 1, seen before the other
 members); `key` (`identity` or `once_key` is not a point); `signature`; `session` (not the one the page
 opened). A member it does not know is ignored. A later version keeps all of these members, and their meaning.
 
@@ -166,7 +174,8 @@ The page asks the passkey for an assertion with
 with user verification required, and no extension. The bytes hashed are the bytes sent.
 
 **The machine checks, in this order**, and answers with the first word that applies. The keys are those
-of its `authorized_keys`. The site (`rpId` and origin) is in its own settings, never in what it receives.
+of its `authorized_keys`, **read when the request arrives**, not before: a key taken out after the hello opens
+nothing. The site (`rpId` and origin) is in its own settings, never in what it receives.
 
 | Word | When |
 |---|---|
@@ -194,7 +203,8 @@ for one hello only. **A hello takes one request**: whatever the answer, its nonc
 are never used again.
 
 **The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
-request: `timeout` (none came in 120 seconds), `account`, `busy`, `recording`, `error`. A page that does not
+request: `timeout` (none came in 120 seconds), `account`, `busy`, `error`. A recording that cannot start is
+`close` 9, since the machine's first frame leaves before it. A page that does not
 know a word says "refused", with the word.
 
 ## 6. The keys of the session
@@ -233,9 +243,11 @@ the zeros and their number.
 | `82` | keepalive | machine | u32, u32: the seconds left before the idle close, and before the time limit. Every 10 seconds |
 | `83` | close | machine | 1 byte, why (below) |
 
-- **The start.** The machine's first frame is a keepalive, sent as soon as it accepts the request. The
-  page's first frame is a resize, then it answers the keepalive. The machine starts the terminal at that
-  size once the page's `alive` is there: it proves that the page has the keys.
+- **The start**, in this order. The machine accepts the request and sends a keepalive, its first frame. The page
+  sends nothing, and takes no typing, before it has opened it. Then it sends a resize, its first frame, and the
+  `alive` that answers the keepalive, then what it likes. The machine starts the terminal, at that size, when it
+  has opened that `alive`: it proves that the page has the keys. Typing that the machine reads before the terminal
+  is there is kept, and given to it in order.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
@@ -244,26 +256,33 @@ the zeros and their number.
   that it ended.
 - **The 180 seconds.** The machine ends the session 180 seconds after it **sent** the newest keepalive that was
   answered; before any answer, after it sent the first one. Sent means sealed, whether a connection was there
-  or not. A frame of the page read after that is not used. So a drop, a silence and a delay have one limit,
-  and nothing a person typed can be kept and used later than that. The time since the last frame *received*
-  would not do: old frames let through one by one would keep it going.
+  or not. **It looks at the time before it uses a frame of the page**: at 180 seconds or later the frame is not used,
+  whatever it is, an `alive` included. So a drop, a silence and a delay have one limit. The time since the last
+  frame *received* would not do: old frames let through one by one would keep it going.
+- **What a person typed is used within 240 seconds, or never**: at most 60 in the page, waiting for the window
+  (section 8), and 180 on the way.
 - **When the page gives up.** It stops trying, forgets its keys and says that the session was cut 180 seconds
   after the last keepalive it opened arrived, or after it sent the request when none came. That keepalive was
   sent before it arrived, so the machine has ended by then.
+- **The clocks.** The machine counts the time it was suspended: on Linux `CLOCK_BOOTTIME`, not `CLOCK_MONOTONIC`.
+  The page counts these 180 seconds, and the 60 of section 8, on two clocks, one that never jumps
+  (`performance.now()`) and the time of day, and takes the longer: a browser may stop the first in its sleep.
 - The number in an `alive` is one that the machine sent, and never goes back up: anything else is a fault. The
   same number again is allowed. If two keepalives carried it, the older one counts.
-- **A late display.** A keepalive that arrives at `t` with `n` seconds left puts the end at `t + n`. The page keeps
-  the earliest end it was given. When a keepalive puts it more than 30 seconds later, what the page shows is
-  that late, and it says so. `t` is read from a clock that never jumps (`performance.now()`), not from the time
-  of day. When several arrive at once, after a drop, each is answered, in order, and the newest one counts for
-  what is shown.
+- **A late display.** The time limit runs from the moment the machine accepts the request, so it is never later than
+  when the page sent the request, plus `max_minutes`, plus the time a message takes. That is the first end the page
+  knows. A keepalive that arrives at `t` with `n` seconds before the time limit puts the end at `t + n`, and the page
+  keeps the earliest. When a keepalive puts it more than 30 seconds after the earliest, what the page shows is that
+  late, and it says so. `t` is read from the clock that never jumps, not from the time of day. When several arrive at
+  once, after a drop, each is answered, in order, and the newest one counts for what is shown.
 - **Any fault ends the session**: a frame that does not open, an unknown kind or one of the other side, a
   body outside its limits, padding that is not as above, a first frame that is not the one named, a frame
   after a `close`. Nothing is skipped.
 
 Why it ended: 0 unknown, 1 the shell exited, 2 the person closed it, 3 the time limit, 4 idle, 5 nothing
 from the page, 6 the recording is full, 7 the shell was turned off on the machine, 8 the key was removed,
-9 the recording could not be stored, 10 ended by the server, 11 the machine is stopping, 12 an error.
+9 the recording could not be stored, 10 ended by the server, 11 the machine is stopping, 12 an error. A number the
+page does not know is no fault: it says that the session ended.
 
 ## 8. The transport
 
@@ -271,13 +290,18 @@ It brings the frames across a connection that drops. It knows nothing of what is
 
 - Each direction numbers its frames from 1. `ack` N says "I hold all of yours up to N"; 0 is none.
 - A frame is kept until it is acknowledged. The next number is taken; one already held is ignored; any
-  other ends the session. So does an `ack` of a frame never sent, or lower than the last one.
+  other, 0 included, ends the session. So does an `ack` of a frame never sent, or lower than the last one.
 - **After a drop**, the first message of each side is its `ack`. Each reads the other's, forgets up to
-  there, and sends the rest again, the same bytes under the same numbers. Anything before that `ack` ends
-  the session.
-- Not acknowledged at most: 256 KB from the machine, 64 KB from the page (whole messages). A frame that
-  would pass it waits, except `keepalive`, `alive` and `close`. **It waits before it is sealed**, so a keepalive
-  never stands behind more than a window, and a slow link can drain it in the 180 seconds.
+  there, and sends the rest again, the same bytes under the same numbers. A frame made before the other's `ack` is
+  read is kept, and leaves with the rest. Anything read before that `ack` ends the session. It is the same when the
+  page has no frame yet: the connection dropped between its request and the machine's first frame.
+- **The window**: not acknowledged at most, 262,144 bytes from the machine, 65,536 from the page. Every frame
+  counts, whole messages. One that would pass it waits, and what comes after it waits behind it, in order, except
+  `keepalive`, `alive` and `close`, which count and never wait. **It waits before it is sealed**, so a keepalive never
+  stands behind more than a window, and a slow link can drain it in the 180 seconds.
+- **In the page, a frame waits 60 seconds at most.** At 60 the page throws away all that waits, sends `close`, and
+  says that the session was cut. It looks at the time before it uses an `ack`: one that comes at 60 seconds or
+  later frees nothing.
 - An `ack` should leave within 50 ms of a frame, and at once when half of the other's window is held. This is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
   the other side wait, and never ends a session. The page acknowledges output once it is drawn.
@@ -308,16 +332,27 @@ millisecond from the start of the session, then subtracted, so that the errors d
 An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
 the label `recording-end`**. Without the second label, a file cut right after a signature would look whole.
 
-A reader, given the machine's key **from elsewhere** than the file, and the session it asked for, compares
-them with the first line, then checks every signature:
+A reader is given three things: the file, the session it asked for, and the machine's fingerprint **from elsewhere**
+than the file. Without the fingerprint it can still read, but the file alone does not say who made it. It answers:
 
-- `whole`: every signature is good, and the last line is the one that ends it.
-- `cut`: every signature is good, and the end is missing. What follows the last signature is not proven.
-  The beginning of a good file, even an empty one, is always `cut`.
-- `changed`: a signature is wrong, a line is not JSON, the first line is not as above, or something follows
-  the end. Nothing in it is proven.
+- `whole`: every line is good, every signature is good, and the last line is the one that ends it.
+- `unchecked`: the same, but the reader was given no fingerprint. It shows the one of the first line, says that
+  it was not checked, and **never says `whole`**.
+- `cut`: what is there is good, and the end is missing. The beginning of a good file, even an empty one, is
+  always `cut`.
+- `changed`: anything else.
 
-A last line without its line feed is a line cut short, and is not read.
+The first line is good when it is an object with `version` 3; `term`, with `cols` and `rows`, integers from 1 to
+1,000, and `type`, a text; `timestamp`, an integer; and `fivenines`, with `v` 1, `session`, the one asked for, `name`
+and `user`, texts, and `machine`, a point, whose fingerprint is the one given. More members are ignored.
+
+Any other line is good when it is **exactly a list of three**: a finite number from 0, one of the four codes, and a
+text. For an `s`, the text is a good signature. An empty line, an unknown code or a fourth value is `changed`, and so is
+anything after the last signature, even part of a line. Elsewhere, a last line without its line feed is a line cut
+short, and is not read. No input makes a reader fail: it always answers one of these words.
+
+**What is proven** is the file up to its last good signature, that line included, whatever the answer. Without the
+fingerprint nothing is.
 
 ## 10. The sealed recording
 
@@ -354,19 +389,24 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - A chunk leaves at the latest 5 seconds after the first of its text. What a crash loses is that much.
 - Offsets, `stored`, and the 4 MB that may wait for a `stored` count bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
+- **The server stores as the bytes come, and says `stored` each time**, not at the end. At 4 MB not stored the
+  machine stops reading the terminal until a `stored` frees some. When bytes wait and no `stored` moves
+  forward for 180 seconds, it ends the session with `close` 9. So does a `stored` lower than the last one, or higher
+  than what was sent.
 - Whoever has the recipient's public key can seal a file. **Only the signatures inside say who wrote it.**
 
-A reader looks at the head, then opens the chunks in order and stops at the first fault. Its answer covers the
-file and the text in it, which it reads as section 9 says:
+A reader is given the session and the machine's fingerprint here too. It looks at the head, then opens the chunks in
+order and stops at the first fault. Its answer covers the file and the text in it, which it reads as section 9 says:
 
 - `unknown_key`: the key id is not one of its keys. It says so, and not that the file is damaged.
-- `changed`: another magic; a sealed key or a chunk that does not open; a size that no chunk has; a kind, a
-  text size or a padding that is not as above; something after the last chunk; a first line that does not name
-  the session and the machine of the head; or a text that is `changed`.
+- `changed`: another magic; a head that does not name the session and the machine given; a sealed key or a chunk that
+  does not open; a size that no chunk has; a kind, a text size or a padding that is not as above; something after the
+  last chunk; a first line that does not name the session and the machine of the head, whether the reader was given
+  the fingerprint or not; or a text that is `changed`.
 - `cut`: the beginning of a good file, and no more. Or a last chunk whose text has no last signature.
-- `whole`: the last chunk is there, and the text is `whole`.
+- `whole`, or `unchecked` without the fingerprint: the last chunk is there, and so is the text to its end.
 
-Text read before a fault can be shown, with the answer. It is proven up to its last good signature.
+Text read before a fault can be shown, with the answer. What is proven in it is as in section 9.
 
 ## 11. Limits
 
@@ -377,6 +417,5 @@ Text read before a fault can be shown, with the answer. It is proven up to its l
 - The servers between can always cut a session, delay it within the 180 seconds, or lose a recording.
 - A machine that was paused (a live migration, a snapshot) can come back with a clock that did not move. The page
   then says that the display is late until the session ends, although it is not: it cannot tell a pause from a
-  server that delays. The end never moves later to repair this. The machine reads a clock that goes on
-  while it sleeps, where it has one.
+  server that delays. The end never moves later to repair this.
 - These servers see how much is sent, in blocks of 128 bytes, and when.

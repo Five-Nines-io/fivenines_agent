@@ -16,6 +16,7 @@ import codecs
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import struct
@@ -55,6 +56,7 @@ CODE_ROUNDS = 600_000
 CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 HELLO, REQUEST, REFUSAL, FRAME, ACK = 0x01, 0x02, 0x03, 0x10, 0x11
+DATA, END, STORED = 0x20, 0x21, 0x22
 KINDS = {
     "page": {
         "typed": 0x01,
@@ -228,6 +230,59 @@ def key_line(line: str) -> tuple[bytes, str] | None:
     if b64encode(data).decode() != m[1] or not on_curve(data):
         return None
     return data, m[2]
+
+
+def authorized_keys(data: bytes) -> tuple[list[tuple[bytes, str]], list[int]]:
+    """The keys of the file, and the numbers of the lines to log."""
+    found, logged = [], []
+    for number, line in enumerate(data.split(b"\n"), 1):
+        if not line or line[:1] == b"#":
+            continue
+        try:
+            found.append((number, key_line(line.decode())))
+        except UnicodeDecodeError:
+            found.append((number, None))
+    points = [key[0] for _, key in found if key]
+    keys: list[tuple[bytes, str]] = []
+    for number, key in found:
+        if key and points.count(key[0]) == 1 and len(keys) < 50:
+            keys.append(key)
+        else:
+            logged.append(number)
+    return keys, logged
+
+
+# --- the messages -----------------------------------------------------------
+
+
+def read_message(sender: str, when: str, message: bytes) -> dict[str, Any] | None:
+    """What a message is, or None: a fault. The hello and the request are read
+    further by their own rules."""
+    size, kind = len(message), message[0] if message else None
+    if (sender, when) == ("machine", "hello") and kind == HELLO:
+        return {"type": "hello"} if 67 <= size <= 8192 else None
+    if (sender, when) == ("page", "request") and kind == REQUEST:
+        return {"type": "request"} if 67 <= size <= 8192 else None
+    if sender == "machine" and when in ("hello", "answer") and kind == REFUSAL:
+        word = re.fullmatch(rb"[a-z_]{1,64}", message[1:])
+        return {"type": "refusal", "word": word[0].decode()} if word else None
+    if sender in KINDS and when in ("answer", "session") and kind == FRAME:
+        if sender == "page" and when == "answer" or not 10 <= size <= 65_536:
+            return None
+        return {"type": "frame", "number": struct.unpack_from(">Q", message, 1)[0]}
+    if sender in KINDS and when == "session" and kind == ACK and size == 9:
+        return {"type": "ack", "number": struct.unpack(">Q", message[1:])[0]}
+    if when != "recording":
+        return None
+    if sender == "machine" and kind == DATA and 10 <= size <= 65_536:
+        offset = struct.unpack_from(">Q", message, 1)[0]
+        return {"type": "recording data", "offset": offset, "bytes": message[9:].hex()}
+    if sender == "machine" and kind == END and size == 10:
+        total, reason = struct.unpack(">QB", message[1:])
+        return {"type": "recording end", "total": total, "reason": reason}
+    if sender == "server" and kind == STORED and size == 9:
+        return {"type": "stored", "bytes": struct.unpack(">Q", message[1:])[0]}
+    return None
 
 
 # --- the hello --------------------------------------------------------------
@@ -428,6 +483,15 @@ def open_frame(
 # --- the transport ----------------------------------------------------------
 
 
+def over_at(sender: str, kinds: list[str]) -> int | None:
+    """The first frame that is a fault for its place, not for what it says."""
+    first = {"page": "resize", "machine": "keepalive"}[sender]
+    for i, kind in enumerate(kinds):
+        if kind != first if i == 0 else kinds[i - 1] == "close":
+            return i
+    return None
+
+
 class Transport:
     """One side: what it holds of the other's, what the other holds of its."""
 
@@ -438,7 +502,7 @@ class Transport:
     def step(self, action: str, number: int = 0) -> str:
         if action == "send":
             self.sent += 1
-            return f"sends {self.sent}"
+            return f"{'keeps' if self.first else 'sends'} {self.sent}"
         if action == "resume":
             self.first = True
             return f"sends ack {self.held}"
@@ -455,7 +519,7 @@ class Transport:
             )
         if self.first:
             return "over"  # after a drop, the other side says first what it holds
-        if number <= self.held:
+        if 1 <= number <= self.held:
             return "ignores"
         if number != self.held + 1:
             return "over"
@@ -481,8 +545,16 @@ class Clock:
         if self.since is None:
             self.since = at
 
-    def alive(self, left: int) -> bool:
-        """False: a number never sent, or going back up. The session is over."""
+    def reads(self, at: int) -> bool:
+        """Whether a frame of the page read now is used. False: it is over."""
+        ends = self.ends_at()
+        return ends is not None and at < ends
+
+    def alive(self, at: int, left: int) -> bool:
+        """False: read too late, a number never sent, or going back up. The
+        session is over."""
+        if not self.reads(at):
+            return False
         if left not in self.sent or (self.last is not None and left > self.last):
             return False
         self.last, self.since = left, self.sent[left]
@@ -492,11 +564,61 @@ class Clock:
         return None if self.since is None else self.since + self.LIMIT
 
 
-def lateness(keepalives: list[tuple[int, int]]) -> list[int]:
+def lateness(
+    asked_at: int, max_minutes: int, keepalives: list[tuple[int, int]]
+) -> list[int]:
     """The page's: how late each keepalive is, against the earliest news it had
-    of the moment the session must end."""
-    ends = [at + left for at, left in keepalives]
-    return [end - min(ends[: i + 1]) for i, end in enumerate(ends)]
+    of the moment the session must end. The first is its own request."""
+    ends = [asked_at + 60 * max_minutes] + [at + left for at, left in keepalives]
+    return [end - min(ends[: i + 1]) for i, end in enumerate(ends)][1:]
+
+
+class Window:
+    """What one end may send now, and what waits: section 8."""
+
+    SIZE = {"page": 65_536, "machine": 262_144}
+    WAITS = ("typed", "answer", "stay", "resize", "output")
+    PATIENCE = 60  # the page's alone
+
+    def __init__(self, who: str) -> None:
+        self.who, self.sent = who, 0
+        self.sizes: dict[int, int] = {}
+        self.waiting: list[tuple[int, int]] = []
+
+    def leave(self) -> list[int]:
+        """The numbers of what was waiting and can be sealed now."""
+        left = []
+        while self.waiting:
+            size = self.waiting[0][1]
+            if sum(self.sizes.values()) + size > self.SIZE[self.who]:
+                break
+            self.waiting.pop(0)
+            left.append(self.seal(size))
+        return left
+
+    def seal(self, size: int) -> int:
+        self.sent += 1
+        self.sizes[self.sent] = size
+        return self.sent
+
+    def step(self, at: int, event: str, n: int = 0) -> str:
+        """`n` is the size of the body of a frame, or the number of an ack."""
+        if self.who == "page" and self.waiting:
+            if at - self.waiting[0][0] >= self.PATIENCE:
+                return f"throws it away, sends {self.seal(9 + 128 + 16)}, over"
+        if event == "ack":
+            self.sizes = {k: v for k, v in self.sizes.items() if k > n}
+            left = self.leave()
+        elif event in self.WAITS:
+            self.waiting.append((at, 9 + len(plaintext(0, bytes(n))) + 16))
+            left = self.leave()
+            if self.waiting:
+                return "waits"
+        elif event == "time":
+            left = []
+        else:
+            left = [self.seal(9 + len(plaintext(0, bytes(n))) + 16)]
+        return "sends " + (",".join(map(str, left)) or "-")
 
 
 # --- the sealed recording ---------------------------------------------------
@@ -557,15 +679,22 @@ def chunk(key: bytes, counter: int, text: bytes) -> bytes:
 
 
 def open_sealed(
-    data: bytes, recipient: ec.EllipticCurvePrivateKey
+    data: bytes,
+    recipient: ec.EllipticCurvePrivateKey,
+    session: str,
+    machine: bytes | None,
 ) -> tuple[str, bytes]:
     """whole, cut, changed or unknown_key; and the text up to there."""
     if data[:8] != MAGIC[: len(data)]:
         return "changed", b""
-    if len(data) >= 16 and data[8:16] != sha(point(recipient))[:8]:
-        return "unknown_key", b""
     if len(data) < 177:
         return "cut", b""
+    if data[8:16] != sha(point(recipient))[:8]:
+        return "unknown_key", b""
+    if data[16:32] != bytes.fromhex(session.replace("-", "")):
+        return "changed", b""
+    if machine is not None and data[32:64] != machine:
+        return "changed", b""
     enc = data[64:129]
     if not on_curve(enc):
         return "changed", b""
@@ -609,22 +738,26 @@ def open_sealed(
 
 
 def sealed_verdict(
-    data: bytes, recipient: ec.EllipticCurvePrivateKey
+    data: bytes,
+    recipient: ec.EllipticCurvePrivateKey,
+    session: str,
+    machine: bytes | None,
 ) -> tuple[str, bytes, int]:
-    outside, text = open_sealed(data, recipient)
-    inside, signed = recording_verdict(text)
-    if inside != "changed" and b"\n" in text:
-        ours = json.loads(text[: text.index(b"\n")])["fivenines"]
-        session = bytes.fromhex(ours["session"].replace("-", ""))
-        identity = un64u(ours["machine"], 65) or b""
-        if session + sha(identity) != data[16:64]:
-            inside, signed = "changed", 0
+    """`session` is the one asked for, `machine` the fingerprint (32 bytes) of the
+    key it must be signed with; both from elsewhere than the file."""
+    outside, text = open_sealed(data, recipient, session, machine)
     if outside == "unknown_key":
         return outside, text, 0
-    for verdict in ("changed", "cut"):
-        if verdict in (outside, inside):
-            return verdict, text, signed
-    return "whole", text, signed
+    # The text must name the machine of the head, whether the reader has its key
+    # or not.
+    inside, proven = recording_verdict(text, session, data[32:64])
+    if "changed" in (outside, inside):
+        verdict = "changed"
+    elif "cut" in (outside, inside):
+        verdict = "cut"
+    else:
+        verdict = "whole" if machine else "unchecked"
+    return verdict, text, proven if machine else 0
 
 
 # --- the recording ----------------------------------------------------------
@@ -650,37 +783,80 @@ class Recording:
         self.event(at, "s", b64u(sign_raw(self.key, message)))
 
 
-def recording_verdict(text: bytes) -> tuple[str, int]:
-    """whole, cut or changed; and how many bytes from the start are signed."""
+def first_line(line: bytes, session: str) -> bytes | None:
+    """The machine's point, when this is the first line of that session."""
+    header = read_object(line)
+    if header is None or header.get("version") != 3:
+        return None
+    term, ours = header.get("term"), header.get("fivenines")
+    if (
+        type(header["version"]) is not int
+        or type(header.get("timestamp")) is not int
+        or type(term) is not dict
+        or type(term.get("type")) is not str
+        or any(type(term.get(k)) is not int for k in ("cols", "rows"))
+        or not (1 <= term["cols"] <= 1000 and 1 <= term["rows"] <= 1000)
+        or type(ours) is not dict
+        or type(ours.get("v")) is not int
+        or any(type(ours.get(k)) is not str for k in ("name", "user", "machine"))
+        or (ours["v"], ours.get("session")) != (1, session)
+    ):
+        return None
+    identity = un64u(ours["machine"], 65)
+    return identity if on_curve(identity) else None
+
+
+def event(line: bytes) -> tuple[str, str] | None:
+    """The code and the text of a line, or None when it is no event."""
+    try:
+        value = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if type(value) is not list or [type(x) for x in value[1:]] != [str, str]:
+        return None
+    after, kind, text = value
+    if type(after) not in (int, float) or not 0 <= after < math.inf:
+        return None
+    return (kind, text) if kind in ("o", "r", "m", "s") else None
+
+
+def recording_verdict(
+    text: bytes, session: str, machine: bytes | None
+) -> tuple[str, int]:
+    """whole, unchecked, cut or changed; and how many bytes are proven. `session`
+    and `machine` (the fingerprint, 32 bytes) come from elsewhere."""
+    verdict, signed = recording_problems(text, session, machine)
+    if machine is None:
+        return "unchecked" if verdict == "whole" else verdict, 0
+    return verdict, signed
+
+
+def recording_problems(
+    text: bytes, session: str, machine: bytes | None
+) -> tuple[str, int]:
     lines = text.split(b"\n")
-    lines.pop()  # what follows the last line feed: nothing, or a line cut short
+    rest = lines.pop()  # nothing, or a line cut short
     if not lines:
         return "cut", 0
-    header = read_object(lines[0])
-    ours = header.get("fivenines") if header else None
-    identity = un64u(str(ours.get("machine")), 65) if type(ours) is dict else None
-    if identity is None or not on_curve(identity):
+    identity = first_line(lines[0], session)
+    if identity is None or (machine is not None and sha(identity) != machine):
         return "changed", 0
-    at, signed, ended = 0, 0, False
-    for line in lines:
-        if ended:
-            return "changed", signed  # nothing follows the last signature
-        if at:
-            try:
-                _, kind, data = json.loads(line)
-            except ValueError:
+    at, signed = len(lines[0]) + 1, 0
+    for i, line in enumerate(lines[1:], 2):
+        said = event(line)
+        if said is None:
+            return "changed", signed
+        after = at + len(line) + 1
+        if said[0] == "s":
+            signature, digest = un64u(said[1], 64) or b"", sha(text[:at])
+            if check_raw(identity, signature, LABEL_RECORDING_END + digest):
+                # Nothing follows the last signature.
+                over = i == len(lines) and not rest
+                return ("whole" if over else "changed"), after
+            if not check_raw(identity, signature, LABEL_RECORDING + digest):
                 return "changed", signed
-            if kind == "s":
-                signature, digest = un64u(data, 64) or b"", sha(text[:at])
-                ended = check_raw(identity, signature, LABEL_RECORDING_END + digest)
-                if not ended and not check_raw(
-                    identity, signature, LABEL_RECORDING + digest
-                ):
-                    return "changed", signed
-                signed = at + len(line) + 1
-        at += len(line) + 1
-    if ended:
-        return ("whole", signed) if at == len(text) else ("changed", signed)
+            signed = after
+        at = after
     return "cut", signed
 
 
@@ -768,6 +944,7 @@ def build_request(
 
 
 def request_cases() -> tuple[list[Any], list[Any]]:
+    """(name, refusal or None, message, what differs in the machine)"""
     good = build_request()
     ada = {"user": "shell-ada", "sudo": True}
     without = {k: v for k, v in REQUEST_VALUES.items() if k != "sudo"}
@@ -785,6 +962,10 @@ def request_cases() -> tuple[list[Any], list[Any]]:
         ("a passkey that could be synced", build_request(flags=0x0D)),
         ("a signature counter", build_request(count=4711)),
         (
+            "a signature shorter than most",
+            min((build_request(count=n) for n in range(1500)), key=len),
+        ),
+        (
             "members in another order",
             build_request(text=compact(dict(reversed(REQUEST_VALUES.items())))),
         ),
@@ -792,6 +973,15 @@ def request_cases() -> tuple[list[Any], list[Any]]:
 
     def changed(name: str, value: Any) -> bytes:
         return build_request({name: value})
+
+    def parts(at: int, part: bytes) -> bytes:
+        cut = request_parts(good)
+        assert cut is not None
+        four = [part if i == at else said for i, said in enumerate(cut[1])]
+        return request_message(cut[0], four[0], four[1], four[2], four[3])
+
+    stray = REQUEST_VALUES["page_key"]
+    stray = stray[:-1] + chr(ord(stray[-1]) + 1)
 
     def longer(signature: bytes) -> bytes:
         """The same numbers, with a zero before the second that needs none."""
@@ -825,6 +1015,16 @@ def request_cases() -> tuple[list[Any], list[Any]]:
             "malformed",
             build_request(client={"pad": "x" * (2049 - 180)}, client_text=pad_client),
         ),
+        ("another first byte", "malformed", b"\1" + good[1:]),
+        ("no client data", "malformed", parts(1, b"")),
+        ("no signature", "malformed", parts(2, b"")),
+        ("a signature of 73 bytes", "malformed", parts(2, bytes(73))),
+        ("no request", "malformed", parts(3, b"")),
+        (
+            "a request of 4,097 bytes",
+            "malformed",
+            build_request(text=compact(REQUEST_VALUES).ljust(4097)),
+        ),
         ("a key nobody authorized", "key_unknown", build_request(passkey=STRANGER)),
         (
             "the key in its short form",
@@ -855,6 +1055,21 @@ def request_cases() -> tuple[list[Any], list[Any]]:
             "client data with a member twice",
             "webauthn_client_data",
             build_request(client_text=lambda t: t[:-1] + b',"type":"webauthn.get"}'),
+        ),
+        (
+            "client data with a byte order mark",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: b"\xef\xbb\xbf" + t),
+        ),
+        (
+            "client data that is not UTF-8",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: t[:-1] + b',"a":"\xff"}'),
+        ),
+        (
+            "client data with NaN",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: t[:-1] + b',"a":NaN}'),
         ),
         (
             "client data that is a list",
@@ -926,6 +1141,11 @@ def request_cases() -> tuple[list[Any], list[Any]]:
             ),
         ),
         ("a request that is no JSON", "request_form", build_request(text=b"open")),
+        (
+            "a request with a byte order mark",
+            "request_form",
+            build_request(text=b"\xef\xbb\xbf" + compact(REQUEST_VALUES)),
+        ),
         ("a member missing", "request_form", build_request(text=compact(without))),
         ("a member unknown", "request_form", changed("extra", 1)),
         ("a member twice", "request_form", build_request(text=twice)),
@@ -933,6 +1153,7 @@ def request_cases() -> tuple[list[Any], list[Any]]:
         ("minutes as true", "request_form", changed("max_minutes", True)),
         ("minutes with a point", "request_form", changed("max_minutes", 60.0)),
         ("a version never offered", "request_version", changed("v", 2)),
+        ("version 0", "request_version", changed("v", 0)),
         ("another action", "request_action", changed("action", "shell.close")),
         (
             "another session",
@@ -971,6 +1192,7 @@ def request_cases() -> tuple[list[Any], list[Any]]:
             "request_page_key",
             changed("page_key", b64u(point(PAGE_KEY)) + "="),
         ),
+        ("a page key with stray bits", "request_page_key", changed("page_key", stray)),
     ]
     return accepted, refused
 
@@ -993,10 +1215,21 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         for i in range(51)
     ]
     good = hello_message(IDENTITY, HELLO_TEXT)
+    seb = HELLO_VALUES["accounts"][0]
+
+    def starting_with_zero(at: int) -> bytes:
+        found = (with_(later=n) for n in range(9999))
+        return next(message for message in found if message[at] == 0)
+
+    def text(data: bytes) -> bytes:
+        return hello_message(IDENTITY, data)
+
     accepted = [
         ("the plain one", good),
         ("a member this version does not know", with_(later="yes")),
         ("a later version: the page answers with its own", with_(v=2)),
+        ("a signature whose r starts with a zero byte", starting_with_zero(1)),
+        ("a signature whose s starts with a zero byte", starting_with_zero(33)),
         (
             "the largest: fifty accounts and the longest names",
             with_(
@@ -1007,7 +1240,15 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
     refused = [
         ("too short", "size", good[:66]),
         ("longer than 8,192 bytes", "size", with_(later="x" * 8000)),
+        ("another first byte", "size", b"\2" + good[1:]),
         ("no JSON", "form", good[:-1]),
+        ("a byte order mark", "form", text(b"\xef\xbb\xbf" + HELLO_TEXT)),
+        (
+            "not UTF-8",
+            "form",
+            text(HELLO_TEXT[:-1] + b',"later":"\xff"}'),
+        ),
+        ("NaN", "form", text(HELLO_TEXT[:-1] + b',"later":NaN}')),
         ("a version before the first", "version", with_(v=0)),
         ("no version", "form", with_(v=None)),
         ("a name with a space", "form", with_(name="web 1")),
@@ -1021,10 +1262,27 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         (
             "an account that is not one of ours",
             "form",
-            with_(accounts=[{**HELLO_VALUES["accounts"][0], "user": "root"}]),
+            with_(accounts=[{**seb, "user": "root"}]),
+        ),
+        ("an account without sudo", "form", with_(accounts=[{**seb, "sudo": None}])),
+        ("sudo as a word", "form", with_(accounts=[{**seb, "sudo": "false"}])),
+        (
+            "a label with a capital",
+            "form",
+            with_(accounts=[{**seb, "user": "shell-S"}]),
+        ),
+        (
+            "a passkey's fingerprint of 31 bytes",
+            "form",
+            with_(accounts=[{**seb, "key": b64u(bytes(31))}]),
         ),
         ("a nonce of 31 bytes", "form", with_(nonce=b64u(bytes(31)))),
+        ("a nonce with stray bits", "form", with_(nonce="A" * 42 + "B")),
         ("more than a day", "form", with_(max_minutes=1441)),
+        ("zero minutes", "form", with_(max_minutes=0)),
+        ("a day and a minute without a person", "form", with_(idle_minutes=1441)),
+        ("zero minutes without a person", "form", with_(idle_minutes=0)),
+        ("an identity off the curve", "key", with_(identity=b64u(OFF_CURVE))),
         ("a key off the curve", "key", with_(once_key=b64u(OFF_CURVE))),
         (
             "signed by another machine",
@@ -1067,6 +1325,7 @@ def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
         ("machine", 3, "output", b"\xff\x00\x1b[31m$ "),
         ("machine", 4, "output", bytes(range(256)) * 128),
         ("machine", 5, "close", b"\1"),
+        ("machine", 6, "close", b"\xc8"),
     ):
         text = plaintext(KINDS[sender][name], body)
         accepted.append(
@@ -1105,6 +1364,8 @@ def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
         ("typing without a byte", "page", 2, bad(page["typed"], b"")),
         ("typing of 32,769 bytes", "page", 2, bad(page["typed"], b"x" * 32_769)),
         ("alive without a number", "page", 2, bad(page["alive"], b"")),
+        ("alive of 5 bytes", "page", 2, bad(page["alive"], bytes(5))),
+        ("the page's close with a reason", "page", 2, bad(page["close"], b"\2")),
         ("stay with a body", "page", 2, bad(page["stay"], b"x")),
         ("a resize of 3 bytes", "page", 2, bad(page["resize"], b"\0\1\0")),
         ("a resize to no column", "page", 2, bad(page["resize"], b"\0\0\0\1")),
@@ -1114,6 +1375,18 @@ def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
             "machine",
             2,
             bad(machine["keepalive"], b"\0\0\3\x84", "machine"),
+        ),
+        (
+            "a keepalive of three times",
+            "machine",
+            2,
+            bad(machine["keepalive"], bytes(12), "machine"),
+        ),
+        (
+            "close with two reasons",
+            "machine",
+            2,
+            bad(machine["close"], b"\1\2", "machine"),
         ),
         ("close with no reason", "machine", 2, bad(machine["close"], b"", "machine")),
         ("padding that is not zero", "page", 2, raw(b"\1\0\1l" + b"\1" * 124)),
@@ -1129,7 +1402,15 @@ def transport_cases() -> list[Any]:
     scripts: dict[str, list[tuple[str, int]]] = {
         "in order": [("frame", 1), ("frame", 2), ("frame", 3)],
         "a frame that skips a number": [("frame", 1), ("frame", 3)],
+        "a frame made before the other side said what it holds": [
+            ("send", 0),
+            ("resume", 0),
+            ("send", 0),
+            ("ack", 0),
+            ("send", 0),
+        ],
         "the first frame is not 1": [("frame", 2)],
+        "a frame 0": [("frame", 1), ("frame", 0)],
         "acknowledged": [("send", 0), ("send", 0), ("ack", 1), ("ack", 2)],
         "acknowledged twice, then an ack that goes back": [
             ("send", 0),
@@ -1184,6 +1465,174 @@ def transport_cases() -> list[Any]:
     return cases
 
 
+def window_cases() -> list[Any]:
+    # A body of 32,765 bytes makes a message of 32,793; one of a byte, 153.
+    scripts: list[tuple[str, str, list[tuple[int, str, int]]]] = [
+        (
+            "an acknowledged frame makes room",
+            "page",
+            [
+                (0, "typed", 32_637),  # 32,665
+                (0, "typed", 32_637),
+                (0, "typed", 125),  # 153: 65,483 in all, and 53 bytes are left
+                (1, "typed", 1),
+                (1, "alive", 4),
+                (2, "ack", 1),
+            ],
+        ),
+        (
+            "the page, to the last byte: 128 messages, 65,536 bytes",
+            "page",
+            [(0, "typed", 1)] * 126
+            + [(0, "typed", 32_765), (0, "typed", 13_437), (0, "typed", 1)],
+        ),
+        (
+            "the machine, to the last byte: 128 messages, 262,144 bytes",
+            "machine",
+            [(0, "output", 1)] * 120
+            + [(0, "output", 32_765)] * 7
+            + [(0, "output", 14_205), (0, "output", 1)],
+        ),
+        (
+            "what waits goes in order, before what comes after",
+            "page",
+            [
+                (0, "typed", 32_765),
+                (0, "typed", 32_765),
+                (1, "typed", 1),
+                (2, "stay", 0),
+                (3, "ack", 1),
+                (4, "typed", 1),
+            ],
+        ),
+        (
+            "59 seconds, then the ack",
+            "page",
+            [
+                (0, "typed", 32_765),
+                (5, "typed", 32_765),
+                (10, "alive", 4),
+                (64, "ack", 1),
+            ],
+        ),
+        (
+            "60 seconds",
+            "page",
+            [
+                (0, "typed", 32_765),
+                (5, "typed", 32_765),
+                (10, "alive", 4),
+                (60, "typed", 1),
+                (65, "time", 0),
+            ],
+        ),
+        (
+            "an ack after 60 seconds is too late",
+            "page",
+            [(0, "typed", 32_765), (5, "typed", 32_765), (65, "ack", 1)],
+        ),
+        (
+            "nothing waits: an hour changes nothing",
+            "page",
+            [(0, "typed", 32_765), (3600, "typed", 1)],
+        ),
+        (
+            "the machine's window: output waits, a keepalive and a close do not",
+            "machine",
+            [(0, "keepalive", 8)]
+            + [(0, "output", 32_765)] * 7
+            + [
+                (1, "output", 32_765),
+                (10, "keepalive", 8),
+                (500, "ack", 2),
+                (501, "close", 1),
+            ],
+        ),
+    ]
+    cases = []
+    for name, who, steps in scripts:
+        window = Window(who)
+        cases.append(
+            {
+                "name": name,
+                "from": who,
+                "steps": [
+                    {"at": at, "event": e, "n": n, "then": window.step(at, e, n)}
+                    for at, e, n in steps
+                ],
+            }
+        )
+    return cases
+
+
+def message_cases() -> list[Any]:
+    """Those the other sections have no example of, and what is a fault."""
+
+    def number(kind: int, n: int, rest: bytes = b"") -> bytes:
+        return struct.pack(">BQ", kind, n) + rest
+
+    refusal, sealed = bytes([REFUSAL]), bytes(16)
+    cases = []
+    for name, sender, when, message in (
+        ("a refusal in place of the hello", "machine", "hello", refusal + b"no_key"),
+        ("a refusal after the request", "machine", "answer", refusal + b"key_unknown"),
+        (
+            "a word nobody knows yet",
+            "machine",
+            "answer",
+            refusal + b"a_word_of_later" + b"_" * 49,
+        ),
+        ("a refusal after the first frame", "machine", "session", refusal + b"error"),
+        ("a refusal without a word", "machine", "answer", refusal),
+        ("a word of 65 characters", "machine", "answer", refusal + b"a" * 65),
+        ("a word with a capital", "machine", "answer", refusal + b"Error"),
+        ("a word with a line feed", "machine", "answer", refusal + b"error\n"),
+        ("a refusal from the page", "page", "request", refusal + b"error"),
+        ("a second hello", "machine", "answer", bytes([HELLO]) + bytes(66)),
+        ("a second request", "page", "session", bytes([REQUEST]) + bytes(66)),
+        (
+            "a frame before the request is accepted",
+            "page",
+            "request",
+            number(FRAME, 1, sealed),
+        ),
+        ("an ack", "page", "session", number(ACK, 2**32 + 7)),
+        ("an ack of nothing", "machine", "session", number(ACK, 0)),
+        ("an ack in answer to the request", "machine", "answer", number(ACK, 0)),
+        ("an ack a byte short", "page", "session", number(ACK, 1)[:-1]),
+        ("an ack a byte long", "page", "session", number(ACK, 1, b"\0")),
+        ("a frame without a byte", "page", "session", number(FRAME, 1)),
+        (
+            "a frame of 65,537 bytes",
+            "machine",
+            "session",
+            number(FRAME, 1, bytes(65_528)),
+        ),
+        ("an unknown type", "machine", "session", b"\x12" + bytes(8)),
+        ("a type of the agent's own", "page", "session", b"\x85\1"),
+        ("nothing", "page", "session", b""),
+        ("recording data", "machine", "recording", number(DATA, 293, b"\0\x90")),
+        ("recording data without data", "machine", "recording", number(DATA, 0)),
+        ("the end of a recording", "machine", "recording", number(END, 1000, b"\1")),
+        ("an end without its reason", "machine", "recording", number(END, 1000)),
+        ("stored", "server", "recording", number(STORED, 1000)),
+        ("stored from the machine", "machine", "recording", number(STORED, 0)),
+        ("recording data on the session", "machine", "session", number(DATA, 0, b"x")),
+    ):
+        cases.append(
+            {
+                "name": name,
+                "from": sender,
+                "when": when,
+                "message": (message.rstrip(b"\0") or message).hex(),
+                "zeros_after": len(message) - len(message.rstrip(b"\0") or message),
+                "size": len(message),
+                "is": read_message(sender, when, message),
+            }
+        )
+    return cases
+
+
 def recording_header() -> dict[str, Any]:
     return {
         "version": 3,
@@ -1214,44 +1663,112 @@ def recording_whole() -> bytes:
     return r.text
 
 
+def recording_with(
+    line: bytes = b"",
+    key: ec.EllipticCurvePrivateKey = IDENTITY,
+    named: ec.EllipticCurvePrivateKey | None = None,
+    **changes: Any,
+) -> bytes:
+    """A short recording, signed as it should be, with one thing to look at."""
+    header = recording_header()
+    for name in [n for n in changes if n in header]:
+        header[name] = changes.pop(name)
+    header["fivenines"]["machine"] = b64u(point(named or key))
+    header["fivenines"].update(changes)
+    r = Recording(key, header)
+    r.output(200, b"$ ")
+    r.text += line
+    r.sign(300, LABEL_RECORDING_END)
+    return r.text
+
+
+OTHER_SESSION = "1" + SESSION[1:]
+
+
 def recording_cases() -> list[Any]:
-    whole, header = recording_whole(), recording_header()
+    whole = recording_whole()
     lines = whole.splitlines(keepends=True)
-    other = Recording(STRANGER, header)
-    other.output(200, b"$ ")
-    other.sign(300, LABEL_RECORDING_END)
     crossed = (
         lines[0]
         + (
             '[0.000,"s","%s"]\n' % b64u(sign_raw(IDENTITY, LABEL_HELLO + sha(lines[0])))
         ).encode()
     )
+    ours, small = sha(point(IDENTITY)), recording_with()
+    term = recording_header()["term"]
     cases = []
-    for name, text in (
-        ("whole", whole),
-        ("its last line gone", b"".join(lines[:-1])),
-        ("cut after the first signature", b"".join(lines[:7])),
-        ("cut inside a line", whole[:-20]),
-        ("one character changed", whole.replace(b"[34m", b"[35m")),
-        ("a line taken out", b"".join(lines[:2] + lines[3:])),
-        ("an earlier signature taken out", b"".join(lines[:6] + lines[7:])),
-        ("signed by another key than its first line says", other.text),
-        ("a signature with the label of a hello", crossed),
-        ("a line after the last signature", whole + b'[0.100,"o","x"]\n'),
-        ("a few letters after the last signature", whole + b"[0.1"),
-        ("nothing but its first line", lines[0]),
-        ("empty", b""),
+    for name, text, machine in (
+        ("whole", whole, ours),
+        ("whole, and the reader has no key", whole, None),
+        ("a short one", small, ours),
+        ("a member of the first line that nobody knows", recording_with(x=1), ours),
+        ("its last line gone", b"".join(lines[:-1]), ours),
+        ("cut after the first signature", b"".join(lines[:7]), ours),
+        ("cut after the first signature, no key", b"".join(lines[:7]), None),
+        ("cut inside a line", whole[:-20], ours),
+        ("one character changed", whole.replace(b"[34m", b"[35m"), ours),
+        ("a line taken out", b"".join(lines[:2] + lines[3:]), ours),
+        ("an earlier signature taken out", b"".join(lines[:6] + lines[7:]), ours),
+        (
+            "signed by another key than its first line says",
+            recording_with(key=STRANGER, named=IDENTITY),
+            ours,
+        ),
+        ("made and signed by a stranger", recording_with(key=STRANGER), ours),
+        (
+            "made and signed by a stranger, and the reader has no key",
+            recording_with(key=STRANGER),
+            None,
+        ),
+        ("a whole one of another session", recording_with(session=OTHER_SESSION), ours),
+        ("a session that is a number", recording_with(session=5), ours),
+        ("another version of the format", recording_with(version=2), ours),
+        ("another version of ours", recording_with(v=2), ours),
+        ("no size", recording_with(term={"type": "xterm-256color"}), ours),
+        ("no columns", recording_with(term={**term, "cols": 0}), ours),
+        ("1,001 rows", recording_with(term={**term, "rows": 1001}), ours),
+        ("no kind of terminal", recording_with(term={"cols": 80, "rows": 24}), ours),
+        ("a timestamp in words", recording_with(timestamp="now"), ours),
+        ("a name that is a number", recording_with(name=5), ours),
+        (
+            "a first line whose machine is off the curve, and no more",
+            recording_with(machine=b64u(OFF_CURVE)).splitlines(keepends=True)[0],
+            None,
+        ),
+        ("a signature with the label of a hello", crossed, ours),
+        ("a line after the last signature", whole + b'[0.100,"o","x"]\n', ours),
+        ("a few letters after the last signature", whole + b"[0.1", ours),
+        ("nothing but its first line", lines[0], ours),
+        ("empty", b"", ours),
+        ("a line that is a number", recording_with(b"5\n"), ours),
+        ("a line of two", recording_with(b'[1,"o"]\n'), ours),
+        ("a line of four", recording_with(b'[1,"o","x","x"]\n'), ours),
+        ("a line that is an object", recording_with(b'{"a":1,"b":2,"c":3}\n'), ours),
+        ("a code nobody knows", recording_with(b'[1,"i","x"]\n'), ours),
+        ("a time before the last", recording_with(b'[-1,"o","x"]\n'), ours),
+        ("a time that is true", recording_with(b'[true,"o","x"]\n'), ours),
+        ("a time that is NaN", recording_with(b'[NaN,"o","x"]\n'), ours),
+        ("a text that is a number", recording_with(b'[1,"o",5]\n'), ours),
+        ("a signature that is a number", recording_with(b'[1,"s",5]\n'), ours),
+        ("a signature of 63 bytes", recording_with(SHORT_SIGNATURE), ours),
+        ("an empty line", recording_with(b"\n"), ours),
+        ("a line nested deep", recording_with(b"[" * 20_000 + b"\n"), ours),
     ):
-        verdict, signed = recording_verdict(text)
+        verdict, proven = recording_verdict(text, SESSION, machine)
         cases.append(
             {
                 "name": name,
+                "session": SESSION,
+                "machine": b64u(machine) if machine else None,
                 "text": text.decode(),
                 "verdict": verdict,
-                "signed_bytes": signed,
+                "proven_bytes": proven,
             }
         )
     return cases
+
+
+SHORT_SIGNATURE = b'[1,"s","' + b"A" * 84 + b'"]\n'
 
 
 def sealed_cases() -> dict[str, Any]:
@@ -1275,9 +1792,23 @@ def sealed_cases() -> dict[str, Any]:
         (MORE, parts[0]),
         (MORE, (b'[0.000,"o","' + b"x" * (MAX_TEXT - 15) + b'"]\n')),
     )
-    other = text.replace(SESSION.encode(), b"1" + SESSION[1:].encode())
+    ours = sha(point(IDENTITY))
+    theirs = recording_with(key=STRANGER)
+
+    def one(text: bytes, by: bytes = head) -> bytes:
+        """The whole of a recording in one chunk."""
+        return by + chunks((LAST, text))[0]
+
+    def named(session: str, machine: bytes) -> bytes:
+        return sealed_head(point(RECIPIENT), session, machine, SEAL_KEY, key)
+
+    def sized(size: int) -> bytes:
+        """A chunk that opens, and is as long as no chunk is."""
+        return head + first + chunk(key, 2, (b"\1\0\1x" + bytes(size))[: size - 16])
+
     files = [
         ("whole", head + b"".join(good)),
+        ("a short one, in one chunk", one(recording_with())),
         ("empty", b""),
         ("cut inside its head", head[:100]),
         ("nothing after its head", head),
@@ -1313,16 +1844,65 @@ def sealed_cases() -> dict[str, Any]:
             head + first + chunk(key, 2, b"\1\0\1x" + b"\1" * 124),
         ),
         ("a size that no chunk has", head + first + b"\0\x91" + bytes(145)),
+        ("a chunk of 16 bytes, all of it the tag", sized(16)),
+        ("a chunk of 145 bytes", sized(145)),
+        ("a chunk of 33,040 bytes", sized(33_040)),
+        (
+            "a text of 32,769 bytes",
+            head + first + chunk(key, 2, plaintext(MORE, b"x" * 32_769)),
+        ),
         (
             "the recording of another session inside",
-            head + b"".join(chunks((LAST, other))),
+            one(recording_with(session=OTHER_SESSION)),
+        ),
+        ("the recording of another machine inside", one(theirs)),
+        (
+            "a machine off the curve, in the head and in the text",
+            one(
+                recording_with(machine=b64u(OFF_CURVE)),
+                named(SESSION, OFF_CURVE),
+            ),
+        ),
+        (
+            "a whole file of another session",
+            one(
+                recording_with(session=OTHER_SESSION),
+                named(OTHER_SESSION, point(IDENTITY)),
+            ),
+        ),
+        (
+            "a stranger's file, signed with their own key",
+            one(theirs, named(SESSION, point(STRANGER))),
+        ),
+    ]
+    without_key = [
+        ("whole, and the reader has no key", head + b"".join(good)),
+        (
+            "a stranger's file, and the reader has no key",
+            one(theirs, named(SESSION, point(STRANGER))),
+        ),
+        ("cut between two chunks, no key", head + b"".join(good[:3])),
+        (
+            "a head that names another machine than the text, no key",
+            one(recording_with(), named(SESSION, point(STRANGER))),
         ),
     ]
     cases = []
-    for name, data in files:
-        verdict, read, signed = sealed_verdict(data, RECIPIENT)
-        case = {"name": name, "file": data.hex(), "verdict": verdict}
-        cases.append({**case, "text": read.decode(), "signed_bytes": signed})
+    for name, data, machine in [(n, d, ours) for n, d in files] + [
+        (n, d, None) for n, d in without_key
+    ]:
+        verdict, read, proven = sealed_verdict(data, RECIPIENT, SESSION, machine)
+        cases.append(
+            {
+                "name": name,
+                "session": SESSION,
+                "machine": b64u(machine) if machine else None,
+                "file": data.hex(),
+                "verdict": verdict,
+                "text": read.decode(),
+                "proven_bytes": proven,
+            }
+        )
     return {
         "recipient": point(RECIPIENT).hex(),
         "info": (LABEL_SEALED + head[:64]).hex(),
@@ -1370,6 +1950,19 @@ def clock_cases() -> list[Any]:
             (11, "alive", 3590),
             (12, "alive", 3600),
         ],
+        "an answer read after the end is not used": [
+            (0, "keepalive", 3600),
+            (1, "alive", 3600),
+            (100, "keepalive", 3500),
+            (185, "alive", 3500),
+        ],
+        "nor one read at the very end": [(0, "keepalive", 3600), (180, "alive", 3600)],
+        "typing just before the end": [(0, "keepalive", 3600), (179, "typed", 0)],
+        "typing read after the end is not used": [
+            (0, "keepalive", 3600),
+            (1, "alive", 3600),
+            (181, "typed", 0),
+        ],
     }
     cases = []
     for name, events in scripts.items():
@@ -1379,9 +1972,12 @@ def clock_cases() -> list[Any]:
             if event == "keepalive":
                 clock.keepalive(at, left)
             else:
-                fine = clock.alive(left)
-            ends = clock.ends_at() if fine else at
-            steps.append({"at": at, "event": event, "left": left, "ends_at": ends})
+                fine = clock.reads(at) if event == "typed" else clock.alive(at, left)
+            step = {"at": at, "event": event, "left": left, "used": fine}
+            ends = clock.ends_at()
+            if not fine and ends is not None:
+                ends = min(at, ends)
+            steps.append({**step, "ends_at": ends})
         cases.append({"name": name, "steps": steps})
     return cases
 
@@ -1389,6 +1985,12 @@ def clock_cases() -> list[Any]:
 def lateness_cases() -> list[Any]:
     scripts = {
         "on time": [(100, 3600), (110, 3590), (120, 3580)],
+        "late by the same 40 seconds from the first": [
+            (140, 3600),
+            (150, 3590),
+            (160, 3580),
+        ],
+        "asked at 100, accepted at 125": [(126, 3600), (135, 3590)],
         "the third is 40 seconds late": [(100, 3600), (110, 3590), (160, 3580)],
         "the first was late, the others not": [(150, 3600), (151, 3590), (152, 3560)],
         "a drop, then all at once": [
@@ -1401,8 +2003,10 @@ def lateness_cases() -> list[Any]:
     return [
         {
             "name": name,
+            "asked_at": 100,
+            "max_minutes": 60,
             "arrivals": [{"at": at, "left": left} for at, left in arrivals],
-            "late_by": lateness(arrivals),
+            "late_by": lateness(100, 60, arrivals),
         }
         for name, arrivals in scripts.items()
     ]
@@ -1473,28 +2077,61 @@ def key_line_cases() -> list[Any]:
 
 def order_cases() -> list[Any]:
     return [
-        {"name": name, "from": sender, "kinds": kinds, "over_at": over}
-        for name, sender, kinds, over in (
-            ("the page starts with its size", "page", ["resize", "typed"], None),
-            ("the page types first", "page", ["typed"], 0),
-            ("the page closes first", "page", ["close"], 0),
+        {
+            "name": name,
+            "from": sender,
+            "kinds": kinds,
+            "over_at": over_at(sender, kinds),
+        }
+        for name, sender, kinds in (
+            ("the page starts with its size", "page", ["resize", "alive", "typed"]),
+            ("typing before the answer: it is kept", "page", ["resize", "typed"]),
+            ("the page types first", "page", ["typed"]),
+            ("the page answers first", "page", ["alive"]),
+            ("the page closes first", "page", ["close"]),
             (
                 "the machine starts with a keepalive",
                 "machine",
                 ["keepalive", "output"],
-                None,
             ),
-            ("the machine speaks first", "machine", ["output"], 0),
-            ("the machine closes first", "machine", ["close"], 0),
+            ("the machine speaks first", "machine", ["output"]),
+            ("the machine closes first", "machine", ["close"]),
             (
                 "something after close",
                 "machine",
                 ["keepalive", "output", "close", "output"],
-                3,
             ),
-            ("typing after close", "page", ["resize", "close", "typed"], 2),
+            ("typing after close", "page", ["resize", "close", "typed"]),
         )
     ]
+
+
+LATER_HELLO = compact({**HELLO_VALUES, "v": 2})
+KEYS_LISTED = [{"key": k.hex(), **a} for k, a in ACCOUNTS.items()]
+
+
+def authorized_keys_case() -> dict[str, Any]:
+    seb, ada, twice = (
+        f"p256:{b64encode(point(k)).decode()} "
+        for k in (PASSKEY, OTHER_PASSKEY, STRANGER)
+    )
+    lines = [
+        "# who may open a shell here",
+        "",
+        seb + "seb",
+        twice + "seb",
+        "p256:not-a-key seb",
+        ada + "ada",
+        " " + ada + "ada",
+        twice + "eve",
+        "#" + twice + "eve",
+    ]
+    keys, logged = authorized_keys("\n".join(lines).encode())
+    return {
+        "text": "\n".join(lines),
+        "keys": [{"key": k.hex(), "label": label} for k, label in keys],
+        "logged_lines": logged,
+    }
 
 
 def build() -> dict[str, Any]:
@@ -1523,6 +2160,7 @@ def build() -> dict[str, Any]:
             )
         },
         "key_lines": key_line_cases(),
+        "authorized_keys": authorized_keys_case(),
         "codes": {
             "about": "The code of a machine, from its lasting key and its name.",
             "printed": [
@@ -1556,13 +2194,28 @@ def build() -> dict[str, Any]:
                 "rp_id": RP_ID,
                 "origin": ORIGIN,
                 "hello": HELLO_TEXT.decode(),
-                "keys": [{"key": k.hex(), **a} for k, a in ACCOUNTS.items()],
+                "keys": KEYS_LISTED,
             },
             "text": compact(REQUEST_VALUES).decode(),
             "challenge": sha(LABEL_REQUEST + compact(REQUEST_VALUES)).hex(),
-            "accepted": [{"name": n, "message": m.hex()} for n, m in request_good],
+            "accepted": [{"name": n, "message": m.hex()} for n, m in request_good]
+            + [
+                {
+                    "name": "version 1, when the machine speaks 2",
+                    "machine": {"hello": LATER_HELLO.decode()},
+                    "message": build_request({"hello": b64u(sha(LATER_HELLO))}).hex(),
+                }
+            ],
             "refused": [
                 {"name": n, "refusal": w, "message": m.hex()} for n, w, m in request_bad
+            ]
+            + [
+                {
+                    "name": "its key was taken out after the hello",
+                    "refusal": "key_unknown",
+                    "machine": {"keys": KEYS_LISTED[1:]},
+                    "message": build_request().hex(),
+                }
             ],
         },
         "keys": {
@@ -1579,7 +2232,9 @@ def build() -> dict[str, Any]:
             ],
             "order": order_cases(),
         },
+        "messages": message_cases(),
         "transport": transport_cases(),
+        "window": window_cases(),
         "clock": {"machine": clock_cases(), "page": lateness_cases()},
         "recording": recording_cases(),
         "sealed": sealed_cases(),

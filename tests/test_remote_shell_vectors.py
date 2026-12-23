@@ -1,6 +1,7 @@
 """The vectors of docs/remote-shell-protocol.md are what the reference makes,
 and each says what it claims: a good one passes, a bad one breaks ONE rule."""
 
+import base64
 import json
 import os
 
@@ -44,16 +45,29 @@ def test_hello_refused_for_one_reason(case):
     assert problems == [case["why"]]
 
 
+def machine_of(case):
+    """The machine of the vectors, with what is different in this one."""
+    said = {**VECTORS["request"]["machine"], **case.get("machine", {})}
+    return {
+        **reference.MACHINE,
+        "hello": said["hello"].encode(),
+        "keys": {
+            bytes.fromhex(k["key"]): {"user": k["user"], "sudo": k["sudo"]}
+            for k in said["keys"]
+        },
+    }
+
+
 @pytest.mark.parametrize("case", named(VECTORS["request"]["accepted"]))
 def test_request_accepted(case):
     message = bytes.fromhex(case["message"])
-    assert reference.request_problems(message, reference.MACHINE) == []
+    assert reference.request_problems(message, machine_of(case)) == []
 
 
 @pytest.mark.parametrize("case", named(VECTORS["request"]["refused"]))
 def test_request_refused_for_one_reason(case):
     message = bytes.fromhex(case["message"])
-    problems = reference.request_problems(message, reference.MACHINE)
+    problems = reference.request_problems(message, machine_of(case))
     assert problems == [case["refusal"]]
 
 
@@ -92,56 +106,130 @@ def test_frames():
         ), case["name"]
 
 
-def test_the_recordings_verdicts():
-    verdicts = {case["name"]: case["verdict"] for case in VECTORS["recording"]}
-    assert verdicts.pop("whole") == "whole"
-    assert {name for name, verdict in verdicts.items() if verdict == "cut"} == {
-        "its last line gone",
-        "cut after the first signature",
-        "cut inside a line",
-        "nothing but its first line",
-        "empty",
-    }
-    assert "whole" not in verdicts.values()
+def test_the_order_of_the_frames():
+    orders = {case["name"]: case for case in VECTORS["frames"]["order"]}
+    for case in orders.values():
+        assert reference.over_at(case["from"], case["kinds"]) == case["over_at"]
+    assert orders["the page starts with its size"]["over_at"] is None
+    assert orders["the page types first"]["over_at"] == 0
+
+
+def test_the_messages():
+    for case in VECTORS["messages"]:
+        message = bytes.fromhex(case["message"]) + bytes(case["zeros_after"])
+        said = reference.read_message(case["from"], case["when"], message)
+        assert (len(message), said) == (case["size"], case["is"]), case["name"]
+
+
+def test_the_windows():
+    for case in VECTORS["window"]:
+        window = reference.Window(case["from"])
+        for step in case["steps"]:
+            then = window.step(step["at"], step["event"], step["n"])
+            assert then == step["then"], case["name"]
+
+
+def test_the_transport():
+    for case in VECTORS["transport"]:
+        side = reference.Transport()
+        for step in case["steps"]:
+            assert side.step(step["event"], step.get("n", 0)) == step["then"]
+
+
+def test_the_authorized_keys():
+    case = VECTORS["authorized_keys"]
+    keys, logged = reference.authorized_keys(case["text"].encode())
+    assert [{"key": k.hex(), "label": label} for k, label in keys] == case["keys"]
+    assert logged == case["logged_lines"]
+
+
+def test_fifty_keys_at_most():
+    keys = [reference.point(reference.fixed_key(str(n))) for n in range(51)]
+    lines = [f"p256:{base64.b64encode(key).decode()} seb\n" for key in keys]
+    found, logged = reference.authorized_keys("".join(lines).encode())
+    assert ([key for key, _ in found], logged) == (keys[:50], [51])
+    assert reference.authorized_keys(b"\xff\n") == ([], [1])
+
+
+def given(case):
+    """The session and the fingerprint a reader is given."""
+    machine = case["machine"]
+    return case["session"], reference.un64u(machine, 32) if machine else None
+
+
+@pytest.mark.parametrize("case", named(VECTORS["recording"]))
+def test_recordings(case):
+    said = reference.recording_verdict(case["text"].encode(), *given(case))
+    assert said == (case["verdict"], case["proven_bytes"])
+
+
+def test_every_beginning_of_a_recording_is_a_cut_one():
+    case = VECTORS["recording"][0]
+    whole, proven = case["text"].encode(), 0
+    assert case["verdict"] == "whole"
+    for size in range(len(whole)):
+        verdict, now = reference.recording_verdict(whole[:size], *given(case))
+        assert verdict == "cut" and proven <= now <= size
+        proven = now
 
 
 def test_the_clock_counts_from_the_sending():
     for case in VECTORS["clock"]["machine"]:
         clock = reference.Clock()
         for step in case["steps"]:
+            at = step["at"]
             if step["event"] == "keepalive":
-                clock.keepalive(step["at"], step["left"])
-            elif not clock.alive(step["left"]):
-                assert step["ends_at"] == step["at"]
+                clock.keepalive(at, step["left"])
+                used = True
+            elif step["event"] == "alive":
+                used = clock.alive(at, step["left"])
+            else:
+                used = clock.reads(at)
+            assert used == step["used"], case["name"]
+            if not used:
+                assert step["ends_at"] <= at and step == case["steps"][-1]
                 break
             assert clock.ends_at() == step["ends_at"]
 
 
 @pytest.mark.parametrize("case", named(VECTORS["sealed"]["files"]))
 def test_sealed_recordings(case):
-    verdict, text, signed = reference.sealed_verdict(
-        bytes.fromhex(case["file"]), reference.RECIPIENT
+    verdict, text, proven = reference.sealed_verdict(
+        bytes.fromhex(case["file"]), reference.RECIPIENT, *given(case)
     )
-    assert (verdict, text.decode(), signed) == (
+    assert (verdict, text.decode(), proven) == (
         case["verdict"],
         case["text"],
-        case["signed_bytes"],
+        case["proven_bytes"],
     )
+
+
+def test_nothing_is_proven_without_the_machines_key():
+    for case in VECTORS["recording"] + VECTORS["sealed"]["files"]:
+        if case["machine"] is None:
+            assert case["verdict"] != "whole" and case["proven_bytes"] == 0
 
 
 def test_every_beginning_of_a_sealed_file_is_a_cut_one():
-    whole = bytes.fromhex(VECTORS["sealed"]["files"][0]["file"])
+    case = VECTORS["sealed"]["files"][0]
+    whole, text = bytes.fromhex(case["file"]), case["text"].encode()
     for size in range(len(whole)):
-        verdict, _ = reference.open_sealed(whole[:size], reference.RECIPIENT)
-        assert verdict == "cut", size
+        verdict, read, proven = reference.sealed_verdict(
+            whole[:size], reference.RECIPIENT, *given(case)
+        )
+        assert verdict == "cut" and text.startswith(read) and proven <= len(read), size
 
 
 def test_every_byte_of_a_sealed_file_counts():
-    whole = bytes.fromhex(VECTORS["sealed"]["files"][0]["file"])
+    case = VECTORS["sealed"]["files"][0]
+    whole = bytes.fromhex(case["file"])
     for at in range(len(whole)):
         changed = whole[:at] + bytes([whole[at] ^ 1]) + whole[at + 1 :]
-        verdict, _ = reference.open_sealed(changed, reference.RECIPIENT)
-        assert verdict != "whole", at
+        for session, machine in (given(case), (case["session"], None)):
+            verdict, _, _ = reference.sealed_verdict(
+                changed, reference.RECIPIENT, session, machine
+            )
+            assert verdict in ("changed", "cut", "unknown_key"), at
 
 
 @pytest.mark.parametrize("vector", VECTORS["hpke"])
