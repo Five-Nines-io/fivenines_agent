@@ -1231,6 +1231,19 @@ def test_the_same_trouble_is_said_once_an_hour(world):
 # One request
 
 
+def _whole_request(connection):
+    """Its body comes apart from its headers. Hanging up with a part of it
+    unread resets the connection, and Windows then drops the answer."""
+    got = b""
+    while more := connection.recv(65536):
+        got += more
+        head, blank, body = got.partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", head)
+        if blank and len(body) >= int(length[1] if length else 0):
+            break
+    return got
+
+
 @contextmanager
 def answering(chunks, pause=0.0, until=None):
     """A server that sends these bytes to the first who connects, and hangs up
@@ -1241,7 +1254,7 @@ def answering(chunks, pause=0.0, until=None):
     def serve():
         connection, _ = listener.accept()
         with connection:
-            got.append(connection.recv(65536))
+            got.append(_whole_request(connection))
             try:
                 for chunk in chunks:
                     connection.sendall(chunk)
@@ -1359,6 +1372,7 @@ def test_a_netrc_never_replaces_the_credential(tmp_path, monkeypatch):
     with answering([ok]) as (url, got):
         assert door.send("POST", url, KEY, b"{}", {}, 10, 1000)[2] == b"ok"
     assert f"Authorization: Bearer {KEY}".encode() in got[0]
+    assert got[0].endswith(b"\r\n\r\n{}")
 
 
 def test_our_server_goes_through_the_proxy_and_the_cluster_does_not(world, monkeypatch):
