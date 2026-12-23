@@ -2,6 +2,7 @@
 // in the place of navigator.credentials, and answers as an authenticator does. A test sets
 // what it does wrong in `passkeyFault`; `passkeyAsked` keeps what the page asked for.
 export const softPasskey = () => {
+  if (self !== top) return // the terminal's frame has none
   const url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
   const ES256 = { name: 'ECDSA', namedCurve: 'P-256' }
   const kept = JSON.parse(localStorage.getItem('test:passkeys') ?? '{}')
@@ -49,15 +50,17 @@ export const softPasskey = () => {
     get: async ({ publicKey, signal }) => {
       passkeyAsked.push(publicKey)
       await window(signal)
-      const jwk = kept[url(publicKey.allowCredentials[0].id)] ?? (globalThis.passkeyFault === 'late' && Object.values(kept)[0])
+      const { id: rawId } = publicKey.allowCredentials.find(({ id }) => kept[url(id)]) ?? publicKey.allowCredentials[0]
+      const jwk = kept[url(rawId)] ?? (globalThis.passkeyFault === 'late' && Object.values(kept)[0])
       if (!jwk) throw new DOMException('not here', 'NotAllowedError')
       const key = await crypto.subtle.importKey('jwk', jwk, ES256, false, ['sign'])
       const authData = await authenticatorData(publicKey.rpId)
       const clientDataJSON = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: url(publicKey.challenge), origin: location.origin, crossOrigin: false })).buffer
       const signed = new Uint8Array([...new Uint8Array(authData), ...new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataJSON))])
-      return { response: { authenticatorData: authData, clientDataJSON, signature: der(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, signed))) } }
+      return { rawId, response: { authenticatorData: authData, clientDataJSON, signature: der(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, signed))) } }
     }
   }
+  if (globalThis.passkeyFault !== 'absent') globalThis.PublicKeyCredential ??= class {}
   if (globalThis.passkeyFault !== 'absent') Object.defineProperty(navigator, 'credentials', { configurable: true, value: credentials })
   else Object.defineProperty(navigator, 'credentials', { configurable: true, value: undefined })
 }

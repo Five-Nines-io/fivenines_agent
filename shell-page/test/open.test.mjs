@@ -1,0 +1,185 @@
+// From the app's link to the terminal: who answers, for which account, and what a person
+// signs. The machine and the relay are stand-ins written from the protocol.
+import { after, before, describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { ENGINES, refusals, SITE, startBrowser } from './browser.mjs'
+import { atMachine, codeOf, fingerprintOf, makePasskey } from './machine.mjs'
+
+const APP = 'https://app.fivenines.io'
+
+for (const engine of ENGINES) {
+  describe(engine, () => {
+    let browser
+    before(async () => { browser = await startBrowser(engine) })
+    after(() => browser?.close())
+    const at = (options) => atMachine(browser, options)
+    const texts = (page, selector) => page.$$eval(selector, (all) => all.map((one) => one.textContent))
+
+    test('a first shell: the code is shown, the request says what was read, and the terminal opens', async () => {
+      const { page, machine, open, titled, enter, shows, remembered } = await at({ answers: false })
+      await open()
+      assert.equal(page.url(), `${SITE}/`, 'the link stayed in the address bar')
+      await titled('Contacting your machine')
+      assert.deepEqual(await texts(page, '.steps b'), ['Request sent', 'The machine answers', 'You sign with your passkey'])
+      assert.equal(await page.getAttribute('.foot a', 'href'), `${APP}/shell/instances/${machine.id}`)
+      await machine.until(() => machine.page)
+      machine.hello()
+      await titled('You are about to open a shell')
+      assert.deepEqual([await page.textContent('.name'), await page.textContent('.code code'), await page.textContent('.account')], ['web-1', codeOf(machine), 'shell-marcWith sudo'])
+      assert.equal(await page.isVisible('.account .word'), false)
+      assert.deepEqual(await texts(page, '.facts dd'), ['60 minutes, or 15 without typing', 'Ends the shell', 'What the terminal shows, kept one year', 'Not recorded, only what appears of it'])
+      assert.deepEqual(await remembered(), {}, 'nothing is known of a machine before a person signs for it')
+
+      await enter()
+      assert.deepEqual(await remembered(), { 'web-1': fingerprintOf(machine) })
+      const { user, sudo, max_minutes: most } = machine.request
+      assert.deepEqual([user, sudo, most], ['shell-marc', false, 60])
+      machine.output('\x1b[1mmarc@web-1\x1b[0m:~$ ')
+      await shows('marc@web-1:~$')
+      assert.deepEqual(machine.heard.map(({ kind }) => kind), ['resize', 'alive'])
+      assert.deepEqual([await refusals(page), page.said, machine.fault], [[], [], null])
+      await page.context().close()
+    })
+
+    test('a machine that this browser knows shows no code, and one that changed its name says the last', async () => {
+      const { page, machine, open, reopen, enter, remembered } = await at({ known: true })
+      await open()
+      await page.waitForSelector('.signed')
+      assert.equal(await page.locator('.code').count(), 0)
+      machine.name = 'db-1'
+      await reopen()
+      await page.waitForSelector('.say:has-text("Last time, it was called web-1.")')
+      assert.equal(await page.locator('.code').count(), 0)
+      await enter()
+      assert.deepEqual(await remembered(), { 'db-1': fingerprintOf(machine) })
+      await page.context().close()
+    })
+
+    test('a known name with another key opens nothing before the code read on the machine is typed', async () => {
+      const { page, machine, open, titled, enter, remembered } = await at({ known: { 'web-1': 'A'.repeat(43) } })
+      await open()
+      await titled('This may not be web-1')
+      const code = codeOf(machine)
+      assert.ok(!(await page.textContent('body')).includes(code), 'the page gives away the code it asks for')
+      assert.equal(await page.isDisabled('[type=submit]'), true)
+      await page.fill('[name=code]', '7QK3-M2XD-94VT')
+      await page.click('[type=submit]')
+      await page.waitForSelector('.wrong:has-text("The machine that answered has another code.")')
+      assert.deepEqual(await remembered(), { 'web-1': 'A'.repeat(43) })
+      await page.fill('[name=code]', ` ${code.toLowerCase().replaceAll('-', ' ')} `)
+      await page.click('[type=submit]')
+      await titled('You are about to open a shell')
+      assert.deepEqual(await remembered(), { 'web-1': fingerprintOf(machine) })
+      assert.equal(await page.locator('.code').count(), 0)
+      await enter()
+      await page.context().close()
+    })
+
+    test('a name that looks like a known one asks for the code, one that only follows it does not', async () => {
+      const { page, machine, open, titled, reopen } = await at({ name: 'web-l', known: { 'web-1': 'A'.repeat(43) } })
+      await open()
+      await page.waitForSelector('[name=code]')
+      await titled('You are about to open a shell')
+      assert.match(await page.textContent('.heading'), /This browser knows web-1, and this machine calls itself web-l\./)
+      machine.name = 'web-2'
+      await reopen()
+      await page.waitForSelector('.signed')
+      await page.context().close()
+    })
+
+    test('of several accounts, the ordinary one comes first, and only the keys of the one chosen are asked for', async () => {
+      const passkeys = [makePasskey(), makePasskey(), makePasskey()]
+      const [first, second, stranger] = passkeys
+      const accounts = [{ key: first.hash, user: 'shell-seb', sudo: true }, { key: second.hash, user: 'shell-marc', sudo: false }, { key: stranger.hash, user: 'shell-else', sudo: false }]
+      const { page, machine, open, sign } = await at({ passkeys, accounts })
+      await open(machine.link({ keys: [first, second] }))
+      await page.waitForSelector('.signed')
+      assert.deepEqual(await texts(page, '.account option'), ['shell-marc', 'shell-seb'])
+      assert.equal(await page.isVisible('.account .word'), false)
+      await page.selectOption('.account select', { label: 'shell-seb' })
+      assert.equal(await page.isVisible('.account .word'), true)
+      await page.waitForSelector('.say:has-text("This shell can do everything root can on web-1.")')
+      await sign()
+      await machine.until(() => machine.request)
+      assert.deepEqual([machine.request.user, machine.request.sudo], ['shell-seb', true])
+      assert.deepEqual(await page.evaluate(() => passkeyAsked.map(({ allowCredentials, userVerification, rpId }) => [allowCredentials.length, userVerification, rpId])), [[1, 'required', 'shell.fivenines.io']])
+      await page.context().close()
+    })
+
+    test('nothing signed is said, and the person can sign again', async () => {
+      const { page, open, sign, enter } = await at({ fault: 'closed' })
+      await open()
+      await sign()
+      await page.waitForSelector('.banner:has-text("Nothing was signed")')
+      await page.evaluate(() => { globalThis.passkeyFault = null })
+      await enter()
+      await page.context().close()
+    })
+
+    test('a machine that stops waiting closes the passkey window, and what was signed too late goes nowhere', async () => {
+      const { page, machine, open, sign, titled } = await at({ fault: 'late' })
+      await open()
+      await sign()
+      await page.waitForFunction(() => passkeyAsked.length)
+      machine.refuse('timeout')
+      await titled('web-1 stopped waiting')
+      await page.waitForTimeout(200)
+      assert.deepEqual([await page.evaluate(() => passkeyClosed), machine.request], [1, null])
+      await titled('web-1 stopped waiting')
+      await page.context().close()
+    })
+
+    test('a hello that is not whole, not for this session or not from the holder of its key opens nothing', async () => {
+      const { page, machine, open, titled, reopen } = await at({ answers: false })
+      await open()
+      const wrongs = [
+        () => machine.hello({ session: machine.id }),
+        () => machine.hello({ name: 'Web 1' }),
+        () => machine.hello({ accounts: [] }),
+        () => { const send = machine.page.send; machine.page.send = (message) => { message[80] ^= 1; send.call(machine.page, message) }; machine.hello() },
+        () => machine.page.send('hello'),
+        () => machine.page.send(Buffer.of(0x10, 0, 0, 0, 0, 0, 0, 0, 1, 5))
+      ]
+      for (const wrong of wrongs) {
+        await machine.until(() => machine.page)
+        wrong()
+        await titled('The request changed on its way')
+        await machine.until(() => machine.closed === 1000)
+        await reopen()
+        await titled('Contacting your machine')
+      }
+      await page.context().close()
+    })
+
+    test('no key of this person on the machine: nothing to sign', async () => {
+      const { page, machine, open, titled } = await at({ accounts: [{ key: 'A'.repeat(43), user: 'shell-else', sudo: false }] })
+      await open()
+      await titled('web-1 does not trust your key')
+      await machine.until(() => machine.closed === 1000)
+      assert.deepEqual(await page.$$eval('.button', (all) => all.map((one) => [one.textContent, one.href])), [['Show my command', `${APP}/shell/instances/${machine.id}`], ['Back to web-1', `${APP}/shell/instances/${machine.id}`]])
+      await page.context().close()
+    })
+
+    test('a machine slow to answer, then a relay that cannot be reached', async () => {
+      const { page, open, titled } = await at({ answers: false, clock: true })
+      await open()
+      await titled('Contacting your machine')
+      await page.clock.runFor(6000)
+      await titled('Waiting for your machine')
+      browser.host.relay.isDown = true
+      await page.goto('about:blank')
+      await open()
+      await titled('Fivenines cannot carry shells right now')
+      await page.context().close()
+    })
+
+    test('a browser without passkeys is told so before anything is asked of the machine', async () => {
+      const { page, machine } = await at()
+      await page.context().addInitScript(() => { delete globalThis.PublicKeyCredential })
+      await page.goto(machine.link())
+      await page.waitForSelector('h1:has-text("This browser has no passkeys")')
+      assert.equal(machine.connections, 0)
+      await page.context().close()
+    })
+  })
+}

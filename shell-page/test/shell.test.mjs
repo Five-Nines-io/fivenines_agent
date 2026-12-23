@@ -1,0 +1,259 @@
+// The terminal while it lives: what crosses, what the page says around it, the connection
+// that drops, and what a reload or another link does. The machine is a stand-in.
+import { after, before, describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { ENGINES, refusals, startBrowser } from './browser.mjs'
+import { atMachine } from './machine.mjs'
+
+for (const engine of ENGINES) {
+  describe(engine, () => {
+    let browser
+    before(async () => { browser = await startBrowser(engine) })
+    after(() => browser?.close())
+    const at = async (options) => {
+      const it = await atMachine(browser, { known: true, ...options })
+      await it.open()
+      await it.enter()
+      return it
+    }
+    const covered = (page) => page.waitForSelector('.panel b:has-text("The connection to web-1 dropped")')
+    const uncovered = (page) => page.waitForSelector('.panel', { state: 'detached' })
+
+    test('what is typed arrives, as a person\'s; what the terminal answers, as its own; and it ends when asked', async () => {
+      const { page, machine, shows, titled } = await at()
+      machine.output('$ \x1b[6n')
+      await shows('$')
+      await page.keyboard.type('ls')
+      await page.keyboard.press('Enter')
+      await machine.until(() => machine.text('typed') === 'ls\r' && machine.count('answer') === 1)
+      assert.equal(machine.text('answer'), '\x1b[1;3R')
+      const [cols, rows] = [0, 2].map((at) => machine.heard[0].body.readUInt16BE(at))
+      assert.ok(cols > 80 && rows > 20, `${cols} by ${rows}`)
+      await page.setViewportSize({ width: 700, height: 500 })
+      await machine.until(() => machine.heard.at(-1).kind === 'resize' && machine.heard.at(-1).body.readUInt16BE(0) < cols)
+      // A paste larger than a frame, and than what may be on its way at one time.
+      const paste = '0123456789abcdef'.repeat(12_000)
+      await page.keyboard.insertText(paste)
+      await machine.until(() => machine.text('typed').length === 3 + paste.length)
+      assert.equal(machine.text('typed').slice(3), paste)
+
+      await page.click('text=End session')
+      await titled('You ended the shell on web-1')
+      await machine.until(() => machine.closed === 1000 && machine.unacknowledged === 0)
+      assert.equal(await page.title(), 'Fivenines Shell')
+      assert.deepEqual([machine.heard.at(-1).kind, await refusals(page), page.said, machine.fault], ['close', [], [], null])
+      await page.context().close()
+    })
+
+    test('every frame waits its turn in the window, and a megabyte is drawn and said held', async () => {
+      const { page, machine, shows } = await at()
+      let line = 0
+      let most = 0
+      for (; machine.sent < 1_500_000;) {
+        await machine.until(() => machine.unacknowledged < 262_144 - 40_000)
+        machine.output(Array.from({ length: 400 }, () => `${String(++line).padStart(7)} ${'x'.repeat(70)}\r\n`).join(''))
+        most = Math.max(most, machine.unacknowledged)
+      }
+      machine.output('the end')
+      await shows('the end')
+      await machine.until(() => machine.unacknowledged === 0)
+      assert.ok(most > 100_000, 'the machine never had to wait')
+      assert.match(await page.frameLocator('iframe').locator('.xterm-rows').textContent(), new RegExp(` ${line} x+`))
+      await page.context().close()
+    })
+
+    test('a connection that drops comes back with all that was shown, and with nothing typed meanwhile', async () => {
+      const { page, machine, shows } = await at()
+      machine.output('one ')
+      await page.keyboard.type('a')
+      await machine.until(() => machine.text('typed') === 'a')
+      for (const [cut, code] of [[1], [2, 4001], [3, 4002]]) {
+        browser.host.relay.isDown = true
+        machine.drop(code)
+        await covered(page)
+        assert.equal(await page.title(), 'Reconnecting')
+        machine.output(`while-${cut} `)
+        machine.alive()
+        await page.keyboard.type('blind')
+        // The way out works too, and says nothing to the machine.
+        await page.keyboard.press('Control+Shift+F')
+        await page.waitForFunction(() => document.activeElement?.textContent === 'End session')
+        browser.host.relay.isDown = false
+        await uncovered(page)
+        await shows(`while-${cut}`)
+        await page.evaluate(() => document.querySelector('iframe').focus())
+        await page.keyboard.type(String(cut))
+        await machine.until(() => machine.text('typed').endsWith(String(cut)))
+      }
+      assert.equal(machine.text('typed'), 'a123')
+      assert.match(await page.frameLocator('iframe').locator('.xterm-rows').textContent(), /^one while-1 while-2 while-3 /)
+      assert.deepEqual([machine.connections, machine.fault], [4, null])
+      await page.context().close()
+    })
+
+    test('what left before the drop and was not held arrives once, and in order', async () => {
+      const { page, machine } = await at()
+      machine.acksFrames = false
+      await page.keyboard.type('abc')
+      await machine.until(() => machine.text('typed') === 'abc')
+      // The machine read two more frames than it says: as if the last ones were lost.
+      machine.received -= 2
+      machine.opened -= 2
+      machine.heard.splice(-2)
+      machine.drop()
+      machine.acksFrames = true
+      await machine.until(() => machine.connections === 2 && machine.text('typed') === 'abc')
+      await uncovered(page)
+      await page.keyboard.type('d')
+      await machine.until(() => machine.text('typed') === 'abcd')
+      await page.context().close()
+    })
+
+    test('three minutes without the machine, and the shell is lost', async () => {
+      const { page, machine, titled } = await at({ clock: true })
+      browser.host.relay.isDown = true
+      machine.drop()
+      await covered(page)
+      await page.clock.runFor(60_000)
+      assert.match(await page.textContent('.panel .kpi'), /^(2:00|1:5\d) left$/)
+      await page.clock.runFor(110_000)
+      await covered(page)
+      await page.clock.runFor(12_000)
+      await titled('The shell on web-1 was cut')
+      assert.match(await page.textContent('.heading'), /did not come back within 3 minutes/)
+      await page.context().close()
+    })
+
+    test('a connection that says nothing for 30 seconds is taken for a dead one', async () => {
+      const { page, machine } = await at({ clock: true })
+      const [first] = [machine.page]
+      await page.clock.runFor(20_000)
+      assert.equal(machine.connections, 1)
+      await page.clock.runFor(13_000)
+      await machine.until(() => machine.connections === 2 && machine.page !== first)
+      await uncovered(page)
+      await page.context().close()
+    })
+
+    test('what could not leave for a minute is thrown away, and the shell ends', async () => {
+      const { page, machine, titled } = await at({ clock: true })
+      machine.acksFrames = false
+      await page.keyboard.insertText('x'.repeat(100_000))
+      await machine.until(() => machine.count('typed') === 1)
+      for (let seconds = 0; seconds < 60; seconds += 20) {
+        await page.clock.runFor(20_500)
+        machine.alive()
+        await page.waitForTimeout(100)
+      }
+      await titled('The shell on web-1 was cut')
+      assert.deepEqual([machine.count('typed'), machine.heard.at(-1).kind], [1, 'close'])
+      assert.match(await page.textContent('.heading'), /Something went wrong on the way/)
+      await page.context().close()
+    })
+
+    test('before it closes for lack of typing, the page offers to keep it', async () => {
+      const { page, machine } = await at()
+      machine.alive([101, 1800])
+      await page.waitForSelector('.banner b:has-text("This shell closes in 1:")')
+      assert.match(await page.textContent('.banner span'), /^Nothing was typed for 13 minutes\./)
+      assert.match(await page.title(), /^This shell closes in 1:/)
+      await page.click('text=Keep it open')
+      await machine.until(() => machine.count('stay') === 1)
+      assert.equal(await page.evaluate(() => document.activeElement.tagName), 'IFRAME')
+      assert.equal(machine.count('typed'), 0)
+      machine.alive([900, 1790])
+      await page.waitForSelector('.banner', { state: 'detached' })
+      assert.equal(await page.title(), 'web-1')
+      await page.context().close()
+    })
+
+    test('the last five minutes are said once, with the time of day, before anything else', async () => {
+      const { page, machine } = await at()
+      machine.alive([101, 291])
+      await page.waitForSelector('.banner b:has-text("This shell closes at ")')
+      assert.match(await page.textContent('.unseen'), /^This shell closes at \d\d:\d\d\. Save your work/)
+      assert.match(await page.textContent('.left:not(.late)'), /^4:5\d left$/)
+      assert.equal(await page.locator('.banner button').count(), 0)
+      // An hour told in the notice does not move with each keepalive.
+      const said = await page.textContent('.banner b')
+      machine.alive([100, 290])
+      await page.waitForTimeout(200)
+      assert.equal(await page.textContent('.banner b'), said)
+      await page.context().close()
+    })
+
+    test('a display that is late says so', async () => {
+      const { page, machine } = await at()
+      machine.alive([900, 3000])
+      machine.alive([900, 3020])
+      await page.waitForFunction(() => document.querySelector('.left:not(.late)').textContent.startsWith('50:'))
+      assert.equal(await page.isVisible('.late'), false)
+      machine.alive([900, 3045])
+      await page.waitForSelector('.late:has-text("The display is 45 seconds late.")')
+      machine.alive([900, 2990])
+      await page.waitForSelector('.late', { state: 'hidden' })
+      await page.context().close()
+    })
+
+    test('how to leave the terminal is said to whoever is in it', async () => {
+      const { page } = await at()
+      await page.waitForSelector('.leave', { state: 'visible' })
+      await page.keyboard.press('Control+Shift+F')
+      await page.waitForFunction(() => document.activeElement?.textContent === 'End session')
+      await page.waitForSelector('.leave', { state: 'hidden' })
+      assert.equal(await page.getAttribute('iframe', 'aria-describedby'), 'leave')
+      await page.context().close()
+    })
+
+    test('a reload is asked about, and the page that comes after says what was lost', async () => {
+      const { page, machine, titled, reopen } = await at()
+      const asked = []
+      page.on('dialog', (dialog) => { asked.push(dialog.type()); return dialog.accept() })
+      // Another link over an open shell does nothing to it.
+      const { session } = machine
+      await page.evaluate((hash) => { location.hash = hash }, new URL(machine.link()).hash)
+      await page.waitForFunction(() => location.hash === '')
+      assert.equal(await page.locator('iframe').count(), 1)
+      await page.frameLocator('iframe').locator('.xterm-screen').click()
+      await page.reload()
+      await titled('This tab lost its shell')
+      assert.deepEqual(asked, ['beforeunload'])
+      await machine.until(() => machine.closed !== null)
+      assert.equal(machine.session, session)
+      // From there another shell opens, and its end is no loss.
+      await reopen()
+      await page.waitForSelector('.signed')
+      await page.click('[type=submit]')
+      await machine.until(() => machine.count('alive'))
+      machine.close(1)
+      await titled('You left the shell on web-1')
+      await page.reload()
+      await titled('Nothing to open here')
+      assert.equal(asked.length, 1)
+      await page.context().close()
+    })
+
+    test('a page that the browser brings back as it was says that its shell is lost', async () => {
+      const { page, machine, titled } = await at()
+      await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+      await machine.until(() => machine.closed === 1000)
+      await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+      await titled('This tab lost its shell')
+      await page.context().close()
+    })
+
+    test('on a phone, the bar and the terminal fit, in the three languages', async () => {
+      for (const locale of ['en', 'fr', 'de']) {
+        const it = await atMachine(browser, { known: true, page: { viewport: { width: 360, height: 640 } } })
+        await it.open(it.machine.link({ locale }))
+        await it.enter()
+        it.machine.alive([101, 1800])
+        await it.page.waitForSelector('.banner')
+        const [wide, high, ground] = await it.page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight, document.querySelector('.ground').clientHeight])
+        assert.ok(wide <= 360 && high <= 640 && ground > 300, `${locale}: ${wide} by ${high}, ${ground} for the terminal`)
+        assert.deepEqual([await it.page.isVisible('.leave'), await it.page.isVisible('.narrow')], [false, true])
+        await it.page.context().close()
+      }
+    })
+  })
+}

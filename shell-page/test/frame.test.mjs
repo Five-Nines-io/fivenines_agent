@@ -95,6 +95,93 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
+    test('what a person does is told apart from what the terminal answers', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const said = () => page.evaluate(() => { const said = [heard.typed, heard.answered]; heard.typed = heard.answered = ''; return said })
+      const is = async (typed, answered) => {
+        await page.waitForFunction(([typed, answered]) => heard.typed.length >= typed && heard.answered.length >= answered, [typed.length, answered.length])
+        await page.waitForTimeout(100)
+        assert.deepEqual(await said(), [typed, answered])
+      }
+      await page.evaluate(() => terminal.focus())
+      await page.waitForFunction(() => document.activeElement?.tagName === 'IFRAME')
+
+      await print(page, frame, 'ab\x1b[6n\x1b[c')
+      await is('', '\x1b[1;3R\x1b[?1;2c')
+      await page.keyboard.press('ArrowUp')
+      await is('\x1b[A', '')
+      // Text that no key makes: dictated, or chosen on a phone's keyboard.
+      await page.keyboard.insertText('d\u00e9j\u00e0')
+      await is('d\u00e9j\u00e0', '')
+      // Composed: Japanese, or an accent made of two keys.
+      for (const text of ['\u65e5\u672c', '\u00ea']) {
+        await frame.evaluate(async (text) => {
+          const area = document.querySelector('textarea')
+          area.dispatchEvent(new CompositionEvent('compositionstart'))
+          area.value += text
+          area.dispatchEvent(new CompositionEvent('compositionupdate', { data: text }))
+          await new Promise((next) => setTimeout(next, 20))
+          area.dispatchEvent(new CompositionEvent('compositionend', { data: text }))
+        }, text)
+        await is(text, '')
+      }
+      // Pasted from the menu: no key either. An escape in it could end the paste early.
+      await print(page, frame, '\x1b[?2004h')
+      await frame.evaluate(() => {
+        const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'one\x1b[201~two' } })
+        document.querySelector('textarea').dispatchEvent(paste)
+      })
+      await is('\x1b[200~one[201~two\x1b[201~', '')
+      // A program that follows the mouse: moving over it is nobody's work, a click and the wheel are.
+      await print(page, frame, '\x1b[?1003h\x1b[?1006h')
+      await page.mouse.move(200, 200)
+      await page.waitForFunction(() => heard.answered.startsWith('\x1b[<35;'))
+      assert.equal((await said())[0], '')
+      await page.mouse.down()
+      await page.mouse.up()
+      await page.waitForFunction(() => /^\x1b\[<0;\d+;\d+M\x1b\[<0;\d+;\d+m$/.test(heard.typed))
+      assert.equal((await said())[1], '')
+      await page.mouse.wheel(0, -100)
+      await page.waitForFunction(() => heard.typed.startsWith('\x1b[<64;'))
+      await page.context().close()
+    })
+
+    test('an address folded over several lines is copied in one piece, and the keys go to the machine otherwise', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page, { width: 400 })
+      const address = `https://web-1.example/login?state=${'0123456789abcdef'.repeat(12)}`
+      await print(page, frame, `Open this:\r\n${address}\r\n$ `)
+      await frame.evaluate(() => {
+        globalThis.copied = []
+        document.addEventListener('copy', (event) => copied.push(event.clipboardData.getData('text/plain')))
+      })
+      const select = async () => {
+        const { x, y } = await page.frameLocator('iframe').locator('.xterm-rows > div').nth(2).boundingBox()
+        await page.mouse.click(x + 30, y + 10, { clickCount: 3 })
+      }
+      const copied = () => frame.evaluate(() => copied.splice(0))
+      const mac = await frame.evaluate(() => /^(Mac|iP)/.test(navigator.platform))
+
+      await select()
+      await page.keyboard.press('Control+Shift+C')
+      assert.deepEqual(await copied(), [address])
+      await select()
+      if (!mac) {
+        await page.keyboard.press('Control+C')
+        assert.deepEqual(await copied(), [address])
+      } else await page.keyboard.press('Escape')
+      assert.equal(await page.evaluate(() => heard.typed.replace('\x1b', '')), '')
+      // Nothing is selected any more: it interrupts, and the other one still sends nothing.
+      await page.keyboard.press('Control+C')
+      await page.keyboard.press('Control+Shift+C')
+      await page.keyboard.press('Control+Shift+F')
+      await page.waitForFunction(() => heard.left === 1)
+      assert.equal(await page.evaluate(() => heard.typed.replace('\x1b', '')), '\x03')
+      await page.context().close()
+    })
+
     test('nothing a machine prints leaves the terminal', async () => {
       const page = await openPage()
       const frame = await mountTerminal(page)
@@ -122,7 +209,7 @@ for (const engine of ENGINES) {
       assert.deepEqual(await state(), before)
       assert.equal(browser.host.requests.length, asked)
       assert.deepEqual(reached(), [])
-      assert.equal(await page.evaluate(() => heard.typed), '')
+      assert.deepEqual(await page.evaluate(() => [heard.typed, heard.left]), ['', 0])
       assert.equal(await frame.evaluate(() => copied), 0)
       assert.equal(await frame.evaluate(() => document.querySelectorAll('a, img, script:not([src])').length), 0)
       assert.match(await frame.evaluate(() => document.querySelector('.xterm-rows').textContent), /^still here/)
@@ -361,18 +448,19 @@ for (const engine of ENGINES) {
         const tell = (name) => (value) => heard.push([name, value])
         // The frame never gets its port: this test holds it, and says anything.
         globalThis.MessageChannel = function () { return { port1: channel.port1, port2: new ArrayBuffer(1) } }
-        const terminal = openTerminal(document.body, { title: 'x', typed: tell('typed'), sized: tell('sized'), drawn: tell('drawn'), gone() {} })
+        const terminal = openTerminal(document.body, { title: 'x', typed: tell('typed'), answered: tell('answered'), left: () => heard.push(['left']), sized: tell('sized'), drawn: tell('drawn'), gone() {} })
+        const bytes = (size) => new Uint8Array(size).fill(65)
         const say = async (...said) => {
           for (const one of said) channel.port2.postMessage(one)
           await new Promise((done) => setTimeout(done, 100))
         }
-        await say(null, 1, 'x', [], { typed: 1 }, { typed: 'x'.repeat(2 ** 20 + 1) }, { drawn: 1 }, { drawn: -1 }, { cols: 1, rows: 5 }, { cols: 5, rows: 0 },
+        await say(null, 1, 'x', [], { typed: 1 }, { typed: 'x' }, { typed: [65] }, { typed: bytes(0) }, { typed: bytes(2 ** 20 + 1) }, { answered: 'x' }, { answered: bytes(2 ** 20 + 1) }, { left: 1 }, { drawn: 1 }, { drawn: -1 }, { cols: 1, rows: 5 }, { cols: 5, rows: 0 },
           { cols: 1e9, rows: 5 }, { cols: 5.5, rows: 5 }, { cols: '80', rows: 24 })
         terminal.write(new Uint8Array(10))
-        await say({ drawn: 11 }, { drawn: 10 }, { drawn: 1 }, { typed: 'ls' }, { cols: 80, rows: 24 })
-        return heard
+        await say({ drawn: 11 }, { drawn: 10 }, { drawn: 1 }, { typed: bytes(2) }, { answered: bytes(1) }, { left: true }, { cols: 80, rows: 24 })
+        return heard.map(([name, value]) => [name, value instanceof Uint8Array ? [...value] : value])
       })
-      assert.deepEqual(heard, [['drawn', 10], ['typed', 'ls'], ['sized', { cols: 80, rows: 24 }]])
+      assert.deepEqual(heard, [['drawn', 10], ['typed', [65, 65]], ['answered', [65]], ['left', undefined], ['sized', { cols: 80, rows: 24 }]])
       await page.context().close()
     })
   })

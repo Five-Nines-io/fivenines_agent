@@ -20,6 +20,7 @@ export const startBrowser = async (engine) => {
         refusedByPolicy.push(`${effectiveDirective} ${blockedURI} ${sourceFile}:${lineNumber}`))
     })
     const page = await context.newPage()
+    page.setDefaultTimeout(12_000) // what is not there by then will not come
     page.said = []
     page.on('console', (message) => ['error', 'warning'].includes(message.type()) && page.said.push(message.text()))
     page.on('pageerror', (error) => page.said.push(String(error)))
@@ -38,10 +39,13 @@ export const mountTerminal = async (page, { width = 900, height = 500 } = {}) =>
     const box = document.createElement('div')
     Object.assign(box.style, { width: `${width}px`, height: `${height}px` })
     document.body.replaceChildren(box)
-    Object.assign(globalThis, { box, heard: { typed: '', sizes: [], drawn: 0, gone: 0 } })
+    Object.assign(globalThis, { box, heard: { typed: '', answered: '', sizes: [], drawn: 0, left: 0, gone: 0 } })
+    const text = (bytes) => new TextDecoder().decode(bytes)
     globalThis.terminal = openTerminal(box, {
       title: 'Terminal',
-      typed: (text) => { heard.typed += text },
+      typed: (bytes) => { heard.typed += text(bytes); globalThis.said?.('typed', [...bytes]) },
+      answered: (bytes) => { heard.answered += text(bytes); globalThis.said?.('answered', [...bytes]) },
+      left: () => heard.left++,
       sized: (size) => heard.sizes.push(size),
       drawn: (count) => { heard.drawn += count },
       gone: () => heard.gone++

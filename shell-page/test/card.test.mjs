@@ -33,15 +33,15 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
-    test('its font and its logo load, and the policy refuses nothing', async () => {
+    test('its fonts and its logo load, and the policy refuses nothing', async () => {
       const page = await open('/')
       assert.deepEqual(await page.evaluate(async () => {
         const logo = document.querySelector('.logo')
         await document.fonts.ready
-        await document.fonts.load('13px "JetBrains Mono"')
+        await Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 13px "JetBrains Mono"`)))
         await logo.decode()
-        return [[...document.fonts].map(({ status }) => status), logo.naturalWidth]
-      }), [['loaded', 'loaded'], 68])
+        return [[...document.fonts].map(({ family, weight, status }) => `${family.replaceAll('"', '')} ${weight} ${status}`).sort(), logo.naturalWidth]
+      }), [['Inter 100 900 loaded', 'JetBrains Mono 400 loaded', 'JetBrains Mono 700 loaded'], 68])
       assert.deepEqual([await refusals(page), page.said], [[], []])
       await page.context().close()
     })
