@@ -39,8 +39,10 @@ request that runs everything also runs the MSI on real domain controllers
 
 ## What CI runs on a pull request
 
-A run on a pull request tests your branch joined to `main` as it is then. A
-draft gets the quick tests; mark it ready for everything.
+A run on a pull request tests your branch joined to the branch it goes into,
+`main` as a rule, as that one is then. A draft gets the quick tests; mark it
+ready for everything. Changing the branch it goes into starts no run and keeps
+the old checks: close the pull request and open it again.
 
 | Pull request | `build-release.yml` runs | `windows.yml` runs |
 |---|---|---|
