@@ -142,21 +142,22 @@ tool_packages() {
 # leaves a mirror under 1 MB/s for the next one, the second takes whatever
 # there is, and what a stopped try printed is dropped. With no answer the tests
 # go on, and each tool below says that its path was not read from the package.
+# What dnf complains of is always printed: it can leave a repository out and
+# still end well.
 # The answer names no package; no two of these install a tool of the same name.
-DNF_TRY=90
 if ! command -v apt-get >/dev/null 2>&1; then
   packages=$(for tool in smartctl nvme mdadm fail2ban-client wg; do tool_packages "$tool"; done)
   began=$(date +%s)
-  # A word for each package.
+  # A word for each package. 80 seconds, and 10 more for a dnf that ignores TERM.
   # shellcheck disable=SC2086
-  dnf_files=$(timeout -k 10 "$DNF_TRY" dnf --setopt=timeout=10 --setopt=minrate=1000k \
+  dnf_files=$(timeout -k 10 80 dnf --setopt=timeout=10 --setopt=minrate=1000k \
       repoquery -q -l $packages 2>/tmp/repoquery.1) \
-    || dnf_files=$(timeout -k 10 "$DNF_TRY" dnf repoquery -q -l $packages 2>/tmp/repoquery.2) \
+    || dnf_files=$(timeout -k 10 80 dnf repoquery -q -l $packages 2>/tmp/repoquery.2) \
     || {
       dnf_files=
-      echo "  info dnf could not list the files of the packages (two tries of ${DNF_TRY}s at most):"
-      cat /tmp/repoquery.1 /tmp/repoquery.2 | tail -5 | sed 's/^/    /'
+      echo "  info dnf could not list the files of the packages, in two tries of 90s at most"
     }
+  cat /tmp/repoquery.1 /tmp/repoquery.2 2>/dev/null | tail -5 | sed 's/^/    dnf: /'
   echo "  $(($(date +%s) - began))s to read the packages' files"
 fi
 
