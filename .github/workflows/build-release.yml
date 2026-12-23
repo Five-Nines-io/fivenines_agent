@@ -768,10 +768,18 @@ jobs:
 
       - name: Install shellcheck
         run: |
-          # Seconds as a rule. A server that has not sent it in a minute is left
-          # for the next one of the machine's list, which otherwise stays as is.
-          sudo timeout -k 10 60 apt-get install -y --download-only shellcheck \
-            || sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt || true
+          # Seconds as a rule. When the machine's first server has not sent it in
+          # a minute, the others get one. The install then has them all again,
+          # without a limit: a slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          download() {
+            sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
+          }
+          if ! download; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            download || true
+            sudo mv "$servers.all" "$servers" || true
+          fi
           sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
@@ -1045,13 +1053,17 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          # The second try takes the next server of the machine's list: the
-          # same one was as slow again (3 minutes lost once). The list stays as
-          # it is when the first try is good.
-          other_server() {
-            sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt || true
-          }
-          download timeout 60 || { other_server; download timeout 60; } || download env
+          # The second try leaves out the first server of the machine's list: it
+          # was as slow again (3 minutes lost once). The last one has them all: a
+          # slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          if ! download timeout 60; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            others=0
+            download timeout 60 || others=$?
+            sudo mv "$servers.all" "$servers" || true
+            [ "$others" -eq 0 ] || download env
+          fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 
