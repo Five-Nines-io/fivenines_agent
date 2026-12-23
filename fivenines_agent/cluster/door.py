@@ -35,6 +35,12 @@ SECRET = re.compile(r"[A-Za-z0-9._-]{32,255}")
 _POINTER = re.compile(r"(/[a-z0-9_]{1,40}){0,8}")
 
 
+_UNKNOWN_AUTHORITY = (
+    ". The server's certificate is signed by an authority this image does not "
+    "know: give the certificate of that authority with API_CA_FILE"
+)
+
+
 class NoAnswer(Exception):
     """No HTTP answer at all. The text is safe to log."""
 
@@ -107,11 +113,12 @@ def send(
             return response.status_code, response.headers, body
     except Exception as e:
         errors = list(_causes(e))
-        # `tls` is our server's: what to do about the authority of another one,
-        # the cluster's API, is not this.
-        hints = [certificate_hint(error) for error in errors if tls is not None]
-        names = ", ".join(type(error).__name__ for error in errors)
-        raise NoAnswer(names + "".join(hints)) from None
+        why = ", ".join(type(error).__name__ for error in errors)
+        # `tls` is our server's: the cluster's API has an authority of its own.
+        # The hint itself is for a machine one can change, which a pod is not.
+        if tls is not None and any(map(certificate_hint, errors)):
+            why += _UNKNOWN_AUTHORITY
+        raise NoAnswer(why) from None
 
 
 def _read(raw, max_bytes, deadline):

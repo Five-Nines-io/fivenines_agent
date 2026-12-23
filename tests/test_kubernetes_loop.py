@@ -236,6 +236,9 @@ def world(tmp_path, monkeypatch, capfd):
     assert stub.refused == []
     out, err = capfd.readouterr()
     everything = out + err + "".join(text for _level, text in logged)
+    # What server_address.certificate_hint() advises, nobody can do in a pod.
+    for advice in ("system's list", "restart the agent"):
+        assert advice not in everything
     for credential in world.credentials:
         encoded = base64.b64encode(credential.encode()).decode()
         assert credential not in everything and encoded not in everything
@@ -1291,8 +1294,11 @@ def test_a_server_with_an_authority_of_its_own(world, environ, tmp_path):
         world.hold()
         world.run(1)
         assert world.answers() == answers
-    assert "SSLCertVerificationError (add your certificate" in texts(world)[0]
-    assert "API_CA_FILE" in texts(world)[0]
+    assert texts(world)[0].endswith(
+        "SSLCertVerificationError. The server's certificate is signed by an "
+        "authority this image does not know: give the certificate of that "
+        "authority with API_CA_FILE"
+    )
 
 
 # The settings
