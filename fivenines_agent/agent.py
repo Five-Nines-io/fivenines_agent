@@ -55,6 +55,7 @@ from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
 from fivenines_agent.machine_identity import get_machine_identity
 from fivenines_agent.mqtt import mqtt_metrics, shutdown_mqtt
+from fivenines_agent.node_exporters import NodeExporters
 from fivenines_agent.os_info import uname_dict
 from fivenines_agent.package_state import PackageStateWorker, dry_run_payload
 from fivenines_agent.package_state import requested as package_state_requested
@@ -291,6 +292,8 @@ class Agent:
     health_records = None
     # The ping and TCP checks the server assigns (#494).
     uptime_checks = None
+    # The neighbours' node_exporters it reads.
+    node_exporters = None
 
     def __init__(self):
         setup_signals()
@@ -341,6 +344,8 @@ class Agent:
         # the first one. The synchronizer tells its link how each send to
         # /collect fared, which decides the results that may leave.
         self.uptime_checks = UptimeChecks()
+        # The node_exporters it reads, on threads of their own too.
+        self.node_exporters = NodeExporters()
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
@@ -490,6 +495,8 @@ class Agent:
                             self.apt_state_worker.update({}, False)
                         if self.uptime_checks is not None:
                             self.uptime_checks.forget()
+                        if self.node_exporters is not None:
+                            self.node_exporters.forget()
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -521,6 +528,7 @@ class Agent:
                 # Handed to their own threads before the collectors run, and
                 # read once everything else is done.
                 self._begin_uptime_checks(data, start)
+                self._begin_node_exporters(data, start)
                 self._collect_metrics(data, start)
                 self._handle_image_inventory(data)
                 self._handle_apt_state(data)
@@ -537,7 +545,9 @@ class Agent:
                 if wd is not None:
                     wd.notify()
                 self._systemd_inventory_sync_with_telemetry()
+                # One wait for both: they share its deadline.
                 self._finish_uptime_checks(data, start)
+                self._finish_node_exporters(data, start)
                 data["_telemetry"] = self._telemetry
 
                 # Running time and enqueue
@@ -658,6 +668,50 @@ class Agent:
             tick_started,
             self._collection_interval(self.config),
             exit_event.is_set,
+        )
+
+    def _begin_node_exporters(self, data, tick_started):
+        """Start the reads of our neighbours' node_exporters that are due, on
+        threads of their own. data["node_exporters"] exists only while the
+        config names a target: null here, and still null in the payload if
+        either half fails."""
+        if self.node_exporters is None:
+            return
+        entries = self.config.get("node_exporter_targets")
+        if not isinstance(entries, list) or not entries:
+            self.node_exporters.forget()
+            return
+        data["node_exporters"] = None
+        began = self._collect(
+            "node_exporters_begin",
+            self._run_node_exporters,
+            entries,
+            tick_started,
+        )
+        if began:
+            data["node_exporters"] = []
+
+    def _run_node_exporters(self, entries, tick_started):
+        self.node_exporters.begin(
+            entries,
+            self.config.get("node_exporter_families"),
+            tick_started,
+            self._collection_interval(self.config),
+        )
+        return True
+
+    def _finish_node_exporters(self, data, tick_started):
+        """The reads that ended since the last payload. The wait is
+        _finish_uptime_checks' own, for the targets that answer alone."""
+        if data.get("node_exporters") is None:
+            return
+        data["node_exporters"] = self._collect(
+            "node_exporters",
+            self.node_exporters.results,
+            tick_started,
+            self._collection_interval(self.config),
+            exit_event.is_set,
+            self.queue.weight(),
         )
 
     def _collect_metrics(self, data, tick_started=None):

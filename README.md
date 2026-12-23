@@ -43,6 +43,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Ubuntu Pro Entitlement](#ubuntu-pro-entitlement)
 - **Network and devices**
   - [Ping and TCP Checks From an Agent](#ping-and-tcp-checks-from-an-agent)
+  - [Reading Other Servers' node_exporter](#reading-other-servers-node_exporter)
   - [SNMP Network Device Monitoring](#snmp-network-device-monitoring)
   - [MQTT Broker Monitoring](#mqtt-broker-monitoring)
   - [VPN Monitoring (WireGuard + OpenVPN + Tailscale)](#vpn-monitoring-wireguard--openvpn--tailscale)
@@ -478,9 +479,12 @@ as `LocalSystem` and never as an administrator:
   `MACHINE_ID`; it is created with inheritance broken and access limited to the
   service account, `Administrators` and `SYSTEM`. The install directory
   `%ProgramFiles%\fivenines-agent\` is admin-write-only.
-- **Outbound HTTPS only.** The agent opens outbound TLS connections to the
-  fivenines API and never listens on a port. No inbound firewall rule is needed,
-  and the installer creates none.
+- **No open port.** The agent sends what it collects to the fivenines API over
+  HTTPS and never listens on a port. No inbound firewall rule is needed, and the
+  installer creates none. It also connects to the services and devices added in
+  the dashboard, on this server or on your network, and to nothing else there
+  (see [Reading Other Servers' node_exporter](#reading-other-servers-node_exporter)
+  for the part that you can refuse on the machine itself).
 
 #### Windows-specific collectors
 
@@ -1700,7 +1704,8 @@ The agent works without sudo, but these features will be unavailable (this is al
   conditional GET of the same `InRelease` (or `Release`) file apt fetches,
   through apt's own proxy, never with a credential, at most 64 repositories,
   10 s each, following a redirect only to the repository's own host and
-  port); that is its only request to anything but fivenines. To turn these
+  port); for this inventory, that is its only request to anything but
+  fivenines. To turn these
   checks off, add `APT_REPOSITORY_CHECKS=off` to the agent's `.env`
   (`/etc/fivenines_agent/.env`, or `~/.config/fivenines_agent/.env` for a
   user-level installation) and restart it; the dashboard then shows those
@@ -2824,6 +2829,41 @@ instead. TCP checks need nothing.
 On Windows, the time of a TCP check is read on the agent's own clock, where
 Linux gives the time the kernel measured, and a closed port takes about two
 seconds to be reported as refused, because Windows tries it three times.
+
+## Reading Other Servers' node_exporter
+
+An agent can read the Prometheus `node_exporter` of other servers that it
+reaches on its network, so that they are monitored without an agent of their
+own. The server sends the list of them with the agent's configuration; without
+one, the agent reads nobody.
+
+- **What it asks.** One `GET` of the page each time, `/metrics` unless another
+  path was given, to the address and port added in the dashboard. The exporter
+  has nothing to install or to change.
+- **What it sends to fivenines.** Metrics whose name starts with `node_`, among
+  those the server asks for: their names, their labels (a device, a mount point,
+  the host's name...) and their numbers. Nothing else of the page leaves, and a
+  read that fails is reported as a code, never as a text.
+- **Where it refuses to go.** Link-local addresses (`169.254.0.0/16`,
+  `fe80::/10`) and the metadata services of clouds, `0.0.0.0/8`, `240.0.0.0/4`
+  and multicast, also when a name resolves to one. It connects to the very
+  address it checked, uses no proxy, and never follows a redirect.
+- **Passwords.** A user name and password, or a header, is sent over HTTPS only,
+  and only to a certificate that is verified (against the certificate list
+  bundled with the agent) or whose SHA-256 fingerprint you pinned. Otherwise the
+  target is not read at all.
+- **Limits.** 300 servers per agent, 8 MB a page, 10,000 values a read. A metric
+  that does not fit is left out whole. At most 25 pages are read at once, on
+  threads of their own. A server that no longer answers moves to a few threads
+  apart, so that it does not delay the others; when more are silent than those
+  threads can try every minute, each is tried less often, and still every 5
+  minutes or so.
+
+To refuse all of this on a machine, whatever the dashboard says, add
+`NODE_EXPORTER_TARGETS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`,
+`~/.config/fivenines_agent/.env` for a user-level installation,
+`%ProgramData%\fivenines_agent\.env` on Windows) and restart it. No request leaves
+then, and the dashboard is told that this agent refuses.
 
 ## SNMP Network Device Monitoring
 
