@@ -529,6 +529,13 @@ public class CrashService : ServiceBase {
         $since = Get-Epoch
         Start-Service -Name $ServiceName
         for ($i = 0; $i -lt 60 -and (Get-ServiceCrashCount $since) -lt 3; $i++) { Start-Sleep -Seconds 1 }
+        # The wait for the service gives up on it at once.
+        function Test-ServiceRunsAsAgentAccount { return $true }
+        function Get-Service { return [pscustomobject]@{ Status = "StartPending"; DisplayName = "Fnupd Crash Test Service" } }
+        $waited = [System.Diagnostics.Stopwatch]::StartNew()
+        Assert-True (-not (Wait-AgentService -Seconds 60 -CrashesSince $since)) "a service that ends at every start read as running"
+        Assert-True ($waited.Elapsed.TotalSeconds -lt 30) "the wait for the service did not stop at its third end"
+        Remove-Item -Path function:Get-Service
         Assert-True ((Get-ServiceCrashCount $since) -ge 3) ("ends counted after {0} s: {1}" -f $i, (Get-ServiceCrashCount $since))
         $CrashGapMax = 0
         Assert-Equal (Get-ServiceCrashCount $since) 1 "ends further apart than the gap"
@@ -841,7 +848,13 @@ function Invoke-AgentInstall {
     return $code
 }
 $script:ServiceRuns = $true
-function Wait-AgentService { return $script:ServiceRuns }
+$script:ServiceWaitSince = 0
+function Wait-AgentService {
+    param([int]$Seconds, [long]$CrashesSince = 0)
+
+    if ($CrashesSince) { $script:ServiceWaitSince = $CrashesSince }
+    return $script:ServiceRuns
+}
 $script:ServiceCrashes = 0
 function Get-ServiceCrashCount { param([long]$Since) return $script:ServiceCrashes }
 $script:CountedCrashes = @{}
@@ -1713,8 +1726,10 @@ Check "a release whose service ends at every start is rolled back as a crash loo
     Reset-Machine
     $script:ServiceRuns = $false
     $script:ServiceCrashes = 3
+    $script:ServiceWaitSince = 0
     Request-Version "1.2.6"
     Assert-Last "1.2.6" "rolled_back" "crash_loop"
+    Assert-True ($script:ServiceWaitSince -gt 0) "the wait for the service does not watch its ends"
 
     Reset-Machine
     $script:ServiceRuns = $false

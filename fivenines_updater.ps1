@@ -1066,9 +1066,11 @@ function Test-InstallInProgress {
 
 # Waits up to $Seconds for the service to run, starting it (once) when it is
 # stopped and registered to run as its own account. $true when it runs as
-# that account.
+# that account. -CrashesSince (epoch): given up as soon as the service ended
+# by itself $CrashPidsMax times since (an agent that ends right after its
+# start is never seen Running).
 function Wait-AgentService {
-    param([int]$Seconds = $ServiceWait)
+    param([int]$Seconds = $ServiceWait, [long]$CrashesSince = 0)
 
     $deadline = (Get-Date).AddSeconds($Seconds)
     $started = $false
@@ -1080,6 +1082,7 @@ function Wait-AgentService {
             & sc.exe start $ServiceName | Out-Null
             $started = $true
         }
+        if ($CrashesSince -gt 0 -and (Get-ServiceCrashCount $CrashesSince) -ge $CrashPidsMax) { return $false }
         Start-Sleep -Seconds 2
     }
     return $false
@@ -2224,8 +2227,9 @@ function Confirm-InstalledRelease {
         Invoke-Rollback $Journal "service_account"
         return
     }
-    if (-not (Wait-AgentService)) {
-        # Never seen running: a process that ends as soon as it starts.
+    $crashesSince = if ($Fresh) { $started } else { 0 }
+    if (-not (Wait-AgentService -CrashesSince $crashesSince)) {
+        # Never seen running: a process that ends as soon as it starts?
         $crashed = $Fresh -and (Get-ServiceCrashCount $started) -ge $CrashPidsMax
         Invoke-Rollback $Journal $(if ($crashed) { "crash_loop" } else { "service_account" })
         return
