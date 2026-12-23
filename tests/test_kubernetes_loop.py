@@ -82,6 +82,7 @@ class Api:
         self.status = 200
         self.only_tries = False  # any other write is refused
         self.raw = None  # answered as it is
+        self.webhook = {}  # what it writes instead, None for nothing
         self.patches = []
         self.requests = []
         api = self
@@ -114,7 +115,9 @@ class Api:
             said = json.dumps({"message": self.held() or ""}).encode()
             return (503 if self.only_tries else self.status), said
         assert set(body) == {"data"}
-        self.data.update(body["data"])
+        for name, value in {**body["data"], **self.webhook}.items():
+            if name in body["data"] and value is not None:
+                self.data[name] = value
         self.patches.append(sorted(body["data"]))
         if self.raw is not None:
             return 200, self.raw
@@ -171,9 +174,9 @@ class World:
         self.on_sleep = None
         real_post = door.post
 
-        def post(url, call, credential, body, timeout, tls):
+        def post(url, call, credential, *rest):
             self.calls.append((self.clock.now, call, credential))
-            answer = real_post(url, call, credential, body, timeout, tls)
+            answer = real_post(url, call, credential, *rest)
             if answer.body.get("secret"):
                 self.credentials.add(answer.body["secret"])
             return answer
@@ -373,6 +376,17 @@ def test_no_enrollment_when_the_answer_to_the_write_cannot_be_read(world, raw):
     assert "its answer cannot be read" in texts(world)[0]
 
 
+@pytest.mark.parametrize("instead", [None, "", "b3RoZXI=", 3])
+def test_no_enrollment_when_the_write_is_changed_on_its_way(world, instead):
+    """An admission webhook: the API answers 200 all the same."""
+    world.api.webhook = {"tried_at": instead}
+    assert world.run(61) == []
+    assert len(texts(world)) == 1
+    assert "the API did not keep tried_at as sent" in texts(world)[0]
+    world.api.webhook = {}
+    assert world.run(1)[0] == (0, "enroll")
+
+
 def test_no_enrollment_without_the_pods_token(world):
     os.remove(os.path.join(world.settings.service_account, "token"))
     assert world.run(1) == []
@@ -425,9 +439,12 @@ def test_an_answer_lost_on_the_way_is_asked_for_again(world):
     assert world.stub.requests[-1]["answer"] == "collect_200_stored"
 
 
-def test_an_enrollment_that_times_out_is_asked_for_again(world):
-    """The same, the answer being only late: our worker is abandoned."""
+def test_an_enrollment_that_times_out_is_asked_for_again(world, monkeypatch):
+    """The same, the answer being only late, its status included: our worker is
+    abandoned."""
     ended = threading.Event()
+    post = door.post
+    monkeypatch.setattr(door, "post", lambda *args: post(*args[:6]))
 
     def bounded(call, seconds, what):
         if what == "The call to Fivenines" and not ended.is_set():
@@ -470,6 +487,32 @@ def test_a_secret_that_cannot_be_kept_is_used_and_kept_later(world):
     assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
     assert world.api.held() == ""
     world.api.only_tries = False
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
+@pytest.mark.parametrize(
+    "webhook, named",
+    [
+        ({"secret": None}, "secret"),
+        ({"secret": "b3RoZXI="}, "secret"),
+        ({"cluster_uid": None}, "cluster_uid"),
+        ({"secret": None, "cluster_uid": None}, "secret and cluster_uid"),
+    ],
+)
+def test_a_secret_changed_on_its_way_is_not_a_kept_one(world, webhook, named):
+    world.api.webhook = webhook
+    assert world.run(121) == [
+        (0, "enroll"),
+        (0, "collect"),
+        (60, "collect"),
+        (120, "collect"),
+    ]
+    written = ["cluster_uid", "secret"]
+    assert world.api.patches == [["tried_at"], written, written, written]
+    assert f"did not keep {named} as sent" in texts(world, "error")[0]
+    assert "The cluster's secret is kept in its Secret" not in texts(world)
+    world.api.webhook = {}
     assert world.run(1) == [(0, "collect")]
     assert world.api.held() == world.calls[-1][2]
 
@@ -557,7 +600,7 @@ def test_a_secret_nobody_can_read_is_not_overwritten(world, held):
 
 @pytest.mark.parametrize("held", ["%%%", "\u00e9", 3])
 def test_a_secret_that_is_not_base64_is_not_overwritten(world, held):
-    world.api.raw = json.dumps({"data": {"secret": held}}).encode()
+    world.api.data["secret"] = held
     assert world.run(1) == []
     assert "holds something that is not a cluster's secret" in texts(world)[0]
 
@@ -1084,8 +1127,9 @@ def test_the_same_trouble_is_said_once_an_hour(world):
 
 
 @contextmanager
-def answering(chunks, pause=0.0):
-    """A server that sends these bytes to the first who connects."""
+def answering(chunks, pause=0.0, until=None):
+    """A server that sends these bytes to the first who connects, and hangs up
+    at once, or once `until` is set."""
     listener = socket.create_server(("127.0.0.1", 0))
     got = []
 
@@ -1097,6 +1141,8 @@ def answering(chunks, pause=0.0):
                 for chunk in chunks:
                     connection.sendall(chunk)
                     time.sleep(pause)
+                if until is not None:
+                    until.wait(30)
             except OSError:
                 pass  # it left, which is what the test is about
 
@@ -1132,6 +1178,51 @@ def test_a_status_counts_without_its_whole_body(rest):
     with answering([b"HTTP/1.1 503 Busy\r\nRetry-After: 7\r\n" + rest]) as (url, _):
         status, headers, body = door.send("POST", url, KEY, b"", {}, 10, 1000)
     assert (status, headers["Retry-After"], body) == (503, "7", b"")
+
+
+@pytest.mark.parametrize(
+    "enrolled, head, wait, said",
+    [
+        (True, "410 Gone", DAY, "ignored in Fivenines"),
+        (True, "429 Slow\r\nRetry-After: 300", 300, "HTTP 429"),
+        (True, "401 No", HOUR, "no longer knows this cluster"),
+        (False, "200 OK", MINUTE, "answer to enroll holds no secret"),
+    ],
+)
+def test_a_status_counts_when_its_body_stops_in_the_middle(
+    world, monkeypatch, enrolled, head, wait, said
+):
+    """The worker is still in the body when its time is up."""
+    if enrolled:
+        world.hold()
+    in_the_body, over = threading.Event(), threading.Event()
+    real_read, workers = door._read, []
+
+    def read(*args):
+        in_the_body.set()
+        return real_read(*args)
+
+    def bounded(call, seconds, what):
+        if what != "The call to Fivenines":
+            return call()
+        in_the_body.clear()  # the writes of the Secret read bodies too
+        workers.append(threading.Thread(target=call, daemon=True))
+        workers[0].start()
+        assert in_the_body.wait(30)
+        raise WorkerTimeout(workers[0], seconds)
+
+    monkeypatch.setattr(door, "_read", read)
+    cut = f'HTTP/1.1 {head}\r\nContent-Length: 900\r\n\r\n{{"secret": "{OTHER}"'
+    with answering([cut.encode()], until=over) as (url, _got):
+        world.settings = world.settings._replace(url=url)
+        world.start(bounded=bounded)
+        started = world.clock.now
+        assert world.loop._turn(started) == started + wait
+        assert workers[0].is_alive()
+        over.set()
+        workers[0].join(30)
+    assert len(world.calls) == 1 and said in texts(world)[-1]
+    assert world.loop._unsaved is False
 
 
 @pytest.mark.parametrize("answer", [[b"not HTTP\r\n\r\n"], []])

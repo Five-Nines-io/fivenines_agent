@@ -80,14 +80,25 @@ class _Checked(HTTPAdapter):
 
 
 def send(
-    method, url, credential, data, headers, timeout, max_bytes, tls=None, **options
+    method,
+    url,
+    credential,
+    data,
+    headers,
+    timeout,
+    max_bytes,
+    tls=None,
+    arrived=None,
+    **options,
 ):
     """(status, headers, body) of one request; NoAnswer when there is none.
 
     trust_env is off because with it requests replaces our Authorization with
     what a .netrc says. A redirect is an answer like another: following it
     would take the credential elsewhere. `timeout` holds for the whole request,
-    but for the resolution of the name and a second address."""
+    but for the resolution of the name, a second address, and a body that stops
+    in the middle: `arrived(status, headers)` is called before the body is
+    read, for a caller that no longer waits."""
     deadline = time.monotonic() + timeout
     try:
         with requests.Session() as session:
@@ -109,6 +120,8 @@ def send(
                 **options,
             )
             with response:
+                if arrived is not None:
+                    arrived(response.status_code, response.headers)
                 body = _read(response.raw, max_bytes, deadline)
             return response.status_code, response.headers, body
     except Exception as e:
@@ -147,10 +160,13 @@ def _causes(error):
         error = reason if isinstance(reason, Exception) else cause
 
 
-def post(url, call, credential, body, timeout, tls=None):
+def post(url, call, credential, body, timeout, tls=None, arrived=None):
     """The Answer to `call` ("enroll" or "collect"); NoAnswer without one.
+    `arrived` gets it without its body, as soon as the status is known.
 
-    A body past the limit is not sent: the answer is known."""
+    Whoever reads the cluster cuts what it read to fit the limit, long before
+    this. The check here is a last guard, not that rule: a body past the limit
+    is not sent, since the answer is known."""
     data = payload_json.encode(body, f"Kubernetes {call}")
     if len(data) > MAX_BODY_BYTES:
         return Answer(413, {}, 0)
@@ -164,10 +180,15 @@ def post(url, call, credential, body, timeout, tls=None):
         timeout,
         MAX_ANSWER_BYTES,
         tls=tls,
+        arrived=arrived and (lambda *known: arrived(_answer(*known, b""))),
         # Plain http is for this machine: a proxy would take the credential
         # off it, in clear.
         proxies=get_environ_proxies(url) if url.startswith("https:") else {},
     )
+    return _answer(status, headers, raw)
+
+
+def _answer(status, headers, raw):
     try:
         answer = json.loads(raw)
     except (ValueError, RecursionError):

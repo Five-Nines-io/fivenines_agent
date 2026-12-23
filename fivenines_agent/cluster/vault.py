@@ -91,7 +91,9 @@ class Vault:
         self._patch({"secret": secret, "cluster_uid": uid}, timeout)
 
     def _patch(self, values, timeout):
-        """Write `values`; the Secret's data after it."""
+        """Write `values`; the Secret's data after it. VaultError too when the
+        API answers 200 without them: an admission webhook can change what is
+        written, and a secret lost that way is missed at the next start only."""
         data = {
             key: base64.b64encode(value.encode("ascii")).decode("ascii")
             for key, value in values.items()
@@ -117,9 +119,19 @@ class Vault:
         if status != 200:
             raise VaultError(self._cannot(_REASONS.get(status, f"HTTP {status}")))
         try:
-            return dict(json.loads(raw).get("data") or {})
+            kept = dict(json.loads(raw).get("data") or {})
         except (ValueError, TypeError, AttributeError, RecursionError):
             raise VaultError(self._cannot("its answer cannot be read")) from None
+        changed = [key for key in data if kept.get(key) != data[key]]
+        if changed:
+            raise VaultError(
+                self._cannot(
+                    f"the API did not keep {' and '.join(changed)} as sent: "
+                    "something in the cluster changes it, an admission webhook "
+                    "for instance"
+                )
+            )
+        return kept
 
     def _cannot(self, why):
         return f"Cannot write the Secret {self._name}: {why}"

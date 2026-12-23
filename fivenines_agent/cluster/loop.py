@@ -324,14 +324,22 @@ class Loop:
         left = started + MINUTE - 1 - CALL_GRACE - self._clock.monotonic()
         seconds = max(CALL_SECONDS_MIN, min(CALL_SECONDS_MAX, left))
         url, tls = self.settings.url, self.settings.tls
+        # The answer as it is before its body: a status keeps its rule when the
+        # body stops in the middle and the worker outlives its time.
+        arrived = []
+        lost = None
         try:
             answer = self._bounded(
                 "The call to Fivenines",
-                lambda: door.post(url, call, credential, body, seconds, tls),
+                lambda: door.post(
+                    url, call, credential, body, seconds, tls, arrived.append
+                ),
                 seconds + CALL_GRACE,
             )
         except (NoAnswer, _Stuck) as e:
-            order = door.Order(MINUTE, f"No answer from {url}: {e}")
+            answer, lost = arrived[0] if arrived else None, str(e)
+        if answer is None:
+            order = door.Order(MINUTE, f"No answer from {url}: {lost}")
         else:
             # A copy enrolls with the original's secret: that 401 refuses the
             # secret, not the key, and is handled as one to a push.
