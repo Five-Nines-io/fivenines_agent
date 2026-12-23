@@ -143,12 +143,64 @@ def test_a_bad_address_is_refused_in_one_clear_line(value, why):
 
 @pytest.mark.parametrize(
     "value",
-    ["https://hunter2@mon.corp", "hunter2@mon.corp", "ftp://hunter2@h"],
+    [
+        # A user name or a password.
+        "https://hunter2@mon.corp",
+        "hunter2@mon.corp",
+        "ftp://hunter2@h",
+        # What follows the host.
+        "https://mon.corp/hunter2",
+        "mon.corp/hunter2/",
+        "https://mon.corp/?key=hunter2",
+        "mon.corp?key=hunter2",
+        "mon.corp#hunter2",
+        "mon.corp\\hunter2",
+        "[fd00::1]/hunter2",
+        "http://mon.corp/hunter2",
+        # Refused before the path is looked at.
+        "ftp://mon.corp/hunter2",
+        "hunter2://mon.corp",
+        "https://mon.corp/hunter2" + ".a" * 150,
+        "hunter2." + "a." * 150,
+        # Not a port, not a host.
+        "mon.corp:hunter2",
+        "admin:hunter2:x",
+        "mon.corp:443 hunter2",
+        "mon.corp hunter2",
+        "mon.corp\nhunter2",
+        "[hunter2]",
+        "[fd00::1]hunter2",
+        "fe80::1%hunter2",
+        "hunter2-",
+        "hunter2" + "-a" * 30,
+        "hunter2.\u00fc.\u201c",
+        "hunter2.stra\u00dfe",
+    ],
 )
-def test_a_credential_in_the_address_is_never_shown(value):
+def test_what_may_be_a_secret_is_never_shown(value):
     with pytest.raises(SettingError) as refused:
         parse_address(value)
-    assert "hunter2" not in str(refused.value)
+    message = str(refused.value)
+    assert "hunter2" not in message
+    # The reason stays, and what to write.
+    assert message.startswith("API_URL ")
+    assert message.endswith("; expected host, host:port or https://host:port")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://mon.corp",
+        "http://mon.corp/",
+        "HTTP://my_server:3000",
+        "mon.corp:65536",
+        "10.0.0.256",
+    ],
+)
+def test_a_refused_scheme_host_and_port_are_shown(value):
+    with pytest.raises(SettingError) as refused:
+        parse_address(value)
+    assert str(refused.value).startswith(f"API_URL '{value}' ")
 
 
 def test_an_address_prints_as_a_url():

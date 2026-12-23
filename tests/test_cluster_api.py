@@ -67,7 +67,13 @@ def test_the_token_is_read_again_at_each_call(directory, tmp_path):
     assert sent == [f"Bearer {TOKEN}", "Bearer the.next.one"]
 
 
-@pytest.mark.parametrize("content", [b"", b"two words", b"x\r\nHost: y", b"a" * 65537])
+# Windows refuses a test's name, which pytest puts in its environment, past 32767
+# characters.
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"two words", b"x\r\nHost: y", b"a" * 65537],
+    ids=["empty", "blank", "header", "long"],
+)
 def test_a_file_that_holds_no_token_sends_nothing(kubernetes, tmp_path, content):
     (tmp_path / "token").write_bytes(content)
     server = kubernetes.server
@@ -116,7 +122,9 @@ def test_a_redirect_is_never_followed(kubernetes):
 
 
 @pytest.mark.parametrize(
-    "body", [b"{", b"[]", b"\xff", b"[" * 200_000, b'"planted"'], ids=repr
+    "body",
+    [b"{", b"[]", b"\xff", b"[" * 200_000, b'"planted"'],
+    ids=["cut", "list", "bytes", "deep", "text"],
 )
 def test_an_answer_that_is_not_a_json_object(kubernetes, body):
     kubernetes.fail(PODS, (200, body))
@@ -214,6 +222,9 @@ def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
             assert time.monotonic() - started < 5
             assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
             assert reader.abandoned.is_alive()
+            # Windows can wake a little before the time is up.
+            while reader.left() > 0:
+                time.sleep(0.01)
             with pytest.raises(ReadError) as raised:
                 reader.get("/version")
             assert (raised.value.error, raised.value.cause) == ("deadline", "not asked")
