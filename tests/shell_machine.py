@@ -1,0 +1,99 @@
+"""A machine in a directory of the test, for the root side of the shell."""
+
+import json
+import os
+import pwd
+
+from fivenines_agent.shell import local
+from fivenines_agent.shell.forms import write_key_line
+from fivenines_agent.shell.settings import Machine, write_identity
+from tests import remote_shell_reference as reference
+
+RECORDING_KEY = write_key_line(reference.point(reference.RECIPIENT), "x").split()[0]
+MARKS = {"machine_id": "3f" * 16, "product_uuid": "4c4c4544-0042-3510-8052-b4c04f"}
+DAY = 86_400
+SESSION_RAW = bytes.fromhex(reference.SESSION.replace("-", ""))
+
+
+class FakeMachine:
+    """Root is the user who runs the tests, and so is the agent."""
+
+    def __init__(self, top):
+        self.top = str(top)
+        self.accounts = {"fivenines": os.getuid(), "shell-seb": 1500, "shell-ada": 1501}
+        self.day = 20_000
+        os.chmod(self.top, 0o755)
+        for name in ("etc", "etc/shell", "run", "sys"):
+            os.mkdir(self.path(name))
+            os.chmod(self.path(name), 0o755)
+        self.machine = Machine(
+            top=self.top,
+            root=os.getuid(),
+            settings=self.path("etc/shell"),
+            run=self.path("run"),
+            machine_id=self.path("etc/machine-id"),
+            product_uuid=self.path("sys/product_uuid"),
+            shadow=self.path("etc/shadow"),
+            user=self._user,
+            host_name=lambda: "Web-1.",
+            date=lambda: self.day * DAY + 1.0,
+        )
+        self.write("etc/machine-id", MARKS["machine_id"] + "\n")
+        self.write("sys/product_uuid", MARKS["product_uuid"].upper() + "\n")
+        rows = [f"{name}:!:19000:0:99999:7:::\n" for name in ("shell-seb", "shell-ada")]
+        self.write("etc/shadow", "root:!:19000::::::\n" + "".join(rows))
+        self.write("etc/shell/config", self.config())
+        self.write("etc/shell/accounts", "shell-seb\nshell-ada sudo\n", 0o600)
+        self.people(seb=reference.PASSKEY, ada=reference.OTHER_PASSKEY)
+        key = write_identity(reference.IDENTITY, MARKS)
+        self.write("etc/shell/machine_key", key, 0o600)
+
+    def path(self, name):
+        return os.path.join(self.top, name)
+
+    def write(self, name, content, mode=0o644):
+        data = content.encode() if isinstance(content, str) else content
+        with open(self.path(name), "wb") as f:
+            f.write(data)
+        os.chmod(self.path(name), mode)
+
+    def config(self, **more):
+        said = {
+            "rp_id": reference.RP_ID,
+            "origin": reference.ORIGIN,
+            "recording_key": RECORDING_KEY,
+            **more,
+        }
+        return "".join(f"{k} {v}\n" for k, v in said.items() if v is not None)
+
+    def people(self, **keys):
+        lines = [write_key_line(reference.point(k), name) for name, k in keys.items()]
+        self.write("etc/shell/authorized_keys", "\n".join(lines) + "\n")
+
+    def _user(self, name):
+        number = self.accounts[name]  # KeyError, as pwd.getpwnam
+        return pwd.struct_passwd((name, "x", number, number, "", "/", "/bin/sh"))
+
+
+def start():
+    return bytes([local.START]) + SESSION_RAW
+
+
+def connected(which=local.MACHINE):
+    return bytes([local.CONNECTED, which])
+
+
+def request_for(hello, values=None, **changes):
+    """The request that a page makes for this hello, by the reference."""
+    text = hello[65:]
+    said = json.loads(text)
+    answer = {
+        "session": said["session"],
+        "hello": reference.b64u(reference.sha(text)),
+        "nonce": said["nonce"],
+        "once_key": said["once_key"],
+        "name": said["name"],
+        "max_minutes": said["max_minutes"],
+        **(values or {}),
+    }
+    return reference.build_request(answer, **changes)

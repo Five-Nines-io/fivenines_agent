@@ -1,0 +1,134 @@
+"""The places of the sessions, as `remove` finds them."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the remote shell is for Linux", allow_module_level=True)
+
+from fivenines_agent.shell import places as module
+from fivenines_agent.shell.files import Unusable
+from fivenines_agent.shell.places import Places
+
+KEY = "A" * 43
+# Another process, as a session is for `remove`: it locks a file and says so.
+HOLDS = """
+import fcntl, sys
+held = open(sys.argv[1], "a+")
+fcntl.flock(held, fcntl.LOCK_EX)
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.fixture
+def run(tmp_path):
+    os.chmod(tmp_path, 0o755)
+    return str(tmp_path)
+
+
+def places(run):
+    return Places(run, run, os.getuid())
+
+
+def text(run, number):
+    with open(f"{run}/places/{number}", encoding="ascii") as f:
+        return f.read()
+
+
+class Holder:
+    def __init__(self, path):
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", HOLDS, path],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+
+    def __enter__(self):
+        assert self.process.stdout.readline() == b"held\n"
+
+    def __exit__(self, *_):
+        self.process.communicate()
+
+
+def test_what_a_place_says_is_frozen(run):
+    """`remove` of another version reads it."""
+    place = places(run).take(3, 4711, KEY)
+    assert text(run, 1) == f"pid 4711\nkey {KEY}\n"
+    place.add(user="shell-seb")
+    assert text(run, 1) == f"pid 4711\nkey {KEY}\nuser shell-seb\n"
+    assert os.stat(f"{run}/places").st_mode & 0o777 == 0o700
+    assert os.stat(f"{run}/places/1").st_mode & 0o777 == 0o600
+    place.leave()
+    assert text(run, 1) == ""
+
+
+def test_as_many_as_there_may_be(run):
+    every = places(run)
+    taken = [every.take(3, n, KEY) for n in range(3)]
+    assert all(taken) and every.take(3, 3, KEY) is None and not every.has_room(3)
+    taken[1].leave()
+    assert every.has_room(3) and every.take(3, 5, KEY)
+    assert text(run, 2) == f"pid 5\nkey {KEY}\n"
+    # Root allows fewer now: those above the limit count too.
+    taken[0].leave()
+    assert not every.has_room(2) and every.take(2, 6, KEY) is None
+
+
+def test_a_place_belongs_to_the_process_that_locks_it(run):
+    every = places(run)
+    with Holder(f"{run}/places/1"):
+        assert not every.has_room(1) and every.take(1, 1, KEY) is None
+    # That process is gone, without a word: whatever the file says is nobody's.
+    with open(f"{run}/places/1", "w", encoding="ascii") as f:
+        f.write("pid 1\nkey left\nuser shell-old\n" * 9)
+    assert every.has_room(1) and every.take(1, 2, KEY)
+    assert text(run, 1) == f"pid 2\nkey {KEY}\n"
+
+
+def test_two_sessions_never_count_at_the_same_time(run, monkeypatch):
+    monkeypatch.setattr(module, "WAIT_EACH", 0.0001)
+    every = places(run)
+    held = os.open(f"{run}/places", os.O_RDONLY)
+    module.fcntl.flock(held, module.fcntl.LOCK_EX)
+    before = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(Unusable, match="stays locked by another process"):
+        every.take(3, 1, KEY)
+    assert len(os.listdir("/proc/self/fd")) == before
+    os.close(held)
+    assert every.take(3, 1, KEY)
+
+
+def test_what_is_no_place_is_not_looked_at(run):
+    every = places(run)
+    for name in ("abc", "1.old", b"\xc2\xb2".decode()):  # the last is a digit to Python
+        with Holder(f"{run}/places/{name}"):
+            assert every.has_room(1)
+
+
+def test_a_directory_that_is_not_there(run):
+    with pytest.raises(Unusable, match="absent is not there"):
+        Places(f"{run}/absent", run, os.getuid())
+    every = places(run)
+    os.rmdir(f"{run}/places")
+    with pytest.raises(Unusable, match="is not there any more"):
+        every.has_room(1)
+
+
+def test_a_directory_that_others_can_write_is_refused(run):
+    every = places(run)
+    os.chmod(f"{run}/places", 0o770)
+    with pytest.raises(Unusable, match="can be written by others"):
+        every.take(3, 1, KEY)
+
+
+def test_no_descriptor_is_left_behind(run):
+    before = len(os.listdir("/proc/self/fd"))
+    every = places(run)
+    for _ in range(3):
+        every.has_room(3)
+        every.take(3, 1, KEY).leave()
+    assert len(os.listdir("/proc/self/fd")) == before
