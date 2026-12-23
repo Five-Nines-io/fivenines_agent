@@ -277,6 +277,8 @@ def test_a_token_that_says_what_it_is_goes(token):
         "ghcr.io/example/xapp:1",
         "reg.example/xapp-controller:1",
         "reg.example/xoxo-frontend-service:1",
+        "reg.example/shop/api:xapp-2026-12-23",
+        "reg.example/shop/api:xapp-2026-12-23-build-1234567",
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
@@ -367,6 +369,27 @@ def test_what_a_text_costs_follows_its_length(piece):
     costs = [(cost(480), cost(4 * 480)) for _ in range(12)]
     short, long = map(min, zip(*costs))
     assert long < 8 * short
+
+
+def test_a_token_in_three_parts_goes_whole():
+    parts = "eyJ" + RUN, "eyJ" + RUN[::-1], f"{RUN[:9]}_{RUN[:20]}-{RUN[20:]}"
+    token = "ghs_123456_" + ".".join(parts)
+    assert message(f"token {token} refused") == "token [REDACTED] refused"
+    assert message(f"Bearer {token}, refused") == "Bearer [REDACTED], refused"
+
+
+def test_half_a_character_in_an_address_costs_no_section():
+    text = "Get https://worker\ud800@reg.example/a: worker\ud800 is not known"
+    assert message(text) == "Get https://reg.example/a: [REDACTED] is not known"
+
+
+def test_a_text_with_too_many_users_goes_whole():
+    """Each is looked for in all of it."""
+    few, many = (" ".join(f"u{n}n:p{n}w@h" for n in range(m)) for m in (4, 100))
+    assert message(f"{few} u3n") == f"{'[REDACTED]@h ' * 4}[REDACTED]"
+    begun = time.process_time()
+    assert message(many) == "[REDACTED]"
+    assert time.process_time() - begun < 0.1
 
 
 @pytest.mark.parametrize("sign", ["=", " = ", " =", " : ", " :"])

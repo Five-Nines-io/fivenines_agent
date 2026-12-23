@@ -2,6 +2,7 @@
 
 import copy
 import json
+import types
 
 import pytest
 
@@ -71,6 +72,23 @@ def cut(reading, by):
     fit.fit(reading, limit)
     assert weight(reading) <= limit
     return reading
+
+
+def test_a_row_that_is_cut_is_weighed_in_one_piece(reading, monkeypatch):
+    """Field by field, 10,000 of them would take the time that is left."""
+    asked = []
+
+    def dumps(value, **options):
+        asked.append(value)
+        return json.dumps(value, **options)
+
+    monkeypatch.setattr(fit, "json", types.SimpleNamespace(dumps=dumps))
+    fit.fit(reading, 10**6)
+    whole = len(asked)
+    del asked[:]
+    rows = [row for name in fit._CUT_ORDER for row in reading[name]["items"] or ()]
+    fit.fit(reading, 0)
+    assert len(rows) > 10 and len(asked) == whole + len(rows)
 
 
 def test_a_body_is_written_a_row_at_a_time(reading):

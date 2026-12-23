@@ -65,8 +65,8 @@ def pieces(value, levels=3):
     yield ends[1:]
 
 
-def _weight(value):
-    return sum(map(len, pieces(value)))
+def _weight(value, levels=3):
+    return sum(map(len, pieces(value, levels)))
 
 
 def fit(reading, limit=BODY_MAX):
@@ -83,7 +83,8 @@ def fit(reading, limit=BODY_MAX):
             for row in reversed(section["items"] or ()):
                 if excess > 0 and _is_healthy(name, row) is healthy:
                     left -= 1
-                    excess -= _weight(row) + (len(",") if left else 0)
+                    # In one piece: there can be 10,000 of them to weigh.
+                    excess -= _weight(row, 0) + (len(",") if left else 0)
                     if section["status"] == "ok":
                         section["status"] = "truncated"
                         excess += len("truncated") - len("ok")

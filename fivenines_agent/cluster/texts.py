@@ -16,6 +16,9 @@ MESSAGE_MAX = 300
 # What is read of a text before any pattern runs on it. An image has no other
 # limit than its object's own.
 _READ_MAX = 2000
+# How many user names, passwords and parts of them are looked for in the rest of
+# a text. An error has a few; each one more is looked for at every place.
+_NAMES_MAX = 60
 
 _REDACTED = "[REDACTED]"
 # What quotes a volume's mountOptions, which can hold a password:
@@ -58,6 +61,8 @@ _UNTIL_BLANK_RE = re.compile(r"\S*")
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
 _WORD_RE = re.compile(r"[^\s\"]+")
+# Half a character: JSON can spell one, and no address can be written with it.
+_HALF_RE = re.compile("[\ud800-\udfff]")
 _SCHEME_RE = re.compile(r"[^\w:]*[\w+.-]*")
 _AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?")
 _CLOSING = ":,;.)'`>"
@@ -86,11 +91,12 @@ _CONFIG_RE = re.compile(
 # enough each that no name of an image reads as one.
 _TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])(?:"
-    r"gh[oprsu]_[0-9A-Za-z_]{30,}|github_pat_[0-9A-Za-z_]{30,}"  # GitHub
+    # GitHub; what follows a dot is a part of the longest ones.
+    r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    # Slack; "xapp-controller" names an image.
-    r"|(?:xox[a-z]|xapp)-[0-9][\w.-]{9,}"
+    # Slack; "xapp-controller" names an image, and "xapp-2026-12-23" a version.
+    r"|(?:xox[a-z]|xapp)-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"
     r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
     r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
@@ -221,8 +227,9 @@ def _any(parts, after=""):
 
 
 def _names(text):
-    """Two patterns for the user names and the passwords in `text`: an error can
-    repeat one elsewhere, as it was before it went into an address, or after.
+    """Two patterns for the user names and the passwords in `text`, or None when
+    it has too many: an error can repeat one elsewhere, as it was before it went
+    into an address, or after.
     The first is for a whole one, which can read as an address too; the second
     also for its parts, since the error can take one for a port or a host."""
     whole, found = set(), set()
@@ -239,6 +246,8 @@ def _names(text):
                 whole |= forms
             found.update(re.split(r"[^\w.%+~-]+", written))
             found.update(re.split(r"[^\w.%+~-]+", plain))
+        if len(found) > _NAMES_MAX:
+            return None
     found.discard("REDACTED")
     # Before an "@", it stands in its own address: _bare knows what to keep.
     return _any(whole, "(?!@)"), _any(found)
@@ -248,6 +257,7 @@ def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
+    value = _HALF_RE.sub("\ufffd", value)
     value = _OPTIONS_RE.sub(f"options:({_REDACTED})", _without_mount(value))
     if len(value) > _READ_MAX:
         # Without its last word, nor what a quote opens before the cut: half a
@@ -257,7 +267,10 @@ def message(value):
         opened = _open_quote(value, len(value))
         value = value[: opened.start()] if opened else value
     value = _without_assigned(_REPEATED_RE.sub(_without_repeated, value))
-    whole, names = _names(value)
+    named = _names(value)
+    if named is None:
+        return _REDACTED
+    whole, names = named
     if whole:
         value = whole.sub(_REDACTED, value)
     value = _QUOTED_RE.sub(_quoted, value)

@@ -231,8 +231,14 @@ def test_a_paused_deployment_scaled_to_0():
     assert (row["desired"], row["paused"]) == (0, True)
 
 
-def test_two_images_that_begin_as_a_token_does_stay_two():
-    images = [f"reg.example/xapp-{name}:1" for name in ("controller", "monitoring")]
+@pytest.mark.parametrize(
+    "images",
+    [
+        ["reg.example/xapp-controller:1", "reg.example/xapp-monitoring:1"],
+        ["reg.example/api:xapp-2026-12-23", "reg.example/api:xapp-2026-12-24"],
+    ],
+)
+def test_two_images_that_begin_as_a_token_does_stay_two(images):
     containers = [k.container(image=image) for image in images]
     item = k.deployment(spec={"template": k.template(*containers)})
     assert made("deployment", item)["images"] == images
