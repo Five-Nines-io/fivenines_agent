@@ -56,8 +56,8 @@ person, in English: it carries no credential, no value of the request and no fig
 
 - **One call a turn, and turns start a minute apart**, whatever the answers. A turn reads the cluster, then calls: two calls are
   less than a minute apart when the first one's reading took longer than the second's. The only exceptions are the first push,
-  sent right after a successful enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next
-  minute, and a 409 after that starts the same slow round, never a loop.
+  sent right after a successful enroll (or one whose secret found another in its place, 1.3), and a `config.interval_seconds`
+  under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that starts the same slow round, never a loop.
 - **No queue.** A push that did not get through is dropped; the next one says the state of then. One the agent gave up on can
   still arrive late: the server stores nothing of it once a later `seq` is stored. A machine suspended between
   the reading and the push sends that reading once with the `sent_at` of its return; the next minute corrects it.
@@ -90,8 +90,10 @@ mounted as a file. That Secret is created with the field present and empty: with
 - **A write never takes the place of a secret somebody put there meanwhile.** It names the `resourceVersion` the last answer
   showed, so Kubernetes refuses it (409) when anything changed since. The agent then writes under its own key, whose answer shows
   what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version. Another
-  agent of the same cluster can have put it there, and the server have replaced it since: should the server refuse it (401)
-  before it ever took it, the agent goes back to the one it was given, next minute.
+  agent of the same cluster can have put it there, and the server have replaced it since. So the agent asks with it at once, as
+  after an enroll (at the next minute when a later write found it), whatever delay it was given: should the server refuse it
+  (401) before any answer that knows it (a 200, a 202, a 402, a 403, a 409 or a 410 of 1.1), the agent goes back to the one it
+  was given, writes it at once and asks with it next minute.
 - **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
   updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not

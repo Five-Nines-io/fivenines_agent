@@ -217,7 +217,7 @@ class Loop:
                 due = max(started + MINUTE, self._clock.monotonic())
             elif self._unsaved and self._clock.monotonic() >= write:
                 write = self._clock.monotonic() + MINUTE
-                if self._save() and refused:
+                if self._save():  # which of the two works is asked at once
                     due = max(started + MINUTE, self._clock.monotonic())
             else:
                 self._clock.sleep(min(left, SLICE))
@@ -415,7 +415,7 @@ class Loop:
                 self._refused = True
                 if self._set_aside is not None:
                     order = self._take_back()
-            elif answer.http_status == 200:
+            elif door.recognizes(answer):
                 self._spent.discard(credential)
                 self._set_aside = None
         if order.secret is None:
@@ -506,7 +506,11 @@ class Loop:
         self._set_aside, self._unsaved = None, True
         self._save()
         self._say("server", order.text, order.level)
-        return self._push(started, reading) if order.push else self._due(started, order)
+        # Another secret was found: until the server says which one works, the
+        # one it gave is in this process alone.
+        if order.push or self._set_aside is not None:
+            return self._push(started, reading)
+        return self._due(started, order)
 
     def _introduction(self, reading):
         """(the body of an enroll, None), or (None, what is missing for it)."""

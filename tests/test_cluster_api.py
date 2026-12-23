@@ -366,6 +366,11 @@ def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):
             patched.undo()
             reader.get(PODS)
             assert reader.no_thread is False
+            # One call without a thread is not a pod without one.
+            patched.setattr(threading.Thread, "start", start)
+            with pytest.raises(ReadError):
+                reader.get(PODS)
+            assert reader.no_thread is False
     assert (raised.value.error, raised.value.cause) == ("unreachable", "no thread")
 
 

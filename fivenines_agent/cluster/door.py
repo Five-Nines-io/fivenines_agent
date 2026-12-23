@@ -267,6 +267,25 @@ _REFUSALS = {
 }
 
 
+# What the server says only of a cluster whose secret it knows.
+_OF_A_CLUSTER = (
+    "pending",
+    "verifying",
+    "copy",
+    "subscription_inactive",
+    "disabled",
+    "no_room",
+    "ignored",
+)
+
+
+def recognizes(answer):
+    """Whether this Answer to a push says that the server knows its secret. By
+    its words: a proxy can answer 403 as well."""
+    words = answer.body.get("status"), answer.body.get("error")
+    return answer.http_status == 200 or any(w in _OF_A_CLUSTER for w in words)
+
+
 def order(call, answer, credential):
     """The Order of an Answer to `call`, made with `credential`."""
     status, body = answer.http_status, answer.body

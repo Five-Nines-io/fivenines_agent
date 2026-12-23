@@ -637,13 +637,14 @@ def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkey
         return post(url, call, *rest)
 
     monkeypatch.setattr(door, "post", at_once)
-    second._turn(world.clock.now)
-    (_, _, old), (_, _, again) = world.calls[2:]
-    assert old == again == OLD
-    assert second._secret == first._secret == world.api.held()
-    # Refused: it goes back to its own, writes it at once, and is heard.
-    world.clock.now += QUARTER
+    # The second one asks with what it found at once: refused, it goes back to
+    # its own and writes it, before a restart can lose it.
     assert second._turn(world.clock.now) == world.clock.now + MINUTE
+    assert [credential for *_, credential in world.calls[2:]] == [
+        OLD,
+        OLD,
+        first._secret,
+    ]
     assert world.answers()[-1] == "401_unauthorized"
     assert "going back to the one the server gave" in texts(world, "warn")[-1]
     assert world.api.held() == second._secret != first._secret
@@ -657,6 +658,62 @@ def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkey
     world.api.sync()
     first._turn(world.clock.now)
     assert world.answers()[-1] == "collect_202_pending"
+
+
+@pytest.mark.parametrize(
+    "answer, known",
+    [
+        ("202_pending", True),
+        ("202_verifying", True),
+        ("402_subscription_inactive", True),
+        ("403_disabled", True),
+        ("410_ignored", True),
+        ("429_rate_limited", False),
+        ("503_unavailable", False),
+    ],
+)
+def test_a_secret_the_server_knows_is_not_given_up_at_its_next_401(
+    world, answer, known
+):
+    """A 401 can be a passing one: only what never was known is given up."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    world.stub.answer("collect", answer, times=1)
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.loop._turn(world.clock.now)
+    assert world.answers()[-1] == "401_unauthorized"
+    assert world.calls[-1][2] == OTHER
+    assert (world.api.held() == world.loop._secret == OTHER) is known
+
+
+def test_a_403_of_a_proxy_says_nothing_of_a_secret():
+    for body in ({}, {"error": ["disabled"]}, {"error": "forbidden"}):
+        assert door.recognizes(door.Answer(403, body, 0)) is False
+
+
+def test_a_secret_found_long_after_an_enroll_is_tried_at_once(world):
+    """The write failed at first, and a copy is asked about each 15 minutes."""
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.add_cluster(OTHER)
+    world.api.only_tries, begin = True, world.clock.now
+
+    def install():
+        if world.api.only_tries and world.clock.now >= begin + 2 * MINUTE:
+            world.api.only_tries = False
+            world.api.put(OTHER)
+
+    world.api.before = install
+    calls = world.run(181)
+    assert calls[:2] == [(0, "collect"), (60, "enroll")]
+    assert calls[2] == (120, "collect")
+    assert world.calls[2][2] == world.api.held() == OTHER
 
 
 def test_a_secret_that_worked_is_not_given_up_for_the_one_before(world):
