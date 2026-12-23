@@ -754,6 +754,9 @@ request 1.45.10
 run_updater
 check "crash at restarted, a release that crashes at every start: the run died there" \
     "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
+# Left there, the request would be refused after the rollback, by the same
+# run, over the status read below.
+rm -f "$CFG/update_request"
 run_updater
 check "the run that resumes it waits for the window's end" \
     "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
@@ -771,8 +774,13 @@ mkdir -p "$SBX/openrc"
 sleep 0.1 &
 early_dead=$!
 wait "$early_dead"
-printf '%s' "$$" > "$SBX/openrc/child_pid"
+# Not this script's own PID: it is 1 in the CI's containers, which is never a
+# service's.
+sleep 60 &
+early_alive=$!
+printf '%s' "$early_alive" > "$SBX/openrc/child_pid"
 early_live=$(openrc_main)
+kill "$early_alive"
 printf '%s' "$early_dead" > "$SBX/openrc/child_pid"
 early_ended=$(openrc_main)
 rm -f "$SBX/openrc/child_pid"
