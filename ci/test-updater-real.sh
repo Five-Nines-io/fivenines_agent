@@ -393,6 +393,8 @@ check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"resu
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
 check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"
+check "9.0.1 brings the remote shell's units, and the updater installs none" \
+    "[ -s \"\$(dirname \"\$(readlink /opt/fivenines/fivenines_agent)\")/shell/fivenines-shell.socket\" ] && [ -s \"\$(dirname \"\$(readlink /opt/fivenines/fivenines_agent)\")/shell/fivenines-shell@.service\" ] && ! ls /etc/systemd/system /etc/init.d 2> /dev/null | grep -q fivenines-shell"
 check "the switch wrote the Proxmox VE Ceph copy, the account's" \
     "[ \"\$(pve_copy)\" = '10.10.10.11 10.10.10.12 10.10.10.13' ] && [ \"\$(stat -c '%U %a' /etc/fivenines_agent/pve_ceph.conf)\" = 'fivenines 600' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
 

@@ -58,4 +58,6 @@ def test_both_run_on_a_real_machine_in_ci():
     text = REAL.read_text()
     assert SOCKET.name in text and SERVICE.name in text
     workflow = (ROOT / ".github/workflows/build-release.yml").read_text()
-    assert " -m ci.remote_shell_real\n" in workflow
+    # The other takes the agent off the machine: it comes after.
+    real, removal = " -m ci.remote_shell_real\n", " -m ci.remote_shell_removal\n"
+    assert -1 < workflow.find(real) < workflow.find(removal)

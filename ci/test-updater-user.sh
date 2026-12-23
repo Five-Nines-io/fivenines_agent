@@ -230,7 +230,7 @@ make_release() {
     rm -rf "$mr_dir" "$MIRROR/gh/v$1"
     mkdir -p "$mr_dir"
     mr_tree=$(mktemp -d)
-    mkdir -p "$mr_tree/$BIN/updater" "$mr_tree/$BIN/_internal"
+    mkdir -p "$mr_tree/$BIN/_internal"
     cp "$FAKE_BIN" "$mr_tree/$BIN/$BIN"
     cp "$SRC/ci/fake_agent.sh" "$mr_tree/$BIN/fake_agent.sh"
     printf '%s\n' "${4:-$1}" > "$mr_tree/$BIN/FAKE_VERSION"
@@ -240,9 +240,10 @@ make_release() {
     case "${3:-}" in
         checkfail) : > "$mr_tree/$BIN/FAKE_CHECK_FAIL" ;;
     esac
-    if [ "${3:-}" = noupdater ]; then
-        rmdir "$mr_tree/$BIN/updater"
-    else
+    if [ "${3:-}" != noupdater ]; then
+        # What a real release carries, put there by the script that puts it
+        # there.
+        sh "$SRC/ci/bundle-updater.sh" "$mr_tree/$BIN" > /dev/null || exit 1
         cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     fi
     (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
@@ -384,6 +385,8 @@ TMPDIR="$SBX" run_updater
 check "1.30.0 -> 1.30.1 installed, one agent" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of last_from)\" = 1.30.0 ]"
 check "the agent the updater started has the TMPDIR the run inherited" "[ \"\$(agent_env TMPDIR)\" = 'TMPDIR=$SBX' ]"
 check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
+check "the release brings the remote shell's units, and a user's updater puts them nowhere else" \
+    "[ \"\$(find '$INST' '$CFG' -name '*fivenines-shell*' | wc -l)\" = 4 ] && [ \"\$(find '$INST/releases' -path '*/shell/fivenines-shell*' | wc -l)\" = 4 ]"
 check "the release's updater is the active one" "cmp -s '$UPDATER' '$INST/fivenines_updater.sh' && grep -q '^version=1.30.1' '$INST/updater/updater_version'"
 run_updater
 check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'committed' '$SBX/last.log'"

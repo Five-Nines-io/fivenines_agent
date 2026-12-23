@@ -286,7 +286,7 @@ make_release() {
     rm -rf "$mr_dir" "$MIRROR/gh/v$1"
     mkdir -p "$mr_dir"
     mr_tree=$(mktemp -d)
-    mkdir -p "$mr_tree/$BIN/updater" "$mr_tree/$BIN/_internal"
+    mkdir -p "$mr_tree/$BIN/_internal"
     cp "$FAKE_BIN" "$mr_tree/$BIN/$BIN"
     cp "$SRC/ci/fake_agent.sh" "$mr_tree/$BIN/fake_agent.sh"
     printf '%s\n' "${4:-$1}" > "$mr_tree/$BIN/FAKE_VERSION"
@@ -296,22 +296,25 @@ make_release() {
     if [ "${3:-}" = "checkfail" ]; then
         : > "$mr_tree/$BIN/FAKE_CHECK_FAIL"
     fi
+    # What a real release carries, put there by the script that puts it there.
+    sh "$SRC/ci/bundle-updater.sh" "$mr_tree/$BIN" > /dev/null || exit 1
     cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     if [ "${3:-}" = "migratefail" ]; then
         # A release whose migration hook fails.
         # shellcheck disable=SC2016 # the hook's own $1
         printf '#!/bin/sh\n[ "$1" = --migrate ] && exit 1\nexit 0\n' > "$mr_tree/$BIN/updater/fivenines_updater.sh"
     fi
-    for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines-agent-updater.service \
-        fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
-        cp "$SRC/$mr_f" "$mr_tree/$BIN/updater/$mr_f"
-    done
     printf '# release %s\n' "$1" >> "$mr_tree/$BIN/updater/fivenines-agent.service"
     (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
     sign_release "$1" test
     cp -R "$mr_dir" "$MIRROR/gh/v$1"
+}
+
+# Where the live release holds the units of the remote shell.
+live_shell_units() {
+    printf '%s/shell' "$(dirname "$(readlink "$INSTALL/fivenines_agent")")"
 }
 
 # sign_release VERSION KEY: SHA256SUMS over what v<VERSION> holds.
@@ -450,6 +453,8 @@ check "1.30.0 -> 1.30.1 installed" "live_is 1.30.1 && [ \"\$(status_of last_resu
 check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
 check "the release's updater became the active one" "cmp -s '$UPDATER' '$SBX/libexec/fivenines_updater.sh' && grep -q '^version=1.30.1' '$STATE/updater_version'"
 check "the release's updater units were installed" "[ -f '$SBX/etc/systemd/system/fivenines-agent-updater.path' ] && [ -f '$SBX/etc/systemd/system/fivenines-agent-updater.timer' ]"
+check "the release brings the remote shell's units, and the updater installs none" \
+    "cmp -s '$SRC/systemd/fivenines-shell.socket' \"\$(live_shell_units)/fivenines-shell.socket\" && cmp -s '$SRC/systemd/fivenines-shell@.service' \"\$(live_shell_units)/fivenines-shell@.service\" && ! find '$SBX/etc' '$SBX/libexec' -name '*fivenines-shell*' | grep -q ."
 run_updater
 check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'refusing\|committed' '$SBX/last.log'"
 
