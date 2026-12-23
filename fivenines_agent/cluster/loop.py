@@ -306,14 +306,15 @@ class Loop:
         """The Order of our server's answer. Without an answer: next minute."""
         left = started + MINUTE - 1 - CALL_GRACE - self._clock.monotonic()
         seconds = max(CALL_SECONDS_MIN, min(CALL_SECONDS_MAX, left))
+        url, tls = self.settings.url, self.settings.tls
         try:
             answer = self._bounded(
                 "The call to Fivenines",
-                lambda: door.post(self.settings.url, call, credential, body, seconds),
+                lambda: door.post(url, call, credential, body, seconds, tls),
                 seconds + CALL_GRACE,
             )
         except (NoAnswer, _Stuck) as e:
-            order = door.Order(MINUTE, f"No answer from {self.settings.url}: {e}")
+            order = door.Order(MINUTE, f"No answer from {url}: {e}")
         else:
             # A copy enrolls with its secret: that 401 speaks of the secret.
             with_secret = credential == self._secret and answer.http_status == 401

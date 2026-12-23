@@ -13,6 +13,7 @@ import time
 from typing import NamedTuple
 
 import requests
+from requests.adapters import HTTPAdapter
 from requests.utils import get_environ_proxies
 
 from fivenines_agent import payload_json
@@ -56,7 +57,25 @@ class Order(NamedTuple):
     retry_after: int = 0  # seconds from now, when that is later
 
 
-def send(method, url, credential, data, headers, timeout, max_bytes, **options):
+class _Checked(HTTPAdapter):
+    """Checks certificates against `tls`, those of a proxy included."""
+
+    def __init__(self, tls):
+        self._tls = tls
+        super().__init__()
+
+    def init_poolmanager(self, *args, **options):
+        super().init_poolmanager(*args, ssl_context=self._tls, **options)
+
+    def proxy_manager_for(self, proxy, **options):
+        return super().proxy_manager_for(
+            proxy, ssl_context=self._tls, proxy_ssl_context=self._tls, **options
+        )
+
+
+def send(
+    method, url, credential, data, headers, timeout, max_bytes, tls=None, **options
+):
     """(status, headers, body) of one request; NoAnswer when there is none.
 
     trust_env is off because with it requests replaces our Authorization with
@@ -67,6 +86,8 @@ def send(method, url, credential, data, headers, timeout, max_bytes, **options):
     try:
         with requests.Session() as session:
             session.trust_env = False
+            if tls is not None:
+                session.mount("https://", _Checked(tls))
             response = session.request(
                 method,
                 url,
@@ -102,14 +123,17 @@ def _read(raw, max_bytes, deadline):
 
 def _why(error):
     """The classes of an exception and of what caused it, never their text."""
-    names = [type(error).__name__]
-    reason = getattr(error.args[0], "reason", None) if error.args else None
-    if isinstance(reason, Exception):
-        names.append(type(reason).__name__)
+    names = []
+    while isinstance(error, Exception):
+        names.append(type(error).__name__)
+        cause = error.args[0] if error.args else None
+        # urllib3's MaxRetryError holds the cause and says nothing itself.
+        reason = getattr(cause, "reason", None)
+        error = reason if isinstance(reason, Exception) else cause
     return ", ".join(names)
 
 
-def post(url, call, credential, body, timeout):
+def post(url, call, credential, body, timeout, tls=None):
     """The Answer to `call` ("enroll" or "collect"); NoAnswer without one.
 
     A body past the limit is not sent: the answer is known."""
@@ -125,7 +149,10 @@ def post(url, call, credential, body, timeout):
         {"Content-Type": "application/json", "Content-Encoding": "gzip"},
         timeout,
         MAX_ANSWER_BYTES,
-        proxies=get_environ_proxies(url),
+        tls=tls,
+        # Plain http is for this machine: a proxy would take the credential
+        # off it, in clear.
+        proxies=get_environ_proxies(url) if url.startswith("https:") else {},
     )
     try:
         answer = json.loads(raw)

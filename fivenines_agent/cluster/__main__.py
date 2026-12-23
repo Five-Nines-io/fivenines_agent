@@ -8,6 +8,13 @@ from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster.loop import Loop, failure
 from fivenines_agent.cluster.settings import from_env
 from fivenines_agent.debug import log
+from fivenines_agent.shutdown import exit_now
+
+
+def read(_deadline):
+    """Stands where the reading of the cluster goes. It raises, so the loop
+    turns and nothing is ever sent of a cluster that nobody read."""
+    raise NotImplementedError
 
 
 def _stop(_signum, _frame):
@@ -31,13 +38,18 @@ def main(read, environ=os.environ):
     try:
         settings = from_env(environ)
     except ValueError as e:
-        log(f"The Kubernetes agent cannot start: {e}", "error")
+        log(f"The Kubernetes agent cannot start: {e}", "critical")
         return 1
     log(f"Kubernetes agent {VERSION} on node {settings.node}, for {settings.url}")
-    if settings.url.startswith("http://"):
-        log("API_URL is not HTTPS: the cluster's secret travels in clear", "warn")
+    if environ.get("API_CA_FILE") and "API_URL" not in environ:
+        log("API_CA_FILE is ignored: it goes with API_URL, which is not set", "warn")
     try:
         Loop(settings, read).run()
     except Exception as e:
         log(failure("The Kubernetes agent stopped", e), "error")
     return 1
+
+
+if __name__ == "__main__":
+    # Not sys.exit(): a worker left behind must not hold the end.
+    exit_now(main(read))
