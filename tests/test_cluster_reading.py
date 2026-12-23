@@ -247,15 +247,19 @@ def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
     reader.read(time.monotonic() + 30)
     gc.collect()
     gc.disable()
-    tracemalloc.start()
+    kept = []
     try:
-        found = reader.read(time.monotonic() + 30)
-        kept, _peak = tracemalloc.get_traced_memory()
+        # Python's own table of strings can grow by 2 MB during one of them.
+        for _ in range(2):
+            tracemalloc.start()
+            found = reader.read(time.monotonic() + 30)
+            kept.append(tracemalloc.get_traced_memory()[0])
+            tracemalloc.stop()
     finally:
         tracemalloc.stop()
         gc.enable()
     assert found["deployments"]["error"] == "bad_json"
-    assert kept < size / 2
+    assert min(kept) < size / 2
 
 
 def test_an_owner_is_in_the_namespace_of_what_it_owns(kubernetes):
