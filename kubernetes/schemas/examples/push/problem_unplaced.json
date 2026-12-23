@@ -1,0 +1,274 @@
+{
+  "contract": 1,
+  "sent_at": "2026-12-23T10:00:04Z",
+  "agent": {
+    "version": "1.25.0",
+    "chart_version": "1.0.0",
+    "run_id": "697e937f-7ffd-52f3-abed-c9b6d703db46",
+    "seq": 402,
+    "node": "vps-1"
+  },
+  "cluster": {
+    "uid": "61b64b99-5093-5775-bab3-04a9b8870b8f",
+    "git_version": "v1.37.4+k3s1",
+    "api_cert_not_after": "2027-09-14T08:12:29Z",
+    "api": {
+      "status": "ok",
+      "error": null
+    }
+  },
+  "nodes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "items": [
+      {
+        "uid": "e8a3a25d-ac22-55a0-a010-9d4c892c738f",
+        "name": "vps-1",
+        "created_at": "2026-09-14T08:12:31Z",
+        "ready": "true",
+        "ready_changed_at": "2026-12-02T06:40:18Z",
+        "ready_reason": "KubeletReady",
+        "pressure": {
+          "memory": false,
+          "disk": false,
+          "pid": false
+        },
+        "unschedulable": false,
+        "roles": [
+          "control-plane"
+        ],
+        "kubelet_version": "v1.37.4+k3s1",
+        "os_image": "Ubuntu 24.04.3 LTS",
+        "kernel_version": "6.8.0-79-generic",
+        "container_runtime": "containerd://2.2.1-k3s1",
+        "arch": "amd64",
+        "os": "linux",
+        "provider": "k3s",
+        "internal_ip": "198.51.100.24",
+        "machine_digest": "b66e7c52768e96c4524bfd3dde765e87741e7b6c51a8f0709eacc196273de5fc",
+        "boot_digest": "8a64cbbb0baae971a09a608aa758982b5d9e29549d44957a8ec9386136ae4282",
+        "virtual": false,
+        "capacity": {
+          "cpu_millis": 2000,
+          "memory_bytes": 4105469952,
+          "pods": 110
+        },
+        "allocatable": {
+          "cpu_millis": 2000,
+          "memory_bytes": 4105469952,
+          "pods": 110
+        },
+        "kubelet_cert_not_after": "2027-09-14T08:12:29Z",
+        "usage": {
+          "source": "kubelet",
+          "error": null,
+          "cpu_millis": 233,
+          "memory_bytes": 1893236736,
+          "disk_used_bytes": 88046829568,
+          "disk_capacity_bytes": 302231454720,
+          "image_disk_used_bytes": 88046829568,
+          "image_disk_capacity_bytes": 302231454720
+        }
+      }
+    ]
+  },
+  "deployments": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 2,
+    "error": null,
+    "items": [
+      {
+        "uid": "2e6660e9-6b0d-5fc5-ad3f-429637612218",
+        "namespace": "kube-system",
+        "name": "coredns",
+        "created_at": "2026-09-14T08:12:44Z",
+        "desired": 1,
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "images": [
+          "rancher/mirrored-coredns-coredns:1.12.3"
+        ],
+        "paused": false,
+        "rollout": "complete",
+        "settled": true
+      },
+      {
+        "uid": "fce08945-be9a-58c3-a194-acacee2a5a1b",
+        "namespace": "web",
+        "name": "storefront",
+        "created_at": "2026-10-08T07:30:12Z",
+        "desired": 2,
+        "ready": 1,
+        "available": 1,
+        "updated": 2,
+        "images": [
+          "registry.example.com/web/storefront:3.2.0"
+        ],
+        "paused": false,
+        "rollout": "complete",
+        "settled": true
+      }
+    ]
+  },
+  "statefulsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "daemonsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "cronjobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "jobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "problems_complete": true,
+    "items": []
+  },
+  "pods": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 3,
+    "error": null,
+    "problems_complete": true,
+    "items": [
+      {
+        "uid": "acb1f6af-e4de-5a00-9d16-55d1ecf46c28",
+        "namespace": "web",
+        "name": "storefront-6b8f9c7d4-tn4c8",
+        "node": null,
+        "created_at": "2026-12-23T09:41:07Z",
+        "deleting_since": null,
+        "phase": "Pending",
+        "ready": false,
+        "owner": {
+          "kind": "Deployment",
+          "name": "storefront",
+          "uid": "fce08945-be9a-58c3-a194-acacee2a5a1b"
+        },
+        "restarts": 0,
+        "requests": {
+          "cpu_millis": 100,
+          "memory_bytes": 134217728
+        },
+        "limits": {
+          "cpu_millis": 250,
+          "memory_bytes": 268435456
+        },
+        "usage": null,
+        "last_oom": null,
+        "problem": {
+          "code": "unplaced",
+          "container": null,
+          "reason": "Unschedulable",
+          "message": "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+          "since": "2026-12-23T09:41:07Z",
+          "exit_code": null,
+          "memory_limit_bytes": null
+        }
+      },
+      {
+        "uid": "bb50badf-502c-5c95-b02e-584ffd366db6",
+        "namespace": "web",
+        "name": "storefront-6b8f9c7d4-m2x7d",
+        "node": "vps-1",
+        "created_at": "2026-12-19T14:20:55Z",
+        "deleting_since": null,
+        "phase": "Running",
+        "ready": true,
+        "owner": {
+          "kind": "Deployment",
+          "name": "storefront",
+          "uid": "fce08945-be9a-58c3-a194-acacee2a5a1b"
+        },
+        "restarts": 0,
+        "requests": {
+          "cpu_millis": 100,
+          "memory_bytes": 134217728
+        },
+        "limits": {
+          "cpu_millis": 250,
+          "memory_bytes": 268435456
+        },
+        "usage": {
+          "cpu_millis": 12,
+          "memory_bytes": 95420416
+        },
+        "last_oom": null,
+        "problem": null
+      },
+      {
+        "uid": "9c5da238-0c85-57cc-ab7f-c3a68eba01aa",
+        "namespace": "kube-system",
+        "name": "coredns-5688667fd4-x7k2p",
+        "node": "vps-1",
+        "created_at": "2026-12-02T06:41:02Z",
+        "deleting_since": null,
+        "phase": "Running",
+        "ready": true,
+        "owner": {
+          "kind": "Deployment",
+          "name": "coredns",
+          "uid": "2e6660e9-6b0d-5fc5-ad3f-429637612218"
+        },
+        "restarts": 0,
+        "requests": {
+          "cpu_millis": 100,
+          "memory_bytes": 73400320
+        },
+        "limits": {
+          "cpu_millis": null,
+          "memory_bytes": 178257920
+        },
+        "usage": {
+          "cpu_millis": 3,
+          "memory_bytes": 25165824
+        },
+        "last_oom": null,
+        "problem": null
+      }
+    ]
+  },
+  "volumes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "warnings": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "items": [
+      {
+        "kind": "Pod",
+        "namespace": "web",
+        "name": "storefront-6b8f9c7d4-tn4c8",
+        "reason": "FailedScheduling",
+        "message": "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+        "count": 5,
+        "last_at": "2026-12-23T09:58:12Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "calls": [
+    "enroll"
+  ],
+  "http_status": 202,
+  "headers": {},
+  "body": {
+    "status": "pending",
+    "secret": "example-only-not-a-secret-000000000000000000",
+    "message": "This looks like a copy of a cluster already monitored. Someone has to accept it in Fivenines."
+  }
+}

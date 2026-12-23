@@ -1,0 +1,12 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 202,
+  "headers": {},
+  "body": {
+    "status": "verifying",
+    "message": "Another agent already reports for this cluster. Checking again in a minute."
+  }
+}

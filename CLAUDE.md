@@ -193,6 +193,13 @@ poetry run fivenines_agent --check-imports [MODULE ...]
 - `agent.py` iterates this registry each tick; `pass_kwargs=True` unpacks the config dict as `**kwargs` to the callable
 - Add new metrics here rather than modifying the agent loop
 
+**Kubernetes contract (`docs/kubernetes-contract.md`, `kubernetes/schemas/`)**
+- What the Kubernetes agent (a pod inside a cluster, not built yet: nothing under `fivenines_agent/` reads a cluster) and the server say to each other, version 1: `POST /kubernetes/v1/enroll` and `/collect`, their answers, nine sections of one shape. Read the document before changing anything there; where it and a schema disagree, the schema wins
+- This repository owns `kubernetes/schemas/` (`enroll.v1.json`, `push.v1.json`, `answer.v1.json`, `examples/`, JSON Schema 2020-12); the server keeps byte-identical copies, and `blobs.txt` holds each file's git blob SHA, checked on both sides (the document's section 9 has the command that rewrites it). A schema change is a wire change: the server is deployed first
+- `push.v1.json` is three layers, each a named definition the server validates alone: `envelope`, `<name>_section` (frame and cap), one definition per kind of row, whose keys are in its `properties` only. No rule across two rows, no `format`, and a pattern ending in `$` always has a `maxLength` (Python's `$` accepts a final newline, Ruby's does not)
+- Unknown fields are refused at every level: that is what keeps environment variables, arguments, annotations, labels and termination messages inside the cluster. Never add a free text without listing the reasons it may come with, and enforcing them in the schema as `problem.message` and `warnings.message` do
+- `tests/kubernetes_stub.py` plays the server (`KubernetesStub` in a test, `python -m tests.kubernetes_stub` by itself) and answers with `examples/answers/`; `errors_in("push", body)` is the check a reader of a cluster is tested with. It needs `jsonschema`, in the test group: the builds install that group, and the binary never imports it (a test reads `fivenines_agent/` for it). Every file there is public: invented names and documentation addresses only
+
 ### Metric Collectors
 
 Each metric collector is a separate module that exports functions to collect specific metrics:

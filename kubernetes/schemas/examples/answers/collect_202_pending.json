@@ -1,0 +1,11 @@
+{
+  "calls": [
+    "collect"
+  ],
+  "http_status": 202,
+  "headers": {},
+  "body": {
+    "status": "pending",
+    "message": "This looks like a copy of a cluster already monitored. Someone has to accept it in Fivenines."
+  }
+}

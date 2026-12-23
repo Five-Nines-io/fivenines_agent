@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 410,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "ignored",
+    "message": "This cluster is ignored in Fivenines."
+  }
+}

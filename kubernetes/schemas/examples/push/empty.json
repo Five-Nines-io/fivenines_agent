@@ -1,0 +1,136 @@
+{
+  "contract": 1,
+  "sent_at": "2026-12-23T10:00:04Z",
+  "agent": {
+    "version": "1.25.0",
+    "chart_version": "1.0.0",
+    "run_id": "abd4fd28-6605-5d3c-b787-c1d130628dae",
+    "seq": 1,
+    "node": "shop-1"
+  },
+  "cluster": {
+    "uid": "bd460f79-2c89-52a5-bd2c-7a2e19412317",
+    "git_version": "v1.37.4+k3s1",
+    "api_cert_not_after": "2027-09-14T08:12:29Z",
+    "api": {
+      "status": "ok",
+      "error": null
+    }
+  },
+  "nodes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "items": [
+      {
+        "uid": "336e3d44-09c0-5208-8965-746cdcfd44e3",
+        "name": "shop-1",
+        "created_at": "2026-09-14T08:12:31Z",
+        "ready": "true",
+        "ready_changed_at": "2026-12-02T06:40:18Z",
+        "ready_reason": "KubeletReady",
+        "pressure": {
+          "memory": false,
+          "disk": false,
+          "pid": false
+        },
+        "unschedulable": false,
+        "roles": [
+          "control-plane",
+          "etcd"
+        ],
+        "kubelet_version": "v1.37.4+k3s1",
+        "os_image": "Ubuntu 24.04.3 LTS",
+        "kernel_version": "6.8.0-79-generic",
+        "container_runtime": "containerd://2.2.1-k3s1",
+        "arch": "amd64",
+        "os": "linux",
+        "provider": "k3s",
+        "internal_ip": "192.0.2.11",
+        "machine_digest": "8808804715966feb1181de66c6299d51d0e4cb6bdeb5b4424810891cd694834f",
+        "boot_digest": "a15f9690ee4aa3c0b9f202e17a90e6b4e8f2d272faad37ea547eade989c664ba",
+        "virtual": false,
+        "capacity": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "allocatable": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "kubelet_cert_not_after": "2027-09-14T08:12:29Z",
+        "usage": {
+          "source": "kubelet",
+          "error": null,
+          "cpu_millis": 412,
+          "memory_bytes": 2873561088,
+          "disk_used_bytes": 41203982336,
+          "disk_capacity_bytes": 101203873792,
+          "image_disk_used_bytes": 41203982336,
+          "image_disk_capacity_bytes": 101203873792
+        }
+      }
+    ]
+  },
+  "deployments": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "statefulsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "daemonsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "cronjobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "jobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "problems_complete": true,
+    "items": []
+  },
+  "pods": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "problems_complete": true,
+    "items": []
+  },
+  "volumes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "warnings": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  }
+}

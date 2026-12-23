@@ -1,0 +1,12 @@
+{
+  "calls": [
+    "collect"
+  ],
+  "http_status": 403,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "no_room",
+    "message": "There is no room left for this cluster. See it in Fivenines."
+  }
+}

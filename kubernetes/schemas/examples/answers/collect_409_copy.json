@@ -1,0 +1,12 @@
+{
+  "calls": [
+    "collect"
+  ],
+  "http_status": 409,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "copy",
+    "message": "This cluster is a copy of another one. Enroll again as a copy."
+  }
+}
