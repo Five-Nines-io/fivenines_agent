@@ -295,6 +295,76 @@ function Invoke-Msiexec {
     }
 }
 
+# msiexec /a fails with 1603 (Error 1805: "The folder
+# ...\AppData\Roaming\Microsoft\ does not exist") when the running account's
+# roaming application data has no Microsoft folder: SYSTEM's own profile on
+# a fresh Windows where Windows Update never ran (#484). Creates that one
+# folder when it is missing, only inside the running account's own profile
+# (the known folders of this process's token, which Windows Installer
+# resolves the same way; a 32-bit PowerShell on a 64-bit Windows reaches
+# SYSTEM's through Sysnative, or the redirector would create SysWOW64's).
+# Never anything else: a roaming folder redirected out of the profile,
+# reached through a link, or missing itself, is left as it is. Returns $null
+# when there was nothing to do, else @{ Warning; Message } for the caller to
+# log; a folder it could not create is named there, and msiexec then fails
+# as it did before.
+# The parameters are there for the tests. Identical in the bootstraps and
+# the updater.
+function Initialize-MsiexecAppData {
+    param(
+        [string]$AppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData, [Environment+SpecialFolderOption]::DoNotVerify),
+        [string]$UserProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile, [Environment+SpecialFolderOption]::DoNotVerify),
+        [string]$SystemRoot = $env:SystemRoot,
+        [bool]$Wow64 = ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess)
+    )
+
+    $why = "msiexec /a may fail with 1603 (Error 1805)"
+    if (-not $AppData -or -not $UserProfile) {
+        return @{ Warning = $true; Message = ("this account's application data folder is not known; {0}" -f $why) }
+    }
+    try {
+        $AppData = [System.IO.Path]::GetFullPath($AppData).TrimEnd('\')
+        $UserProfile = [System.IO.Path]::GetFullPath($UserProfile).TrimEnd('\')
+    } catch {
+        return @{ Warning = $true; Message = ("this account's application data folder ({0}) is not a path; {1}" -f $AppData, $why) }
+    }
+    if (-not $AppData.StartsWith($UserProfile + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        # Redirected (a network share): not this account's profile to change.
+        return $null
+    }
+    # Strings only from here on: Join-Path and Split-Path resolve the drive, and
+    # throw for one this session does not have.
+    $folder = [System.IO.Path]::Combine($AppData, "Microsoft")
+    $reach = $folder
+    if ($Wow64 -and $SystemRoot) {
+        $system32 = $SystemRoot.TrimEnd('\') + '\System32\'
+        if ($folder.StartsWith($system32, [StringComparison]::OrdinalIgnoreCase)) {
+            $reach = $SystemRoot.TrimEnd('\') + '\Sysnative\' + $folder.Substring($system32.Length)
+        }
+    }
+    if (Test-Path -LiteralPath $reach) { return $null }
+    $parent = [System.IO.Path]::GetDirectoryName($reach)
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        return @{ Warning = $true; Message = ("{0} does not exist, so {1} was not created; {2}" -f $AppData, $folder, $why) }
+    }
+    # Nor through a link between the profile and the folder (a junction at
+    # AppData\Roaming would take the folder out of the profile).
+    $dir = $parent
+    foreach ($level in $folder.Substring($UserProfile.Length + 1).Split('\') | Select-Object -Skip 1) {
+        try { $attributes = [System.IO.File]::GetAttributes($dir) } catch { $attributes = [System.IO.FileAttributes]::ReparsePoint }
+        if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            return @{ Warning = $true; Message = ("{0} is a link or cannot be read, so {1} was not created; {2}" -f $dir, $folder, $why) }
+        }
+        $dir = [System.IO.Path]::GetDirectoryName($dir)
+    }
+    try {
+        [void][System.IO.Directory]::CreateDirectory($reach)
+    } catch {
+        return @{ Warning = $true; Message = ("could not create {0} ({1}); {2}" -f $folder, $_.Exception.Message, $why) }
+    }
+    return @{ Warning = $false; Message = ("created {0}, which msiexec /a needs" -f $folder) }
+}
+
 if (-not (Test-IsAdmin)) {
     Write-Error "This script must be run from an elevated PowerShell session (Run as administrator)."
     exit 1
@@ -842,6 +912,8 @@ function Invoke-AccountPreflight {
         $plan = $null
         $planScript = $null
         try {
+            $appData = Initialize-MsiexecAppData
+            if ($appData -and $appData.Warning) { Write-Warning $appData.Message } elseif ($appData) { Write-Host $appData.Message }
             $extract = Invoke-Msiexec -Arguments @("/a", "`"$MsiPath`"", "TARGETDIR=`"$image`"") -Quiet
             if ($extract -eq 1601 -or $extract -eq 1618) {
                 # Still busy after the retries, as the install would be:

@@ -1080,6 +1080,107 @@ Check "msiexec /a ending with the disk full is disk_space" {
         Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq $expected) "msiexec /a exit $code read as $($failure.Data['UpdaterReason']): $failure"
     }
 }
+# Value: protects=the pre-flight run as SYSTEM on a host whose profile has no AppData\Roaming\Microsoft (msiexec /a then fails with 1603, Error 1805, #484); fails_when=the helper does not make the folder, makes it anywhere but inside the running account's own profile (a redirected roaming folder, a profile whose name only starts like it, the roaming folder itself when it is missing), replaces what stands at its name, follows a junction out of the profile, throws on a drive the session does not have, makes SysWOW64's copy from a 32-bit PowerShell, or throws when it cannot make it; why_new=new helper; seam=the helper's folder parameters pointed at scratch directories; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows
+Check "the profile folder msiexec /a needs" {
+    $base = Join-Path $root "appdata"
+    $userProfile = Join-Path $base "profile"
+    $roaming = Join-Path $userProfile "AppData\Roaming"
+    $folder = Join-Path $roaming "Microsoft"
+    New-Item -ItemType Directory -Path $roaming -Force | Out-Null
+
+    $made = Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -Wow64 $false
+    Assert-True (Test-Path -LiteralPath $folder -PathType Container) "the folder was not made"
+    Assert-True ($made -and -not $made.Warning -and $made.Message -like "*$folder*") "made: $($made.Message)"
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -Wow64 $false)) "a folder already there was reported"
+
+    Remove-Item -LiteralPath $folder -Force
+    [System.IO.File]::WriteAllText($folder, "x")
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -Wow64 $false)) "a file at its name was reported"
+    Assert-True (Test-Path -LiteralPath $folder -PathType Leaf) "a file at its name was replaced"
+    Remove-Item -LiteralPath $folder -Force
+
+    # Outside the profile: a redirected roaming folder, a sibling profile.
+    $elsewhere = Join-Path $base "share\Roaming"
+    New-Item -ItemType Directory -Path $elsewhere -Force | Out-Null
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData $elsewhere -UserProfile $userProfile -Wow64 $false)) "a redirected folder was reported"
+    $sibling = Join-Path $base "profile2\AppData\Roaming"
+    New-Item -ItemType Directory -Path $sibling -Force | Out-Null
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData $sibling -UserProfile $userProfile -Wow64 $false)) "a sibling profile was reported"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $elsewhere "Microsoft")) -and -not (Test-Path -LiteralPath (Join-Path $sibling "Microsoft"))) "a folder was made outside the profile"
+
+    # A drive this session does not have (a folder redirected to a mapped
+    # drive the elevated session lacks): no exception, nothing made.
+    $absent = [char[]](90..68) | Where-Object { -not (Test-Path -LiteralPath "$($_):\") } | Select-Object -First 1
+    Assert-True ($null -ne $absent) "no free drive letter"
+    Assert-True ($null -eq (Initialize-MsiexecAppData -AppData "$($absent):\Users\x\Roaming" -UserProfile $userProfile -Wow64 $false)) "a folder on an absent drive was reported"
+    $said = Initialize-MsiexecAppData -AppData "$($absent):\Users\x\AppData\Roaming" -UserProfile "$($absent):\Users\x" -Wow64 $false
+    Assert-True ($said -and $said.Warning) "a profile on an absent drive: $($said.Message)"
+
+    # The roaming folder itself missing: nothing made, the folder named.
+    $missing = Join-Path $userProfile "AppData\Gone"
+    $said = Initialize-MsiexecAppData -AppData $missing -UserProfile $userProfile -Wow64 $false
+    Assert-True ($said -and $said.Warning -and $said.Message -like "*$missing\Microsoft*") "missing roaming folder: $($said.Message)"
+    Assert-True (-not (Test-Path -LiteralPath $missing)) "the missing roaming folder was made"
+    $said = Initialize-MsiexecAppData -AppData "" -UserProfile $userProfile -Wow64 $false
+    Assert-True ($said -and $said.Warning) "an unknown roaming folder was not said"
+
+    # Through a junction (at Roaming, then at AppData): nothing made where
+    # it points.
+    $outside = Join-Path $base "outside"
+    New-Item -ItemType Directory -Path $outside -Force | Out-Null
+    foreach ($linked in @("AppData\Roaming", "AppData")) {
+        $linkProfile = Join-Path $base ("linked-" + $linked.Replace('\', '-'))
+        $link = Join-Path $linkProfile $linked
+        New-Item -ItemType Directory -Path (Split-Path -Parent $link) -Force | Out-Null
+        if ($linked -eq "AppData") { New-Item -ItemType Directory -Path (Join-Path $outside "Roaming") -Force | Out-Null }
+        New-Item -ItemType Junction -Path $link -Value $outside | Out-Null
+        try {
+            $said = Initialize-MsiexecAppData -AppData (Join-Path $linkProfile "AppData\Roaming") -UserProfile $linkProfile -Wow64 $false
+        } finally {
+            [System.IO.Directory]::Delete($link)
+        }
+        Assert-True ($said -and $said.Warning -and $said.Message -like "*is a link*") "a junction at ${linked}: $($said.Message)"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outside "Microsoft")) -and -not (Test-Path -LiteralPath (Join-Path $outside "Roaming\Microsoft"))) "a folder was made through a junction at $linked"
+    }
+
+    # A folder it may not make: a warning naming it, never an exception.
+    $acl = Get-Acl -LiteralPath $roaming
+    $deny = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($script:AgentSid)), "CreateDirectories", "Deny")
+    $acl.AddAccessRule($deny)
+    Set-Acl -LiteralPath $roaming -AclObject $acl
+    try {
+        $said = Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -Wow64 $false
+    } finally {
+        $acl = Get-Acl -LiteralPath $roaming
+        [void]$acl.RemoveAccessRule($deny)
+        Set-Acl -LiteralPath $roaming -AclObject $acl
+    }
+    Assert-True ($said -and $said.Warning -and $said.Message -like "could not create $folder *") "refused: $($said.Message)"
+    Assert-True (-not (Test-Path -LiteralPath $folder)) "the refused folder is there"
+
+    # A 32-bit PowerShell reaches System32's profile through Sysnative.
+    $win = Join-Path $base "win"
+    $sysProfile = Join-Path $win "System32\config\systemprofile"
+    $native = Join-Path $win "Sysnative\config\systemprofile\AppData\Roaming"
+    New-Item -ItemType Directory -Path $native -Force | Out-Null
+    $made = Initialize-MsiexecAppData -AppData (Join-Path $sysProfile "AppData\Roaming") -UserProfile $sysProfile -SystemRoot $win -Wow64 $true
+    Assert-True (Test-Path -LiteralPath (Join-Path $native "Microsoft") -PathType Container) "WOW64: Sysnative's folder was not made"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $win "System32"))) "WOW64: the redirected path was written"
+    Assert-True ($made -and $made.Message -like "*$sysProfile\AppData\Roaming\Microsoft*") "WOW64: $($made.Message)"
+    # A profile outside System32 keeps its own path.
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    $made = Initialize-MsiexecAppData -AppData $roaming -UserProfile $userProfile -SystemRoot $win -Wow64 $true
+    Assert-True (Test-Path -LiteralPath $folder -PathType Container) "WOW64: a profile outside System32 did not get its folder"
+}
+# Value: protects=the updater's pre-flight making the profile folder before its msiexec /a; fails_when=the call goes, or comes after msiexec; why_new=new call; seam=the helper and msiexec scripted; no_claim=none
+Check "the pre-flight makes the profile folder before msiexec /a" {
+    $script:AppDataMade = $false
+    function Initialize-MsiexecAppData { $script:AppDataMade = $true; return @{ Warning = $true; Message = "could not create X" } }
+    function Invoke-Msiexec { param([string[]]$Arguments, [switch]$Quiet) if (-not $script:AppDataMade) { throw "msiexec ran first" } return 1603 }
+    $failure = $null
+    try { & $script:RealPreflight -MsiPath (Join-Path $root "none.msi") -Version "1.2.4" -Account @{} -Scratch (Join-Path $root "preflight-b") } catch { $failure = $_.Exception }
+    Assert-True ($failure -and $failure.Data["UpdaterReason"] -eq "msiexec") "a folder it could not make changed the outcome: $failure"
+}
 # Value: protects=a switch back to a release whose MSI is already kept asks no room for a second copy of it; fails_when=the kept path counts the copy again, so a host with a full state volume can never go back; why_new=new check; seam=Get-VolumeRoom scripted; no_claim=none
 Check "a switch back to a kept MSI needs no room for another copy" {
     Reset-Machine
