@@ -75,6 +75,7 @@ MAGIC = b"FNSHELL1"
 MORE, LAST = 0x01, 0x02
 MAX_LINE = 262_144  # of a recording, its line feed included
 MAX_WAIT = 1_000_000_000  # seconds, between two of its lines
+MAX_SIGNATURES = 1_000  # in one recording, the last included
 
 LABEL = r"[a-z][a-z0-9-]{0,23}"
 NAME = r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?"
@@ -928,13 +929,16 @@ def recording_problems(
     identity = first_line(lines[0], session) if len(lines[0]) < MAX_LINE else None
     if identity is None or (machine is not None and sha(identity) != machine):
         return "changed", 0
-    at, signed = len(lines[0]) + 1, 0
+    at, signed, signatures = len(lines[0]) + 1, 0, 0
     for i, line in enumerate(lines[1:], 2):
         said = event(line) if len(line) < MAX_LINE else None
         if said is None:
             return "changed", signed
         after = at + len(line) + 1
         if said[0] == "s":
+            signatures += 1
+            if signatures > MAX_SIGNATURES:
+                return "changed", signed
             signature, digest = un64u(said[1], 64) or b"", sha(text[:at])
             if check_raw(identity, signature, LABEL_RECORDING_END + digest):
                 # Nothing follows the last signature.
@@ -961,6 +965,14 @@ STRANGER = fixed_key("a key nobody authorized")
 RECIPIENT = fixed_key("the key recordings are sealed to")
 SEAL_KEY = fixed_key("the one-time key of one sealing")
 OFF_CURVE = b"\4" + bytes(63) + b"\1"
+
+
+def hybrid(data: bytes) -> bytes:
+    """The same point in the form that starts with 06 or 07, after the last bit of Y:
+    OpenSSL takes it, and the protocol does not."""
+    return bytes([6 + data[64] % 2]) + data[1:]
+
+
 ACCOUNTS = {
     point(PASSKEY): {"user": "shell-seb", "sudo": False},
     point(OTHER_PASSKEY): {"user": "shell-ada", "sudo": True},
@@ -1270,6 +1282,11 @@ def request_cases() -> tuple[list[Any], list[Any]]:
             changed("page_key", b64u(OFF_CURVE)),
         ),
         (
+            "a page key in its hybrid form",
+            "request_page_key",
+            changed("page_key", b64u(hybrid(point(PAGE_KEY)))),
+        ),
+        (
             "a page key in its short form",
             "request_page_key",
             changed("page_key", b64u(b"\2" + point(PAGE_KEY)[1:33])),
@@ -1371,6 +1388,16 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         ("zero minutes without a person", "form", with_(idle_minutes=0)),
         ("an identity off the curve", "key", with_(identity=b64u(OFF_CURVE))),
         ("a key off the curve", "key", with_(once_key=b64u(OFF_CURVE))),
+        (
+            "an identity in its hybrid form",
+            "key",
+            with_(identity=b64u(hybrid(point(IDENTITY)))),
+        ),
+        (
+            "a key in its hybrid form",
+            "key",
+            with_(once_key=b64u(hybrid(point(ONCE_KEY)))),
+        ),
         (
             "signed by another machine",
             "signature",
@@ -2072,6 +2099,11 @@ def recording_cases() -> list[Any]:
             recording_with(machine=b64u(OFF_CURVE)).splitlines(keepends=True)[0],
             None,
         ),
+        (
+            "a machine in its hybrid form, and the reader has no key",
+            recording_with(machine=b64u(hybrid(point(IDENTITY)))),
+            None,
+        ),
         ("a signature with the label of a hello", crossed, ours),
         ("a line after the last signature", whole + b'[0.100,"o","x"]\n', ours),
         ("a few letters after the last signature", whole + b"[0.1", ours),
@@ -2151,6 +2183,41 @@ def long_line_cases() -> list[Any]:
             }
         )
     return cases
+
+
+def many_signature_cases() -> dict[str, Any]:
+    """`before`, then `times` signatures: too long to write out."""
+    cases = []
+    for name, times, ended in (
+        ("1,000 signatures, the last included", 999, True),
+        ("1,000 signatures, and no last one", 1_000, False),
+        ("1,001 signatures, the last included", 1_000, True),
+    ):
+        r = Recording(IDENTITY, recording_header())
+        before = r.text
+        for _ in range(times):
+            r.sign(0)
+        if ended:
+            r.sign(0, LABEL_RECORDING_END)
+        verdict, proven = recording_verdict(r.text, SESSION, sha(point(IDENTITY)))
+        cases.append(
+            {
+                "name": name,
+                "session": SESSION,
+                "machine": b64u(sha(point(IDENTITY))),
+                "before": before.decode(),
+                "times": times,
+                "ended": ended,
+                "verdict": verdict,
+                "proven_bytes": proven,
+            }
+        )
+    return {
+        "about": 'After `before` come `times` lines [0.000,"s",...] under the label '
+        "recording, then, when `ended`, one under recording-end, each signed with the "
+        "test key `identity`. Any good signature does: all have the same size.",
+        "cases": cases,
+    }
 
 
 SHORT_SIGNATURE = b'[1,"s","' + b"A" * 84 + b'"]\n'
@@ -2471,6 +2538,10 @@ def key_line_cases() -> list[Any]:
             ),
             ("another curve's name", f"p384:{good} seb"),
             ("a point off the curve", f"p256:{b64encode(OFF_CURVE).decode()} seb"),
+            (
+                "a point in its hybrid form",
+                f"p256:{b64encode(hybrid(point(PASSKEY))).decode()} seb",
+            ),
         )
     ]
 
@@ -2653,6 +2724,7 @@ def build() -> dict[str, Any]:
         "clock": {"machine": clock_cases(), "page": lateness_cases()},
         "recording": recording_cases(),
         "long_lines": long_line_cases(),
+        "many_signatures": many_signature_cases(),
         "sealed": sealed_cases(),
         "hpke": HPKE_VECTORS,
     }

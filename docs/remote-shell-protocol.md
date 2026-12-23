@@ -24,8 +24,9 @@ reason named.
 - `a || b` is one after the other. `u16`, `u32` and `u64` are unsigned, big-endian. Text is UTF-8.
 - **base64url** is without padding, and has one spelling only: a reader refuses `=`, any other
   character, and stray bits in the last character.
-- **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses any other form, and a
-  point that is not on the curve.
+- **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses a point that is not on the curve,
+  and any other form, even one its library takes, such as the 65 bytes that start with `06` or `07`: one key would
+  have two fingerprints.
 - **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an integer as
   one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1` and `true` are not
   integers, and a member named twice, at any depth, is a fault. The page reads with the browser's `JSON.parse`, which
@@ -357,6 +358,8 @@ millisecond from the start of the session, then subtracted, so that the errors d
 
 An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
 the label `recording-end`**. Without the second label, a file cut right after a signature would look whole.
+**A file holds 1,000 `s` lines at most**, the last one included, since each costs its reader a check; one more is
+`changed`. The longest session, a day, makes 289 at most.
 
 A reader is given three things: the file, the session it asked for, and the machine's fingerprint **from elsewhere**
 than the file. Without the fingerprint it can still read, but the file alone does not say who made it. It answers:
@@ -364,8 +367,9 @@ than the file. Without the fingerprint it can still read, but the file alone doe
 - `whole`: every line is good, every signature is good, and the last line is the one that ends it.
 - `unchecked`: the same, but the reader was given no fingerprint. It shows the one of the first line, says that
   it was not checked, and **never says `whole`**.
-- `cut`: what is there is good, and the end is missing. The beginning of a good file, even an empty one, is
-  always `cut`. Without the fingerprint, the reader says here too that the signer was not checked.
+- `cut`: the end is missing, and only the first `proven_bytes` are proven. The beginning of a good file, even an
+  empty one, is always `cut`, and so is a well-formed text that nobody signed, with 0 bytes proven. Without the
+  fingerprint, the reader says here too that the signer was not checked.
 - `changed`: anything else.
 
 The first line is good when it is an object with `version` 3; `term`, with `cols` and `rows`, integers from 1 to
@@ -378,8 +382,9 @@ unknown code or a fourth value is `changed`, and so is anything after the last s
 Elsewhere, a last line without its line feed is a line cut short, and is not read. No input makes a reader fail: it
 always answers one of these words.
 
-**What is proven** is the file up to its last good signature, that line included, whatever the answer. Only the time
-written in that last line is covered by no signature. Without the fingerprint nothing is proven.
+**What is proven** is the file up to its last good signature, that line included, whatever the answer: its first
+`proven_bytes`, as the vectors call them. Only the time written in that last line is covered by no signature. Without
+the fingerprint nothing is proven, and `proven_bytes` is 0.
 
 ## 10. The sealed recording
 
@@ -436,8 +441,10 @@ order and stops at the first fault. Its answer covers the file and the text in i
   does not open; a size that no chunk has; a kind, a text size or a padding that is not as above; something after the
   last chunk; a first line that does not name the session and the machine of the head, whether the reader was given
   the fingerprint or not; or a text that is `changed`.
-- `cut`: the beginning of a good file, and no more, even when all the text is there and only the last chunk is
-  missing. Or a last chunk whose text has no last signature.
+- `cut`: the end is missing, and only the first `proven_bytes` of the text are proven. The beginning of a good file is
+  `cut`, even when all the text is there and only the last chunk is missing, and so is a last chunk whose text has no
+  last signature. Sealing takes only the public key, so a text made up on the way, with no signature, is `cut` too,
+  with 0 bytes proven.
 - `whole`, or `unchecked` without the fingerprint: the last chunk is there, and so is the text to its end.
 
 Text read before a fault can be shown, with the answer. What is proven in it is as in section 9.
