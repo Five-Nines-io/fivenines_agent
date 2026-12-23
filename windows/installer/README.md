@@ -309,6 +309,35 @@ swaps it for a per-host token on first sync via `synchronizer._swap_token`.
 Cross-platform enrollment hardening is tracked separately (declined as a
 TODO in the eng review).
 
+### Another install folder
+
+`INSTALLFOLDER` names another folder than `%ProgramFiles%\fivenines-agent`:
+a new or an empty one, of the agent's own. The installer keeps the agent's
+folder writable by administrators only, wherever it is installed. The default
+folder inherits that; for a named one, two inline actions of `Product.wxs` do
+it, and neither runs for the default folder:
+
+- `CheckInstallFolder` reads the folder before an upgrade stops the installed
+  release. It refuses, with nothing changed and the reason in the log, a
+  folder that holds other files (on an upgrade over the same folder, names no
+  release installed), a junction or a symbolic link, a folder below one or
+  below a mounted volume, the agent's data folders under `%ProgramData%`, a
+  file or a folder below one, the root of a volume, a network share, a volume
+  without permissions, a name that holds a percent sign, and whatever it
+  cannot read.
+- `SecureInstallFolder` makes the folder anew right before `InstallFiles`,
+  with the missing folders above it: owner Administrators, nothing inherited,
+  full control for SYSTEM and Administrators, read and execute for Users.
+  Files the previous release's removal left there are kept beside it, in
+  `<folder>.previous-<guid>`. A folder a process works in is used as it is
+  when only SYSTEM and Administrators can write in it; else the install
+  fails, and the log says what to do.
+
+Folders that already exist above it are left as they are. An update that does
+not name `INSTALLFOLDER`, an automatic one included, installs into the default
+folder. `ci/windows-install-folder.ps1` (windows.yml's `smoke-msi-folder` job)
+installs, upgrades and removes the package in such folders.
+
 ## Uninstall
 
 ```cmd
@@ -317,7 +346,8 @@ msiexec /x {ProductCode} /qn
 
 Or via Programs and Features. Uninstall stops + deregisters the service,
 removes the install dir, the config dir, and the logs, and the Windows Update
-helper's task, directory, event source and recorded choice.
+helper's task, directory, event source and recorded choice. A folder named in
+`INSTALLFOLDER` stays, empty.
 
 ## What's verified vs what needs Windows-side polish
 

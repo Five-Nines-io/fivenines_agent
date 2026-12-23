@@ -1962,7 +1962,7 @@ jobs:
             ${{ runner.temp }}/updater-e2e/release.key
           retention-days: 7
 
-  # The E2E on this runner, in four jobs that need only the built packages
+  # The E2E on this runner, in five jobs that need only the built packages
   # and start together. Steps share the machine's one installation, so a job
   # is a chain: this one goes from the fresh install to
   # fivenines_uninstall.ps1. Each job first gives the built-in groups their
@@ -4359,24 +4359,30 @@ jobs:
             Remove-LocalUser -Name $other
           }
 
-      # Value: protects=the task is never registered for an install folder other accounts can write in (the onedir build the task runs as SYSTEM loads its runtime from that tree): a first install with UPDATEHELPER=1 and INSTALLFOLDER under %ProgramData%, whose new subdirectories let users create files, is refused and registers no task; fails_when=Install-Helper checks the executable and the folders above it only; why_new=only NTFS gives the folder the inherited grant; seam=none; no_claim=the other refusals of the tree check (owner, link), which the static tests read
-      - name: An install folder other accounts can write in is refused
+      # Value: protects=the task is never registered while a folder above the agent's can be changed by other accounts: a first install with UPDATEHELPER=1 and INSTALLFOLDER below a folder Users have full control of is refused and registers no task; fails_when=Install-Helper checks the agent's folder and what it holds only, or the installer starts changing the folders that were there; why_new=only NTFS answers for the folder above; seam=none; no_claim=the other refusals of the tree check (owner, link), which the static tests read
+      - name: An install folder below one other accounts can change is refused
         shell: powershell
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = "Stop"
-          $folder = Join-Path $env:ProgramData "fn-helper-install"
+          $above = Join-Path $env:ProgramData "fn-helper-install"
+          $folder = Join-Path $above "agent"
+          New-Item -ItemType Directory -Path $above | Out-Null
+          & icacls.exe $above /grant "*S-1-5-32-545:(OI)(CI)F" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "icacls failed: $LASTEXITCODE" }
+          $before = (Get-Acl -LiteralPath $above).Sddl
           try {
             $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi TOKEN=ci-helper-token AUTOUPDATE=0 UPDATEHELPER=1 INSTALLFOLDER=`"$folder`" /qn /l*v helper-install-folder.log" -Wait -PassThru
             Write-Host "msiexec exit $($p.ExitCode)"
-            if ($p.ExitCode -eq 0) { throw "the install went through with an install folder other accounts can write in" }
+            if ($p.ExitCode -eq 0) { throw "the install went through below a folder other accounts can change" }
             $log = [System.IO.File]::ReadAllText((Resolve-Path helper-install-folder.log)) -replace "(?m)^WixQuietExec(64)?:", "" -replace "\s", ""
             if (-not $log.Contains("canbechangedbyanotheraccountthanSYSTEMandAdministrators")) { throw "helper-install-folder.log does not give the refusal" }
+            if ((Get-Acl -LiteralPath $above).Sddl -cne $before) { throw "the folder above was changed" }
             if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue) { throw "a task was registered" }
             if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue) { throw "the refused install left the updater's task" }
             Write-Host "Refused (msiexec $($p.ExitCode)), no task."
           } finally {
-            Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $above -Recurse -Force -ErrorAction SilentlyContinue
           }
 
       - name: Cleanup service account
@@ -4392,6 +4398,60 @@ jobs:
           path: |
             helper-*.log
             ${{ runner.temp }}/mock-api/requests.jsonl
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The folder named in INSTALLFOLDER, a part of
+  # ci/windows-install-folder.ps1 per runner: the parts share nothing.
+  smoke-msi-folder:
+    name: E2E smoke (install folder, ${{ matrix.part }})
+    needs: build-msi
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [first, names, refused, default, upgrades, refused-upgrades]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download MSI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-msi
+          path: .
+
+      # As in the smoke-msi job: nothing may look a group up by its English
+      # name.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-LocalGroup -SID "S-1-5-32-558" -NewName "Leistungsueberwachungsbenutzer"
+          Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
+          Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
+
+      # Value: protects=the agent's folder writable by administrators only wherever INSTALLFOLDER puts it (its permissions and those of all it holds, after a first install, an upgrade over the same folder and until the removal), a folder that cannot be the agent's alone refused with nothing changed, a name used as it is, and the default folder's permissions as v1.24.11 left them; fails_when=either folder action is removed, moved, skipped or stops checking, an upgrade over the same folder is refused, or a file there has other permissions, a refusal stops the installed agent, or a name is read as a command; why_new=only Windows Installer and NTFS answer, and no other job names a folder but the helper's refusal; seam=none; no_claim=the folders above the agent's
+      - name: Install, upgrade and remove the agent in named folders
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msi = "old-1.24.11.msi"
+          & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
+          if ($LASTEXITCODE -ne 0) { throw "downloading v1.24.11's MSI failed: $LASTEXITCODE" }
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne "50b4230143ca7ac453740e91403c4f27b04355e66adade9ed9a1a43b2bd17092") { throw "$msi has SHA-256 $hash" }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-install-folder.ps1 -Package fivenines-agent.msi -Next fivenines-agent-next.msi -Old $msi -Logs folder-logs -Part "${{ matrix.part }}"
+          exit $LASTEXITCODE
+
+      - name: Upload the install folder logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-folder-${{ matrix.part }}
+          path: folder-logs/*.log
           retention-days: 7
           if-no-files-found: ignore
 
@@ -4573,7 +4633,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Windows checks' ||
       'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
-    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, installer-changed, smoke-msi-domain-controller]
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run, which a newer push or
     # somebody's hand ended: nobody reads a red there.
