@@ -424,9 +424,11 @@ class Loop:
 
     def _take_back(self):
         """The secret found in the Secret is refused: the one the server gave
-        is tried and written again, once."""
+        is written over it at once, since it is in this process alone, and
+        tried again, once."""
         self._take(self._set_aside)
         self._set_aside, self._unsaved = None, True
+        self._save()
         return door.Order(
             MINUTE,
             "The secret found in the Secret is refused: going back to the one "

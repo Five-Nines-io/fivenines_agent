@@ -641,15 +641,16 @@ def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkey
     (_, _, old), (_, _, again) = world.calls[2:]
     assert old == again == OLD
     assert second._secret == first._secret == world.api.held()
-    # Refused: it goes back to its own, writes it, and is heard.
+    # Refused: it goes back to its own, writes it at once, and is heard.
     world.clock.now += QUARTER
     assert second._turn(world.clock.now) == world.clock.now + MINUTE
     assert world.answers()[-1] == "401_unauthorized"
     assert "going back to the one the server gave" in texts(world, "warn")[-1]
+    assert world.api.held() == second._secret != first._secret
     world.clock.now += MINUTE
     second._turn(world.clock.now)
     assert world.answers()[-1] == "collect_202_pending"
-    assert world.api.held() == world.calls[-1][2] == second._secret != first._secret
+    assert world.api.held() == world.calls[-1][2] == second._secret
     # The first one finds it there.
     first._turn(world.clock.now)
     assert world.answers()[-1] == "401_unauthorized"
