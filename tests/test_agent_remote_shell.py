@@ -17,7 +17,13 @@ ANSWER = {"config": {"enabled": True, "remote_shell": {"relay": "x"}}}
 def test_each_configuration_is_handed_over_once_installed():
     sync = _sync()
     seen = []
-    sync.on_config = lambda config: seen.append((config, sync.config is config))
+
+    def listen(config):
+        # Under the lock: two answers read at once are told in the order they
+        # are installed, never the older one last.
+        seen.append((config, sync.config is config and sync.config_lock.locked()))
+
+    sync.on_config = listen
     with patch.object(sync, "_post", return_value=ANSWER):
         sync.send_metrics({})
     [(config, installed)] = seen
@@ -42,6 +48,20 @@ def test_a_listener_that_fails_stops_nothing(capsys):
         sync.send_metrics({})
     assert sync.config["remote_shell"] == {"relay": "x"}
     assert "config listener failed: broken line" in capsys.readouterr().out
+
+
+def test_what_a_listener_wants_said_is_logged_without_the_lock():
+    sync = _sync()
+    sync.on_config = lambda _config: "Remote shell: refused"
+    said = []
+
+    def log(line, level):
+        said.append((line, level, sync.config_lock.locked()))
+
+    with patch.object(sync, "_post", return_value=ANSWER):
+        with patch("fivenines_agent.synchronizer.log", log):
+            sync.send_metrics({})
+    assert ("Remote shell: refused", "error", False) in said
 
 
 def test_no_listener_is_the_default():

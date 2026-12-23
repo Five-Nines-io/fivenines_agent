@@ -417,9 +417,11 @@ class Synchronizer(Thread):
     # The request_options problems last logged (#286): logged once per change
     # of what the server sends, never once per config.
     _request_options_logged = ()
-    # Called with each new config as soon as it is installed, on the thread
-    # that read it (RemoteShell.configure). Set by Agent.__init__ before the
-    # thread starts; must return at once.
+    # Called with each new config as it is installed, on the thread that read
+    # it and under config_lock, so in the order of installation
+    # (RemoteShell.configure). Set by Agent.__init__ before the thread starts;
+    # must return at once and log nothing: the error line it wants logged, or
+    # None, is what it returns.
     on_config = None
 
     def __init__(self, token, queue, static_data=None, health=None):
@@ -711,6 +713,7 @@ class Synchronizer(Thread):
             self._swap_token(response["token"])
         config = dict(response["config"])
         problems = []
+        told = None
         # Merged and installed under one lock: the collection loop's own
         # fetch (get_config) can install a config while a queued tick's
         # answer is merged, and a field kept from a stale current value
@@ -723,18 +726,17 @@ class Synchronizer(Thread):
             )
             self.config = config
             log_now = self._request_options_changed(problems)
+            if self.on_config is not None:
+                try:
+                    told = self.on_config(config)
+                except Exception as e:
+                    # Never this thread's, the agent's only sender, nor the
+                    # collection loop's, which also fetches a config here.
+                    told = f"Synchronizer Error: config listener failed: {log_safe(e)}"
         if log_now:
             self._log_request_options(problems)
-        if self.on_config is not None:
-            try:
-                self.on_config(config)
-            except Exception as e:
-                # Never this thread's, the agent's only sender, nor the
-                # collection loop's, which also fetches a config here.
-                log(
-                    f"Synchronizer Error: config listener failed: {log_safe(e)}",
-                    "error",
-                )
+        if told:
+            log(told, "error")
         # Only a queued tick (a QueuedPayload) is a METRICS payload: the
         # start-up get_config also comes through here, and the server answers
         # it before ingesting anything, so it proves nothing about a version.

@@ -290,21 +290,22 @@ class RemoteShell:
 
     def configure(self, config):
         """The server's newest configuration, as soon as its answer is read. On
-        the thread that read it."""
+        the thread that read it, under the synchronizer's lock: nothing here
+        waits, and what is to be logged is returned."""
         settings, refusal = None, None
         try:
             settings = read_settings(config.get("remote_shell"), self.domain)
         except Refused as e:
             refusal = str(e)
-        if refusal != self._refusal:
-            self._refusal = refusal
-            if refusal:
-                log(f"Remote shell: configuration refused: {refusal}", "error")
+        said, self._refusal = self._refusal, refusal
         self.settings = settings
         self.configs += 1
         worker = self.worker
         if worker is not None:
             worker.wake()
+        if refusal and refusal != said:
+            return f"Remote shell: configuration refused: {refusal}"
+        return None
 
     def report(self):
         """`remote_shell` in /collect. None: could not be read."""

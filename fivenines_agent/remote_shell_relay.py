@@ -145,12 +145,13 @@ class Link(ClientConnection):
 
 
 def lookup(host, family):
-    """(address, resolver) of *host*, or None. Blocks: on a thread."""
+    """(address, the resolver that gave it) of *host*, or None. Blocks: on a
+    thread."""
     if host == "localhost":  # only when the machine's own setting names it
         return ("127.0.0.1", None) if family == "A" else None
     resolver = DNSResolver(host)
     answers = resolver.resolve(family)
-    return (answers[0].address, resolver) if answers else None
+    return (answers[0].address, resolver.used) if answers else None
 
 
 async def dial(settings, path, budget=None):
@@ -441,6 +442,9 @@ class Worker:
     async def hold_line(self):
         pace = Pace()
         while True:
+            # Before the settings: one that lands in between is then a newer
+            # one, never one the wait after a 401 would miss.
+            configs = self.shell.configs
             settings = self.wanted()
             if settings is None:
                 self._line_is("off" if self.shell.settings is None else "down")
@@ -448,7 +452,6 @@ class Worker:
                 continue
             if self.shell.line.state != "down":  # new, or moved: not a failure
                 self._line_is("down")
-            configs = self.shell.configs
             try:
                 error, wait = await self._one_line(settings, pace)
             except DialFailed as e:
@@ -458,19 +461,23 @@ class Worker:
                 raise
             if self._elsewhere(settings):
                 pace.restart()
-                continue
-            self._line_is("down", error)
-            if error == "http_401":
-                # The token is refused: the next /collect brings another.
-                await self.until(
-                    lambda: self.shell.configs != configs or self._elsewhere(settings)
-                )
             else:
+                self._line_is("down", error)
                 await self.pause(wait, lambda: self._elsewhere(settings))
+                if error == "http_401":
+                    # The token is refused: the next /collect brings another.
+                    # After the pace: late ticks bring the same one in a burst.
+                    await self.until(
+                        lambda: self.shell.configs != configs
+                        or self._elsewhere(settings)
+                    )
 
     async def _one_line(self, settings, pace):
         """Dial, and hold the line until it ends. (error, seconds to wait)."""
         link = await dial(settings, "/line", LINE_MAX_BYTES)
+        if self._elsewhere(settings):  # turned off or moved during the dial
+            link.transport.abort()
+            return None, 0
         self._line_is("up")
         since = self.loop.time()
         spread = None
@@ -498,7 +505,7 @@ class Worker:
             if not steady:  # a relay that says 0 again and again
                 wait = max(wait, pace.next())
         elif code == 4009:
-            wait = REPLACED_WAIT
+            wait = REPLACED_WAIT + pace.next()
         else:
             wait = pace.next()
         return f"closed_{code}", wait

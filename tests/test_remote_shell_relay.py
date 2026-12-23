@@ -12,17 +12,17 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from websockets.exceptions import ConnectionClosedOK
+from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
-from fivenines_agent import remote_shell
+from fivenines_agent import dns_resolver, remote_shell
 from fivenines_agent import remote_shell_relay as relay_module
 from fivenines_agent.remote_shell import (
     LineState,
-    Refused,
     RemoteShell,
     Settings,
 )
@@ -165,9 +165,20 @@ def with_relay(certificate, scenario):
 
 
 def test_the_line_says_who_it_is_and_nothing_else(certificate, trusted, lines, dice):
+    async def listen(link):
+        with suppress(ConnectionClosed):
+            async for message in link:
+                relays[0].received.append(message)
+
+    relays = []
+
     async def scenario(relay):
+        relays.append(relay)
+        relay.scripts = [listen]
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.state == "up")
+            await asyncio.sleep(0.2)
+        assert relay.received == []  # it only listens
         [request] = relay.requests
         assert request.path == "/line"
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
@@ -282,7 +293,29 @@ def test_the_drop_is_in_the_report(certificate, trusted, dice, monkeypatch):
             assert line.shell.line.state == "down"
             await asyncio.sleep(0.05)
             assert len(relay.links) == 1  # replaced: it waits, whatever the pace
-            assert dice.asked == []
+            assert dice.asked == [5]  # and not all of them at the same second
+
+    with_relay(certificate, scenario)
+
+
+def test_a_replaced_line_waits_minutes_and_a_random_part(
+    certificate, trusted, monkeypatch
+):
+    waits = []
+
+    async def pause(_worker, seconds, unless):
+        waits.append(seconds)
+
+    monkeypatch.setattr(Worker, "pause", pause)
+    monkeypatch.setattr(
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: high)
+    )
+
+    async def scenario(relay):
+        relay.scripts = [lambda link: link.close(4009, "replaced"), fakes.hold]
+        async with Line(relay):
+            await eventually(lambda: len(relay.links) == 2)
+        assert waits == [305]
 
     with_relay(certificate, scenario)
 
@@ -440,6 +473,77 @@ def test_a_refused_token_waits_for_the_next_configuration(certificate, trusted, 
     with_relay(certificate, scenario)
 
 
+def test_late_configurations_never_hurry_a_refused_token(
+    certificate, trusted, monkeypatch
+):
+    """The ticks of an outage are answered in a burst, each with the token the
+    relay just refused."""
+    monkeypatch.setattr(
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: 0.3)
+    )
+
+    async def scenario(relay):
+        relay.statuses = [(401, [])] * 50
+        async with Line(relay) as line:
+            await eventually(lambda: line.shell.line.error == "http_401")
+            for _ in range(20):
+                line.configure(line.shell.settings)
+                await asyncio.sleep(0.01)
+            assert len(relay.requests) == 1
+            await eventually(lambda: len(relay.requests) == 2)  # one for them all
+            await asyncio.sleep(0.5)
+            assert len(relay.requests) == 2
+
+    with_relay(certificate, scenario)
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_a_refused_token_is_left_as_soon_as_the_line_is(
+    certificate, trusted, monkeypatch, paused
+):
+    monkeypatch.setattr(
+        relay_module,
+        "_random",
+        SimpleNamespace(uniform=lambda low, high: 60 if paused else 0),
+    )
+
+    async def scenario(relay):
+        relay.statuses = [(401, [])]
+        async with Line(relay) as line:
+            await eventually(lambda: line.shell.line.error == "http_401")
+            await asyncio.sleep(0.05)
+            line.shell.settings = None  # and no count: the address alone
+            line.worker.wake()
+            await eventually(lambda: line.shell.line.state == "off")
+
+    with_relay(certificate, scenario)
+
+
+def test_a_configuration_that_lands_as_the_settings_are_read_is_a_newer_one(
+    certificate, trusted, dice, monkeypatch
+):
+    async def scenario(relay):
+        relay.statuses = [(401, [])]
+        line = Line(relay)
+        real, landed = Worker.wanted, []
+
+        def wanted(worker):
+            settings = real(worker)
+            if not landed:  # the synchronizer's thread, right after the read
+                landed.append(1)
+                line.shell.settings = Settings("localhost", relay.port, "newest")
+                line.shell.configs += 1
+            return settings
+
+        monkeypatch.setattr(Worker, "wanted", wanted)
+        async with line:
+            await eventually(lambda: line.shell.line.state == "up")
+        tokens = [r.headers["Authorization"] for r in relay.requests]
+        assert tokens == [f"Bearer {TOKEN}", "Bearer newest"]
+
+    with_relay(certificate, scenario)
+
+
 def test_the_relay_can_ask_for_time(certificate, trusted, monkeypatch):
     async def scenario(relay):
         waits = []
@@ -479,6 +583,36 @@ def test_only_a_line_that_lasted_starts_the_pace_over(
         async with Line(relay):
             await eventually(lambda: len(relay.links) == 3)
         assert dice.asked == asked
+
+    with_relay(certificate, scenario)
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_line_turned_off_during_its_dial_never_reads_up(
+    certificate, trusted, dice, monkeypatch, lines, moved
+):
+    async def scenario(relay):
+        async with fakes.FakeRelay(certificate).serve() as other:
+            line = Line(relay)
+            real = relay_module.dial
+
+            async def slow(settings, *rest):
+                link = await real(settings, *rest)
+                if settings.port == relay.port:
+                    address = Settings("localhost", other.port, TOKEN)
+                    line.configure(address if moved else None)
+                return link
+
+            monkeypatch.setattr(relay_module, "dial", slow)
+            async with line:
+                state = "up" if moved else "off"
+                await eventually(lambda: line.shell.line.state == state)
+                await eventually(lambda: relay.links)
+                await relay.links[0].wait_closed()
+                assert len(other.links) == (1 if moved else 0)
+        words = [message.split("line ")[1] for _, message in lines]
+        assert words == (["down", "up"] if moved else ["down", "off"])
+        assert dice.asked == []  # no failure: nothing to wait for
 
     with_relay(certificate, scenario)
 
@@ -537,7 +671,7 @@ def test_a_ping_that_cannot_even_be_written_is_silence():
     """The write buffer is full and the relay reads nothing."""
 
     async def stuck():
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()  # for ever: run() bounds the test
 
     async def scenario():
         aborted = []
@@ -714,26 +848,35 @@ def test_a_name_that_does_not_resolve(monkeypatch):
 def test_an_address_that_fails_is_forgotten_and_the_other_family_tried(
     trusted, monkeypatch
 ):
-    """As for /collect: a wrong answer must not be kept until its TTL ends."""
+    """As for /collect: a wrong answer must not be kept until its TTL ends. The
+    agent's own resolver, whose cache is what must go; only dnspython's is
+    ours."""
     found = {"A": "127.0.0.1", "AAAA": "::1"}
-    forgotten = []
+    made = []
 
-    def resolve(resolver, record):
-        resolver.used = record
-        return [SimpleNamespace(address=found[record])]
+    class Resolver:
+        def __init__(self):
+            self.asked = []
+            made.append(self)
 
-    monkeypatch.setattr(relay_module.DNSResolver, "resolve", resolve)
-    monkeypatch.setattr(
-        relay_module, "forget_after_connect_failure", lambda h, r: forgotten.append(r)
-    )
+        def resolve(self, _name, record, lifetime):
+            self.asked.append(record)
+            return [SimpleNamespace(address=found[record])]
+
+    monkeypatch.setattr(dns_resolver.dns.resolver, "Resolver", Resolver)
+    monkeypatch.setattr(dns_resolver, "_resolver", None)
     assert dial(Settings("relay.fivenines.io", closed_port(), TOKEN)) == "tcp"
-    assert [r.used for r in forgotten] == ["A", "AAAA"]
+    assert [resolver.asked for resolver in made] == [["A"], ["AAAA"]]
+    assert dns_resolver._resolver is None
 
 
 def test_a_kernel_without_ipv6_keeps_the_first_error(trusted, monkeypatch):
     found = {"A": ("127.0.0.1", None), "AAAA": ("::1", None)}
     monkeypatch.setattr(relay_module, "lookup", lambda _host, record: found[record])
-    port, made, real = closed_port(), [], socket.socket
+    # Something listens and never speaks TLS: the first address is a timeout.
+    monkeypatch.setattr(relay_module, "TLS_TIMEOUT", 0.2)
+    silent = socket.create_server(("127.0.0.1", 0))
+    port, made, real = silent.getsockname()[1], [], socket.socket
 
     def without_ipv6(family, kind):
         made.append(family)
@@ -751,7 +894,8 @@ def test_a_kernel_without_ipv6_keeps_the_first_error(trusted, monkeypatch):
             SOCK_STREAM=socket.SOCK_STREAM,
         ),
     )
-    assert dial(Settings("relay.fivenines.io", port, TOKEN)) == "tcp"
+    with silent:
+        assert dial(Settings("relay.fivenines.io", port, TOKEN)) == "timeout"
     assert made == [socket.AF_INET, socket.AF_INET6]
 
 
@@ -972,11 +1116,10 @@ def test_without_a_listener_the_agent_answers_alone(machine):
     off = {"state": "off", "reason": "no_key"}
     assert asyncio.run(relay_module.read_root_side()) == (off, None)
 
-    async def scenario():
-        async with fakes.root_side(machine.socket, None):
-            pass  # the socket stays there, and nobody behind it
-
-    run(scenario())
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(machine.socket)
+        listener.listen()
+    assert os.path.exists(machine.socket)  # it stays there, nobody behind it
     Path(remote_shell.KEYS_PATH).write_text("p256:AAAA seb\n")
     not_listening = {"state": "off", "reason": "not_listening"}
     assert asyncio.run(relay_module.read_root_side()) == (not_listening, None)
@@ -1086,12 +1229,15 @@ def test_a_question_without_an_answer_costs_no_line(machine, monkeypatch, lines)
 # --- the thread
 
 
-def test_an_error_in_one_loop_never_ends_the_other(monkeypatch, lines):
+def test_an_error_in_one_loop_never_ends_the_other(
+    certificate, trusted, monkeypatch, lines
+):
     monkeypatch.setattr(relay_module, "REST", 0.01)
     failed = []
 
-    async def scenario():
-        worker = Worker(shell_for(None))
+    async def scenario(relay):
+        shell = shell_for(None)
+        worker = Worker(shell)
 
         async def watch_root_side():
             failed.append(1)
@@ -1100,10 +1246,17 @@ def test_an_error_in_one_loop_never_ends_the_other(monkeypatch, lines):
         monkeypatch.setattr(worker, "watch_root_side", watch_root_side)
         task = asyncio.create_task(worker.run())
         await eventually(lambda: len(failed) >= 3)
-        assert not task.done() and worker.shell.worker is worker
+        assert not task.done() and shell.worker is worker
+        # The line goes on after it: a configuration, and it is up.
+        shell.settings, worker.ready = Settings("localhost", relay.port, TOKEN), True
+        worker.wake()
+        await eventually(lambda: shell.line.state == "up")
+        before = len(failed)
+        await eventually(lambda: len(failed) > before)
+        assert shell.line.state == "up" and len(relay.links) == 1
         task.cancel()
 
-    run(scenario())
+    with_relay(certificate, scenario)
     assert ("error", "Remote shell: watch_root_side failed: ValueError: broken") in (
         lines
     )
@@ -1177,7 +1330,3 @@ def test_from_the_configuration_to_the_line_and_the_report(
             await eventually(lambda: not thread.is_alive())
 
     with_relay(certificate, scenario)
-
-
-def test_a_refusal_is_not_the_message_it_refuses():
-    assert issubclass(Refused, ValueError)

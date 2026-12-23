@@ -276,6 +276,42 @@ def test_an_answer_of_another_shape_is_refused(changes):
         _read(_answer(**changes))
 
 
+PLANTED = "Planted Value 7"
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda: read_settings(PLANTED, "fivenines.io"),
+        lambda: read_relay([PLANTED], "fivenines.io"),
+        lambda: read_relay(PLANTED, "fivenines.io"),
+        lambda: read_relay("wss://planted.example.com", "fivenines.io"),
+        lambda: read_relay("wss://planted.fivenines.io:7", "fivenines.io"),
+        lambda: read_settings(
+            {"relay": "wss://relay.fivenines.io", "token": PLANTED}, "fivenines.io"
+        ),
+        lambda: read_answer(PLANTED.encode()),
+        lambda: read_answer(json.dumps([PLANTED]).encode()),
+        lambda: _read(_answer(state=PLANTED)),
+        lambda: _read(_answer(reason=PLANTED)),
+        lambda: _read(_answer(protocol=PLANTED)),
+        lambda: _read(_answer(name=[PLANTED])),
+        lambda: _read(_answer(keys=PLANTED)),
+        lambda: _read(_answer(keys=[PLANTED])),
+        lambda: _read(_answer(keys=[{**READY["keys"][0], "hash": PLANTED * 9}])),
+        lambda: _read(_answer(keys=[{**READY["keys"][0], "label": PLANTED * 9}])),
+        lambda: _read(_answer(limits=PLANTED)),
+        lambda: _read(_answer(limits={**READY["limits"], "max_minutes": PLANTED})),
+    ],
+)
+def test_a_refusal_never_quotes_what_it_refuses(read):
+    """Its message is logged, and an address or a token has no place there."""
+    with pytest.raises(Refused) as refusal:
+        read()
+    said = str(refusal.value)
+    assert said and "planted" not in said.lower() and "7" not in said
+
+
 # --- the report
 
 
@@ -424,19 +460,23 @@ def test_a_configuration_reaches_the_thread_at_once(machine, no_thread):
 def test_a_refused_configuration_is_said_once_and_never_quoted(
     machine, no_thread, monkeypatch
 ):
-    lines = []
-    monkeypatch.setattr(remote_shell, "log", lambda m, level="info": lines.append(m))
+    """Returned, and not logged: configure() runs under the synchronizer's
+    lock."""
+    monkeypatch.setattr(remote_shell, "log", lambda *_: pytest.fail("logged"))
     shell = RemoteShell(ACCOUNT)
-    shell.configure(RAILS["config_idle"])
+    assert shell.configure(RAILS["config_idle"]) is None
     hostile = {"remote_shell": {"relay": "wss://10.1.2.3", "token": "s3cret"}}
+    said = []
     for _ in range(3):
-        shell.configure(hostile)
+        said.append(shell.configure(hostile))
         assert shell.settings is None
-    assert len(lines) == 1
-    assert "10.1.2.3" not in lines[0] and "s3cret" not in lines[0]
-    shell.configure(RAILS["config_idle"])
-    shell.configure(hostile)
-    assert len(lines) == 2
+    assert said == [
+        "Remote shell: configuration refused: relay is outside the domain this machine allows",
+        None,
+        None,
+    ]
+    assert shell.configure(RAILS["config_idle"]) is None
+    assert shell.configure(hostile) == said[0]
 
 
 def test_an_error_on_the_thread_stays_there(machine, monkeypatch):
