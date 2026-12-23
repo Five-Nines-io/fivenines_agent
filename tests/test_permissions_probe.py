@@ -32,6 +32,7 @@ _PROBE_METHODS = (
     "_can_access_proxmox",
     "_can_list_packages",
     "_has_snmpget",
+    "_can_send_ping",
     "_can_query_psutil_sensors",
     "_can_query_wmi_storage",
     "_can_read_uninstall_registry",
@@ -654,6 +655,18 @@ def test_can_list_services_records_the_reason():
     )
 
 
+@pytest.mark.parametrize("refusal", [None, "the ping command is missing"])
+def test_can_send_ping_asks_what_the_checks_use(refusal):
+    probe = _new_probe_with({})
+    with patch(
+        "fivenines_agent.permissions.ping_refusal", return_value=refusal
+    ), patch.object(probe, "_set_reason") as set_reason:
+        assert probe._can_send_ping() is (refusal is None)
+    assert [one.args for one in set_reason.call_args_list] == (
+        [(refusal,)] if refusal else []
+    )
+
+
 def test_can_read_windows_update_delegates_to_the_reader_probe():
     probe = _new_probe_with({})
     with patch(
@@ -696,9 +709,47 @@ def test_windows_services_is_not_a_linux_capability():
     assert "windows_services" in probe._windows_probe_specs()
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("refusal", [None, "the ping command is missing"])
+def test_the_ping_is_reported_on_both_systems(windows, refusal):
+    with patch(
+        "fivenines_agent.permissions.is_windows", return_value=windows
+    ), patch(
+        "fivenines_agent.permissions.ping_refusal", return_value=refusal
+    ), _patched_probe({"default": True}, exclude=("_can_send_ping",)):
+        probe = PermissionProbe()
+        assert probe.get_all()["icmp_ping"] is (refusal is None)
+        assert probe.get_reasons().get("icmp_ping") == refusal
+
+
+@pytest.mark.parametrize(
+    "windows, remedy, not_there",
+    [
+        (False, "ping_group_range", "iphlpapi"),
+        (True, "iphlpapi", "ping_group_range"),
+    ],
+)
+def test_the_hint_for_the_ping_is_true_of_the_system(
+    windows, remedy, not_there, capsys, monkeypatch
+):
+    import fivenines_agent.permissions as perm
+    monkeypatch.setattr(perm, "_probe", None)
+    with patch(
+        "fivenines_agent.permissions.is_windows", return_value=windows
+    ), patch(
+        "fivenines_agent.permissions.ping_refusal", return_value="refused"
+    ), _patched_probe({"default": True}, exclude=("_can_send_ping",)):
+        perm.print_capabilities_banner()
+        line = perm.get_permissions()._format_unavailable("icmp_ping", "unavailable")
+    out = capsys.readouterr().out
+    assert remedy in line and not_there not in line
+    assert remedy in out and not_there not in out
+
+
 def test_banner_uses_windows_groups(capsys):
     """On Windows, the banner shows Windows groupings: its Services section holds
-    Windows services only, and there is no Security/Networking section."""
+    Windows services only, its Networking one the ping only, and there is no
+    Security section."""
     import fivenines_agent.permissions as perm
     original_probe = perm._probe
     perm._probe = None  # force fresh singleton inside the Windows mock
@@ -714,5 +765,8 @@ def test_banner_uses_windows_groups(capsys):
     assert "Windows Services" in out  # Windows-only capability
     for linux_service in ("Docker", "Qemu", "Proxmox", "Systemd", "Cgroup"):
         assert linux_service not in out  # Linux services absent
-    assert "Security" not in out and "Networking" not in out
+    assert "Security" not in out
+    assert "Icmp Ping" in out.split("Networking")[1]
+    for linux_tool in ("Snmp", "Wireguard", "Openvpn"):
+        assert linux_tool not in out
     assert "Fail2Ban" not in out  # Linux-only capability absent

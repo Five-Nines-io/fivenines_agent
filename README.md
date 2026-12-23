@@ -42,6 +42,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Ceph Cluster Monitoring](#ceph-cluster-monitoring)
   - [Ubuntu Pro Entitlement](#ubuntu-pro-entitlement)
 - **Network and devices**
+  - [Ping and TCP Checks From an Agent](#ping-and-tcp-checks-from-an-agent)
   - [SNMP Network Device Monitoring](#snmp-network-device-monitoring)
   - [MQTT Broker Monitoring](#mqtt-broker-monitoring)
   - [VPN Monitoring (WireGuard + OpenVPN + Tailscale)](#vpn-monitoring-wireguard--openvpn--tailscale)
@@ -1698,6 +1699,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | ZFS pools | ZFS delegation or permissions |
 | NVIDIA GPU metrics | NVIDIA driver + pynvml library |
 | SNMP device polling | `net-snmp` tools (`snmpget`, `snmpbulkwalk`); on Windows, Cygwin's `net-snmp-utils` on the system `Path` (see [SNMP Network Device Monitoring](#snmp-network-device-monitoring)) |
+| Ping checks from the agent | `net.ipv4.ping_group_range` covering the agent's group, or a `ping` command it may run; nothing on Windows (see [Ping and TCP Checks From an Agent](#ping-and-tcp-checks-from-an-agent)) |
 | systemd unit metrics | `systemd` init system (`systemctl`; `journalctl` only for failure journal tails) |
 | systemd failure journal tails | journal read access: the bundled service unit grants `SupplementaryGroups=systemd-journal`; for user installs add your user to the `systemd-journal` group (tails degrade to empty without it) |
 | Log monitoring (journald capture + signals) | journal read access (`systemd-journal` group) |
@@ -2038,6 +2040,7 @@ When the agent starts, it displays a banner showing which features are available
     [+] Packages
 
   Networking:
+    [+] Icmp Ping
     [+] Snmp
     [-] Wireguard (requires sudo wg show all dump)
     [-] Openvpn (requires management <path> unix + management-client-group <agent group> on each instance)
@@ -2051,7 +2054,7 @@ When the agent starts, it displays a banner showing which features are available
 ```
 
 Windows reports a Windows-shaped capability set rather than Linux keys marked
-unavailable -- no load average, and three native groups instead of the Linux
+unavailable -- no load average, and native groups instead of the Linux
 storage, services and security ones:
 
 ```
@@ -2075,6 +2078,9 @@ storage, services and security ones:
 
   Services:
     [+] Windows Services
+
+  Networking:
+    [+] Icmp Ping
 
   Inventory:
     [+] Software Inventory
@@ -2830,6 +2836,73 @@ controller -- exactly the states this collector exists to report -- can wedge
 On Proxmox hosts, pools reported here join to the Proxmox `zfspool` storage
 entries through the `pool` key (agent version **1.11.7+**), so one pool is one
 row rather than two unrelated ones.
+
+## Ping and TCP Checks From an Agent
+
+An agent can check the hosts of its own network that nothing outside can reach:
+a ping (ICMP echo), or a connection to a TCP port. The server sends the list of
+checks with the agent's configuration, and the agent sends each result with its
+metrics. It takes a server that sends this list; without one, the agent checks
+nothing.
+
+- A ping is three packets, about a second apart at most, IPv4 or IPv6. One reply is
+  enough for the check to pass; the lost packets are reported as a figure.
+- A TCP check opens a connection and closes it at once. Nothing is sent on it.
+- At most 25 checks and 10 name lookups run at once, on threads of their own. A
+  slow target never holds the agent's metrics back by more than 10 seconds.
+- Only a host name or an IP address is accepted. `0.0.0.0`, `::`,
+  `255.255.255.255` and multicast addresses are refused, also when a name
+  resolves to one, and so are link-local IPv6 addresses (`fe80::`), which need an
+  interface name, and IPv4 addresses written as IPv6 ones (`::ffff:10.0.0.1`).
+- After the agent lost its own connection to the server, the checks started
+  before that connection came back are thrown away: they say that the agent was
+  cut off, not that the targets were down.
+
+### What a ping needs
+
+| System | How the agent sends a ping | What it needs |
+|--------|----------------------------|---------------|
+| Linux | the kernel's unprivileged ICMP socket | the agent's group inside `net.ipv4.ping_group_range` |
+| Linux, where the kernel refuses that socket | the system's `ping` command | `ping` installed, with the privilege its package gives it |
+| Windows | the IP Helper API, the one `ping.exe` uses | nothing |
+
+Neither needs root, sudo nor a capability on the agent. The kernel's own default
+is a closed range, `1 0`; systemd's settings open it to every group since version
+243, but not every distribution ships them. To see it, and to open it:
+
+```bash
+sysctl net.ipv4.ping_group_range
+
+echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping.conf
+sudo sysctl -p /etc/sysctl.d/60-ping.conf
+```
+
+With the range closed, a user without privilege could still ping through the
+`ping` of CentOS 7, Debian 12 and Ubuntu 20.04, 22.04 and 24.04, but not through
+the one of Rocky Linux 8 to 10, Fedora, Debian 13, Ubuntu 26.04 or Alpine
+(measured in their container images): there, open the range as above. On Alpine,
+also make sure it is set again at boot (`rc-update add sysctl boot`).
+
+In a container, the container engine sets the range, whatever the image; Docker
+opens it. A `ping` command with a file capability also stops working under a
+service unit hardened with `NoNewPrivileges=`; the unit the agent ships does not
+set it.
+
+The agent tries all this when it starts, then every few minutes, and says what
+it found as the `Icmp Ping` capability. `--dry-run` shows it too: it pings
+`127.0.0.1` and prints the result under `uptime_checks`:
+
+```bash
+sudo -u fivenines /opt/fivenines/fivenines_agent --dry-run | grep -A 14 '"uptime_checks"'
+```
+
+An agent that cannot ping reports its ping checks as not checked, with the
+reason, never as a target that is down, and never tries a TCP connection
+instead. TCP checks need nothing.
+
+On Windows, the time of a TCP check is read on the agent's own clock, where
+Linux gives the time the kernel measured, and a closed port takes about two
+seconds to be reported as refused, because Windows tries it three times.
 
 ## SNMP Network Device Monitoring
 

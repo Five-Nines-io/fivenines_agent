@@ -32,6 +32,9 @@ with tests that cover it. `make test` fails below 100% line coverage of
 (`build-release.yml`'s `test-linux` job); it runs it on Windows too
 (`windows.yml`, where the tests that need Linux skip), and runs the built Linux
 binaries across a matrix of distributions (`build-release.yml`).
+`tests/test_icmp.py` sends real pings to `127.0.0.1` and `::1`: it fails on a
+machine where your account cannot ping (see
+[What a ping needs](README.md#what-a-ping-needs)) or without IPv6 on loopback.
 Once a branch changes the Windows installer or its CI (the paths are listed in
 `windows/installer/README.md`, "Domain controllers"), every run of its pull
 request that runs everything also runs the MSI on real domain controllers

@@ -12,7 +12,9 @@ path, the bearer token, whether it is a config fetch, its top-level keys
 (each with whether its value is non-null), its capabilities, the agent's
 version, its agent_update block and, for /apt_state, its status and
 manager, and the status of its `helper` section and whether it carries a
-`pending` section (WIN.3). Nothing else of the payload is kept.
+`pending` section (WIN.3), and its uptime_checks results as they came: the
+config asks for a ping of each loopback address and a connection to this
+server and to a closed port (#494). Nothing else of the payload is kept.
 
 STATE_DIR/control.json, when present, is read at each request (the
 updater E2E writes it): {"agent_update": {...}} is added to the config, and
@@ -37,6 +39,19 @@ STATE_DIR = sys.argv[2]
 SWAPPED_VALUE = sys.argv[3]
 LOCK = threading.Lock()
 
+
+def uptime_check(name, protocol, host, **port):
+    return {
+        "id": name,
+        "version": "1",
+        "protocol": protocol,
+        "host": host,
+        "interval": 60,
+        "timeout": 5,
+        **port,
+    }
+
+
 CONFIG = {
     "enabled": True,
     "interval": 10,
@@ -55,6 +70,12 @@ CONFIG = {
     "windows_services": True,
     "windows_update": True,
     "packages": {"scan": True},
+    "uptime_checks": [
+        uptime_check("ping", "icmp", "127.0.0.1"),
+        uptime_check("ping6", "icmp", "::1"),
+        uptime_check("open", "tcp", "127.0.0.1", port=int(sys.argv[1])),
+        uptime_check("closed", "tcp", "127.0.0.1", port=1),
+    ],
 }
 
 
@@ -84,6 +105,7 @@ class Handler(BaseHTTPRequestHandler):
                 record["capabilities"] = parsed.get("capabilities")
                 record["version"] = parsed.get("version")
                 record["agent_update"] = parsed.get("agent_update")
+                record["uptime_checks"] = parsed.get("uptime_checks")
                 if self.path == "/apt_state":
                     record["status"] = parsed.get("status")
                     record["manager"] = parsed.get("manager")

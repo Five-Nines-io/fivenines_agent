@@ -16,6 +16,7 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log, write_line
 from fivenines_agent.docker import unix_socket_path
 from fivenines_agent.env import is_windows
+from fivenines_agent.icmp import ping_refusal
 from fivenines_agent.openvpn import probe_management_access
 from fivenines_agent.qemu import DEFAULT_LIBVIRT_URI
 from fivenines_agent.scrub import log_safe
@@ -109,6 +110,10 @@ CAPABILITY_HINTS = {
     "temperatures": "no accessible sensors",
     "fans": "no accessible sensors",
     "snmp": "requires net-snmp",
+    "icmp_ping": (
+        "requires net.ipv4.ping_group_range to include the agent's group, "
+        "or a ping command it may run"
+    ),
     "journald": "requires systemd-journal group",
     "systemd": "requires systemd init system",
     "cgroup": "no /sys/fs/cgroup hierarchy found",
@@ -117,6 +122,18 @@ CAPABILITY_HINTS = {
     "windows_services": "requires Service Control Manager access",
     "windows_update": "requires the Windows Update registry keys and its COM API",
 }
+
+# What a capability of both systems takes on Windows, where it differs.
+WINDOWS_CAPABILITY_HINTS = {
+    "icmp_ping": "requires the Windows ping API (iphlpapi.dll) to open",
+}
+
+
+def _capability_hint(cap):
+    if is_windows() and cap in WINDOWS_CAPABILITY_HINTS:
+        return WINDOWS_CAPABILITY_HINTS[cap]
+    return CAPABILITY_HINTS.get(cap)
+
 
 # Banner group layout per OS. Each entry is (section title, [capability keys]).
 LINUX_BANNER_GROUPS = [
@@ -140,7 +157,7 @@ LINUX_BANNER_GROUPS = [
     # collector's per-unit resource metrics (kernel surface, not a sensor).
     ("Services", ["docker", "qemu", "proxmox", "systemd", "cgroup"]),
     ("Security", ["fail2ban", "packages"]),
-    ("Networking", ["snmp", "wireguard", "openvpn"]),
+    ("Networking", ["icmp_ping", "snmp", "wireguard", "openvpn"]),
     ("Logs", ["journald"]),
 ]
 
@@ -164,6 +181,7 @@ WINDOWS_BANNER_GROUPS = [
     ("Hardware Sensors", ["temperatures", "fans", "nvidia_gpu"]),
     ("Storage", ["disk_health"]),
     ("Services", ["windows_services"]),
+    ("Networking", ["icmp_ping"]),
     ("Inventory", ["software_inventory", "windows_update"]),
 ]
 
@@ -324,6 +342,9 @@ class PermissionProbe:
             "packages": (self._can_list_packages, ()),
             # SNMP polling - needs net-snmp CLI tools
             "snmp": (self._has_snmpget, ()),
+            # The ping checks the server assigns (uptime_checks). Not "ping":
+            # config["ping"] is the TCP timing of the server's regions.
+            "icmp_ping": (self._can_send_ping, ()),
             # WireGuard - needs passwordless sudo for the netlink dump (#144).
             # The argv is IMPORTED from the collector, not re-spelled here: the
             # sudoers rule pins the full command line (no wildcard), so probing
@@ -383,6 +404,8 @@ class PermissionProbe:
             "software_inventory": (self._can_read_uninstall_registry, ()),
             # Windows-native: Service Control Manager (the collector's own open)
             "windows_services": (self._can_list_services, ()),
+            # The ping checks the server assigns (uptime_checks)
+            "icmp_ping": (self._can_send_ping, ()),
             # Windows-native: the Windows Update reader's own registry and COM
             # reads (WIN.1)
             "windows_update": (self._can_read_windows_update, ()),
@@ -398,6 +421,7 @@ class PermissionProbe:
         Windows-native entries: disk_health (WMI Storage), software_inventory
         (registry Uninstall key), windows_services (Service Control Manager),
         windows_update (the Windows Update reader's registry and COM reads).
+        icmp_ping is on both, sent through the IP Helper API here.
         """
         # Core metrics - psutil handles these cross-platform.
         # load_average is intentionally absent: Windows has no equivalent
@@ -429,7 +453,7 @@ class PermissionProbe:
     def _format_unavailable(self, cap, verb):
         """Build the operator-facing log line for an unavailable capability."""
         msg = f"Capability '{cap}' {verb}"
-        hint = CAPABILITY_HINTS.get(cap)
+        hint = _capability_hint(cap)
         if hint:
             msg += f": {hint}"
         reason = self._capability_reasons.get(cap)
@@ -1145,6 +1169,15 @@ class PermissionProbe:
         self._set_reason("/etc/pve missing and pvesh not in PATH")
         return False
 
+    def _can_send_ping(self):
+        """Check that this account can send a ping, by the way a check would
+        (icmp.py): the kernel's unprivileged socket, else the ping command,
+        which is run on loopback, since its privilege can be taken away."""
+        refusal = ping_refusal()
+        if refusal is not None:
+            self._set_reason(refusal)
+        return refusal is None
+
     def _has_snmpget(self):
         """Check if net-snmp CLI tools are available."""
         found = shutil.which("snmpget") is not None
@@ -1388,9 +1421,8 @@ def print_capabilities_banner():
             if cap == "cgroup" and status:
                 name = f"Cgroup {status}"
 
-            hint = ""
-            if not status and cap in CAPABILITY_HINTS:
-                hint = f" ({CAPABILITY_HINTS[cap]})"
+            hint = None if status else _capability_hint(cap)
+            hint = f" ({hint})" if hint else ""
 
             write_line(f"    {icon} {name}{hint}")
         write_line("")

@@ -44,6 +44,7 @@ import time
 from collections import namedtuple
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+from fivenines_agent.check_address import is_hostname
 from fivenines_agent.debug import log
 from fivenines_agent.env import dry_run
 from fivenines_agent.scrub import log_safe, scrub_message
@@ -126,11 +127,7 @@ _NUMERIC_OID = re.compile(r"\.?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,127}")
 # one with a port. Anything else is refused before snmpget sees it, because
 # net-snmp picks its transport from the address itself ("tcp:", "unix:/...",
 # "alias:"), and the server checks the format only when the address changes.
-_HOSTNAME_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _ZONE_ID = re.compile(r"[A-Za-z0-9_]+")
-_HOSTNAME = re.compile(
-    r"(?=.{1,253}\Z)" + _HOSTNAME_LABEL + r"(?:\." + _HOSTNAME_LABEL + r")*"
-)
 _PORT = r"(?P<port>[1-9][0-9]{0,4})"
 _WITH_PORT = re.compile(r"(?P<address>[^:\[\]]+):" + _PORT)
 # net-snmp's transport prefixes (each domain's prefix[] in 5.9.4's
@@ -441,7 +438,7 @@ def _is_ipv6(value):
 
 def _poll_address_ok(value):
     """Whether `value` is a device address the server's format rule accepts
-    (see _HOSTNAME): what reaches snmpget is then an address, never a
+    (see _WITH_PORT): what reaches snmpget is then an address, never a
     transport ("tcp:", "unix:/run/x.sock") or an option."""
     if not isinstance(value, str):
         return False
@@ -461,8 +458,7 @@ def _poll_address_ok(value):
         return True
     except ValueError:
         pass
-    last_label = address.rsplit(".", 1)[-1]
-    return bool(_HOSTNAME.fullmatch(address)) and not last_label.isdigit()
+    return is_hostname(address)
 
 
 def _snmp_operand(ip, port):
