@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -1055,17 +1056,20 @@ def test_no_session_that_could_not_be_found_again(
 
 def when_a_key_is_there(monkeypatch, then):
     """`then`, once, in the look for the locks that comes after the key: one that
-    came right after a look would be typed, and rightly so."""
-    done = []
+    came right after a look would be typed, and rightly so. So that look has begun
+    when we are back, and it waits for the key."""
+    done, looks = [], threading.Event()
 
     def slow(self, now, sure=False):
         if not sure and not done:
+            looks.set()
             while not self._session.to_terminal:
                 self._listen()
             done.append(then(self))
         return {}
 
     monkeypatch.setattr(running.Running, "_holders", slow)
+    assert looks.wait(20)
     return done
 
 

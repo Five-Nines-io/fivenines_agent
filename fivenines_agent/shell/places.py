@@ -16,16 +16,17 @@ import time
 from collections.abc import Callable, Iterator
 
 from fivenines_agent.shell.files import Unusable, open_directory
+from fivenines_agent.shell.processes import started_at
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
-LOOK_TRIES = 20
 # For all that killed sessions left. A person waits for the first; `reap` has the
 # second, less than TimeoutStopSec (20 s).
 OPEN_LIMIT, REAP_LIMIT = 2.0, 10.0
 AUDIT = re.compile(rb"^audit ([0-9]{1,10})$", re.MULTILINE)
+PID = re.compile(rb"^pid ([0-9]{1,10})$", re.MULTILINE)
 
 
-def _tries(fd: int, how: int) -> bool:
+def _lock(fd: int, how: int = fcntl.LOCK_EX) -> bool:
     try:
         fcntl.flock(fd, how | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -34,21 +35,24 @@ def _tries(fd: int, how: int) -> bool:
 
 
 def _is_free(fd: int) -> bool:
-    """For those that only look: they can be many, and one that takes the place
-    (`_lock`) tells them from its owner."""
-    return _tries(fd, fcntl.LOCK_SH)
+    """For those that only look: they can be many, and one that takes the place tells
+    them from its owner."""
+    return _lock(fd, fcntl.LOCK_SH)
 
 
-def _lock(fd: int) -> bool:
-    """Whether it is ours now. One that only looks is gone in a moment."""
-    for _ in range(LOOK_TRIES):
-        if _tries(fd, fcntl.LOCK_EX):
-            return True
-        if not _tries(fd, fcntl.LOCK_SH):
-            return False
+def _is_passing(fd: int) -> bool:
+    """Whether nobody has this place, or one that lets go of it soon: one that only
+    looks, or one that ends what was left there, since the session's own process is no
+    more. A number that was given to a new process reads as a session that is open, and
+    so does one that cannot be read: that is the safe side, nobody waits for it."""
+    if _is_free(fd):
         fcntl.flock(fd, fcntl.LOCK_UN)
-        time.sleep(WAIT_EACH)
-    return False
+        return True
+    pid = PID.search(os.pread(fd, 4096, 0))
+    try:
+        return pid is not None and started_at(int(pid[1])) is None
+    except OSError:
+        return False
 
 
 class Place:
@@ -131,32 +135,46 @@ class Places:
                 os.ftruncate(fd, 0)
         return held
 
-    def _left(
-        self, directory: int, ours: Callable[[int], bool]
-    ) -> Iterator[tuple[int, list[bytes]]]:
-        """The places of the sessions that were killed, each in turn, when it is
-        `ours`."""
-        for _, fd in self._files(directory):
-            if AUDIT.search(os.pread(fd, 4096, 0)) and ours(fd):
-                yield fd, AUDIT.findall(os.pread(fd, 4096, 0))
+    def _left(self, directory: int) -> Iterator[tuple[int, int, list[bytes]]]:
+        """The places that say a number of the audit, and what they say: of sessions
+        that are open, and of those that were killed."""
+        for number, fd in self._files(directory):
+            if numbers := AUDIT.findall(os.pread(fd, 4096, 0)):
+                yield number, fd, numbers
 
     def sweep(self, limit: float) -> None:
         """Ends what is left of the sessions that were killed. It can take seconds:
         each place is kept by its own lock meanwhile, and the directory is free. Each
         has its share of the time, and what it does not need goes to those after it:
-        one that cannot be ended never keeps another from being looked at."""
+        one that cannot be ended never keeps another from being looked at. One that
+        another program is ending is looked at again in the time that is left: it may
+        have had less than it needs."""
         until = time.monotonic() + limit
         directory = self._directory()
+        done: set[int] = set()
         try:
-            many = sum(len(numbers) for _, numbers in self._left(directory, _is_free))
-            for fd, numbers in self._left(directory, _lock):
-                clean = True
-                for number in numbers:
-                    share = (until - time.monotonic()) / max(many, 1)
-                    many -= 1
-                    clean &= self._ends(int(number), share)
-                if clean:
-                    os.ftruncate(fd, 0)
+            while True:
+                waits, many = False, 0
+                for number, fd, numbers in self._left(directory):
+                    if number not in done and _is_passing(fd):
+                        many += len(numbers)
+                for number, fd, _ in self._left(directory):
+                    if number in done:
+                        continue
+                    if not _lock(fd):
+                        waits |= _is_passing(fd)
+                        continue
+                    done.add(number)
+                    clean = True
+                    for audit in AUDIT.findall(os.pread(fd, 4096, 0)):
+                        share = (until - time.monotonic()) / max(many, 1)
+                        many -= 1
+                        clean &= self._ends(int(audit), share)
+                    if clean:
+                        os.ftruncate(fd, 0)
+                if not waits or time.monotonic() >= until:
+                    return
+                time.sleep(WAIT_EACH)
         finally:
             os.close(directory)
 

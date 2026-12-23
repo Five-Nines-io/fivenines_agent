@@ -123,7 +123,7 @@ def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
     assert said == [4_000_000_001] and text(run, 1) == ""
 
 
-def test_one_that_only_looks_takes_no_place(run, monkeypatch):
+def test_one_that_only_looks_takes_no_place(run):
     """Another session that counts, at the moment at which what a killed one left
     is looked for, or at which this one counts."""
     ended = []
@@ -145,15 +145,113 @@ def test_one_that_only_looks_takes_no_place(run, monkeypatch):
     gone.join()
     assert ended == [77] and text(run, 1) == ""
 
-    # One that stays is not waited for: the next that looks finds it.
+    # One that stays has the time of the sweep, no more.
     with open(f"{run}/places/1", "a", encoding="ascii") as f:
         f.write("audit 78\n")
     module.fcntl.flock(looks, module.fcntl.LOCK_SH)
-    monkeypatch.setattr(module, "WAIT_EACH", 0.0001)
-    every.sweep(5.0)
-    assert ended == [77] and not every.has_room(1)
+    began = time.monotonic()
+    every.sweep(0.2)
+    assert 0.2 <= time.monotonic() - began < 1.0 and ended == [77]
     os.close(looks)
     assert every.has_room(1) and ended == [77, 78]
+
+
+@pytest.fixture
+def nobody():
+    """The number of a process that ended."""
+    with subprocess.Popen(["true"]) as child:
+        pass
+    return child.pid
+
+
+class Slow:
+    """What is left needs `needs` seconds to end, of all that try."""
+
+    def __init__(self, needs):
+        self.needs, self.asked, self.at_work = needs, [], threading.Event()
+
+    def __call__(self, audit, limit):
+        self.asked.append(audit)
+        self.at_work.set()
+        limit = max(limit, 0.0)
+        time.sleep(min(limit, self.needs))
+        self.needs -= min(limit, self.needs)
+        return not self.needs
+
+
+def killed(run, number, pid):
+    os.makedirs(f"{run}/places", mode=0o700, exist_ok=True)
+    with open(f"{run}/places/{number}", "w", encoding="ascii") as f:
+        f.write(f"pid {pid}\nkey {KEY}\naudit {number}\n")
+
+
+def test_one_that_has_no_time_left_hands_it_on(run, nobody):
+    """A person's hello ends what a killed session left, and its time is over first:
+    `reap`, which has more, waits for it and goes on."""
+    ends = Slow(0.6)
+    killed(run, 1, nobody)
+    every = Places(run, run, os.getuid(), ends)
+    hello = threading.Thread(target=every.sweep, args=(0.3,))
+    hello.start()
+    assert ends.at_work.wait(5)
+    every.sweep(10.0)
+    hello.join()
+    assert ends.asked == [1, 1] and text(run, 1) == ""
+
+
+def test_one_that_another_ended_is_not_ended_again(run, nobody):
+    ends = Slow(0.3)
+    killed(run, 1, nobody)
+    every = Places(run, run, os.getuid(), ends)
+    other = threading.Thread(target=every.sweep, args=(10.0,))
+    other.start()
+    assert ends.at_work.wait(5)
+    every.sweep(10.0)
+    assert ends.asked == [1] and text(run, 1) == ""  # when it is back, not later
+    other.join()
+
+
+@pytest.mark.parametrize("pid", ["runs", "cannot be read", "is not said"])
+def test_an_open_session_is_not_waited_for(run, nobody, monkeypatch, pid):
+    def unreadable(_):
+        raise PermissionError(13, "not yours")
+
+    if pid == "cannot be read":
+        monkeypatch.setattr(module, "started_at", unreadable)
+    killed(run, 1, os.getpid() if pid == "runs" else nobody)
+    if pid == "is not said":
+        with open(f"{run}/places/1", "w", encoding="ascii") as f:
+            f.write("audit 1\n")
+    killed(run, 2, nobody)
+    ends = Slow(0.0)
+    held = os.open(f"{run}/places/1", os.O_RDWR)
+    module.fcntl.flock(held, module.fcntl.LOCK_EX)
+    began = time.monotonic()
+    Places(run, run, os.getuid(), ends).sweep(10.0)
+    assert time.monotonic() - began < 1.0
+    assert ends.asked == [2] and "audit 1" in text(run, 1)
+    os.close(held)
+
+
+def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
+    """Neither waits longer than one alone, whatever the number of places."""
+    monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)
+    for number in range(1, 11):
+        killed(run, number, nobody)
+    ends, took = Slow(3600.0), []
+
+    def hello():
+        began = time.monotonic()
+        assert not Places(run, run, os.getuid(), ends).has_room(10)
+        took.append(time.monotonic() - began)
+
+    both = [threading.Thread(target=hello) for _ in range(2)]
+    for one in both:
+        one.start()
+    for one in both:
+        one.join()
+    assert len(took) == 2 and max(took) < 1.2
+    assert set(ends.asked) == set(range(1, 11))
 
 
 def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
