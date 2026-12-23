@@ -127,6 +127,16 @@ class Session:
         )
 
     @property
+    def has_recording(self) -> bool:
+        """A terminal was started: something was written down."""
+        return self._text is not None
+
+    @property
+    def recording_sizes(self) -> tuple[int, int]:
+        """What the server has of the sealed file, and the whole of it."""
+        return self._storage.stored, self._storage.sealed
+
+    @property
     def reads_terminal(self) -> bool:
         """Whether the terminal's output may be read now."""
         return (

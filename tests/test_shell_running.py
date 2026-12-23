@@ -1,0 +1,531 @@
+"""An accepted session with a real shell on a real terminal: the loop, the
+connections that drop, and the ends."""
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the remote shell is for Linux", allow_module_level=True)
+
+from fivenines_agent.shell import (
+    kernel,
+    local,
+    opening,
+    processes,
+    relayed,
+    running,
+    terminal,
+)
+from fivenines_agent.shell.places import Places
+from fivenines_agent.shell.transport import WINDOW
+from tests import remote_shell_reference as reference
+from tests.shell_agent import Agent, here, is_alive, lost, wait_for, way_back
+from tests.shell_machine import FakeMachine
+
+ACCOUNT = "shell-seb"
+
+
+@pytest.fixture
+def fake(tmp_path):
+    return FakeMachine(tmp_path)
+
+
+@pytest.fixture
+def agent(fake, monkeypatch):
+    """Without root the shell stays the user of the test."""
+    monkeypatch.setattr(terminal, "_give", lambda *_: None)
+    monkeypatch.setattr(terminal, "_become", lambda *_: None)
+    before = signal.getsignal(signal.SIGCHLD)
+    kernel.keep_descendants()
+    agent = here(fake)
+    signal.signal(signal.SIGCHLD, agent.program.wake.child)
+    yield agent
+    # Nobody is there to take the rest of the recording.
+    monkeypatch.setattr(relayed, "STOP_LIMIT", 0.0)
+    agent.here.close()
+    agent.program.wake.stop()
+    agent.thread.join(20)
+    signal.signal(signal.SIGCHLD, before)
+    kernel._libc.prctl(kernel.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+    assert not agent.thread.is_alive()
+
+
+def nothing_is_left(fake):
+    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+    assert os.listdir(fake.path("run/sessions")) == []
+
+
+def test_a_session_from_the_request_to_the_exit(fake, agent):
+    agent.open(size=(100, 30))
+    agent.type("typed", b"stty size; echo $((40 + 2))\n")
+    agent.shows(b"30 100")
+    agent.shows(b"\r\n42")
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.type("typed", b"stty size; exit\n")
+    agent.shows(b"24 80")
+    agent.end()
+    assert agent.page.closed == agent.store.ended == 1
+    verdict = agent.store.verdict()
+    assert verdict[0] == "whole"
+    assert agent.dials == [local.RECORDING]
+    assert agent.hung_up == [(local.MACHINE, 1000, "ended")]
+    size = len(agent.store.file)
+    assert agent.lines[-1].endswith(
+        f"the server has {size} of the recording's {size} bytes"
+    )
+    assert "ended: exit. The recording's hash: " in agent.lines[-2]
+    nothing_is_left(fake)
+
+
+def test_the_first_line_says_that_it_is_recorded(agent):
+    agent.open()
+    assert agent.page.shown.startswith(b"[fivenines] This session is recorded.\r\n")
+
+
+def test_what_a_shell_shows_last_is_not_lost(agent):
+    agent.open()
+    agent.type("typed", b"seq 20000 | tail -c 60000; exec true\n")
+    agent.end()
+    assert agent.page.closed == 1
+    assert b"\r\n20000\r\n" in agent.page.shown
+
+
+# --- right behind the request ---------------------------------------------------------
+
+
+def test_a_term_right_behind_the_request(fake, agent, monkeypatch):
+    """In one read. The page gets its goodbye and the recording its end, and no
+    shell is started for nobody."""
+    monkeypatch.setattr(running, "start_shell", None)
+    looks = opening.why_not
+
+    def checks(machine, user):
+        agent.program.wake.stop()
+        return looks(machine, user)
+
+    monkeypatch.setattr(opening, "why_not", checks)
+    agent.send(agent.request())
+    agent.end()
+    assert agent.page.closed == 11
+    assert "ended: machine_stopping. The recording's hash: nothing" in agent.lines[-1]
+    assert (local.RECORDING, 1000, "no_recording") in agent.hung_up
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("reason", [7, 8])
+def test_a_term_while_the_request_is_checked(fake, agent, monkeypatch, reason):
+    """`off` and `remove` write their file, then signal. The session accepted what
+    it had read; it looks at the files again, and has the reason."""
+
+    def checks(machine, user):
+        if reason == 7:
+            fake.write("etc/shell/off", "")
+        else:
+            fake.people(ada=reference.OTHER_PASSKEY)
+        agent.program.wake.stop()
+
+    monkeypatch.setattr(opening, "why_not", checks)
+    agent.send(agent.request())
+    assert agent.end().page.closed == reason
+    nothing_is_left(fake)
+
+
+def test_a_loss_right_behind_the_request(agent):
+    """In one read: the page comes back, and only then has it a shell."""
+    request = agent.request()
+    agent.up.discard(local.MACHINE)
+    agent.send(request, lost(local.MACHINE))
+    agent.until(lambda: agent.dials.count(local.MACHINE) == 1)
+    assert not any("is process" in line for line in agent.lines)
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.shows(b"is recorded")
+
+
+def test_the_page_is_over_right_behind_the_request(fake, agent, monkeypatch):
+    monkeypatch.setattr(running, "start_shell", None)
+    agent.send(agent.request(), lost(local.MACHINE, 4003, "right_lost"))
+    agent.end()
+    assert any("is over: 4003 right_lost" in line for line in agent.lines)
+    assert "ended: ended_by_server" in agent.lines[-1]
+    nothing_is_left(fake)
+
+
+# --- connections that drop ----------------------------------------------------------
+
+
+def test_the_two_connections_drop_and_come_back(agent):
+    agent.open()
+    agent.lose(local.MACHINE)
+    agent.lose(local.RECORDING, 4001)
+    agent.type("typed", b"echo $((20 + 3))\n")  # the page keeps it
+    agent.shows(b"\r\n23")
+    agent.type("typed", b"exit\n")
+    agent.end()
+    assert agent.dials.count(local.MACHINE) == 1
+    assert agent.dials.count(local.RECORDING) == 2
+    assert agent.store.verdict()[0] == "whole"
+
+
+def test_what_a_shell_left_when_it_exited_is_shown(agent, monkeypatch):
+    agent.open()
+    ended, has_ended, read = [], running.has_ended, running.Terminal.read
+
+    def looked(pid):
+        ended.extend([pid] if has_ended(pid) else [])
+        return pid in ended
+
+    monkeypatch.setattr(running, "has_ended", looked)
+    monkeypatch.setattr(
+        running.Terminal, "read", lambda t: read(t) if t.pid in ended else b""
+    )
+    agent.type("typed", b"echo la''st; exit\n")
+    agent.end()
+    assert b"\r\nlast\r\n" in agent.page.shown and agent.page.closed == 1
+
+
+# --- a page that acknowledges nothing -------------------------------------------------
+
+
+@pytest.fixture
+def stalled(fake, agent):
+    """The window is full, and the program does not read the terminal any more.
+    `later` moves the clock of the program."""
+    clock, moved = agent.program._clock, [0.0]
+    agent.program._clock = lambda: clock() + moved[0]
+    agent.open()
+    agent.acks = False
+    # Without the echo of what is typed meanwhile, which falls inside the lines.
+    many = b"stty -echo; yes 1234567 | head -n 200000; echo $((60 + 6))\n"
+    agent.type("typed", many)
+    agent.until(lambda: len(agent.page.shown) > WINDOW - 40_000)
+    agent.later = lambda seconds: moved.__setitem__(0, seconds)
+    return agent
+
+
+def test_what_is_typed_into_a_stall_runs_when_it_ends(tmp_path, stalled):
+    proof = tmp_path / "ran"
+    stalled.type("typed", b"touch %s; exit\n" % str(proof).encode())
+    stalled.later(170.0)
+    stalled.type("stay")  # the loop wakes up, and nothing changed
+    assert not proof.exists() and len(stalled.page.shown) < WINDOW + 40_000
+    stalled.acks = True
+    stalled.send(stalled.page.ack())
+    stalled.end()
+    assert proof.exists() and stalled.page.closed == 1
+    assert stalled.page.shown.count(b"1234567\r\n") == 200_000
+    assert b"\r\n66" in stalled.page.shown
+    assert stalled.store.verdict()[0] == "whole"
+
+
+def test_what_is_typed_into_a_stall_never_runs_after_180_seconds(tmp_path, stalled):
+    proof = tmp_path / "ran"
+    stalled.type("typed", b"touch %s; exit\n" % str(proof).encode())
+    stalled.later(180.5)
+    stalled.type("stay")
+    stalled.until(lambda: stalled.page.closed)
+    stalled.send(stalled.page.ack())  # too late: only the close is acknowledged
+    stalled.end()
+    assert stalled.page.closed == stalled.store.ended == 5
+    assert not proof.exists()
+    assert len(stalled.page.shown) < WINDOW + 40_000
+
+
+def test_what_is_typed_is_never_late_because_we_were_slow(stalled, monkeypatch):
+    """The time counts when it is written, not when the loop woke up."""
+    receive, write, written = relayed.Relayed.receive, terminal.Terminal.write, []
+
+    def writes(self, data):
+        written.append(data)
+        return write(self, data)
+
+    monkeypatch.setattr(terminal.Terminal, "write", writes)
+    stalled.type("typed", b"exit\n")
+    stalled.type("stay")
+
+    def slow(self, now, message):
+        receive(self, now, message)
+        if message[0] == reference.ACK:
+            stalled.later(180.5)
+
+    monkeypatch.setattr(relayed.Relayed, "receive", slow)
+    stalled.send(stalled.page.ack())
+    stalled.until(lambda: stalled.page.closed)
+    stalled.send(stalled.page.ack())
+    stalled.end()
+    assert stalled.page.closed == 5 and written == []
+
+
+def test_what_a_program_left_and_ended_holds_no_number(agent):
+    before = processes.children()
+    agent.open()
+    agent.type("typed", b"for i in 1 2 3 4 5; do (true &) ; done; echo $((70 + 7))\n")
+    agent.shows(b"\r\n77")
+    wait_for(lambda: len(processes.children() - before) == 1)  # the shell
+
+
+def test_the_agent_starts_again(fake, agent):
+    agent.open()
+    agent.here.close()
+    wait_for(lambda: any("the agent's connection ended" in x for x in agent.lines))
+    agent.here = way_back(fake)
+    agent.here.settimeout(20)
+    agent.reader = local.Reader()
+    agent.up.clear()
+    agent.type("typed", b"echo $((30 + 3)); exit\n")
+    agent.end()
+    assert b"\r\n33" in agent.page.shown and agent.page.closed == 1
+    assert agent.store.verdict()[0] == "whole"
+    nothing_is_left(fake)
+
+
+def test_the_newest_agent_counts(fake, agent):
+    agent.open()
+    old, agent.here = agent.here, way_back(fake)
+    agent.here.settimeout(20)
+    agent.up.clear()
+    agent.type("typed", b"exit\n")
+    agent.end()
+    assert agent.page.closed == 1
+    old.settimeout(20)
+    try:
+        while old.recv(65_536):
+            pass
+    except ConnectionResetError:
+        pass  # it was closed, with something of ours unread
+    old.close()
+
+
+def test_only_the_agent_comes_back(fake, agent):
+    agent.open()
+    mine = fake.accounts["fivenines"]
+    for changed in (mine + 1, None):
+        fake.accounts.pop("fivenines")
+        if changed:
+            fake.accounts["fivenines"] = changed
+        with way_back(fake) as other:
+            other.settimeout(20)
+            assert other.recv(1) == b""
+        fake.accounts["fivenines"] = mine
+    agent.type("typed", b"echo $((40 + 4))\n")
+    agent.shows(b"\r\n44")
+
+
+def test_an_agent_that_breaks_the_rules(agent):
+    agent.open()
+    agent.send(bytes([local.CONNECTED, local.MACHINE]))  # nobody asked for it
+    agent.end()
+    assert any("broke the rules between us: a connection" in x for x in agent.lines)
+
+
+def test_a_second_start_of_a_session_that_is_open(fake, agent):
+    agent.open()
+    again = here(fake)
+    again.send(b"\x80" + bytes.fromhex(reference.SESSION.replace("-", "")))
+    again.end()
+    again.thread.join(20)
+    assert again.dials == []  # never: it would replace the one that is open
+    assert again.hung_up == [(local.MACHINE, 1000, "already_open")]
+    assert again.lines == [f"session {reference.SESSION}: this session is open already"]
+    agent.type("typed", b"echo $((50 + 5))\n")
+    agent.shows(b"\r\n55")
+
+
+# --- the ends ---------------------------------------------------------------------------
+
+
+def started(agent):
+    """Two programs that try to stay: their numbers."""
+    agent.type(
+        "typed",
+        b"trap '' HUP TERM; (setsid sh -c 'trap \"\" HUP TERM; echo a=$$=;"
+        b" while :; do sleep 1; done' &) ; sh -c 'trap \"\" HUP; echo b=$$=;"
+        b" while :; do sleep 1; done'\n",
+    )
+    pids = []
+    for name in (b"a", b"b"):
+        agent.shows(b"\n" + name + b"=")
+        after = agent.page.shown.split(b"\n" + name + b"=", 1)
+        agent.until(lambda: b"=" in agent.page.shown.split(b"\n" + name + b"=", 1)[1])
+        after = agent.page.shown.split(b"\n" + name + b"=", 1)[1]
+        pids.append(int(after.split(b"=")[0]))
+    assert all(map(is_alive, pids))
+    return pids
+
+
+@pytest.mark.parametrize(
+    "ends, reason",
+    [
+        (lambda agent: agent.type("close"), 2),
+        (lambda agent: agent.program.wake.stop(), 11),
+        (lambda agent: agent.lose(local.MACHINE, 4003, "ended"), 10),
+        (lambda agent: agent.lose(local.RECORDING, 4004, "disk_full"), 9),
+        (lambda agent: agent.send(b"\x10"), 12),
+    ],
+)
+def test_nothing_is_left_of_it(fake, agent, ends, reason):
+    pids = started(agent.open())
+    ends(agent)
+    agent.end()
+    assert f"ended: {running.WORDS[reason]}. " in " ".join(agent.lines)
+    assert not any(map(is_alive, pids))
+    nothing_is_left(fake)
+
+
+def test_the_place_is_free_before_the_recording_left(fake, agent):
+    agent.stores = False
+    agent.open()
+    agent.type("close")
+    agent.until(lambda: agent.store.ended == 2)
+    wait_for(lambda: Places(fake.machine.run, fake.top, os.getuid()).has_room(1))
+    assert not agent.gone
+    agent.send(agent.store.stored())
+    agent.lose(local.RECORDING, 1000)
+    agent.end()
+
+
+def test_a_term_waits_ten_seconds_for_the_recording(fake, agent, monkeypatch):
+    monkeypatch.setattr(relayed, "STOP_LIMIT", 0.2)
+    agent.stores = False
+    agent.open()
+    agent.program.wake.stop()
+    agent.end()
+    assert agent.page.closed == 11
+    assert agent.hung_up[-1] == (local.RECORDING, 1000, "stopping")
+    assert (
+        f"the server has 0 of the recording's {len(agent.store.file)}"
+        in agent.lines[-1]
+    )
+
+
+def test_a_shell_that_cannot_be_started(fake, agent, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "openpty", full)
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert agent.page.closed == 12
+    assert any("no terminal could be opened: [Errno 28]" in x for x in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_an_error_of_ours_leaves_nothing(fake, agent, monkeypatch):
+    pids = started(agent.open())
+    errors = []
+    monkeypatch.setattr("threading.excepthook", lambda hook: errors.append(hook))
+
+    def broken(*_):
+        raise RuntimeError("ours")
+
+    monkeypatch.setattr(relayed.Relayed, "tick", broken)
+    agent.type("typed", b"x")
+    agent.end()
+    agent.thread.join(20)
+    assert errors[0].exc_value.args == ("ours",)
+    assert not any(map(is_alive, pids))
+    nothing_is_left(fake)
+
+
+def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
+    monkeypatch.setattr(running, "END_LIMIT", 0.2)
+    monkeypatch.setattr(running, "end_all", lambda spare: 2)
+    agent.open()
+    os_pid = next(x for x in agent.lines if "is process" in x).rsplit(" ", 1)[1]
+    agent.type("close")
+    agent.end()
+    assert any("2 of its processes do not end" in x for x in agent.lines)
+    os.kill(int(os_pid), signal.SIGKILL)
+    os.waitpid(int(os_pid), 0)
+
+
+# --- as a process of its own -----------------------------------------------------------
+
+# As systemd starts it: the umask of the program, its environment, and what
+# Python changes in its own signals. Without root the shell stays our user's.
+WHOLE = """
+import os, sys
+from fivenines_agent import __main__
+from tests.shell_machine import FakeMachine
+from fivenines_agent.shell import program, terminal
+os.environ.clear()
+os.environ.update(__main__.SHELL_ENVIRONMENT)
+terminal._give = terminal._become = lambda *_: None
+fake = FakeMachine(sys.argv[1])
+sys.exit(program.serve(int(sys.argv[2]), fake.machine, leave_network=lambda: None))
+"""
+
+
+@pytest.fixture
+def alone(tmp_path):
+    os.mkdir(tmp_path / "machine")
+    ours, theirs = socket.socketpair()
+    argv = [sys.executable, "-c", WHOLE, str(tmp_path / "machine")]
+    child = subprocess.Popen(
+        [*argv, str(theirs.fileno())],
+        pass_fds=[theirs.fileno()],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    theirs.close()
+    agent = Agent(ours)
+    agent.child = child
+    yield agent
+    ours.close()
+    child.stderr.close()
+    child.kill()
+    child.wait(20)
+
+
+def said_by(agent, command):
+    """What a command prints in the person's shell."""
+    agent.type("typed", b"echo; echo '<''<'; " + command + b"; echo '>''>'\n")
+    agent.until(lambda: agent.page.shown.count(b">>") == 1)
+    said = agent.page.shown.split(b"<<\r\n", 1)[1].split(b">>")[0]
+    agent.page.shown = b""
+    return said.decode("ascii").replace("\r\n", "\n")
+
+
+def test_the_shell_has_nothing_of_the_program(alone):
+    """Its umask, its environment, its signals, its descriptors."""
+    alone.open()
+    assert said_by(alone, b"umask") == "0022\n"
+    variables = dict(
+        line.split("=", 1)
+        for line in said_by(alone, b"tr '\\0' '\\n' </proc/$$/environ").split()
+    )
+    assert variables == {  # before the files of /etc and of its home are read
+        "HOME": "/",
+        "USER": ACCOUNT,
+        "LOGNAME": ACCOUNT,
+        "SHELL": "/bin/sh",
+        "TERM": "xterm-256color",
+        "PATH": terminal.PATH,
+        "LANG": "C.UTF-8",
+    }
+    # Python ignores SIGPIPE, and what is ignored stays so in a child.
+    assert said_by(alone, b"grep SigIgn /proc/self/status").split()[1] == "0" * 16
+    assert said_by(alone, b"grep SigBlk /proc/self/status").split()[1] == "0" * 16
+    fds = said_by(alone, b"sh -c 'ls /proc/$$/fd'").split()
+    assert set(fds) - {"10", "255"} == {"0", "1", "2"}  # those two are the shell's
+    assert said_by(alone, b"test -t 0 && echo $0") == "-sh\n"
+    alone.type("typed", b"exit\n")
+    alone.end()
+    assert alone.child.wait(20) == 0
+    said = alone.child.stderr.read()
+    assert "late import" not in said and "ended: exit" in said
+    assert alone.store.verdict()[0] == "whole"
+
+
+def test_a_term_and_the_end_of_all_it_started(alone):
+    pids = started(alone.open())
+    alone.child.terminate()
+    alone.end()
+    assert alone.child.wait(20) == 0 and alone.page.closed == 11
+    assert not any(map(is_alive, pids))
+    assert "late import" not in alone.child.stderr.read()

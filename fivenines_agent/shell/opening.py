@@ -29,6 +29,7 @@ from fivenines_agent.shell.settings import (
     read_settings,
     why_not,
 )
+from fivenines_agent.shell.wayback import WayBack, is_open
 from fivenines_agent.shell.webauthn import Refused
 
 NEVER = float("inf")
@@ -55,6 +56,7 @@ class Accepted:
     settings: Settings
     identity: ec.EllipticCurvePrivateKey
     place: Place
+    way_back: WayBack
 
 
 @dataclass(frozen=True)
@@ -150,7 +152,7 @@ class Opening:
                 raise Fault("it did not begin with a start")
             self._session = local.read_start(message)
             self._limit = now + DIAL_LIMIT
-            self.to_agent.append(local.dial(local.MACHINE))
+            self._dial()
         elif kind == local.LOST:
             local.read_lost(message)
             self._end("the connection was lost before a request was accepted")
@@ -164,6 +166,19 @@ class Opening:
             self._request(self._ready, message)
         else:
             raise Fault("not a request")
+
+    def _dial(self) -> None:
+        """Never for a session that is open: a second connection of its name
+        would take the place of the one it has."""
+        try:
+            opened = is_open(self._machine, self._session)
+        except (Unusable, OSError):
+            opened = False  # it cannot be told: the page hears of it at the hello
+        if opened:
+            self.to_agent.append(local.hang_up(local.MACHINE, 1000, "already_open"))
+            self._end("this session is open already")
+        else:
+            self.to_agent.append(local.dial(local.MACHINE))
 
     def stop(self) -> None:
         """A TERM came before a request was accepted."""
@@ -250,6 +265,7 @@ class Opening:
                 raise Stop("busy", self._busy(ready.settings))
             opened = self._accept(ready.offer, message)
             place.add(user=opened.account.user)
+            way_back = WayBack(self._machine, self._session)
         except (Stop, Refused, Unusable, OSError) as error:
             if place:
                 place.leave()
@@ -257,7 +273,9 @@ class Opening:
         else:
             label = opened.account.user.removeprefix("shell-")
             self._log(f"accepted: {label}, with the key SHA256:{key}")
-            self.accepted = Accepted(opened, ready.settings, ready.identity, place)
+            self.accepted = Accepted(
+                opened, ready.settings, ready.identity, place, way_back
+            )
 
     def _accept(self, offer: Offer, message: bytes) -> Opened:
         if self._machine.is_off():

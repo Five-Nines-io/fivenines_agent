@@ -1,0 +1,119 @@
+"""What a session started, and its end.
+
+The program is a "subreaper" (kernel.py), so whatever a shell started stays
+below it in the tree, even a program that went to the background by itself.
+"""
+
+import os
+import signal
+from collections.abc import Collection
+
+STOP_ROUNDS = 20
+
+
+def _table() -> dict[int, tuple[int, int]]:
+    """Each process: its parent, and its group."""
+    table = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as f:
+                # The name of a program can hold anything, blanks and brackets too.
+                fields = f.read().rpartition(b")")[2].split()
+        except OSError:
+            continue  # it ended meanwhile
+        table[int(name)] = int(fields[1]), int(fields[2])
+    return table
+
+
+def children() -> set[int]:
+    me = os.getpid()
+    return {pid for pid, (parent, _) in _table().items() if parent == me}
+
+
+def _below(spare: Collection[int]) -> tuple[set[int], set[int]]:
+    """The processes under this one, dead ones too, and the groups that have no
+    other member. `spare` and what is under them are left out."""
+    table = _table()
+    under: dict[int, list[int]] = {}
+    for pid, (parent, _) in table.items():
+        under.setdefault(parent, []).append(pid)
+    below: set[int] = set()
+    look = [os.getpid()]
+    while look:
+        more = [pid for pid in under.get(look.pop(), []) if pid not in spare]
+        below.update(more)
+        look += more
+    groups = {group for pid, (_, group) in table.items() if pid in below}
+    groups -= {group for pid, (_, group) in table.items() if pid not in below}
+    # The kernel says 0 or -1 for one that is about to be nothing.
+    return below, {group for group in groups if group > 1}
+
+
+def _signal(pid: int, number: int) -> None:
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:
+        pass
+
+
+def has_ended(pid: int) -> bool:
+    """Whether this child of ours ended; it is taken away then."""
+    try:
+        return os.waitpid(pid, os.WNOHANG)[0] == pid
+    except ChildProcessError:
+        return True
+
+
+def take_away_others(keep: Collection[int]) -> None:
+    """The dead children that are not in `keep`: what a program in the terminal
+    left behind becomes ours, and a dead one holds its number until then. One of
+    `keep` is there, else the kernel has nothing to look at and says so."""
+    look = os.WEXITED | os.WNOHANG | os.WNOWAIT
+    while (dead := os.waitid(os.P_ALL, 0, look)) and dead.si_pid not in keep:
+        os.waitpid(dead.si_pid, 0)
+
+
+def _take_away(pids: Collection[int]) -> None:
+    """Those of them that are dead children of ours."""
+    for pid in pids:
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass  # another one's
+
+
+def end_all(spare: Collection[int]) -> int:
+    """One round: how many there were, dead ones too. 0: nothing is left.
+
+    Each one is stopped first, until a look finds no new one: a program that
+    starts others faster than they are killed cannot win. With each its group,
+    which the kernel signals at once: one that starts another and ends, again
+    and again, is never there any more when it is looked at, but its group is.
+
+    The dead count because what they started may not be in the same look. A look
+    that finds nobody is sure: only we take a dead one away, so none can go
+    unseen while it lasts.
+
+    It waits for nothing, so the caller comes back until nothing is left.
+    """
+    seen: set[int] = set()
+    below: set[int] = set()
+    first = 0
+    for _ in range(STOP_ROUNDS):
+        # Never one of the last look: until it is taken away, nobody else gets the
+        # number of a dead one.
+        _take_away(below)
+        below, groups = _below(spare)
+        first = first or len(below)
+        found = below | {-group for group in groups}
+        if found <= seen:
+            break
+        for pid in found - seen:
+            _signal(pid, signal.SIGSTOP)
+        seen |= found
+    for pid in found:
+        _signal(pid, signal.SIGKILL)
+    _take_away(below)
+    return first

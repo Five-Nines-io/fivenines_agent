@@ -300,7 +300,7 @@ def test_every_spawn_site_passes_the_clean_env():
     cannot take an env."""
     package = pathlib.Path(inspect.getfile(get_clean_env)).parent
     offenders, checked = [], 0
-    for path in sorted(package.glob("*.py")):
+    for path in sorted(package.rglob("*.py")):  # the shell too
         if path.name == "subprocess_utils.py":
             continue
         found, count = _spawn_offenders(path)

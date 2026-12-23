@@ -14,15 +14,14 @@ import sys
 import time
 from collections.abc import Callable
 
-from fivenines_agent.shell import local
-from fivenines_agent.shell.forms import Fault, fingerprint
-from fivenines_agent.shell.opening import Opening, why_stopped
+from fivenines_agent.shell import kernel, local
+from fivenines_agent.shell.link import Link, Wake, wait
+from fivenines_agent.shell.opening import Accepted, Opening
 from fivenines_agent.shell.rehearse import refuse_imports, rehearse
+from fivenines_agent.shell.running import Running
 from fivenines_agent.shell.settings import Machine
 
 CONNECTION = 3
-# A wait does not count the time a machine is suspended, and the limits do.
-WAIT_MOST = 5.0
 LEAVE_LIMIT = 10.0  # for the agent to take our last words
 
 
@@ -50,23 +49,15 @@ class Program:
         machine: Machine,
         say: Callable[[str], None] = log,
         clock: Callable[[], float] = now,
+        network: int | None = None,
     ) -> None:
         self._connection = connection
+        self._link: Link | None = Link(connection)
         self._machine = machine
         self._say = say
         self._clock = clock
-        self._reader = local.Reader()
-        self._out = bytearray()
-        self._told_to_stop, self._wakes = socket.socketpair()
-        for end in (connection, self._told_to_stop, self._wakes):
-            end.setblocking(False)
-
-    def stop(self, *_: object) -> None:
-        """A TERM. The loop looks at it once what it is doing is done."""
-        try:
-            self._wakes.send(b"x")
-        except OSError:
-            pass  # it was told many times already, or it is over
+        self._network = network
+        self.wake = Wake()
 
     def _agent_connected(self) -> bool:
         """Only the agent's account may open a session. The mode of the socket
@@ -83,74 +74,71 @@ class Program:
         return True
 
     def run(self) -> None:
-        with self._connection, self._told_to_stop, self._wakes:
-            if self._agent_connected():
-                self._open()
+        try:
+            if self._link and self._agent_connected():
+                self._open(self._link)
+                self._leave()
+        finally:
+            if self._link:
+                self._link.close()
+            self.wake.close()
 
-    def _open(self) -> None:
+    def _open(self, link: Link) -> None:
         opening = Opening(self._machine, self._say, self._clock())
-        while not (opening.over or opening.accepted):
-            stopped = self._wait(opening.next_time())
-            for message in self._arrived(opening):
-                opening.receive(self._clock(), message)
+        while not opening.over:
+            self._wait(link, opening.next_time())
+            messages = link.heard()
+            while messages and not opening.accepted:
+                opening.receive(self._clock(), messages.pop(0))
+            if link.over:
+                opening.agent_left(link.over)
             opening.tick(self._clock())
+            stopped = self.wake.told_to_stop()
+            if opening.accepted:
+                # What came right behind the request is the session's.
+                self._serve(opening.accepted, link, messages, stopped)
+                return
             if stopped:
                 opening.stop()
-            self._out += b"".join(local.pack(m) for m in opening.to_agent)
-            opening.to_agent.clear()
-        if opening.accepted:
-            # The terminal and its loop come with the next change. Until then
-            # an accepted request opens nothing.
-            key = fingerprint(opening.accepted.opened.account.point)
-            opening.accepted.place.leave()
-            self._say(f"no terminal yet ({why_stopped(self._machine, key)})")
-        self._leave()
+            link.say(opening.to_agent)
 
-    def _wait(self, until: float, reads: bool = True) -> bool:
-        """Until something arrives or the time comes; whether to stop."""
-        wants = select.POLLIN if reads else 0
-        wants |= select.POLLOUT if self._out else 0
-        waits = select.poll()
-        waits.register(self._connection, wants)
-        waits.register(self._told_to_stop, select.POLLIN)
-        left = max(0.0, min(until - self._clock(), WAIT_MOST))
-        # Rounded up: a wait that is cut short would turn in circles.
-        waits.poll(int(left * 1000) + 1)
-        self._send()
+    def _serve(
+        self, accepted: Accepted, link: Link, messages: list[bytes], stopped: bool
+    ) -> None:
+        running = Running(
+            accepted,
+            link,
+            self.wake,
+            self._machine,
+            self._network,
+            self._say,
+            self._clock,
+        )
         try:
-            return bool(self._told_to_stop.recv(4096))
-        except BlockingIOError:
-            return False
+            running.run(messages, stopped)
+        finally:
+            self._link = running.link
 
-    def _send(self) -> None:
-        try:
-            if self._out:
-                del self._out[: self._connection.send(self._out)]
-        except BlockingIOError:
-            pass
-        except OSError:
-            self._out.clear()  # the agent is gone: its reading end says so
-
-    def _arrived(self, opening: Opening) -> list[bytes]:
-        try:
-            data = local.receive(self._connection)
-            if data:
-                return self._reader.feed(data)
-            opening.agent_left()
-        except BlockingIOError:
-            pass
-        except (OSError, Fault) as error:
-            opening.agent_left(str(error))
-        return []
+    def _wait(self, link: Link, until: float, events: int | None = None) -> None:
+        wants = {link.fileno(): link.events if events is None else events}
+        wants[self.wake.fileno()] = select.POLLIN
+        wait(until - self._clock(), wants)
 
     def _leave(self) -> None:
         """Our last words, for as long as the agent takes them."""
         limit = self._clock() + LEAVE_LIMIT
-        while self._out and self._clock() < limit:
-            self._wait(limit, reads=False)
+        while self._link and self._link.waits and self._clock() < limit:
+            self._wait(self._link, limit, select.POLLOUT)
+            self.wake.told_to_stop()  # it is what we do
+            self._link.say([])
 
 
-def serve(descriptor: int, machine: Machine, say: Callable[[str], None] = log) -> int:
+def serve(
+    descriptor: int,
+    machine: Machine,
+    say: Callable[[str], None] = log,
+    leave_network: Callable[[], int | None] = kernel.leave_network,
+) -> int:
     """One session, from the connection that systemd accepted to its end."""
     if os.geteuid() != machine.root:
         say("this runs as root, started by fivenines-shell.socket")
@@ -164,8 +152,10 @@ def serve(descriptor: int, machine: Machine, say: Callable[[str], None] = log) -
         connection.set_inheritable(False)
         rehearse()
         refuse_imports(say)
-        program = Program(connection, machine, say)
-        signal.signal(signal.SIGTERM, program.stop)
+        kernel.keep_descendants()
+        program = Program(connection, machine, say, network=leave_network())
+        signal.signal(signal.SIGTERM, program.wake.stop)
+        signal.signal(signal.SIGCHLD, program.wake.child)
         program.run()
     except Exception as error:
         # The agent sees the connection close without a word: a crash.

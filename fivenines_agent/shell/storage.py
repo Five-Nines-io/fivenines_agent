@@ -32,6 +32,11 @@ class Storage:
         """The size of the file so far."""
         return self._stored + len(self._bytes)
 
+    @property
+    def stored(self) -> int:
+        """How much of it the server has."""
+        return self._stored
+
     def is_full(self, more: int = 0) -> bool:
         """Too much waits, with `more` that is not sealed yet: the terminal is not
         read."""

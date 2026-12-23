@@ -1,0 +1,490 @@
+"""The parts under a session with a shell: the terminal, the processes, the way
+back, and the three calls of the kernel."""
+
+import errno
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the remote shell is for Linux", allow_module_level=True)
+
+from fivenines_agent.shell import kernel, processes, terminal, wayback
+from fivenines_agent.shell.files import Unusable
+from tests import remote_shell_reference as reference
+from tests.shell_agent import is_alive, wait_for
+from tests.shell_machine import FakeMachine
+
+SESSION = reference.SESSION
+
+
+@pytest.fixture
+def fake(tmp_path):
+    return FakeMachine(tmp_path)
+
+
+# --- the kernel -----------------------------------------------------------------------
+
+
+class Libc:
+    def __init__(self, answer=0):
+        self.answer, self.calls = answer, []
+
+    def __getattr__(self, name):
+        def call(*arguments):
+            self.calls.append((name, *arguments))
+            kernel.ctypes.set_errno(errno.EPERM)
+            return self.answer
+
+        return call
+
+
+def test_the_calls_of_the_kernel(monkeypatch):
+    libc = Libc()
+    monkeypatch.setattr(kernel, "_libc", libc)
+    kernel.keep_descendants()
+    network = kernel.leave_network()
+    assert os.path.samestat(os.fstat(network), os.stat("/proc/self/ns/net"))
+    assert not os.get_inheritable(network)
+    kernel.enter_network(network)
+    os.close(network)
+    assert libc.calls == [
+        ("prctl", 36, 1, 0, 0, 0),
+        ("unshare", 0x40000000),
+        ("setns", network, 0x40000000),
+    ]
+
+
+def test_a_call_that_the_kernel_refuses(monkeypatch):
+    monkeypatch.setattr(kernel, "_libc", Libc(-1))
+    before = set(os.listdir("/proc/self/fd"))
+    for call in (kernel.keep_descendants, kernel.leave_network):
+        with pytest.raises(PermissionError):
+            call()
+    with pytest.raises(PermissionError, match="setns: Operation not permitted"):
+        kernel.enter_network(0)
+    assert set(os.listdir("/proc/self/fd")) == before
+
+
+# --- the language ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "files, language",
+    [
+        ({}, "C.UTF-8"),
+        ({"locale.conf": "LANG=fr_FR.UTF-8\n"}, "fr_FR.UTF-8"),
+        ({"locale.conf": '# ours\nLC_TIME=C\n LANG="de_DE@euro" \n'}, "de_DE@euro"),
+        ({"default/locale": "LANG='pt_BR.UTF-8'\n"}, "pt_BR.UTF-8"),
+        ({"locale.conf": "\n", "default/locale": "LANG=C\n"}, "C"),
+        ({"locale.conf": "LANG=a b\nLANG=\nLANG='x\nLANG=$(id)\n"}, "C.UTF-8"),
+        ({"locale.conf": b"LANG=\xc3\xa9\n"}, "C.UTF-8"),
+    ],
+)
+def test_the_language_of_the_machine(fake, files, language):
+    os.mkdir(fake.path("etc/default"), 0o755)
+    for name, content in files.items():
+        fake.write("etc/" + name, content)
+    account = fake.machine.user("shell-seb")
+    assert terminal.environment(fake.machine, account)["LANG"] == language
+
+
+def test_a_language_that_others_can_write_is_not_used(fake):
+    fake.write("etc/locale.conf", "LANG=fr_FR.UTF-8\n", 0o666)
+    account = fake.machine.user("shell-seb")
+    assert terminal.environment(fake.machine, account)["LANG"] == "C.UTF-8"
+
+
+# --- the process that becomes the shell -----------------------------------------------
+
+
+class Left(BaseException):
+    """In place of an exec, or of an exit, which do not return."""
+
+
+def run_shell(fake, network=9):
+    account = fake.machine.user("shell-seb")
+    variables = terminal.environment(fake.machine, account)
+    with pytest.raises(Left):
+        terminal._run_shell(7, account, [1500, 4], variables, network)
+
+
+def test_the_new_process_gives_up_everything_in_order(fake, monkeypatch):
+    calls = recorded(monkeypatch)
+    run_shell(fake)
+    signals = [c[1:] for c in calls if c[0] == "signal"]
+    assert (signal.SIGPIPE, signal.SIG_DFL) in signals and len(signals) > 28
+    rest = [c for c in calls if c[0] != "signal"]
+    assert [c[0] for c in rest] == [
+        "pthread_sigmask",
+        "setsid",
+        "ioctl",
+        "dup2",
+        "dup2",
+        "dup2",
+        "enter_network",
+        "closerange",
+        "open",
+        "setgroups",
+        "setresgid",
+        "setresuid",  # nothing of root is left from here on
+        "umask",
+        "chdir",
+        "execve",
+        "_exit",
+    ]
+    named = {c[0]: c[1:] for c in rest}
+    assert named["pthread_sigmask"] == (signal.SIG_SETMASK, [])
+    assert named["enter_network"] == (9,) and named["open"][0] == "/proc/self/loginuid"
+    assert named["setgroups"] == ([1500, 4],)
+    assert named["setresgid"] == named["setresuid"] == (1500, 1500, 1500)
+    assert named["umask"] == (0o022,) and named["_exit"] == (127,)
+    assert named["execve"][:2] == ("/bin/sh", ["-sh"])
+
+
+def test_a_new_process_that_fails_says_so_and_ends(fake, monkeypatch):
+    calls = recorded(monkeypatch, setresuid=PermissionError(1, "no"))
+    run_shell(fake, network=None)
+    assert "enter_network" not in [c[0] for c in calls]
+    assert calls[-2:] == [
+        ("write", 2, b"[fivenines] The shell cannot start: [Errno 1] no\r\n"),
+        ("_exit", 127),
+    ]
+    assert "execve" not in [c[0] for c in calls]
+
+
+def test_a_home_that_is_not_there(fake, monkeypatch):
+    calls = recorded(monkeypatch)
+    real = os.chdir
+
+    def missing(path):
+        real(path)
+        if len([c for c in calls if c[0] == "chdir"]) == 1:
+            raise FileNotFoundError(2, "gone")
+
+    monkeypatch.setattr(os, "chdir", missing)
+    run_shell(fake)
+    assert [c[0] for c in calls].count("chdir") == 2 and calls[-2][0] == "execve"
+
+
+def recorded(monkeypatch, **fails):
+    """What the new process does, noted in this one, where none of it is done."""
+    calls = []
+
+    def note(where, name, error=None):
+        def call(*arguments):
+            calls.append((name, *arguments))
+            if error:
+                raise error
+
+        monkeypatch.setattr(where, name, call, raising=name != "open")
+
+    for name in ("setsid", "dup2", "closerange", "setgroups", "setresgid"):
+        note(os, name)
+    for name in ("setresuid", "umask", "chdir", "execve", "write"):
+        note(os, name, fails.get(name))
+    note(os, "_exit", Left())
+    note(terminal.fcntl, "ioctl")
+    note(terminal.kernel, "enter_network")
+    note(signal, "signal")
+    note(signal, "pthread_sigmask")
+    note(terminal, "open", OSError(30, "no audit here"))
+    return calls
+
+
+def test_the_terminal_is_the_account_s_alone(fake, monkeypatch):
+    calls = []
+    monkeypatch.setattr(os, "fchown", lambda *a: calls.append(a))
+    monkeypatch.setattr(os, "fchmod", lambda *a: calls.append(a))
+    account = fake.machine.user("shell-seb")
+    terminal._give(7, account)
+    monkeypatch.setattr(terminal.grp, "getgrnam", lambda name: {}[name])
+    terminal._give(7, account)
+    assert calls[1:] == [(7, 0o600), (7, 1500, 1500), (7, 0o600)]
+    assert calls[0][:2] == (7, 1500)
+
+
+def test_a_shell_that_cannot_be_forked_leaves_nothing_open(fake, monkeypatch):
+    monkeypatch.setattr(terminal, "_give", lambda *_: None)
+
+    def none_left():
+        raise BlockingIOError(11, "no more processes")
+
+    monkeypatch.setattr(os, "fork", none_left)
+    before = set(os.listdir("/proc/self/fd"))
+    with pytest.raises(BlockingIOError):
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None)
+    assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_the_new_process_never_comes_back(fake, monkeypatch):
+    """What follows a fork in the program is not for the process that is new."""
+    monkeypatch.setattr(terminal, "_give", lambda *_: None)
+    monkeypatch.setattr(os, "fork", lambda: 0)
+    calls = []
+
+    def runs(*arguments):
+        calls.append(arguments)
+        raise Left
+
+    monkeypatch.setattr(terminal, "_run_shell", runs)
+    with pytest.raises(Left):
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), 9)
+    assert calls[0][1].pw_name == "shell-seb" and calls[0][4] == 9
+
+
+def test_the_audit_names_the_account(fake, monkeypatch, tmp_path):
+    recorded(monkeypatch)
+    said = tmp_path / "loginuid"
+    monkeypatch.setattr(terminal, "open", lambda path, mode: said.open(mode))
+    run_shell(fake)
+    assert said.read_text() == "1500"
+
+
+def test_one_read_is_at_most_what_one_message_holds():
+    ours, theirs = socket.socketpair()
+    ours.setblocking(False)
+    theirs.sendall(b"x" * 40_000)
+    shown = terminal.Terminal(ours.fileno(), 0, (80, 24))
+    assert [len(shown.read()) for _ in range(3)] == [32_768, 7_232, 0]
+    ours.close(), theirs.close()
+
+
+def test_a_terminal_that_nobody_has_any_more():
+    master, slave = os.openpty()
+    os.set_blocking(master, False)
+    ours = terminal.Terminal(master, 0, (80, 24))
+    assert ours.read() == b"" and not ours.over
+    os.write(slave, b"last")
+    os.close(slave)
+    assert ours.read() == b"last" and ours.over
+    ours.close()
+
+
+def test_typing_into_a_terminal_that_is_over(monkeypatch):
+    def gone(*_):
+        raise OSError(errno.EIO, "gone")
+
+    ours = terminal.Terminal(-1, 0, (80, 24))
+    monkeypatch.setattr(os, "write", gone)
+    assert ours.write(b"x") == 0 and ours.over
+
+
+def test_a_terminal_that_is_full():
+    master, slave = os.openpty()
+    os.set_blocking(master, False)
+    ours = terminal.Terminal(master, 0, (80, 24))
+    raw = terminal.termios.tcgetattr(slave)
+    raw[3] = 0
+    terminal.termios.tcsetattr(slave, terminal.termios.TCSANOW, raw)
+    assert any(ours.write(b"x" * 4096) == 0 for _ in range(1000)) and not ours.over
+    os.close(slave)
+    ours.close()
+
+
+# --- the processes ----------------------------------------------------------------------
+
+
+def test_only_ours_and_not_those_that_were_there():
+    before = subprocess.Popen(["sleep", "60"])
+    spare = processes.children()
+    assert before.pid in spare
+    mine = subprocess.Popen(["sleep", "60"])
+    dead = subprocess.Popen(["true"])
+    wait_for(lambda: not is_alive(dead.pid))
+    try:
+        assert processes.end_all(spare) == 2  # the dead one too
+        wait_for(lambda: processes.end_all(spare) == 0)
+        assert not is_alive(mine.pid) and is_alive(before.pid)
+        assert processes.has_ended(dead.pid)  # taken away already
+        assert not processes.has_ended(before.pid)
+    finally:
+        before.kill()
+        before.wait()
+        for child in (mine, dead):
+            child.returncode = 0
+
+
+def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
+    """`table`: each process, its parent, its group."""
+    me = os.getpid()
+    table = {
+        1: (0, 1),
+        me: (1, 50),
+        51: (me, 50),  # in our own group still
+        52: (51, 52),
+        53: (52, 52),
+        60: (me, 60),  # spare, and what is under it
+        61: (60, 61),
+        70: (me, 70),  # in the group of somebody else
+        71: (1, 70),
+        80: (me, -1),  # about to be nothing
+        81: (me, 0),
+    }
+    monkeypatch.setattr(processes, "_table", lambda: table)
+    below, groups = processes._below({60})
+    assert below == {51, 52, 53, 70, 80, 81} and groups == {52}
+
+
+def test_a_program_that_starts_others_without_end(monkeypatch):
+    """The looks have a limit; what was found by then is killed all the same."""
+    looks, signals = [], []
+
+    def below(spare):
+        looks.append(100 + len(looks))
+        return set(looks), {looks[0]}
+
+    monkeypatch.setattr(processes, "_below", below)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    assert processes.end_all(()) == 1
+    killed = {pid for pid, number in signals if number == signal.SIGKILL}
+    assert killed == {*looks, -100} and len(looks) == processes.STOP_ROUNDS
+
+
+CHAIN = """
+import os, time
+os.setsid()
+until = time.monotonic() + 30
+while time.monotonic() < until:
+    if os.fork():
+        os._exit(0)
+    %s
+"""
+
+
+@pytest.mark.parametrize("more", ["pass", "os.setpgid(0, 0)", "os.setsid()"])
+def test_a_program_that_starts_another_and_ends_again_and_again(more, tmp_path):
+    """Nobody ever finds it alive: each look comes too late."""
+    kernel.keep_descendants()
+    proof = tmp_path / "beats"
+    beat = f"open({str(proof)!r}, 'a').write('x')"
+    child = subprocess.Popen([sys.executable, "-c", CHAIN % f"{more}; {beat}"])
+    child.returncode = 0
+    wait_for(lambda: proof.exists() and proof.stat().st_size > 20)
+    wait_for(lambda: processes.end_all(()) == 0)
+    size = proof.stat().st_size
+    time.sleep(0.2)
+    assert proof.stat().st_size == size
+
+
+def test_a_program_whose_first_thread_ended():
+    """The kernel shows it as dead, and it runs."""
+    code = (
+        "import ctypes, threading, time;"
+        "threading.Thread(target=time.sleep, args=(60,)).start();"
+        "ctypes.CDLL(None).pthread_exit(None)"
+    )
+    child = subprocess.Popen([sys.executable, "-c", code])
+    wait_for(lambda: not is_alive(child.pid))
+    assert not processes.has_ended(child.pid)
+    wait_for(lambda: processes.end_all(()) == 0)
+    child.returncode = 0
+    assert not os.path.exists(f"/proc/{child.pid}")
+
+
+def test_a_process_that_ends_while_we_look(monkeypatch):
+    processes._signal(2**22 + 1, signal.SIGKILL)  # no such number
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path: [*real(path), "4194305"])
+    assert 4194305 not in processes._table()
+
+
+# --- the way back -------------------------------------------------------------------------
+
+
+def test_the_way_back(fake):
+    back = wayback.WayBack(fake.machine, SESSION)
+    assert back.accept() is None
+    name = f"run/sessions/{SESSION}.sock"
+    assert os.stat(fake.path("run/sessions")).st_mode & 0o7777 == 0o750
+    assert os.stat(fake.path(name)).st_mode & 0o7777 == 0o660
+    assert wayback.is_open(fake.machine, SESSION)
+    assert not wayback.is_open(fake.machine, SESSION[:-1] + "0")
+    assert back.accept() is None  # who asks is not taken for the agent
+    with pytest.raises(Unusable, match="open already"):
+        wayback.WayBack(fake.machine, SESSION)
+    back.leave()
+    assert os.listdir(fake.path("run/sessions")) == []
+    assert not wayback.is_open(fake.machine, SESSION)
+
+
+def test_a_socket_that_a_killed_session_left(fake):
+    back = wayback.WayBack(fake.machine, SESSION)
+    back._listener.close()
+    assert not wayback.is_open(fake.machine, SESSION)
+    again = wayback.WayBack(fake.machine, SESSION)
+    assert wayback.is_open(fake.machine, SESSION)
+    again.leave()
+
+
+def test_a_way_back_answers_until_its_name_is_ours_to_remove(fake):
+    """Another one that finds it closed takes the name: we would remove it then."""
+    back = wayback.WayBack(fake.machine, SESSION)
+    held = os.open(fake.path("run/sessions"), os.O_RDONLY)
+    wayback.fcntl.flock(held, wayback.fcntl.LOCK_EX)
+    leaves = threading.Thread(target=back.leave)
+    leaves.start()
+    time.sleep(0.1)
+    assert leaves.is_alive() and wayback._answers(held, f"{SESSION}.sock")
+    wayback.fcntl.flock(held, wayback.fcntl.LOCK_UN)
+    leaves.join(20)
+    assert os.listdir(held) == []
+    os.close(held)
+
+
+def test_a_way_back_that_cannot_be_made(fake, monkeypatch):
+    monkeypatch.setattr(wayback, "WAIT_EACH", 0.0)
+    os.mkdir(fake.path("run/sessions"), 0o750)
+    held = os.open(fake.path("run/sessions"), os.O_RDONLY)
+    wayback.fcntl.flock(held, wayback.fcntl.LOCK_EX)
+    with pytest.raises(Unusable, match="stays locked by another process"):
+        wayback.is_open(fake.machine, SESSION)
+    os.close(held)
+    os.chmod(fake.path("run/sessions"), 0o770)
+    with pytest.raises(Unusable, match="can be written by others"):
+        wayback.is_open(fake.machine, SESSION)
+    os.rmdir(fake.path("run/sessions"))
+    monkeypatch.setattr(os, "mkdir", lambda *_, **__: None)
+    with pytest.raises(Unusable, match="sessions is not there any more"):
+        wayback.is_open(fake.machine, SESSION)
+    os.rmdir(fake.path("run"))
+    with pytest.raises(Unusable, match="run is not there"):
+        wayback.is_open(fake.machine, SESSION)
+
+
+def test_a_way_back_whose_directory_is_gone_at_the_end(fake):
+    back = wayback.WayBack(fake.machine, SESSION)
+    os.unlink(fake.path(f"run/sessions/{SESSION}.sock"))
+    os.rmdir(fake.path("run/sessions"))
+    os.rmdir(fake.path("run"))
+    back.leave()
+    assert back.fileno() == -1
+
+
+def test_a_way_back_when_the_account_is_gone_at_the_end(fake):
+    back = wayback.WayBack(fake.machine, SESSION)
+    del fake.accounts["fivenines"]
+    back.leave()
+    assert back.fileno() == -1
+
+
+def test_the_newest_of_two_that_came_together(fake):
+    back = wayback.WayBack(fake.machine, SESSION)
+    directory = os.open(fake.path("run/sessions"), os.O_RDONLY)
+    first, second = socket.socket(socket.AF_UNIX), socket.socket(socket.AF_UNIX)
+    for one in (first, second):
+        one.connect(f"/proc/self/fd/{directory}/{SESSION}.sock")
+    came = back.accept()
+    came.sendall(b"x")
+    assert second.recv(1) == b"x" and first.recv(1) == b""
+    for one in (came, first, second):
+        one.close()
+    os.close(directory)
+    back.leave()

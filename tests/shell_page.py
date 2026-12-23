@@ -30,7 +30,8 @@ def open_session(now=0.0, max_minutes=60, idle_minutes=15):
 class Page:
     """Seals frames, keeps them until they are acknowledged, reads the machine's."""
 
-    def __init__(self):
+    def __init__(self, keys=KEYS):
+        self.keys = keys
         self.made = 0
         self.kept = {}
         self.held = 0
@@ -44,7 +45,7 @@ class Page:
         """The message of a new frame, kept too."""
         self.made += 1
         text = reference.plaintext(KIND[kind], body)
-        self.kept[self.made] = reference.frame(KEYS["page"], self.made, text)
+        self.kept[self.made] = reference.frame(self.keys["page"], self.made, text)
         return self.kept[self.made]
 
     def ack(self):
@@ -71,7 +72,7 @@ class Page:
         assert number == self.held + 1 and self.closed is None
         self.held = number
         kind, body = reference.open_frame(
-            KEYS["machine"], number, "machine", message[9:]
+            self.keys["machine"], number, "machine", message[9:]
         )
         if kind == "output":
             self.shown += body
