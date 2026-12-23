@@ -1237,24 +1237,40 @@ else
   # does at a terminal; and without a tty, which CentOS 7 requires by default.
   printf 'testuser ALL=(ALL) NOPASSWD: ALL\nDefaults:testuser !requiretty\n' >> /etc/sudoers
   printf '{"sha256:ci":true}' > "$SYSTEM_CONFIG_DIR/image_inventory_done"
-  printf 'API_URL=api.example.invalid\n' > "$SYSTEM_CONFIG_DIR/.env"
   # In test mode the release's uninstaller is taken from here, like the tarball.
   cp "${SCRIPTS_DIR}/fivenines_uninstall.sh" /tmp/fivenines_uninstall.sh
   chmod 644 /tmp/fivenines_uninstall.sh
   make_tarball
   chmod 644 "$TARBALL_PATH" 2>/dev/null || true
-  if timeout 120 su -s /bin/sh testuser -c "
-    export FIVENINES_TEST_MODE=1
-    export FIVENINES_AGENT_SHA256='${FIVENINES_AGENT_SHA256}'
-    export FIVENINES_INSTALL_DIR='${USER_INSTALL_DIR}'
-    export FIVENINES_CONFIG_DIR='${USER_CONFIG_DIR}'
-    sh '${SCRIPTS_DIR}/fivenines_setup_user.sh' --from-system
-  " > "${OUTPUT_DIR}/move_to_user_output" 2>&1 \
+  move_to_user() {
+    timeout 120 su -s /bin/sh testuser -c "
+      export FIVENINES_TEST_MODE=1
+      export FIVENINES_AGENT_SHA256='${FIVENINES_AGENT_SHA256}'
+      export FIVENINES_INSTALL_DIR='${USER_INSTALL_DIR}'
+      export FIVENINES_CONFIG_DIR='${USER_CONFIG_DIR}'
+      sh '${SCRIPTS_DIR}/fivenines_setup_user.sh' --from-system
+    " > "${OUTPUT_DIR}/$1" 2>&1
+  }
+  # Another server, named by hand: the move does not guess, and never takes
+  # its token to fivenines.io. Then our own, which is no other server.
+  printf 'API_URL=api.example.invalid\n' > "$SYSTEM_CONFIG_DIR/.env"
+  if ! move_to_user move_refused_output \
+    && grep -q 'name it, with --server' "${OUTPUT_DIR}/move_refused_output" \
+    && [ "$(cat "$SYSTEM_CONFIG_DIR/TOKEN" 2>/dev/null)" = "$MOVE_TOKEN" ] \
+    && [ ! -e "$USER_CONFIG_DIR" ] && [ ! -e "$USER_INSTALL_DIR" ]; then
+    record_result "system-to-user-other-server" "PASS" "refused, nothing changed"
+  else
+    record_result "system-to-user-other-server" "FAIL" "see the output below"
+    cat "${OUTPUT_DIR}/move_refused_output" 2>/dev/null || true
+    ls -la "$SYSTEM_CONFIG_DIR" "$USER_CONFIG_DIR" "$USER_INSTALL_DIR" 2>&1 || true
+  fi
+  printf 'API_URL=api.fivenines.io\n' > "$SYSTEM_CONFIG_DIR/.env"
+  if move_to_user move_to_user_output \
     && [ "$(cat "$USER_CONFIG_DIR/TOKEN" 2>/dev/null)" = "$MOVE_TOKEN" ] \
     && [ "$(cat "$USER_CONFIG_DIR/MACHINE_ID" 2>/dev/null)" = "$MOVE_MACHINE_ID" ] \
     && [ "$(cat "$USER_CONFIG_DIR/journal_units.allow" 2>/dev/null)" = "nginx" ] \
     && [ ! -e "$USER_CONFIG_DIR/image_inventory_done" ] && [ ! -e "$USER_CONFIG_DIR/.env" ] \
-    && [ "$(cat "$USER_CONFIG_DIR/.env.system" 2>/dev/null)" = "API_URL=api.example.invalid" ] \
+    && [ "$(cat "$USER_CONFIG_DIR/.env.system" 2>/dev/null)" = "API_URL=api.fivenines.io" ] \
     && [ "$(stat -c '%U %a' "$USER_CONFIG_DIR/TOKEN" 2>/dev/null)" = "testuser 600" ] \
     && [ -x "$USER_INSTALL_DIR/start.sh" ] \
     && [ ! -e "$SYSTEM_CONFIG_DIR" ] && ! id fivenines > /dev/null 2>&1 \

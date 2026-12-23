@@ -55,7 +55,8 @@ same_words() {
     sed -E -e 's/20[0-9-]{8}[T ][0-9:]{8}(Z|)/TIME/g' -e 's/PID:? [0-9]+/PID N/g' \
         -e 's/tmp\.[A-Za-z0-9]+/tmp.X/g' -e 's/-[0-9a-f]{12}(\/|$)/-SHA\1/g' \
         -e 's/(gz|uninstall\.sh) \(sha256 [0-9a-f]{64}/\1 (sha256 DIGEST/' \
-        -e 's/fivenines-state\.[A-Za-z0-9]+/fivenines-state.X/g' "$1" 2> /dev/null
+        -e 's/fivenines-state\.[A-Za-z0-9]+/fivenines-state.X/g' "$1" 2> /dev/null \
+        | case "$1" in *.out) sed -E 's/^[0-9]+(\)|)$/N\1/' ;; *) cat ;; esac
 }
 
 if [ "$MODE" = "same" ]; then
@@ -98,6 +99,7 @@ fail() {
     if [ -f "$LAB/out/$STEP.out" ]; then
         tail -n 40 "$LAB/out/$STEP.out" | sed 's/^/    | /'
         sed 's/^/    > /' "$LAB/out/$STEP.req"
+        sed 's/^/    = /' "$LAB/starts/log" 2> /dev/null
     fi
 }
 
@@ -287,23 +289,40 @@ echo "systemctl \$*" >> "$LAB/systemctl.log"
 stop() {
     [ ! -f "$LAB/no-stop" ] || exit 1
     if [ -f "$LAB/supervisor" ]; then
-        kill "\$(cat "$LAB/supervisor")" 2> /dev/null
+        # KILL: the updater starts the agent with TERM ignored.
+        kill -9 "\$(cat "$LAB/supervisor")" 2> /dev/null
         rm -f "$LAB/supervisor"
     fi
     "$LAB/bin/lab-stop" "$R/opt/fivenines"
+    # What the agent had started ends with it, as systemd has it.
+    if [ -z "$R" ] && id fivenines > /dev/null 2>&1; then
+        for process in /proc/[0-9]*; do
+            [ "\$(stat -c %U "\$process" 2> /dev/null)" != fivenines ] || kill -9 "\${process#/proc/}" 2> /dev/null
+        done
+    fi
     sleep 0.3
 }
 case "\$*" in
     "stop fivenines-agent" | "stop fivenines-agent.service" | "disable --now fivenines-agent.service") stop ;;
     "start fivenines-agent" | "restart fivenines-agent" | "start fivenines-agent.service" | "restart fivenines-agent.service")
         stop
+        starts=\$(cat "$LAB/starts/log" 2> /dev/null | wc -l)
         (
+            # Started through sudo, whose terminal closes as it ends.
+            trap '' HUP
             while :; do
                 su -s /bin/sh -c "exec $R/opt/fivenines/fivenines_agent" fivenines
                 sleep 0.5
             done
         ) < /dev/null > /dev/null 2>&1 &
         echo "\$!" > "$LAB/supervisor"
+        # It returns once the agent has said what it started with, or did
+        # not in two seconds: a later step never reads this start.
+        n=0
+        while [ "\$n" -lt 20 ] && [ "\$(cat "$LAB/starts/log" 2> /dev/null | wc -l)" -le "\$starts" ]; do
+            sleep 0.1
+            n=\$((n + 1))
+        done
         ;;
     "is-active"*) [ -f "$LAB/supervisor" ] ;;
     "show -p ActiveState"*) if [ -f "$LAB/supervisor" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
@@ -435,7 +454,8 @@ if [ -z "$R" ]; then
         echo "Defaults secure_path=\"$LAB/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\""
     } > /etc/sudoers.d/lab
     chmod 440 /etc/sudoers.d/lab
-    for name in $HOSTED_NAMES "$OWN_NAME"; do
+    # This machine's own name too: sudo looks it up.
+    for name in $HOSTED_NAMES "$OWN_NAME" "$(uname -n)"; do
         grep -q " $name\$" /etc/hosts || echo "127.0.0.1 $name" >> /etc/hosts
     done
     echo "nameserver 127.0.0.1" > /etc/resolv.conf
@@ -506,7 +526,7 @@ user_step() {
     else
         # shellcheck disable=SC2016 # expanded by the user's shell
         step "$us_name" su -s /bin/sh -c 'HOME="$1"; PATH="$2"; export HOME PATH; shift 2; exec sh "$@"' \
-            alice sh "$USER_HOME" "$PATH" "$@"
+            -- alice sh "$USER_HOME" "$PATH" "$@"
     fi
 }
 
@@ -722,15 +742,19 @@ check() {
 said() {
     grep -qF -- "$1" "$LAB/out/$STEP.out"
 }
+# What the step asked, but for lookups of your server's own name: Fedora's
+# curl asks DNS for its HTTPS record even with the name in /etc/hosts.
+asked() {
+    grep -vx "DNS $OWN_NAME" "$LAB/out/$STEP.req"
+}
 # Every request of the step went to your server: at least $1 of them, no
-# lookup and no ping of anything.
+# lookup of another name and no ping of anything.
 only_own() {
-    ! grep -v "^GET $OWN_NAME /" "$LAB/out/$STEP.req" | grep -q . \
-        && [ "$(wc -l < "$LAB/out/$STEP.req")" -ge "$1" ]
+    ! asked | grep -qv "^GET $OWN_NAME /" && [ "$(asked | wc -l)" -ge "$1" ]
 }
 # No request at all: at most connections the client gave up at once.
 told_nothing() {
-    ! grep -v '^TLS refused' "$LAB/out/$STEP.req" | grep -q .
+    ! asked | grep -qv '^TLS refused'
 }
 # Every agent that started did so with $1 as its token and your server in
 # its .env, and could read the authority's file.
@@ -772,7 +796,7 @@ if [ "$DOWNLOADER" != busybox ]; then
     # (BusyBox's wget follows a redirect, and has no option against it.)
     echo "$OWN_NAME" > "$LAB/moved"
     step moved sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
-    check "a page behind a redirect is no answer, and is not followed" "[ $RC -ne 0 ] && said '/up does not answer' && only_own 1 && [ \"\$(wc -l < '$LAB/out/moved.req')\" = 1 ] && no_start && nothing_there"
+    check "a page behind a redirect is no answer, and is not followed" "[ $RC -ne 0 ] && said '/up does not answer' && only_own 1 && [ \"\$(asked | wc -l)\" = 1 ] && no_start && nothing_there"
     rm -f "$LAB/moved"
 fi
 step agent-url env FIVENINES_AGENT_URL=https://github.com/moved sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
@@ -851,7 +875,8 @@ sed -i 's|^server=.*|server=not an address|' "$RECORD"
 rm -f "$R/var/lib/fivenines-updater/backoff"
 step broken-update sh "$(script fivenines_update.sh)"
 check "a record that cannot be read: an update stops, nobody is asked" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.32.0"
-step broken-updater sh "$UPDATER" --update-now 1.31.0
+# 1.31.0 is still on the disk, and needs nobody.
+step broken-updater sh "$UPDATER" --update-now 1.33.0
 check "the updater too" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.32.0"
 cp -p "$LAB/record" "$RECORD"
 

@@ -839,7 +839,9 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
 - The certificate is always checked; there is no setting to turn that off.
 - Written by hand on a host installed without `--server`, they change where the
   agent reports and nothing else: its updates still come from fivenines.io, and
-  UNRAID, which rebuilds `/etc` at every boot, forgets them.
+  UNRAID, which rebuilds `/etc` at every boot, forgets them. A move
+  (`--from-system`, `--from-user`) stops on such a host and asks for `--server`,
+  rather than take that server's token to fivenines.io.
 
 Restart the agent after a change of either line, of the file, or of the system's
 list. With a value it cannot use, the agent sends nothing, writes one line that

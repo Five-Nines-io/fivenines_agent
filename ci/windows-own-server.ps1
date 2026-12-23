@@ -275,6 +275,69 @@ $request.Timeout = 10000
 try { $answer = $request.GetResponse(); "answered $([int]$answer.StatusCode)"; exit 0 } catch { "$($_.Exception.GetBaseException().Message)"; exit 1 }
 '@)
 
+# What the installer's check says of your server's certificate when the
+# ordinary check of the account running it found nothing wrong: 0 accepted,
+# 1 refused. In a new process too.
+$judge = Join-Path $Lab "judge.ps1"
+[System.IO.File]::WriteAllText($judge, (Get-Fn "fivenines_setup.ps1" "Initialize-ServerCheckType") + @"
+
+`$ErrorActionPreference = "Stop"
+Initialize-ServerCheckType
+`$certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new("$Lab\own.crt")
+`$chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+`$chain.ChainPolicy.RevocationMode = "NoCheck"
+[void]`$chain.ChainPolicy.ExtraStore.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new("$Lab\own-ca.crt"))
+[void]`$chain.Build(`$certificate)
+`$with = [object[]]@(`$certificate.PSObject.BaseObject, `$chain.PSObject.BaseObject, [System.Net.Security.SslPolicyErrors]::None)
+`$said = [FiveninesServerCheck].GetMethod("Judge", [System.Reflection.BindingFlags]"NonPublic, Static").Invoke(`$null, `$with)
+"judged: `$said"
+if (`$null -eq `$said) { exit 0 } elseif (`$said -like "chain: *") { exit 1 } else { exit 2 }
+"@)
+
+# Trusts your authority for this user alone. Windows takes a user's own root
+# only from somebody who answers Yes to its question at the screen, and
+# drops one written to the registry: this answers it.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+    public static class TrustQuestion {
+        delegate bool Visit(IntPtr window, IntPtr context);
+        [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr context);
+        [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+        public static int AnswerYes() {
+            int answered = 0;
+            EnumWindows(delegate(IntPtr window, IntPtr context) {
+                StringBuilder name = new StringBuilder(64);
+                GetClassName(window, name, name.Capacity);
+                IntPtr yes = GetDlgItem(window, 6);
+                if (name.ToString() == "#32770" && yes != IntPtr.Zero && PostMessage(window, 0x0111, new IntPtr(6), yes)) { answered++; }
+                return true;
+            }, IntPtr.Zero);
+            return answered;
+        }
+    }
+"@
+function Add-UserRoot([string]$file) {
+    $adder = Join-Path $Lab "add-root.ps1"
+    [System.IO.File]::WriteAllText($adder, @"
+`$store = [System.Security.Cryptography.X509Certificates.X509Store]::new("Root", "CurrentUser")
+`$store.Open("ReadWrite")
+`$store.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new("$file"))
+"@)
+    $adding = Start-Process -FilePath powershell.exe -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$adder`"") -PassThru -NoNewWindow
+    $answered = 0
+    for ($i = 0; $i -lt 60 -and -not $adding.HasExited; $i++) {
+        Start-Sleep -Milliseconds 500
+        $answered += [TrustQuestion]::AnswerYes()
+    }
+    if (-not $adding.HasExited) { Stop-Process -Id $adding.Id -Force }
+    Write-Host "  the question was answered $answered time(s)"
+}
+
 try {
     $named = "", "127.0.0.1 $Own other.example.test" + (-join ("releases.fivenines.io", "github.com", "objects.githubusercontent.com", "api.fivenines.io", "ip.fivenines.io", "fivenines.io" | ForEach-Object { " $_" })), ""
     [System.IO.File]::AppendAllText($hosts, ($named -join "`r`n"))
@@ -307,21 +370,25 @@ try {
     Assert "it says where the authority goes" (Test-Said "Cert:\LocalMachine\Root")
     Assert "nothing is asked, nothing changed" (@(Get-Asked | Where-Object { $_ -notlike "TLS refused by the client: $Own" }).Count -eq 0 -and (Test-NothingThere))
 
-    # Trusted by the administrator alone: the registry entry the certificate
-    # manager would write, whose own way in asks somebody at a screen.
+    # What an administrator whose own store holds the authority meets: the
+    # ordinary check passes, the machine's stores do not know it.
+    Assert "refused too when this account's own check passes" ((Invoke-Script $judge) -eq 1)
+
     Start-Step "an authority only this user trusts"
+    Add-UserRoot "$Lab\own-ca.crt"
+    if ((Invoke-Script $ordinary @("$OwnUrl/up")) -eq 0) {
+        Start-Step "an authority only this user trusts, for the installer"
+        Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+        Assert "it says where the authority goes" (Test-Said "Cert:\LocalMachine\Root")
+        Assert "nothing is asked, nothing changed" (@(Get-Asked | Where-Object { $_ -notlike "TLS refused by the client: $Own" }).Count -eq 0 -and (Test-NothingThere))
+    } else {
+        # The check above holds the rule; this one needs a screen.
+        Write-Host "::warning::NOT PLAYED: Windows took no root certificate for this user alone"
+    }
+    Remove-Item -LiteralPath $userRoot -Recurse -ErrorAction SilentlyContinue
+
     Import-Certificate -FilePath "$Lab\own-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-    $blob = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\$thumbprint").Blob
-    Remove-Item -LiteralPath $machineRoot
-    New-Item -Path $userRoot -Force | Out-Null
-    New-ItemProperty -LiteralPath $userRoot -Name Blob -PropertyType Binary -Value $blob | Out-Null
-    Assert "this user's own requests are answered" ((Invoke-Script $ordinary @("$OwnUrl/up")) -eq 0)
-    Start-Step "an authority only this user trusts, for the installer"
-    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
-    Assert "it says where the authority goes" (Test-Said "Cert:\LocalMachine\Root")
-    Assert "nothing is asked, nothing changed" (@(Get-Asked | Where-Object { $_ -notlike "TLS refused by the client: $Own" }).Count -eq 0 -and (Test-NothingThere))
-    Remove-Item -LiteralPath $userRoot -Recurse
-    Import-Certificate -FilePath "$Lab\own-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+    Assert "in the machine's store, it is accepted" ((Invoke-Script $judge) -eq 0)
 
     Start-Step "another server's certificate"
     Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "other.example.test")) -eq 1)
