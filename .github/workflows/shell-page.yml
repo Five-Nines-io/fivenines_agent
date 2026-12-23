@@ -1,0 +1,59 @@
+name: Shell page
+
+# The page of shell.fivenines.io (shell-page/): its build, its headers, and the proof
+# that a hostile terminal stays in its frame, in the three browser engines.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'shell-page/**'
+      - .github/workflows/shell-page.yml
+  pull_request:
+    paths:
+      - 'shell-page/**'
+      - .github/workflows/shell-page.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser:
+          - chromium
+          - firefox
+          - webkit
+    defaults:
+      run:
+        working-directory: shell-page
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # From package-lock.json alone, each package checked against its digest, none of
+      # their scripts run.
+      - name: Install the two packages
+        run: npm ci --ignore-scripts
+
+      - name: Install the browser
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: npm run browsers -- --with-deps "$BROWSER"
+
+      - name: Build and test
+        env:
+          SHELL_PAGE_BROWSERS: ${{ matrix.browser }}
+        run: npm test
