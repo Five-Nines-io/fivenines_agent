@@ -2,6 +2,7 @@
 connections that drop, and the ends."""
 
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -21,6 +22,7 @@ from fivenines_agent.shell import (
     running,
     terminal,
 )
+from fivenines_agent.shell.link import Link
 from fivenines_agent.shell.places import Places
 from fivenines_agent.shell.transport import WINDOW
 from tests import remote_shell_reference as reference
@@ -203,6 +205,8 @@ def stalled(fake, agent):
     many = b"stty -echo; yes 1234567 | head -n 200000; echo $((60 + 6))\n"
     agent.type("typed", many)
     agent.until(lambda: len(agent.page.shown) > WINDOW - 40_000)
+    while agent.waiting or select.select([agent.here], [], [], 0.3)[0]:
+        agent.step()  # up to the last that the window lets through
     agent.later = lambda seconds: moved.__setitem__(0, seconds)
     return agent
 
@@ -235,6 +239,33 @@ def test_what_is_typed_into_a_stall_never_runs_after_180_seconds(tmp_path, stall
     assert len(stalled.page.shown) < WINDOW + 40_000
 
 
+def test_the_time_of_a_message_is_read_after_the_message(agent, fake, monkeypatch):
+    """A read that took long never makes a message look older than it is."""
+    times, heard, receive = [], [], relayed.Relayed.receive
+    clock = agent.program._clock  # which the session keeps from its start
+
+    def told():
+        times.append("clock")
+        return clock()
+
+    def hears(self):
+        times.append("heard")
+        return read(self)
+
+    def receives(self, now, message):
+        heard.append(times[-1])
+        return receive(self, now, message)
+
+    agent.program._clock = told
+    agent.open()
+    read = Link.heard
+    monkeypatch.setattr(Link, "heard", hears)
+    monkeypatch.setattr(relayed.Relayed, "receive", receives)
+    agent.type("typed", b"exit\n")
+    agent.end()
+    assert heard and set(heard) == {"clock"}
+
+
 def test_what_is_typed_is_never_late_because_we_were_slow(stalled, monkeypatch):
     """The time counts when it is written, not when the loop woke up."""
     receive, write, written = relayed.Relayed.receive, terminal.Terminal.write, []
@@ -244,16 +275,13 @@ def test_what_is_typed_is_never_late_because_we_were_slow(stalled, monkeypatch):
         return write(self, data)
 
     monkeypatch.setattr(terminal.Terminal, "write", writes)
-    stalled.type("typed", b"exit\n")
-    stalled.type("stay")
 
     def slow(self, now, message):
         receive(self, now, message)
-        if message[0] == reference.ACK:
-            stalled.later(180.5)
+        stalled.later(180.5)
 
     monkeypatch.setattr(relayed.Relayed, "receive", slow)
-    stalled.send(stalled.page.ack())
+    stalled.type("typed", b"exit\n")
     stalled.until(lambda: stalled.page.closed)
     stalled.send(stalled.page.ack())
     stalled.end()

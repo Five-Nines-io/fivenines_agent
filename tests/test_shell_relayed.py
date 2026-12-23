@@ -175,6 +175,21 @@ def test_a_recording_that_nobody_takes_is_given_up_after_ten_minutes():
     assert said.count(local.dial(RECORDING)) == 1  # nobody answered it
 
 
+def test_an_agent_that_takes_nothing_does_not_keep_the_session():
+    both = Relay().begin()
+    both.session.output(1.0, b"x")
+    both.relayed.receive(1.0, lost(RECORDING, 1000))
+    now, ended = 1.0, []
+    while not both.relayed.over:
+        if local.hang_up(MACHINE, 1000, "ended") in both.tick(now):
+            ended.append(now)
+        elif both.session.page_over and not ended:
+            assert both.session.to_page  # its last words, which nobody takes
+        now = both.relayed.next_time()
+    # 180 seconds for the page to say that it has them, then ten more.
+    assert ended == [191.0]
+
+
 def test_a_second_term_does_not_give_more_time():
     both = Relay().begin()
     both.relayed.stop(1.0, 7)

@@ -87,7 +87,8 @@ class Running:
             while not (self._relayed.over and self._clean):
                 self._wait()
                 self._come_back(self._clock())
-                self._hear(self._clock(), self.link.heard() if self.link else [])
+                messages = self.link.heard() if self.link else []
+                self._hear(self._clock(), messages)
                 self._look(self._wake.told_to_stop())
             self._say_what_is_kept()
         finally:

@@ -15,6 +15,7 @@ ENDED_BY_SERVER = 10
 
 NEVER = float("inf")
 DIAL_EVERY = 1.0  # each connection that comes back is written in the recording
+WORDS_LIMIT = 10.0  # for the agent to take what is left for a page that is over
 STOP_LIMIT = 10.0  # for the end of the recording to leave, after a TERM
 
 ENDED, ENDED_BY_US, NOT_WRITTEN, NEVER_CAME = 1000, 4003, 4004, 4005
@@ -48,7 +49,7 @@ class Relayed:
     def __init__(self, session: Session, say: Callable[[str], None], now: float):
         self._session = session
         self._say = say
-        self._leave_at = NEVER
+        self._leave_at = self._words_until = NEVER
         # The request came on the first one, which is up then.
         self._machine = _Side(True, NEVER)
         self._recording = _Side(False, now)
@@ -64,7 +65,8 @@ class Relayed:
         session = self._session
         until = NEVER if self._recording.done else session.store_until
         dials = [side.dial_at for side in self._sides.values()]
-        return min(session.next_time(), until, self._leave_at, *dials)
+        words = NEVER if self._machine.done else self._words_until
+        return min(session.next_time(), until, self._leave_at, words, *dials)
 
     # --- what the agent says ----------------------------------------------------
 
@@ -166,9 +168,12 @@ class Relayed:
     def tick(self, now: float) -> None:
         session = self._session
         session.tick(now)
-        # The last words leave before the end of their connection.
-        if session.page_over and not session.to_page:
-            self._hang_up(MACHINE, "ended")
+        # The last words leave before the end of their connection, unless the agent
+        # takes nothing any more.
+        if session.page_over:
+            self._words_until = min(self._words_until, now + WORDS_LIMIT)
+            if not session.to_page or now >= self._words_until:
+                self._hang_up(MACHINE, "ended")
         if session.store_over:
             self._hang_up(RECORDING, "broken")
         elif session.reason is not None:

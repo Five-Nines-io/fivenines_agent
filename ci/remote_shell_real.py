@@ -143,7 +143,7 @@ def instances():
 def leaves_nothing(what):
     try:
         wait_for(lambda: not instances(), 15)
-    except AssertionError:
+    except TimeoutError:
         pass
     check(f"{what}: no unit is left", not instances(), instances())
     mine = said("pgrep", "-u", ACCOUNT)
