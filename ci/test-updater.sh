@@ -21,8 +21,37 @@
 # each switch and rollback rewrites with the agent stopped (#410).
 set -u
 
-SRC=$(cd "$(dirname "$0")/.." && pwd)
-FAKE_BIN="${1:?usage: test-updater.sh FAKE_AGENT_BINARY}"
+# With 1 or 2 after the binary, that half of the sections alone: CI runs the
+# two side by side, each in a container of its own. A line above a title says
+# which half runs the section, and the release it finds running if it needs one:
+# `half 2 1.45.4`. To move the section, change its 1 or 2. A title without such a
+# line needs what the section above left, and is always in the same half as it.
+# `test-updater.sh titles [1|2]` prints the titles of a half, or all.
+FAKE_BIN="${1:?usage: test-updater.sh FAKE_AGENT_BINARY|titles [1|2]}"
+HALF="${2:-all}"
+case "$HALF" in
+    all | 1 | 2) ;;
+    *) echo "no such half: $HALF"; exit 2 ;;
+esac
+# This script without the other half's sections. LEFT_OUT tells the section
+# after one of those that nothing prepared the release it needs.
+LEFT_OUT=0
+half_script() {
+    awk -v half="$HALF" '
+        /^half / {
+            skip = half != "all" && $2 != half
+            if (skip) print "LEFT_OUT=1"
+        }
+        /^echo ""$/ { skip = 0 }
+        !skip
+    ' "$0"
+}
+if [ "$FAKE_BIN" = titles ]; then
+    half_script | sed -n 's/^echo "=== \(.*\) ==="$/\1/p'
+    exit
+fi
+
+SRC=${SRC:-$(cd "$(dirname "$0")/.." && pwd)}
 SBX=/sbx
 PASS=0
 FAIL=0
@@ -49,15 +78,35 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 2
 fi
 
+if [ "$HALF" != all ]; then
+    half_file=$(mktemp) && half_script > "$half_file" || exit 1
+    export SRC
+    exec sh "$half_file" "$FAKE_BIN"
+fi
+
 # ---------------------------------------------------------------------------
 # Tools.
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-    dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+    timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+        || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+        || {
+            echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+            return 1
+        }
+    dnf install -y -q "$@"
+}
+
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+    timeout -k 10 60 apt-get "$@" || apt-get "$@"
 }
 
 if command -v apk > /dev/null 2>&1; then
@@ -65,7 +114,9 @@ if command -v apk > /dev/null 2>&1; then
     LIBC=alpine
 elif command -v apt-get > /dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    patient_apt update -qq > /dev/null \
+        && patient_apt install -y -qq --download-only openssl python3 wget procps > /dev/null \
+        && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
     dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
@@ -379,6 +430,42 @@ live_is() {
     [ "$(live_version)" = "$1" ] && [ "$(running_version)" = "$1" ]
 }
 
+# The titles under the marker number $1.
+titles_of() {
+    awk -v n="$1" '/^half / { seen++ } seen == n' "$0" | sed -n 's/^echo "=== \(.*\) ==="$/\1/p'
+}
+
+# half N [RELEASE|any]: the section below is in half N, and needs RELEASE
+# running, or any release. The section above leaves it so. Only when that one is
+# in the other half is it installed here, in a new sandbox; otherwise a release
+# that is not there is a failure of the section above, and the script stops.
+HALVES=0
+half() {
+    HALVES=$((HALVES + 1))
+    half_left_out=$LEFT_OUT
+    LEFT_OUT=0
+    case "${2:-}" in
+        "") return 0 ;;
+        any) [ -z "$(live_version)" ] || return 0 ;;
+        *) ! live_is "$2" || return 0 ;;
+    esac
+    half_title=$(titles_of "$HALVES" | head -n 1)
+    if [ "$half_left_out" = 0 ]; then
+        fail "'$(titles_of "$((HALVES - 1))" | tail -n 1)' left $(live_version) installed and $(running_version) running, '$half_title' needs $2: stopping here"
+        exit 1
+    fi
+    [ "$2" != any ] || set -- "$1" 1.30.0
+    echo "--- a new sandbox, with $2 running"
+    reset_sandbox
+    [ -f "$MIRROR/r2/v$2/$BIN.tar.gz" ] || make_release "$2" healthy
+    cp "$MIRROR/r2/v$2/$BIN.tar.gz" "$SBX/a.tar.gz"
+    run_updater --install-tarball "$SBX/a.tar.gz" --version "$2"
+    if ! live_is "$2"; then
+        fail "$2 could not be installed for '$half_title': stopping here"
+        exit 1
+    fi
+}
+
 # ---------------------------------------------------------------------------
 echo "=== releases ==="
 reset_sandbox
@@ -428,6 +515,7 @@ cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/r2/v1.31.1/$BIN.tar.gz"
 cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/gh/v1.31.1/$BIN.tar.gz"
 
 # ---------------------------------------------------------------------------
+half 1
 echo "=== first install ==="
 cp "$MIRROR/r2/v1.30.0/$BIN.tar.gz" "$SBX/a.tar.gz"
 run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.1
@@ -445,6 +533,7 @@ check "the release's unit was installed" "grep -q '# release 1.30.0' '$SBX/etc/s
 run_updater
 check "no request: a run changes nothing" "live_is 1.30.0"
 
+half 1 1.30.0
 echo "=== update A -> B ==="
 request 1.30.1
 run_updater
@@ -455,6 +544,7 @@ check "the release's updater units were installed" "[ -f '$SBX/etc/systemd/syste
 run_updater
 check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'refusing\|committed' '$SBX/last.log'"
 
+half 1 1.30.1
 echo "=== forced rollback: the API refuses every send ==="
 request 1.30.2
 run_updater
@@ -484,6 +574,7 @@ rm -f "$STATE/last"
 run_updater
 check "a failed version with no last record: failed_before is the record" "[ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
 
+half 1 1.30.1
 echo "=== refusals ==="
 for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
     "1.30.8 version_mismatch" "1.30.9 version_mismatch" "1.31.1 hash"; do
@@ -508,6 +599,7 @@ request 1.30.5
 run_updater
 check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
 
+half 1 1.30.1
 echo "=== kept unconfirmed ==="
 request 1.31.2
 run_updater
@@ -525,6 +617,7 @@ check "back to 1.31.2, from disk" "live_is 1.31.2 && [ \"\$(status_of last_versi
 mv "$MIRROR/hidden-r2" "$MIRROR/r2/v1.31.2"
 mv "$MIRROR/hidden-gh" "$MIRROR/gh/v1.31.2"
 
+half 1 1.31.2
 echo "=== below the high-water mark ==="
 request 1.29.0
 run_updater
@@ -533,6 +626,7 @@ request 1.31.0
 run_updater
 check "1.31.0, above every version here but below the mark: refused" "live_is 1.31.2 && [ \"\$(status_of last_reason)\" = below_high_water ]"
 
+half 1 1.31.2
 echo "=== a failed download ==="
 request 1.40.0
 run_updater
@@ -546,6 +640,7 @@ run_updater
 check "past its backoff, from the second mirror" "live_is 1.40.0 && [ \"\$(status_of last_result)\" = installed ]"
 check "at most three releases are kept" "[ \"\$(ls '$INSTALL/releases' | wc -l)\" -le 3 ]"
 
+half 1 1.40.0
 echo "=== hostile requests ==="
 for kind in fifo symlink hardlink rootowned big grammar; do
     rm -f "$CFG/update_request"
@@ -566,6 +661,7 @@ for kind in fifo symlink hardlink rootowned big grammar; do
     rm -f "$CFG/update_request" "$CFG/req2" /root/req
 done
 
+half 1 1.40.0
 echo "=== the local veto ==="
 printf 'enabled=0\n' > "$SBX/etc/fivenines_updater.conf"
 request 1.42.0
@@ -583,6 +679,7 @@ check "--update-now X installs X, even with automatic updates off" "live_is 1.42
 sh "$UPDATER" --enable > /dev/null 2>&1
 check "--enable writes enabled=1" "grep -qx 'enabled=1' '$SBX/etc/fivenines_updater.conf'"
 
+half 1 1.42.0
 echo "=== the setup lock ==="
 sleep 600 &
 HOLDER=$!
@@ -598,6 +695,7 @@ rm -f /run/fivenines_setup.lock
 run_updater
 check "once the installer is gone, the request is acted on" "live_is 1.43.0"
 
+half 1 1.43.0
 echo "=== a crash at each journal phase ==="
 : > "$SBX/crash_at_staged"
 request 1.44.0
@@ -654,6 +752,7 @@ check "crash at committed: the run died there" "grep -q '^phase=committed' '$STA
 run_updater
 check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.44.5
 echo "=== an installer over a switch never judged ==="
 : > "$SBX/crash_at_restarted"
 request 1.44.6
@@ -674,6 +773,7 @@ check "the run died at the installer's journal entry" "grep -q '^phase=staged' '
 run_updater
 check "the next run starts the agent the installer stopped" "live_is 1.44.6 && grep -q '^phase=closed' '$STATE/journal'"
 
+half 1 1.44.6
 echo "=== a release tree another account put there ==="
 # Releases before the updater gave /opt/fivenines to the agent account, which
 # could leave a tree at a release's future name.
@@ -687,6 +787,7 @@ request 1.45.0
 run_updater
 check "the tree is replaced by the one checked, never run" "live_is 1.45.0 && [ ! -e '$SBX/pwned' ] && [ -z \"\$(find '$pl' ! -user 0 -print | head -n 1)\" ]"
 
+half 1 1.45.0
 echo "=== a crash loop ==="
 # A wider window, and a service started again 1.5 s after it ended: a look
 # every second then meets each end.
@@ -700,6 +801,7 @@ make_updater
 rm -f "$SBX/restart_delay"
 check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
 
+half 1 1.45.0
 echo "=== a longer interval widens the window ==="
 # The window opens for the previous agent's interval (8 s here); the new one
 # reports a tick every 10 s, so its second tick comes only in the widened one.
@@ -707,11 +809,13 @@ request 1.45.2
 run_updater
 check "the window widens to the new interval: installed" "live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.45.2
 echo "=== a host collecting hourly ==="
 request 1.45.3
 run_updater
 check "one tick and its send judge a host whose window holds no second" "live_is 1.45.3 && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.45.3
 echo "=== a tarball an installer hands over without its version ==="
 # A pinned digest or a custom URL: the installer checked no manifest, so the
 # release record the installers compare is removed (#398's
@@ -738,6 +842,7 @@ run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a directory at the release record's name is left, nothing moved into it" "live_is 1.45.4 && [ -d '$INSTALL/release_version' ] && [ -z \"\$(ls -A '$INSTALL/release_version')\" ] && [ ! -e '$INSTALL/release_version.fivenines-new' ]"
 rmdir "$INSTALL/release_version"
 
+half 2 1.45.4
 echo "=== a release whose processes end before their first report (#499) ==="
 # A window of a minute, and a service started again 1.5 s after it ended: a
 # release that crashes at every start is rolled back within a few restarts,
@@ -858,6 +963,7 @@ early_none=$(openrc_main)
 check "OpenRC: a live process, one that ended, a stopped service" \
     "[ '$early_live|$early_ended|$early_none' = 'pid 0|pid 1| 0' ]"
 
+half 2 any
 echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
 # The node's configuration as pmxcfs serves it (.version beside it), read by
 # root only; the agent reads the copy the updater writes with the agent
@@ -926,6 +1032,7 @@ check "once given back, the next run closes it: failed (interrupted), 1.46.5 not
 rm -rf "$PVE"
 rm -f "$CFG/update_request"
 
+half 1
 echo "=== an install directory that is a link to another volume (#399) ==="
 # The kernel names the agent's binary by its resolved path, under the
 # volume, never under the link: the switch is judged all the same.
@@ -943,6 +1050,7 @@ check "linked install directory: 1.30.0 -> 1.30.1 installed" \
     "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ -L '$INSTALL' ] && [ -d '$SBX/vol/fivenines/releases' ]"
 rm -f "$CFG/update_request"
 
+half 1
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do
     reset_sandbox
@@ -962,6 +1070,7 @@ for owner in fivenines root; do
     check "the legacy tree ($owner's) is removed once committed" "[ ! -e '$INSTALL/$BIN' ]"
 done
 
+half 1
 echo "=== the single binary of the oldest releases ==="
 # The installer moved it aside (install_updater_files): no launcher, but
 # something to roll back to, so the switch is judged.
