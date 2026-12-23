@@ -321,7 +321,10 @@ def test_an_unreachable_then_a_reply_is_a_pass(network):
         lambda s, p: (
             [(0.001, "error", UNREACHABLE)]
             if s == 1
-            else [(0.001, "raise", OSError(113, "x")), (0.001, "reply", reply(p))]
+            else [
+                (0.001, "raise", OSError(errno.EHOSTUNREACH, "x")),
+                (0.001, "reply", reply(p)),
+            ]
         )
     )
     assert result.unreachable and len(result.rtts) == 2
