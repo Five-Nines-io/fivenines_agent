@@ -8,23 +8,28 @@ name: Windows Build
 # release job waits for it, so a release whose MSI fails the member-server
 # E2E is never published. It therefore does not trigger on tags itself.
 #
-# Coverage handling per D3: the per-OS pytest run uses --cov but NOT
-# --cov-fail-under (Windows alone cannot reach 100% because Linux-only
-# branches are unreachable here, and vice versa on the Linux CI in
-# build-release.yml). The combined-coverage gate that merges both OS runs
-# is a follow-up; tracked in TODOS.md. For now, the per-OS coverage XML is
-# uploaded as an artifact so it can be aggregated externally.
+# Coverage: pytest runs with --cov but NOT --cov-fail-under. The 100% is
+# build-release.yml's test-linux job's to check: Windows alone cannot reach it,
+# since the Linux-only branches are unreachable here. The coverage XML is
+# uploaded as an artifact.
 
 on:
   push:
     branches:
       - main
-      - master
       - 'release/**'
-      - 'feature/**'
-      - 'fix/**'
-      - 'spuyet/windows-server-support'
+  # A pull request run tests the branch JOINED to main, which no push run does:
+  # two branches green on their own can break each other. A draft runs the tests
+  # alone (`whole` below), one that is ready runs everything. Nothing here has
+  # a secret or a token that writes, so a fork's or Dependabot's runs the same.
+  # Never pull_request_target: that would give a stranger's code our token.
+  # A pull request moved to another base starts no run: push to it, or close it
+  # and open it again.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
+  # For a branch without a pull request. Such a run is never a check of one: its
+  # last check has another name.
   workflow_dispatch:
     inputs:
       domain_controller:
@@ -34,9 +39,11 @@ on:
 
 # A literal group, not github.workflow: in a called workflow that names the
 # CALLER, and sharing build-release.yml's group would make the call wait for
-# its own caller.
+# its own caller. A draft has its own: made ready before its tests end, it lets
+# them end beside the whole run, since a cancelled check would stay on the
+# commit and read as a failure.
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Nothing here writes to the repository, whatever the default token allows.
@@ -1755,6 +1762,13 @@ jobs:
   # which is what a release waits for.
   build-windows-binary:
     name: Build frozen agent (PyInstaller)
+    # What a draft leaves out, in one place: every job without `needs` says
+    # `if: *whole`, but the tests, and the jobs behind them are then skipped.
+    if: &whole >-
+      ${{
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft
+      }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -4441,20 +4455,21 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Whether this push changed what the domain-controller E2E tests: the MSI
-  # sources (windows/installer/, and windows/winsw/ for the service it
-  # installs), the bootstrap scripts, the DC harness or this workflow (their
-  # Markdown aside). Compared cumulatively, so a run a newer push cancelled
-  # (the concurrency group cancels a running one) is made up by the next:
-  # main with the latest v* tag, any other branch with where it left main.
-  # Never on a tag: the main push before it ran it for every installer change
-  # since the last release.
+  # Whether the domain controllers run: on request, else when what their E2E
+  # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
+  # the service it installs), the bootstrap scripts, the DC harness or this
+  # workflow (their Markdown aside). Compared cumulatively, so a run a newer
+  # push cancelled (the concurrency group cancels a running one) is made up by
+  # the next: main with the latest v* tag, a pull request with the branch it
+  # goes into (its HEAD is its merge into that branch), any other branch with
+  # where it left main. Never on a tag: the main push before it ran them for
+  # every installer change since the last release.
   installer-changed:
-    name: Installer changed?
-    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+    name: Domain controllers needed?
+    if: *whole
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+      domain_controller: ${{ steps.decide.outputs.domain_controller }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -4462,10 +4477,27 @@ jobs:
           fetch-depth: 0
 
       - name: Compare with the latest release or where the branch left main
-        id: diff
+        id: decide
+        env:
+          # Null on a release's call: no request.
+          ASKED: ${{ inputs.domain_controller }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          answer() {
+            echo "Domain controllers: $1 ($2)"
+            echo "domain_controller=$1" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            [ "$ASKED" != "true" ] || answer true "asked for"
+            answer false "not asked for"
+          fi
+          case "$GITHUB_REF" in
+            refs/tags/*) answer false "a release does not wait for them" ;;
+          esac
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base=$(git rev-parse HEAD^1)
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
             tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
             if [ -n "$tag" ]; then
               base=$(git rev-parse "${tag}^{commit}")
@@ -4483,21 +4515,22 @@ jobs:
           echo "Comparing ${base} with $(git rev-parse HEAD)"
           # Markdown under those directories is documentation, not tested.
           # --no-renames: a file moved out of a watched directory counts.
-          files=$(git diff --name-only --no-renames "$base" HEAD | grep -v '\.md$' || true)
+          # git on its own line: a comparison that fails must stop the step, not
+          # read as "no installer file changed".
+          changed=$(git diff --name-only --no-renames "$base" HEAD)
+          files=$(printf '%s\n' "$changed" | grep -v '\.md$' || true)
           if printf '%s\n' "$files" | grep -E '^(windows/installer/|windows/winsw/|ci/windows-dc/|fivenines_(setup|update|updater|uninstall)\.ps1$|\.github/workflows/windows\.yml$)'; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No installer file changed."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            answer true "the installer changed"
           fi
+          answer false "no installer file changed"
 
   # The MSI on real domain controllers, which no GitHub runner can become
   # (promotion needs a reboot): a Windows Server 2019 evaluation VM in
   # QEMU/KVM on a Linux runner, installed in English and in German, promoted
   # to the first DC of a new forest. It first reproduces the failure a trial
   # reported with v1.22.0, then plays every account scenario a DC meets
-  # (ci/windows-dc/stage2.ps1). About 25 minutes, so it runs only on a push that
-  # changed the installer (installer-changed above), or on request:
+  # (ci/windows-dc/stage2.ps1). About 25 minutes, so it runs only when the
+  # installer changed (installer-changed above), never on a draft, or on request:
   #   gh workflow run windows.yml --ref <branch> -f domain_controller=true
   # A release never waits for it: it downloads Microsoft's evaluation ISOs,
   # which can change or disappear without any change here.
@@ -4505,9 +4538,7 @@ jobs:
     name: E2E on a domain controller (Server 2019 ${{ matrix.lang }})
     needs: [build-msi, installer-changed]
     if: >-
-      ${{ !cancelled() && needs.build-msi.result == 'success' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.domain_controller) ||
-      (github.event_name == 'push' && needs.installer-changed.outputs.changed == 'true')) }}
+      ${{ needs.installer-changed.outputs.domain_controller == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 170
     strategy:
@@ -4587,3 +4618,61 @@ jobs:
           path: /mnt/fn/out
           retention-days: 7
           if-no-files-found: ignore
+
+  # The one check to require on a pull request. Three names, since a check stays
+  # on its commit: with one, the green of a draft, or of a run started by a push
+  # or by hand, which tests the branch alone, would pass for the whole run of
+  # the pull request until that run ends.
+  windows-checks:
+    name: >-
+      ${{
+      (
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft
+      )
+      && (github.event_name == 'pull_request' && 'Windows checks' ||
+      'Windows checks (no pull request)') || 'Windows checks (tests only)'
+      }}
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, installer-changed, smoke-msi-domain-controller]
+    # Also when a job failed or the run was cancelled: a skipped check counts
+    # as passed. All but a draft's cancelled run, which a newer push or
+    # somebody's hand ended: nobody reads a red there.
+    if: >-
+      ${{
+      !cancelled() ||
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job must have passed
+        env:
+          WHOLE: *whole
+          NEEDS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os, sys
+
+          # Anything but a clear "false" is held to the whole run's rule.
+          draft = os.environ["WHOLE"] == "false"
+          needs = json.loads(os.environ["NEEDS"])
+          # The only job a whole run may leave out, and only on that answer.
+          answer = needs["installer-changed"]["outputs"].get("domain_controller")
+          wrong = False
+          for name, job in needs.items():
+              want = "success"
+              if draft and name != "test-windows":
+                  want = "skipped"
+              elif name == "smoke-msi-domain-controller" and answer == "false":
+                  want = "skipped"
+              if job["result"] != want:
+                  wrong = True
+                  print("::error::%s: %s" % (name, job["result"] or "no result"))
+          if wrong:
+              sys.exit(1)
+          said = "draft: tests only" if draft else "Every job this run needed passed"
+          print(said)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(said, file=summary)
