@@ -118,6 +118,7 @@ def _constant(path, name):
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
         ("Invoke-Msiexec", SETUP, UPDATE),
+        ("Initialize-MsiexecAppData", SETUP, UPDATE),
         ("Invoke-Msiexec", SETUP, UNINSTALL),
         ("New-PrivateWorkDirectory", SETUP, UNINSTALL),
         ("Remove-EarlierWorkDirectories", SETUP, UPDATE),
@@ -221,6 +222,28 @@ def test_dc_harness_fills_every_template_field_and_ships_its_scripts():
         assert any(c.is_file() for c in candidates), name
 
 
+def test_dc_stage2_waits_for_a_located_controller_not_for_its_own_restart():
+    """Restarting DFSR saves its 5-minute retry. It must not stand in for the
+    wait: only Get-ADDomain without -Server, which needs SYSVOL shared and
+    Netlogon advertising, ends the loop, and the deadline still fails."""
+    stage2 = _read("ci/windows-dc/stage2.ps1")
+    wait = stage2.split("stage2: waiting for Active Directory")[1]
+    wait = wait.split("(Get-CimInstance Win32_ComputerSystem).DomainRole")[0]
+    assert re.findall(r"\n\s*(\S[^\n]*)\n\s*break\n", wait) == [
+        "Get-ADDomain | Out-Null"
+    ]
+    assert wait.count("$dfsr.Start()") == 1
+    # Three stops and three starts at most, never of a DFSR that stopped by
+    # itself, and no wait without a limit inside the loop.
+    assert '"Running" -and $stops -lt 3' in wait
+    assert '"Stopped" -and $stops -gt 0 -and $starts -lt 3' in wait
+    assert "Restart-Service" not in wait and "WaitForStatus" not in wait
+    deadline = 'throw "Active Directory did not come up: $_"'
+    assert wait.index(deadline) < wait.index("$dfsr.Start()")
+    assert "$began.AddMinutes(25)" in wait
+    assert 'Check ([bool](Get-SmbShare -Name "SYSVOL"' in wait
+
+
 # Value: protects=what the DC job downloads, and when it runs; fails_when=an evaluation ISO or the v1.22.0 MSI loses its pinned SHA-256, the job runs on a push that changed no installer file or on a tag (where a release would then depend on Microsoft's ISOs), or it stops running on a push that changed one; why_new=nothing else reads these pins or the trigger; seam=none; no_claim=that Microsoft still serves the same ISO, or that the path list names every file the DC scenarios exercise
 def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     workflow = _read(WINDOWS_WORKFLOW)
@@ -234,6 +257,13 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     assert len(re.findall(r"iso_sha256: [0-9a-f]{64}\n", job)) == 2
     assert re.search(r"OLD_MSI_SHA256: [0-9a-f]{64}\n", job)
     assert "sha256sum -c -" in job
+    # The script's own tests run here only: the Windows test job skips them.
+    assert "-v tests/test_windows_dc_download.py\n" in job
+    # The ISO's digest is the last word of the script that downloads it.
+    assert '"$ISO_SHA256" /mnt/fn/server.iso' in job
+    download = _read("ci/windows-dc/download-iso.sh")
+    assert download.rstrip().endswith('echo "$sha256  $out" | sha256sum -c -')
+    assert "\nset -euo pipefail\n" in download
 
     gate_start = workflow.index("  installer-changed:")
     gate = workflow[gate_start:start]
@@ -1105,6 +1135,39 @@ def test_bootstraps_run_msiexec_only_through_invoke_msiexec(path):
     assert "1601" in helper and "1618" in helper
     # Never a UI level that shows modal boxes (/qb, /qr, /qf).
     assert not re.search(r"(?i)[\"']/q[brf]", helper)
+
+
+# Value: protects=the pre-flight of an update or install run as SYSTEM (the Windows updater's task, Intune, an RMM) on a host whose SYSTEM profile has no AppData\Roaming\Microsoft, where msiexec /a fails with 1603 (Error 1805, #484); fails_when=an msiexec /a runs without the folder being made first, or the helper makes folders elsewhere than in the running account's own profile (its parent, a redirected roaming folder, a junction), or a failure to make it throws instead of letting msiexec fail as before (a Join-Path on a drive the session lacks); why_new=new helper; seam=none; no_claim=that Windows Installer needs only that folder, which smoke-msi's SYSTEM step shows, nor the helper's branches, which ci/test-windows-updater.ps1 runs
+@pytest.mark.parametrize("path", [SETUP, UPDATE, UPDATER])
+def test_every_administrative_install_makes_the_profile_folder_first(path):
+    code = _code(path)
+    calls = [m.start() for m in re.finditer(r'Invoke-Msiexec -Arguments @\("/a"', code)]
+    assert calls, path
+    for at in calls:
+        before = code[: code.rindex("\n", 0, at)].splitlines()
+        # The two lines right before the call: the helper, then its log line.
+        assert before[-2].strip() == "$appData = Initialize-MsiexecAppData", before[-2:]
+        assert "$appData.Message" in before[-1], before[-1]
+    helper = _function(path, "Initialize-MsiexecAppData")
+    # The known folders of this process's token, never an environment
+    # variable the caller set.
+    assert "[Environment+SpecialFolder]::ApplicationData" in helper
+    assert "[Environment+SpecialFolder]::UserProfile" in helper
+    assert "$env:APPDATA" not in helper
+    # Only inside the profile, only the Microsoft folder, and only when its
+    # parent already exists.
+    inside = helper.index("$AppData.StartsWith($UserProfile + '\\'")
+    made = helper.index('$folder = [System.IO.Path]::Combine($AppData, "Microsoft")')
+    assert inside < made
+    # Never a cmdlet that resolves the drive: one this session does not have
+    # (a redirected folder on a mapped drive) would throw and skip the check.
+    code = _strip_comments(helper)
+    assert "Join-Path" not in code and "Split-Path" not in code
+    assert helper.count("CreateDirectory(") == 1
+    assert helper.index("-PathType Container") < helper.index("CreateDirectory(")
+    # Never through a link between the profile and the folder.
+    assert helper.index("ReparsePoint") < helper.index("CreateDirectory(")
+    assert "throw" not in _strip_comments(helper)
 
 
 # Value: protects=the plan contract between CreateServiceAccount.ps1 -PlanOnly and the bootstraps' preflight; fails_when=one side renames a key (a verdict reading $Plan.verified finds nothing, so every password reads unchecked and every upgrade given one is refused; one reading $Plan.account finds no SID, so every in-place password step is refused); why_new=windows.yml checks each side alone (the real plan line's keys, the verdict on hand-built plans), so a rename on one side passes both; seam=none; no_claim=that the values are right, which those two steps check

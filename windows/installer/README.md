@@ -223,7 +223,7 @@ This directory builds the Windows MSI installer for the fivenines agent.
   user-facing rules are in the main README, "Domain controllers"). No GitHub
   runner can become a DC (promotion needs a reboot), so `windows.yml` tests
   `Get-AccountPlan` case by case on every run, and its
-  `smoke-msi-domain-controller` job (about an hour) installs Windows Server 2019
+  `smoke-msi-domain-controller` job (about 25 minutes) installs Windows Server 2019
   in English and German in QEMU/KVM, promotes it, reproduces v1.22.0's failure
   and plays every account scenario (`ci/windows-dc/`). It runs on a push when
   `windows/installer/` or `windows/winsw/`, a `fivenines_*.ps1` bootstrap

@@ -2,7 +2,10 @@
 # The updater with a real init system (systemd or OpenRC, not test mode), the
 # real agent and the real installers, against a local mirror and a mock API:
 #
-#   sudo sh ci/test-updater-real.sh AGENT_TARBALL
+#   sudo sh ci/test-updater-real.sh AGENT_TARBALL [all|system|user]
+#
+# "system" runs steps 1 to 5 below, "user" step 6, "all" (the default) both;
+# the run fails when a step it should have run did not.
 #
 # Runs as root on a throwaway host (a CI runner, a container booted with
 # OpenRC, a VM). From the tarball the CI built, three releases are made,
@@ -31,7 +34,14 @@
 set -u
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
-TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL}"
+TARBALL_IN="${1:?usage: test-updater-real.sh AGENT_TARBALL [all|system|user]}"
+case "${2:-all}" in
+    all) STEPS_EXPECTED="1 2 3 4 5 6" ;;
+    system) STEPS_EXPECTED="1 2 3 4 5" ;;
+    user) STEPS_EXPECTED="6" ;;
+    *) echo "FAIL: unknown part: $2"; exit 2 ;;
+esac
+STEPS_RUN=""
 PASS=0
 FAIL=0
 # Steps 2-4 write /etc/pve, then remove it: never on a real Proxmox VE node.
@@ -59,6 +69,12 @@ for d in / /opt; do
         chown 0 "$d" && chmod go-w "$d"
     fi
 done
+
+# step NUMBER TITLE: names the step in the log and records that it ran.
+step() {
+    echo "=== $1. $2 ==="
+    STEPS_RUN="${STEPS_RUN:+$STEPS_RUN }$1"
+}
 
 pass() {
     PASS=$((PASS + 1))
@@ -219,10 +235,15 @@ make_release() {
     cp -R "$mr_dir" "$MIRROR/gh/$2"
 }
 
-for v in 9.0.0 9.0.1 9.0.2; do
-    make_release "$v" "v$v"
-done
-make_release 9.0.0 latest
+mkdir -p "$MIRROR"
+case "$STEPS_EXPECTED" in
+    1*)
+        for v in 9.0.0 9.0.1 9.0.2; do
+            make_release "$v" "v$v"
+        done
+        make_release 9.0.0 latest
+        ;;
+esac
 
 mkdir -p "$API"
 : > "$API/target"
@@ -265,7 +286,8 @@ wait_for() {
 }
 
 # ---------------------------------------------------------------------------
-echo "=== 1. install 9.0.0 ==="
+run_system_steps() {
+step 1 "install 9.0.0"
 mkdir -p /etc/fivenines_agent
 printf 'API_URL=localhost:%s\n' "$PORT_API" > /etc/fivenines_agent/.env
 cp "$T/scripts/fivenines_setup.sh" "$T/run-setup.sh"
@@ -280,6 +302,11 @@ if [ "$INIT" = systemd ]; then
     check "the path and timer units are active" "systemctl is-active --quiet fivenines-agent-updater.path && systemctl is-active --quiet fivenines-agent-updater.timer"
 else
     check "the updater loop runs" "rc-service fivenines-agent-updater status > /dev/null 2>&1"
+fi
+# The setup only warns when the module cannot be built or loaded, and the
+# updater then has none to load again: the steps below would not test it.
+if [ "$(getenforce 2> /dev/null)" = Enforcing ]; then
+    check "the setup loaded the SELinux policy module" "semodule -l | grep -q '^fivenines_agent'"
 fi
 check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0 ]'"
 check "the updater writes its status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
@@ -303,7 +330,7 @@ fi
 printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10.10.10.11 10.10.10.12 10.10.10.13\n[client]\n\tkeyring = /etc/pve/priv/$cluster.$name.keyring\n' > /etc/pve/ceph.conf
 : > /etc/pve/.version
 chmod 700 /etc/pve
-echo "=== 2. the server asks for 9.0.1 ==="
+step 2 "the server asks for 9.0.1"
 printf '9.0.1\n' > "$API/target"
 # The path unit can start the updater, and the switch end, before a poll here
 # sees the request: the updater's record of a run toward 9.0.1 counts too.
@@ -317,7 +344,7 @@ check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"
 check "the switch wrote the Proxmox VE Ceph copy, the account's" \
     "[ \"\$(pve_copy)\" = '10.10.10.11 10.10.10.12 10.10.10.13' ] && [ \"\$(stat -c '%U %a' /etc/fivenines_agent/pve_ceph.conf)\" = 'fivenines 600' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
 
-echo "=== 3. the server asks for 9.0.2, then refuses it: rollback ==="
+step 3 "the server asks for 9.0.2, then refuses it: rollback"
 printf '9.0.2\n' > "$API/refuse"
 printf '9.0.2\n' > "$API/target"
 check "9.0.2 is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.2 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
@@ -329,7 +356,7 @@ check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_w
 : > "$API/target"
 : > "$API/refuse"
 
-echo "=== 4. a manual update to 9.0.3, through the updater ==="
+step 4 "a manual update to 9.0.3, through the updater"
 sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
 make_release 9.0.3 latest
 cp "$T/scripts/fivenines_update.sh" "$T/run-update.sh"
@@ -350,7 +377,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-echo "=== 5. uninstall ==="
+step 5 "uninstall"
 cp "$T/scripts/fivenines_uninstall.sh" "$T/run-uninstall.sh"
 (cd "$T" && sh ./run-uninstall.sh > "$T/uninstall.log" 2>&1)
 rc=$?
@@ -358,8 +385,10 @@ check "fivenines_uninstall.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/uninstall.log"
 check "the updater is gone" "[ ! -e /usr/local/libexec/fivenines ] && [ ! -e /var/lib/fivenines-updater ] && [ ! -e /etc/fivenines_updater.conf ] && [ ! -e /etc/systemd/system/fivenines-agent-updater.path ] && [ ! -e /etc/init.d/fivenines-agent-updater ]"
 check "the agent is gone" "[ ! -e /opt/fivenines ] && ! id fivenines > /dev/null 2>&1"
+}
 
-echo "=== 6. a user installation: 9.1.0, then 9.1.1 started by the agent ==="
+run_user_steps() {
+step 6 "a user installation: 9.1.0, then 9.1.1 started by the agent"
 UUSER=fivenines-real-user
 if command -v useradd > /dev/null 2>&1; then
     useradd --create-home --shell /bin/sh "$UUSER"
@@ -453,7 +482,17 @@ if command -v userdel > /dev/null 2>&1; then
 else
     deluser --remove-home "$UUSER" 2> /dev/null
 fi
+}
+
+case "$STEPS_EXPECTED" in 1*) run_system_steps ;; esac
+case "$STEPS_EXPECTED" in *6) run_user_steps ;; esac
 
 echo ""
+echo "steps expected: $STEPS_EXPECTED"
+echo "steps run:      $STEPS_RUN"
+if [ "$STEPS_RUN" != "$STEPS_EXPECTED" ]; then
+    echo "FAIL: the steps run are not the steps expected"
+    FAIL=$((FAIL + 1))
+fi
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

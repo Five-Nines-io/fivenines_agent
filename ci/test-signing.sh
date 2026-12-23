@@ -63,7 +63,38 @@ sed -n '/^release_signing_pubkey()/,/^}/p
 
 PASS=0
 FAIL=0
+# Some checks need something the machine may lack. Such a check runs with its
+# group's name in GROUP, and the end of the script holds that every group ran
+# whole: in CI a check left out is a failure, elsewhere a line says how many
+# were, and why. (36 of them never ran in CI for their first month, in a green
+# job: the runner image's sleep does not run under another name.) A number here
+# changes with its group's checks only.
+check_groups() {
+  cat << 'EOF'
+stand-in 37 a sleep that runs under another name, pgrep, ps, bash and /proc
+not-root 25 an account other than root
+base64-setsid 9 base64, setsid and no agent installed here
+root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
+EOF
+}
+GROUP=""
+: > "$WORK/groups"
+# groups_short FILE: a line for each group FILE does not name as many times as
+# check_groups says.
+groups_short() {
+  check_groups | awk '
+    FILENAME != "-" { ran[$1]++; next }
+    {
+      name = $1; want = $2; $1 = ""; $2 = ""; sub(/^ +/, "")
+      if (ran[name] < want) print "LEFT OUT: " want - ran[name] " of the " want " checks that need " $0
+      if (ran[name] > want) print "MISCOUNTED: check_groups says " want " for " name ", " ran[name] " ran"
+      delete ran[name]
+    }
+    END { for (name in ran) print "MISCOUNTED: check_groups has no group " name }' "$1" - \
+    || echo "MISCOUNTED: the record of the groups that ran cannot be read"
+}
 check() {
+  [ -z "$GROUP" ] || echo "$GROUP" >> "$WORK/groups"
   if [ "$2" = "$3" ]; then
     PASS=$((PASS + 1))
     echo "  ok   $1"
@@ -1098,17 +1129,34 @@ PATH="$MOVE_BIN:$PATH"
 # Fake agents: a copy of sleep run from <dir>/fivenines-agent-linux-amd64/,
 # so its command line starts with that path, as start.sh runs the real agent,
 # and /proc/PID/exe resolves into that directory, as the control scripts and
-# the moves read it. MOVE_SLEEP stays empty where sleep cannot run under
-# another name (a BusyBox applet), and the checks needing one are left out.
+# the moves read it. Not every sleep runs under another name: BusyBox's and
+# uutils' (Ubuntu 26.04) are one program that reads its own name. Ubuntu keeps
+# GNU's as gnusleep. MOVE_SLEEP stays empty where none does.
 MOVE_SLEEP=""
 if [ -n "$REAL_PGREP" ] && command -v ps > /dev/null 2>&1 && [ -r /proc/self/exe ]; then
-  _sleep=$(command -v sleep 2> /dev/null)
-  if [ -n "$_sleep" ] && cp "$_sleep" "$MOVE/sleep-copy" 2> /dev/null && "$MOVE/sleep-copy" 0 2> /dev/null; then
-    MOVE_SLEEP="$MOVE/sleep-copy"
-  fi
+  for _sleep in sleep gnusleep; do
+    _sleep=$(command -v "$_sleep" 2> /dev/null) || continue
+    rm -f "$MOVE/sleep-copy"
+    if cp "$_sleep" "$MOVE/sleep-copy" 2> /dev/null && "$MOVE/sleep-copy" 0 2> /dev/null; then
+      MOVE_SLEEP="$MOVE/sleep-copy"
+      echo "  (stand-in agent: a copy of $_sleep)"
+      break
+    fi
+  done
 fi
-MOVE_PIDS=""
-trap 'kill $MOVE_PIDS 2> /dev/null; rm -rf "$WORK"' EXIT
+# The processes started here, in a file: move_start runs in a $(...), where a
+# variable would be lost, and a tail -f left behind never ends.
+: > "$MOVE/pids"
+# Ends those still running, told by their command line: a PID may be another
+# process's by now.
+move_stop_all() {
+  while read -r _pid; do
+    case "$(ps -ww -o args= -p "$_pid" 2> /dev/null)" in
+      *"$MOVE/"*) kill "$_pid" 2> /dev/null ;;
+    esac
+  done < "$MOVE/pids"
+}
+trap 'move_stop_all; rm -rf "$WORK"' EXIT
 # move_start agent DIR [VAR=VALUE]: starts DIR's fake agent, with VAR=VALUE
 # in its environment; move_start tail FILE: a tail -f of FILE. Detached (so
 # a stopped one is reaped at once); prints its PID once its command line is in
@@ -1134,7 +1182,7 @@ move_start() {
     sleep 1
     _tries=$((_tries + 1))
   done
-  MOVE_PIDS="$MOVE_PIDS $_pid"
+  echo "$_pid" >> "$MOVE/pids"
   printf '%s' "$_pid"
 }
 # A PID still running, not a zombie waiting to be reaped.
@@ -1549,12 +1597,14 @@ check "--from-system says the system agent is not started again once its unit is
 #   why_new=no other check leaves a process there; seam=id stubbed for the fivenines account, /opt/fivenines rewritten;
 #   no_claim=a real second user, or that the uninstaller kills the system agent
 if [ -n "$MOVE_SLEEP" ]; then
+  GROUP=stand-in
   MOVE_LEFT=$(move_start agent "$MOVE/opt")
   check "--from-system completes beside a process under /opt/fivenines/ that is not the system agent's account's" \
     "$(from_system_stop "" "" 4242424)|$(grep -c 'The system agent still runs' "$MOVE/out")" "0|0"
   check "--from-system does not start beside a process of the system agent's account under /opt/fivenines/" \
     "$(from_system_stop "" "" "$(id -u)")|$(grep -c 'The system agent still runs' "$MOVE/out")" "1|1"
   kill "$MOVE_LEFT" 2> /dev/null
+  GROUP=""
 fi
 rm -rf "$MOVE/units"
 
@@ -1627,6 +1677,7 @@ check "--from-system takes back a parent it made for both directories" \
   "$(AR_CFG="$MOVE/arshared/cfg" agent_runs "$MOVE/arshared/inst" "$MOVE/arshared" "$MOVE/arshared/cfg")|$([ -e "$MOVE/arshared" ] && echo shared)" \
   "1|1|"
 if [ -n "$MOVE_SLEEP" ]; then
+  GROUP=stand-in
   # Prints agent_started's status.
   agent_started_status() {
     (
@@ -1650,6 +1701,7 @@ if [ -n "$MOVE_SLEEP" ]; then
   move_gone "$MOVE_AR"
   printf '%s\n' "$MOVE_AR" > "$AR_DIR/agent.pid"
   check "an agent that exited is no agent started" "$(agent_started_status)" "1"
+  GROUP=""
 fi
 
 # fivenines_setup.sh's lock (#322), with /run and /etc rewritten to scratch
@@ -1736,12 +1788,14 @@ rm -rf "$MOVE_LOCK" "$MOVE/locktarget" "$MOVE/lockwork"
 #   why_new=the checks above can always make the lock; seam=the lock's directory made read-only;
 #   no_claim=a real read-only /run
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   chmod 555 "$MOVE/lockrun"
   _held=$(lock_run)
   chmod 755 "$MOVE/lockrun"
   check "fivenines_setup.sh says when it cannot make the lock at all" \
     "$_held|$(grep -c "Could not take the setup lock $MOVE_LOCK: it could not be made" "$MOVE/out")|$(grep -c 'Another fivenines installer holds' "$MOVE/out")" "1||work||1|0"
   rm -rf "$MOVE/lockwork"
+  GROUP=""
 fi
 # fivenines_setup_user.sh --from-system takes the same lock through sudo,
 # and releases it through sudo -n on exit, only while it is still its own.
@@ -1813,6 +1867,7 @@ from_system_preflight() {
   printf '%s|%s|%s' "$?" "$(grep -c "$MOVE/$1 exists" "$MOVE/out")" "$(grep -c 'sudo did not authenticate' "$MOVE/out")"
 }
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   check "--from-system refuses a start.sh for another config directory" \
     "$(from_system_preflight pinst/start.sh 'export CONFIG_DIR="/elsewhere"')" "1|1|0"
   check "--from-system goes on over the start.sh an undone move left" \
@@ -1821,6 +1876,7 @@ if [ "$(id -u)" != "0" ]; then
     "$(from_system_preflight pcfg/MACHINE_ID)" "1|1|0"
   check "--from-system refuses a .env.system already in its config directory" \
     "$(from_system_preflight pcfg/.env.system)" "1|1|0"
+  GROUP=""
 fi
 
 # --from-user: rollback_user_takeover outside test mode, as exit_with_contact
@@ -2001,10 +2057,12 @@ check "--from-user keeps what the move did not create, and leaves alone a servic
 #   fails_when=the rollback starts the user-level agent without checking that none still runs;
 #   why_new=the stop's failure used to exit with nothing armed; seam=as above; no_claim=an agent in D state (a sleeping one stands for it)
 if [ -n "$MOVE_SLEEP" ]; then
+  GROUP=stand-in
   MOVE_STUCK=$(move_start agent "$MOVE/rbinst")
   check "--from-user starts no second user-level agent while one has not exited, and says how to start it" \
     "$(rollback_run stopping)|$(tr '\n' '|' < "$MOVE/svc.log")|$(grep -c 'has not exited' "$MOVE/out")" "0||1"
   kill "$MOVE_STUCK" 2> /dev/null
+  GROUP=""
 fi
 
 # --from-user preflight: the argument it was given is never printed (a token
@@ -2043,8 +2101,10 @@ from_user_preflight() {
 check "--from-user never repeats an argument that is not a user name" \
   "$(from_user_preflight 'tok:ab12cd34ef56' | grep -c 'ab12cd34ef56')|$(from_user_preflight 'tok-ab12cd34ef56' | grep -c 'ab12cd34ef56')" "0|0"
 if [ ! -e /etc/fivenines_agent ] && command -v base64 > /dev/null 2>&1 && command -v setsid > /dev/null 2>&1; then
+  GROUP=base64-setsid
   check "--from-user refuses a user who cannot read its processes in /proc, and goes on otherwise, or in test mode" \
     "$(from_user_preflight "$(id -un)" noproc | grep -c 'cannot read .* processes in /proc')|$(from_user_preflight "$(id -un)" | grep -c 'Moving the user-level installation')|$(from_user_preflight "$(id -un)" noproc 1 | grep -c 'Moving the user-level installation')" "1|1|1"
+  GROUP=""
 fi
 
 # --from-user preflight, its refusals run for real: as_user through the su
@@ -2085,6 +2145,7 @@ from_user_preflight_reset() {
   printf '#!/bin/bash\nexport CONFIG_DIR="%s"\n' "$PRE_UC" > "$PRE_UI/start.sh"
 }
 if command -v base64 > /dev/null 2>&1 && command -v setsid > /dev/null 2>&1; then
+  GROUP=base64-setsid
   from_user_preflight_reset
   _out=$(from_user_preflight_real)
   check "--from-user goes on with this user's own installation, and says the system agent keeps its token" \
@@ -2115,6 +2176,7 @@ if command -v base64 > /dev/null 2>&1 && command -v setsid > /dev/null 2>&1; the
   # another install directory (#317); one with another config directory is
   # none of the move's business.
   if [ -n "$MOVE_SLEEP" ]; then
+    GROUP=stand-in
     MOVE_ELSEWHERE=$(move_start agent "$MOVE/elsewhere-inst" "CONFIG_DIR=$PRE_UC")
     check "--from-user refuses while another installation's agent uses the same config directory" \
       "$(from_user_preflight_real | grep -c "Another agent of $(id -un) uses $PRE_UC")" "1"
@@ -2167,7 +2229,9 @@ if command -v base64 > /dev/null 2>&1 && command -v setsid > /dev/null 2>&1; the
     check "--from-user takes its own installation's running agent for itself" \
       "$(from_user_preflight_real | grep -c 'Moving the user-level installation')" "1"
     kill "$MOVE_ELSEWHERE" 2> /dev/null
+    GROUP=base64-setsid
   fi
+  GROUP=""
 fi
 
 # --from-user: exit_with_contact, the exit of every failure, rolls the move
@@ -2362,8 +2426,10 @@ check "--from-user removes the installer's and the agent's files only, and keeps
   "$(move_names "$MOVE_UI")|$(move_names "$MOVE_UC")|$(grep -c '^Kept ' "$MOVE/out")" \
   "notes.txt |.env .env.system |2"
 if [ -n "$MOVE_RESTARTED" ]; then
+  GROUP=stand-in
   check "--from-user stops the user-level agent a crontab entry started again, before its files go" \
     "$(grep -c 'was started again since the move stopped it' "$MOVE/out")|$(move_gone "$MOVE_RESTARTED" || echo alive)" "1|"
+  GROUP=""
 fi
 check "--from-user drops the crontab lines that start it, however spelled, and only those" \
   "$(tr '\n' '|' < "$MOVE/crontab")" "0 * * * * echo other|0 3 * * * /usr/local/bin/fivenines-db-backup|"
@@ -2688,6 +2754,7 @@ system_uninstall() {
 # Never as root: the uninstaller would then act on whatever its stubs and
 # rewritten paths do not cover.
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   check "fivenines_uninstall.sh removes the configuration, the install directory and the account as root, with no sudo" \
     "$(system_uninstall)|$([ -e "$MOVE/u-etc" ] && echo kept)|$([ -e "$MOVE/u-opt" ] && echo kept)" \
     "0||fivenines agent uninstallation complete.||"
@@ -2771,6 +2838,7 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh still removes the account without -r when its home could not be removed" \
     "$(: > "$MOVE/su.fails.uninst"; system_uninstall | cut -d'|' -f1)|$(grep -c 'could not remove all of' "$MOVE/out")|$(cat "$MOVE/uninst-userdel")|$(rm -f "$MOVE/su.fails.uninst")" \
     "1|1|userdel fivenines|"
+  GROUP=""
 else
   echo "  (the system uninstaller is not run as root here)"
 fi
@@ -2800,6 +2868,7 @@ check "fivenines_uninstall.sh searches the sbin directories before its first ste
 if [ -z "$MOVE_SLEEP" ] || ! command -v bash > /dev/null 2>&1; then
   echo "  (the control scripts are not run: no pgrep, bash, ps, /proc or runnable copy of sleep here)"
 else
+  GROUP=stand-in
   sed -n '/^agent_pattern()/,/^}/p;/^write_control_scripts()/,/^}/p' \
     "$ROOT/fivenines_setup_user.sh" > "$MOVE/control.sh"
   CTL_DIR="$MOVE/inst a+b.c o'b\"\$x"
@@ -2929,8 +2998,8 @@ else
   #   why_new=the stub box has no second user, and every agent above is started by the plain path; seam=none;
   #   no_claim=a real second user, whose /proc/PID/exe this account cannot read at all
   _spoof_cmd="$STOP_DIR/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
-  MOVE_SPOOF=$(bash -c 'exec -a "$0" sleep 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd")
-  MOVE_PIDS="$MOVE_PIDS $MOVE_SPOOF"
+  MOVE_SPOOF=$(bash -c 'exec -a "$0" "$1" 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd" "$MOVE_SLEEP")
+  echo "$MOVE_SPOOF" >> "$MOVE/pids"
   ln -sfn "$STOP_DIR" "$MOVE/home/bob/agent-link"
   MOVE_LINKED=$(move_start agent "$MOVE/home/bob/agent-link")
   _tries=0
@@ -2952,8 +3021,8 @@ else
   #   why_new=every agent above has a readable exe link; seam=a readlink on PATH that cannot read /proc/*/exe;
   #   no_claim=a real newgrp, or a process exiting mid-scan
   MOVE_OTHERGID=$(move_start agent "$STOP_DIR")
-  MOVE_NOTAGENT=$(bash -c 'exec -a "$0" sleep 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd")
-  MOVE_PIDS="$MOVE_PIDS $MOVE_NOTAGENT"
+  MOVE_NOTAGENT=$(bash -c 'exec -a "$0" "$1" 300 > /dev/null 2>&1 & echo $!' "$_spoof_cmd" "$MOVE_SLEEP")
+  echo "$MOVE_NOTAGENT" >> "$MOVE/pids"
   _tries=0
   while [ "$(ps -ww -o args= -p "$MOVE_NOTAGENT" 2>/dev/null)" != "$_spoof_cmd 300" ] && [ "$_tries" -lt 10 ]; do
     sleep 1
@@ -3105,6 +3174,15 @@ else
   ) | grep '^a' | od -An -c | tr -s ' \n' ' ')
   check "as_user prints what the user's side wrote with its control characters and non-ASCII bytes as ?" \
     "$_shown" " a ? [ 2 J b \t c ? d e ? ? f \n a ? [ 2 J b \t c ? d e ? ? f \n "
+  # Value: protects=a person's machine: each run used to leave its tail -f processes behind for good;
+  #   fails_when=a process started above is not in the file move_stop_all reads;
+  #   why_new=none looked; seam=none; no_claim=a run that is killed
+  move_stop_all
+  sleep 1
+  check "no process started for these checks is left running" \
+    "$(ps -ww -eo args | MOVE_DIR="$MOVE/" awk '
+      { sub(/^tail -f /, "") } index($0, ENVIRON["MOVE_DIR"]) == 1 { n++ } END { print n + 0 }')" "0"
+  GROUP=""
 fi
 
 PATH=$MOVE_SAVED_PATH
@@ -3481,6 +3559,7 @@ chmod 755 "$MOVE/userbin/sh"
   # shellcheck source=/dev/null
   . "$MOVE/sudoers_paths.sh"
   if [ -n "$(find / -prune -user 0 2>/dev/null)" ] && [ -n "$(find /bin/sh -prune -user 0 2>/dev/null)" ]; then
+    GROUP=root-owned
     root_only_chain /bin/sh
     check "a root-owned tool in root-only directories may get a rule" "$?" "0"
     _found=$(PATH="$MOVE/userbin:$PATH" sudoers_tool_path sh 2> /dev/null)
@@ -3489,14 +3568,17 @@ chmod 755 "$MOVE/userbin/sh"
       /usr/local/sbin/sh|/usr/local/bin/sh|/usr/sbin/sh|/usr/bin/sh|/sbin/sh|/bin/sh) _found=secure_path ;;
     esac
     check "sudoers_tool_path looks in sudo's secure_path, not the caller's PATH" "$_found" "secure_path"
+    GROUP=""
   else
     echo "  (the root-owned cases are not run: / or /bin/sh is not owned by root here)"
   fi
   root_only_chain "$MOVE/userbin/sh-link"
   check "a link another user owns gets no rule, though its target is root's" "$?" "1"
   if [ ! -L /tmp ] && [ -n "$(find /tmp -prune -user 0 -perm -002 2>/dev/null)" ]; then
+    GROUP=root-owned
     root_only_chain /tmp
     check "a root-owned directory anyone can write to gets no rule" "$?" "1"
+    GROUP=""
   else
     echo "  (the world-writable case is not run: /tmp is not a root-owned, world-writable directory here)"
   fi
@@ -3523,10 +3605,11 @@ chmod 755 "$MOVE/userbin/sh"
 read -r PASS FAIL < "$MOVE/counts"
 
 if ! command -v openssl > /dev/null 2>&1; then
-  echo "openssl not available - skipping the signed cases"
+  echo "openssl not available - the signed cases and everything after them are left out"
+  groups_short "$WORK/groups"
   echo ""
   echo "PASS=$PASS FAIL=$FAIL"
-  [ "$FAIL" -eq 0 ] || exit 1
+  [ "$FAIL" -eq 0 ] && [ -z "${CI:-}" ] || exit 1
   exit 0
 fi
 
@@ -3893,20 +3976,26 @@ check "a record that is not a version is refused" "$(older_run 1.24.6 garbage ro
 check "an empty record is refused" "$(older_run 1.25.0 "" root 644 "" 755 empty)" "1"
 check "a record that is not a version, FIVENINES_ALLOW_DOWNGRADE=1: installed over" "$(older_run 1.24.6 garbage root 644 1)" "0"
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   check "a record that cannot be read is refused, even for a newer release" "$(older_run 1.25.0 1.24.7 "" 000)" "1"
   check "a record that cannot be read, FIVENINES_ALLOW_DOWNGRADE=1: installed over" "$(older_run 1.25.0 1.24.7 "" 000 1)" "0"
+  GROUP=""
 fi
 # Value: protects=a record whose absence cannot be seen (a directory above it that this account cannot search: --from-system reading a 0750 /opt/fivenines as the user) is refused like an unreadable one, while a record under directories that do not exist yet is none;
 #   fails_when=an unsearchable directory reads as no record again, or a fresh install with no install directory is refused;
 #   why_new=Codex, review of #403; seam=chmod 000 on the record's directory;
 #   no_claim=a real 0750 directory of root's
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   check "a record in a directory that cannot be searched is refused, as for the system installers" \
     "$(older_run 1.25.0 1.24.7 "" 644 "" 000)|$(older_run 1.25.0 "" "" 644 "" 000)|$(older_run 1.25.0 "" root 644 "" 000)|$(older_run 1.25.0 "" "" 644 1 000)" "1|1|1|0"
+  GROUP=""
 fi
 if [ "$(id -u)" != "0" ]; then
+  GROUP=not-root
   check "a record behind a link into a directory that cannot be searched is refused" \
     "$(older_run 1.25.0 "" "" 644 "" 755 linkunreach)|$(older_run 1.25.0 "" root 644 "" 755 linkunreach)" "1|1"
+  GROUP=""
 fi
 check "a record under directories that do not exist yet is none" "$(older_run 1.24.6 "" "" 644 "" 755 deep)" "0"
 check "a directory at the record's name is refused" "$(older_run 1.25.0 "" "" 644 "" 755 dir)" "1"
@@ -5197,6 +5286,24 @@ check "a semodule that fails without a word has its exit status said" \
 rm -f "$SEMOD/mute"
 check "the setup and the uninstaller remove a module nowhere else" \
   "$(grep -c 'semodule .*-r ' "$ROOT/fivenines_setup.sh")|$(grep -c 'semodule .*-r ' "$ROOT/fivenines_uninstall.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_setup.sh")|$(grep -c '^ *remove_selinux_modules$' "$ROOT/fivenines_uninstall.sh")" "0|0|1|1"
+echo ""
+echo "== no check is left out in silence =="
+check_groups | awk '{ for (i = 0; i < $2; i++) print $1 }' > "$WORK/groups.whole"
+check "groups that ran whole are not mentioned" "$(groups_short "$WORK/groups.whole")" ""
+grep -vx stand-in "$WORK/groups.whole" > "$WORK/groups.part"
+echo not-root >> "$WORK/groups.part"
+echo no-such-group >> "$WORK/groups.part"
+check "a group that did not run, one with a check too many and an unknown one are" \
+  "$(groups_short "$WORK/groups.part" | cut -d' ' -f1-4 | tr '\n' '|')" \
+  "LEFT OUT: $(grep -cx stand-in "$WORK/groups.whole") of|MISCOUNTED: check_groups says $(grep -cx not-root "$WORK/groups.whole")|MISCOUNTED: check_groups has no|"
+check "a record that cannot be read is no whole record" \
+  "$(groups_short "$WORK/no-such-record" 2> /dev/null | grep -c 'cannot be read')" "1"
+_short=$(groups_short "$WORK/groups")
+[ -z "$_short" ] || printf '%s\n' "$_short"
+case "${CI:+CI }$_short" in
+  *MISCOUNTED:*) check "check_groups has each group's number of checks" "wrong" "right" ;;
+  "CI "?*) check "every check runs in CI" "some left out" "none left out" ;;
+esac
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
