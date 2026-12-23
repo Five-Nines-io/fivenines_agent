@@ -378,17 +378,16 @@ printf '9.0.1\n' > "$API/target"
 # sees the request: the updater's record of a run toward 9.0.1 counts too.
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
 check "the updater is judging 9.0.1 when an operator restarts the agent" "wait_for 120 'judging 9.0.1'"
-for restart in 1 2 3; do
-    if [ "$INIT" = systemd ]; then
-        systemctl restart fivenines-agent.service
-    else
-        rc-service fivenines-agent restart > /dev/null 2>&1
-    fi
-    echo "    an operator's restart $restart, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
-    sleep 3
-done
+# Once only: three processes of the release that each reported are a crash loop
+# whoever restarted them, and this agent reports within seconds.
+if [ "$INIT" = systemd ]; then
+    systemctl restart fivenines-agent.service
+else
+    rc-service fivenines-agent restart > /dev/null 2>&1
+fi
+echo "    the operator's restart, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
-check "no restart of the operator's counted as a crash" "! early_ends_logged"
+check "the operator's restart is not counted as a crash" "! early_ends_logged"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
