@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { extname, join, normalize } from 'node:path'
 
 export const NAME = 'shell.fivenines.io'
+// An empty page with no policy, to see an attack work before seeing it fail.
+export const OPEN = 'open.example'
 const DIST = join(import.meta.dirname, '../dist')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' }
 
@@ -76,6 +78,7 @@ export const startHost = async () => {
   const requests = []
   const site = createTlsServer(certificate(), (request, response) => {
     const { pathname } = new URL(request.url, `https://${NAME}`)
+    if (request.headers.host === OPEN) return response.writeHead(200, { 'content-type': TYPES['.html'] }).end('<!doctype html><title>Open</title>')
     requests.push(request.url)
     const { status, file, location } = resolve(pathname)
     const headers = headersFor(rules, pathname)
@@ -90,7 +93,7 @@ export const startHost = async () => {
   proxy.on('connect', (request, client) => {
     sockets.add(client)
     client.on('error', () => {})
-    if (request.url !== `${NAME}:443`) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
+    if (![NAME, OPEN].some((name) => request.url === `${name}:443`)) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
     const upstream = connect(sitePort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 OK\r\n\r\n')
       client.pipe(upstream).pipe(client)
@@ -101,6 +104,7 @@ export const startHost = async () => {
 
   return {
     proxy: `http://127.0.0.1:${proxyPort}`,
+    port: sitePort,
     requests, // what this site was asked for
     refused, // every other name the browser asked for
     close: () => { sockets.forEach((socket) => socket.destroy()); proxy.close(); site.closeAllConnections(); site.close() }

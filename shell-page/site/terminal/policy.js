@@ -1,3 +1,7 @@
+// The way to the network that no content policy closes. A frame inside this one would have
+// another, but gets an origin of its own (sandbox), which cannot be reached from here.
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) delete globalThis[name]
+
 // xterm.js writes its styles in <style> elements and in `style` attributes, which the
 // policy refuses. The same rules go through the CSS object model, which it allows.
 {
