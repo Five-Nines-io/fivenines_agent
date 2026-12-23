@@ -767,6 +767,31 @@ def test_the_certificate_is_checked(certificate, lines):
     with_relay(certificate, scenario)
 
 
+@pytest.mark.parametrize("domain", [None, "localhost"])
+def test_whose_authorities_the_relay_may_have(certificate, monkeypatch, domain):
+    """The authority of a customer's own server (API_CA_FILE) is not one for the
+    relay, unless this machine names another domain for the relay too."""
+    monkeypatch.setenv("API_URL", "monitoring.example")
+    monkeypatch.setenv("API_CA_FILE", str(certificate))
+    monkeypatch.delenv("REMOTE_SHELL_DOMAIN", raising=False)
+    if domain is not None:
+        monkeypatch.setenv("REMOTE_SHELL_DOMAIN", domain)
+
+    async def scenario(relay):
+        settings = Settings("localhost", relay.port, TOKEN)
+        if domain is None:
+            with pytest.raises(DialFailed) as failure:
+                await relay_module.dial(settings, "/line")
+            assert failure.value.error == "tls"
+            assert relay.requests == []
+        else:
+            link = await relay_module.dial(settings, "/line")
+            await link.close()
+            assert len(relay.requests) == 1
+
+    with_relay(certificate, scenario)
+
+
 def test_the_certificate_must_name_the_relay(certificate, trusted, monkeypatch):
     monkeypatch.setattr(relay_module, "lookup", lambda *_: ("127.0.0.1", None))
 

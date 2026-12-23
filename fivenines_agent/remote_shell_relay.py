@@ -33,12 +33,12 @@ from websockets.exceptions import (
 from websockets.typing import Subprotocol
 from websockets.uri import parse_uri
 
-from fivenines_agent import remote_shell
+from fivenines_agent import ip, remote_shell, synchronizer
 from fivenines_agent.debug import log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
+from fivenines_agent.env import remote_shell_domain
 from fivenines_agent.remote_shell import LineState, Refused
 from fivenines_agent.scrub import log_safe
-from fivenines_agent.synchronizer import _get_ssl_context
 
 SUBPROTOCOL = Subprotocol("fn-shell.v1")
 MAX_MESSAGE = 65536
@@ -178,6 +178,16 @@ async def dial(settings, path, budget=None):
             continue
         return await _upgrade(link, settings.token)
     raise failure
+
+
+def _get_ssl_context():
+    """Who may vouch for the relay: the public authorities the agent bundles,
+    and nobody else. An authority the machine's owner added for their own
+    Fivenines server (API_URL, API_CA_FILE) counts only when they also named
+    another domain for the relay (REMOTE_SHELL_DOMAIN)."""
+    if remote_shell_domain() == remote_shell.DEFAULT_DOMAIN:
+        return ip._get_ssl_context()
+    return synchronizer._get_ssl_context()
 
 
 async def _connect(settings, path, family, address, budget):
