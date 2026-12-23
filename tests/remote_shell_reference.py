@@ -14,6 +14,7 @@ protocol. Every key here is a TEST key, used nowhere else.
 
 import codecs
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -45,6 +46,7 @@ LABEL_REQUEST = b"fivenines-shell/request\0"
 LABEL_RECORDING = b"fivenines-shell/recording\0"
 LABEL_RECORDING_END = b"fivenines-shell/recording-end\0"
 LABEL_CODE = b"fivenines-shell/code\0"
+LABEL_SEALED = b"fivenines-shell/recording-key\0"
 INFO = {
     "page": b"fivenines-shell/1 page to machine",
     "machine": b"fivenines-shell/1 machine to page",
@@ -68,15 +70,18 @@ TEXT = ("typed", "answer", "output")
 MAX_TEXT = 32_768
 BLOCK = 128
 
+MAGIC = b"FNSHELL1"
+MORE, LAST = 0x01, 0x02
+
 LABEL = r"[a-z][a-z0-9-]{0,23}"
-NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+NAME = r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 HELLO_MEMBERS = {
     "v": int,
     "session": str,
     "nonce": str,
     "identity": str,
-    "machine_key": str,
+    "once_key": str,
     "name": str,
     "accounts": list,
     "max_minutes": int,
@@ -89,7 +94,7 @@ REQUEST_MEMBERS = {
     "hello": str,
     "nonce": str,
     "machine": str,
-    "machine_key": str,
+    "once_key": str,
     "page_key": str,
     "name": str,
     "user": str,
@@ -265,7 +270,7 @@ def hello_problems(message: bytes, session: str) -> list[str]:
     ):
         return ["form"]
     identity = un64u(hello["identity"], 65)
-    if not on_curve(identity) or not on_curve(un64u(hello["machine_key"], 65)):
+    if not on_curve(identity) or not on_curve(un64u(hello["once_key"], 65)):
         return ["key"]
     assert identity is not None
     found = []
@@ -352,7 +357,7 @@ def request_problems(message: bytes, machine: dict[str, Any]) -> list[str]:
         "hello": b64u(sha(machine["hello"])),
         "nonce": hello["nonce"],
         "machine": b64u(sha(machine["identity"])),
-        "machine_key": hello["machine_key"],
+        "once_key": hello["once_key"],
         "name": hello["name"],
         "user": account["user"],
         "sudo": account["sudo"],
@@ -416,7 +421,7 @@ def open_frame(
     if name == "resize":
         fine = size == 4 and all(1 <= x <= 1000 for x in struct.unpack(">HH", body))
         return (name, body) if fine else None
-    fixed = {"keepalive": 8, "close": 1} if sender == "machine" else {}
+    fixed = {"keepalive": 8, "close": 1} if sender == "machine" else {"alive": 4}
     return (name, body) if size == fixed.get(name, 0) else None
 
 
@@ -458,6 +463,170 @@ class Transport:
         return "delivers"
 
 
+# --- the clock --------------------------------------------------------------
+
+
+class Clock:
+    """The machine's: how long since it SENT the newest keepalive answered."""
+
+    LIMIT = 180
+
+    def __init__(self) -> None:
+        self.sent: dict[int, int] = {}
+        self.last: int | None = None
+        self.since: int | None = None
+
+    def keepalive(self, at: int, left: int) -> None:
+        self.sent.setdefault(left, at)  # said twice: the older one counts
+        if self.since is None:
+            self.since = at
+
+    def alive(self, left: int) -> bool:
+        """False: a number never sent, or going back up. The session is over."""
+        if left not in self.sent or (self.last is not None and left > self.last):
+            return False
+        self.last, self.since = left, self.sent[left]
+        return True
+
+    def ends_at(self) -> int | None:
+        return None if self.since is None else self.since + self.LIMIT
+
+
+def lateness(keepalives: list[tuple[int, int]]) -> list[int]:
+    """The page's: how late each keepalive is, against the earliest news it had
+    of the moment the session must end."""
+    ends = [at + left for at, left in keepalives]
+    return [end - min(ends[: i + 1]) for i, end in enumerate(ends)]
+
+
+# --- the sealed recording ---------------------------------------------------
+
+
+def hpke_base(
+    suite: tuple[int, int, int], shared: bytes, enc: bytes, to: bytes, info: bytes
+) -> tuple[bytes, bytes]:
+    """RFC 9180, base mode, DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256: the key
+    and the first nonce. `shared` is the ECDH of the two keys."""
+
+    def extract(name: bytes, salt: bytes, label: bytes, ikm: bytes) -> bytes:
+        return hmac.digest(salt, b"HPKE-v1" + name + label + ikm, "sha256")
+
+    def expand(name: bytes, prk: bytes, label: bytes, info: bytes, size: int) -> bytes:
+        info = struct.pack(">H", size) + b"HPKE-v1" + name + label + info
+        return hmac.digest(prk, info + b"\1", "sha256")[:size]  # one block is enough
+
+    kem = b"KEM" + struct.pack(">H", suite[0])
+    all_ = b"HPKE" + struct.pack(">HHH", *suite)
+    secret = expand(
+        kem, extract(kem, b"", b"eae_prk", shared), b"shared_secret", enc + to, 32
+    )
+    context = b"\0" + extract(all_, b"", b"psk_id_hash", b"")
+    context += extract(all_, b"", b"info_hash", info)
+    prk = extract(all_, secret, b"secret", b"")
+    size = {1: 16, 2: 32}[suite[2]]
+    return (
+        expand(all_, prk, b"key", context, size),
+        expand(all_, prk, b"base_nonce", context, 12),
+    )
+
+
+OUR_SUITE = (0x0010, 0x0001, 0x0002)
+
+
+def sealed_head(
+    recipient: bytes,
+    session: str,
+    identity: bytes,
+    once: ec.EllipticCurvePrivateKey,
+    key: bytes,
+) -> bytes:
+    head = MAGIC + sha(recipient)[:8]
+    head += bytes.fromhex(session.replace("-", "")) + sha(identity)
+    shared = once.exchange(
+        ec.ECDH(),
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), recipient),
+    )
+    info = LABEL_SEALED + head
+    by, nonce = hpke_base(OUR_SUITE, shared, point(once), recipient, info)
+    return head + point(once) + AESGCM(by).encrypt(nonce, key, None)
+
+
+def chunk(key: bytes, counter: int, text: bytes) -> bytes:
+    sealed = seal(key, counter, text)
+    return struct.pack(">H", len(sealed)) + sealed
+
+
+def open_sealed(
+    data: bytes, recipient: ec.EllipticCurvePrivateKey
+) -> tuple[str, bytes]:
+    """whole, cut, changed or unknown_key; and the text up to there."""
+    if data[:8] != MAGIC[: len(data)]:
+        return "changed", b""
+    if len(data) >= 16 and data[8:16] != sha(point(recipient))[:8]:
+        return "unknown_key", b""
+    if len(data) < 177:
+        return "cut", b""
+    enc = data[64:129]
+    if not on_curve(enc):
+        return "changed", b""
+    shared = recipient.exchange(
+        ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), enc)
+    )
+    info = LABEL_SEALED + data[:64]
+    by, nonce = hpke_base(OUR_SUITE, shared, enc, point(recipient), info)
+    try:
+        key = AESGCM(by).decrypt(nonce, data[129:177], None)
+    except InvalidTag:
+        return "changed", b""
+    at, counter, text = 177, 0, b""
+    while at < len(data):
+        if len(data) < at + 2:
+            return "cut", text
+        size = struct.unpack_from(">H", data, at)[0]
+        if not BLOCK + 16 <= size <= MAX_TEXT + BLOCK + 16 or size % BLOCK != 16:
+            return "changed", text
+        sealed, at, counter = data[at + 2 : at + 2 + size], at + 2 + size, counter + 1
+        if len(sealed) < size:
+            return "cut", text
+        try:
+            plain = AESGCM(key).decrypt(
+                bytes(4) + struct.pack(">Q", counter), sealed, None
+            )
+        except InvalidTag:
+            return "changed", text
+        kind, length = struct.unpack_from(">BH", plain)
+        body = plain[3 : 3 + length]
+        if (
+            kind not in (MORE, LAST)
+            or not 1 <= length <= MAX_TEXT
+            or plaintext(kind, body) != plain
+        ):
+            return "changed", text
+        text += body
+        if kind == LAST:
+            return ("whole" if at == len(data) else "changed"), text
+    return "cut", text
+
+
+def sealed_verdict(
+    data: bytes, recipient: ec.EllipticCurvePrivateKey
+) -> tuple[str, bytes, int]:
+    outside, text = open_sealed(data, recipient)
+    inside, signed = recording_verdict(text)
+    if inside != "changed" and b"\n" in text:
+        ours = json.loads(text[: text.index(b"\n")])["fivenines"]
+        session = bytes.fromhex(ours["session"].replace("-", ""))
+        identity = un64u(ours["machine"], 65) or b""
+        if session + sha(identity) != data[16:64]:
+            inside, signed = "changed", 0
+    if outside == "unknown_key":
+        return outside, text, 0
+    for verdict in ("changed", "cut"):
+        if verdict in (outside, inside):
+            return verdict, text, signed
+    return "whole", text, signed
+
+
 # --- the recording ----------------------------------------------------------
 
 
@@ -485,7 +654,9 @@ def recording_verdict(text: bytes) -> tuple[str, int]:
     """whole, cut or changed; and how many bytes from the start are signed."""
     lines = text.split(b"\n")
     lines.pop()  # what follows the last line feed: nothing, or a line cut short
-    header = read_object(lines[0]) if lines else None
+    if not lines:
+        return "cut", 0
+    header = read_object(lines[0])
     ours = header.get("fivenines") if header else None
     identity = un64u(str(ours.get("machine")), 65) if type(ours) is dict else None
     if identity is None or not on_curve(identity):
@@ -519,11 +690,13 @@ def recording_verdict(text: bytes) -> tuple[str, int]:
 SESSION = "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64"
 RP_ID, ORIGIN = "shell.example.test", "https://shell.example.test"
 IDENTITY = fixed_key("the machine's lasting key")
-MACHINE_KEY = fixed_key("the machine's key for one session")
+ONCE_KEY = fixed_key("the machine's key for one session")
 PAGE_KEY = fixed_key("the page's key for one session")
 PASSKEY = fixed_key("the passkey of seb")
 OTHER_PASSKEY = fixed_key("the passkey of ada")
 STRANGER = fixed_key("a key nobody authorized")
+RECIPIENT = fixed_key("the key recordings are sealed to")
+SEAL_KEY = fixed_key("the one-time key of one sealing")
 OFF_CURVE = b"\4" + bytes(63) + b"\1"
 ACCOUNTS = {
     point(PASSKEY): {"user": "shell-seb", "sudo": False},
@@ -534,7 +707,7 @@ HELLO_VALUES: dict[str, Any] = {
     "session": SESSION,
     "nonce": b64u(sha(b"fivenines test vector: the nonce")),
     "identity": b64u(point(IDENTITY)),
-    "machine_key": b64u(point(MACHINE_KEY)),
+    "once_key": b64u(point(ONCE_KEY)),
     "name": "web-1",
     "accounts": [{"key": b64u(sha(k)), **a} for k, a in ACCOUNTS.items()],
     "max_minutes": 60,
@@ -555,7 +728,7 @@ REQUEST_VALUES: dict[str, Any] = {
     "hello": b64u(sha(HELLO_TEXT)),
     "nonce": HELLO_VALUES["nonce"],
     "machine": b64u(sha(point(IDENTITY))),
-    "machine_key": HELLO_VALUES["machine_key"],
+    "once_key": HELLO_VALUES["once_key"],
     "page_key": b64u(point(PAGE_KEY)),
     "name": "web-1",
     "user": "shell-seb",
@@ -775,8 +948,8 @@ def request_cases() -> tuple[list[Any], list[Any]]:
         ),
         (
             "another key in the machine's place",
-            "request_machine_key",
-            changed("machine_key", b64u(point(STRANGER))),
+            "request_once_key",
+            changed("once_key", b64u(point(STRANGER))),
         ),
         ("another name", "request_name", changed("name", "web-2")),
         ("the account of somebody else", "request_user", changed("user", "shell-ada")),
@@ -839,6 +1012,9 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         ("no version", "form", with_(v=None)),
         ("a name with a space", "form", with_(name="web 1")),
         ("a name with a line feed at its end", "form", with_(name="web-1\n")),
+        ("a name with a capital", "form", with_(name="Web-1")),
+        ("a name that ends with a point", "form", with_(name="web-1.")),
+        ("a name that starts with a hyphen", "form", with_(name="-web-1")),
         ("a name of 65 characters", "form", with_(name="w" * 65)),
         ("no account", "form", with_(accounts=[])),
         ("fifty-one accounts", "form", with_(accounts=many)),
@@ -849,7 +1025,7 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         ),
         ("a nonce of 31 bytes", "form", with_(nonce=b64u(bytes(31)))),
         ("more than a day", "form", with_(max_minutes=1441)),
-        ("a key off the curve", "key", with_(machine_key=b64u(OFF_CURVE))),
+        ("a key off the curve", "key", with_(once_key=b64u(OFF_CURVE))),
         (
             "signed by another machine",
             "signature",
@@ -882,7 +1058,7 @@ def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
         ("page", 3, "typed", "caf\u00e9 \u6f22\U0001f600\r".encode()),
         ("page", 4, "answer", b"\x1b[24;80R"),
         ("page", 5, "stay", b""),
-        ("page", 6, "alive", b""),
+        ("page", 6, "alive", struct.pack(">I", 3600)),
         ("page", 7, "typed", b"x" * 125),
         ("page", 8, "typed", b"x" * 126),
         ("page", 2**32 + 1, "typed", b"\3"),
@@ -928,7 +1104,8 @@ def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
         ("typing, from the machine", "machine", 2, bad(page["typed"], b"x", "machine")),
         ("typing without a byte", "page", 2, bad(page["typed"], b"")),
         ("typing of 32,769 bytes", "page", 2, bad(page["typed"], b"x" * 32_769)),
-        ("alive with a body", "page", 2, bad(page["alive"], b"x")),
+        ("alive without a number", "page", 2, bad(page["alive"], b"")),
+        ("stay with a body", "page", 2, bad(page["stay"], b"x")),
         ("a resize of 3 bytes", "page", 2, bad(page["resize"], b"\0\1\0")),
         ("a resize to no column", "page", 2, bad(page["resize"], b"\0\0\0\1")),
         ("a resize to 1,001 rows", "page", 2, bad(page["resize"], b"\0\1\3\xe9")),
@@ -1007,8 +1184,8 @@ def transport_cases() -> list[Any]:
     return cases
 
 
-def recording_cases() -> list[Any]:
-    header = {
+def recording_header() -> dict[str, Any]:
+    return {
         "version": 3,
         "term": {"cols": 80, "rows": 24, "type": "xterm-256color"},
         "timestamp": 1798000000,
@@ -1020,7 +1197,10 @@ def recording_cases() -> list[Any]:
             "machine": b64u(point(IDENTITY)),
         },
     }
-    r = Recording(IDENTITY, header)
+
+
+def recording_whole() -> bytes:
+    r = Recording(IDENTITY, recording_header())
     r.output(200, b"$ ")
     r.output(1_300, b"ls\r\n\x1b[34mcaf\xc3")
     r.output(1_301, b'\xa9\x1b[0m "\\ \xe2\x80\xa8')
@@ -1031,7 +1211,11 @@ def recording_cases() -> list[Any]:
     r.event(301_500, "m", "connection_back")
     r.output(302_000, b"", final=True)
     r.sign(302_000, LABEL_RECORDING_END)
-    whole = r.text
+    return r.text
+
+
+def recording_cases() -> list[Any]:
+    whole, header = recording_whole(), recording_header()
     lines = whole.splitlines(keepends=True)
     other = Recording(STRANGER, header)
     other.output(200, b"$ ")
@@ -1068,6 +1252,196 @@ def recording_cases() -> list[Any]:
             }
         )
     return cases
+
+
+def sealed_cases() -> dict[str, Any]:
+    """The recording above, sealed; and what a reader must say of each file."""
+    text = recording_whole()
+    key = sha(b"fivenines test vector: the key of one recording")
+    head = sealed_head(point(RECIPIENT), SESSION, point(IDENTITY), SEAL_KEY, key)
+    # Cut anywhere: the second cut is inside a character.
+    cuts = [0, 293, text.index(b"\xc3\xa9") + 1, 521, len(text)]
+    parts = [text[a:b] for a, b in zip(cuts, cuts[1:])]
+
+    def chunks(*bodies: tuple[int, bytes]) -> list[bytes]:
+        return [
+            chunk(key, i, plaintext(kind, body))
+            for i, (kind, body) in enumerate(bodies, 1)
+        ]
+
+    good = chunks(*[(MORE, p) for p in parts[:-1]], (LAST, parts[-1]))
+    first = good[0]
+    big = chunks(
+        (MORE, parts[0]),
+        (MORE, (b'[0.000,"o","' + b"x" * (MAX_TEXT - 15) + b'"]\n')),
+    )
+    other = text.replace(SESSION.encode(), b"1" + SESSION[1:].encode())
+    files = [
+        ("whole", head + b"".join(good)),
+        ("empty", b""),
+        ("cut inside its head", head[:100]),
+        ("nothing after its head", head),
+        ("cut between two chunks", head + b"".join(good[:3])),
+        ("cut inside a chunk", head + b"".join(good)[:-1]),
+        ("cut after one byte of a size", head + first + good[1][:1]),
+        ("the largest chunk, then cut", head + b"".join(big)),
+        (
+            "a last chunk, but the recording inside has no end",
+            head + b"".join(chunks((MORE, parts[0]), (LAST, text[293:521]))),
+        ),
+        ("another magic", b"FNSHELL2" + head[8:] + b"".join(good)),
+        ("sealed to another key", head[:8] + bytes(8) + head[16:] + b"".join(good)),
+        (
+            "another session in its head",
+            head[:16] + b"\x1b" + head[17:] + b"".join(good),
+        ),
+        ("another machine in its head", head[:32] + b"\0" + head[33:] + b"".join(good)),
+        ("a one-time key off the curve", head[:64] + OFF_CURVE + head[129:]),
+        ("the sealed key changed", head[:-1] + b"\0" + b"".join(good)),
+        ("one bit of a chunk changed", head + first + good[1][:-1] + b"\0"),
+        ("two chunks in the other order", head + first + good[2] + good[1] + good[3]),
+        ("a chunk missing", head + first + b"".join(good[2:])),
+        ("a chunk twice", head + first + first + b"".join(good[1:])),
+        ("something after the last chunk", head + b"".join(good) + b"\0"),
+        (
+            "a chunk without text",
+            head + b"".join(chunks((MORE, parts[0]), (MORE, b""))),
+        ),
+        ("a kind of chunk unknown", head + b"".join(chunks((3, parts[0])))),
+        (
+            "padding that is not zero",
+            head + first + chunk(key, 2, b"\1\0\1x" + b"\1" * 124),
+        ),
+        ("a size that no chunk has", head + first + b"\0\x91" + bytes(145)),
+        (
+            "the recording of another session inside",
+            head + b"".join(chunks((LAST, other))),
+        ),
+    ]
+    cases = []
+    for name, data in files:
+        verdict, read, signed = sealed_verdict(data, RECIPIENT)
+        case = {"name": name, "file": data.hex(), "verdict": verdict}
+        cases.append({**case, "text": read.decode(), "signed_bytes": signed})
+    return {
+        "recipient": point(RECIPIENT).hex(),
+        "info": (LABEL_SEALED + head[:64]).hex(),
+        "recording_key": key.hex(),
+        "files": cases,
+    }
+
+
+def clock_cases() -> list[Any]:
+    scripts: dict[str, list[tuple[int, str, int]]] = {
+        "each one answered": [
+            (0, "keepalive", 3600),
+            (1, "alive", 3600),
+            (10, "keepalive", 3590),
+            (11, "alive", 3590),
+        ],
+        "never answered": [(0, "keepalive", 3600), (10, "keepalive", 3590)],
+        "an old answer, late: it counts from the sending": [
+            (0, "keepalive", 3600),
+            (10, "keepalive", 3590),
+            (20, "keepalive", 3580),
+            (175, "alive", 3600),
+            (179, "alive", 3590),
+        ],
+        "the same one twice": [
+            (0, "keepalive", 3600),
+            (1, "alive", 3600),
+            (2, "alive", 3600),
+        ],
+        "one missing: the newest counts": [
+            (0, "keepalive", 3600),
+            (10, "keepalive", 3590),
+            (12, "alive", 3590),
+        ],
+        "the same number sent twice: the older counts": [
+            (0, "keepalive", 5),
+            (1, "keepalive", 4),
+            (2, "keepalive", 4),
+            (3, "alive", 4),
+        ],
+        "a number never sent": [(0, "keepalive", 3600), (1, "alive", 3599)],
+        "a number going back up": [
+            (0, "keepalive", 3600),
+            (10, "keepalive", 3590),
+            (11, "alive", 3590),
+            (12, "alive", 3600),
+        ],
+    }
+    cases = []
+    for name, events in scripts.items():
+        clock, steps = Clock(), []
+        for at, event, left in events:
+            fine = True
+            if event == "keepalive":
+                clock.keepalive(at, left)
+            else:
+                fine = clock.alive(left)
+            ends = clock.ends_at() if fine else at
+            steps.append({"at": at, "event": event, "left": left, "ends_at": ends})
+        cases.append({"name": name, "steps": steps})
+    return cases
+
+
+def lateness_cases() -> list[Any]:
+    scripts = {
+        "on time": [(100, 3600), (110, 3590), (120, 3580)],
+        "the third is 40 seconds late": [(100, 3600), (110, 3590), (160, 3580)],
+        "the first was late, the others not": [(150, 3600), (151, 3590), (152, 3560)],
+        "a drop, then all at once": [
+            (100, 3600),
+            (170, 3590),
+            (170, 3540),
+            (170, 3530),
+        ],
+    }
+    return [
+        {
+            "name": name,
+            "arrivals": [{"at": at, "left": left} for at, left in arrivals],
+            "late_by": lateness(arrivals),
+        }
+        for name, arrivals in scripts.items()
+    ]
+
+
+# DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, base mode, first message. The first is
+# RFC 9180's A.3.1 (AES-128-GCM). The RFC prints none for our suite, with
+# AES-256-GCM: the second is from the file its authors made the appendix with,
+# test-vectors.json of github.com/cfrg/draft-irtf-cfrg-hpke.
+HPKE_VECTORS = [
+    {
+        "aead_id": 1,
+        "info": "4f6465206f6e2061204772656369616e2055726e",
+        "skRm": "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2",
+        "skEm": "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb",
+        "pkRm": "04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0",
+        "enc": "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4",
+        "shared_secret": "c0d26aeab536609a572b07695d933b589dcf363ff9d93c93adea537aeabb8cb8",
+        "key": "868c066ef58aae6dc589b6cfdd18f97e",
+        "base_nonce": "4e0bc5018beba4bf004cca59",
+        "aad": "436f756e742d30",
+        "pt": "4265617574792069732074727574682c20747275746820626561757479",
+        "ct": "5ad590bb8baa577f8619db35a36311226a896e7342a6d836d8b7bcd2f20b6c7f9076ac232e3ab2523f39513434",
+    },
+    {
+        "aead_id": 2,
+        "info": "4f6465206f6e2061204772656369616e2055726e",
+        "skRm": "317f915db7bc629c48fe765587897e01e282d3e8445f79f27f65d031a88082b2",
+        "skEm": "90345e3a1d116c1dd39ae76d95ab858c142223a63e44f8f85318cfa91a84858e",
+        "pkRm": "04abc7e49a4c6b3566d77d0304addc6ed0e98512ffccf505e6a8e3eb25c685136f853148544876de76c0f2ef99cdc3a05ccf5ded7860c7c021238f9e2073d2356c",
+        "enc": "04c06b4f6bebc7bb495cb797ab753f911aff80aefb86fd8b6fcc35525f3ab5f03e0b21bd31a86c6048af3cb2d98e0d3bf01da5cc4c39ff5370d331a4f1f7d5a4e0",
+        "shared_secret": "48893fecd82f7c3456af6a42d8f56325d21e08c10fa81299986aaff54cde7b49",
+        "key": "ee16802a936d5f544771131900ee6973d0551de9e852ece2ef34bf0d5f9e1d1d",
+        "base_nonce": "9bc50980832a7b4b58c40161",
+        "aad": "436f756e742d30",
+        "pt": "4265617574792069732074727574682c20747275746820626561757479",
+        "ct": "58c61a45059d0c5704560e9d88b564a8b63f1364b8d1fcb3c4c6ddc1d291742465e902cd216f8908da49f8f96f",
+    },
+]
 
 
 def key_line_cases() -> list[Any]:
@@ -1125,7 +1499,7 @@ def order_cases() -> list[Any]:
 
 def build() -> dict[str, Any]:
     keys = derive(
-        MACHINE_KEY, point(PAGE_KEY), sha(LABEL_REQUEST + compact(REQUEST_VALUES))
+        ONCE_KEY, point(PAGE_KEY), sha(LABEL_REQUEST + compact(REQUEST_VALUES))
     )
     hello_good, hello_bad = hello_cases()
     request_good, request_bad = request_cases()
@@ -1139,11 +1513,13 @@ def build() -> dict[str, Any]:
             name: {"private": scalar(key), "public": point(key).hex()}
             for name, key in (
                 ("identity", IDENTITY),
-                ("machine_key", MACHINE_KEY),
+                ("once_key", ONCE_KEY),
                 ("page_key", PAGE_KEY),
                 ("passkey_seb", PASSKEY),
                 ("passkey_ada", OTHER_PASSKEY),
                 ("stranger", STRANGER),
+                ("recipient", RECIPIENT),
+                ("seal_key", SEAL_KEY),
             )
         },
         "key_lines": key_line_cases(),
@@ -1190,7 +1566,7 @@ def build() -> dict[str, Any]:
             ],
         },
         "keys": {
-            "shared": MACHINE_KEY.exchange(ec.ECDH(), PAGE_KEY.public_key()).hex(),
+            "shared": ONCE_KEY.exchange(ec.ECDH(), PAGE_KEY.public_key()).hex(),
             "salt": sha(LABEL_REQUEST + compact(REQUEST_VALUES)).hex(),
             **{who + "_info": info.decode() for who, info in INFO.items()},
             **{who + "_sends_with": key.hex() for who, key in keys.items()},
@@ -1204,7 +1580,10 @@ def build() -> dict[str, Any]:
             "order": order_cases(),
         },
         "transport": transport_cases(),
+        "clock": {"machine": clock_cases(), "page": lateness_cases()},
         "recording": recording_cases(),
+        "sealed": sealed_cases(),
+        "hpke": HPKE_VECTORS,
     }
 
 
