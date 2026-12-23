@@ -2992,20 +2992,22 @@ one, the agent reads nobody.
   too, up to 25 while they run: 65 connections at once is the most.
 
 To refuse all of this on a machine, whatever the dashboard says, add
-`NODE_EXPORTER_TARGETS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`,
-`~/.config/fivenines_agent/.env` for a user-level installation,
-`%ProgramData%\fivenines_agent\.env` on Windows) and restart it. No request leaves
-then, and the dashboard is told that this agent refuses. Any word there but `on`,
-`yes`, `true` or `1` refuses as well, and so does a line that starts with that
-name and that the agent cannot read.
+`NODE_EXPORTER_TARGETS=off`, on a line of its own, to the agent's `.env`
+(`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
+installation, `%ProgramData%\fivenines_agent\.env` on Windows) and restart it.
+Glued to the end of another line, it would refuse nothing. No request leaves
+then, and the dashboard is told that this agent refuses. Any word there but
+`on`, `yes`, `true` or `1` refuses as well, and so does a line that starts with
+that name and that the agent cannot read.
 
-On UNRAID, which rebuilds `/etc` at every boot, add that line at the end of
-`/boot/config/custom/fivenines_agent/.env` instead, and create that file if there
-is none. Keep the lines already in it: on an agent installed with `--server`, they
-name your server, and without them the agent would report to fivenines.io. Any
-other line you want in the agent's `.env` goes in that file too. Add the first of
-these two to `/boot/config/go`, above the one that starts `fivenines_boot`, then
-run both once yourself, and again after each change of that file:
+On UNRAID, which rebuilds `/etc` at every boot, add it at the end of
+`/boot/config/custom/fivenines_agent/.env` instead, on a line of its own too,
+and create that file if there is none. Keep the lines already in it: on an agent
+installed with `--server`, they name your server, and without them the agent
+would report to fivenines.io. Any other line you want in the agent's `.env` goes
+in that file too. Add the first of these two to `/boot/config/go`, above the one
+that starts `fivenines_boot`, then run both once yourself, and again after each
+change of that file:
 
 ```bash
 install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env
