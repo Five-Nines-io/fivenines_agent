@@ -73,6 +73,9 @@ AGENT_USER=fivenines
 PVE_CEPH_CONF=/etc/pve/ceph.conf
 SYSTEMD_DIR=/etc/systemd/system
 OPENRC_DIR=/etc/init.d
+# Where OpenRC keeps a service's values: supervise-daemon writes the PID of
+# the process it started last there (child_pid), and removes it when it stops.
+OPENRC_VALUES=/run/openrc/options/fivenines-agent
 R2_URL="https://releases.fivenines.io"
 GITHUB_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/download"
 SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -92,6 +95,10 @@ HEALTH_POLL=5
 ANSWER_FAILURES_MAX=3
 # Distinct agent processes of the new version that make a crash loop.
 CRASH_PIDS_MAX=3
+# A process of the service that ended before it reported anything crashed
+# only when it did not last this long: one that waits for agent.lock
+# (LOCK_WAIT, 120 s) or that systemd ends at its start timeout (90 s) is slow.
+CRASH_LIFE_MAX=60
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
@@ -132,6 +139,8 @@ export PATH
 umask 022
 USER_MODE=0
 OWNER_UID=0
+# Set once this run's own switch restarted the service (await_health).
+SW_RESTARTED=""
 
 # ---------------------------------------------------------------------------
 # Output. The shared helpers below print through print_*.
@@ -2014,9 +2023,20 @@ health_timeout() {
 # ran before; an API outage never stalls it). Records are read at least once,
 # even past the deadline: a run that resumes a transaction late (the timer,
 # an hour on) judges what the agent wrote meanwhile.
+# A window this run opened (SW_RESTARTED) also counts the service's
+# processes that crashed before they reported (watch_main_process); a rollback's
+# wait and a transaction a later run resumes read the records alone.
 await_health() {
     ah_seen=""
     ah_count=0
+    ah_early=0
+    ah_main=""
+    ah_main_since=""
+    ah_main_ended=""
+    ah_watch=""
+    if [ "${3:-}" != "local" ]; then
+        ah_watch=${SW_RESTARTED:-}
+    fi
     ah_want=""
     if [ "${2:-}" != "at" ]; then
         ah_want=$(version_of_dir "$1")
@@ -2036,6 +2056,9 @@ await_health() {
         fi
         ah_decided=""
         if await_health_once "$@"; then
+            ah_decided=1
+        elif [ -n "$ah_watch" ] && watch_main_process; then
+            H_VERDICT=crash_loop
             ah_decided=1
         fi
         # Checked after the pass too when it decided: a commit or a rollback
@@ -2067,7 +2090,7 @@ await_health() {
         sleep "$HEALTH_POLL"
     done
     # Timed out: what the last records of the new process say.
-    log "health window over: progress pid=${AH_PID:-none} ticks=${AH_TICKS} idle=${AH_IDLE}, agent processes seen ${ah_count}"
+    log "health window over: progress pid=${AH_PID:-none} ticks=${AH_TICKS} idle=${AH_IDLE}, agent processes seen ${ah_count}, crashed before a report ${ah_early}"
     H_VERDICT="timeout"
     if [ "$ah_count" -lt 1 ] || ! agent_process_running "$AH_PID" "$1" "${2:-}"; then
         return 0
@@ -2092,6 +2115,69 @@ await_health() {
         # seconds, whatever the interval): nothing to judge.
         H_VERDICT=unconfirmed
     fi
+}
+
+# The service's main process, the last one started when none runs now: its
+# PID in SM_PID (empty when it cannot be read, or for an installation with no
+# service), and in SM_ENDED whether it ended by itself, the init system about
+# to start another. systemd keeps the PID (ExecMainPID) and says auto-restart
+# meanwhile, in every version since CentOS 7's 219 (which has no NRestarts);
+# supervise-daemon keeps child_pid. An operator's stop or restart, and the
+# updater's own, never read as ended: systemd's unit is then inactive or runs
+# a new process, and supervise-daemon removed child_pid.
+service_main_process() {
+    SM_PID=""
+    SM_ENDED=""
+    case "$INIT" in
+        systemd)
+            smp=$(timeout 10 systemctl show -p ExecMainPID -p SubState fivenines-agent.service 2> /dev/null)
+            case "$(kv_text "$smp" SubState)" in
+                auto-restart*) SM_ENDED=1 ;;
+            esac
+            smp=$(kv_text "$smp" ExecMainPID)
+            ;;
+        openrc) smp=$(head -c 32 "${OPENRC_VALUES}/child_pid" 2> /dev/null) ;;
+        *) return 0 ;;
+    esac
+    if ! valid_uint "$smp" || [ "$smp" -le 1 ]; then
+        return 0
+    fi
+    SM_PID=$smp
+    if [ "$INIT" = "openrc" ] && [ ! -d "/proc/${SM_PID}" ]; then
+        SM_ENDED=1
+    fi
+}
+
+# One look at the service's main process (await_health): 0 once
+# CRASH_PIDS_MAX distinct ones crashed before they reported. The init system
+# starts a crashed agent again 5 seconds later, so a release that dies before
+# its first tick shows only here. One that stays alive is a slow start,
+# whatever crashed before it. One that reported is await_health_once's to
+# count (ah_seen); one that lasted CRASH_LIFE_MAX seconds is slow, no crash.
+watch_main_process() {
+    service_main_process
+    wmp_now=$(uptime_s)
+    if [ -z "$SM_PID" ] || ! valid_uint "$wmp_now"; then
+        return 1
+    fi
+    if [ "$SM_PID" != "$ah_main" ]; then
+        ah_main=$SM_PID
+        ah_main_since=$wmp_now
+        ah_main_ended=""
+    fi
+    if [ -z "$SM_ENDED" ] || [ -n "$ah_main_ended" ]; then
+        return 1
+    fi
+    ah_main_ended=1
+    case " $ah_seen " in
+        *" $SM_PID "*) return 1 ;;
+    esac
+    if [ "$((wmp_now - ah_main_since))" -ge "$CRASH_LIFE_MAX" ]; then
+        return 1
+    fi
+    ah_early=$((ah_early + 1))
+    log "agent process ${SM_PID} ended before its first report (${ah_early} of ${CRASH_PIDS_MAX})"
+    [ "$ah_early" -ge "$CRASH_PIDS_MAX" ]
 }
 
 # One look at the records (await_health): 0 with H_VERDICT set once decided.
@@ -2248,6 +2334,8 @@ switch_to_target() {
         if [ "$sw_rc" != "0" ]; then
             log "the agent service did not restart cleanly"
         fi
+        # Every process from here on is the new release's (await_health).
+        SW_RESTARTED=1
     fi
     start_health_window
     J_PHASE=restarted

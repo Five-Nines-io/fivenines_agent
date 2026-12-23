@@ -58,12 +58,13 @@ not vanish-prune the rows missing from it. On a normal tick the key is absent.
 """
 
 import math
-import re
-import time
 
 import requests
 
 from fivenines_agent.debug import log
+from fivenines_agent.exposition import iter_samples
+from fivenines_agent.http_body import BodyOverBudget, BodyTooLarge, iter_capped_body
+from fivenines_agent.scrub import log_safe
 
 # Shared transport timeout (seconds), matching tsdb.py / caddy.py / apache.py. A
 # wedged inference server must never hang the whole collect tick.
@@ -75,7 +76,6 @@ _TIMEOUT = 5
 # Prometheus /federate, a log endpoint) would otherwise pull an unbounded body
 # into a long-lived daemon's memory before any whitelist could shrink it.
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-_RECV_CHUNK_BYTES = 64 * 1024
 
 # Defensive bound on the number of distinct model groups. One inference server
 # serves one model, so this is ~50x headroom; it only exists so a metrics_url
@@ -110,10 +110,6 @@ WARNING_VOCABULARY = frozenset(
 ERROR_TYPES = frozenset(
     {"connection_refused", "timeout", "tls_error", "auth_failed", "http_error"}
 )
-
-# Prometheus label matcher: name="value" pairs, honouring backslash escapes in
-# the value so a stray quote does not truncate the scan.
-_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
 
 
 def sum_values(values):
@@ -261,64 +257,65 @@ def collect(
                 "error_type": "http_error",
                 "error_message": f"HTTP {response.status_code} on /metrics",
             }
+        return _build_payload(spec, _read_body(response))
+    except _ReadFailed as e:
         # A mid-body reset is still a connection-level failure, so it lands in
         # the unreachable envelope rather than an empty-but-reachable payload.
-        text, truncated = _read_body(spec, response)
-    except Exception as e:
-        return _unreachable(e)
-    finally:
-        response.close()
-
-    # A 2xx is in hand: the engine answered, so reachable is now locked True no
-    # matter what parsing does below (sharp edge #1). A parse bug degrades to an
-    # empty models list, it never pages the customer.
-    #
-    # A truncated body is the one case where we hold a 2xx but must NOT present
-    # models[] as a snapshot: half an exposition parses cleanly into a SHORT
-    # list, and a server that prunes what is missing would vanish every model
-    # past the cut. Ship nothing and say why.
-    try:
-        if truncated:
-            return {
-                "reachable": True,
-                "models": [],
-                "read_warnings": [_WARN_BODY_TRUNCATED],
-            }
-        return _build_payload(spec, text)
-    except Exception as e:
-        log(f"{spec.product} parse error (staying reachable): {e}", "error")
-        return {"reachable": True, "models": []}
-
-
-def _read_body(spec, response):
-    """Stream the response body under a byte cap and a wall-clock deadline.
-
-    Returns ``(text, truncated)``. ``truncated`` is True when either bound was
-    hit, and the caller then refuses to publish a partial parse. The deadline is
-    best-effort in the same way haproxy's is: ``requests`` exposes only a scalar
-    inactivity timeout, so connect + response headers happen before the loop and
-    each chunk read still gets the full ``_TIMEOUT``.
-    """
-    deadline = time.monotonic() + _TIMEOUT
-    chunks = bytearray()
-    for chunk in response.iter_content(chunk_size=_RECV_CHUNK_BYTES):
-        if time.monotonic() > deadline:
-            log(
-                f"{spec.product} /metrics read exceeded the {_TIMEOUT}s deadline",
-                "error",
-            )
-            return "", True
-        if not chunk:
-            continue
-        chunks += chunk
-        if len(chunks) > _MAX_RESPONSE_BYTES:
+        return _unreachable(e.__cause__)
+    except BodyOverBudget as e:
+        # A truncated body is the one case where we hold a 2xx but must NOT
+        # present models[] as a snapshot: half an exposition parses cleanly into
+        # a SHORT list, and a server that prunes what is missing would vanish
+        # every model past the cut. Ship nothing and say why.
+        if isinstance(e, BodyTooLarge):
             log(
                 f"{spec.product} /metrics body exceeded {_MAX_RESPONSE_BYTES} "
                 f"bytes -- is metrics_url pointed at a {spec.product} server?",
                 "error",
             )
-            return "", True
-    return chunks.decode("utf-8", "replace"), False
+        else:
+            log(
+                f"{spec.product} /metrics read exceeded the {_TIMEOUT}s deadline",
+                "error",
+            )
+        return {
+            "reachable": True,
+            "models": [],
+            "read_warnings": [_WARN_BODY_TRUNCATED],
+        }
+    except Exception as e:
+        # A 2xx is in hand: the engine answered, so reachable is locked True no
+        # matter what parsing does (sharp edge #1). A parse bug degrades to an
+        # empty models list, it never pages the customer.
+        log(f"{spec.product} parse error (staying reachable): {e}", "error")
+        return {"reachable": True, "models": []}
+    finally:
+        response.close()
+
+
+class _ReadFailed(Exception):
+    """The body could not be read; ``__cause__`` is the transport's error.
+
+    The body is parsed while it is read, so without this a reset connection and
+    a parse bug would reach collect() alike.
+    """
+
+
+def _read_body(response):
+    """Yield the response body under a byte cap and a wall-clock deadline.
+
+    BodyOverBudget says either bound was hit, and the caller then refuses to
+    publish a partial parse. The deadline is best-effort in the same way
+    haproxy's is: ``requests`` exposes only a scalar inactivity timeout, so
+    connect + response headers happen before it starts and each chunk read
+    still gets the full ``_TIMEOUT``.
+    """
+    try:
+        yield from iter_capped_body(response, _MAX_RESPONSE_BYTES, _TIMEOUT)
+    except BodyOverBudget:
+        raise
+    except Exception as e:
+        raise _ReadFailed from e
 
 
 def _unreachable(exc):
@@ -348,9 +345,9 @@ def _classify_error(exc):
     return "connection_refused"
 
 
-def _build_payload(spec, text):
+def _build_payload(spec, chunks):
     """Parse a 2xx /metrics body into the reachable health payload."""
-    grouped, warnings = _parse_exposition(spec, text)
+    grouped, warnings = _parse_exposition(spec, chunks)
     payload = {
         "reachable": True,
         "models": [
@@ -366,8 +363,8 @@ def _build_payload(spec, text):
 # --- text exposition parsing ----------------------------------------------
 
 
-def _parse_exposition(spec, text):
-    """Scan a Prometheus text-exposition body into per-model sample values.
+def _parse_exposition(spec, chunks):
+    """Scan a Prometheus text-exposition body (byte chunks) into per-model values.
 
     Returns ``(grouped, warnings)`` where ``grouped`` maps each model label value
     to ``{sample_name: [value, ...]}`` -- one list entry per remaining label
@@ -383,12 +380,15 @@ def _parse_exposition(spec, text):
     grouped = {}
     warnings = set()
     foreign = set()
-    for line in text.splitlines():
-        parsed = _parse_metric_line(line)
-        if parsed is None:
+    for name, labels, value in iter_samples(
+        chunks, spec.names_of_interest.__contains__
+    ):
+        if labels is None:
+            # A whitelisted line that cannot be read: its model may be missing
+            # from models[], or a sum short, and nothing else would say so.
+            warnings.add(_WARN_INVALID_VALUES)
             continue
-        name, labels, value = parsed
-        if value is None or name not in spec.names_of_interest:
+        if not math.isfinite(value):
             continue
         # Every quantity in this payload -- a queue count, a cumulative counter,
         # a seconds sum, a 0-1 fraction, a tokens/s rate -- is non-negative by
@@ -423,64 +423,17 @@ def _parse_exposition(spec, text):
             samples = grouped[model] = {}
         samples.setdefault(name, []).append(value)
     if foreign:
+        # A quoted label name can hold anything, a newline included.
+        names = log_safe(", ".join(sorted(foreign)))
         log(
             f"{spec.product} exposition carries labels a single {spec.product} "
-            f"does not emit ({', '.join(sorted(foreign))}) -- is metrics_url "
+            f"does not emit ({names}) -- is metrics_url "
             f"pointed at a Prometheus or a scrape proxy rather than the "
             f"{spec.product} API server?",
             "error",
         )
         warnings.add(_WARN_FOREIGN_LABELS)
     return grouped, warnings
-
-
-def _parse_metric_line(line):
-    """Parse one exposition line into ``(name, labels, value)`` or ``None``.
-
-    ``value`` is a float, or ``None`` for NaN / +Inf / -Inf (which the caller
-    skips -- a non-finite value is no reading; payload_json.encode would send
-    it as null with an error line, #447).
-    ``# HELP`` / ``# TYPE`` comments, blanks and unparseable lines return None.
-    """
-    line = line.strip()
-    if not line or line[0] == "#":
-        return None
-    brace = line.find("{")
-    if brace != -1:
-        name = line[:brace]
-        close = line.find("}", brace)
-        if close == -1:
-            return None
-        labels = _parse_labels(line[brace + 1 : close])
-        rest = line[close + 1 :]
-    else:
-        parts = line.split()
-        if len(parts) < 2:
-            return None
-        name = parts[0]
-        rest = parts[1]
-        labels = {}
-    return name, labels, _parse_value(rest)
-
-
-def _parse_labels(label_str):
-    """Extract the ``name="value"`` label pairs from inside the braces."""
-    return {m.group(1): m.group(2) for m in _LABEL_RE.finditer(label_str)}
-
-
-def _parse_value(rest):
-    """Read the numeric sample value, ignoring any trailing timestamp."""
-    rest = rest.strip()
-    if not rest:
-        return None
-    token = rest.split()[0]
-    try:
-        value = float(token)
-    except ValueError:
-        return None
-    if math.isnan(value) or math.isinf(value):
-        return None
-    return value
 
 
 # --- per-model payload assembly --------------------------------------------
