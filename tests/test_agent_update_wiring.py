@@ -172,7 +172,10 @@ def test_init_hands_the_health_records_to_the_synchronizer(tmp_path):
     agent, sync_class = _construct(tmp_path, dry=False)
     assert agent.health_records.progress_path == str(tmp_path / "progress")
     assert agent.update_request.path == str(tmp_path / "update_request")
-    assert sync_class.call_args.kwargs == {"health": agent.health_records}
+    assert sync_class.call_args.kwargs == {
+        "health": agent.health_records,
+        "link": agent.uptime_checks.link,
+    }
 
 
 def test_init_writes_no_health_record_in_dry_run(tmp_path):
