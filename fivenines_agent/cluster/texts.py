@@ -58,9 +58,9 @@ _ASSIGNED_RE = re.compile(
 _OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
 _MARK_RE = re.compile(r"""\\*["']""")
 _UNTIL_BLANK_RE = re.compile(r"\S*")
-# After what was taken for a value, and was the key of one.
-_THEN_RE = re.compile(r"\s*:\s*(?=\\*\")")
-# At the end of what was taken for a value: the quote that ended it opens one.
+# The quote that ends a value does not end it when this follows: a key has its
+# value there. Nor when this comes before it: it opens the value of that label.
+_GOES_ON_RE = re.compile(r"\s*:\s*\\*\"|\w")
 _LABEL_LAST_RE = re.compile(rf"{_LABELLED}\s*[=:]\s*\Z", re.IGNORECASE)
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
@@ -99,10 +99,10 @@ _TOKEN_RE = re.compile(
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    # Slack; "xapp-controller" names an image, and "xapp-2026-12-23" a version,
-    # with a commit's id behind it or not.
-    r"|(?:xox[a-z]|xapp)-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}"
-    r"(?![0-9a-f]{40}(?![0-9A-Za-z]))[0-9A-Za-z]{20,}[\w.-]*"
+    r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
+    # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
+    # version, with a commit's id behind it or not.
+    r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
     r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
     r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
@@ -194,31 +194,31 @@ def _closing(mark, text, start):
 def _without_assigned(text):
     """`text` without what follows _ASSIGNED_RE, "," included: it
     can be part of it. A quoted one goes whole, and one inside a longer quoted
-    text goes with the rest of that text."""
-    kept, at = [], 0
+    text goes with the rest of that text. All that is left goes when nothing
+    tells the quote that opens a value from the one that ends another text."""
+    kept, at, after = [], 0, 0
     seen, around = 0, None
-    while label := _ASSIGNED_RE.search(text, at):
+    while label := _ASSIGNED_RE.search(text, after):
         start = label.end()
-        kept += [text[at:start], _REDACTED]
+        if label.start() >= at:
+            kept += [text[at:start], _REDACTED]
         # From the last label on, not from the start of the text each time.
         around, seen = _open_quote(text, start, seen, around), start
         own = _OPENING_RE.match(text, start)
-        if own and (around is None or around[0] == own[0]):
-            while own:
-                begin = own.end()
-                last, at = _closing(own[0], text, begin)
-                if then := _THEN_RE.match(text, at):
-                    kept += [then[0], _REDACTED]
-                    own = _OPENING_RE.match(text, then.end())
-                elif _LABEL_LAST_RE.search(text, begin, last):
-                    own = _OPENING_RE.match(text, last)
-                else:
-                    own = None
-        elif around:
-            at = _closing(around[0], text, start)[0]
-        else:
-            at = _UNTIL_BLANK_RE.match(text, start).end()
-    return "".join(kept) + text[at:]
+        if not own and not around:
+            # Another label can stand in it, and its value go past the blank.
+            at, after = _UNTIL_BLANK_RE.match(text, start).end(), start
+            continue
+        if own and around and own[0] == around[0]:
+            break
+        begin = own.end() if own and not around else start
+        last, at = _closing((around or own)[0], text, begin)
+        if _GOES_ON_RE.match(text, at) or _LABEL_LAST_RE.search(text, begin, last):
+            break
+        at = after = last if around else at
+    else:
+        return "".join(kept) + text[at:]
+    return "".join(kept)
 
 
 def _redact(text):
@@ -283,8 +283,10 @@ def message(value):
         value = value[: len(value) - len(re.split(r"\s", value)[-1])]
         opened = _open_quote(value, len(value))
         value = value[: opened.start()] if opened else value
-    value = _without_assigned(_REPEATED_RE.sub(_without_repeated, value))
+    value = _REPEATED_RE.sub(_without_repeated, value)
+    # Before anything else goes: a password can hold "token=", up to its "@".
     named = _names(value)
+    value = _without_assigned(value)
     if named is None:
         return _REDACTED
     whole, names = named

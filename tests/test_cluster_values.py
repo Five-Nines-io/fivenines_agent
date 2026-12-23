@@ -239,7 +239,7 @@ TOKENS = [
     f"glpat-{RUN[:20]}",
     f"dckr_pat_{RUN[:27]}",
     f"xoxb-{RUN[:12]}-{RUN[:24]}",
-    f"xapp-1-{RUN[:11]}-{RUN[:24]}",
+    f"xapp-1-A0{RUN[:11].upper()}-1234567890123-{'0a1b2c3d' * 8}",
     f"npm_{RUN[:36]}",
     f"pypi-AgEIcHlwaS5vcmc{RUN}",
     f"sk_live_{RUN[:24]}",
@@ -279,7 +279,9 @@ def test_a_token_that_says_what_it_is_goes(token):
         "reg.example/xoxo-frontend-service:1",
         "reg.example/shop/api:xapp-2026-12-23",
         "reg.example/shop/api:xapp-2026-12-23-build-1234567",
+        f"reg.example/shop/api:xapp-2026-12-23-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}",
+        f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}{COMMIT[:24]}",
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
@@ -390,7 +392,26 @@ def test_what_a_text_costs_follows_its_length(piece):
 def test_what_is_quoted_after_a_label_goes_a_key_and_its_value(label, said):
     left = message(f"{label}: {said} is not valid")
     assert "planted" not in left and "words" not in left
-    assert left.endswith("is not valid")
+    # Behind a key, nothing tells where its value ends.
+    assert left.endswith(("[REDACTED]", "is not valid"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'msg="invalid credentials: " --password "planted" x',
+        'msg="cannot refresh token: " password="planted two" x',
+        "msg='no token: ' password='planted two' x",
+        'secret: ""auth": "planted"',
+        'secret: "x password="planted two" x',
+        'secret: "x password="$planted two" x',
+        """'password: "'planted' x""",
+    ],
+)
+def test_all_that_is_left_goes_when_nothing_tells_which_quote_opens(text):
+    left = message(text)
+    assert "planted" not in left and "two" not in left
+    assert left.endswith("[REDACTED]")
 
 
 def test_a_token_in_three_parts_goes_whole():
@@ -517,20 +538,23 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         ("vers=3,password=planted,planted x", "vers=3,password=[REDACTED] x"),
         ("pass=planted", "pass=[REDACTED]"),
         ("password2 = planted", "password2 = [REDACTED]"),
-        ("passphrase=pl@nted/planted", "passphrase=[REDACTED]"),
+        ("passphrase=pl@nted/planted", "[REDACTED]=[REDACTED]"),
+        # Another label in the value of the first.
+        ('token-file=/a,password="planted two" x', "token-file=[REDACTED] x"),
+        ("--api-key-file=/a;--password planted x", "--api-key-file=[REDACTED] x"),
+        ("token=a,pass=planted x pass=b", "token=[REDACTED] x pass=[REDACTED]"),
+        # What a removed address held, once more.
+        (
+            'bad secret: "bob:planted@h/a": planted x',
+            "bad secret=[REDACTED] [REDACTED] x",
+        ),
+        # A password that reads as a label, up to its "@".
+        ("planted:my-pass-word=@reg/a:1 x", "[REDACTED][REDACTED] x"),
         ("password='planted two' x", "password=[REDACTED] x"),
         ('API_KEY="planted two', "API_KEY=[REDACTED]"),
         ("https://a:password=pl@nted/b", "https://[REDACTED]"),
         ("the password is wrong", "the password is wrong"),
         ('password: "planted two" x', "password=[REDACTED] x"),
-        (
-            'msg="cannot refresh token: " password="planted two" x',
-            'msg="cannot refresh token=[REDACTED] x',
-        ),
-        (
-            "msg='no token: ' password='planted two' x",
-            "msg='no token=[REDACTED] x",
-        ),
         (r"api_key : \'planted two\' x", "api_key=[REDACTED] x"),
         ('db-secret.key = "planted two" x', "db-secret.key=[REDACTED] x"),
         (
@@ -539,7 +563,7 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         ),
         # A quote inside the value, and a value inside quotes.
         (r'password="a\"b planted" x', "password=[REDACTED] x"),
-        (r"failed: \"password=\"a planted\"\" x", r'failed: \"password=[REDACTED]" x'),
+        (r"failed: \"password=\"a planted\"\" x", r"failed: \"password=[REDACTED]"),
         ('run ("user=a,pass=b planted") x', 'run ("user=a,pass=[REDACTED]") x'),
         ('run ("pass=b planted', 'run ("pass=[REDACTED]'),
         (r'run ("a,pass=b\"planted") x', 'run ("a,pass=[REDACTED]") x'),

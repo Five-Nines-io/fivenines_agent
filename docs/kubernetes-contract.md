@@ -208,8 +208,8 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. The agent removes user names, passwords and queries from their URLs, what follows `password=` or the
   like, tokens, and such a user name or password when the text repeats it elsewhere, whole, in part, or as it is written in an
-  address, before it cuts them. A token is a long run without a break, or what a known service's prefix begins: a name or a tag
-  made of words joined by `-` or `_` stays.
+  address, before it cuts them. When the quotes do not tell where a password ends, all that follows goes. A token is a long run
+  without a break, or what a known service's prefix begins: a name or a tag made of words joined by `-` or `_` stays.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
   (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs.
 
