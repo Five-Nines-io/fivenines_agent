@@ -138,10 +138,35 @@
   "jobs": {
     "status": "ok",
     "read_at": "2026-12-23T10:00:02Z",
-    "total": 0,
+    "total": 2,
     "error": null,
     "problems_complete": true,
-    "items": []
+    "items": [
+      {
+        "uid": "07b5e978-1aa0-5c7c-894f-e01583b211fb",
+        "namespace": "batch",
+        "name": "import-0412",
+        "images": [
+          "registry.example.com/shop/api:1.4.1"
+        ],
+        "state": "failed",
+        "reason": "BackoffLimitExceeded",
+        "started_at": "2026-12-19T14:20:02Z",
+        "finished_at": "2026-12-19T14:20:31Z"
+      },
+      {
+        "uid": "890b3570-67db-5e9b-9472-9c9f5161714c",
+        "namespace": "shop",
+        "name": "migrate-1-4-1",
+        "images": [
+          "registry.example.com/shop/api:1.4.1"
+        ],
+        "state": "complete",
+        "reason": "CompletionsReached",
+        "started_at": "2026-12-19T14:20:02Z",
+        "finished_at": "2026-12-19T14:20:31Z"
+      }
+    ]
   },
   "pods": {
     "status": "ok",

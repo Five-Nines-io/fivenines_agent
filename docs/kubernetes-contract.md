@@ -32,25 +32,25 @@ The HTTP status decides; the body's `status` and `error` make it precise.
 |---|---|---|---|---|
 | 200 | `enrolled`, `secret`, `config` | enroll | the cluster is known | keeps the secret, pushes |
 | 200 | `stored`, `config` | collect | stored | next push after `config.interval_seconds` (60) |
-| 200 | `already_stored`, `config` | collect | this `seq` of this run was here already | the same |
+| 200 | `already_stored`, `config` | collect | this `seq` of this run, or a later one, was here already | the same |
 | 200 | `superseded`, `config` | collect | a newer run reports for this cluster; nothing stored | the same |
 | 202 | `pending`, `secret` | enroll | a copy: a person has to accept it | keeps the secret, then asks through `collect`, with an ordinary push, every 15 min |
-| 202 | `pending` | collect | nobody has decided yet; nothing stored | the same push again in 15 min |
+| 202 | `pending` | collect | nobody has decided yet; nothing stored | a push again in 15 min |
 | 202 | `verifying` | both | another agent reports for this cluster, or did a moment ago; nothing stored, no secret | the same call again in 60 s |
 | 400 | `bad_json` | both | the body is not JSON | logs it, tries again next minute |
-| 401 | `unauthorized` | both | credential unknown or revoked | stops pushing, says so in its log, asks again each hour. **Never enrolls again by itself** |
+| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour, and nothing in between (1.3) |
 | 402 | `subscription_inactive` | both | | asks again every 15 min |
 | 403 | `disabled` | both | a person disabled this cluster | asks again every 15 min |
 | 403 | `no_room` | collect | no room left for this cluster | asks again every 15 min |
 | 409 | `copy` | collect | this cluster is a copy of another one | enrolls with its secret and `reason: "copy"` |
 | 410 | `ignored` | both | a person ignored this cluster | asks again once a day |
 | 413 | `too_large` | both | the body is past 8 MB | logs it, tries again next minute |
-| 422 | `invalid`, `fields` | both | the body does not follow the schema: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
+| 422 | `invalid`, `fields` | both | the body's envelope does not follow the schema: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
 | 429 | `rate_limited` | both | | next minute, honouring `Retry-After` |
 | 503 | `unavailable` | both | | next minute, honouring `Retry-After` |
 
-"Asks again" is the same call, with the state of that moment. `message` is a sentence for a person, in English: it carries no
-credential, no value of the request and no figure.
+"Again" is always the same call with the state of that moment: a push has its own next `seq`. `message` is a sentence for a
+person, in English: it carries no credential, no value of the request and no figure about the cluster or its organization.
 
 ### 1.2 Rules for the agent
 
@@ -58,14 +58,34 @@ credential, no value of the request and no figure.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.
 - `config.interval_seconds` missing or outside 30 to 3600 reads as 60. A key of an answer the agent does not know is ignored. A
-  202 whose body it cannot read is a `pending`.
+  202 to `collect` whose body it cannot read is a `pending`.
 - `run_id` is a UUID made when the process starts. `seq` starts at 1 and grows by at least 1 with each push of a run.
-- An `enroll` whose answer was lost is asked again.
-- The secret is opaque. The agent writes it to one Secret of its own namespace, which exists already and is empty. It tries that
-  write **before** it enrolls; refused, it logs why and does not enroll. The answer to the write is never logged.
-- The enrollment key serves only while that Secret is empty, never after a 401.
 - An agent that cannot read the nodes or the `kube-system` namespace does not enroll: it logs the missing right.
 - Neither credential ever reaches a log or a body.
+
+### 1.3 The key and the secret
+
+The secret is opaque. The agent keeps it in one Secret of its own namespace, which exists already, is empty at first, and is
+mounted as a file.
+
+- **Before it enrolls**, the agent tries that write. Refused, it logs why and does not enroll. The answer to the write is never
+  logged.
+- **A lost answer.** An answer to `enroll` that did not come, cannot be read, or lacks the secret it should hold is lost: the
+  same enroll again next minute. That is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
+  3 minutes have passed, then the same cluster with a new secret, and the former secret stops working. A copy that asks again
+  gets its own row back, with a new secret. A restart in between, so another `run_id`, changes nothing to it.
+- **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute.
+- **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
+  key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
+  updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not
+  enroll, and looks again next minute.
+- A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
+  again.
+- **The enrollment key is never used while the Secret holds something**, whatever the server answers.
+- **A 401 to `enroll`** refuses the key (or, for a copy, the original's secret): the same enroll again each hour, reading the
+  key's file again each time, so that a corrected key works without a restart.
+- **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
+  never enrolls again by itself.
 
 ## 2. Enrolling
 
@@ -90,7 +110,7 @@ credential, no value of the request and no figure.
 - `cluster.uid`: kept beside the secret, so it is known when the API is down. `git_version`: null when unknown.
 - `cluster.api_cert_not_after`: the end of the API server's certificate, from the agent's own TLS handshake; null when unknown.
 - `cluster.api`: `{status, error}`. `ok` with a null error, `unreachable` (no HTTP answer, or only 5xx) or `refused` (401), with an
-  error of 3.2. A `refused` API reads `forbidden` in the sections.
+  error of 3.2: `forbidden` when `refused`, here and in the sections.
 
 ### 3.1 A section
 
@@ -114,14 +134,14 @@ Always one shape, `{status, read_at, total, error, items}`:
 | Section | Cap | Kept first when cut |
 |---|---|---|
 | `nodes` | 500 | the agent's own, then the oldest |
-| `deployments`, `statefulsets`, `daemonsets`, `volumes` | 3,000 each | |
-| `cronjobs` | 1,000 | |
+| `deployments`, `statefulsets`, `daemonsets`, `volumes` | 3,000 each | no order |
+| `cronjobs` | 1,000 | no order |
 | `jobs` | 1,000 | those with a problem |
 | `pods` | 10,000 | those with a problem |
 | `warnings` | 200 | the newest |
 
-A body past 8 MB is cut further before it is sent: the healthy rows first, then the others, in every section but `nodes`, each
-cut section saying `truncated`.
+A body past 8 MB is cut further before it is sent: the pods and jobs without a problem first, then the other rows, in every
+section but `nodes`, each cut section saying `truncated`.
 
 ### 3.2 Why a read failed
 
@@ -137,7 +157,7 @@ cut section saying `truncated`.
 | `timeout` | no answer in time |
 | `deadline` | not started, or cut, because the whole reading ran out of time |
 | `bad_json` | the answer could not be read |
-| `owners_unread` | `pods` and `cronjobs` only: the ReplicaSets or Jobs that name a row's workload could not be read |
+| `owners_unread` | `pods` and `cronjobs` only: the ReplicaSets and Jobs that name a pod's workload, or the Jobs that are a CronJob's runs, could not be read. They are read after the pods |
 
 ### 3.3 In a row
 
@@ -145,11 +165,13 @@ cut section saying `truncated`.
   "there is none", the field's rule says so.
 - Every key is always there, except `machine_digest` and `boot_digest`, absent when unknown, never null.
 - A number out of range is null: counts and `cpu_millis` go from 0 to 2^31 - 1, bytes from 0 to 2^63 - 1. Quantities (`100m`,
-  `1Gi`) are turned into integers: thousandths of a CPU, bytes.
+  `1Gi`) are turned into integers, thousandths of a CPU and bytes: a sum is made first, then rounded up to the next one, as
+  Kubernetes' own Quantity does.
 - Times are UTC in whole seconds, `2026-12-23T10:00:00Z`.
 - Strings are cut at 255 characters, messages at 300, counted in Unicode characters. The agent replaces control characters with
   blanks. An empty string is null.
-- `uid` is the object's own, lower case.
+- `uid` is the object's own, lower case: a UUID the API server made, a static pod's mirror included.
+- The server reads an address or a date it cannot parse (a 31st of February has the right shape) as unknown.
 
 ### 3.4 What never leaves the cluster
 
@@ -160,7 +182,9 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 - **The server is tolerant**: it drops a field it does not know and a row it cannot read, and keeps the rest of the push. A section
   that lost a row that way is treated as cut.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
-  holds them to null. The agent removes user names, passwords and queries from their URLs, and long tokens, before it cuts them.
+  holds them to null. The agent removes user names, passwords and queries from their URLs, and long tokens, before it cuts
+  them.
+- `images` are cleaned the same way: a workload can be created with a URL as its image, password included.
 
 ## 4. The rows
 
@@ -178,7 +202,7 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 | `provider` | what stands before `://` in `providerID` (`k3s`, `aws`), never the rest; null when there is none |
 | `internal_ip` | the first `InternalIP` |
 | `machine_digest`, `boot_digest` | section 5 |
-| `virtual` | true when no machine stands behind the node, as with a serverless provider that makes one per pod |
+| `virtual` | true when no machine stands behind the node, as with a serverless provider that makes one per pod. Told by signs such as the node labels `eks.amazonaws.com/compute-type=fargate` and `type=virtual-kubelet` |
 | `capacity`, `allocatable` | `{cpu_millis, memory_bytes, pods}` |
 | `kubelet_cert_not_after` | from the handshake, once the certificate is verified; null otherwise |
 | `usage` | always an object: `{source, error, cpu_millis, memory_bytes, disk_used_bytes, disk_capacity_bytes, image_disk_used_bytes, image_disk_capacity_bytes}` |
@@ -186,15 +210,18 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 `usage.source` is `kubelet`, `metrics_api` or null (neither could be read: every figure is null). From `metrics_api` the four disk
 figures are null. `error`, a word of 3.2, says why the kubelet was not used; null when it was.
 
+The agent checks a kubelet's certificate against the cluster's CA before it sends its token, and never sends it when that fails,
+unless whoever installed it asked for that. `metrics_api` is then used, if the cluster has it.
+
 ### 4.2 `deployments`, `statefulsets`, `daemonsets`
 
 | Field | Rule |
 |---|---|
 | `uid`, `namespace`, `name`, `created_at` | |
 | `desired`, `ready`, `available`, `updated` | copies. The counters, never the `Available` condition, which can be true with no copy available |
-| `images` | 5 at most |
+| `images` | 5 at most, cleaned as in 3.4 |
 | `paused` | false for a StatefulSet and a DaemonSet, which cannot be |
-| `rollout` | `complete`, `progressing`, or `stuck` (`Progressing` is False), which only a Deployment can say |
+| `rollout` | `complete`: the last version was rolled out; a copy lost since then changes nothing. `stuck`: `Progressing` is False, which only a Deployment can say. `progressing`: neither |
 | `settled` | false while the controller has not seen the last change: the counters are then the former version's |
 
 ### 4.3 `cronjobs` and `jobs`
@@ -222,30 +249,46 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 |---|---|
 | `uid`, `namespace`, `name`, `created_at` | |
 | `node` | the node's name; null while it has none |
-| `deleting_since` | when its deletion was asked for; null when it was not |
+| `deleting_since` | when its deletion was asked for: `deletionTimestamp`, which is the deadline, minus `deletionGracePeriodSeconds`. Null when it was not |
 | `phase` | `Pending`, `Running`, `Failed`, `Unknown` |
 | `ready` | the `Ready` condition |
-| `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null |
+| `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null: it is no workload's copy, nor a pod of its own. An `ownerReference` can hold anything: an owner whose uid is not a UUID is read as no owner |
 | `restarts` | summed over its containers, init containers included |
-| `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over its containers; no request counts as 0. A limit is null when one container has none |
+| `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none |
 | `usage` | `{cpu_millis, memory_bytes}`, or null when it was not read |
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
 
-`problem.code` is the first of these that applies:
+A pod whose deletion was asked for has one possible problem, `stuck_deleting`, else null: it is on its way out, whatever its
+containers say. For any other, `problem.code` is the first of these that applies:
 
 | Code | When | `message` |
 |---|---|---|
 | `unplaced` | `PodScheduled` is False, reason `Unschedulable` | the scheduler's sentence |
-| `image` | a container waits on `ErrImagePull`, `ImagePullBackOff` or `InvalidImageName` | its text |
-| `config` | a container waits on `CreateContainerConfigError` or `CreateContainerError` | its text |
+| `image` | a container waits on `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`, `ErrImageNeverPull`, `ImageInspectError`, `RegistryUnavailable` or `SignatureValidationFailed` | its text |
+| `config` | a container waits on `CreateContainerConfigError` or `CreateContainerError` | for `CreateContainerConfigError`, its text when it starts as below; else null |
 | `crash_loop` | a container waits on `CrashLoopBackOff`; or the pod is not ready, restarted at least once and last ended less than 10 min ago (between two waits a looping container reads `Running`) | null |
 | `oom` | last ended by `OOMKilled` less than 1 h ago, and ready again | null |
-| `stuck_deleting` | its deletion was asked for more than its grace period + 10 min ago | null |
+| `stuck_deleting` | its `deletionTimestamp`, the grace period included, is more than 10 min ago | null |
 | `not_ready` | anything else not ready for 10 min | null |
 
-`container`, `reason` and `since` are null when they do not apply or are unknown; `exit_code` is that of the last end, and
-`memory_limit_bytes` the limit of the container that was killed.
+The text of a `config` problem leaves the cluster only when it starts with one of these (the kubelet's words, read in Kubernetes
+v1.38.0). Any other is null: that of `CreateContainerError` comes from the container runtime and can quote the command line, and
+the kubelet quotes a `subPathExpr` with its environment variables expanded.
+
+- `secret "NAME" not found`, `configmap "NAME" not found` (`secrets` and `configmaps` when the kubelet asks the API each time)
+- `couldn't find key KEY in Secret `, `couldn't find key KEY in ConfigMap `
+- `container has runAsNonRoot and `, `container's runAsUser breaks non-root policy `
+
+- `container`: the first one the code applies to, init containers before the others. Null for `unplaced`, for `stuck_deleting`,
+  and when no container is to blame (a dead node).
+- `reason`: Kubernetes' word, that of the waiting container or of the condition; null when there is none.
+- `since`: when the pod stopped being ready; for `unplaced`, when `PodScheduled` changed; for `oom`, when the container was
+  killed; for `stuck_deleting`, `deleting_since`. Null when unknown.
+- `exit_code`: that of the last end. `memory_limit_bytes`: the limit of the container that was killed.
+
+For a `crash_loop`, `reason` is the word of the last end (`Error`, `OOMKilled`, `StartError`), as `exit_code` is its code, and
+`CrashLoopBackOff` only when no last end is known: between two waits the word would otherwise change every minute.
 
 ### 4.5 `volumes`
 
@@ -267,7 +310,8 @@ node's own filesystems (k3s' `local-path`: the claim's size limits nothing); `ow
 
 ### 4.6 `warnings`
 
-One row per (object, reason), from the events whose type is not `Normal`.
+One row per (object, reason), from the events whose type is not `Normal`. When several events make one row, `count` is their sum,
+and the newest gives the rest.
 
 | Field | Rule |
 |---|---|
@@ -347,12 +391,20 @@ reason alone.
 
 ```bash
 poetry run python -m tests.kubernetes_stub --port 8089 --key example-key
-poetry run python -m tests.kubernetes_stub --answer collect=403_no_room --answer collect=network_error
+poetry run python -m tests.kubernetes_stub --answer enroll=202_verifying
+poetry run python -m tests.kubernetes_stub --answer collect=403_no_room
 ```
 
-It validates each request against the schemas, holds a push to its own row counts, refuses a body past 8 MB, checks the
-credential, and gives any answer of 1.1 on demand. Left alone it enrolls whoever holds the key and stores each push. What the
-server decides from time and from the nodes (`verifying`, a 409) comes on demand only.
+It validates each request against the schemas, holds a body to its own row counts, checks the credential, and gives any answer of
+1.1 on demand. Left alone it enrolls whoever holds the key and stores each push; a cluster that enrolls again gets a new secret, and
+the former one a 401. What the server decides from time and from the nodes (`verifying`, a 409) comes on demand only.
+
+Where it differs from the server, on purpose:
+
+- It is stricter. It answers 422 to a field or a row the server would drop, and 400 to a request without `Content-Type:
+  application/json`, a body shorter than its `Content-Length`, or anything after the first gzip member: an agent that does so
+  must not pass its tests.
+- Its `superseded` is for good. The server takes a former run back once the other one has been silent for 3 minutes.
 
 `tests/test_kubernetes_contract.py` holds this document, the schemas, the examples and the stub together. After a change, it
 fails until `blobs.txt` says the new files:

@@ -271,6 +271,12 @@
         {
           "if": { "properties": { "source": { "type": "null" } } },
           "then": { "properties": { "cpu_millis": { "type": "null" }, "memory_bytes": { "type": "null" } } }
+        },
+        {
+          "description": "error says why the kubelet was not used",
+          "if": { "properties": { "source": { "const": "kubelet" } } },
+          "then": { "properties": { "error": { "type": "null" } } },
+          "else": { "properties": { "error": { "type": "string" } } }
         }
       ]
     },
@@ -307,7 +313,7 @@
       }
     },
     "statefulset": {
-      "description": "deployment's keys; its rollout is never stuck",
+      "description": "deployment's keys; never paused, its rollout never stuck",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -334,13 +340,13 @@
         "available": { "$ref": "#/$defs/count_or_null" },
         "updated": { "$ref": "#/$defs/count_or_null" },
         "images": { "$ref": "#/$defs/images" },
-        "paused": { "$ref": "#/$defs/boolean_or_null" },
+        "paused": { "const": false },
         "rollout": { "enum": ["complete", "progressing", null] },
         "settled": { "$ref": "#/$defs/boolean_or_null" }
       }
     },
     "daemonset": {
-      "description": "deployment's keys; its rollout is never stuck",
+      "description": "deployment's keys; never paused, its rollout never stuck",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -367,7 +373,7 @@
         "available": { "$ref": "#/$defs/count_or_null" },
         "updated": { "$ref": "#/$defs/count_or_null" },
         "images": { "$ref": "#/$defs/images" },
-        "paused": { "$ref": "#/$defs/boolean_or_null" },
+        "paused": { "const": false },
         "rollout": { "enum": ["complete", "progressing", null] },
         "settled": { "$ref": "#/$defs/boolean_or_null" }
       }
@@ -517,10 +523,44 @@
         "exit_code": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
         "memory_limit_bytes": { "$ref": "#/$defs/bytes_or_null" }
       },
-      "if": { "properties": { "code": { "enum": ["crash_loop", "oom", "stuck_deleting", "not_ready"] } } },
-      "then": {
-        "description": "no text for these: the only one Kubernetes has is the container's termination message",
-        "properties": { "message": { "type": "null" } }
+      "if": {
+        "description": "the scheduler's sentence, and what the kubelet says of an image it could not get",
+        "anyOf": [
+          { "properties": { "code": { "const": "unplaced" }, "reason": { "const": "Unschedulable" } } },
+          {
+            "properties": {
+              "code": { "const": "image" },
+              "reason": {
+                "enum": [
+                  "ErrImagePull",
+                  "ImagePullBackOff",
+                  "InvalidImageName",
+                  "ErrImageNeverPull",
+                  "ImageInspectError",
+                  "RegistryUnavailable",
+                  "SignatureValidationFailed"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "if": {
+          "properties": { "code": { "const": "config" }, "reason": { "const": "CreateContainerConfigError" } }
+        },
+        "then": {
+          "description": "these beginnings only: another text can quote the value of an environment variable",
+          "properties": {
+            "message": {
+              "pattern": "^(secrets? \"[^\"]*\" not found|configmaps? \"[^\"]*\" not found|couldn't find key [^ ]+ in (Secret|ConfigMap) |container has runAsNonRoot and |container's runAsUser breaks non-root policy )"
+            }
+          }
+        },
+        "else": {
+          "description": "no text for any other: it would be the container's termination message, or the container runtime's own, which can quote the command line",
+          "properties": { "message": { "type": "null" } }
+        }
       }
     },
     "volume": {

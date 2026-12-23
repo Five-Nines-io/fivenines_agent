@@ -109,7 +109,7 @@
           "registry.example.com/web/storefront:3.2.0"
         ],
         "paused": false,
-        "rollout": "progressing",
+        "rollout": "complete",
         "settled": true
       }
     ]
