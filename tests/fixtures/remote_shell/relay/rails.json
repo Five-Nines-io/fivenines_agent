@@ -28,7 +28,8 @@
         "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
         "at": 1798000001400,
         "event": "opened",
-        "key": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us"
+        "key": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us",
+        "request": "AgSfoVjQXeuTPdnisyAb7fTB33ggxfc8HPx8CQN1gQvdgJAjq7t_rn2EyqnRcWNek9r0Fc0KuWZXE_00utYhuDoKb3BhcXVlIGJ5dGVzLCByZWFkIGJ5IHRoZSB0d28gZW5kcyBvbmx5"
       },
       "status": 200,
       "response": {}
@@ -39,7 +40,8 @@
         "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
         "at": 1798000001400,
         "event": "opened",
-        "key": null
+        "key": null,
+        "request": null
       },
       "status": 200,
       "response": {}
@@ -68,11 +70,11 @@
         "files": [
           {
             "name": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64.c47d9e10-2f3b-4a68-8d15-7e90b2c4f631.0000000000000000.fnrec",
-            "size": 593
+            "size": 139
           },
           {
             "name": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64.c47d9e10-2f3b-4a68-8d15-7e90b2c4f631.0000000000000058.fnrec",
-            "size": 531
+            "size": 104
           }
         ]
       },
@@ -231,7 +233,13 @@
     "report_off": {
       "remote_shell": {
         "state": "off",
-        "reason": null
+        "reason": "turned_off"
+      }
+    },
+    "report_no_key": {
+      "remote_shell": {
+        "state": "off",
+        "reason": "no_key"
       }
     },
     "report_not_supported": {

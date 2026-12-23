@@ -385,7 +385,7 @@ def test_a_user_installation_cannot_have_the_shell(machine, no_thread):
 
 def test_without_the_shell_there_is_no_thread(machine, no_thread):
     shell = RemoteShell(ACCOUNT)
-    assert shell.report() == {"state": "off", "reason": "no_key"}
+    assert shell.report() == RAILS["report_no_key"]["remote_shell"]
     assert no_thread == []
 
 
@@ -433,11 +433,16 @@ def test_the_ready_report_has_the_shape_of_the_contract(machine, no_thread):
     assert shell.report() == RAILS["report_line_down"]["remote_shell"]
 
 
-def test_a_report_that_is_not_ready_says_only_why(machine, no_thread):
+@pytest.mark.parametrize(
+    "name, reason", [("report_off", "turned_off"), ("report_no_key", "no_key")]
+)
+def test_a_report_that_is_not_ready_says_only_why(machine, no_thread, name, reason):
+    said = RAILS[name]["remote_shell"]
+    assert said == {"state": "off", "reason": reason}
     machine.shell_set_up()
     shell = RemoteShell(ACCOUNT)
-    shell.answer = RAILS["report_off"]["remote_shell"]
-    assert shell.report() == RAILS["report_off"]["remote_shell"]
+    shell.answer = remote_shell.read_answer(json.dumps(said).encode())
+    assert shell.report() == said
 
 
 @pytest.mark.parametrize(
@@ -457,13 +462,14 @@ def test_an_account_that_is_root_already_is_said(context, root):
 
 
 def test_the_answer_when_nothing_listens(machine):
-    assert remote_shell.answer_alone() == {"state": "off", "reason": "no_key"}
+    no_key = RAILS["report_no_key"]["remote_shell"]
+    assert remote_shell.answer_alone() == no_key
     machine.shell_set_up(keys="\n")
-    assert remote_shell.answer_alone() == {"state": "off", "reason": "no_key"}
+    assert remote_shell.answer_alone() == no_key
     Path(remote_shell.KEYS_PATH).write_text("p256:AAAA seb\n")
     assert remote_shell.answer_alone() == {"state": "off", "reason": "not_listening"}
     Path(remote_shell.OFF_PATH).write_text("")
-    assert remote_shell.answer_alone() == {"state": "off", "reason": "turned_off"}
+    assert remote_shell.answer_alone() == RAILS["report_off"]["remote_shell"]
 
 
 def test_the_keys_file_is_read_up_to_its_limit(machine):
