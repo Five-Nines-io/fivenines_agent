@@ -9,8 +9,9 @@ or two instead of at the next /collect. It is held while the server's
 configuration has `remote_shell`, the root side answers `ready` and there is a
 token. The agent sends nothing on it but pings.
 
-Every wait here has an end, and what the relay can make the agent read (Socket)
-or hold (Link) is bounded: the relay is not trusted with the monitoring either.
+Every wait here has an end, and what the relay can make the agent read (Socket),
+hold (Link) or compute (Share) is bounded: the relay is not trusted with the
+monitoring either.
 """
 
 import asyncio
@@ -85,6 +86,13 @@ UNSENT_MAX_BYTES = 1 << 20
 UNITS_PER_SECOND = 2000
 UNIT = 2048
 AT_ONCE = 0.1
+# The part of a processor the thread may take, and how many seconds of it are kept
+# for a burst. A quarter, by measure: the smallest with which a key typed beside a
+# shell that prints without end comes back within 150 ms, 95 times in 100. One
+# sleep is far shorter than the patience of any ping.
+SHARE = 0.25
+SHARE_SAVED = 0.1
+LONGEST_SLEEP = 1
 
 # The root side.
 ASK_EVERY = 300
@@ -124,6 +132,31 @@ class DialFailed(Exception):
         self.retry_after = retry_after
 
 
+class Share:
+    """The part of a processor the thread may take, whatever makes it work: what
+    no message shows too, as records or segments of a few bytes. Past it the
+    whole thread sleeps, and what comes meanwhile waits in TCP."""
+
+    def __init__(self):
+        self.left = SHARE_SAVED  # seconds of processor it may still take
+        self.used = time.thread_time()  # the imports before us are not counted
+        self.seen = time.monotonic()
+
+    def keep(self):
+        """Sleep when too much was taken."""
+        used, now = time.thread_time(), time.monotonic()
+        gained = (now - self.seen) * SHARE
+        # Never less than nothing: a new thread's clock starts again at 0.
+        spent = max(0.0, used - self.used)
+        self.left = min(SHARE_SAVED, self.left + gained) - spent
+        self.used, self.seen = used, now
+        if self.left < 0:
+            time.sleep(min(-self.left / SHARE, LONGEST_SLEEP))
+
+
+_share = Share()
+
+
 class Socket(socket.socket):
     """A socket that stops reading once its budget is spent. Counted here and not
     on what TLS hands over: TLS has messages of its own, which it never shows."""
@@ -153,6 +186,7 @@ class Socket(socket.socket):
         return size
 
     def _spend(self, size):
+        _share.keep()
         if self.budget is not None:
             self.budget -= size
             if self.budget < 0:

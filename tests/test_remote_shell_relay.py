@@ -9,6 +9,7 @@ import os
 import shutil
 import socket
 import ssl
+import struct
 import sys
 import tempfile
 import threading
@@ -39,6 +40,7 @@ BYE = bytes.fromhex(VECTORS["bye, come back within 30 s"]["hex"])
 OPEN = bytes.fromhex(VECTORS["open"]["hex"])
 SID = fakes.RAILS["collect"]["config_ringing"]["remote_shell"]["open"][0]
 WATCHED = relay_module.WATCHED  # before `machine` puts its own paths there
+SHARE = relay_module.SHARE  # before `alone` lifts it
 
 
 class Dice:
@@ -51,6 +53,14 @@ class Dice:
         assert low == 0
         self.asked.append(high)
         return 0.01
+
+
+@pytest.fixture(autouse=True)
+def alone(monkeypatch):
+    """The thread's share of a processor counts the agent's work alone: here the
+    relay and the root side run on the same thread. The tests of the share put
+    it back."""
+    monkeypatch.setattr(relay_module, "SHARE", 1000)
 
 
 @pytest.fixture(scope="module")
@@ -823,12 +833,140 @@ def test_what_tls_sends_of_its_own_is_counted(
     with_relay(certificate, scenario)
 
 
+@pytest.fixture
+def clocks(monkeypatch):
+    """The two clocks Share reads, moved by hand, and its sleeps."""
+    clocks = SimpleNamespace(used=5.0, now=1000.0, slept=[])
+    fake = SimpleNamespace(
+        thread_time=lambda: clocks.used,
+        monotonic=lambda: clocks.now,
+        sleep=clocks.slept.append,
+    )
+    monkeypatch.setattr(relay_module, "time", fake)
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    return clocks
+
+
+def test_the_thread_sleeps_for_what_it_took_too_much(clocks):
+    share = relay_module.Share()
+    clocks.now += 3600  # an hour of rest is not kept, a burst is
+    clocks.used += 0.1
+    share.keep()
+    assert clocks.slept == []
+    clocks.used += 0.05
+    share.keep()
+    assert clocks.slept == [pytest.approx(0.2)]
+    clocks.now += 0.2  # once slept, it owes nothing
+    share.keep()
+    assert share.left == pytest.approx(0)
+
+
+def test_no_sleep_outlasts_the_patience_of_a_ping(clocks):
+    """A debt of any size is slept in parts: what came is read in between."""
+    share = relay_module.Share()
+    clocks.used += 50
+    share.keep()
+    share.keep()
+    assert clocks.slept == [relay_module.LONGEST_SLEEP] * 2
+    patience = (relay_module.PING_PATIENCE, remote_shell_session.PATIENCE)
+    assert relay_module.LONGEST_SLEEP * 5 <= min(patience)
+
+
+def test_a_new_thread_owes_nothing_for_the_one_before(clocks):
+    """Its clock starts again at 0, below what was seen last."""
+    share = relay_module.Share()
+    clocks.used += 0.1
+    share.keep()
+    clocks.used, clocks.now = 0.02, clocks.now + 60
+    share.keep()
+    assert share.left == pytest.approx(relay_module.SHARE_SAVED)
+    clocks.used += 0.15  # and from there on it is counted
+    share.keep()
+    assert clocks.slept == [pytest.approx(0.2)]
+
+
+def most_of_it(seconds):
+    """The most a thread may take in *seconds*: its share, what is kept for a
+    burst, and the last piece of work."""
+    return SHARE * seconds + relay_module.SHARE_SAVED + 0.05
+
+
+@pytest.mark.parametrize("read", ["recv", "recv_into"])
+def test_a_thread_takes_its_share_and_no_more(monkeypatch, read):
+    """Whatever the work is, with the real clocks, and in a second thread too."""
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    monkeypatch.setattr(relay_module, "_share", relay_module.Share())
+    took = []
+
+    def work():
+        ours, theirs = socket.socketpair()
+        with theirs, relay_module.Socket(fileno=ours.detach()) as counted:
+            since, used = time.monotonic(), time.thread_time()
+            while time.monotonic() - since < 1:
+                theirs.send(b"x")
+                getattr(counted, read)(1 if read == "recv" else bytearray(1))
+                until = time.thread_time() + 0.005
+                while time.thread_time() < until:
+                    pass
+            most = most_of_it(time.monotonic() - since)
+            took.append(time.thread_time() - used < most)
+
+    for _ in range(2):
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+    assert took == [True, True]
+
+
+def test_messages_in_small_pieces_take_no_more_than_the_share(
+    certificate, trusted, monkeypatch
+):
+    """Large and valid ones, eight bytes in each record of TLS: few messages, few
+    bytes, and much work."""
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    monkeypatch.setattr(relay_module, "_share", relay_module.Share())
+    took = []
+
+    async def in_pieces(link):
+        write = link.transport.write
+        while not link.transport.is_closing():
+            write(b"\x82\x7e" + struct.pack("!H", 60_000))
+            for number in range(60_000 // 8):
+                write(b"\x7f" * 8)
+                if number % 200 == 0:
+                    await asyncio.sleep(0)
+            while link.transport.get_write_buffer_size() > 1 << 18:
+                await asyncio.sleep(0.001)
+
+    async def agent(port):
+        link = await relay_module.dial(Settings("localhost", port, TOKEN), "/line")
+        since, used = time.monotonic(), time.thread_time()
+        messages = 0
+        with suppress(TimeoutError):
+            async with asyncio.timeout(1.5):
+                while True:
+                    await link.recv()
+                    messages += 1
+        most = most_of_it(time.monotonic() - since)
+        took.append((messages, time.thread_time() - used, most))
+        link.transport.abort()
+
+    async def scenario(relay):
+        relay.scripts = [in_pieces]
+        await asyncio.to_thread(asyncio.run, agent(relay.port))
+
+    with_relay(certificate, scenario)
+    ((messages, used, most),) = took
+    assert messages > 0 and used < most
+
+
 def test_the_limits():
     """As they ship: the tests above shorten them."""
     assert relay_module.LINE_MAX_BYTES == 1024 * 1024
     assert relay_module.UNSENT_MAX_BYTES == 1024 * 1024
     assert relay_module.UNITS_PER_SECOND == 2000
     assert (relay_module.UNIT, relay_module.AT_ONCE) == (2048, 0.1)
+    assert (SHARE, relay_module.SHARE_SAVED) == (0.25, 0.1)
     assert relay_module.CONNECT_TIMEOUT == 5
     assert relay_module.TLS_TIMEOUT == 10
     assert relay_module.UPGRADE_TIMEOUT == 10

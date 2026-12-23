@@ -56,6 +56,9 @@ def place(certificate, monkeypatch):
     between two dials."""
     context = ssl.create_default_context(cafile=str(certificate))
     monkeypatch.setattr(relay_module, "_get_ssl_context", lambda: context)
+    # The relay and the root side work on the agent's thread here: its share of a
+    # processor, which has its own tests, would count them.
+    monkeypatch.setattr(relay_module, "SHARE", 1000)
     directory = Path(tempfile.mkdtemp(prefix="rs"))  # short: a unix socket's path
     (directory / "sessions").mkdir()
     monkeypatch.setattr(remote_shell, "SOCKET_PATH", str(directory / "shell.sock"))
@@ -473,21 +476,31 @@ def test_a_token_that_comes_during_the_refused_dial_is_used(certificate, monkeyp
 
 
 def test_a_dial_that_breaks_is_tried_again(certificate, monkeypatch, lines):
-    """Out of threads for the name's lookup, say: it passes."""
+    """Out of threads for the name's lookup, say: it passes. An error is said
+    when it changes, not at each try."""
     real = relay_module.dial
+    errors = ["no thread"] * 3 + ["no memory"] * 2
 
     async def scenario(world):
-        async def broken(*_args):
-            monkeypatch.setattr(relay_module, "dial", real)
-            raise RuntimeError("can't start new thread")
+        async def broken(*args):
+            if errors:
+                raise RuntimeError(errors.pop(0))
+            return await real(*args)
 
         monkeypatch.setattr(relay_module, "dial", broken)
         root = await world.started()
         await root.dial(MACHINE)
 
     play(certificate, scenario)
-    why = "RuntimeError: can't start new thread"
-    assert ("error", f"Remote shell: /machine/{SID}: {why}") in lines
+    said = [(level, line[-9:]) for level, line in lines if "RuntimeError" in line]
+    assert said == [
+        ("error", "no thread"),
+        ("debug", "no thread"),
+        ("debug", "no thread"),
+        ("error", "no memory"),
+        ("debug", "no memory"),
+    ]
+    assert f"Remote shell: /machine/{SID}: RuntimeError: no thread" in lines[1][1]
 
 
 def test_a_session_outlives_the_configuration_it_came_from(certificate):
@@ -940,6 +953,33 @@ def test_a_flood_on_one_connection_does_not_hold_the_others(certificate):
     play(certificate, scenario)
 
 
+def test_a_connection_keeps_its_turn(certificate, monkeypatch):
+    """What the others take while it waits does not put it off."""
+    links = []
+    made = relay_module.Link.connection_made
+
+    def seen(link, transport):
+        links.append(link)
+        made(link, transport)
+
+    monkeypatch.setattr(relay_module.Link, "connection_made", seen)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        reading = relay_module.Reading()
+        monkeypatch.setattr(relay_module, "_reading", reading)
+        since = time.monotonic()
+        reading.due = since + 0.3
+        await (await world.link()).send(ACK)
+        await eventually(lambda: links[0]._turn is not None)
+        reading.took(4000)  # two seconds of it, for others that came after
+        assert await root.read() == (ACK[0], ACK[1:])
+        assert 0.25 < time.monotonic() - since < 1.5
+
+    play(certificate, scenario)
+
+
 def test_a_paste_is_not_slowed(certificate):
     """1 MB in frames of 32 KB."""
 
@@ -1011,6 +1051,42 @@ def test_a_root_side_that_does_not_read_is_no_silence_of_the_relay(
         assert len(world.relay.links) == 1 and link.state.name == "OPEN"
 
     play(certificate, scenario)
+
+
+def test_a_relay_has_its_time_once_the_root_side_reads_again(monkeypatch):
+    """The root side did not read for longer than a relay may be silent, and
+    something was sent meanwhile: the relay still gets the time to answer."""
+    monkeypatch.setattr(session_module, "PING_EVERY", 0.05)
+    monkeypatch.setattr(session_module, "PATIENCE_SENDING", 0.5)
+    dropped = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        link = SimpleNamespace(
+            loop=loop,
+            heard=loop.time(),
+            recv_messages=SimpleNamespace(paused=True),
+            transport=SimpleNamespace(abort=lambda: dropped.append(loop.time())),
+        )
+
+        def answer():
+            link.heard = loop.time()
+
+        async def ping():
+            if not link.recv_messages.paused:
+                loop.call_later(0.1, answer)
+
+        link.ping = ping
+        wire = session_module.Wire(SimpleNamespace(id=SID), 1)
+        wire._wrote = loop.time() + 0.01
+        pings = asyncio.create_task(wire._keep_alive(link))
+        await asyncio.sleep(0.8)
+        link.recv_messages.paused = False
+        await asyncio.sleep(0.4)
+        pings.cancel()
+
+    asyncio.run(scenario())
+    assert dropped == []
 
 
 @pytest.mark.parametrize("ours", [False, True])

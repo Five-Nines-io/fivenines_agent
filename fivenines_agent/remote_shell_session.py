@@ -206,6 +206,7 @@ class Wire:
         """A connection, however long it takes. The root side is not told that a
         dial fails: its own limits end what never comes."""
         worker = self.session.worker
+        said = None
         while True:
             await asyncio.sleep(self._pace.next())
             # Before the settings: one that lands in between is then a newer one.
@@ -222,7 +223,9 @@ class Wire:
                 await asyncio.sleep(min(e.retry_after, RETRY_AFTER_MAX))
             except Exception as e:  # out of threads, say: that passes
                 why = f"{type(e).__name__}: {log_safe(e)}"
-                log(f"Remote shell: {self.path}: {why}", "error")
+                level = "debug" if why == said else "error"
+                said = why
+                log(f"Remote shell: {self.path}: {why}", level)
 
     async def _read(self, link):
         with suppress(ConnectionClosed):
