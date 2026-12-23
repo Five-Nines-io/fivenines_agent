@@ -5,8 +5,10 @@
 # every send acked; answer: every send refused by the API; network: no send
 # reaches the API; idle: the server switched it off; crash: exits at once;
 # crashtick: one tick, then exits; hourly: one tick and its send, then the
-# next an hour on; slow: every send acked, a tick every 10 s; hang: never reports) and FAKE_CHECK_FAIL (--check-imports
-# fails).
+# next an hour on; slow: every send acked, a tick every 10 s; hang: never reports; slowstart: healthy,
+# its first report after 12 s; crashtwice: exits at once twice, then healthy;
+# longcrash: exits after 7 s without a report) and FAKE_CHECK_FAIL
+# (--check-imports fails).
 parent="$1"
 shift
 dir=$(dirname "$0")
@@ -33,6 +35,19 @@ case "$behavior" in
         sleep 1
         exit 1
         ;;
+    longcrash)
+        sleep 7
+        exit 1
+        ;;
+    crashtwice)
+        crashes=$(cat "$cfg/fake_crashes" 2> /dev/null || echo 0)
+        if [ "$crashes" -lt 2 ]; then
+            echo "$((crashes + 1))" > "$cfg/fake_crashes"
+            sleep 1
+            exit 1
+        fi
+        ;;
+    slowstart) sleep 12 ;;
     hang) exec sleep 100000 ;;
 esac
 interval="$tick"
@@ -55,7 +70,7 @@ while :; do
         *) ticks=$((ticks + 1)) ;;
     esac
     case "$behavior" in
-        healthy | hourly | slow) ok=$((ok + 1)) ;;
+        healthy | hourly | slow | slowstart | crashtwice) ok=$((ok + 1)) ;;
         answer) answer=$((answer + 1)) ;;
         network) network=$((network + 1)) ;;
     esac

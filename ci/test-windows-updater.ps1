@@ -344,7 +344,7 @@ Check "the veto and the status file" {
 # --- The health of a release (a fake clock, the agent's records scripted). --
 
 $realHealth = @{}
-foreach ($name in @("Get-Epoch", "Read-Progress", "Read-Acked", "Get-AgentProcessStart")) {
+foreach ($name in @("Get-Epoch", "Read-Progress", "Read-Acked", "Get-AgentProcessStart", "Get-ServiceCrashCount")) {
     $realHealth[$name] = (Get-Item ("function:" + $name)).ScriptBlock
 }
 $script:Now = 1800000000
@@ -357,6 +357,10 @@ function Start-Sleep { param([int]$Seconds) $script:Now += $Seconds; & $script:O
 function Read-Progress { return $script:Progress }
 function Read-Acked { return $script:Acked }
 function Get-AgentProcessStart { param($ProcessId) return $script:Starts["$ProcessId"] }
+# The service's ends the SCM would have logged, as epochs; the count itself is
+# checked on a real service below.
+$script:Crashes = 0
+function Get-ServiceCrashCount { param([long]$Since) return $script:Crashes }
 function New-HealthJournal { return @{ window_from = [string]$script:Now; window = "300"; phase = "installed"; target = "1.2.4"; from = "1.2.3" } }
 function Set-Agent {
     param([int]$ProcessId, [int]$Ticks = 0, [int]$Idle = 0, [int]$Interval = 10, [string]$Version = "1.2.4")
@@ -365,15 +369,16 @@ function Set-Agent {
     if (-not $script:Starts.ContainsKey("$ProcessId")) { $script:Starts["$ProcessId"] = $script:Now }
 }
 function Invoke-Health {
-    param([switch]$Local)
+    param([switch]$Local, [switch]$CountCrashes)
 
     $since = $script:Now
-    return Wait-AgentHealth -Journal (New-HealthJournal) -Want "1.2.4" -Since $since -Local:$Local
+    return Wait-AgentHealth -Journal (New-HealthJournal) -Want "1.2.4" -Since $since -Local:$Local -CountCrashes:$CountCrashes
 }
 function Reset-Health {
     $script:Progress = $null
     $script:Acked = $null
     $script:Starts = @{}
+    $script:Crashes = 0
     $script:OnSleep = {}
 }
 
@@ -446,8 +451,114 @@ Check "health: a rollback waits for one tick only" {
     Reset-Health
     Assert-Equal (Invoke-Health -Local) "timeout" "verdict"
 }
+Check "health: a service that ends three times before any report is a crash loop, at once" {
+    Reset-Health
+    $script:OnSleep = { $script:Crashes++ }
+    $start = $script:Now
+    Assert-Equal (Invoke-Health -CountCrashes) "crash_loop" "verdict"
+    Assert-Equal ($script:Now - $start) (3 * $HealthPoll) "seconds waited"
+}
+Check "health: two ends, then an agent that works, is healthy" {
+    Reset-Health
+    $script:Crashes = 2
+    $script:OnSleep = {
+        Set-Agent 10 -Ticks 2
+        $script:Acked = @{ Pid = 10; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
+    }
+    Assert-Equal (Invoke-Health -CountCrashes) "healthy" "verdict"
+}
+Check "health: a slow start is waited for" {
+    Reset-Health
+    $script:SlowUntil = $script:Now + 200
+    $script:OnSleep = {
+        if ($script:Now -ge $script:SlowUntil) {
+            Set-Agent 10 -Ticks 2
+            $script:Acked = @{ Pid = 10; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
+        }
+    }
+    Assert-Equal (Invoke-Health -CountCrashes) "healthy" "verdict"
+}
+Check "health: a resumed transaction and a rollback's wait do not count the ends" {
+    Reset-Health
+    $script:Crashes = 9
+    Assert-Equal (Invoke-Health) "timeout" "verdict"
+    Assert-Equal (Invoke-Health -Local) "timeout" "verdict"
+}
 foreach ($name in $realHealth.Keys) { Set-Item -Path ("function:" + $name) -Value $realHealth[$name] }
 Remove-Item -Path function:Start-Sleep
+
+# --- The count of a service's unexpected ends, on a real service. ------------
+
+# Value: protects=Get-ServiceCrashCount reading what the Service Control Manager logs when a service's process ends by itself, by the service's display name, and nothing for an operator's stop, start or restart; fails_when=the event ids, the provider, the name's place in the event or the time filter is wrong (a release that dies before its first tick would wait for the whole health window), or a stop counts; why_new=the count is new and the checks above script it; seam=a throwaway service that ends itself while a file exists; no_claim=WinSW's own ends (the updater E2E's release that dies at its start)
+Check "the Service Control Manager's record of a service that ends by itself" {
+    $ServiceName = "fnupd-crash-test"
+    $dir = Join-Path $env:SystemRoot ("Temp\fnupd-crash-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $exe = Join-Path $dir "service.exe"
+    $flag = Join-Path $dir "crash"
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $exe -ReferencedAssemblies "System.ServiceProcess" -TypeDefinition @'
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.ServiceProcess;
+using System.Threading;
+public class CrashService : ServiceBase {
+    protected override void OnStart(string[] args) {
+        string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        string flag = Path.Combine(dir, "crash");
+        if (File.Exists(flag)) { File.AppendAllText(Path.Combine(dir, "starts"), "x"); }
+        Thread thread = new Thread(delegate() {
+            Thread.Sleep(500);
+            if (File.Exists(flag)) { Process.GetCurrentProcess().Kill(); }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void Main() { ServiceBase.Run(new CrashService()); }
+}
+'@
+    try {
+        New-Service -Name $ServiceName -DisplayName "Fnupd Crash Test Service" -BinaryPathName "`"$exe`"" -StartupType Manual | Out-Null
+        & sc.exe failure $ServiceName reset= 3600 actions= restart/1000/restart/1000/restart/1000 | Out-Null
+        $since = Get-Epoch
+        Start-Service -Name $ServiceName
+        Restart-Service -Name $ServiceName
+        Restart-Service -Name $ServiceName
+        Stop-Service -Name $ServiceName
+        Start-Sleep -Seconds 2
+        Assert-Equal (Get-ServiceCrashCount $since) 0 "an operator's restarts and stop"
+        [System.IO.File]::WriteAllText($flag, "")
+        $since = Get-Epoch
+        Start-Service -Name $ServiceName
+        for ($i = 0; $i -lt 60 -and (Get-ServiceCrashCount $since) -lt 3; $i++) { Start-Sleep -Seconds 1 }
+        # The wait for the service gives up on it at once.
+        function Test-ServiceRunsAsAgentAccount { return $true }
+        function Get-Service { return [pscustomobject]@{ Status = "StartPending"; DisplayName = "Fnupd Crash Test Service" } }
+        $waited = [System.Diagnostics.Stopwatch]::StartNew()
+        Assert-True (-not (Wait-AgentService -Seconds 60 -CrashesSince $since)) "a service that ends at every start read as running"
+        Assert-True ($waited.Elapsed.TotalSeconds -lt 30) "the wait for the service did not stop at its third end"
+        Remove-Item -Path function:Get-Service
+        Assert-True ((Get-ServiceCrashCount $since) -ge 3) ("ends counted after {0} s: {1}" -f $i, (Get-ServiceCrashCount $since))
+        # Each end counts once.
+        $starts = (Get-Item -LiteralPath (Join-Path $dir "starts")).Length
+        $counted = Get-ServiceCrashCount $since
+        Write-Host ("  {0} ends counted, {1} processes started" -f $counted, $starts)
+        Assert-True ($counted -le $starts + 1) "an end was counted twice"
+        $CrashGapMax = 0
+        Assert-Equal (Get-ServiceCrashCount $since) 1 "ends further apart than the gap"
+        $CrashGapMax = 120
+        Remove-Item -LiteralPath $flag -Force
+        Start-Sleep -Seconds 3
+        Assert-Equal (Get-ServiceCrashCount ((Get-Epoch) + 60)) 0 "ends before the time asked for"
+        $ServiceName = "fnupd-no-such-service"
+        Assert-Equal (Get-ServiceCrashCount $since) 0 "a service that does not exist"
+    } finally {
+        Stop-Service -Name "fnupd-crash-test" -Force -ErrorAction SilentlyContinue
+        & sc.exe delete "fnupd-crash-test" | Out-Null
+        Start-Sleep -Seconds 1
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # --- Releases: MSI databases signed into a manifest with a throwaway key. ----
 
@@ -743,10 +854,21 @@ function Invoke-AgentInstall {
     elseif ($script:RemovedOnFailure) { $script:Installed = $null }
     return $code
 }
-function Wait-AgentService { return $true }
-function Wait-AgentHealth {
-    param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local)
+$script:ServiceRuns = $true
+$script:ServiceWaitSince = 0
+function Wait-AgentService {
+    param([int]$Seconds, [long]$CrashesSince = 0)
 
+    if ($CrashesSince) { $script:ServiceWaitSince = $CrashesSince }
+    return $script:ServiceRuns
+}
+$script:ServiceCrashes = 0
+function Get-ServiceCrashCount { param([long]$Since) return $script:ServiceCrashes }
+$script:CountedCrashes = @{}
+function Wait-AgentHealth {
+    param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
+
+    $script:CountedCrashes["$Want$(if ($Local) { ' local' })"] = [bool]$CountCrashes
     if ($Local) { return "healthy" }
     if ($script:Verdicts.ContainsKey($Want)) { return $script:Verdicts[$Want] }
     return "healthy"
@@ -807,6 +929,9 @@ function Reset-Machine {
     $script:TokenPresent = $true
     $script:Boot = "boot-1"
     $script:FakeVolumes = $null
+    $script:ServiceRuns = $true
+    $script:ServiceCrashes = 0
+    $script:CountedCrashes = @{}
     Set-UpdaterEnabled $true
 }
 function Request-Version {
@@ -1596,6 +1721,30 @@ Check "a service on another account after the install is rolled back" {
     Assert-Last "1.2.6" "rolled_back" "service_account"
 }
 
+# Value: protects=the run that installs a release counting its service's ends, and the reason of one whose service never reaches Running; fails_when=the switch is not passed (the whole window is waited for), a crash loop is reported as service_account, or a service that does not start for another reason as a crash loop; why_new=the count is new; seam=the service and the count scripted; no_claim=the count itself (the real service above)
+Check "a release whose service ends at every start is rolled back as a crash loop" {
+    Reset-Machine
+    $script:Verdicts["1.2.6"] = "crash_loop"
+    Request-Version "1.2.6"
+    Assert-Last "1.2.6" "rolled_back" "crash_loop"
+    Assert-True $script:CountedCrashes["1.2.6"] "the ends were not counted"
+    Assert-True (-not $script:CountedCrashes["1.2.3 local"]) "the rollback's wait counts the ends"
+
+    Reset-Machine
+    $script:ServiceRuns = $false
+    $script:ServiceCrashes = 3
+    $script:ServiceWaitSince = 0
+    Request-Version "1.2.6"
+    Assert-Last "1.2.6" "rolled_back" "crash_loop"
+    Assert-True ($script:ServiceWaitSince -gt 0) "the wait for the service does not watch its ends"
+
+    Reset-Machine
+    $script:ServiceRuns = $false
+    $script:ServiceCrashes = 2
+    Request-Version "1.2.6"
+    Assert-Last "1.2.6" "rolled_back" "service_account"
+}
+
 # Value: protects=a rollback reinstalling the earlier release under the account the transaction started with, even when the failed release left the service on a built-in account (no lookup of it succeeds), and never starting a service on another account; fails_when=the rollback asks the service for its account (refused/service_account every run, the journal stuck in rolling_back) or passes another account; why_new=the rollback took the service's live account; seam=none; no_claim=a real account change (scripted SIDs)
 Check "a rollback reinstalls under the journal's account, whatever the service runs as" {
     Reset-Machine
@@ -1624,8 +1773,8 @@ Check "a rollback reinstalls under the journal's account, whatever the service r
     # After the rollback the service is on yet another account: not started, the transaction closed.
     Reset-Machine
     $script:Verdicts["1.2.6"] = "answer"
-    $started = New-Object System.Collections.ArrayList
-    function Wait-AgentService { [void]$started.Add(1); return $true }
+    $serviceWaits = New-Object System.Collections.ArrayList
+    function Wait-AgentService { [void]$serviceWaits.Add(1); return $true }
     function Invoke-AgentInstall {
         param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
 
@@ -1637,7 +1786,7 @@ Check "a rollback reinstalls under the journal's account, whatever the service r
     Request-Version "1.2.6"
     $script:AgentSid = $saved
     Assert-Equal ($script:Installs -join ",") "1.2.6,1.2.3<" "installs"
-    Assert-Equal $started.Count 1 "the service was started on another account after the rollback"
+    Assert-Equal $serviceWaits.Count 1 "the service was started on another account after the rollback"
     Assert-Last "1.2.6" "rolled_back" "api_error"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
@@ -1650,6 +1799,7 @@ Check "a run that died during the health wait judges the release again" {
     Save-Journal $journal
     Invoke-UpdaterRun -Now $false -NowVersion ""
     Assert-Equal $script:Installs.Count 0 "msiexec ran"
+    Assert-True (-not $script:CountedCrashes["1.2.6"]) "a resumed transaction counts the ends"
     Assert-Last "1.2.6" "installed" ""
     Assert-Equal (Get-HighWater) "1.2.6" "high-water mark"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"

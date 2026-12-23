@@ -8,16 +8,20 @@
 # the run fails when a step it should have run did not.
 #
 # Runs as root on a throwaway host (a CI runner, a container booted with
-# OpenRC, a VM). From the tarball the CI built, three releases are made,
-# 9.0.0, 9.0.1 and 9.0.2 (the bundled metadata's version edited), each
+# OpenRC, a VM). From the tarball the CI built, releases are made, 9.0.0,
+# 9.0.1, 9.0.2 and 9.0.4 (the bundled metadata's version edited), each
 # carrying a copy of the updater whose mirrors, and signing key, are this
 # test's: a key made here, never the release key. Then:
 #
 #   1. fivenines_setup.sh installs 9.0.0 through the updater;
 #   2. the mock API asks for 9.0.1: the agent relays it, the updater
 #      installs it, the new agent reports, the update is committed;
+#      An operator restarts the service meanwhile, which changes nothing;
 #   3. the mock API asks for 9.0.2 and refuses every payload of 9.0.2: the
-#      updater rolls back to 9.0.1;
+#      updater rolls back to 9.0.1; then for 9.0.4, whose service definition
+#      names a config directory that does not exist, so its agent ends before
+#      its first tick: rolled back after a few restarts, not at the end of
+#      the health window (#499);
 #   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
 #      through the updater;
 #   5. fivenines_uninstall.sh removes everything, updater included;
@@ -106,6 +110,16 @@ show_user_state() {
     tail -n 60 "$UINST/updater.log" 2> /dev/null | sed 's/^/    | /'
     echo "    --- agent log"
     tail -n 20 "$UINST/agent.log" 2> /dev/null | sed 's/^/    | /'
+}
+
+# Whether the updater's log names an agent process that ended before its
+# first report (watch_main_process).
+early_ends_logged() {
+    if [ "$INIT" = systemd ]; then
+        journalctl -u fivenines-agent-updater --no-pager 2> /dev/null
+    else
+        cat /var/log/fivenines-agent-updater.log 2> /dev/null
+    fi | grep -q 'ended before its first report'
 }
 
 show_state() {
@@ -201,8 +215,10 @@ if [ "$loop_lines" != "LOOP_SLEEP=60 > LOOP_SLEEP=5 " ]; then
 fi
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
 
-# make_release VERSION DIR: the CI tarball with its version and its updater
-# replaced, signed, under the mirror's DIR (v<VERSION>, or latest).
+# make_release VERSION DIR [baddir]: the CI tarball with its version and its
+# updater replaced, signed, under the mirror's DIR (v<VERSION>, or latest).
+# With baddir, its service definitions name a config directory that does not
+# exist: the agent finds no TOKEN there and ends before its first tick.
 make_release() {
     mr_tree="$T/tree-$1"
     rm -rf "$mr_tree"
@@ -212,6 +228,17 @@ make_release() {
         sed -i "s/^Version: .*/Version: $1/" "$mr_meta"
     done
     cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    if [ "${3:-}" = "baddir" ]; then
+        sed -i 's|^Environment=PYTHONUNBUFFERED=1$|&\nEnvironment=CONFIG_DIR=/nonexistent/fivenines|' \
+            "$mr_tree/$BIN/updater/fivenines-agent.service"
+        sed -i 's|^supervise_daemon_args="|&--env CONFIG_DIR=/nonexistent/fivenines |' \
+            "$mr_tree/$BIN/updater/fivenines-agent.openrc"
+        if ! grep -q 'CONFIG_DIR=/nonexistent' "$mr_tree/$BIN/updater/fivenines-agent.service" \
+            || ! grep -q 'CONFIG_DIR=/nonexistent' "$mr_tree/$BIN/updater/fivenines-agent.openrc"; then
+            echo "FAIL: the service definitions of $1 were not changed"
+            exit 1
+        fi
+    fi
     mr_dir="$MIRROR/$2"
     mkdir -p "$mr_dir"
     # gzip -1: the tarball is read back on this host, right away. Over the
@@ -241,6 +268,7 @@ case "$STEPS_EXPECTED" in
         for v in 9.0.0 9.0.1 9.0.2; do
             make_release "$v" "v$v"
         done
+        make_release 9.0.4 v9.0.4 baddir
         make_release 9.0.0 latest
         ;;
 esac
@@ -271,6 +299,20 @@ live_version() {
 # The version the running agent reports in its progress record.
 reported_version() {
     sed -n 's/^version=//p' /etc/fivenines_agent/progress 2> /dev/null
+}
+
+# Is the updater judging release $1 (its service restarted, no verdict yet)?
+judging() {
+    grep -qx 'phase=restarted' /var/lib/fivenines-updater/journal 2> /dev/null \
+        && grep -qx "target=$1" /var/lib/fivenines-updater/journal
+}
+
+# Did the updater finish rolling back from release $1? Read from its journal:
+# the request's next run replaces the status within a second (#456).
+rolled_back_from() {
+    grep -qx "target=$1" /var/lib/fivenines-updater/journal 2> /dev/null \
+        && grep -qx 'phase=rolled_back' /var/lib/fivenines-updater/journal \
+        && grep -qx 'finished=1' /var/lib/fivenines-updater/journal
 }
 
 # wait_for SECONDS CONDITION
@@ -335,7 +377,17 @@ printf '9.0.1\n' > "$API/target"
 # The path unit can start the updater, and the switch end, before a poll here
 # sees the request: the updater's record of a run toward 9.0.1 counts too.
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
+check "the updater is judging 9.0.1 when an operator restarts the agent" "wait_for 120 'judging 9.0.1'"
+# Once only: three processes of the release that each reported are a crash loop
+# whoever restarted them, and this agent reports within seconds.
+if [ "$INIT" = systemd ]; then
+    systemctl restart fivenines-agent.service
+else
+    rc-service fivenines-agent restart > /dev/null 2>&1
+fi
+echo "    the operator's restart, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
+check "the operator's restart is not counted as a crash" "! early_ends_logged"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
@@ -353,8 +405,18 @@ check "the launcher points at 9.0.1 again" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "9.0.1 runs and reports again" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the mock API saw 9.0.2's payloads" "grep -qx 9.0.2 '$API/seen'"
 check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_water)\" = 9.0.1 ] && grep -q '^9.0.2 ' /var/lib/fivenines-updater/failed"
-: > "$API/target"
 : > "$API/refuse"
+printf '9.0.4\n' > "$API/target"
+check "9.0.4 is switched to" "wait_for 180 'judging 9.0.4'"
+early_started=$(date +%s)
+check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 600 'rolled_back_from 9.0.4'"
+early_took=$(($(date +%s) - early_started))
+echo "    9.0.4 rolled back ${early_took} s after its service was restarted"
+check "the reason is the crash loop, found within 90 seconds" "grep -qx 'reason=crash_loop' /var/lib/fivenines-updater/journal && [ $early_took -le 90 ]"
+check "the updater's log names the processes that ended" "early_ends_logged"
+check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
+check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
+: > "$API/target"
 
 step 4 "a manual update to 9.0.3, through the updater"
 sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
