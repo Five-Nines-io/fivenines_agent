@@ -635,6 +635,12 @@
           }
         }
       },
+      "then": {
+        "description": "a failed mount quotes its command line, where mountOptions can hold a password",
+        "properties": {
+          "message": { "not": { "type": "string", "pattern": "[Mm]ounting (command|arguments):" } }
+        }
+      },
       "else": {
         "if": { "properties": { "reason": { "const": "Failed" } } },
         "then": {
