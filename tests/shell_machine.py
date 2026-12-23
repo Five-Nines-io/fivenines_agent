@@ -40,7 +40,8 @@ class FakeMachine:
         )
         self.write("etc/machine-id", MARKS["machine_id"] + "\n")
         self.write("sys/product_uuid", MARKS["product_uuid"].upper() + "\n")
-        self.write("etc/shadow", "root:!:19000::::::\nshell-seb:!:19000:0:99999:7:::\n")
+        rows = [f"{name}:!:19000:0:99999:7:::\n" for name in ("shell-seb", "shell-ada")]
+        self.write("etc/shadow", "root:!:19000::::::\n" + "".join(rows))
         self.write("etc/shell/config", self.config())
         self.write("etc/shell/accounts", "shell-seb\nshell-ada sudo\n", 0o600)
         self.people(seb=reference.PASSKEY, ada=reference.OTHER_PASSKEY)

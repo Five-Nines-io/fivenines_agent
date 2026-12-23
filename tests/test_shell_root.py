@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 import sys
 
 import pytest
@@ -303,8 +304,37 @@ def test_a_hostile_label_is_not_used_and_not_quoted(fake):
 
 def test_an_account_that_can_be_opened(fake):
     assert why_not(fake.machine, "shell-seb") is None
-    os.unlink(fake.path("etc/shadow"))
-    assert why_not(fake.machine, "shell-seb") is None
+    assert why_not(fake.machine, "shell-ada") is None
+
+
+def test_an_account_without_its_line_of_shadow(fake):
+    """`shell allow` makes an account with its line. Without one, whether it has
+    expired is not known."""
+    path = fake.path("etc/shadow")
+    for rows in ("", "root:!:19000::::::\n", "shell-seb2:!:1:0:99999:7:::\n"):
+        fake.write("etc/shadow", rows)
+        why = why_not(fake.machine, "shell-seb")
+        assert why == f"the account shell-seb has no line in {path}", rows
+    os.unlink(path)
+    why = why_not(fake.machine, "shell-seb")
+    assert why == f"the account shell-seb has no line in {path}"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "shell-ada\nshell-ada sudo\n",
+        "shell-ada sudo\nshell-ada\n",
+        "shell-seb\nshell-ada\nshell-ada\n",
+    ],
+)
+def test_an_account_that_is_there_twice(fake, rows):
+    """Which of its lines says who has sudo is not guessed: nobody comes in."""
+    fake.write("etc/shell/accounts", rows, 0o600)
+    said = re.escape(f"{fake.path('etc/shell/accounts')}: shell-ada is there twice")
+    for look in (read_people, lambda m: why_not(m, "shell-ada")):
+        with pytest.raises(Unusable, match=said):
+            look(fake.machine)
 
 
 def test_an_account_that_allow_did_not_make(fake):
@@ -322,7 +352,7 @@ def test_an_account_that_is_gone_or_is_root(fake):
     assert "the number of root" in why_not(fake.machine, "shell-seb")
 
 
-def test_a_short_line_of_shadow_says_nothing(fake):
+def test_a_line_of_shadow_without_a_date(fake):
     for line in ("shell-seb", "shell-seb:!:1:0:99999:7:", "shell-seb:!:1:0:99999:7::"):
         fake.write("etc/shadow", line + "\n")
         assert why_not(fake.machine, "shell-seb") is None

@@ -214,12 +214,14 @@ def read_people(machine: Machine) -> tuple[list[Account], list[str]]:
 
 
 def _made(machine: Machine) -> dict[str, bool]:
-    data = machine.read("accounts", private=True) or b""
-    return {
-        user: "sudo" in more.split()
-        for user, more in lines(machine.file("accounts"), data)
-        if USER.fullmatch(user)
-    }
+    path, made = machine.file("accounts"), {}
+    for user, more in lines(path, machine.read("accounts", private=True) or b""):
+        if not USER.fullmatch(user):
+            continue
+        if user in made:  # which of the two lines gives sudo is not guessed
+            raise Unusable(f"{path}: {user} is there twice")
+        made[user] = "sudo" in more.split()
+    return made
 
 
 def why_not(machine: Machine, user: str) -> str | None:
@@ -234,9 +236,12 @@ def why_not(machine: Machine, user: str) -> str | None:
     if found.pw_uid == 0:
         return f"{user} has the number of root"
     shadow = read_file(machine.shadow, machine.top, machine.root, most=SHADOW_MAX)
-    for line in (shadow or b"").split(b"\n"):
-        fields = line.split(b":")
-        if fields[0] == user.encode("ascii") and len(fields) > 7 and fields[7]:
-            if not fields[7].isdigit() or machine.date() >= 86_400 * int(fields[7]):
+    rows = [line.split(b":") for line in (shadow or b"").split(b"\n")]
+    mine = [row for row in rows if row[0] == user.encode("ascii")]
+    if not mine:  # `shell allow` makes an account with its line
+        return f"the account {user} has no line in {machine.shadow}"
+    for row in mine:
+        if len(row) > 7 and row[7]:
+            if not row[7].isdigit() or machine.date() >= 86_400 * int(row[7]):
                 return f"the account {user} has expired (chage -l {user})"
     return None

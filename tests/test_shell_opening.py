@@ -108,6 +108,13 @@ def full(fake):
     [
         (off, "off", "root turned the shell off"),
         (off_as_a_link, "off", "root turned the shell off"),
+        (
+            lambda f: f.write(
+                "etc/shell/accounts", "shell-ada\nshell-ada sudo\n", 0o600
+            ),
+            "error",
+            "accounts: shell-ada is there twice",
+        ),
         (lambda f: f.people(), "no_key", "no key in "),
         (
             lambda f: os.unlink(f.path("etc/shell/authorized_keys")),
@@ -247,6 +254,10 @@ def test_the_last_place_taken_since_the_hello(fake):
         (
             lambda f: f.write("etc/shadow", "shell-seb:!:1:0:99999:7::1:\n"),
             "the account shell-seb has expired (chage -l shell-seb)",
+        ),
+        (
+            lambda f: f.write("etc/shadow", "root:!:19000::::::\n"),
+            "the account shell-seb has no line in ",
         ),
         (
             lambda f: f.write("etc/shell/accounts", "", 0o600),

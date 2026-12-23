@@ -133,6 +133,27 @@ def test_the_first_limit_comes_by_itself(fake, monkeypatch):
     assert "did not say why it came" in agent.lines[0]
 
 
+# --- a machine that sleeps ---------------------------------------------------------
+
+
+def test_the_clock_counts_a_suspended_machine(monkeypatch):
+    asked = []
+    monkeypatch.setattr(time, "clock_gettime", lambda which: asked.append(which) or 7.0)
+    assert program.now() == 7.0 and asked == [time.CLOCK_BOOTTIME]
+
+
+def test_a_request_does_not_outlive_its_two_minutes_asleep(fake, monkeypatch):
+    """A wait of the kernel stands still with the machine. The loop looks at the
+    clock again after a few seconds, whatever is left until its next time."""
+    assert program.WAIT_MOST <= 5.0
+    monkeypatch.setattr(program, "WAIT_MOST", 0.05)
+    clock = [1000.0]
+    with Agent(fake, lambda: clock[0]) as agent:
+        agent.hello()
+        clock[0] += opening.REQUEST_LIMIT + 1  # nothing arrives
+        assert agent.next() == b"\x03timeout"
+
+
 # --- a TERM ----------------------------------------------------------------------
 
 
@@ -315,6 +336,8 @@ def test_the_agent_starts_it_before_anything_else(monkeypatch):
     with pytest.raises(SystemExit) as ended:
         entry.start()
     assert ended.value.code == 1 and os.environ == entry.SHELL_ENVIRONMENT
+    # Nothing of the caller, and an OpenSSL that reads no settings of a stranger.
+    assert os.environ["OPENSSL_CONF"] == "/dev/null"
 
 
 # --- in a fresh interpreter -------------------------------------------------------------
