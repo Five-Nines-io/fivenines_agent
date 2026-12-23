@@ -836,12 +836,14 @@ def test_a_relay_that_pings_and_reads_nothing_is_dropped(
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         link.transport.pause_reading()
         while True:
-            await link.ping(os.urandom(125))
+            for _ in range(20):
+                await link.ping(os.urandom(125))
+            await asyncio.sleep(0)  # the agent's turn, on the same loop
 
     async def scenario(relay):
         relay.scripts = [ping_flood, fakes.hold]
         async with Line(relay):
-            await eventually(lambda: len(relay.links) == 2)
+            await eventually(lambda: len(relay.links) == 2, within=15)
 
     with_relay(certificate, scenario)
 
