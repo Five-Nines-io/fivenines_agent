@@ -343,7 +343,9 @@ def test_start_check_imports_fails_when_a_lazy_module_cannot_be_imported(
 def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
     """check_imports() must load every module the agent imports only inside a
     function: after --check-imports, no fivenines_agent module may be left
-    unloaded, or a missing hidden import there would pass the smoke check."""
+    unloaded, or a missing hidden import there would pass the smoke check. But
+    `cluster`: the Kubernetes agent has its own entry point and image, and this
+    binary goes without it."""
     probe = (
         "import sys, pkgutil\n"
         "sys.argv = ['fivenines_agent', '--check-imports']\n"
@@ -363,7 +365,7 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         f"fivenines-agent {cli.VERSION}: imported agent",
-        "[]",
+        "['fivenines_agent.cluster']",
     ]
 
 
