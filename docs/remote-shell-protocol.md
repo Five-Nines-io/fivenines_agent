@@ -29,9 +29,9 @@ reason named.
 - **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an integer as
   one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1` and `true` are not
   integers, and a member named twice, at any depth, is a fault. The page reads with the browser's `JSON.parse`, which
-  takes `60.0` for an integer and the last of two members; what it reads, the hello, was signed by the machine, which
-  writes neither. So a page may take or refuse these two in a hello. That is for the hello only: in a request, the
-  machine refuses both. The page decodes the bytes so that a wrong one, or a byte order mark, is refused (`new
+  takes `60.0` and `6e1` for integers and the last of two members; what it reads, the hello, was signed by the machine,
+  which writes none of these. So a page may take or refuse them in a hello. That is for the hello only: in a request,
+  the machine refuses them. The page decodes the bytes so that a wrong one, or a byte order mark, is refused (`new
   TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`).
 - **The labels.** Everything signed or hashed starts with one, so that a signature made for one use never
   passes for another. Each ends with a zero byte, and none is the beginning of another:
@@ -257,7 +257,9 @@ the zeros and their number.
   comes, up or down: typing and `stay` show in the next, and the idle clock can stand still.
 - **`close` is the last frame of its direction.** Without one, the page says that the session was cut, not
   that it ended. When the shell exited (1), the output that waits for the window (section 8) leaves first, then the
-  `close`. For any other reason the `close` leaves at once, and what waits is thrown away.
+  `close`. For any other reason the `close` leaves at once, and what waits is thrown away. **The machine closes the
+  WebSocket, with 1000, once its `close` is acknowledged, or 180 seconds after it sealed it.** Closed before that, a
+  slow connection would lose the end of the output, and the page would say that the session was cut.
 - **The 180 seconds.** The machine ends the session 180 seconds after it **sent** the newest keepalive that was
   answered; before any answer, after it sent the first one. Sent means sealed, whether a connection was there
   or not. **It looks at the time before it uses a frame of the page**: at 180 seconds or later the frame is not used,
@@ -315,6 +317,14 @@ It brings the frames across a connection that drops. It knows nothing of what is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
   the other side wait. The page's never ends a session before those 180 seconds; the machine's can, when a frame of
   the page has waited its 60.
+- **The machine holds its `ack` while more than 1,048,576 bytes of typing wait for the terminal**, before it starts or
+  when the program there reads nothing. What counts is the bodies of the `typed` and the `answer` that the terminal
+  has not taken. The other kinds are used at once, never behind the typing. The `ack` says the newest frame that was
+  read the last time that no more than this waited. So the window stops the page, and no typing is lost. More
+  than 1,114,112 bytes (this and the page's window) is a fault.
+- **After a drop, the machine says this number too, not the last one it read.** The page then sends again frames that
+  the machine has already read: they are ignored, as above. Used twice, a line would run twice.
+- **When the session ends, for any reason, the typing that still waits is thrown away**, never given to the terminal.
 - **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
   seconds or more after that output, drawn or not.
 
@@ -405,8 +415,9 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   to somebody who sees the sizes and can put words on the screen.
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
-  which is 180 seconds at most, and 1,048,576 bytes and one chunk at most (below). When only the root-side program is
-  killed, the same is lost, less the bytes already on their way, which can still be stored.
+  which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
+  bytes). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
+  still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

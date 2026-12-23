@@ -4197,6 +4197,747 @@
    ]
   }
  ],
+ "typing": [
+  {
+   "name": "as it comes",
+   "steps": [
+    {
+     "event": "resize",
+     "n": 4,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "taken",
+     "n": 1,
+     "then": "ack 2"
+    },
+    {
+     "event": "answer",
+     "n": 9,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "alive",
+     "n": 4,
+     "number": 4,
+     "then": "ack 4"
+    }
+   ]
+  },
+  {
+   "name": "the ack is held, and every frame is still read",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "answer",
+     "n": 1,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "alive",
+     "n": 4,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 100,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 100,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 1,
+     "then": "ack 35"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 36,
+     "then": "ack 35"
+    },
+    {
+     "event": "taken",
+     "n": 32768,
+     "then": "ack 36"
+    }
+   ]
+  },
+  {
+   "name": "a drop while the ack is held: nothing is used twice",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 6,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "drop",
+     "n": 0,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 6,
+     "number": 33,
+     "then": "ignores, ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 34,
+     "then": "ignores, ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 5,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 11,
+     "then": "ack 35"
+    },
+    {
+     "event": "drop",
+     "n": 0,
+     "then": "ack 35"
+    },
+    {
+     "event": "typed",
+     "n": 7,
+     "number": 36,
+     "then": "ack 35"
+    }
+   ]
+  },
+  {
+   "name": "more than the page's window over it",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 36,
+     "then": "over"
+    }
+   ]
+  }
+ ],
  "kept": [
   {
    "name": "stored as it goes",
@@ -5486,6 +6227,14 @@
    "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1000000000.5,\"o\",\"x\"]\n[0.100,\"s\",\"inGc7uzs-PTAs1bsG1NflC0v5NLiHmZfF-3axxp2RGMBQ0q6JzON2Z6WLYS_7nN5rediVScHCYbcfZS1hnx0IQ\"]\n",
    "verdict": "changed",
    "proven_bytes": 0
+  },
+  {
+   "name": "a time over it by less than a float can say",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1000000000.00000001,\"o\",\"x\"]\n[0.100,\"s\",\"gfJkD2XF1L_mbPacEpl3blDpYWQ0H_bhWVIfOy__nLEtJFSBMDoFGZBB5i30Ug9sWFRl0IkICkyHWF6WAN31Sw\"]\n",
+   "verdict": "whole",
+   "proven_bytes": 441
   },
   {
    "name": "a time of 1e999",

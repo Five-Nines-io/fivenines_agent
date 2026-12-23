@@ -128,6 +128,14 @@ def test_the_windows():
             assert then == step["then"], case["name"]
 
 
+def test_what_waits_for_the_terminal():
+    for case in VECTORS["typing"]:
+        typing = reference.Typing()
+        for step in case["steps"]:
+            then = typing.step(step["event"], step["n"], step.get("number", 0))
+            assert then == step["then"], case["name"]
+
+
 def test_what_waits_to_be_stored():
     for case in VECTORS["kept"]:
         kept = reference.Kept()
@@ -144,7 +152,7 @@ def test_the_start_of_the_terminal():
 
 
 def test_nothing_happens_after_the_end():
-    for section in ("window", "kept", "start"):
+    for section in ("window", "typing", "kept", "start"):
         for case in VECTORS[section]:
             ends = ["over" in step["then"] for step in case["steps"]]
             assert True not in ends[:-1], case["name"]

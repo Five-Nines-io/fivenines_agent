@@ -494,7 +494,9 @@ def over_at(sender: str, kinds: list[str]) -> int | None:
 
 
 class Transport:
-    """One side: what it holds of the other's, what the other holds of its."""
+    """One side: what it holds of the other's, what the other holds of its.
+
+    `resume` is the moment of the drop: what is sent before it has left."""
 
     def __init__(self) -> None:
         self.held = self.sent = self.acknowledged = 0
@@ -635,6 +637,33 @@ class Window:
         elif event != "time":
             left = [self.seal(at, event, size)]
         return f"sends {','.join(map(str, left)) or '-'}{', over' * self.over}"
+
+
+class Typing:
+    """What the machine acknowledges while typing waits for the terminal."""
+
+    WAITS = 1_048_576
+    MOST = WAITS + Window.SIZE["page"]
+
+    def __init__(self) -> None:
+        self.waiting = self.read = self.acknowledged = 0
+
+    def step(self, event: str, n: int = 0, number: int = 0) -> str:
+        """`n` is the size of the body of the frame `number`, or what the
+        terminal took. After a `drop` this `ack` is the first message."""
+        if event == "taken":
+            self.waiting -= n
+        elif event != "drop" and number <= self.read:
+            return f"ignores, ack {self.acknowledged}"
+        elif event != "drop":
+            self.read = number
+            if event in ("typed", "answer"):
+                self.waiting += n
+        if self.waiting > self.MOST:
+            return "over"
+        if self.waiting <= self.WAITS:
+            self.acknowledged = self.read
+        return f"ack {self.acknowledged}"
 
 
 class Kept:
@@ -1706,6 +1735,79 @@ def window_cases() -> list[Any]:
     return cases
 
 
+def typing_cases() -> list[Any]:
+    body = 32_768
+    full = [("typed", body, i) for i in range(1, 33)]
+    scripts: list[tuple[str, list[tuple[str, int, int]]]] = [
+        (
+            "as it comes",
+            [
+                ("resize", 4, 1),
+                ("typed", 1, 2),
+                ("taken", 1, 0),
+                ("answer", 9, 3),
+                ("alive", 4, 4),
+            ],
+        ),
+        (
+            "the ack is held, and every frame is still read",
+            full
+            + [
+                ("answer", 1, 33),
+                ("alive", 4, 34),
+                ("typed", 100, 35),
+                ("taken", 100, 0),
+                ("taken", 1, 0),
+                ("typed", 1, 36),
+                ("taken", body, 0),
+            ],
+        ),
+        (
+            "a drop while the ack is held: nothing is used twice",
+            full
+            + [
+                ("typed", 6, 33),
+                ("stay", 0, 34),
+                ("drop", 0, 0),
+                ("typed", 6, 33),
+                ("stay", 0, 34),
+                ("typed", 5, 35),
+                ("taken", 11, 0),
+                ("drop", 0, 0),
+                ("typed", 7, 36),
+            ],
+        ),
+        (
+            "more than the page's window over it",
+            full
+            + [
+                ("typed", body, 33),
+                ("typed", body, 34),
+                ("stay", 0, 35),
+                ("typed", 1, 36),
+            ],
+        ),
+    ]
+    cases = []
+    for name, steps in scripts:
+        typing = Typing()
+        cases.append(
+            {
+                "name": name,
+                "steps": [
+                    {
+                        "event": e,
+                        "n": n,
+                        **({"number": number} if number else {}),
+                        "then": typing.step(e, n, number),
+                    }
+                    for e, n, number in steps
+                ],
+            }
+        )
+    return cases
+
+
 def kept_cases() -> list[Any]:
     chunk = 32_914  # the largest, with its size
     scripts: list[tuple[str, list[tuple[int, str, int]]]] = [
@@ -1983,6 +2085,11 @@ def recording_cases() -> list[Any]:
         ("a time before the last", recording_with(b'[-1,"o","x"]\n'), ours),
         ("the longest time", recording_with(b'[1000000000,"o","x"]\n'), ours),
         ("a time over it", recording_with(b'[1000000000.5,"o","x"]\n'), ours),
+        (
+            "a time over it by less than a float can say",
+            recording_with(b'[1000000000.00000001,"o","x"]\n'),
+            ours,
+        ),
         ("a time of 1e999", recording_with(b'[1e999,"o","x"]\n'), ours),
         (
             "a time of 400 digits",
@@ -2540,6 +2647,7 @@ def build() -> dict[str, Any]:
         "messages": message_cases(),
         "transport": transport_cases(),
         "window": window_cases(),
+        "typing": typing_cases(),
         "kept": kept_cases(),
         "start": start_cases(),
         "clock": {"machine": clock_cases(), "page": lateness_cases()},
