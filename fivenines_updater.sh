@@ -340,6 +340,178 @@ release_version_older() {
     return 1
 }
 
+# ---------------------------------------------------------------------------
+# A server of your own (--server, --ca-file): an agent that reports to a
+# Fivenines on the customer's own machine. Everything then comes from that
+# server and nothing from fivenines.io nor GitHub. Without --server, and on a
+# host none was ever recorded for, SERVER_URL is empty and none of this runs.
+
+# The address $1 as https://host[:port] (http:// for this machine only), or 1
+# when it is not one. What it accepts is a strict part of what the agent
+# reads in API_URL (parse_address in server_address.py; a test compares the
+# two), so no installer writes an address the agent refuses: a name, an IPv4
+# address, an IPv6 one (in brackets before a port), a port. An international
+# name goes in its xn-- form.
+server_url() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        function fail() { failed = 1; exit 1 }
+        function ipv4(h,    part, n, i) {
+            n = split(h, part, ".")
+            if (n != 4) return 0
+            for (i = 1; i <= 4; i++)
+                if (part[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || part[i] + 0 > 255) return 0
+            return 1
+        }
+        function groups(s,    part, n, i) {
+            if (s == "") return 0
+            n = split(s, part, ":")
+            for (i = 1; i <= n; i++)
+                if (part[i] !~ /^[0-9a-f][0-9a-f]?[0-9a-f]?[0-9a-f]?$/) return 99
+            return n
+        }
+        function ipv6(h,    i) {
+            i = index(h, "::")
+            if (i == 0) return groups(h) == 8
+            return groups(substr(h, 1, i - 1)) + groups(substr(h, i + 2)) <= 7
+        }
+        function name(h,    part, n, i) {
+            if (h == "" || length(h) > 253) return 0
+            n = split(h, part, ".")
+            for (i = 1; i <= n; i++)
+                if (length(part[i]) > 63 || part[i] !~ /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/) return 0
+            return part[n] !~ /^([0-9]+|0x[0-9a-f]*)$/
+        }
+        NR > 1 { fail() }
+        {
+            rest = tolower($0)
+            if (length(rest) > 300) fail()
+            scheme = ""
+            if (index(rest, "https://") == 1) { scheme = "https"; rest = substr(rest, 9) }
+            else if (index(rest, "http://") == 1) { scheme = "http"; rest = substr(rest, 8) }
+            sub(/\/$/, "", rest)
+            port = ""; has_port = 0; six = 0
+            if (substr(rest, 1, 1) == "[") {
+                i = index(rest, "]")
+                if (i == 0) fail()
+                host = substr(rest, 2, i - 2)
+                rest = substr(rest, i + 1)
+                if (rest != "") {
+                    if (substr(rest, 1, 1) != ":") fail()
+                    port = substr(rest, 2); has_port = 1
+                }
+                six = 1
+            } else {
+                host = rest
+                i = index(rest, ":")
+                if (i > 0 && index(substr(rest, i + 1), ":") > 0) six = 1
+                else if (i > 0) { host = substr(rest, 1, i - 1); port = substr(rest, i + 1); has_port = 1 }
+            }
+            loopback = 0
+            if (six) {
+                if (!ipv6(host)) fail()
+                loopback = (host == "::1")
+            } else if (ipv4(host)) loopback = (host ~ /^127\./)
+            else {
+                sub(/\.$/, "", host)
+                if (!name(host)) fail()
+                loopback = (host == "localhost")
+            }
+            if (scheme == "") scheme = (host == "localhost") ? "http" : "https"
+            if (scheme == "http" && !loopback) fail()
+            if (has_port) {
+                if (port !~ /^[0-9][0-9]?[0-9]?[0-9]?[0-9]?$/ || port + 0 < 1 || port + 0 > 65535) fail()
+                port += 0
+            }
+            if (six) host = "[" host "]"
+            if (has_port && port != (scheme == "https" ? 443 : 80)) host = host ":" port
+            answer = scheme "://" host
+        }
+        END { if (failed || answer == "") exit 1; print answer }'
+}
+
+# What the downloads check the server's certificate against with a
+# certificate file ($1): the system's list and that file, in $2. curl
+# replaces the system's list by the file it is given, so it gets both.
+make_server_bundle() {
+    : > "$2" || return 1
+    for msb_list in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+        /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
+        if [ -f "$msb_list" ] && [ -r "$msb_list" ]; then
+            cat "$msb_list" >> "$2" || return 1
+            echo "" >> "$2"
+            break
+        fi
+    done
+    cat "$1" >> "$2"
+}
+
+# What the server answers to a GET of $1, on stdout, checked against
+# SERVER_BUNDLE when a certificate file was given. Straight to it: no proxy
+# (the agent uses none) and no redirect, so nothing is asked of another host.
+# There is no way to ask for less than a checked certificate: BusyBox's wget
+# is used only with its helper that checks one (ssl_client, Alpine's).
+# SERVER_GET_SECONDS, when set, bounds the whole request.
+server_get() {
+    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q 'GNU Wget'; then
+        set -- --check-certificate --no-proxy --max-redirect=0 -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --ca-certificate="$SERVER_BUNDLE" "$@"
+        fi
+        set -- wget -nv -T 15 -t 2 "$@"
+    elif command -v curl > /dev/null 2>&1; then
+        # -q first: no ~/.curlrc, which could hold "insecure".
+        set -- --noproxy '*' "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --cacert "$SERVER_BUNDLE" "$@"
+        fi
+        set -- curl -q -fsS --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
+    elif command -v wget > /dev/null 2>&1 && command -v ssl_client > /dev/null 2>&1; then
+        set -- wget -q -T 15 -Y off -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- env SSL_CERT_FILE="$SERVER_BUNDLE" "$@"
+        fi
+    else
+        echo "neither GNU wget nor curl is installed here" >&2
+        return 1
+    fi
+    if [ -n "${SERVER_GET_SECONDS:-}" ]; then
+        set -- timeout "$SERVER_GET_SECONDS" "$@"
+    fi
+    "$@"
+}
+
+# The server recorded in the updater's configuration $1, for the runs that
+# get no --server (an update, a move, the updater): sets SERVER_URL and
+# SERVER_CA_SOURCE. 1: none is, this host uses fivenines.io. 2: one is that
+# cannot be used, and the run must stop: never fivenines.io's mirrors in its
+# place. $2: the only account that may have written the file (0 for a system
+# installation), or any for UNRAID's flash drive, which has no owners.
+read_server_record() {
+    [ -f "$1" ] || return 1
+    grep -q '^server=' "$1" 2> /dev/null || return 1
+    if [ "$2" != "any" ]; then
+        # stat, not find: some minimal images have no findutils. A link
+        # reads as mode 777.
+        case "$(stat -c '%u %a' "$1" 2> /dev/null)" in
+            "$2 "*[2367]? | "$2 "*[2367]) return 2 ;;
+            "$2 "*) ;;
+            *) return 2 ;;
+        esac
+    fi
+    rsr_url=$(sed -n 's/^server=//p' "$1" | head -n 1)
+    rsr_ca=$(sed -n 's/^ca_file=//p' "$1" | head -n 1)
+    [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
+    case "$rsr_ca" in
+        "") ;;
+        /*) [ -f "$rsr_ca" ] && [ -r "$rsr_ca" ] || return 2 ;;
+        *) return 2 ;;
+    esac
+    SERVER_URL="$rsr_url"
+    SERVER_CA_SOURCE="$rsr_ca"
+}
+
+# End of the shared functions of a server of your own.
+
 root_only_path() {
     [ -n "$(find "$1" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]
 }
@@ -1599,7 +1771,18 @@ fetch_url() {
     rm -f "${2}.rc"
     # The fetcher's own status, past the pipe: a cut transfer is a failed
     # download, not a file that fails its hash.
-    if command -v wget > /dev/null 2>&1; then
+    if [ -n "${SERVER_URL:-}" ]; then
+        SERVER_GET_SECONDS="$fu_left"
+        {
+            server_get "$1" 2> "${2}.err"
+            echo "$?" > "${2}.rc"
+        } | head -c "$(($3 + 1))" > "$2"
+        if [ "$(cat "${2}.rc" 2> /dev/null)" != "0" ]; then
+            # On stderr: latest_version_hint's stdout is its answer.
+            log "$1: $(tail -n 1 "${2}.err" | LC_ALL=C tr -c ' -~\n' '?' | cut -c 1-300)" >&2
+        fi
+        rm -f "${2}.err"
+    elif command -v wget > /dev/null 2>&1; then
         {
             timeout "$fu_left" wget -q -T 15 -O - "$1" 2> /dev/null
             echo "$?" > "${2}.rc"
@@ -1618,13 +1801,59 @@ fetch_url() {
     [ "$fu_rc" = "0" ] && valid_uint "$fu_size" && [ "$fu_size" -gt 0 ] && [ "$fu_size" -le "$3" ]
 }
 
-# A file of release $TARGET: the R2 versioned prefix, then GitHub's
-# (R2 is the only IPv6 mirror). Never latest/.
-fetch_release_file() {
-    if fetch_url "${R2_URL}/v${TARGET}/${1}" "$2" "$3"; then
+# Where releases come from, for every read: the URLs of file $2 of release
+# $1 (v<X.Y.Z>, or latest), in the order to try them. The server of your own
+# recorded in the updater's configuration alone when there is one, else R2,
+# then GitHub (R2 is the only IPv6 mirror). None when the recorded server
+# cannot be used: never fivenines.io's in its place.
+release_urls() {
+    if [ "${SERVER_REFUSED:-0}" = "1" ]; then
         return 0
+    elif [ -n "${SERVER_URL:-}" ]; then
+        echo "${SERVER_URL}/agent/${1}/${2}"
+    elif [ "$1" = "latest" ]; then
+        echo "${R2_URL}/latest/${2}"
+        echo "https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download/${2}"
+    else
+        echo "${R2_URL}/${1}/${2}"
+        echo "${GITHUB_URL}/${1}/${2}"
     fi
-    fetch_url "${GITHUB_URL}/v${TARGET}/${1}" "$2" "$3"
+}
+
+# File $2 of release $1 into $3, at most $4 bytes, from the first that
+# serves it.
+fetch_from_release() {
+    for ffr_url in $(release_urls "$1" "$2"); do
+        if fetch_url "$ffr_url" "$3" "$4"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The server recorded in the updater's configuration, if any (release_urls),
+# read under the lock, before anything is fetched.
+read_release_source() {
+    SERVER_URL=""
+    SERVER_CA_SOURCE=""
+    SERVER_BUNDLE=""
+    SERVER_REFUSED=0
+    rrs_rc=0
+    read_server_record "$UPDATER_CONF" "$OWNER_UID" || rrs_rc=$?
+    if [ "$rrs_rc" -eq 0 ] && [ -n "$SERVER_CA_SOURCE" ]; then
+        SERVER_BUNDLE="${STATE_DIR}/server_bundle.crt"
+        make_server_bundle "$SERVER_CA_SOURCE" "$SERVER_BUNDLE" || rrs_rc=2
+    fi
+    if [ "$rrs_rc" -eq 2 ]; then
+        log "the server recorded in ${UPDATER_CONF} (server=, ca_file=) cannot be used, or another account could have written it: no release is downloaded"
+        SERVER_URL=""
+        SERVER_REFUSED=1
+    fi
+}
+
+# A file of release $TARGET. Never latest/.
+fetch_release_file() {
+    fetch_from_release "v${TARGET}" "$1" "$2" "$3"
 }
 
 # The transaction's one manifest: SHA256SUMS, its signature checked with the
@@ -3118,7 +3347,9 @@ set_enabled() {
     fi
     se_tmp="${UPDATER_CONF}.fivenines-new"
     rm -f "$se_tmp"
-    if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" > "$se_tmp" \
+    # Where releases come from stays as it is (read_server_record).
+    se_server=$(grep -E '^(server|ca_file)=' "$UPDATER_CONF" 2> /dev/null) || true
+    if ! { printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" && { [ -z "$se_server" ] || printf '%s\n' "$se_server"; }; } > "$se_tmp" \
         || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$se_tmp"; } \
         || ! chmod 644 "$se_tmp" || ! mv -f "$se_tmp" "$UPDATER_CONF"; then
         rm -f "$se_tmp"
@@ -3494,8 +3725,7 @@ release_lock() {
 latest_version_hint() {
     TXN_END=$(($(now) + 60))
     lvh=$(mktemp) || return 1
-    if fetch_url "${R2_URL}/latest/VERSION" "$lvh" 64 \
-        || fetch_url "https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download/VERSION" "$lvh" 64; then
+    if fetch_from_release latest VERSION "$lvh" 64; then
         lvh_v=$(head -n 1 "$lvh" | tr -d '\r')
         rm -f "$lvh"
         if valid_version "$lvh_v"; then
@@ -3509,6 +3739,7 @@ latest_version_hint() {
 }
 
 run_once() {
+    read_release_source
     if ! reconcile; then
         log "an earlier update is not closed yet (see above): nothing new starts"
         write_status

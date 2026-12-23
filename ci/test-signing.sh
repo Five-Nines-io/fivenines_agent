@@ -2689,7 +2689,7 @@ system_uninstall() {
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
        s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
-       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
+       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/etc/fivenines_server_ca.crt|$MOVE/u-ca|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
        s|/etc/fivenines_setup.lock|$MOVE/u-lock|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # MOVE_OPT_ACCEPT: the link taken as linked_dir_target would take one of

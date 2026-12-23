@@ -89,6 +89,23 @@ for f in TOKEN MACHINE_ID; do
     rm -f "/etc/fivenines_agent/$f"
   fi
 done
+# A server of your own (fivenines_setup.sh --server): its address, and its
+# authority's certificate file, before the agent starts, or it would send its
+# token to fivenines.io. Only what the installer recorded: a .env on flash is
+# otherwise the operator's own business.
+if grep -q '^server=' "$FLASH_DIR/updater.conf" 2> /dev/null; then
+  if [ -f "$FLASH_DIR/fivenines_server_ca.crt" ]; then
+    cp "$FLASH_DIR/fivenines_server_ca.crt" /etc/fivenines_server_ca.crt
+    chmod 644 /etc/fivenines_server_ca.crt
+  fi
+  rm -rf /etc/fivenines_agent/.env
+  if ! (set -C && umask 077 && cat "$FLASH_DIR/.env" > /etc/fivenines_agent/.env) \
+    || ! chown fivenines:fivenines /etc/fivenines_agent/.env; then
+    chown fivenines:fivenines /etc/fivenines_agent
+    echo "Error: $FLASH_DIR/.env, which names this agent's server, could not be put in place: the agent was not started"
+    exit 1
+  fi
+fi
 chown fivenines:fivenines /etc/fivenines_agent
 chmod 750 /etc/fivenines_agent
 

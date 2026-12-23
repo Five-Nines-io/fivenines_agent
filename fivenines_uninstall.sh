@@ -423,7 +423,7 @@ fi
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
 
-for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /var/log/fivenines-agent-updater.log; do
+for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /etc/fivenines_server_ca.crt /var/log/fivenines-agent-updater.log; do
   if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
     echo "Removing $updater_path..."
     remove_as_owner "$updater_path" || step_failed "could not remove $updater_path."
