@@ -252,9 +252,13 @@ def test_images_are_listed_once_and_five_at_most():
 
 
 def test_an_image_loses_what_is_not_its_name():
-    image = f"https://shop:{PLANTED}@registry.example.com/app:1"
-    item = k.deployment(spec={"template": k.template(k.container(image=image))})
-    assert made("deployment", item)["images"] == ["https://registry.example.com/app:1"]
+    address = "https://registry.example.com/app:1"
+    for image, left in (
+        (f"{address}?sig={PLANTED}", address),
+        (f"https://shop:{PLANTED}@registry.example.com/app:1", "[REDACTED]"),
+    ):
+        item = k.deployment(spec={"template": k.template(k.container(image=image))})
+        assert made("deployment", item)["images"] == [left]
 
 
 @pytest.mark.parametrize(

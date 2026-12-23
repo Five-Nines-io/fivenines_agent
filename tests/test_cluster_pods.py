@@ -288,7 +288,7 @@ def stopped(state, at=None, **more):
     ],
 )
 def test_image(reason):
-    text = f'failed to do request: Head "https://a:{PLANTED}@registry.example.com/v2"'
+    text = f'failed to do request: Head "https://registry.example.com/v2?a={PLANTED}"'
     assert problem_of(status=stopped(waiting(reason, text))) == problem(
         "image",
         "app",

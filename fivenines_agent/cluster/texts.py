@@ -1,12 +1,13 @@
 """The free texts that may leave the cluster (contract, 3.4, 4.4 and 4.6).
 
 problem.message and warnings.message, each for a closed list of reasons, and
-the images: Kubernetes takes any text as one. They lose what a URL carries
-beside its address, and long tokens, before they are cut.
+the images: Kubernetes takes any text as one.
+
+Nothing here looks for the end of a secret: programs write one in more ways than
+can be listed. What announces a secret stays, and all that follows it goes.
 """
 
 import re
-from urllib.parse import quote, unquote
 
 from fivenines_agent.cluster.values import STRING_MAX, clean
 from fivenines_agent.logs import redact
@@ -16,26 +17,18 @@ MESSAGE_MAX = 300
 # What is read of a text before any pattern runs on it. An image has no other
 # limit than its object's own.
 _READ_MAX = 2000
-# How many user names, passwords and parts of them are looked for in the rest of
-# a text. An error has a few; each one more is looked for at every place.
-_NAMES_MAX = 60
-# And in characters: Python keeps the last 512 patterns it made.
-_NAMES_LENGTH_MAX = 1000
-
 _REDACTED = "[REDACTED]"
 # What quotes a volume's mountOptions, which can hold a password:
 # "Mounting command:", "Mounting arguments:" and "Unmounting arguments:", up to
-# the last "Output:", since the arguments could hold one; and "options:(...)" of
-# a disk that could not be formatted.
+# the last "Output:", since the arguments could hold one; "args: [...]" of a Ceph
+# volume, the same way; and "options:(...)" of a disk that could not be
+# formatted.
 _MOUNT_RE = re.compile(r"(?:Unm|[Mm])ounting\s+(?:command|arguments):")
 _OUTPUT = "Output:"
-_OPTIONS_RE = re.compile(r"\boptions:\(.*?(?:(?=\serrcode:\()|\Z)", re.DOTALL)
-# What repeats a part of an address once more, without the rest of it.
-_REPEATED_RE = re.compile(
-    r"(?:(repository name \().*(\) must be )"
-    r"|(invalid (?:port|URL escape|character) \\*\").*?(\\*\"))",
-    re.DOTALL,
+_ARGS_RE = re.compile(
+    r"\bargs: \[(?:.*(?=\] stderr:|\], rbd error output:)|.*)", re.DOTALL
 )
+_OPTIONS_RE = re.compile(r"\boptions:\(.*?(?:(?=\serrcode:\()|\Z)", re.DOTALL)
 # A whole word that holds a label. Each word is looked at once, from its start:
 # from each label in it, a long one would cost the square of its length.
 _LABELLED = (
@@ -44,43 +37,61 @@ _LABELLED = (
 )
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
-# What comes before a password: "password=", "password: " before a quote,
-# "--password ", the setting of an iSCSI session ("...password -v "), and a key
-# of a JSON text whose value is quoted too, those of a registry's credentials
-# included: 'secret "x-token": not found' names a secret and holds none.
+# What programs write behind "token: " and the like when no secret follows it.
+# A closed list, each one met in a public report: "failed to fetch oauth token:
+# unexpected status: 401 Unauthorized", "NoCredentialProviders: no valid
+# providers in chain".
+_KNOWN_PHRASES = (
+    r"unexpected\ status\b"
+    r"|(?:Get|Head|Post)\ \\*\"?https?://"
+    r"|serviceaccounts\ \\*\""
+    r"|invalid\ username/password:\ unauthorized:\ "
+    r"|(?<=invalid\ username/password:\ )unauthorized:\ "
+    r"|invalid\ status\ code\ from\ registry\b"
+    r"|no\ valid\ providers\ in\ chain\b"
+    r"|Failed\ to\ refresh\ the\ Token\ for\ request\ to\ "
+    r"|Failure\ responding\ to\ request:\ "
+)
+# Where such a phrase begins; the "bearer" before "token: invalid status
+# code" is a part of it.
+_PHRASE_START_RE = re.compile(
+    rf"(?<=:\s)(?={_KNOWN_PHRASES})|(?<=bearer\s)(?=token:\s+invalid\ status\ code\b)",
+    re.IGNORECASE,
+)
+# What announces a secret: "password=", "password: ", "--password ", the setting
+# of an iSCSI session ("...password -v "), and a key of a JSON text whose value
+# is quoted too, those of a registry's credentials included: 'secret "x-token":
+# not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"({_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
+    rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"']))"
     rf"|(?=-){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
-    r"\\*\"\s*:\s*(?=\\*\"))"
-    # What can come before a credential. It goes too: it can be the password.
-    r"(?:(?:bearer|basic|digest|negotiate|ntlm)\s+)*",
+    r"\\*\"\s*:\s*(?=\\*\")",
     re.IGNORECASE,
 )
-# Not an apostrophe.
-_OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
-_MARK_RE = re.compile(r"""\\*["']""")
-# A JSON text or a list, as Go prints them too: "{", "[", "&{", "map[".
-_STRUCTURE_RE = re.compile(r"&?\w*[{\[]")
-_UNTIL_BLANK_RE = re.compile(r"\S*")
-# The quote that ends a value does not end it when this follows: a key has its
-# value there. Nor when this comes before it: it opens the value of that label,
-# or the value of that flag is the next word ("--password", "value").
-_GOES_ON_RE = re.compile(r"\s*:\s*\\*\"|\w")
-_LABEL_LAST_RE = re.compile(
-    rf"{_LABELLED}(?:\s*[=:]\s*|\s+(?:-v\s+)?)\Z|(?=-){_LABELLED}\Z", re.IGNORECASE
+
+# An "@" that comes before no host: a digest's, and the network of a Lustre
+# server ("192.0.2.7@tcp:/share").
+_NO_USER_RE = re.compile(
+    r"@sha(?:256|512):[0-9a-f]{64,128}(?![0-9A-Za-z])"
+    r"|(?<![^\s\"'])(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|fs-[0-9a-f]+\.fsx\.[\w.-]+)"
+    r"@(?:tcp|o2ib)[0-9]*:(?=[/\s])"
 )
-# Go's %q, or what is left of one in a text cut short.
-_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
-_WORD_RE = re.compile(r"[^\s\"]+")
-# Half a character: JSON can spell one, and no address can be written with it.
-_HALF_RE = re.compile("[\ud800-\udfff]")
-_SCHEME_RE = re.compile(r"[^\w:]*[\w+.-]*")
+# A mail address that is a word of its own: an account, in a refusal.
+_MAIL = r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+"
+_MAIL_RE = re.compile(
+    rf"(?<!\S)(?:{_MAIL}|\"{_MAIL}\"|'{_MAIL}'|\({_MAIL}\)|<{_MAIL}>)(?=[.,;:]?(?!\S))"
+)
+# "?" and "#" in a word: a query or a fragment begins there. But not in the name
+# Azure's own programs give a call: "azure.BearerAuthorizer#WithAuthorization".
+_QUERY_RE = re.compile(r"(?:\?|(?<!Client)(?<!Authorizer)#)(?=\S)")
+# What can be open before one, and what closes it.
+_OPENING_RE = re.compile(r"""\\*["'`]|\(""")
+_HOST_RE = re.compile(r"://([^\s\"'`\\/?#]*)")
 _AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?")
-_CLOSING = ":,;.)'`>"
-# Not the "@" of an image named by its digest.
-_USER_AT = re.compile(r"@(?!sha(?:256|512):[0-9a-f]{64,128}(?![0-9A-Za-z]))")
+_BLANK_RE = re.compile(r"\s|\Z")
+_CLOSING = ":,;.)'`>]}"
 
 # An ordinary image: its digest is no token.
 _IMAGE_RE = re.compile(
@@ -110,7 +121,8 @@ _TOKEN_RE = re.compile(
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|soat|ffct)-[\w.-]{20,}"
     r"|glagent-(?![\w-]{10}[0-9a-f]{40})[\w-]{50}(?![\w-])"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
+    # Slack; "xoxo-2026-12-23" is a version.
+    r"|xox[a-np-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
     # version, with a commit's id behind it or not.
     r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
@@ -128,6 +140,12 @@ _TOKEN_RE = re.compile(
 )
 
 PULL_FAILED = "Failed to pull image "
+# How a text begins that says what failed, when the rest of it cannot be shown.
+_BEGINNING_RE = re.compile(
+    rf"{PULL_FAILED}|{_CONFIG_RE.pattern}"
+    r'|\w+\.\w+ failed for volume "[a-z0-9.-]+" ?: '
+    r'|failed to provision volume with StorageClass "[a-z0-9.-]+": '
+)
 _WARNING_REASONS = frozenset(
     {
         "FailedScheduling",
@@ -142,191 +160,77 @@ _WARNING_REASONS = frozenset(
 )
 
 
-def _user_end(text):
-    """Where the last "@" of `text` that is not a digest's ends; 0 when there
-    is none."""
-    return max((at.end() for at in _USER_AT.finditer(text)), default=0)
+def _names_a_user(text):
+    """Whether an "@" of `text` can come after a user name or a password."""
+    return "@" in _NO_USER_RE.sub("", _MAIL_RE.sub("", text))
 
 
-def _unnamed(text):
-    """An address without a scheme, and without its user, password, query and
-    fragment."""
-    end = _user_end(text)
-    if re.search(r"[?#]", text[:end]):
-        # A query with an "@", or a password with a "?".
-        return _REDACTED
-    left = f"{_REDACTED}@{text[end:]}" if end else text
-    return re.split(r"[?#]", left, maxsplit=1)[0]
+def _query_end(text, at, start):
+    """Where the query that begins at `start` ends, its word being read from
+    `at`; None when nothing tells."""
+    head = re.split(r"\s", text[at:start])[-1]
+    opened = _OPENING_RE.findall(head)
+    if not opened:
+        end = _BLANK_RE.search(text, start).start()
+        return None if _OPENING_RE.search(text, start, end) else end
+    mark = ")" if opened[-1] == "(" else opened[-1]
+    closed = re.compile(rf"\S*?(?<!\\)(?={re.escape(mark)}(?![\w\\\"'`]))")
+    found = closed.match(text, start)
+    return found and found.end()
 
 
-def _bare(address):
-    """`address` without what it carries beside it: user, password, query,
-    fragment. Where they cannot be told from the rest, all of it goes."""
-    scheme, separator, rest = address.partition("://")
-    if not separator or re.search(r"[?#]", scheme):
-        return _unnamed(address)
-    if _user_end(address) and not _SCHEME_RE.fullmatch(scheme):
-        # "://" can stand in a password.
-        return _REDACTED
-    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    tail = rest.removeprefix(authority)
-    authority = authority.rpartition("@")[2]
-    known = _AUTHORITY_RE.fullmatch(authority.rstrip(_CLOSING))
-    if _user_end(tail) or not known:
-        return f"{scheme}://{_REDACTED}"
-    return f"{scheme}://{authority}{re.split(r'[?#]', tail, maxsplit=1)[0]}"
-
-
-def _quoted(match):
-    """What stands between quotes. A password or a query can hold a blank or a
-    quote: it then ends at its "@", or with the quoted text."""
-    split = re.search(r"[\s\"]", match[1])
-    return f'"{_unnamed(match[1]) if split else match[1]}{match[2]}'
-
-
-def _open_quote(text, end, begin=0, opened=None):
-    """The match of the quote that is open at `end`, its backslashes included;
-    None when none is. `opened` is the one that was open at `begin`."""
-    for found in _MARK_RE.finditer(text, begin, end):
-        if opened is None:
-            opened = _OPENING_RE.match(text, found.start())
-        elif found[0] == opened[0]:
-            opened = None
-    return opened
-
-
-def _closing(mark, text, start):
-    """Where the next `mark` stands and where it ends, or the end of `text`.
-    Behind one more backslash it is another one, inside the value."""
-    found = re.compile(rf"(?<!\\){re.escape(mark)}").search(text, start)
-    return found.span() if found else (len(text), len(text))
-
-
-def _without_assigned(text):
-    """`text` without what follows _ASSIGNED_RE, "," included: it
-    can be part of it. A quoted one goes whole, and one inside a longer quoted
-    text goes with the rest of that text. All that is left goes when nothing
-    tells the quote that opens a value from the one that ends another text, and
-    when a structure begins there."""
-    kept, at, after = [], 0, 0
-    seen, around = 0, None
-    while label := _ASSIGNED_RE.search(text, after):
-        start = label.end()
-        if label.start() >= at:
-            kept += [text[at : label.end(1)], _REDACTED]
-        # From the last label on, not from the start of the text each time.
-        around, seen = _open_quote(text, start, seen, around), start
-        own = _OPENING_RE.match(text, start)
-        if _STRUCTURE_RE.match(text, start):
+def _without_secrets(text):
+    """`text` without the queries of its addresses, up to the first word that
+    announces a secret, or the first address that cannot be read."""
+    gone, at, stop = [], 0, len(text)
+    for host in _HOST_RE.finditer(text):
+        if not _AUTHORITY_RE.fullmatch(host[1].rstrip(_CLOSING)):
+            stop = host.start(1)
             break
-        if not own and not around:
-            # Another label can stand in it, and its value go past the blank.
-            at, after = max(at, _UNTIL_BLANK_RE.match(text, start).end()), start
-            continue
-        if own and around and own[0] == around[0]:
+    while (query := _QUERY_RE.search(text, at, stop)) is not None:
+        end = _query_end(text, at, query.start())
+        if end is None:
+            stop = query.start()
             break
-        begin = own.end() if own and not around else start
-        last, end = _closing((around or own)[0], text, begin)
-        if _GOES_ON_RE.match(text, end) or _LABEL_LAST_RE.search(text, begin, last):
+        gone.append((query.start(), end))
+        at = end
+    for label in _ASSIGNED_RE.finditer(text):
+        # "?token=x" went with its query, its value included.
+        if not any(a <= label.start() and label.end() < b for a, b in gone):
+            stop = min(stop, label.end())
             break
-        after = last if around else end
-        # Never back into a value that is gone.
-        at = max(at, after)
-    else:
-        return "".join(kept) + text[at:]
-    return "".join(kept)
+    kept, at = [], 0
+    for start, end in gone:
+        kept.append(text[at : min(start, stop)])
+        at = max(at, end)
+    kept.append(text[at:stop])
+    return "".join(kept) + (_REDACTED if stop < len(text) else "")
 
 
 def _redact(text):
     """Without tokens: those that say what they are, then those that look like
-    one."""
-    return redact(_TOKEN_RE.sub(_REDACTED, text))
-
-
-def _alone(part):
-    """A pattern for `part`, but not inside a longer word. What an address
-    writes as "%2F" can be "%2f" elsewhere."""
-    before = r"(?<!\w)" if re.match(r"\w", part) else ""
-    after = r"(?!\w)" if re.search(r"\w\Z", part) else ""
-    written = re.sub("%[0-9A-Fa-f]{2}", r"(?i:\g<0>)", re.escape(part))
-    return f"{before}{written}{after}"
-
-
-def _any(parts, after=""):
-    """A pattern for any of `parts`, or None; the longest first, since one can
-    be a part of another."""
-    parts = [part for part in sorted(parts, key=len, reverse=True) if len(part) > 2]
-    return re.compile(f"(?:{'|'.join(map(_alone, parts))}){after}") if parts else None
-
-
-def _names(text):
-    """Two patterns for the user names and the passwords in `text`, or None when
-    it has too many: an error can repeat one elsewhere, as it was before it went
-    into an address, or after.
-    The first is for a whole one, which can read as an address too; the second
-    also for its parts, since the error can take one for a port or a host."""
-    whole, found = set(), set()
-    words = {quoted[1] for quoted in _QUOTED_RE.finditer(text)}
-    for address in words.union(_WORD_RE.findall(text)):
-        if "@" not in address:
-            continue
-        named = address[: max(_user_end(address) - 1, 0)]
-        named = named.partition("://")[2] or named
-        user, _colon, password = named.partition(":")
-        for written in {named, user, password}:
-            plain = unquote(written)
-            # Go keeps some characters as they are in an address.
-            forms = {written, plain, quote(plain, ""), quote(plain, "$&+,;=")}
-            found |= forms
-            if written != user or not password:
-                whole |= forms
-            found.update(re.split(r"[^\w.%+~-]+", written))
-            found.update(re.split(r"[^\w.%+~-]+", plain))
-        if len(found) > _NAMES_MAX or sum(map(len, found)) > _NAMES_LENGTH_MAX:
-            return None
-    found.discard("REDACTED")
-    # Before an "@", it stands in its own address: _bare knows what to keep.
-    return _any(whole, "(?!@)"), _any(found)
+    one. What no secret can be is not read as the value of the word before."""
+    text = _TOKEN_RE.sub(_REDACTED, text)
+    return "".join(map(redact, _PHRASE_START_RE.split(text)))
 
 
 def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
-    value = _HALF_RE.sub("\ufffd", value)
-    value = _OPTIONS_RE.sub(f"options:({_REDACTED})", _without_mount(value))
+    value = _ARGS_RE.sub(f"args: [{_REDACTED}", _without_mount(value))
+    value = _OPTIONS_RE.sub(f"options:({_REDACTED})", value)
+    if _names_a_user(value):
+        # A password can hold anything, and the text can say it again anywhere.
+        known = _BEGINNING_RE.match(value)
+        known = known[0] if known and "@" not in known[0] else ""
+        return clean(known + _REDACTED, MESSAGE_MAX)
     if len(value) > _READ_MAX:
-        # Without its last word, nor what a quote opens before the cut: half a
-        # token no longer looks like one.
+        # Without its last word: half a token no longer looks like one.
         value = value[:_READ_MAX]
         value = value[: len(value) - len(re.split(r"\s", value)[-1])]
-        opened = _open_quote(value, len(value))
-        value = value[: opened.start()] if opened else value
-    value = _REPEATED_RE.sub(_without_repeated, value)
-    # Before anything else goes: a password can hold "token=", up to its "@".
-    named = _names(value)
-    value = _without_assigned(value)
-    if named is None:
-        return _REDACTED
-    whole, names = named
-    if whole:
-        value = whole.sub(_without_name, value)
-    value = _QUOTED_RE.sub(_quoted, value)
-    value = _WORD_RE.sub(lambda word: _bare(word[0]), value)
-    if names:
-        value = names.sub(_REDACTED, value)
+    value = _without_secrets(_MAIL_RE.sub(_REDACTED, value))
     return clean(_redact(value), MESSAGE_MAX)
-
-
-def _without_name(match):
-    """What begins a query stays: without it, what follows would read as a part
-    of the address."""
-    return _REDACTED + "".join(re.findall(r"[?#]", match[0]))
-
-
-def _without_repeated(match):
-    before, after = match[1] or match[3], match[2] or match[4]
-    return f"{before}{_REDACTED}{after}"
 
 
 def _without_mount(value):
@@ -361,9 +265,10 @@ def image_name(value):
         pieces = " ".join([*path, name + colon + _COMMIT_RE.sub("", tag)])
         if redact(pieces) == pieces:
             return value
+    if _names_a_user(value):
+        return _REDACTED
     # One address, whatever it holds.
-    bare = re.split(r"[?#]", _bare(value), maxsplit=1)[0]
-    return clean(message(bare), STRING_MAX)
+    return clean(message(re.split(r"[?#]", value, maxsplit=1)[0]), STRING_MAX)
 
 
 def has_text(reason, value):

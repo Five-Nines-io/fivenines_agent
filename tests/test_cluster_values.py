@@ -1,11 +1,8 @@
 """How Kubernetes' values and texts become the contract's."""
 
-import random
-import string
 import sys
 import time
 from itertools import product
-from urllib.parse import quote
 
 import pytest
 
@@ -164,58 +161,32 @@ def test_only_objects_come_out_of_a_list():
     "text, expected",
     [
         ("0/3 nodes are available", "0/3 nodes are available"),
+        ("token=planted-value-7f3a end", "token=[REDACTED]"),
+        ("the password is wrong", "the password is wrong"),
+        # What follows an address goes with its query only when nothing tells
+        # where the query ends.
         (
-            'Head "https://shop:planted@registry.example.com:5000/v2/a?sig=planted#b":'
-            " dial tcp",
-            'Head "https://registry.example.com:5000/v2/a": dial tcp',
+            'Head "https://h.example:5000/v2/a?sig=planted#b": dial tcp',
+            'Head "https://h.example:5000/v2/a": dial tcp',
         ),
-        ("(https://example.com), then", "(https://example.com), then"),
-        ("https://[2001:db8::1]:443/x?planted", "https://[2001:db8::1]:443/x"),
-        ("https://a:pla/nted@example.com/x", "https://[REDACTED]"),
-        ("https://a:pla?nted@example.com/x", "https://[REDACTED]"),
-        ("https://planted:x", "https://[REDACTED]"),
-        ("planted@https://x@example.com", "[REDACTED]"),
-        ("image:https://a:planted@example.com/x", "[REDACTED]"),
-        ('image "a:planted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
-        ("token=planted-value-7f3a end", "token=[REDACTED] end"),
-        # Without a scheme, or with a quote or another URL in the query.
         ("pull reg/x:1?sig=planted now", "pull reg/x:1 now"),
-        ("https://example.com/x?a='planted' y", "https://example.com/x y"),
-        ("reg/x?next=https://planted", "reg/x"),
-        ("('https://example.com:443')", "('https://example.com:443')"),
-        ("<https://example.com:443>", "<https://example.com:443>"),
-        # A blank or a quote inside what stands between quotes.
-        ('image "a:pla nted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
-        (r'image "a:pla\"nted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
-        ('image "a:pla ?nted@reg/x:1" bad', 'image "[REDACTED]" bad'),
-        ('image "reg/x?sig=pla nted" bad', 'image "reg/x" bad'),
-        ('image "a:pla nted@reg/x:1', 'image "[REDACTED]@reg/x:1'),
+        ("(https://h.example/a?b=c), then", "(https://h.example/a), then"),
+        ("volume(shop#data#share) refused", "volume(shop) refused"),
+        ('image "reg/x?sig=pla nted" bad', 'image "reg/x[REDACTED]'),
+        ("https://h.example/a?b='planted' x", "https://h.example/a[REDACTED]"),
+        (r"\"https://h.example/a?b=c\" x", r"\"https://h.example/a\" x"),
+        (r'"https://h.example/a?b=c\" planted" x', '"https://h.example/a[REDACTED]'),
+        ("is it there? no", "is it there? no"),
+        # "?token=" goes with its query, unless its value is elsewhere.
+        ("GET https://h.example/a?token=planted: 401", "GET https://h.example/a 401"),
+        ("https://h.example/a?token= planted", "https://h.example/a[REDACTED]"),
+        # An address that is none: a part of a password can be in it.
+        ("reading https://planted:x now", "reading https://[REDACTED]"),
+        ("https://[2001:db8::1]:443/x?planted", "https://[2001:db8::1]:443/x"),
+        ("('https://h.example:443')", "('https://h.example:443')"),
+        ("<https://h.example:443>", "<https://h.example:443>"),
+        ("x https://h.example: refused", "x https://h.example: refused"),
         ('said "no such host" twice', 'said "no such host" twice'),
-        # Said again without the rest of the address.
-        (
-            'Failed to apply default image tag "app:v1?sig=planted": bad',
-            'Failed to apply default image tag "app:v1": bad',
-        ),
-        (
-            "couldn't parse: repository name (app?a=b planted) must be lowercase",
-            "couldn't parse: repository name ([REDACTED]) must be lowercase",
-        ),
-        (
-            'image "a:b/Planted:x@reg/x": repository name (Planted) must be canonical',
-            'image "[REDACTED]@reg/x": repository name ([REDACTED]) must be canonical',
-        ),
-        (
-            'parse "https://bob:planted#x@h.example": invalid port ":planted" after',
-            'parse "https://[REDACTED]": invalid port "[REDACTED]" after',
-        ),
-        (
-            r"parse \"https://bob:x%zz@h\": invalid URL escape \"%zz\"",
-            r"parse \"[REDACTED]@h\": invalid URL escape \"[REDACTED]\"",
-        ),
-        (
-            'Get "https://planted:1234#x@h.example/v2/": dial tcp: lookup planted: no',
-            'Get "https://[REDACTED]": dial tcp: lookup [REDACTED]: no',
-        ),
         (
             'format of disk "/dev/b" failed: options:("rw,user=a%planted") '
             "errcode:(exit status 1) output:(mke2fs)",
@@ -231,6 +202,248 @@ def test_only_objects_come_out_of_a_list():
 )
 def test_message(text, expected):
     assert message(text) == (expected and expected.strip())
+
+
+PULL = 'Failed to pull image "reg.example/shop/api:1": '
+VOLUME = 'AttachVolume.Attach failed for volume "data" : rpc error: code = '
+AUTH = "failed to authorize: failed to fetch"
+
+# As programs write them, with other names; where each one was reported.
+REAL = {
+    "containerd/containerd#4950": PULL
+    + f"{AUTH} oauth token: unexpected status: 401 Unauthorized",
+    "Azure/AKS#4052": PULL
+    + f"{AUTH} anonymous token: unexpected status from GET request to "
+    "https://reg.example/oauth2/token?scope=a%3Apull: 401 Unauthorized",
+    "rancher/k3os#463": PULL
+    + f"{AUTH} anonymous token: Get https://auth.example/token?scope=a%3Apull: dial tcp: lookup "
+    "auth.example: Try again",
+    "k8ssandra/cass-operator#558": PULL
+    + "rpc error: code = Unknown desc = unable to retrieve auth token: invalid "
+    "username/password: unauthorized: Please login to the registry",
+    "airbytehq/airbyte#27722": PULL
+    + "Requesting bearer token: invalid status code from registry 403 (Forbidden)",
+    "kubernetes/kubernetes#29120": PULL
+    + "Get https://reg.example/v2/shop/api/manifests/1: no basic auth credentials",
+    "kubernetes/kubernetes#132984": PULL + "docker.io/library/java:8-jre: not found",
+    "kubernetes/kubernetes#23298": PULL
+    + 'Error: Status 403: "Your Authorization Token has expired."',
+    "goharbor/harbor#18087": f'Failed to pull image "reg.example/x@{DIGEST}": '
+    'storing blob to file "/var/tmp/storage1/1": unexpected EOF',
+    "kubernetes/kubernetes#106464": "MountVolume.SetUp failed for volume "
+    '"kube-api-access-1" : failed to fetch token: Post "https://192.0.2.1:6443/api/v1'
+    '/api/token": dial tcp: connection refused',
+    "kubernetes/kubernetes#129935": "MountVolume.SetUp failed for volume "
+    '"kube-api-access-1" : failed to fetch token: serviceaccounts "api" is forbidden',
+    "kubernetes/kubernetes#110158": "Unable to attach or mount volumes: unmounted "
+    "volumes=[data], unattached volumes=[default-token-1 api-secret data]: timed out",
+    "kubernetes-sigs/aws-ebs-csi-driver#714": "failed to provision volume with "
+    'StorageClass "fast": rpc error: code = Internal desc = NoCredentialProviders: no '
+    "valid providers in chain",
+    "kubernetes-sigs/aws-ebs-csi-driver#2263": VOLUME
+    + "Internal desc = failed to get rate limit token, retry quota exceeded",
+    "kubernetes-sigs/gcp-compute-persistent-disk-csi-driver#1314": VOLUME
+    + "Internal desc = googleapi: Error 403: Required 'compute.disks.get' permission "
+    "for 'projects/shop/zones/a/disks/data', forbidden",
+    "Azure/aks-engine#1146": VOLUME
+    + "Unknown desc = (azure.BearerAuthorizer#WithAuthorization: Failed to refresh the "
+    "Token for request to https://azure.example/a: StatusCode=400",
+    "kubernetes-sigs/azurefile-csi-driver#1390": VOLUME
+    + "Internal desc = storage.FileSharesClient#Create: Failure responding to request: "
+    "StatusCode=400",
+    "ceph/ceph-csi#3746": VOLUME
+    + "InvalidArgument desc = failed to get connection: connecting failed: rados: "
+    "ret=-13, Permission denied",
+    "longhorn/longhorn#12095": VOLUME
+    + "Aborted desc = volume data is not ready for workloads",
+    "aws/secrets-store-csi-driver-provider-aws#537": VOLUME
+    + 'Unknown desc = Get "http://192.0.2.23/v1/credentials": context deadline exceeded',
+    "hashicorp/vault-csi-provider#186": VOLUME
+    + 'Unknown desc = couldn\'t read secret "db-password": Error making API request',
+    "kubernetes-sigs/aws-fsx-csi-driver#243": VOLUME
+    + 'Internal desc = Could not mount "fs-0a1.fsx.eu-west-1.amazonaws.com@tcp:/a1"',
+}
+
+
+@pytest.mark.parametrize("report", REAL)
+def test_a_text_that_holds_no_secret_says_the_same(report):
+    text = REAL[report].replace(DIGEST, "sha256:[REDACTED_BLOB]")
+    text = text.replace("?scope=a%3Apull:", "")
+    assert message(REAL[report]) == text
+
+
+def test_what_can_be_no_secret_is_no_way_out():
+    for text in (
+        "password: unauthorized: planted",
+        "token: unexpected planted",
+        "bearer token: planted",
+        "token: unexpected status password=planted",
+        'token: Get "https://h.example/a?sig=pla nted planted"',
+        'token: Get "https://bob:planted@h.example/a"',
+    ):
+        assert "planted" not in message(text)
+
+
+FAILED_VOLUME = 'MountVolume.SetUp failed for volume "media" : '
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        ('Failed to pull image "bob:planted@reg/x": no', "Failed to pull image "),
+        (FAILED_VOLUME + "bob:planted@h.example: no", FAILED_VOLUME),
+        (
+            'failed to provision volume with StorageClass "fast": u:planted@h/a',
+            'failed to provision volume with StorageClass "fast": ',
+        ),
+        ('secret "db" not found, bob:planted@h', 'secret "db" not found'),
+        # The beginning can hold it too.
+        ("couldn't find key a:planted@h in Secret shop/db", ""),
+        ("cannot reach https://bob:planted@h.example/a: planted", ""),
+        ('"bob:pla nted@h.example" is no image', ""),
+        ("refused for bob:planted@h.example", ""),
+        ("//planted@h.example/share", ""),
+        ("planted@sha256:5000/x", ""),
+    ],
+)
+def test_a_text_with_a_user_or_a_password_keeps_its_beginning_only(text, left):
+    assert message(text) == left + "[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        (
+            "User 'app@shop.example' cannot get disks",
+            "User [REDACTED] cannot get disks",
+        ),
+        ("no role for app@shop.example, denied", "no role for [REDACTED], denied"),
+        ("(app@shop.example) <a.b+c@h.example>.", "[REDACTED] [REDACTED]."),
+        # No user comes before these.
+        (
+            f'image "reg/x@{DIGEST}" is gone',
+            'image "reg/x@sha256:[REDACTED_BLOB]" is gone',
+        ),
+        ("mounting 192.0.2.7@tcp:/share: no", "mounting 192.0.2.7@tcp:/share: no"),
+    ],
+)
+def test_the_name_of_an_account_goes_alone(text, left):
+    assert message(text) == left
+
+
+LEAKS = [
+    'Head "https://shop:planted@registry.example.com:5000/v2/a?sig=planted#b": dial tcp',
+    "https://[2001:db8::1]:443/x?planted",
+    "https://a:pla/nted@example.com/x",
+    "https://a:pla?nted@example.com/x",
+    "https://planted:x",
+    "planted@https://x@example.com",
+    "image:https://a:planted@example.com/x",
+    'image "a:planted@reg/x:1" bad',
+    "token=planted-value-7f3a end",
+    "pull reg/x:1?sig=planted now",
+    "https://example.com/x?a='planted' y",
+    "reg/x?next=https://planted",
+    'image "a:pla nted@reg/x:1" bad',
+    'image "a:pla\\"nted@reg/x:1" bad',
+    'image "a:pla ?nted@reg/x:1" bad',
+    'image "reg/x?sig=pla nted" bad',
+    'image "a:pla nted@reg/x:1',
+    'Failed to apply default image tag "app:v1?sig=planted": bad',
+    'image "a:b/Planted:x@reg/x": repository name (Planted) must be canonical',
+    'parse "https://bob:planted#x@h.example": invalid port ":planted" after',
+    'Get "https://planted:1234#x@h.example/v2/": dial tcp: lookup planted: no',
+    'format of disk "/dev/b" failed: options:("rw,user=a%planted") errcode:(exit status 1) output:(mke2fs)',
+    'failed: options:("rw,planted',
+    'pull "bob:pl&nted$x@reg/a": sent pl%26nted%24x',
+    "bob:pl;nted%25@reg/a sent as pl;nted%25 and as pl%3Bnted%25",
+    "https://bob:not/planted@reg/a: not/planted is not it",
+    "https://pl%2Fnted@reg/a: ./pl/nted.txt",
+    "https://bob:!pl!@h.example/a: a!pl!b",
+    "https://bob:not%2Fplanted@h.example/a: not%2fplanted refused",
+    "https://bob:pl%c3%a9nted@h.example/a: pl%C3%a9nted refused",
+    "https://bob:ab@h.example/a: ab is short",
+    "mkvol --password planted --size 3",
+    "mkvol -db-secret-key planted",
+    'exec ["mkvol" "--token" "planted planted" "--size"] failed',
+    "exec ['--token','planted'] failed",
+    'run "mkvol --password planted planted": no',
+    "-o update -n node.session.auth.password -v planted failed",
+    '["-n" "node.session.auth.password_in" "--value" "planted"]',
+    "node.session.auth.password --value=planted",
+    "vers=3,password=planted,planted x",
+    "pass=planted",
+    "password2 = planted",
+    "passphrase=pl@nted/planted",
+    "invalid credentials: Bearer planted x",
+    "token=basic planted x",
+    "a-token=/a,Authorization: NTLM planted x",
+    "run --password basic --size 3",
+    "token: Bearer 'planted two' x",
+    'token-file=/a,password="planted two" x',
+    "--api-key-file=/a;--password planted x",
+    "--db-password token='a',planted x",
+    "secret: 'a';token: planted x",
+    "token-file=/a;my-token: planted x",
+    "token=a,pass=planted x pass=b",
+    'bad secret: "bob:planted@h/a": planted x',
+    "planted:my-pass-word=@reg/a:1 x",
+    "password='planted two' x",
+    'API_KEY="planted two',
+    "https://a:password=pl@nted/b",
+    'password: "planted two" x',
+    "api_key : \\'planted two\\' x",
+    'db-secret.key = "planted two" x',
+    'loading "a secret: \\"planted two\\" x": no',
+    'password="a\\"b planted" x',
+    'failed: \\"password=\\"a planted\\"\\" x',
+    'run ("user=a,pass=b planted") x',
+    'run ("pass=b planted',
+    'run ("a,pass=b\\"planted") x',
+    'run ("a,pass=\\"planted") x',
+    "run ('user=a,pass=b planted') x",
+    '\\"a,pass=b planted\\" x',
+    "couldn't use pass=planted now",
+    '"a" and pass=planted "b"',
+    'msg="invalid credentials: " --password "planted" x',
+    'msg="cannot refresh token: " password="planted two" x',
+    "msg='no token: ' password='planted two' x",
+    'secret: ""auth": "planted"',
+    'secret: "x password="planted two" x',
+    'secret: "x password="$planted two" x',
+    "'password: \"'planted' x",
+    '"--secret=\'a b\' --my-token "$planted two"" x',
+    'credentials={"token":"a","userKey":"planted"} x',
+    'credentials: {"user": "a", "key": "planted"} x',
+    "secret=map[a:b key:planted] x",
+    'invalid credentials: "--password", "planted" x',
+    "token='login --password' 'planted two' x",
+    'invalid credentials: "node.session.auth.password" "-v" "planted" x',
+    "token: (Bearer planted) x",
+    "Authorization: <Bearer planted> x",
+    "authorization: header:Bearer planted x",
+    "https://bob:%3Fsig@h.example/a?sig=planted",
+    'cannot get "https://bob:%23sig@h.example/a#sig=planted two" now',
+    "Get https://h.example/a?password= planted x",
+    '"app?password": "planted" x',
+    'Get "https://h.example/a?sig=pla nted" x',
+    'Get https://h.example/a?sig=pla"nted" x',
+    'Get https://h.example/a?sig=pla\\"nted x',
+    'image "a:pla nted@h.example" x',
+    "parse https://bob:planted: refused",
+    "bob:planted@192.0.2.7:/a x",
+    "https://bob:planted@fs.h.example/a: planted",
+    "couldn't parse: repository name (app?a=b planted) must be lowercase",
+]
+
+
+@pytest.mark.parametrize("text", LEAKS)
+def test_a_secret_that_got_out_once_stays_in(text):
+    left = message(text) or ""
+    for shown in ("planted", "Planted", "nted", "two", "zz"):
+        assert shown not in left
+    for around in (f"Failed to pull image {text}", f"cannot: {text} refused"):
+        assert "planted" not in message(around)
 
 
 RUN = "0a1B2c3D4e5F6g7H8i9J" * 2  # 40 characters
@@ -284,6 +497,7 @@ def test_a_token_that_says_what_it_is_goes(token):
         "ghcr.io/example/xapp:1",
         "reg.example/xapp-controller:1",
         "reg.example/xoxo-frontend-service:1",
+        f"reg.example/shop/api:xoxo-2026-12-23-{COMMIT}",
         "reg.example/shop/api:xapp-2026-12-23",
         "reg.example/shop/api:xapp-2026-12-23-build-1234567",
         f"reg.example/shop/api:xapp-2026-12-23-{COMMIT}",
@@ -295,68 +509,14 @@ def test_the_name_of_an_image_is_no_token(image):
     assert image_name(image) == image
 
 
-@pytest.mark.parametrize(
-    "text, left",
-    [
-        # As it was written before it went into the address, and after.
-        (
-            'pull "bob:pl&nted$x@reg/a": sent pl%26nted%24x',
-            'pull "[REDACTED]@reg/a": sent [REDACTED]',
-        ),
-        (
-            "bob:pl;nted%25@reg/a sent as pl;nted%25 and as pl%3Bnted%25",
-            "[REDACTED]@reg/a sent as [REDACTED] and as [REDACTED]",
-        ),
-        # Whole, though one of its parts is another word of the text.
-        (
-            "https://bob:not/planted@reg/a: not/planted is not it",
-            "https://[REDACTED] [REDACTED] is [REDACTED] it",
-        ),
-        # A token in the place of the user, a file that is named by one.
-        ("https://pl%2Fnted@reg/a: ./pl/nted.txt", "https://reg/a: ./[REDACTED].txt"),
-        ("https://bob:!pl!@h.example/a: a!pl!b", "https://h.example/a: a[REDACTED]b"),
-        # The letters of an escape, in one case or the other.
-        (
-            "https://bob:not%2Fplanted@h.example/a: not%2fplanted refused",
-            "https://h.example/a: [REDACTED] refused",
-        ),
-        (
-            "https://bob:pl%c3%a9nted@h.example/a: pl%C3%a9nted refused",
-            "https://h.example/a: [REDACTED] refused",
-        ),
-        ("https://bob:ab@h.example/a: ab is short", "https://h.example/a: ab is short"),
-    ],
-)
-def test_a_password_goes_however_the_text_says_it_again(text, left):
-    assert message(text) == left
-
-
-@pytest.mark.parametrize("mark", ["?", "#"])
-def test_a_password_that_reads_as_a_query_hides_no_query(mark):
-    address = f"https://bob:{quote(mark)}sig@h.example/a{mark}sig=planted"
-    assert message(address) == "https://h.example/a[REDACTED]"
-    assert "planted" not in message(f'cannot get "{address} two" now')
-
-
-@pytest.mark.parametrize("mark", ["@", "&"])
-def test_a_password_goes_as_it_was_and_as_an_address_writes_it(mark):
-    """Go keeps "&" as it is in an address, and not "/"."""
-    letters = ["".join(random.choices(string.ascii_lowercase, k=8)) for _ in "123"]
-    password = f"{letters[0]}{mark}{letters[1]}/{letters[2]}"
-    address = f"https://bob:{quote(password, '')}@h.example/v2"
-    for said in (password, quote(password, ""), quote(password, "&")):
-        left = message(f"Get {address}: {said} refused")
-        assert left == "Get https://h.example/v2: [REDACTED] refused"
-
-
 def test_a_long_text_loses_the_word_it_was_cut_in():
     text = "Back-off " + "a b " * 495 + "planted" * 10
     assert len(text) > texts._READ_MAX
     assert message(text) == text[:300].strip()
     assert message("p" * 3000) is None
-    # Nor what stands before a cut inside quotes: its "@" went with the rest.
+    # What comes after the cut can say that a password stands before it.
     text = 'pull "a:planted ' + "x " * 1000 + '@reg.example/x"'
-    assert message(text) == "pull"
+    assert message(text) == "[REDACTED]"
 
 
 def test_a_long_text_takes_no_time():
@@ -403,35 +563,10 @@ def test_what_a_text_costs_follows_its_length(piece):
     ['"auth": "planted words"', '"password" : \\"planted\\"', '"planted"']
     + ['"planted": refused', '"a": "planted": "planted"'],
 )
-def test_what_is_quoted_after_a_label_goes_a_key_and_its_value(label, said):
+def test_what_is_quoted_after_a_label_goes(label, said):
     left = message(f"{label}: {said} is not valid")
+    assert left.startswith(label) and left.endswith("[REDACTED]")
     assert "planted" not in left and "words" not in left
-    # Behind a key, nothing tells where its value ends.
-    assert left.endswith(("[REDACTED]", "is not valid"))
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        'msg="invalid credentials: " --password "planted" x',
-        'msg="cannot refresh token: " password="planted two" x',
-        "msg='no token: ' password='planted two' x",
-        'secret: ""auth": "planted"',
-        'secret: "x password="planted two" x',
-        'secret: "x password="$planted two" x',
-        """'password: "'planted' x""",
-        '"--secret=\'a b\' --my-token "$planted two"" x',
-        'credentials={"token":"a","userKey":"planted"} x',
-        'credentials: {"user": "a", "key": "planted"} x',
-        "secret=map[a:b key:planted] x",
-        'invalid credentials: "--password", "planted" x',
-        """token='login --password' 'planted two' x""",
-    ],
-)
-def test_all_that_is_left_goes_when_nothing_tells_which_quote_opens(text):
-    left = message(text)
-    assert "planted" not in left and "two" not in left
-    assert left.endswith("[REDACTED]")
 
 
 VALUES = "planted", "$planted", "Bearer planted"
@@ -455,21 +590,6 @@ def test_two_secrets_side_by_side_go_however_they_are_written():
     assert left == []
 
 
-def test_a_text_with_very_long_names_goes_whole():
-    # Python keeps the patterns made of them, written as an address writes them.
-    long = "\U0001f600" * 60
-    assert message(f"Get https://bob$:pl{long}@h.example/a: refused") == "[REDACTED]"
-    text = f"Get https://bob$:{'planted-' * 20}@h.example/a: refused"
-    assert message(text) == "Get https://h.example/a: refused"
-
-
-def test_a_text_without_an_address_is_not_searched_for_names(monkeypatch):
-    # 10,000 texts can come in one reading.
-    monkeypatch.setattr(texts, "unquote", None)
-    text = 'pull "a b" of c: not found'
-    assert message(text) == text
-
-
 def test_a_token_in_three_parts_goes_whole():
     parts = "eyJ" + RUN, "eyJ" + RUN[::-1], f"{RUN[:9]}_{RUN[:20]}-{RUN[20:]}"
     token = "ghs_123456_" + ".".join(parts)
@@ -477,27 +597,11 @@ def test_a_token_in_three_parts_goes_whole():
     assert message(f"Bearer {token}, refused") == "Bearer [REDACTED], refused"
 
 
-def test_half_a_character_in_an_address_costs_no_section():
-    text = "Get https://worker\ud800@reg.example/a: worker\ud800 is not known"
-    assert message(text) == "Get https://reg.example/a: [REDACTED] is not known"
-
-
-def test_a_text_with_too_many_users_goes_whole():
-    """Each is looked for in all of it."""
-    few, many = (" ".join(f"u{n}n:p{n}w@h" for n in range(m)) for m in (4, 100))
-    assert message(f"{few} u3n") == f"{'[REDACTED]@h ' * 4}[REDACTED]"
-    begun = time.process_time()
-    assert message(many) == "[REDACTED]"
-    assert time.process_time() - begun < 0.1
-
-
 @pytest.mark.parametrize("sign", ["=", " = ", " =", " : ", " :"])
 def test_a_password_after_a_flag_goes_however_it_is_assigned(sign):
     left = message(f'run --db-password{sign}"planted words" now')
-    assert left == "run --db-password=[REDACTED] now"
-
-
-MOUNT = 'MountVolume.SetUp failed for volume "media" : '
+    assert left.startswith("run --db-password") and left.endswith("[REDACTED]")
+    assert "planted" not in left and "words" not in left
 
 
 @pytest.mark.parametrize(
@@ -525,53 +629,30 @@ MOUNT = 'MountVolume.SetUp failed for volume "media" : '
         ),
         # What is a blank once cleaned.
         ("x Mounting\narguments: -o planted\nOutput: no", "x Output: no"),
+        # As the Ceph driver writes it; its arguments can hold the same words.
+        (
+            "running mount args: [-t ceph u.1@id.a=/b -o secretfile=/planted] "
+            "stderr: planted] stderr: mount error: no mds",
+            "running mount args: [[REDACTED]] stderr: mount error: no mds",
+        ),
+        (
+            "running rbd args: [--id planted], rbd error output: no",
+            "running rbd args: [[REDACTED]], rbd error output: no",
+        ),
+        ("running mount args: [-o planted", "running mount args: [[REDACTED]"),
     ],
 )
 def test_a_failed_mount_loses_its_command(text, left):
-    assert message(MOUNT + text) == MOUNT + left
-
-
-@pytest.mark.parametrize(
-    "text, expected",
-    [
-        ("mkvol --password planted --size 3", "mkvol --password [REDACTED] --size 3"),
-        ("mkvol -db-secret-key planted", "mkvol -db-secret-key [REDACTED]"),
-        (
-            'exec ["mkvol" "--token" "planted planted" "--size"] failed',
-            'exec ["mkvol" "--token" [REDACTED] "--size"] failed',
-        ),
-        ("exec ['--token','planted'] failed", "exec ['--token',[REDACTED]] failed"),
-        (
-            'run "mkvol --password planted planted": no',
-            'run "mkvol --password [REDACTED]": no',
-        ),
-        (
-            "-o update -n node.session.auth.password -v planted failed",
-            "-o update -n node.session.auth.password -v [REDACTED] failed",
-        ),
-        (
-            '["-n" "node.session.auth.password_in" "--value" "planted"]',
-            '["-n" "node.session.auth.password_in" "--value" [REDACTED]]',
-        ),
-        (
-            "node.session.auth.password --value=planted",
-            "node.session.auth.password --value=[REDACTED]",
-        ),
-    ],
-)
-def test_a_password_after_a_flag_goes(text, expected):
-    assert message(text) == expected
+    assert message(FAILED_VOLUME + text) == FAILED_VOLUME + left
 
 
 @pytest.mark.parametrize("key", ["password", "auth", "identitytoken", "registrytoken"])
 @pytest.mark.parametrize("quote", ['"', '\\"', '\\\\"', '\\\\\\"'])
 def test_a_password_in_a_json_text_goes(key, quote):
-    text = "body {'user': 'shop', '%s': 'a, planted planted`', 'size': 3} refused" % key
-    # What is quoted in the value is behind one more backslash, and doubles its own.
-    inner = "\\" * (2 * quote.count("\\") + 1) + '"'
-    found = message(text.replace("'", quote).replace("`", inner + "planted"))
-    assert "planted" not in found
-    assert found.startswith("body {") and found.endswith("size%s: 3} refused" % quote)
+    text = "body {'user': 'shop', '%s': 'a, planted planted', 'size': 3} refused" % key
+    left = message(text.replace("'", quote))
+    assert left.startswith("body {") and left.endswith("[REDACTED]")
+    assert "planted" not in left
 
 
 @pytest.mark.parametrize(
@@ -591,58 +672,16 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
 @pytest.mark.parametrize(
     "text, left",
     [
-        ("vers=3,password=planted,planted x", "vers=3,password=[REDACTED] x"),
-        ("pass=planted", "pass=[REDACTED]"),
-        ("password2 = planted", "password2 = [REDACTED]"),
-        ("passphrase=pl@nted/planted", "[REDACTED]=[REDACTED]"),
-        # What says how a credential is written is not the credential.
-        (
-            "invalid credentials: Bearer planted x",
-            "invalid credentials: [REDACTED] x",
-        ),
-        ("token=basic planted x", "token=[REDACTED] x"),
-        ("a-token=/a,Authorization: NTLM planted x", "a-token=[REDACTED] x"),
-        ("run --password basic --size 3", "run --password [REDACTED] 3"),
-        ("token: Bearer 'planted two' x", "token=[REDACTED] x"),
-        # Another label in the value of the first.
-        ('token-file=/a,password="planted two" x', "token-file=[REDACTED] x"),
-        ("--api-key-file=/a;--password planted x", "--api-key-file=[REDACTED] x"),
-        ("--db-password token='a',planted x", "--db-password [REDACTED] x"),
-        ("secret: 'a';token: planted x", "secret=[REDACTED] [REDACTED] x"),
-        ("token-file=/a;my-token: planted x", "token-file=[REDACTED] x"),
-        ("token=a,pass=planted x pass=b", "token=[REDACTED] x pass=[REDACTED]"),
-        # What a removed address held, once more.
-        (
-            'bad secret: "bob:planted@h/a": planted x',
-            "bad secret=[REDACTED] [REDACTED] x",
-        ),
-        # A password that reads as a label, up to its "@".
-        ("planted:my-pass-word=@reg/a:1 x", "[REDACTED][REDACTED] x"),
-        ("password='planted two' x", "password=[REDACTED] x"),
-        ('API_KEY="planted two', "API_KEY=[REDACTED]"),
-        ("https://a:password=pl@nted/b", "https://[REDACTED]"),
-        ("the password is wrong", "the password is wrong"),
-        ('password: "planted two" x', "password=[REDACTED] x"),
-        (r"api_key : \'planted two\' x", "api_key=[REDACTED] x"),
-        ('db-secret.key = "planted two" x', "db-secret.key=[REDACTED] x"),
-        (
-            'loading "a secret: \\"planted two\\" x": no',
-            'loading "a secret=[REDACTED]": no',
-        ),
-        # A quote inside the value, and a value inside quotes.
-        (r'password="a\"b planted" x', "password=[REDACTED] x"),
-        (r"failed: \"password=\"a planted\"\" x", r"failed: \"password=[REDACTED]"),
-        ('run ("user=a,pass=b planted") x', 'run ("user=a,pass=[REDACTED]") x'),
-        ('run ("pass=b planted', 'run ("pass=[REDACTED]'),
-        (r'run ("a,pass=b\"planted") x', 'run ("a,pass=[REDACTED]") x'),
-        (r'run ("a,pass=\"planted") x', 'run ("a,pass=[REDACTED]") x'),
-        ("run ('user=a,pass=b planted') x", "run ('user=a,pass=[REDACTED]') x"),
-        (r"\"a,pass=b planted\" x", r"\"a,pass=[REDACTED]\" x"),
-        ("couldn't use pass=planted now", "couldn't use pass=[REDACTED] now"),
-        ('"a" and pass=planted "b"', '"a" and pass=[REDACTED] "b"'),
+        ("vers=3,password=planted,planted x", "vers=3,password=[REDACTED]"),
+        ("password2 = planted", "password2 =[REDACTED]"),
+        ("mkvol --password planted --size 3", "mkvol --password [REDACTED]"),
+        ("mkvol -db-secret-key planted", "mkvol -db-secret-key [REDACTED]"),
+        ("--auth.password -v planted no", "--auth.password [REDACTED]"),
+        ("node.auth.password --value=planted", "node.auth.password --value=[REDACTED]"),
+        ('{"user": "a", "auth": "planted"}', '{"user": "a", "auth": [REDACTED]'),
     ],
 )
-def test_what_is_assigned_to_a_password_goes(text, left):
+def test_all_that_follows_a_word_that_announces_a_secret_goes(text, left):
     assert message(text) == left
 
 
@@ -684,15 +723,14 @@ def test_any_other_config_text_stays(text):
         ("registry.example.com:5000/shop/api:1.4.2",) * 2,
         (f"registry.example.com/shop/api@{DIGEST}",) * 2,
         (
-            "https://shop:planted@registry.example.com/api:1?planted",
+            "https://registry.example.com/api:1?planted",
             "https://registry.example.com/api:1",
         ),
-        (
-            "shop:planted@registry.example.com/api",
-            "[REDACTED]@registry.example.com/api",
-        ),
-        ("shop:pla'n ted@reg.example/x", "[REDACTED]@reg.example/x"),
-        ("shop:planted@sha256:5000/x", "[REDACTED]@sha256:5000/x"),
+        ("https://shop:planted@registry.example.com/api:1", "[REDACTED]"),
+        ("shop:planted@registry.example.com/api", "[REDACTED]"),
+        ("shop:pla'n ted@reg.example/x", "[REDACTED]"),
+        ("shop:planted@sha256:5000/x", "[REDACTED]"),
+        ("planted@registry.example.com", "[REDACTED]"),
         ("shop:pla?nted@reg.example/x", "[REDACTED]"),
         ("reg.example/x?sig=planted", "reg.example/x"),
         ("x#planted", "x"),
