@@ -251,7 +251,20 @@ for (const engine of ENGINES) {
       await quiet(page)
       // The same refusal without a state to answer with: there is nothing to correct.
       await page.goto(link('refused', { credential: first.credential, code: 'label_taken', locale: 'en' }))
-      await waitTitle(page, 'The 10 minutes are over')
+      await page.waitForFunction(() => document.querySelector('.button')?.textContent === 'Back to Fivenines')
+      assert.equal(await page.locator('input').count(), 0)
+      await page.context().close()
+    })
+
+    test('a refused name whose passkey was not kept says so, and what to do with the passkey', async () => {
+      const page = await open('refused', { credential: 'AAAA', code: 'label_taken', state: 'x', locale: 'en' })
+      const lines = async () => [await page.textContent('h1'), ...await page.locator('.heading p, .body > *').allTextContents()]
+      const rest = ['Start again from Fivenines, with Create my key. The passkey you just made opens nothing: you can delete it.', 'Back to Fivenines']
+      await waitTitle(page, 'Choose another name')
+      assert.deepEqual(await lines(), ['Choose another name', 'Somebody else in your organization has this name.', ...rest])
+      await page.goto(link('refused', { credential: 'AAAA', code: 'label_invalid', state: 'x', locale: 'en' }))
+      await page.waitForFunction(() => document.querySelector('.heading p').textContent.startsWith('A small letter first'))
+      assert.deepEqual((await lines()).slice(2), rest)
       await page.context().close()
     })
 
@@ -266,7 +279,7 @@ for (const engine of ENGINES) {
         key_taken: ['This passkey is already a key', HOME],
         too_many_keys: ['You already have 20 keys', KEYS],
         not_allowed: ['Your role does not open shells', HOME],
-        label_taken: ['The 10 minutes are over', HOME] // its passkey is not kept here
+        label_taken: ['Choose another name', HOME] // its passkey is not kept here
       }
       for (const [code, [expected, address]] of Object.entries(cards)) {
         // A link opened over the page: nothing is loaded again.

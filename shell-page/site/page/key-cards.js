@@ -60,11 +60,17 @@ const create = (t, link, signal) => {
 
 // #refused= with a name to correct: the passkey exists, only its name is asked again.
 const rename = (t, { code, credential, state }) => {
-  const kept = keptKey(credential)
-  if (!kept || !state) return expired(t)
   const words = t.key.rename
+  const why = code === 'label_taken' ? words.taken : words.invalid
+  const kept = keptKey(credential)
+  // Without the passkey, or the state to answer with, there is nothing to correct.
+  if (!kept || !state) {
+    return card(t, { title: words.title, lead: why }, {
+      body: [h('p', { class: 'note' }, t.key.expired.lead), linkButton(t.back, HOME, { primary: true })]
+    })
+  }
   const label = field({ name: 'label', label: t.key.create.label, value: kept.label, most: LABEL_MOST, plain: true })
-  label.fault(code === 'label_taken' ? words.taken : words.invalid)
+  label.fault(why)
   label.input.addEventListener('input', () => label.hint(account(t, label.input.value)))
   card(t, words, {
     body: form(() => {
