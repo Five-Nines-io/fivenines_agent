@@ -42,9 +42,15 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  # Build the builder images without any cache: always for a v* tag (every
-  # branch run can write the shared cache), and on the weekly cold build.
+  # Build the builder images without any cache: always for a v* tag (the token
+  # of a branch's run could write the shared cache), and on the weekly cold
+  # build.
   COLD_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'schedule' }}
+  # The builder images share one cache each, :buildcache. Every run but a cold
+  # one reads it, and only a run of main writes it: a branch with another
+  # poetry.lock put its own layers there, and main's next build had to make
+  # its own again.
+  WRITE_CACHE: ${{ github.ref == 'refs/heads/main' }}
   # The BuildKit daemon runs every step of the builder image builds, a cold tag
   # build included, so it is pinned by digest instead of the mutable
   # buildx-stable-1 tag (v0.32.2 is what that tag named when this was pinned).
@@ -236,12 +242,12 @@ jobs:
           file: ./Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          # A cold build (v* tag, weekly) reads no cache: every branch run
-          # writes :buildcache too, so a cached layer could come from a branch
-          # -- and what this image builds on a tag is signed and attested.
+          # A cold build (v* tag, weekly) reads no cache: only main's runs
+          # write :buildcache, but the token of a branch's run could -- and
+          # what this image builds on a tag is signed and attested.
           no-cache: ${{ env.COLD_BUILD == 'true' }}
           cache-from: ${{ env.COLD_BUILD != 'true' && format('type=registry,ref={0}/{1}:buildcache', env.REGISTRY, steps.image.outputs.name) || '' }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:buildcache,mode=max
+          cache-to: ${{ env.WRITE_CACHE == 'true' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, steps.image.outputs.name) || '' }}
           # Push only, no `load`: with both exporters the reported digest can be
           # the local one, which the registry may not have (containerd image
           # store). One exporter, so `digest` is what was pushed -- and this
@@ -335,12 +341,12 @@ jobs:
           file: ./Dockerfile.arm
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          # A cold build (v* tag, weekly) reads no cache: every branch run
-          # writes :buildcache too, so a cached layer could come from a branch
-          # -- and what this image builds on a tag is signed and attested.
+          # A cold build (v* tag, weekly) reads no cache: only main's runs
+          # write :buildcache, but the token of a branch's run could -- and
+          # what this image builds on a tag is signed and attested.
           no-cache: ${{ env.COLD_BUILD == 'true' }}
           cache-from: ${{ env.COLD_BUILD != 'true' && format('type=registry,ref={0}/{1}:buildcache', env.REGISTRY, steps.image.outputs.name) || '' }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:buildcache,mode=max
+          cache-to: ${{ env.WRITE_CACHE == 'true' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, steps.image.outputs.name) || '' }}
           # Push only, no `load`: with both exporters the reported digest can be
           # the local one, which the registry may not have (containerd image
           # store). One exporter, so `digest` is what was pushed -- and this
@@ -427,12 +433,12 @@ jobs:
           file: ./Dockerfile.alpine
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          # A cold build (v* tag, weekly) reads no cache: every branch run
-          # writes :buildcache too, so a cached layer could come from a branch
-          # -- and what this image builds on a tag is signed and attested.
+          # A cold build (v* tag, weekly) reads no cache: only main's runs
+          # write :buildcache, but the token of a branch's run could -- and
+          # what this image builds on a tag is signed and attested.
           no-cache: ${{ env.COLD_BUILD == 'true' }}
           cache-from: ${{ env.COLD_BUILD != 'true' && format('type=registry,ref={0}/{1}:buildcache', env.REGISTRY, steps.image.outputs.name) || '' }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:buildcache,mode=max
+          cache-to: ${{ env.WRITE_CACHE == 'true' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, steps.image.outputs.name) || '' }}
           load: true
 
       - name: Build agent binary (alpine-amd64)
@@ -511,12 +517,12 @@ jobs:
           file: ./Dockerfile.alpine-arm
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          # A cold build (v* tag, weekly) reads no cache: every branch run
-          # writes :buildcache too, so a cached layer could come from a branch
-          # -- and what this image builds on a tag is signed and attested.
+          # A cold build (v* tag, weekly) reads no cache: only main's runs
+          # write :buildcache, but the token of a branch's run could -- and
+          # what this image builds on a tag is signed and attested.
           no-cache: ${{ env.COLD_BUILD == 'true' }}
           cache-from: ${{ env.COLD_BUILD != 'true' && format('type=registry,ref={0}/{1}:buildcache', env.REGISTRY, steps.image.outputs.name) || '' }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:buildcache,mode=max
+          cache-to: ${{ env.WRITE_CACHE == 'true' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, steps.image.outputs.name) || '' }}
           load: true
 
       - name: Build agent binary (alpine-arm64)
