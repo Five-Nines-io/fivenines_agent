@@ -416,9 +416,7 @@ class Loop:
         self._take(order.secret)
         self._unsaved = True
         self._save()
-        return (
-            self._push(started, reading) if order.push else self._due(started, order)
-        )
+        return self._push(started, reading) if order.push else self._due(started, order)
 
     def _introduction(self, reading):
         """(the body of an enroll, None), or (None, what is missing for it)."""
@@ -437,9 +435,7 @@ class Loop:
         )
         total = max(nodes["total"], len(rows))
         name = self.settings.cluster_name or (
-            rows[0]["name"]
-            if total == 1
-            else _described(cluster["git_version"], total)
+            rows[0]["name"] if total == 1 else _described(cluster["git_version"], total)
         )
         return {
             "contract": 1,

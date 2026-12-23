@@ -36,7 +36,6 @@ from fivenines_agent.cluster import __main__ as entry
 from fivenines_agent.cluster import door, loop, settings, vault
 from tests.kubernetes_stub import KubernetesStub, load
 
-
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "example-key-planted"
 TOKEN = "pod-token-planted"
@@ -203,9 +202,7 @@ class World:
         self.clock.until = begin + seconds
         with pytest.raises(Done):
             self.loop.run()
-        return [
-            (round(when - begin), call) for when, call, _ in self.calls[before:]
-        ]
+        return [(round(when - begin), call) for when, call, _ in self.calls[before:]]
 
     def hold(self, secret=OLD, pending=False):
         """The cluster enrolled before this process started."""
@@ -1364,9 +1361,7 @@ def test_a_netrc_never_replaces_the_credential(tmp_path, monkeypatch):
     assert f"Authorization: Bearer {KEY}".encode() in got[0]
 
 
-def test_our_server_goes_through_the_proxy_and_the_cluster_does_not(
-    world, monkeypatch
-):
+def test_our_server_goes_through_the_proxy_and_the_cluster_does_not(world, monkeypatch):
     no = b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
     with answering([no]) as (proxy, got):
         for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
