@@ -47,7 +47,7 @@ _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # of a JSON text whose value is quoted too, those of a registry's credentials
 # included: 'secret "x-token": not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"{_LABELLED}\s*(?:=\s*|:\s*(?=\\*[\"']))"
+    rf"{_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
     rf"|(?=-){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
@@ -57,11 +57,15 @@ _ASSIGNED_RE = re.compile(
 # Not an apostrophe.
 _OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
 _MARK_RE = re.compile(r"""\\*["']""")
+# A JSON text or a list, as Go prints them too: "{", "[", "&{", "map[".
+_STRUCTURE_RE = re.compile(r"&?\w*[{\[]")
 _UNTIL_BLANK_RE = re.compile(r"\S*")
 # The quote that ends a value does not end it when this follows: a key has its
 # value there. Nor when this comes before it: it opens the value of that label.
 _GOES_ON_RE = re.compile(r"\s*:\s*\\*\"|\w")
-_LABEL_LAST_RE = re.compile(rf"{_LABELLED}\s*[=:]\s*\Z", re.IGNORECASE)
+_LABEL_LAST_RE = re.compile(
+    rf"{_LABELLED}(?:\s*[=:]\s*|\s+(?:-v\s+)?)\Z", re.IGNORECASE
+)
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
 _WORD_RE = re.compile(r"[^\s\"]+")
@@ -97,7 +101,9 @@ _TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])(?:"
     # GitHub; what follows a dot is a part of the longest ones.
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
-    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
+    # GitLab; "glagent-kubernetes-controller" names an image, without a capital.
+    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-(?=[\w.-]*[A-Z])"
+    r"[\w.-]{20,}"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
     r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
@@ -195,7 +201,8 @@ def _without_assigned(text):
     """`text` without what follows _ASSIGNED_RE, "," included: it
     can be part of it. A quoted one goes whole, and one inside a longer quoted
     text goes with the rest of that text. All that is left goes when nothing
-    tells the quote that opens a value from the one that ends another text."""
+    tells the quote that opens a value from the one that ends another text, and
+    when a structure begins there."""
     kept, at, after = [], 0, 0
     seen, around = 0, None
     while label := _ASSIGNED_RE.search(text, after):
@@ -205,17 +212,21 @@ def _without_assigned(text):
         # From the last label on, not from the start of the text each time.
         around, seen = _open_quote(text, start, seen, around), start
         own = _OPENING_RE.match(text, start)
+        if _STRUCTURE_RE.match(text, start):
+            break
         if not own and not around:
             # Another label can stand in it, and its value go past the blank.
-            at, after = _UNTIL_BLANK_RE.match(text, start).end(), start
+            at, after = max(at, _UNTIL_BLANK_RE.match(text, start).end()), start
             continue
         if own and around and own[0] == around[0]:
             break
         begin = own.end() if own and not around else start
-        last, at = _closing((around or own)[0], text, begin)
-        if _GOES_ON_RE.match(text, at) or _LABEL_LAST_RE.search(text, begin, last):
+        last, end = _closing((around or own)[0], text, begin)
+        if _GOES_ON_RE.match(text, end) or _LABEL_LAST_RE.search(text, begin, last):
             break
-        at = after = last if around else at
+        after = last if around else end
+        # Never back into a value that is gone.
+        at = max(at, after)
     else:
         return "".join(kept) + text[at:]
     return "".join(kept)
@@ -250,7 +261,10 @@ def _names(text):
     The first is for a whole one, which can read as an address too; the second
     also for its parts, since the error can take one for a port or a host."""
     whole, found = set(), set()
-    for address in [q[1] for q in _QUOTED_RE.finditer(text)] + _WORD_RE.findall(text):
+    words = {quoted[1] for quoted in _QUOTED_RE.finditer(text)}
+    for address in words.union(_WORD_RE.findall(text)):
+        if "@" not in address:
+            continue
         named = address[: max(_user_end(address) - 1, 0)]
         named = named.partition("://")[2] or named
         user, _colon, password = named.partition(":")

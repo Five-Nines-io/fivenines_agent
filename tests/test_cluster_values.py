@@ -4,6 +4,7 @@ import random
 import string
 import sys
 import time
+from itertools import product
 from urllib.parse import quote
 
 import pytest
@@ -270,6 +271,8 @@ def test_a_token_that_says_what_it_is_goes(token):
     "image",
     [
         "reg.example/sk-learn-serving-with-a-long-name-here:1",
+        "reg.example/ops/glagent-kubernetes-controller:1",
+        f"reg.example/ops/glagent-kubernetes-controller:{COMMIT}",
         "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
         "reg.example/hf_transformers_text_generation_inference:3",
         "reg.example/npm_proxy_cache_of_the_whole_company_x86:1",
@@ -406,12 +409,41 @@ def test_what_is_quoted_after_a_label_goes_a_key_and_its_value(label, said):
         'secret: "x password="planted two" x',
         'secret: "x password="$planted two" x',
         """'password: "'planted' x""",
+        '"--secret=\'a b\' --my-token "$planted two"" x',
+        'credentials={"token":"a","userKey":"planted"} x',
+        'credentials: {"user": "a", "key": "planted"} x',
+        "secret=map[a:b key:planted] x",
     ],
 )
 def test_all_that_is_left_goes_when_nothing_tells_which_quote_opens(text):
     left = message(text)
     assert "planted" not in left and "two" not in left
     assert left.endswith("[REDACTED]")
+
+
+def test_two_secrets_side_by_side_go_however_they_are_written():
+    labels = "password", "db-token", "--my-secret"
+    quotes = '"', "'", '\\"', ""
+    assigned = [
+        (label + sign + mark, mark)
+        for label, sign, mark in product(labels, ("=", ": ", " = "), quotes)
+    ]
+    left = []
+    for (first, end), (second, last) in product(assigned, repeat=2):
+        for value, between in product(("planted", "$planted"), (" ", ",", ";", ", ")):
+            blank = " planted" if last else ""
+            text = f"{first}{value}{end}{between}{second}{value}{blank}{last}"
+            for said in (text, f"'{text}'", f'"{text}" x'):
+                if "planted" in message(said):
+                    left.append(said)
+    assert left == []
+
+
+def test_a_text_without_an_address_is_not_searched_for_names(monkeypatch):
+    # 10,000 texts can come in one reading.
+    monkeypatch.setattr(texts, "unquote", None)
+    text = 'pull "a b" of c: not found'
+    assert message(text) == text
 
 
 def test_a_token_in_three_parts_goes_whole():
@@ -542,6 +574,9 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         # Another label in the value of the first.
         ('token-file=/a,password="planted two" x', "token-file=[REDACTED] x"),
         ("--api-key-file=/a;--password planted x", "--api-key-file=[REDACTED] x"),
+        ("--db-password token='a',planted x", "--db-password [REDACTED] x"),
+        ("secret: 'a';token: planted x", "secret=[REDACTED] [REDACTED] x"),
+        ("token-file=/a;my-token: planted x", "token-file=[REDACTED] x"),
         ("token=a,pass=planted x pass=b", "token=[REDACTED] x pass=[REDACTED]"),
         # What a removed address held, once more.
         (
