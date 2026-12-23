@@ -11,6 +11,7 @@ const LAST_MINUTES = 300
 const NOTICE = 120
 const LATE = 30
 const KEPT = 180
+const PASSING = 8
 
 export const showTerminal = (t, { hello, session, user }) => {
   const words = t.live
@@ -23,6 +24,7 @@ export const showTerminal = (t, { hello, session, user }) => {
   const heading = h('h1', {}, name)
   const left = h('span', { class: 'left' })
   const late = h('span', { class: 'late left warn' })
+  const refused = h('span', { class: 'left warn', 'aria-hidden': 'true' })
   const leave = h('span', { class: 'leave', id: 'leave' }, words.leave)
   const end = h('button', { class: 'button small', type: 'button' }, words.end)
   const said = h('div', { class: 'notice' })
@@ -34,10 +36,18 @@ export const showTerminal = (t, { hello, session, user }) => {
     h('header', {},
       h('img', { class: 'logo', src: '/logo.svg', alt: 'Fivenines' }),
       h('div', { class: 'who' }, heading, ' ', h('span', {}, words.as(user))),
-      h('div', { class: 'state' }, leave, h('span', { class: 'word' }, words.recorded), late, left, end),
+      h('div', { class: 'state' }, leave, h('span', { class: 'word' }, words.recorded), refused, late, left, end),
       h('span', { class: 'narrow' }, words.recorded)),
     unseen, said,
     h('div', { class: 'ground' }, box, cover)))
+
+  // A paste that was too long to take. It is said until the next key, or for a moment.
+  let passing = null
+  const refuse = (text) => {
+    clearTimeout(passing)
+    passing = text ? setTimeout(refuse, PASSING * 1000, '') : null
+    refused.textContent = unseen.textContent = text
+  }
 
   let isThere = false
   const terminal = openTerminal(box, {
@@ -48,7 +58,8 @@ export const showTerminal = (t, { hello, session, user }) => {
       if (!isThere) terminal.focus()
       isThere = true
     },
-    typed: (bytes) => session.typed(bytes),
+    typed: (bytes) => { if (passing) refuse(''); session.typed(bytes) },
+    refused: () => refuse(words.tooLong),
     answered: (bytes) => session.answered(bytes),
     drawn: (count) => session.drawn(count),
     left: () => end.focus(),
@@ -129,6 +140,7 @@ export const showTerminal = (t, { hello, session, user }) => {
     },
     close: () => {
       clearInterval(timer)
+      clearTimeout(passing)
       watch.abort()
       terminal.close()
       document.title = 'Fivenines Shell'

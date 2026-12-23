@@ -132,6 +132,7 @@ export default {
     as: (user) => `compte ${user}`,
     recorded: 'Enregistré',
     leave: 'Ctrl+Maj+F : sortir du terminal',
+    tooLong: "Rien n'a été collé : cela dépasse 1 Mo.",
     late: (seconds) => `L'affichage a ${seconds} secondes de retard.`,
     left: (time) => `encore ${time}`,
     end: 'Terminer la session',

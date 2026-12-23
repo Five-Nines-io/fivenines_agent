@@ -42,13 +42,14 @@ export const mountTerminal = async (page, { width = 900, height = 500 } = {}) =>
     const box = document.createElement('div')
     Object.assign(box.style, { width: `${width}px`, height: `${height}px` })
     document.body.replaceChildren(box)
-    Object.assign(globalThis, { box, heard: { typed: '', answered: '', sizes: [], drawn: 0, left: 0, gone: 0 } })
+    Object.assign(globalThis, { box, heard: { typed: '', answered: '', sizes: [], drawn: 0, left: 0, refused: 0, gone: 0 } })
     const text = (bytes) => new TextDecoder().decode(bytes)
     globalThis.terminal = openTerminal(box, {
       title: 'Terminal',
       typed: (bytes) => { heard.typed += text(bytes); globalThis.said?.('typed', [...bytes]) },
       answered: (bytes) => { heard.answered += text(bytes); globalThis.said?.('answered', [...bytes]) },
       left: () => heard.left++,
+      refused: () => heard.refused++,
       sized: (size) => heard.sizes.push(size),
       drawn: (count) => { heard.drawn += count },
       gone: () => heard.gone++

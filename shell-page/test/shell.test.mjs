@@ -332,16 +332,57 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
+    test('a paste over a megabyte is refused, which is said until the next key, or for a moment', async () => {
+      const { page, machine } = await at({ clock: true })
+      await page.keyboard.type('$')
+      const paste = () => page.frames()[1].evaluate(() => {
+        const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'x'.repeat(1024 * 1024 + 1) } })
+        document.querySelector('textarea').dispatchEvent(paste)
+      })
+      const seen = page.locator('.state >> text=Nothing was pasted: it is over 1 MB.')
+      await paste()
+      await seen.waitFor()
+      assert.equal(await page.textContent('[role=status].unseen'), 'Nothing was pasted: it is over 1 MB.')
+      await page.keyboard.type('a')
+      await seen.waitFor({ state: 'detached' })
+      await paste()
+      await seen.waitFor()
+      await page.clock.runFor(8500)
+      await seen.waitFor({ state: 'detached' })
+      assert.deepEqual([machine.text('typed'), await page.textContent('.unseen')], ['$a', ''])
+      await page.context().close()
+    })
+
+    test('a window made narrow by its zoom still says how to leave, in the three languages', async () => {
+      for (const locale of ['en', 'fr', 'de']) {
+        const it = await atMachine(browser, { known: true, page: { viewport: { width: 320, height: 640 } } })
+        await it.open(it.machine.link({ locale }))
+        await it.enter()
+        await it.page.waitForSelector('.leave.on', { state: 'visible' })
+        const [wide, cut] = await it.page.evaluate(() => {
+          const leave = document.querySelector('.leave')
+          const { left, right } = leave.getBoundingClientRect()
+          return [document.documentElement.scrollWidth, leave.scrollWidth > leave.clientWidth && leave.clientWidth > 0 || left < 0 || right > innerWidth]
+        })
+        assert.deepEqual([wide, cut], [320, false], locale)
+        await it.page.context().close()
+      }
+    })
+
     test('on a phone, the bar and the terminal fit, in the three languages', async () => {
       for (const locale of ['en', 'fr', 'de']) {
-        const it = await atMachine(browser, { known: true, page: { viewport: { width: 360, height: 640 } } })
+        const it = await atMachine(browser, { known: true, page: { viewport: { width: 360, height: 640 }, hasTouch: true, ...(engine !== 'firefox' && { isMobile: true }) } })
         await it.open(it.machine.link({ locale }))
         await it.enter()
         it.machine.alive([101, 1800])
         await it.page.waitForSelector('.banner')
         const [wide, high, ground] = await it.page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight, document.querySelector('.ground').clientHeight])
         assert.ok(wide <= 360 && high <= 640 && ground > 300, `${locale}: ${wide} by ${high}, ${ground} for the terminal`)
-        assert.deepEqual([await it.page.isVisible('.leave'), await it.page.isVisible('.narrow')], [false, true])
+        // Not every engine plays a screen that has nothing but touch.
+        const touch = await it.page.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches)
+        if (engine === 'chromium') assert.ok(touch)
+        assert.deepEqual([await it.page.isVisible('.leave'), await it.page.isVisible('.narrow')], [!touch, true])
         await it.page.context().close()
       }
     })

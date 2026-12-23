@@ -132,6 +132,7 @@ export default {
     as: (user) => `as ${user}`,
     recorded: 'Recorded',
     leave: 'Ctrl+Shift+F leaves the terminal',
+    tooLong: 'Nothing was pasted: it is over 1 MB.',
     late: (seconds) => `The display is ${seconds} seconds late.`,
     left: (time) => `${time} left`,
     end: 'End session',

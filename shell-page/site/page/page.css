@@ -212,9 +212,11 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .panel .kpi { margin-top: 12px; font-size: 20px; line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; color: #ecebe8; }
 
 @media (max-width: 640px) {
-  .shell .logo, .leave, .state .word { display: none; }
+  .shell .logo, .state .word { display: none; }
   .narrow { display: block; }
 }
+/* A narrow window may be a zoomed one, whose keyboard needs the way out. A phone has none. */
+@media (max-width: 640px) and (hover: none) and (pointer: coarse) { .leave { display: none; } }
 
 /* A contrast theme drops backgrounds and shadows, which draw every edge above. */
 @media (forced-colors: active) {

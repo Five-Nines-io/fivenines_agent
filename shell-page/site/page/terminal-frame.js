@@ -12,7 +12,7 @@ const whole = (value, least, most) => Number.isInteger(value) && value >= least 
 // out of it as it would read a stranger: these five facts, in these shapes, or nothing.
 // The first `sized` says that it is there; `gone`, that it was closed: it did not start, or
 // is no longer our document. A container that is hidden has no size, so nothing starts there.
-export const openTerminal = (container, { title, describedBy, sized, typed, answered, drawn, left, gone }) => {
+export const openTerminal = (container, { title, describedBy, sized, typed, refused, answered, drawn, left, gone }) => {
   const frame = h('iframe', { class: 'terminal', src: '/terminal', sandbox: 'allow-scripts', title, 'aria-describedby': describedBy })
   const { port1: port, port2: theirs } = new MessageChannel()
   // Bytes given to the frame and not yet said drawn: it can never claim more.
@@ -20,6 +20,7 @@ export const openTerminal = (container, { title, describedBy, sized, typed, answ
 
   port.onmessage = ({ data }) => {
     if (isBytes(data?.typed)) typed(data.typed)
+    else if (data?.typed instanceof Uint8Array && data.typed.length > MAX_TYPED) refused()
     else if (isBytes(data?.answered)) answered(data.answered)
     else if (data?.left === true) left()
     else if (whole(data?.drawn, 0, waiting)) { waiting -= data.drawn; drawn(data.drawn) }

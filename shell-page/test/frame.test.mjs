@@ -142,7 +142,7 @@ for (const engine of ENGINES) {
         document.querySelector('textarea').dispatchEvent(paste)
       }, size)
       await paste(1024 * 1024 - 11)
-      await page.waitForTimeout(200)
+      await page.waitForFunction(() => heard.refused === 1)
       assert.equal((await said())[0], '')
       await paste(1024 * 1024 - 12)
       await page.waitForFunction(() => heard.typed)

@@ -132,6 +132,7 @@ export default {
     as: (user) => `als ${user}`,
     recorded: 'Aufgezeichnet',
     leave: 'Strg+Umschalt+F verlässt das Terminal',
+    tooLong: 'Nichts eingefügt: Es sind mehr als 1 MB.',
     late: (seconds) => `Die Anzeige ist ${seconds} Sekunden verspätet.`,
     left: (time) => `noch ${time}`,
     end: 'Sitzung beenden',
