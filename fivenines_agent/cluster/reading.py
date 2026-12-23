@@ -1,0 +1,391 @@
+"""One whole read of the cluster: the nine sections (contract, section 3).
+
+    reader = Reader(ApiServer.in_cluster(), own_node)
+    reader.read(time.monotonic() + 45)
+
+Pages become rows as they come, and a list never holds more than about twice
+its cap, so memory follows what is sent and not what the cluster holds.
+"""
+
+import os
+import time
+import traceback
+
+from fivenines_agent.cluster import pods, rows, values
+from fivenines_agent.cluster.api import (
+    METADATA_ONLY,
+    ApiClient,
+    ApiServer,
+    ReadError,
+)
+from fivenines_agent.cluster.fit import fit, is_problem
+from fivenines_agent.cluster.values import obj
+from fivenines_agent.debug import log
+
+# What is kept of the time given, for the work after the last answer.
+_LAST_WORK = 1
+
+CAPS = {
+    "nodes": 500,
+    "deployments": 3000,
+    "statefulsets": 3000,
+    "daemonsets": 3000,
+    "cronjobs": 1000,
+    "jobs": 1000,
+    "pods": 10000,
+    "volumes": 3000,
+    "warnings": 200,
+}
+SECTIONS = tuple(CAPS)
+PROBLEMS_FIRST = ("jobs", "pods")
+
+# All that is ever asked, with a GET. The rights the agent is given say the
+# same: a path added here needs one there.
+KUBE_SYSTEM = "/api/v1/namespaces/kube-system"
+VERSION_PATH = "/version"
+PATHS = {
+    "nodes": "/api/v1/nodes",
+    "deployments": "/apis/apps/v1/deployments",
+    "statefulsets": "/apis/apps/v1/statefulsets",
+    "daemonsets": "/apis/apps/v1/daemonsets",
+    "replicasets": "/apis/apps/v1/replicasets",
+    "jobs": "/apis/batch/v1/jobs",
+    "cronjobs": "/apis/batch/v1/cronjobs",
+    "pods": "/api/v1/pods",
+    "volumes": "/api/v1/persistentvolumeclaims",
+    "warnings": "/api/v1/events",
+}
+
+# How many warnings keep their text while the events are read.
+_TEXTS_KEPT = 5 * CAPS["warnings"]
+
+
+class _Kept:
+    """The rows of a section, the best ranked ones first."""
+
+    def __init__(self, cap):
+        self._cap = cap
+        self._ranked = []
+        self.total = 0
+        # How many have a problem, where those come first.
+        self.problems = 0
+
+    def add(self, row, *rank):
+        # The rows of one rank stay in the order they came.
+        self._ranked.append(((*rank, self.total), row))
+        self.total += 1
+        if len(self._ranked) >= 2 * self._cap:
+            self._cut()
+
+    def add_problems_first(self, row, is_problem, *rank):
+        self.problems += is_problem
+        self.add(row, not is_problem, *rank)
+
+    def _cut(self):
+        self._ranked.sort(key=lambda ranked: ranked[0])
+        self._ranked = self._ranked[: self._cap]
+
+    def map(self, change):
+        """Change each row that is kept."""
+        self._cut()
+        self._ranked = [(rank, change(row)) for rank, row in self._ranked]
+
+    def rows(self):
+        self._cut()
+        return [row for _rank, row in self._ranked]
+
+
+def _now():
+    return int(time.time())
+
+
+def _read_section(name, kept):
+    items = kept.rows()
+    section = {
+        "status": "ok" if kept.total == len(items) else "truncated",
+        "read_at": values.moment(_now()),
+        "total": kept.total,
+        "error": None,
+    }
+    if name in PROBLEMS_FIRST:
+        section["problems_complete"] = kept.problems <= len(items)
+    section["items"] = items
+    return section
+
+
+def _failed_section(name, error):
+    section = {
+        "status": "error",
+        "read_at": values.moment(_now()),
+        "total": None,
+        "error": error,
+    }
+    if name in PROBLEMS_FIRST:
+        section["problems_complete"] = None
+    section["items"] = None
+    return section
+
+
+def _place(exception):
+    """The type and the line of a defect of ours. Never its text, which can
+    quote what the cluster sent."""
+    last = traceback.extract_tb(exception.__traceback__)[-1]
+    where = f"{os.path.basename(last.filename)}:{last.lineno}"
+    return f"{type(exception).__name__} at {where}"
+
+
+class Reader:
+    """Reads a cluster again and again. No row is kept from one read to the
+    next: only what a read cannot tell by itself."""
+
+    def __init__(self, server, own_node):
+        self._server = server
+        self.own_node = own_node
+        # {uid of a pod: since when it loops}
+        self.loops = {}
+        # {what: why it was not read}, to say each failure once.
+        self._failures = {}
+        # The call the last read gave up on.
+        self._abandoned = None
+
+    def read(self, deadline):
+        """{"cluster": ..., and the nine sections by name}, what a push holds
+        beside contract, sent_at and agent, plus cluster.uid_error: why
+        cluster.uid is None. `deadline` is on time.monotonic().
+
+        Whatever the cluster answers, or does not, is in there; an exception
+        is a defect of this program.
+        """
+        if self._abandoned is not None and self._abandoned.is_alive():
+            # No other call behind it.
+            deadline = 0
+        with ApiClient(self._server, deadline - _LAST_WORK) as api:
+            reading = _Pass(self, api).run()
+            self._abandoned = api.abandoned or self._abandoned
+        fit(reading)
+        return reading
+
+    def note(self, what, failure=None):
+        """Say that `what` was not read, once for as long as it lasts."""
+        if failure is None:
+            if self._failures.pop(what, None) is not None:
+                log(f"kubernetes: {what} read again", "info")
+            return
+        level = "debug" if self._failures.get(what) == str(failure) else "error"
+        self._failures[what] = str(failure)
+        log(f"kubernetes: {what} not read: {failure}", level)
+
+
+class _Pass:
+    """One read: what a section leaves for another lives here."""
+
+    def __init__(self, reader, api):
+        self._reader = reader
+        self._api = api
+        self._sections = {}
+        # {(namespace, claim): node}; None while the pods are not read.
+        self._mounts = None
+        # The ReplicaSets and Jobs that own a listed pod, and what owns them:
+        # {uid: a pod's owner}
+        self._wanted = set()
+        self._owners = {}
+        # {uid of a CronJob: its last_run}
+        self._runs = {}
+
+    def run(self):
+        namespace, uid_error = self._one("the kube-system namespace", KUBE_SYSTEM)
+        uid = values.uuid(obj(namespace.get("metadata")).get("uid"))
+        if uid is None and uid_error is None:
+            uid_error = "bad_json"
+        version, _error = self._one("the version", VERSION_PATH)
+        if self._api.silent:
+            # Neither got a word back: each list would wait as long.
+            error = self._api.state["error"]
+            self._sections = {name: _failed_section(name, error) for name in SECTIONS}
+        else:
+            self._lists()
+        cluster = {
+            "uid": uid,
+            "uid_error": uid_error,
+            "git_version": values.string(version.get("gitVersion")),
+            "api_cert_not_after": values.moment(self._api.certificate_end),
+            "api": self._api.state,
+        }
+        return {"cluster": cluster, **{n: self._sections[n] for n in SECTIONS}}
+
+    def _one(self, what, path):
+        """(the object, None), or ({}, why it was not read)."""
+        try:
+            found = self._api.get(path)
+        except ReadError as e:
+            self._reader.note(what, e)
+            return {}, e.error
+        self._reader.note(what)
+        return found, None
+
+    def _lists(self):
+        self._read("nodes", self._nodes)
+        self._read("deployments", self._plain(rows.deployment))
+        self._read("statefulsets", self._plain(rows.statefulset))
+        self._read("daemonsets", self._plain(rows.daemonset))
+        # The pods first, then the owners: one made in between is there.
+        pods_read = self._read("pods", self._pods)
+        for row in self._sections["pods"]["items"] or ():
+            if isinstance(row["owner"], pods.Via):
+                self._wanted.add(row["owner"].uid)
+        owners_read = pods_read and self._read("replicasets", self._replicasets)
+        jobs_read = self._read("jobs", self._jobs)
+        if pods_read and not (owners_read and jobs_read):
+            self._sections["pods"] = _failed_section("pods", "owners_unread")
+        elif pods_read:
+            self._finish_pods()
+        self._read("cronjobs", self._plain(lambda i: rows.cronjob(i, self._runs)))
+        if not jobs_read and self._sections["cronjobs"]["items"] is not None:
+            self._sections["cronjobs"] = _failed_section("cronjobs", "owners_unread")
+        self._read("volumes", self._plain(lambda i: rows.volume(i, self._mounts)))
+        self._read("warnings", self._warnings, {"fieldSelector": "type!=Normal"})
+
+    def _read(self, name, take, params=None):
+        """Read the list `name` whole into its section, or make it an error;
+        whether it was read. take(pages, kept) turns the pages into rows."""
+        accept = {"accept": METADATA_ONLY} if name == "replicasets" else {}
+        for last in (False, True):
+            kept = _Kept(CAPS.get(name, 1))
+            try:
+                take(self._api.pages(PATHS[name], params, **accept), kept)
+                self._sections[name] = _read_section(name, kept)
+                self._reader.note(name)
+                return True
+            except ReadError as e:
+                failure = e
+            except Exception as e:
+                # It costs this section, not the push.
+                failure = ReadError("bad_json", _place(e))
+            if failure.error != "expired" or last:
+                break
+            # The list changed too much between two pages: once more, whole.
+        self._sections[name] = _failed_section(name, failure.error)
+        self._reader.note(name, failure)
+        return False
+
+    @staticmethod
+    def _plain(row):
+        def take(pages, kept):
+            for items in pages:
+                for item in items:
+                    kept.add(row(item))
+
+        return take
+
+    def _nodes(self, pages, kept):
+        for items in pages:
+            for item in items:
+                row = rows.node(item)
+                kept.add(
+                    row,
+                    row["name"] != self._reader.own_node,
+                    row["created_at"] or "9999",
+                )
+
+    def _pods(self, pages, kept):
+        now = _now()
+        mounts = {}
+        for items in pages:
+            for item in items:
+                if pods.is_listed(item, now):
+                    row = pods.pod(item, now, self._reader.loops)
+                    kept.add_problems_first(row, is_problem("pods", row))
+                namespace = values.string(obj(item.get("metadata")).get("namespace"))
+                for claim, node in pods.claims(item):
+                    mounts.setdefault((namespace, claim), node)
+        self._mounts = mounts
+
+    def _finish_pods(self):
+        """Name each pod's workload, and remember since when pods loop."""
+        loops = {}
+        for row in self._sections["pods"]["items"]:
+            owner = row["owner"]
+            if isinstance(owner, pods.Via):
+                gone = {"kind": owner.kind, "name": None, "uid": owner.uid}
+                row["owner"] = self._owners.get(owner.uid, gone)
+            if row["problem"] and row["problem"]["code"] == "crash_loop":
+                loops[row["uid"]] = row["problem"]["since"]
+        self._reader.loops = loops
+
+    def _replicasets(self, pages, _kept):
+        for items in pages:
+            for item in items:
+                self._note_owner("ReplicaSet", item, rows.identity(item))
+
+    def _note_owner(self, kind, item, keys):
+        """Whose pods `item`'s are: its own controller's, or its own."""
+        if keys["uid"] in self._wanted:
+            own = {"kind": kind, "name": keys["name"], "uid": keys["uid"]}
+            above = rows.controller(item)
+            self._owners[keys["uid"]] = own if above is None else rows.owner(above)
+
+    def _jobs(self, pages, kept):
+        self._runs.clear()
+        for items in pages:
+            for item in items:
+                row = rows.job(item)
+                self._note_owner("Job", item, row)
+                above = rows.controller(item)
+                if above is not None and rows.is_kind(above, "batch", "CronJob"):
+                    self._note_run(values.uuid(above.get("uid")), row)
+                else:
+                    at = values.seconds(row["finished_at"] or row["started_at"])
+                    done = row["state"] == "complete"
+                    kept.add_problems_first(
+                        row, is_problem("jobs", row), done, -(at or 0)
+                    )
+
+    def _note_run(self, cronjob, row):
+        """Keep the run of a CronJob that finished last."""
+        known = self._runs.get(cronjob, {"finished_at": None})
+        if row["state"] in ("complete", "failed") and (
+            (known["finished_at"] or "") <= (row["finished_at"] or "")
+        ):
+            self._runs[cronjob] = rows.last_run(row)
+
+    def _warnings(self, pages, kept):
+        """One row per object and reason; its text is the newest event's."""
+        groups = {}
+        for items in pages:
+            for item in items:
+                event = rows.warning(item)
+                if event is None:
+                    continue
+                key, at, count, text = event
+                group = groups.setdefault(key, [at, 0, text])
+                if at >= group[0]:
+                    group[0], group[2] = at, text
+                group[1] += count
+            _drop_old_texts(groups)
+        for key, (at, count, text) in groups.items():
+            kept.add((key, at, count, text), -at)
+        # The texts are read last, for the few that leave.
+        kept.map(rows.warning_row)
+
+
+def _drop_old_texts(groups):
+    """Only the newest warnings leave: the others lose their text at once."""
+    if sum(group[2] is not None for group in groups.values()) > 2 * _TEXTS_KEPT:
+        newest = sorted(groups.values(), key=lambda group: -group[0])
+        for group in newest[_TEXTS_KEPT:]:
+            group[2] = None
+
+
+_reader = None
+
+
+def read(deadline):
+    """Reader.read() of the cluster this pod runs in, NODE_NAME being the name
+    of its node."""
+    global _reader
+    if _reader is None:
+        server = ApiServer.in_cluster()
+        if server is None:
+            raise RuntimeError("not in a Kubernetes cluster")
+        _reader = Reader(server, os.environ.get("NODE_NAME"))
+    return _reader.read(deadline)
