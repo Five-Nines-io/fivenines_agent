@@ -31,6 +31,7 @@ import fivenines_agent.mysql as mysql_module
 import fivenines_agent.packages as packages_module
 import fivenines_agent.qemu as qemu_module
 import fivenines_agent.raid_storage as raid_module
+import fivenines_agent.server_address as server_address_module
 import fivenines_agent.shutdown as shutdown_module
 import fivenines_agent.sudo_refusals as sudo_refusals
 import fivenines_agent.synchronizer as synchronizer_module
@@ -55,6 +56,7 @@ def _reset_process_caches():
     synchronizer_module._ssl_context = None
     ip_module._ssl_context = None
     dns_resolver_module._resolver = None
+    server_address_module._stalled_lookup = None
     docker_module.invalidate_docker_client()
     # qemu's process-global state: the log-once register and the
     # LIBVIRT_AUTOSTART QEMUCollector writes into the real environment, and the
@@ -133,6 +135,9 @@ def _default_run_mode(monkeypatch):
     monkeypatch.delenv("DRY_RUN", raising=False)
     monkeypatch.delenv("LOG_LEVEL", raising=False)
     monkeypatch.delenv("APT_REPOSITORY_CHECKS", raising=False)
+    # fivenines.io's agent, whatever the shell or a .env names.
+    monkeypatch.delenv("API_URL", raising=False)
+    monkeypatch.delenv("API_CA_FILE", raising=False)
     monkeypatch.setattr(cli, "_args", None)
 
 

@@ -1,0 +1,361 @@
+"""The Fivenines server this agent talks to, and the authorities it trusts.
+
+Two settings of the agent's environment (or `.env`), both for a customer who
+runs Fivenines on their own machine:
+
+- API_URL: `host`, `host:port` or `https://host[:port][/]`, where host is a
+  name or an IP address (IPv6 in brackets before a port). Plain http is for
+  this machine only (localhost, a loopback address): every request carries the
+  host's token.
+- API_CA_FILE: the absolute path of a file with the customer's own
+  certificate authority, PEM (one or more) or DER.
+
+A value that cannot be used is a SettingError, whose message says what to
+write. __main__.start() checks both before the agent sends anything: a bad
+address never falls back to fivenines.io, which would hand it the customer's
+token, and a bad file never falls back to a connection checked by less than
+what was asked for.
+
+Without API_URL the agent talks to fivenines.io, found through DNS and
+checked against the bundled certifi list alone, and none of the rest runs.
+"""
+
+import ipaddress
+import os
+import re
+import socket
+import ssl
+import stat
+from typing import NamedTuple
+
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
+from fivenines_agent.debug import log
+from fivenines_agent.env import api_url, is_windows
+from fivenines_agent.scrub import log_safe
+
+
+class SettingError(ValueError):
+    """API_URL or API_CA_FILE cannot be used; the message is the operator's."""
+
+
+class ServerAddress(NamedTuple):
+    """Where API_URL points. *host* is bare: an IPv6 address has no brackets."""
+
+    host: str
+    port: int
+    tls: bool
+
+    def __str__(self):
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{'https' if self.tls else 'http'}://{host}:{self.port}"
+
+
+EXPECTED = "expected host, host:port or https://host:port"
+
+# A DNS name, or one of /etc/hosts: labels of letters, digits, `-` and `_`
+# (no DNS host name has one, but Windows and /etc/hosts do).
+_LABEL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
+_PORT = re.compile(r"[0-9]{1,5}")
+_SCHEME = re.compile(r"(?i)([a-z][a-z0-9+.-]*)://")
+# A last label that makes the system resolver read an address (inet_aton).
+_NUMBER = re.compile(r"[0-9]+|0[xX][0-9a-fA-F]*")
+# The longest API_URL read; a DNS name has at most 253 characters.
+MAX_ADDRESS_CHARS = 300
+
+
+def _ip(host):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def _refuse(value, why):
+    # Never quoted with an `@` in it: what stands before one is a credential.
+    shown = "" if "@" in value else f" '{log_safe(value[:MAX_ADDRESS_CHARS])}'"
+    raise SettingError(f"API_URL{shown} {why}; {EXPECTED}")
+
+
+def _split_port(value, rest):
+    """(host, port text or None) of *rest*, API_URL without scheme or slash."""
+    if rest.startswith("["):
+        host, bracket, after = rest[1:].partition("]")
+        parsed = _ip(host)
+        if not bracket or parsed is None or parsed.version != 6:
+            _refuse(value, "has brackets around something else than an IPv6 address")
+        if after and not after.startswith(":"):
+            _refuse(value, "is not an address")
+        return host, after[1:] if after else None
+    if rest.count(":") > 1:
+        # An IPv6 address alone; one with a port needs its brackets.
+        if _ip(rest) is None:
+            _refuse(value, "is not an address (an IPv6 address goes in brackets)")
+        return rest, None
+    host, colon, port = rest.partition(":")
+    return host, port if colon else None
+
+
+def _check_name(value, host):
+    """*host*, a name, as DNS spells it (an international one in ASCII)."""
+    host = host.removesuffix(".")
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            _refuse(value, "has a host name that cannot be read")
+    labels = host.split(".")
+    if len(host) > 253 or not all(_LABEL.fullmatch(label) for label in labels):
+        _refuse(value, "has a host name that cannot be read")
+    # The system resolver reads 10.1, 010.0.0.5 or 2130706433 as an address
+    # (inet_aton), and 10.0.0.256 is a typo: no name ends with a number.
+    if _NUMBER.fullmatch(labels[-1]):
+        _refuse(value, "is not a valid IP address")
+    return host
+
+
+def parse_address(value):
+    """The ServerAddress an API_URL names; SettingError when it names none."""
+    value = value.strip()
+    if not value:
+        raise SettingError(f"API_URL is empty; {EXPECTED}")
+    if len(value) > MAX_ADDRESS_CHARS:
+        _refuse(value, "is too long")
+    scheme = None
+    match = _SCHEME.match(value)
+    rest = value
+    if match:
+        scheme, rest = match.group(1).lower(), _SCHEME.sub("", value, count=1)
+        if scheme not in ("http", "https"):
+            _refuse(value, "is not an https address")
+    if "@" in rest:
+        _refuse(value, "must not hold a user name or a password")
+    rest = rest.removesuffix("/")
+    if any(char in rest for char in "/?#\\"):
+        _refuse(value, "must not hold a path")
+    host, port_text = _split_port(value, rest)
+    address = _ip(host)
+    if address is None:
+        host = _check_name(value, host)
+        loopback = host.lower() == "localhost"
+    elif "%" in host:
+        _refuse(value, "must not hold a network interface")
+    else:
+        loopback = address.is_loopback
+    if scheme == "http" and not loopback:
+        _refuse(value, "asks for plain http, allowed for this machine only")
+    # A loopback address without a scheme has always meant plain http.
+    tls = scheme == "https" or not loopback
+    port = 443 if tls else 80
+    if port_text is not None:
+        if not _PORT.fullmatch(port_text) or not 1 <= int(port_text) <= 65535:
+            _refuse(value, "has a port that is not between 1 and 65535")
+        port = int(port_text)
+    return ServerAddress(host, port, tls)
+
+
+def custom_server():
+    """True when API_URL is set, even empty: this is not fivenines.io's agent."""
+    return "API_URL" in os.environ
+
+
+# --- The authorities ----------------------------------------------------------
+
+# Where the systems keep their list, the one their own tools read: Debian,
+# Ubuntu, Alpine, Arch, UNRAID; RHEL, CentOS, Amazon; openSUSE; a RHEL family
+# that no longer ships the second; Alpine without the ca-certificates package.
+# The bundled OpenSSL looks where the build machine keeps its own, so the
+# paths are named here.
+SYSTEM_CA_FILES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+# The stores CPython reads for its own default context.
+WINDOWS_STORES = ("ROOT", "CA")
+
+# A larger API_CA_FILE is not one (the whole public list is 300 KB).
+CA_FILE_MAX_BYTES = 4 * 1024 * 1024
+
+_PEM_BEGIN = b"-----BEGIN CERTIFICATE-----"
+_PEM_BLOCK = re.compile(
+    rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----"
+)
+
+
+# X509_V_ERR_*: a self-signed certificate (alone, in the chain), an issuer
+# that is not known (18 to 21).
+_UNKNOWN_AUTHORITY = (18, 19, 20, 21)
+
+
+def ca_file():
+    """API_CA_FILE, or None when it is unset or empty."""
+    return os.environ.get("API_CA_FILE", "").strip() or None
+
+
+def _read_ca_file(path):
+    """The bytes of *path*, a regular file (open() on a FIFO never returns)."""
+    if not os.path.isabs(path):
+        raise SettingError(f"API_CA_FILE '{log_safe(path)}' is not an absolute path")
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise SettingError(f"API_CA_FILE '{log_safe(path)}' is not a file")
+            data = f.read(CA_FILE_MAX_BYTES + 1)
+    except OSError as e:
+        raise SettingError(
+            f"API_CA_FILE '{log_safe(path)}' cannot be read: "
+            f"{log_safe(e.strerror or type(e).__name__)}"
+        ) from None
+    if len(data) > CA_FILE_MAX_BYTES:
+        raise SettingError(f"API_CA_FILE '{log_safe(path)}' is too large")
+    return data
+
+
+def add_ca_file(context, path):
+    """Trust the certificates of *path* too. SettingError unless every one of
+    them could be loaded: a file cut short is refused, not half used."""
+    data = _read_ca_file(path)
+    blocks = _PEM_BLOCK.findall(data)
+    if len(blocks) != data.count(_PEM_BEGIN):
+        raise SettingError(
+            f"API_CA_FILE '{log_safe(path)}' has a certificate that is cut or damaged"
+        )
+    try:
+        if blocks:
+            for block in blocks:
+                context.load_verify_locations(cadata=block.decode("ascii"))
+        else:
+            context.load_verify_locations(cadata=data)
+    except (ssl.SSLError, ValueError):
+        raise SettingError(
+            f"API_CA_FILE '{log_safe(path)}' is not a certificate file (PEM or DER)"
+        ) from None
+
+
+def _add_windows_stores(context):
+    """The machine's certificate stores, one certificate at a time: CPython's
+    load_default_certs() loads each store whole, where one bad entry costs
+    all of them."""
+    for store in WINDOWS_STORES:
+        entries = ssl.enum_certificates(store)  # type: ignore[attr-defined]
+        for certificate, encoding, trust in entries:
+            if encoding != "x509_asn":
+                continue
+            if trust is True or ssl.Purpose.SERVER_AUTH.oid in trust:
+                try:
+                    context.load_verify_locations(cadata=certificate)
+                except ssl.SSLError:
+                    log(f"Skipping a certificate of the {store} store", "debug")
+
+
+def add_system_store(context):
+    """Trust the system's list too. What cannot be read is left out, with a
+    line: the server is still checked, by a shorter list."""
+    try:
+        if is_windows():
+            _add_windows_stores(context)
+            return
+        for path in SYSTEM_CA_FILES:
+            if os.path.isfile(path):
+                context.load_verify_locations(cafile=path)
+                return
+    except (OSError, ValueError) as e:
+        log(f"The system's certificate list cannot be read: {log_safe(e)}", "error")
+
+
+def add_authorities(context):
+    """Add to *context*, which trusts the bundled list, the system's list when
+    API_URL names another server, and API_CA_FILE. Only ever adds a trusted
+    certificate: how the server is checked never changes."""
+    if custom_server():
+        add_system_store(context)
+    path = ca_file()
+    if path is not None:
+        add_ca_file(context, path)
+
+
+def certificate_hint(error):
+    """What to add to the log line of *error* when the server's certificate
+    comes from an authority this agent does not know, else an empty string."""
+    if isinstance(error, ssl.SSLCertVerificationError) and (
+        error.verify_code in _UNKNOWN_AUTHORITY
+    ):
+        return (
+            " (add your certificate authority to this system's list, or name "
+            "its file in API_CA_FILE, then restart the agent)"
+        )
+    return ""
+
+
+# --- Its address --------------------------------------------------------------
+
+# How long one lookup by the system resolver may take. Past it, DNS gets what
+# is left of the 10 s it takes at most without this lookup (5 s a family), so
+# a send's ladder keeps its bound.
+SYSTEM_LOOKUP_TIMEOUT = 5.0
+DNS_TIMEOUT_AFTER_STALL = 2.5
+
+# The lookup abandoned at its deadline: no other starts while it runs.
+_stalled_lookup = None
+
+
+def system_lookup(host):
+    """({family: address}, stalled): the first address of each family the
+    system resolver gives *host*, and whether it gave no answer in time.
+
+    It reads /etc/hosts, which dnspython does not, and comes first for that
+    reason: on a closed network with no DNS server, asking DNS first would
+    cost its whole timeout at every connection. getaddrinfo() has no timeout,
+    hence the worker. The caller asks DNS when nothing comes back: glibc
+    before 2.26 (CentOS 7) never reads resolv.conf again, so an agent started
+    before the network would otherwise never find a name.
+    """
+    global _stalled_lookup
+    if _stalled_lookup is not None and _stalled_lookup.is_alive():
+        return {}, True
+    _stalled_lookup = None
+    addresses: dict = {}
+    try:
+        answers = call_bounded(
+            lambda: socket.getaddrinfo(host, None, type=socket.SOCK_STREAM),
+            SYSTEM_LOOKUP_TIMEOUT,
+            name="server-lookup",
+        )
+    except WorkerTimeout as e:
+        _stalled_lookup = e.worker
+        log(f"The system resolver gave no answer for {host} in time", "debug")
+        return {}, True
+    except (OSError, RuntimeError, UnicodeError) as e:
+        # RuntimeError: no thread could start.
+        log(f"The system resolver does not know {host}: {e}", "debug")
+        return {}, False
+    for family, _, _, _, sockaddr in answers:
+        addresses.setdefault(family, sockaddr[0])
+    return addresses, False
+
+
+def known_addresses(server):
+    """({family: address} or None, seconds DNS may take per family): where
+    *server* is, None when DNS must say (always without API_URL)."""
+    address = _ip(server.host)
+    if address is not None:
+        family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+        return {family: server.host}, None
+    if not custom_server():
+        return None, None
+    addresses, stalled = system_lookup(server.host)
+    return addresses or None, DNS_TIMEOUT_AFTER_STALL if stalled else None
+
+
+def check_settings():
+    """Raise SettingError when API_URL or API_CA_FILE cannot be used; say
+    where the agent reports when API_URL is set."""
+    if custom_server():
+        server = parse_address(api_url())
+        log(f"Reporting to {server} (API_URL)", "info")
+    path = ca_file()
+    if path is not None:
+        add_ca_file(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), path)

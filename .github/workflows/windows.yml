@@ -1777,6 +1777,17 @@ jobs:
           TARGET_ARCH: amd64
         run: .\py2exe_windows.ps1
 
+      # The hosts file and the ROOT store of a real Windows. bash: Git for
+      # Windows brings the openssl command.
+      - name: Check a customer's own server (API_URL, API_CA_FILE)
+        shell: bash
+        timeout-minutes: 10
+        env:
+          FIVENINES_TEST_MODE: "1"
+        run: >-
+          python ci/test-server-address.py
+          dist/windows/fivenines-agent-windows-amd64/fivenines-agent-windows-amd64.exe
+
       # windows-ci-* artifact names: called on a tag, this run is also
       # build-release.yml's, whose release job publishes every fivenines-agent-*
       # artifact and whose own Windows build uploads

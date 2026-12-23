@@ -22,6 +22,7 @@ hardware such as 32-bit Raspberry Pi OS on a Pi 4 or 5), **Windows** (Server
   - [Alpine Linux (OpenRC)](#alpine-linux-openrc)
   - [UNRAID](#unraid)
   - [Synology Installation (DSM 7+)](#synology-installation-dsm-7)
+  - [Reporting to your own Fivenines server](#reporting-to-your-own-fivenines-server)
   - [Cloning VMs or building golden images](#cloning-vms-or-building-golden-images)
   - [Verifying a release artifact](#verifying-a-release-artifact)
     ([build provenance](#build-provenance))
@@ -714,6 +715,37 @@ For Synology NAS devices running DSM 7 and higher, the agent is distributed as a
 4. When prompted by the UI, paste your Fivenines API token. the agent will automatically configure itself and start.
 
 > **Note:** To comply with Synology DSM 7's strict security policies, the agent runs as a dedicated low-privilege system user (`sc-fivenines-agent`), not as `root`. Because it cannot use `sudo`, deep system hardware telemetry (like SMART disk health, RAID mapping, and raw `sysfs` temperature sensors) may be gracefully disabled depending on your NAS model permissions. QEMU and Proxmox metrics are also excluded from the Synology build.
+
+### Reporting to your own Fivenines server
+
+An agent reports to fivenines.io unless `API_URL` names another server, for a
+Fivenines installed on your own machine. Two lines of the agent's `.env`
+(`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
+installation, `%ProgramData%\fivenines_agent\.env` on Windows):
+
+```
+API_URL=monitoring.example.internal
+API_CA_FILE=/etc/fivenines_agent/ca.crt
+```
+
+- `API_URL` is a host name, `host:port` or `https://host:port`; the host can be
+  an IP address (`[2001:db8::5]:8443` for IPv6 with a port). A name is looked up
+  the way the system does it, `/etc/hosts` included, then through DNS. Plain
+  `http://` is accepted for this machine only (`localhost`, `127.0.0.1`), since
+  every request carries the host's token.
+- `API_CA_FILE` is needed only when the server's certificate comes from an
+  authority of your own that the system does not know yet: the absolute path of
+  that authority's root certificate (PEM, one or more, or DER), readable by the
+  agent's account. With `API_URL` set, the agent trusts the system's certificate
+  list (the machine's Root and Intermediate stores on Windows), the public list
+  it ships with, and this file.
+- The certificate is always checked; there is no setting to turn that off.
+
+Restart the agent after a change of either line, of the file, or of the system's
+list. With a value it cannot use, the agent sends nothing, writes one line that
+starts with `[CRITICAL]` in its log and exits; its service starts it again a few
+seconds later (a user-level agent waits for `start.sh`). A server it cannot reach
+or whose certificate it refuses is an `[ERROR]` line with the reason.
 
 ### Cloning VMs or building golden images
 

@@ -82,7 +82,7 @@ dnf_install() {
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
-    apk add --no-cache python3 wget shadow openssl sudo
+    apk add --no-cache python3 wget shadow openssl sudo ca-certificates
   elif command -v dnf > /dev/null 2>&1; then
     # Fedora / Rocky
     dnf_install python3 wget util-linux openssl sudo findutils
@@ -97,7 +97,7 @@ install_test_deps() {
     # test). The option is repeated inline rather than held in a variable so
     # that the lint job sees no unquoted word splitting.
     apt-get -o Acquire::Check-Valid-Until=false update -qq \
-      && apt-get -o Acquire::Check-Valid-Until=false install -y -qq python3 wget openssl sudo
+      && apt-get -o Acquire::Check-Valid-Until=false install -y -qq python3 wget openssl sudo ca-certificates
   else
     echo "no supported package manager found"
     return 1
@@ -389,6 +389,25 @@ if grep -q '^CentOS Linux release 7\.' /etc/centos-release 2> /dev/null; then
   fi
 else
   record_result "tls-handshake" "SKIP" "CentOS 7 only"
+fi
+
+# ---------------------------------------------------------------
+# Test 3c: a customer's own server (API_URL, API_CA_FILE)
+# ---------------------------------------------------------------
+# Against an HTTPS server on this container's loopback: a name only its
+# /etc/hosts knows, its authority given by API_CA_FILE and then by the image's
+# own certificate list, and the refusals. See the script.
+echo ""
+echo "=== Test 3c: Customer's own server ==="
+
+if command -v python3 > /dev/null 2>&1 && command -v openssl > /dev/null 2>&1; then
+  if FIVENINES_TEST_MODE=1 timeout 400 python3 "${SCRIPTS_DIR}/ci/test-server-address.py" "$AGENT_EXECUTABLE"; then
+    record_result "server-address" "PASS" "hosts file, IP address, API_CA_FILE, system list, refusals"
+  else
+    record_result "server-address" "FAIL" "see the cases above"
+  fi
+else
+  record_result "server-address" "SKIP" "python3 or openssl not available"
 fi
 
 # ---------------------------------------------------------------

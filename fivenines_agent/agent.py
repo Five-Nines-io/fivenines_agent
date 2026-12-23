@@ -84,7 +84,10 @@ MAX_INTERVAL = 86400
 WATCHDOG_FEED_PERIOD = 30
 
 CONFIG_DIR = config_dir()
-load_dotenv(dotenv_path=env_file())
+# utf-8-sig: Windows PowerShell 5.1 writes "UTF8" with a byte order mark, which
+# would hide the first line's name (an API_URL there, and the agent would report
+# to fivenines.io). A file without one reads as before.
+load_dotenv(dotenv_path=env_file(), encoding="utf-8-sig")
 
 # Exit event for safe shutdown
 exit_event = Event()

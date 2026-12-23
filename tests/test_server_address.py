@@ -1,0 +1,701 @@
+"""API_URL and API_CA_FILE: a customer's own Fivenines server.
+
+The TLS tests run a real server on a loopback port with certificates made here
+by an authority of their own, through the real Synchronizer.get_conn: only the
+name lookup is replaced (a test cannot write /etc/hosts; ci/test-distro.sh does
+it with the built binary).
+"""
+
+import datetime
+import http.server
+import ipaddress
+import os
+import socket
+import ssl
+import threading
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from fivenines_agent import __main__ as main_module
+from fivenines_agent import server_address
+from fivenines_agent.server_address import (
+    ServerAddress,
+    SettingError,
+    check_settings,
+    parse_address,
+)
+from fivenines_agent.synchronizer import Synchronizer
+
+# --- API_URL ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # What every agent without API_URL gets.
+        ("api.fivenines.io", ("api.fivenines.io", 443, True)),
+        ("mon.corp", ("mon.corp", 443, True)),
+        ("mon.corp:8443", ("mon.corp", 8443, True)),
+        ("mon.corp/", ("mon.corp", 443, True)),
+        ("https://mon.corp", ("mon.corp", 443, True)),
+        ("https://mon.corp/", ("mon.corp", 443, True)),
+        ("HTTPS://mon.corp:8443/", ("mon.corp", 8443, True)),
+        ("  mon.corp\t", ("mon.corp", 443, True)),
+        ("mon.corp.", ("mon.corp", 443, True)),
+        ("monitoring", ("monitoring", 443, True)),
+        ("mon_1.corp", ("mon_1.corp", 443, True)),
+        ("m\u00fcnchen.example", ("xn--mnchen-3ya.example", 443, True)),
+        ("3com.example", ("3com.example", 443, True)),
+        ("10.0.0.5", ("10.0.0.5", 443, True)),
+        ("https://10.0.0.5:8443", ("10.0.0.5", 8443, True)),
+        ("fd00::1", ("fd00::1", 443, True)),
+        ("[fd00::1]", ("fd00::1", 443, True)),
+        ("[fd00::1]:8443", ("fd00::1", 8443, True)),
+        ("https://[fd00::1]:8443/", ("fd00::1", 8443, True)),
+        # This machine: plain http, unless https is asked for.
+        ("localhost", ("localhost", 80, False)),
+        ("localhost:3000", ("localhost", 3000, False)),
+        ("http://localhost:3000/", ("localhost", 3000, False)),
+        ("127.0.0.1:3000", ("127.0.0.1", 3000, False)),
+        ("[::1]:3000", ("::1", 3000, False)),
+        ("https://localhost:8443", ("localhost", 8443, True)),
+        ("https://127.0.0.1", ("127.0.0.1", 443, True)),
+        # Only the exact name is this machine.
+        ("localhost.example", ("localhost.example", 443, True)),
+        ("localhosted:3000", ("localhosted", 3000, True)),
+    ],
+)
+def test_an_address_is_read(value, expected):
+    assert parse_address(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value, why",
+    [
+        ("", "is empty"),
+        ("  ", "is empty"),
+        ("http://mon.corp", "plain http"),
+        ("http://10.0.0.5:3000", "plain http"),
+        ("http://localhost.example", "plain http"),
+        ("ftp://mon.corp", "is not an https address"),
+        ("https://", "host name that cannot be read"),
+        ("https:///", "host name that cannot be read"),
+        (":8443", "host name that cannot be read"),
+        ("mon..corp", "host name that cannot be read"),
+        ("mon corp", "host name that cannot be read"),
+        ("mon.corp\nX: y", "host name that cannot be read"),
+        ("-mon.corp", "host name that cannot be read"),
+        ("a" * 64 + ".corp", "host name that cannot be read"),
+        ("\u00fc" * 80, "host name that cannot be read"),
+        (".".join(["a" * 60] * 4 + ["a" * 12]), "host name that cannot be read"),
+        ("a." * 200, "is too long"),
+        ("https://mon.corp/api", "must not hold a path"),
+        ("mon.corp?x=1", "must not hold a path"),
+        ("mon.corp//", "must not hold a path"),
+        ("mon.corp:", "between 1 and 65535"),
+        ("mon.corp:0", "between 1 and 65535"),
+        ("mon.corp:65536", "between 1 and 65535"),
+        ("mon.corp:443x", "between 1 and 65535"),
+        ("mon.corp:\u0664\u0664\u0663", "between 1 and 65535"),
+        ("mon.corp:8443:1", "IPv6 address goes in brackets"),
+        ("[mon.corp]:443", "brackets around"),
+        ("[10.0.0.5]", "brackets around"),
+        ("[fd00::1", "brackets around"),
+        ("[fd00::1]443", "is not an address"),
+        ("fe80::1%eth0", "network interface"),
+        ("10.0.0.256", "not a valid IP address"),
+        ("127.1", "not a valid IP address"),
+        ("2130706433", "not a valid IP address"),
+        ("0x7f.0x1", "not a valid IP address"),
+    ],
+)
+def test_a_bad_address_is_refused_in_one_clear_line(value, why):
+    with pytest.raises(SettingError) as refused:
+        parse_address(value)
+    message = str(refused.value)
+    assert message.startswith("API_URL")
+    assert why in message
+    assert "expected host, host:port or https://host:port" in message
+    assert "\n" not in message and message.isascii()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["https://hunter2@mon.corp", "hunter2@mon.corp", "ftp://hunter2@h"],
+)
+def test_a_credential_in_the_address_is_never_shown(value):
+    with pytest.raises(SettingError) as refused:
+        parse_address(value)
+    assert "hunter2" not in str(refused.value)
+
+
+def test_an_address_prints_as_a_url():
+    assert str(ServerAddress("fd00::1", 8443, True)) == "https://[fd00::1]:8443"
+    assert str(ServerAddress("localhost", 3000, False)) == "http://localhost:3000"
+
+
+# --- A real server with an authority of its own -------------------------------
+
+
+def _certificate(subject, issuer=None, names=(), authority=False):
+    """(certificate, key) signed by *issuer*, or by itself."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)])
+    issuer_cert, issuer_key = issuer or (None, key)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(issuer_cert.subject if issuer_cert else name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=2))
+        .add_extension(x509.BasicConstraints(authority, None), critical=True)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                key_cert_sign=authority,
+                crl_sign=authority,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+    )
+    if names:
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName(list(names)), critical=False
+        )
+    return builder.sign(issuer_key, hashes.SHA256()), key
+
+
+def _pem(certificate):
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+@pytest.fixture(scope="module")
+def authority(tmp_path_factory):
+    """A customer's authority: its files, and a server certificate for
+    mon.corp and 127.0.0.1."""
+    root = tmp_path_factory.mktemp("authority")
+    ca = _certificate("Corp Root", authority=True)
+    leaf, key = _certificate(
+        "mon.corp",
+        issuer=ca,
+        names=(
+            x509.DNSName("mon.corp"),
+            x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+        ),
+    )
+    (root / "ca.pem").write_bytes(_pem(ca[0]))
+    (root / "ca.der").write_bytes(ca[0].public_bytes(serialization.Encoding.DER))
+    other = _certificate("Another Root", authority=True)
+    (root / "other.pem").write_bytes(_pem(other[0]))
+    (root / "server.pem").write_bytes(
+        _pem(leaf)
+        + key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return root
+
+
+@pytest.fixture
+def tls_server(authority):
+    """A TLS server on a loopback port; (port, Host headers it read)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(authority / "server.pem")
+    hosts = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            hosts.append(self.headers["Host"])
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    class Server(http.server.HTTPServer):
+        def handle_error(self, *args):
+            pass  # a client that refuses the certificate
+
+        def get_request(self):
+            sock, address = super().get_request()
+            sock.settimeout(5)
+            return context.wrap_socket(sock, server_side=True), address
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server.server_port, hosts
+    server.shutdown()
+    server.server_close()
+    thread.join(5)
+
+
+@pytest.fixture
+def no_system_store(monkeypatch):
+    monkeypatch.setattr(server_address, "is_windows", lambda: False)
+    monkeypatch.setattr(server_address, "SYSTEM_CA_FILES", ())
+
+
+@pytest.fixture
+def mon_corp():
+    """mon.corp is 127.0.0.1 for the system resolver (/etc/hosts); DNS, which
+    would not know it, is never asked."""
+
+    def lookup(host, *args, **kwargs):
+        assert host == "mon.corp"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+
+    with patch.object(server_address.socket, "getaddrinfo", lookup), patch(
+        "fivenines_agent.synchronizer.DNSResolver"
+    ) as dns:
+        dns.return_value.resolve.side_effect = AssertionError("asked DNS")
+        yield
+
+
+def _connect():
+    return Synchronizer("token", MagicMock(), {}).get_conn()
+
+
+def _post_works(conn):
+    conn.request("POST", "/collect", b"{}")
+    return conn.getresponse().status == 204
+
+
+def test_a_name_from_etc_hosts_and_the_customer_s_authority(
+    monkeypatch, authority, tls_server, no_system_store, mon_corp
+):
+    port, hosts = tls_server
+    monkeypatch.setenv("API_URL", f"https://mon.corp:{port}/")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.pem"))
+    conn = _connect()
+    assert _post_works(conn)
+    conn.close()
+    # The port belongs in the Host header when it is not the default one.
+    assert hosts == [f"mon.corp:{port}"]
+
+
+def test_an_ip_address_needs_no_lookup(
+    monkeypatch, authority, tls_server, no_system_store
+):
+    port, _ = tls_server
+    monkeypatch.setenv("API_URL", f"https://127.0.0.1:{port}")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.der"))
+    with patch.object(server_address.socket, "getaddrinfo") as lookup, patch(
+        "fivenines_agent.synchronizer.DNSResolver"
+    ) as dns:
+        conn = _connect()
+    assert _post_works(conn)
+    conn.close()
+    lookup.assert_not_called()
+    dns.return_value.resolve.assert_not_called()
+
+
+def test_the_system_s_store_is_enough(
+    monkeypatch, authority, tls_server, no_system_store, mon_corp
+):
+    port, _ = tls_server
+    monkeypatch.setattr(
+        server_address,
+        "SYSTEM_CA_FILES",
+        (str(authority / "missing"), str(authority / "ca.pem")),
+    )
+    monkeypatch.setenv("API_URL", f"mon.corp:{port}")
+    conn = _connect()
+    assert _post_works(conn)
+    conn.close()
+
+
+@pytest.mark.parametrize("ca_file", [None, "other.pem"])
+def test_an_unknown_authority_is_refused_and_said(
+    monkeypatch, capsys, authority, tls_server, no_system_store, mon_corp, ca_file
+):
+    port, hosts = tls_server
+    monkeypatch.setenv("API_URL", f"mon.corp:{port}")
+    if ca_file:
+        monkeypatch.setenv("API_CA_FILE", str(authority / ca_file))
+    assert _connect() is None
+    assert hosts == []
+    out = capsys.readouterr().out
+    assert "[ERROR]" in out and "CERTIFICATE_VERIFY_FAILED" in out
+    assert "name its file in API_CA_FILE" in out
+
+
+def test_a_certificate_for_another_name_is_refused(
+    monkeypatch, capsys, authority, tls_server, no_system_store
+):
+    port, hosts = tls_server
+    monkeypatch.setenv("API_URL", f"other.corp:{port}")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.pem"))
+    answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+    with patch.object(server_address.socket, "getaddrinfo", return_value=answer):
+        assert _connect() is None
+    assert hosts == []
+    out = capsys.readouterr().out
+    assert "Hostname mismatch" in out
+    # The authority is known: the hint would point at the wrong thing.
+    assert "API_CA_FILE" not in out
+
+
+# --- Without API_URL ----------------------------------------------------------
+
+
+def test_without_api_url_the_trust_and_the_lookup_are_the_bundled_ones(
+    monkeypatch, capsys, authority
+):
+    """What every fivenines.io agent runs: DNS alone, certifi alone, no word
+    in the log, even where the system trusts more."""
+    monkeypatch.setattr(server_address, "SYSTEM_CA_FILES", (str(authority / "ca.pem"),))
+    built = []
+    real = ssl.create_default_context
+
+    def build(**kwargs):
+        built.append((kwargs, real(**kwargs)))
+        return built[-1][1]
+
+    dns = MagicMock()
+    dns.return_value.resolve.return_value = []
+    with patch("fivenines_agent.synchronizer.DNSResolver", dns), patch(
+        "fivenines_agent.synchronizer.ssl.create_default_context", build
+    ), patch.object(server_address.socket, "getaddrinfo") as lookup:
+        check_settings()
+        assert capsys.readouterr().out == ""
+        assert _connect() is None
+    lookup.assert_not_called()
+    dns.assert_called_once_with("api.fivenines.io")
+    assert [c.args for c in dns.return_value.resolve.call_args_list] == [
+        ("A",),
+        ("AAAA",),
+    ]
+    import certifi
+
+    ((kwargs, context),) = built
+    assert kwargs == {"cafile": certifi.where()}
+    assert len(context.get_ca_certs()) == len(
+        real(cafile=certifi.where()).get_ca_certs()
+    )
+    assert not any("Corp Root" in str(c["subject"]) for c in context.get_ca_certs())
+
+
+def test_without_api_url_a_failed_connection_stays_at_debug(capsys):
+    dns = MagicMock()
+    dns.return_value.resolve.return_value = [MagicMock(address="192.0.2.1")]
+    refused = MagicMock()
+    refused.return_value.connect.side_effect = ConnectionRefusedError("refused")
+    with patch("fivenines_agent.synchronizer.DNSResolver", dns), patch(
+        "fivenines_agent.synchronizer.socket.socket", refused
+    ):
+        assert _connect() is None
+    assert "Failed to connect via" not in capsys.readouterr().out
+
+
+# --- The lookup ---------------------------------------------------------------
+
+
+def test_each_family_keeps_its_first_address(monkeypatch):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    v4, v6 = socket.AF_INET, socket.AF_INET6
+    answers = [
+        (v6, 1, 6, "", ("fd00::1", 0, 0, 0)),
+        (v4, 1, 6, "", ("10.0.0.5", 0)),
+        (v4, 1, 6, "", ("10.0.0.6", 0)),
+    ]
+    with patch.object(server_address.socket, "getaddrinfo", return_value=answers):
+        known, timeout = server_address.known_addresses(parse_address("mon.corp"))
+    assert known == {v4: "10.0.0.5", v6: "fd00::1"}
+    assert timeout is None
+
+
+def test_a_family_without_an_address_is_not_tried(monkeypatch, capsys):
+    """IPv6 only: no A lookup, and DNS is not asked for what the system said."""
+    monkeypatch.setenv("API_URL", "mon.corp")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    answers = [(socket.AF_INET6, 1, 6, "", ("fd00::1", 0, 0, 0))]
+    refused = MagicMock()
+    refused.return_value.connect.side_effect = ConnectionRefusedError("refused")
+    with patch.object(
+        server_address.socket, "getaddrinfo", return_value=answers
+    ), patch("fivenines_agent.synchronizer.socket.socket", refused), patch(
+        "fivenines_agent.synchronizer.forget_after_connect_failure"
+    ) as forget:
+        assert _connect() is None
+    out = capsys.readouterr().out
+    assert "Trying AAAA (fd00::1)" in out and "Trying A (" not in out
+    # DNS gave nothing, so it has nothing to forget.
+    forget.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error", [socket.gaierror(-2, "unknown"), RuntimeError("can't start new thread")]
+)
+def test_dns_is_asked_when_the_system_does_not_know(monkeypatch, error):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    dns = MagicMock()
+    dns.return_value.resolve.return_value = []
+    with patch.object(server_address.socket, "getaddrinfo", side_effect=error), patch(
+        "fivenines_agent.synchronizer.DNSResolver", dns
+    ):
+        assert _connect() is None
+    assert [c.args for c in dns.return_value.resolve.call_args_list] == [
+        ("A",),
+        ("AAAA",),
+    ]
+    assert all(c.kwargs == {} for c in dns.return_value.resolve.call_args_list)
+
+
+def test_a_stuck_lookup_is_abandoned_once_and_leaves_dns_less_time(monkeypatch):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    monkeypatch.setattr(server_address, "SYSTEM_LOOKUP_TIMEOUT", 0.05)
+    release = threading.Event()
+    calls = []
+
+    def stuck(*args, **kwargs):
+        calls.append(args)
+        release.wait(10)
+        return []
+
+    dns = MagicMock()
+    dns.return_value.resolve.return_value = []
+    try:
+        with patch.object(server_address.socket, "getaddrinfo", stuck), patch(
+            "fivenines_agent.synchronizer.DNSResolver", dns
+        ):
+            assert _connect() is None
+            # The first still runs: no second thread behind it.
+            assert _connect() is None
+            assert len(calls) == 1
+            timeouts = [c.kwargs for c in dns.return_value.resolve.call_args_list]
+            assert timeouts == [{"timeout": 2.5}] * 4
+            release.set()
+            server_address._stalled_lookup.join(5)
+            assert _connect() is None
+            assert len(calls) == 2
+    finally:
+        release.set()
+
+
+# --- API_CA_FILE --------------------------------------------------------------
+
+
+def _context():
+    return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def test_every_certificate_of_the_file_is_trusted(authority, tmp_path):
+    """Two of them, Windows line ends, and text around, as openssl prints."""
+    both = (authority / "ca.pem").read_bytes() + b"\nsubject=caf\xc3\xa9\n"
+    both += (authority / "other.pem").read_bytes()
+    path = tmp_path / "both.pem"
+    path.write_bytes(both.replace(b"\n", b"\r\n"))
+    context = _context()
+    server_address.add_ca_file(context, str(path))
+    assert len(context.get_ca_certs()) == 2
+
+
+def test_a_file_that_is_not_one_is_refused(monkeypatch, authority, tmp_path):
+    good = (authority / "ca.pem").read_bytes()
+    der = (authority / "ca.der").read_bytes()
+    damaged = good.replace(b"\nMI", b"\nAA", 1)
+    assert damaged != good
+    files = {
+        "empty": (b"", "is not a certificate file"),
+        "text": (b"hello\n", "is not a certificate file"),
+        "utf16": (good.decode().encode("utf-16"), "is not a certificate file"),
+        "cut": (good + good[: len(good) // 2], "is cut or damaged"),
+        "damaged": (damaged, "is not a certificate file"),
+        "cut_der": (der[:-10], "is not a certificate file"),
+    }
+    for name, (content, why) in files.items():
+        path = tmp_path / name
+        path.write_bytes(content)
+        with pytest.raises(SettingError, match=why) as refused:
+            server_address.add_ca_file(_context(), str(path))
+        assert name in str(refused.value)
+    with pytest.raises(SettingError, match="cannot be read: No such file"):
+        server_address.add_ca_file(_context(), str(tmp_path / "missing"))
+    with pytest.raises(SettingError, match="cannot be read"):
+        server_address.add_ca_file(_context(), str(tmp_path))
+    with pytest.raises(SettingError, match="is not an absolute path"):
+        server_address.add_ca_file(_context(), "ca.pem")
+    monkeypatch.setattr(server_address, "CA_FILE_MAX_BYTES", 10)
+    with pytest.raises(SettingError, match="is too large"):
+        server_address.add_ca_file(_context(), str(authority / "ca.pem"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
+def test_a_fifo_is_refused_without_waiting(tmp_path):
+    path = tmp_path / "fifo"
+    os.mkfifo(path)
+    with pytest.raises(SettingError, match="is not a file"):
+        server_address.add_ca_file(_context(), str(path))
+
+
+def test_a_bad_file_never_makes_a_context(monkeypatch, tmp_path):
+    """A file that went bad after the start: no connection, never one checked
+    by the lists that are left."""
+    monkeypatch.setenv("API_CA_FILE", str(tmp_path / "gone.pem"))
+    with pytest.raises(SettingError):
+        _connect()
+
+
+# --- The system's list --------------------------------------------------------
+
+
+def test_a_system_list_that_cannot_be_read_is_said(monkeypatch, capsys, tmp_path):
+    broken = tmp_path / "bundle.pem"
+    broken.write_text("not a certificate\n")
+    monkeypatch.setattr(server_address, "is_windows", lambda: False)
+    monkeypatch.setattr(server_address, "SYSTEM_CA_FILES", (str(broken),))
+    context = _context()
+    server_address.add_system_store(context)
+    assert "[ERROR]" in capsys.readouterr().out
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+
+def test_the_windows_stores_lose_only_a_bad_certificate(monkeypatch, authority):
+    good = (authority / "ca.der").read_bytes()
+    other = ssl.PEM_cert_to_DER_cert((authority / "other.pem").read_text())
+    server_auth = ssl.Purpose.SERVER_AUTH.oid
+    stores = {
+        "ROOT": [
+            (b"junk", "x509_asn", True),
+            (good, "x509_asn", True),
+            (other, "pkcs_7_asn", True),
+            (other, "x509_asn", {ssl.Purpose.CLIENT_AUTH.oid}),
+        ],
+        "CA": [],
+    }
+    monkeypatch.setattr(server_address, "is_windows", lambda: True)
+    monkeypatch.setattr(
+        server_address.ssl, "enum_certificates", stores.__getitem__, raising=False
+    )
+    context = _context()
+    server_address.add_system_store(context)
+    assert len(context.get_ca_certs()) == 1
+    stores["CA"] = [(other, "x509_asn", {server_auth})]
+    server_address.add_system_store(context)
+    assert len(context.get_ca_certs()) == 2
+
+
+def test_the_real_system_store_is_read(monkeypatch):
+    """The runner's own: the Windows job reads the real certificate stores."""
+    if not server_address.is_windows() and not any(
+        os.path.isfile(path) for path in server_address.SYSTEM_CA_FILES
+    ):
+        pytest.skip("no certificate list on this machine")
+    context = _context()
+    server_address.add_system_store(context)
+    assert context.get_ca_certs()
+
+
+# --- The start ----------------------------------------------------------------
+
+
+@pytest.fixture
+def agent_class(monkeypatch):
+    agent = MagicMock()
+    monkeypatch.setattr("fivenines_agent.agent.Agent", agent)
+    monkeypatch.setattr(
+        "fivenines_agent.agent_update.acquire_agent_lock",
+        MagicMock(return_value=("error", None)),
+    )
+    monkeypatch.setattr(main_module.signal, "signal", MagicMock())
+    return agent
+
+
+@pytest.mark.parametrize(
+    "name, value", [("API_URL", "http://mon.corp"), ("API_CA_FILE", "/no/such.pem")]
+)
+def test_the_agent_does_not_start_on_a_bad_setting(
+    monkeypatch, capsys, agent_class, name, value
+):
+    value = os.path.abspath(value) if name == "API_CA_FILE" else value
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr("sys.argv", ["fivenines-agent"])
+    with pytest.raises(SystemExit) as exit_info:
+        main_module.start()
+    assert exit_info.value.code == 1
+    agent_class.assert_not_called()
+    lines = [line for line in capsys.readouterr().out.splitlines() if name in line]
+    assert len(lines) == 1 and lines[0].startswith("[CRITICAL]")
+
+    # A dry run sends nothing: it says so and goes on.
+    monkeypatch.setattr("sys.argv", ["fivenines-agent", "--dry-run"])
+    main_module.start()
+    agent_class.return_value.run.assert_called_once_with()
+    assert name in capsys.readouterr().out
+
+
+def test_the_agent_says_where_it_reports(monkeypatch, capsys, authority, agent_class):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.pem"))
+    monkeypatch.setattr("sys.argv", ["fivenines-agent"])
+    main_module.start()
+    agent_class.return_value.run.assert_called_once_with()
+    assert "Reporting to https://mon.corp:443 (API_URL)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("address", ["mon.corp", None])
+def test_only_a_customer_s_agent_writes_each_line_at_once(
+    monkeypatch, agent_class, address
+):
+    """The frozen binary ignores PYTHONUNBUFFERED: its lines wait for 8 KB."""
+    out = MagicMock(errors="backslashreplace")
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.argv", ["fivenines-agent"])
+    if address:
+        monkeypatch.setenv("API_URL", address)
+    main_module.start()
+    expected = [call(line_buffering=True)] if address else []
+    assert out.reconfigure.call_args_list == expected
+
+
+def test_an_empty_ca_file_is_an_unset_one(monkeypatch):
+    monkeypatch.setenv("API_CA_FILE", " ")
+    assert server_address.ca_file() is None
+
+
+def test_a_byte_order_mark_does_not_hide_the_address(tmp_path):
+    """Windows PowerShell 5.1's `-Encoding UTF8` starts the file with one; the
+    agent would report to fivenines.io with the customer's token."""
+    import subprocess
+    import sys
+
+    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_URL=mon.corp\r\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("API_URL", "DRY_RUN")}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import fivenines_agent.agent\n"
+            "from fivenines_agent.env import api_url\n"
+            "print(api_url())",
+        ],
+        env={**env, "CONFIG_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.stdout.strip() == "mon.corp", result.stderr
