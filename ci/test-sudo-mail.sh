@@ -125,6 +125,42 @@ python3 --version 2>&1 | sed 's/^/  /'
 # Fedora 42 moved /usr/sbin into /usr/bin), read from the package itself and
 # never installed: the stubs below go there, so the installer finds each one
 # through this sudo's secure_path as it would find the real tool.
+tool_packages() {
+  case $1 in
+    smartctl) echo smartmontools ;;
+    nvme) echo nvme-cli ;;
+    mdadm) echo mdadm ;;
+    # On Fedora and EPEL, fail2ban is a metapackage: the client is in
+    # fail2ban-server.
+    fail2ban-client) echo fail2ban fail2ban-server ;;
+    wg) echo wireguard-tools ;;
+  esac
+}
+
+# dnf is asked once for the files of every package, so a slow server is waited
+# for once and not at each tool. Each try has a limit of its own: the first
+# leaves a mirror under 1 MB/s for the next one, the second takes whatever
+# there is, and what a stopped try printed is dropped. With no answer the tests
+# go on, and each tool below says that its path was not read from the package.
+# What dnf complains of is always printed: it can leave a repository out and
+# still end well.
+# The answer names no package; no two of these install a tool of the same name.
+if ! command -v apt-get >/dev/null 2>&1; then
+  packages=$(for tool in smartctl nvme mdadm fail2ban-client wg; do tool_packages "$tool"; done)
+  began=$(date +%s)
+  # A word for each package. 80 seconds, and 10 more for a dnf that ignores TERM.
+  # shellcheck disable=SC2086
+  dnf_files=$(timeout -k 10 80 dnf --setopt=timeout=10 --setopt=minrate=1000k \
+      repoquery -q -l $packages 2>/tmp/repoquery.1) \
+    || dnf_files=$(timeout -k 10 80 dnf repoquery -q -l $packages 2>/tmp/repoquery.2) \
+    || {
+      dnf_files=
+      echo "  info dnf could not list the files of the packages, in two tries of 90s at most"
+    }
+  cat /tmp/repoquery.1 /tmp/repoquery.2 2>/dev/null | tail -5 | sed 's/^/    dnf: /'
+  echo "  $(($(date +%s) - began))s to read the packages' files"
+fi
+
 package_files() {
   if command -v apt-get >/dev/null 2>&1; then
     debs=$(mktemp -d)
@@ -134,18 +170,14 @@ package_files() {
     dpkg-deb -c "$debs"/*.deb | awk '/^-/ { sub(/^\./, "", $6); print $6 }'
     rm -rf "$debs"
   else
-    dnf repoquery -q --files "$1" 2>/dev/null || dnf repoquery -q -l "$1" 2>/dev/null
+    printf '%s\n' "$dnf_files"
   fi
 }
 tool_path() {
+  pkg=$(tool_packages "$1")
   case $1 in
-    smartctl) pkg=smartmontools fallback=/usr/sbin/smartctl ;;
-    nvme) pkg=nvme-cli fallback=/usr/sbin/nvme ;;
-    mdadm) pkg=mdadm fallback=/usr/sbin/mdadm ;;
-    # On Fedora and EPEL, fail2ban is a metapackage: the client is in
-    # fail2ban-server.
-    fail2ban-client) pkg="fail2ban fail2ban-server" fallback=/usr/bin/fail2ban-client ;;
-    wg) pkg=wireguard-tools fallback=/usr/bin/wg ;;
+    fail2ban-client | wg) fallback=/usr/bin/$1 ;;
+    *) fallback=/usr/sbin/$1 ;;
   esac
   found=$(for p in $pkg; do package_files "$p"; done | grep -E "^/(usr/)?s?bin/$1\$" | sort -u)
   if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then

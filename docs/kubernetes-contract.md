@@ -54,9 +54,10 @@ person, in English: it carries no credential, no value of the request and no fig
 
 ### 1.2 Rules for the agent
 
-- **One call a minute at most**, whatever the answers. The only exceptions are the first push, sent right after a successful
-  enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that
-  starts the same slow round, never a loop.
+- **One call a turn, and turns start a minute apart**, whatever the answers. A turn reads the cluster, then calls: two calls are
+  less than a minute apart when the first one's reading took longer than the second's. The only exceptions are the first push,
+  sent right after a successful enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next
+  minute, and a 409 after that starts the same slow round, never a loop.
 - **No queue.** A push that did not get through is dropped; the next one says the state of then.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.

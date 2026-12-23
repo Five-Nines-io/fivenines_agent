@@ -16,11 +16,19 @@ WINDOWS = (
     "test_a_replaced_token_keeps_its_protected_acl_on_windows",
     "Windows ACLs",
 )
+NEEDED = {"tests.test_mysql_integration": 5, "tests.test_postgresql_integration": 3}
 TABLES = "test_tables_match_this_pythons_platform_module[10.1.0-True]"
 
 
-def _run(tmp_path, *skips, passed=FLOOR, extra=""):
-    cases = ['<testcase classname="tests.test_x" name="t"/>'] * passed
+def _passes(total, needed):
+    """`total` tests that passed, those of `needed` among them."""
+    modules = [m for m, count in needed.items() for _ in range(count)]
+    modules += ["tests.test_x"] * (total - len(modules))
+    return ['<testcase classname="%s" name="t"/>' % module for module in modules]
+
+
+def _run(tmp_path, *skips, passed=FLOOR, needed=NEEDED, extra=""):
+    cases = _passes(passed, needed)
     cases += [
         '<testcase classname="%s" name="%s"><skipped type="pytest.skip" message="%s"/>'
         "</testcase>" % skip
@@ -70,13 +78,24 @@ def test_too_few_tests_fail(tmp_path):
     assert "MIN_PASSED" in out
 
 
+@pytest.mark.parametrize("module", NEEDED)
+def test_a_test_with_a_real_server_that_is_gone_fails(tmp_path, module):
+    """MIN_PASSED alone would not see one test less."""
+    needed = {**NEEDED, module: NEEDED[module] - 1}
+    code, out = _run(tmp_path, passed=FLOOR + 100, needed=needed)
+    assert code == 1
+    counts = (module, NEEDED[module] - 1, NEEDED[module])
+    assert "::error::%s: %d tests passed, at least %d must" % counts in out
+    assert "MIN_PASSED" not in out
+
+
 def test_several_results_count_together(tmp_path):
     case = '<testcase classname="tests.test_x" name="t"/>'
     skip = '<testcase classname="%s" name="%s"><skipped message="%s"/></testcase>' % (
         WINDOWS
     )
     one, two = tmp_path / "1.xml", tmp_path / "2.xml"
-    one.write_text("<testsuite>%s</testsuite>" % (case * (FLOOR - 1)))
+    one.write_text("<testsuite>%s</testsuite>" % "".join(_passes(FLOOR - 1, NEEDED)))
     two.write_text("<testsuite>%s</testsuite>" % (case + skip))
     for files, code in (((one, two), 0), ((one,), 1)):
         done = subprocess.run([sys.executable, str(SCRIPT), *map(str, files)])

@@ -2465,6 +2465,16 @@ jobs:
             foreach ($key in @("cpu", "memory", "network", "partitions_usage", "io", "handle_count", "windows_services", "disk_health")) {
               if ($nonNull -notcontains $key) { throw "[$Label] $key is missing or null" }
             }
+            # The checks the server assigns (#494), sent by the service's own
+            # account through the real IP Helper API and real connections.
+            $checks = @($mine | Where-Object { $_.path -eq "/collect" } | ForEach-Object { $_.uptime_checks } | Where-Object { $_ })
+            $checks | ForEach-Object { Write-Host ("[{0}] uptime check {1}" -f $Label, ($_ | ConvertTo-Json -Compress)) }
+            foreach ($expected in @("ping passed ", "ping6 passed ", "open passed ", "closed failed refused")) {
+              $id = $expected.Split(" ")[0]
+              $found = $checks | Where-Object { $_.id -eq $id } | Select-Object -First 1
+              if (("{0} {1} {2}" -f $id, $found.outcome, $found.error) -ne $expected) { throw "[$Label] uptime check: expected '$expected'" }
+              if ($id -like "ping*" -and ($found.sent -ne 3 -or $found.received -ne 3)) { throw "[$Label] $id lost packets on loopback" }
+            }
             return @{ NonNull = $nonNull; Capabilities = $capabilities; Privileges = $privileges; AptStatus = $apt[0].status }
           }
 
@@ -3811,17 +3821,14 @@ jobs:
             Wait-Metrics $va $since
             Invoke-UpdaterTask "the same request again"
             Assert-Installed $va
-            Assert-Last $vb "refused" "failed_before"
+            Assert-Last $vb "rolled_back" "api_error"
 
             # C, whose agent ends before its first tick: rolled back to A.
             Set-Control @{ agent_update = @{ version = $vc; retry = "e2e-4" } }
             Wait-Request $vc
             Invoke-UpdaterTask "A to C, which ends before its first tick"
             Assert-Installed $va
-            # The task's own 5-minute run may have made the update before the
-            # one above, whose record is then the refusal to try C again: the
-            # log says how C ended.
-            if ((Get-StatusValue "last_version") -ne $vc) { throw "C was not tried" }
+            Assert-Last $vc "rolled_back" "crash_loop"
             $lines = @(Get-Content -LiteralPath (Join-Path $stateDir "updater.log"))
             $at = @{}
             foreach ($line in $lines) {

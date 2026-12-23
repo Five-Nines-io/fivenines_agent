@@ -1,6 +1,7 @@
 """Opt-in integration test for the PostgreSQL collector against a REAL server.
 
-Skipped unless RUN_PG_INTEGRATION is set. This is the only test that runs a
+Skipped unless RUN_PG_INTEGRATION is set, as CI's test-linux job does
+(ci/test-databases.sh). This is the only test that runs a
 complete SCRAM exchange and live pg_stat_* queries against a real server --
 the path the unit tests cannot cover (test_postgresql.py drives the real
 pg8000 against an in-process fake server only as far as the SCRAM mechanism
