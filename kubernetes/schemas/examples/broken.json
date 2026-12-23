@@ -283,6 +283,30 @@
     "keyword": "pattern"
   },
   {
+    "name": "the text of a failed mount with its arguments",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "MountVolume.SetUp failed for volume \"media\" : mount failed: exit status 32 Mounting arguments: -t cifs -o password=planted-value-7f3a //192.0.2.40/media /mnt",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
+    "name": "the text of a failed mount with its command",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "MountVolume.SetUp failed for volume \"media\" : mount failed: exit status 32 Mounting command: mount",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
+    "name": "the text of a failed mount with its arguments, unmounting",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "unmount failed: exit status 32 Unmounting arguments: /mnt/planted-value-7f3a",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
     "name": "the rest of a node's providerID",
     "base": "push/healthy.json",
     "at": "/nodes/items/0/provider",

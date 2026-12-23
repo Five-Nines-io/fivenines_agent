@@ -186,6 +186,50 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
     assert message("p" * 3000) is None
 
 
+MOUNT = 'MountVolume.SetUp failed for volume "media" : '
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        (
+            "mount failed: exit status 32\nMounting command: mount\n"
+            "Mounting arguments: -t cifs -o password=planted //192.0.2.40/a /b\n"
+            "Output: mount error(13): Permission denied\n",
+            "mount failed: exit status 32 Output: mount error(13): Permission denied",
+        ),
+        (
+            "unmount failed: exit status 32\nUnmounting arguments: /planted\n"
+            "Output: umount: /b: target is busy.\n",
+            "unmount failed: exit status 32 Output: umount: /b: target is busy.",
+        ),
+        # The arguments hold an "Output:", or none follows them.
+        ("Mounting arguments: -o Output: planted\nOutput: no\n", "Output: no"),
+        ("failed: Mounting arguments: -o x planted", "failed:"),
+        ("failed: Mounting command: planted " + "x" * 3000, "failed:"),
+    ],
+)
+def test_a_failed_mount_loses_its_command(text, left):
+    assert message(MOUNT + text) == MOUNT + left
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        ("vers=3,password=planted,planted x", "vers=3,password=[REDACTED] x"),
+        ("pass=planted", "pass=[REDACTED]"),
+        ("password2 = planted", "password2 = [REDACTED]"),
+        ("passphrase=pl@nted/planted", "passphrase=[REDACTED]"),
+        ("password='planted two' x", "password=[REDACTED] x"),
+        ('API_KEY="planted two', "API_KEY=[REDACTED]"),
+        ("https://a:password=pl@nted/b", "https://[REDACTED]"),
+        ("the password is wrong", "the password is wrong"),
+    ],
+)
+def test_what_is_assigned_to_a_password_goes(text, left):
+    assert message(text) == left
+
+
 @pytest.mark.parametrize(
     "text",
     [

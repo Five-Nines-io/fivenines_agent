@@ -16,6 +16,17 @@ MESSAGE_MAX = 300
 _READ_MAX = 2000
 
 _REDACTED = "[REDACTED]"
+# A failed mount quotes its command, whose mountOptions can hold a password:
+# "Mounting command:", "Mounting arguments:" and "Unmounting arguments:", up to
+# the last "Output:", since the arguments could hold one.
+_MOUNT_RE = re.compile(r"(?:Unm|[Mm])ounting (?:command|arguments):")
+_OUTPUT = "Output:"
+# What follows "password=" or the like, "," included: it can be part of it.
+_ASSIGNED_RE = re.compile(
+    r"((?:pass|pwd|secret|token|credential|api[_-]?key)\w*\s*=\s*)"
+    r"(?:\"[^\"]*\"?|'[^']*'?|[^\s\"']\S*)",
+    re.IGNORECASE,
+)
 _WORD_RE = re.compile(r"[^\s\"'`<>]+")
 _AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?[:,;.)]?")
 # An image named by its digest: the one "@" that is not a user's.
@@ -74,10 +85,20 @@ def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
+    value = _without_mount(value)
     if len(value) > _READ_MAX:
         # Without its last word: half a token no longer looks like one.
         value = re.sub(r"\S+\Z", "", value[:_READ_MAX])
+    value = _ASSIGNED_RE.sub(rf"\1{_REDACTED}", value)
     return clean(redact(_WORD_RE.sub(_bare, value)), MESSAGE_MAX)
+
+
+def _without_mount(value):
+    command = _MOUNT_RE.search(value)
+    if command is None:
+        return value
+    end = value.rfind(_OUTPUT, command.end())
+    return value[: command.start()] + (value[end:] if end >= 0 else "")
 
 
 def config_message(value):

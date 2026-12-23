@@ -54,8 +54,9 @@ person, in English: it carries no credential, no value of the request and no fig
 
 ### 1.2 Rules for the agent
 
-- **One call a minute at most**, whatever the answers. The only exception is the first push, sent right after a successful
-  enroll. So after a 409 the copy enrolls at the next minute, and a 409 after that starts the same slow round, never a loop.
+- **One call a minute at most**, whatever the answers. The only exceptions are the first push, sent right after a successful
+  enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that
+  starts the same slow round, never a loop.
 - **No queue.** A push that did not get through is dropped; the next one says the state of then.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.
@@ -72,8 +73,9 @@ mounted as a file. That Secret is created with the field present and empty: with
 
 - **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
   that cannot be changed. Refused, it logs why and does not enroll.
-- **The answer to a write** is the whole object. When it already holds a secret (the file is late), the agent uses it and does not
-  enroll. It takes nothing else from that answer, and never logs it.
+- **The answer to a write** is the whole object. When it holds a secret the agent does not have yet (the file is late),
+  the agent uses it and does not enroll. The secret it has already, as a copy has the original's after a 409, stops nothing. It
+  takes nothing else from that answer, and never logs it.
 - **A lost answer** to `enroll` is a 200 or a 202 (but `verifying`) whose body cannot be read or lacks the secret, or no answer
   at all: the same enroll again next minute. Any other status keeps its own rule and delay, its body readable or not. Asking
   again is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
@@ -86,7 +88,7 @@ mounted as a file. That Secret is created with the field present and empty: with
   enroll, and looks again next minute.
 - A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
   again.
-- **The enrollment key is never used while the Secret holds something**, whatever the server answers.
+- **The enrollment key is never used while the Secret holds a secret**, whatever the server answers.
 - **A 401 to `enroll`** refuses the key: the same enroll again each hour, reading the key's file again each time, so that a
   corrected key works without a restart.
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
@@ -192,8 +194,8 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   push it cannot read, and keeps the rest. A section that lost a row that way is treated as cut. A section whose own shape is
   wrong counts as absent.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
-  holds them to null. The agent removes user names, passwords and queries from their URLs, and long tokens, before it cuts
-  them.
+  holds them to null. The agent removes user names, passwords and queries from their URLs, what follows `password=` or the
+  like, and long tokens, before it cuts them.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included.
 
 ## 4. The rows
@@ -330,6 +332,10 @@ node's own filesystems (k3s' `local-path`: the claim's size limits nothing); `ow
 One row per (object, reason), from the events whose type is not `Normal`. When several events make one row, `count` is their sum,
 and the newest gives the rest.
 
+The text of a failed mount quotes the command and its arguments, where `mountOptions` can hold a password (`mount failed: ...
+Mounting command: ... Mounting arguments: ... Output: ...`). The agent takes out all that stands from `Mounting command:` or
+`Unmounting arguments:` to `Output:`, before anything else is cut. The schema refuses a text that still has them.
+
 | Field | Rule |
 |---|---|
 | `kind`, `namespace`, `name` | the object; `namespace` null for one that has none, such as a node |
@@ -373,8 +379,9 @@ Read only, and nothing else:
 It also asks `/version`, which every service account may read unless an administrator took that away: read when allowed,
 `git_version` null otherwise.
 
-In its own namespace, a Role lets it `patch` the one Secret that keeps the cluster's secret, by name. It cannot read that Secret
-through the API: it is mounted as a file. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
+In its own namespace, a Role lets it `patch` the one Secret that keeps the cluster's secret, by name. It has no `get`: it
+reads that Secret as a mounted file. But the answer to a `patch` shows the whole Secret, so nothing else may be kept in it, the
+enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
 
 ## 7. Changing the contract
 

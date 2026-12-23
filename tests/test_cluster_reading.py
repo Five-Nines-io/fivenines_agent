@@ -537,6 +537,19 @@ def test_warnings_are_one_row_per_object_and_reason(kubernetes):
     ]
 
 
+def test_a_failed_mount_says_so_without_its_arguments(kubernetes):
+    text = (
+        'MountVolume.SetUp failed for volume "media" : mount failed: exit status 32\n'
+        f"Mounting command: mount\nMounting arguments: -o password={PLANTED} /mnt\n"
+        "Output: mount error(13): Permission denied\n"
+    )
+    kubernetes.lists["warnings"] = [k.event("FailedMount", text)]
+    (row,) = read(kubernetes)["warnings"]["items"]
+    assert row["message"].endswith(
+        "exit status 32 Output: mount error(13): Permission denied"
+    )
+
+
 def test_the_newest_warnings_are_kept_and_the_others_lose_their_text(
     kubernetes, small_caps, monkeypatch
 ):
