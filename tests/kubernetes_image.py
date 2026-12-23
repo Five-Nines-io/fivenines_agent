@@ -2,11 +2,12 @@
 stub of our server (tests/kubernetes_stub.py) and a small cluster
 (tests/kubernetes_api.py):
 
-    python -m tests.kubernetes_image NAME [--summary FILE]
+    python -m tests.kubernetes_image NAME [--summary FILE] [--largest]
 
 Read-only, without a capability, in 256 MiB: it enrolls, pushes twice, 30
 seconds apart, says that it is alive and stops when asked to. Its memory and
-what it started as go to the summary. tests/test_kubernetes_image.py runs the
+what it started as go to the summary; with --largest, the memory of a cluster
+as large as a push can say. tests/test_kubernetes_image.py runs the
 same thing on the program itself, without Docker.
 """
 
@@ -45,8 +46,30 @@ class _WithSecret(kubernetes_api._Handler):
         self.do_GET()
 
 
+def _fill(cluster):
+    """500 nodes, 110 pods in the answer of each, and 10,000 pods."""
+    k = kubernetes_objects
+    names = [NODE, *(f"node-{n}" for n in range(1, 500))]
+    cluster.lists["nodes"] = [k.node(name, **cluster.kubelet) for name in names]
+    cluster.lists["pods"] = [
+        k.pod(
+            f"checkout-{n}",
+            metadata={"ownerReferences": k.owned_by("ReplicaSet", f"set-{n // 10}")},
+            spec={"nodeName": names[n % 500]},
+        )
+        for n in range(10_000)
+    ]
+    cluster.lists["replicasets"] = [
+        k.replicaset(f"set-{n}", f"checkout-{n}") for n in range(1000)
+    ]
+    cluster.lists["deployments"] = [k.deployment(f"checkout-{n}") for n in range(1000)]
+    # One server is the kubelet of every node: it does not say which it is.
+    stats = [k.pod_stats(f"checkout-{n}", k.used(12, 2**26)) for n in range(110)]
+    cluster.summary = k.summary(*stats, nodeName=None)
+
+
 @contextlib.contextmanager
-def world(directory):
+def world(directory, largest=False):
     """(the stub, what the pod's environment says, {path in the pod: path
     here}). The files can be read by the image's own user."""
     parts = {name: directory / name for name in ("api", "account", "key", "secret")}
@@ -72,6 +95,8 @@ def world(directory):
         one_of_each(cluster)
         cluster.lists["nodes"] = [kubernetes_objects.node(**cluster.kubelet)]
         cluster.summary = kubernetes_objects.summary()
+        if largest:
+            _fill(cluster)
         stub.cluster = cluster
         environ = {
             "API_URL": stub.url,
@@ -144,8 +169,7 @@ class Container:
         assert status["NoNewPrivs"].strip() == "1"
         group = Path(f"/sys/fs/cgroup/system.slice/docker-{self.id}.scope")
         peak = int((group / "memory.peak").read_text()) / 1024 / 1024
-        rest = int(status["VmRSS"].split()[0]) / 1024
-        return f"{rest:.0f} MiB at rest, {peak:.0f} MiB at most with its files"
+        return f"{_memory(status)}, {peak:.0f} MiB with its files"
 
 
 class Process:
@@ -194,13 +218,17 @@ class Process:
         self.out.close()
 
     def figures(self):
-        rest = int(_status(self.agent.pid)["VmRSS"].split()[0]) / 1024
-        return f"{rest:.0f} MiB at rest"
+        return _memory(_status(self.agent.pid))
 
 
 def _status(pid):
     lines = Path(f"/proc/{pid}/status").read_text().splitlines()
     return dict(line.split(":", 1) for line in lines)
+
+
+def _memory(status):
+    rest, most = (int(status[key].split()[0]) / 1024 for key in ("VmRSS", "VmHWM"))
+    return f"{rest:.0f} MiB at rest, {most:.0f} MiB at most"
 
 
 def _two_pushes(stub, agent):
@@ -227,14 +255,14 @@ def _is_right(stub, version):
     assert first["agent"]["run_id"] == second["agent"]["run_id"]
 
 
-def run(start, directory, version):
+def run(start, directory, version, largest=False):
     """Start the agent with start(environ, mounts) and look at all of it; its
     figures."""
     stored = kubernetes_stub.ANSWERS["collect_200_stored"]["body"]["config"]
     usual = stored["interval_seconds"]
     stored["interval_seconds"] = 30  # the least the contract allows
     try:
-        with world(directory) as (stub, environ, mounts):
+        with world(directory, largest) as (stub, environ, mounts):
             agent = start(environ, mounts)
             try:
                 _two_pushes(stub, agent)
@@ -263,6 +291,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("image")
     parser.add_argument("--summary", default="/dev/null")
+    parser.add_argument("--largest", action="store_true")
     args = parser.parse_args()
     label = "{{index .Config.Labels " + '"org.opencontainers.image.version"' + "}}"
     version = _docker("inspect", "-f", label, args.image).stdout.strip()
@@ -271,8 +300,9 @@ def main():
         def start(environ, mounts):
             return Container(args.image, environ, mounts)
 
-        figures = run(start, Path(directory), version)
-    line = f"{os.uname().machine}, version {version}: {figures}"
+        figures = run(start, Path(directory), version, args.largest)
+    size = "500 nodes and 10,000 pods" if args.largest else "a small cluster"
+    line = f"{os.uname().machine}, version {version}, {size}: {figures}"
     print(line)
     with open(args.summary, "a", encoding="utf-8") as summary:
         summary.write(f"Kubernetes image, {line}\n\n")
