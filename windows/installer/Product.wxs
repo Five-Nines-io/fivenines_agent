@@ -574,6 +574,204 @@
                   Return="ignore"
                   BinaryRef="Wix4UtilCA_X64" />
 
+    <!-- The installer keeps the agent's folder writable by administrators
+         only, wherever it is installed. The default folder,
+         %ProgramFiles%\fivenines-agent, inherits that from the folder above
+         it and is left to Windows Installer: neither action below runs for
+         it. A folder named in INSTALLFOLDER takes the permissions of
+         whatever is above it, so two actions prepare it:
+
+           CheckInstallFolder (immediate, before an upgrade stops and
+           removes the installed release) reads only, and refuses, with
+           nothing changed, a folder that cannot be the agent's alone: one
+           that holds other files (on an upgrade over the same folder, any
+           name no release installed), a junction or a symbolic link, a
+           folder below one or below a mounted volume (told by the reparse
+           tag: other features mark ordinary folders), the agent's own data
+           folders under %ProgramData%, a file or a folder below one, the
+           root of a volume, a network share, a volume without permissions,
+           a name that holds a percent sign, which Windows Installer fails to
+           install into, and whatever it cannot read.
+
+           SecureInstallFolder (deferred, SYSTEM, right before InstallFiles)
+           makes the folder new, with its permissions given in the call that
+           creates it (so are the missing folders above it): owner
+           Administrators, nothing inherited, full control for SYSTEM and
+           Administrators, read and execute for Users (the service account's
+           access, see CreateServiceAccount.ps1), by SID. What an earlier
+           release's removal left there is moved to a folder of its own
+           beside it (.previous-<guid>), never deleted. A folder a process
+           works in cannot be moved: it is used as it is when it is SYSTEM's
+           or Administrators' and nobody else may write in it or change it,
+           what it holds moved out before its permissions are set, which
+           Windows would otherwise give to those files too. Entering it as
+           the working directory
+           fails while another handle could rename it.
+
+         Both are inline: nothing is run from the folder before it is ready.
+         The commands are properties because of their length, each written as
+         statements ended by a semicolon (an attribute's line ends are read
+         as spaces). Windows Installer formats a property's value again when
+         another value uses it, so they hold no square bracket ([Environment]
+         would read as a property: 'Name' -as 'type' instead), no double
+         quote and no number sign. The folder's name is data: it follows the
+         last statement, which exits, in a comment, and is read back from the
+         process's command line, between two characters no file name holds.
+         A name that holds a square bracket would be formatted too: refused
+         by the launch condition.
+
+         Folders already above it are left as they are: when another account
+         could change one of them, the updater's task and the Windows Update
+         helper are not registered, as before. The names of CheckInstallFolder
+         are every one a released MSI installed at the top of the folder;
+         WinSW and the agent write nothing there (<logpath> and the config
+         directory are under %ProgramData%). -->
+    <Launch Condition="Installed OR NOT INSTALLFOLDER &gt;&lt; &quot;[&quot;"
+            Message="The name of the install folder holds a square bracket, which Windows Installer reads as a property. Nothing was changed. Name another folder in INSTALLFOLDER, or leave INSTALLFOLDER out." />
+    <SetProperty Id="DefaultInstallFolder"
+                 Value="[ProgramFiles64Folder]fivenines-agent\"
+                 After="CostFinalize"
+                 Sequence="execute" />
+    <Property Id="CheckInstallFolderScript" Value="$ErrorActionPreference = 'Stop';
+$env:PSModulePath = $PSHOME + '\Modules';
+$paths = 'IO.Path' -as 'type';
+$files = 'IO.File' -as 'type';
+$parts = ('Environment' -as 'type')::CommandLine.Split('|');
+$folder = $parts.GetValue($parts.Length - 2);
+$why = $null;
+try {
+  if ($folder -notmatch '^.:\\') { $why = 'is not a folder of a local drive' }
+  elseif ($folder -match '%') { $why = 'has a percent sign in its name' }
+  else {
+    $folder = $paths::GetFullPath($folder);
+    $root = $paths::GetPathRoot($folder);
+    $folder = $folder.TrimEnd('\');
+    if ($folder -eq (Join-Path $env:ProgramFiles 'fivenines-agent')) { exit 0 };
+    $drive = New-Object IO.DriveInfo $root;
+    $attributes = {
+      param($path);
+      try { $files::GetAttributes($path) -as 'int' }
+      catch { if ('FileNotFoundException', 'DirectoryNotFoundException' -notcontains $_.Exception.GetBaseException().GetType().Name) { throw } };
+    };
+    $found = &amp; $attributes $folder;
+    $link = $null;
+    $file = $null;
+    $above = $paths::GetDirectoryName($folder);
+    while ($above) {
+      $kind = &amp; $attributes $above;
+      if ($null -ne $kind -and -not ($kind -band 0x10)) { $file = $above };
+      if ($kind -band 0x400) {
+        $tag = &amp; fsutil.exe reparsepoint query $above;
+        if ($LASTEXITCODE -ne 0) { throw $above + ' cannot be read' };
+        if ($tag -match '0xA0000003|0xA000000C') { $link = $above };
+      };
+      $above = $paths::GetDirectoryName($above);
+    };
+    $data = ('Environment' -as 'type')::GetFolderPath('CommonApplicationData');
+    $state = 'fivenines_agent', 'fivenines_updater', 'fivenines_update_helper' | Where-Object { ($folder + '\').StartsWith((Join-Path $data $_) + '\', 'OrdinalIgnoreCase') };
+    if ($folder -eq $root.TrimEnd('\')) { $why = 'is the root of a volume' }
+    elseif ($drive.DriveType -eq 'Network') { $why = 'is not a folder of a local drive' }
+    elseif ($link) { $why = 'is below a junction, a symbolic link or a mounted volume (' + $link + ')' }
+    elseif ($file) { $why = 'is below a file (' + $file + ')' }
+    elseif ($state) { $why = 'is where the agent keeps its data' }
+    elseif ('NTFS', 'ReFS' -notcontains $drive.DriveFormat) { $why = 'is on a volume without permissions (' + $drive.DriveFormat + ')' }
+    elseif ($null -eq $found) { }
+    elseif ($found -band 0x400) { $why = 'is a junction or a symbolic link' }
+    elseif (-not ($found -band 0x10)) { $why = 'is not a folder' }
+    else {
+      $ours = @();
+      $image = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent' -ErrorAction SilentlyContinue).ImagePath;
+      if ($image -and (Split-Path -Parent $image.Trim(34 -as 'char')) -eq $folder) {
+        $ours = '_internal', 'CHECK_IMPORTS', 'CreateServiceAccount.ps1', 'DelegateWmiStorageNamespace.ps1', 'SetTokenFileAcl.ps1', 'UpdateHelper.ps1', 'fivenines_updater.ps1', 'fivenines-agent-service.exe', 'fivenines-agent-service.xml', 'fivenines-agent-windows-amd64.exe';
+      };
+      $other = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $ours -notcontains $_.Name });
+      if ($other.Count) { $why = 'holds other files (' + (($other | Select-Object -First 5 -ExpandProperty Name) -join ', ') + ')' };
+    };
+  };
+} catch { $why = 'cannot be checked: ' + $_.Exception.Message };
+if ($why) {
+  'The install folder ' + $folder + ' ' + $why + '. Nothing was changed. Name a new or an empty folder of its own for the agent in INSTALLFOLDER, or leave INSTALLFOLDER out.';
+  exit 1;
+};
+exit 0;" />
+    <SetProperty Action="SetCheckInstallFolder"
+                 Id="WixQuietExecCmdLine"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;[CheckInstallFolderScript] #|[INSTALLFOLDER]|&quot;"
+                 Before="CheckInstallFolder"
+                 Sequence="execute"
+                 Condition="NOT Installed AND NOT INSTALLFOLDER ~= DefaultInstallFolder" />
+    <CustomAction Id="CheckInstallFolder"
+                  DllEntry="WixQuietExec"
+                  Execute="immediate"
+                  Return="check"
+                  BinaryRef="Wix4UtilCA_X64" />
+    <Property Id="SecureInstallFolderScript" Value="$ErrorActionPreference = 'Stop';
+$env:PSModulePath = $PSHOME + '\Modules';
+try {
+  $environment = 'Environment' -as 'type';
+  $paths = 'IO.Path' -as 'type';
+  $files = 'IO.File' -as 'type';
+  $folders = 'IO.Directory' -as 'type';
+  $sid = 'Security.Principal.SecurityIdentifier' -as 'type';
+  $parts = $environment::CommandLine.Split('|');
+  $folder = $paths::GetFullPath($parts.GetValue($parts.Length - 2)).TrimEnd('\');
+  if ($folder -eq (Join-Path $env:ProgramFiles 'fivenines-agent')) { exit 0 };
+  $sddl = 'O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)';
+  $security = New-Object Security.AccessControl.DirectorySecurity;
+  $security.SetSecurityDescriptorSddlForm($sddl);
+  $trusted = 'S-1-5-18', 'S-1-5-32-544';
+  $confirm = {
+    if (($files::GetAttributes($folder) -as 'int') -band 0x400) { throw $folder + ' is a link.' };
+    $acl = $folders::GetAccessControl($folder);
+    if ($trusted -notcontains $acl.GetOwner($sid).Value) { throw $folder + ' has another owner.' };
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+      if ($rule.AccessControlType -eq 'Allow' -and $rule.PropagationFlags -notmatch 'InheritOnly' -and $trusted -notcontains $rule.IdentityReference.Value -and (($rule.FileSystemRights -as 'int') -band 0x520D0156)) { throw $folder + ' has other permissions.' };
+    };
+  };
+  $there = $true;
+  try { $null = $files::GetAttributes($folder) }
+  catch { if ('FileNotFoundException', 'DirectoryNotFoundException' -notcontains $_.Exception.GetBaseException().GetType().Name) { throw }; $there = $false };
+  if ($there) {
+    $aside = $folder + '.previous-' + (New-Guid).ToString('N');
+    $moved = $false;
+    foreach ($try in 1..5) {
+      try { $folders::Move($folder, $aside); $moved = $true; break }
+      catch { $cause = $_.Exception.GetBaseException().Message; Start-Sleep -Seconds 1 };
+    };
+    if (-not $moved) {
+      'The install folder is used as it is: ' + $cause;
+      &amp; $confirm;
+      $null = $folders::CreateDirectory($aside, $security);
+      foreach ($entry in $folders::GetFileSystemEntries($folder)) { $folders::Move($entry, (Join-Path $aside (Split-Path -Leaf $entry))) };
+    };
+    try { $folders::Delete($aside) }
+    catch { 'The install folder held files this package did not install: kept in ' + $aside };
+  };
+  $null = $folders::CreateDirectory($folder, $security);
+  &amp; $confirm;
+  $folders::SetAccessControl($folder, $security);
+  $environment::CurrentDirectory = $folder;
+  &amp; $confirm;
+  $now = $folders::GetAccessControl($folder, 'Owner,Access').GetSecurityDescriptorSddlForm('Owner,Access');
+  if ($now -ne $sddl) { throw $folder + ' reads ' + $now + '.' };
+  if (@($folders::GetFileSystemEntries($folder)).Count) { throw $folder + ' is not empty.' };
+  'The install folder ' + $folder + ' is writable by administrators only.';
+  exit 0;
+} catch {
+  'The install folder could not be prepared: ' + $_.Exception.GetBaseException().Message + ' Run the install again without INSTALLFOLDER, or close what holds the folder, empty it and run the install again.';
+  exit 1;
+}" />
+    <SetProperty Id="SecureInstallFolder"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;[SecureInstallFolderScript] #|[INSTALLFOLDER]|&quot;"
+                 Before="SecureInstallFolder"
+                 Sequence="execute" />
+    <CustomAction Id="SecureInstallFolder"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  BinaryRef="Wix4UtilCA_X64" />
+
     <!-- The updater's scheduled task (\Fivenines\fivenines-agent-updater,
          SYSTEM, every 5 minutes and at start-up), registered by the updater
          itself, which also records AUTOUPDATE when it was given. On a first
@@ -665,7 +863,14 @@
                   BinaryRef="Wix4UtilCA_X64" />
 
     <InstallExecuteSequence>
+      <!-- The install folder, checked before the installed release is
+           stopped, made ready before the first file is written. The first
+           action that runs a file of the folder is CreateServiceAccount.
+           WixQuietExecCmdLine is the immediate actions' command: each
+           SetProperty comes right before its own action. -->
+      <Custom Action="CheckInstallFolder" Before="SetWixQuietExecCmdLine" Condition="NOT Installed AND NOT INSTALLFOLDER ~= DefaultInstallFolder" />
       <Custom Action="StopAgentServiceForUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="SecureInstallFolder" Before="InstallFiles" Condition="NOT Installed AND NOT INSTALLFOLDER ~= DefaultInstallFolder" />
       <!-- Sequence the post-install CAs:
              1. CreateServiceAccount: provision the dedicated low-priv account
                 (or validate an operator-supplied one) and flip the service
