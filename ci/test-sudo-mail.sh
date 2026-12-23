@@ -562,14 +562,17 @@ CASE_TIMEOUT=600
 
 # $1 index, $2 image, $3 sudo flavor
 run_case() {
-  # The newest build of the tag; `run` pulls again what a registry error left out.
-  timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1
+  # The newest build of the tag; `run` tries once more when there is none here.
+  timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1 \
+    || echo "  (docker pull failed: this may be an older build of the image)" > "$WORK/log.$1"
   timeout -s KILL "$CASE_TIMEOUT" docker run --rm --name "sudo-mail-$$-$1" \
     -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
-    > "$WORK/log.$1" 2>&1
+    >> "$WORK/log.$1" 2>&1
   rc=$?
-  if [ "$rc" -eq 137 ] && timeout -s KILL 30 docker kill "sudo-mail-$$-$1" > /dev/null 2>&1; then
-    echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
+  # GNU's timeout answers 137 after a KILL, Ubuntu 26.04's 124.
+  if [ "$rc" -eq 137 ] || [ "$rc" -eq 124 ]; then
+    timeout -s KILL 30 docker kill "sudo-mail-$$-$1" > /dev/null 2>&1 \
+      && echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
   fi
   echo "$rc" > "$WORK/rc.$1"
 }
