@@ -1,0 +1,1420 @@
+{
+  "description": "Shared contract fixture between fivenines_server and fivenines-agent for the ping and TCP checks an agent runs (server epic #3503, agent #494). The rules and their reasons: docs/designs/agent-checks.md in the server repo, sections 5, 6 and 9. Written before either side (AGC.1): its values are examples, not recordings.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "Null until the agent release that runs these checks is out. AGC.11 sets it, equal to Host::FEATURES_SUPPORTED_VERSIONS[\"uptime_checks\"]. Until that entry exists the server sends no config[\"uptime_checks\"] to any agent.",
+  "config_contract": "config['uptime_checks'] is a TOP-LEVEL list, never splatted into a collector. Each entry: `id` and `version`, opaque strings of at most 64 characters, returned as they are; `protocol` 'icmp' or 'tcp'; `host`, a host name or an IP literal, no port, no brackets; `port` 1 to 65535, tcp only; `interval` in seconds, 60 at least; `timeout` in seconds, 1 to 5 (per reply for icmp, for the connect for tcp). ICMP is always 3 packets. A new `id` or a changed `version` is checked at once. `[]` and an absent key both clear the agent's state.",
+  "payload_contract": "data['uptime_checks'] holds the checks that finished since the last payload, ONE RESULT PER CHECK: the newest vote, else the newest not_checked; the others are thrown away. `run` is an opaque string of at most 64 characters, new each time a check starts and for each `over_budget` turn. ONE PAYLOAD OF RESULTS AT A TIME: when a payload is built while an earlier one that carried results is neither answered nor given up, it carries [] and the results finished so far are thrown away. AFTER A CUT: once a send to /collect gets no HTTP answer, results are thrown away until a send is answered, and after it only the checks started after that answer count; the payload already built goes as it is, any HTTP status is an answer, and a kept-alive connection the server had closed, rebuilt at once, is not a cut unless that first try timed out. So the failures of an instance that lost its own network never open an incident (docs/designs/agent-checks.md, section 5). ABSENT: the agent is too old or was given no `uptime_checks`. null: the collector failed, nothing is written. []: nothing finished, or thrown away. Each result: `id`, `version`, `run`, `outcome` ('passed', 'failed', 'not_checked'), `offset_ms`, `address` (null when nothing was resolved), `error` (null when passed). `rtt_ms` (float, 3 decimals, 0 or more) is on a passed result only; `sent` and `received` on an icmp result whose packets were sent.",
+  "offset_contract": "offset_ms = the end of the check minus the start of the tick whose payload carries it, signed, both on the agent's monotonic clock. X-Fivenines-Queued-Ms counts from that same tick start, so the server reads checked_at = received_at - queued_ms + offset_ms, never after received_at. The agent's wall clock is never sent.",
+  "error_codes": {
+    "failed": [
+      "no_reply",
+      "timeout",
+      "refused",
+      "unreachable",
+      "dns_failed"
+    ],
+    "not_checked": [
+      "ping_unavailable",
+      "over_budget",
+      "over_limit",
+      "invalid_target",
+      "agent_error"
+    ]
+  },
+  "limits": {
+    "packets": 3,
+    "max_entries": 300,
+    "max_concurrent": 25,
+    "harvest_deadline_s": 10,
+    "max_concurrent_lookups": 10,
+    "resolve_timeout_s": 5,
+    "id_max_chars": 64,
+    "version_max_chars": 64,
+    "run_max_chars": 64
+  },
+  "capability_example": {
+    "capabilities": {
+      "icmp_ping": false
+    },
+    "capability_reasons": {
+      "icmp_ping": "the ping command is missing"
+    }
+  },
+  "config_example": {
+    "uptime_checks": [
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "tcp",
+        "host": "172.16.10.21",
+        "port": 1433,
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:a94c2f0e-1d37-4c62-b0e8-53f6a1c07e32",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "printer.lan",
+        "interval": 300,
+        "timeout": 5
+      },
+      {
+        "id": "device:0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+        "version": "2026-12-22T08:00:00.000000Z",
+        "protocol": "icmp",
+        "host": "172.16.10.10",
+        "interval": 60,
+        "timeout": 2
+      }
+    ]
+  },
+  "payload_example": {
+    "uptime_checks": [
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000001a",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.412,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000001b",
+        "outcome": "passed",
+        "offset_ms": 12,
+        "rtt_ms": 0.655,
+        "address": "172.16.10.21",
+        "error": null
+      },
+      {
+        "id": "monitor:a94c2f0e-1d37-4c62-b0e8-53f6a1c07e32",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000001c",
+        "outcome": "failed",
+        "offset_ms": 5003,
+        "address": null,
+        "error": "dns_failed"
+      },
+      {
+        "id": "device:0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+        "version": "2026-12-22T08:00:00.000000Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000001d",
+        "outcome": "passed",
+        "offset_ms": 176,
+        "rtt_ms": 0.402,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.10",
+        "error": null
+      }
+    ]
+  },
+  "_scenarios_note": "One tick each: the config the agent holds, the payload it sends, and what the server makes of it. `server` lists one line per result: `vote` null is no vote, `dropped` names why a result is ignored. `given` is what happened to the monitor since the agent received its config: 'paused' or 'edited'. Replay each scenario on its own, from a fresh monitor. Entries whose id starts with `device:` wait for AGC.9: skip them before, here and in the two examples. A vote is one check: the status follows the counts in a row (docs/designs/agent-checks.md, section 2), so no line names a status.",
+  "scenarios": [
+    {
+      "name": "icmp_passed",
+      "note": "Three replies on a LAN: a fraction of a millisecond, never 0.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000001",
+            "outcome": "passed",
+            "offset_ms": 214,
+            "rtt_ms": 0.412,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.40",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "passed",
+          "response_time_ms": 1,
+          "packet_loss_percent": 0
+        }
+      ]
+    },
+    {
+      "name": "icmp_partial_loss",
+      "note": "One reply of three is a pass: loss is a figure, never a status (decision 5).",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000002",
+            "outcome": "passed",
+            "offset_ms": 2214,
+            "rtt_ms": 1.93,
+            "sent": 3,
+            "received": 1,
+            "address": "172.16.10.40",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "passed",
+          "response_time_ms": 2,
+          "packet_loss_percent": 66.67
+        }
+      ]
+    },
+    {
+      "name": "icmp_no_reply",
+      "note": "No reply in the timeout.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000003",
+            "outcome": "failed",
+            "offset_ms": 4108,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "failed",
+          "packet_loss_percent": 100
+        }
+      ]
+    },
+    {
+      "name": "icmp_unreachable",
+      "note": "A router or the host itself answers 'Destination Host Unreachable': not a reply from the target, whatever the tool's exit code.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000004",
+            "outcome": "failed",
+            "offset_ms": 3062,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "unreachable"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "failed",
+          "packet_loss_percent": 100
+        }
+      ]
+    },
+    {
+      "name": "icmp_ipv6",
+      "note": "An IPv6 literal, no brackets.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "fd00:10::40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000005",
+            "outcome": "passed",
+            "offset_ms": 205,
+            "rtt_ms": 0.733,
+            "sent": 3,
+            "received": 3,
+            "address": "fd00:10::40",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "passed",
+          "response_time_ms": 1,
+          "packet_loss_percent": 0
+        }
+      ]
+    },
+    {
+      "name": "tcp_passed",
+      "note": "TCP: no `sent` nor `received`. `rtt_ms` is the connect alone.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "tcp",
+            "host": "172.16.10.21",
+            "port": 1433,
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000006",
+            "outcome": "passed",
+            "offset_ms": 12,
+            "rtt_ms": 0.655,
+            "address": "172.16.10.21",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+          "vote": "passed",
+          "response_time_ms": 1
+        }
+      ]
+    },
+    {
+      "name": "tcp_refused",
+      "note": "",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "tcp",
+            "host": "172.16.10.21",
+            "port": 1433,
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000007",
+            "outcome": "failed",
+            "offset_ms": 9,
+            "address": "172.16.10.21",
+            "error": "refused"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+          "vote": "failed"
+        }
+      ]
+    },
+    {
+      "name": "tcp_timeout",
+      "note": "",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "tcp",
+            "host": "172.16.10.21",
+            "port": 1433,
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000008",
+            "outcome": "failed",
+            "offset_ms": 2011,
+            "address": "172.16.10.21",
+            "error": "timeout"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+          "vote": "failed"
+        }
+      ]
+    },
+    {
+      "name": "name_does_not_resolve",
+      "note": "A failure, as from our regions: read as not checked it would alert nobody. No packet was sent, so ICMP carries no `sent` nor `received`, and no packet loss is written.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "printer.lan",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000009",
+            "outcome": "failed",
+            "offset_ms": 5003,
+            "address": null,
+            "error": "dns_failed"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "failed"
+        }
+      ]
+    },
+    {
+      "name": "ping_unavailable",
+      "note": "This agent cannot send a ping (capabilities.icmp_ping is false). Never a failure, never a TCP check instead. Its TCP checks still run.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          },
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "tcp",
+            "host": "172.16.10.21",
+            "port": 1433,
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000a",
+            "outcome": "not_checked",
+            "offset_ms": 1,
+            "address": null,
+            "error": "ping_unavailable"
+          },
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000b",
+            "outcome": "passed",
+            "offset_ms": 11,
+            "rtt_ms": 0.655,
+            "address": "172.16.10.21",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": null,
+          "not_checked_reason": "ping_unavailable"
+        },
+        {
+          "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+          "vote": "passed",
+          "response_time_ms": 1
+        }
+      ]
+    },
+    {
+      "name": "over_budget",
+      "note": "The check was still waiting or running when it fell due again: said once for that turn.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000c",
+            "outcome": "not_checked",
+            "offset_ms": 2,
+            "address": null,
+            "error": "over_budget"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": null,
+          "not_checked_reason": "over_budget"
+        }
+      ]
+    },
+    {
+      "name": "invalid_target",
+      "note": "The agent refuses the entry: here the name resolved to 0.0.0.0. Nothing was sent.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "broken.lan",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000d",
+            "outcome": "not_checked",
+            "offset_ms": 31,
+            "address": null,
+            "error": "invalid_target"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": null,
+          "not_checked_reason": "invalid_target"
+        }
+      ]
+    },
+    {
+      "name": "agent_error",
+      "note": "The check itself broke inside the agent.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000e",
+            "outcome": "not_checked",
+            "offset_ms": 4,
+            "address": null,
+            "error": "agent_error"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": null,
+          "not_checked_reason": "agent_error"
+        }
+      ]
+    },
+    {
+      "name": "finished_after_the_last_payload",
+      "note": "The check ended 51.5 s before this tick began, after the previous payload was built: a negative offset. Received at T with X-Fivenines-Queued-Ms: 1500, it was checked at T - 1.5 s - 51.5 s.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-00000000000f",
+            "outcome": "failed",
+            "offset_ms": -51500,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "failed",
+          "checked_at": "received_at - 53.0 s",
+          "packet_loss_percent": 100
+        }
+      ]
+    },
+    {
+      "name": "two_results_for_one_check",
+      "note": "Against the contract: an agent sends one result per check, the newest. The server keeps the newest all the same, so one payload never holds two votes of a monitor.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000011",
+            "outcome": "failed",
+            "offset_ms": 4100,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          },
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000010",
+            "outcome": "failed",
+            "offset_ms": -51500,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "run": "5d1f0c3e-0000-4000-8000-000000000011",
+          "vote": "failed",
+          "packet_loss_percent": 100
+        },
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "run": "5d1f0c3e-0000-4000-8000-000000000010",
+          "dropped": "older_in_payload"
+        }
+      ]
+    },
+    {
+      "name": "payload_sent_twice",
+      "note": "The agent sends a payload again when its answer was lost: the same `run`, one vote. Post it twice; `server` is what the first makes, `server_second` the second.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000012",
+            "outcome": "failed",
+            "offset_ms": 214,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "failed",
+          "packet_loss_percent": 100
+        }
+      ],
+      "server_second": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "dropped": "already_taken"
+        }
+      ]
+    },
+    {
+      "name": "paused_meanwhile",
+      "note": "The monitor was paused while its check ran: the agent still holds the check, its result is dropped by its version, which a pause changes. The answer to this payload no longer lists it.",
+      "given": "paused",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000013",
+            "outcome": "passed",
+            "offset_ms": -3000,
+            "rtt_ms": 0.4,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.40",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "version": "2026-12-23T09:00:00.123456Z",
+          "dropped": "superseded_version"
+        }
+      ]
+    },
+    {
+      "name": "zero_round_trip",
+      "note": "A coarse clock (Windows) can read 0: a pass, stored as 1 ms, and 0 in the series.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "tcp",
+            "host": "172.16.10.21",
+            "port": 1433,
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000014",
+            "outcome": "passed",
+            "offset_ms": 3,
+            "rtt_ms": 0.0,
+            "address": "172.16.10.21",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:7b1de0a4-52c9-4e0b-8a55-6f2f9f0f4d21",
+          "vote": "passed",
+          "response_time_ms": 1
+        }
+      ]
+    },
+    {
+      "name": "nothing_finished",
+      "note": "`[]`: no check finished since the last payload (an agent that reports every 10 s, a 5 minute check). Not a failure.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 300,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": []
+      },
+      "server": []
+    },
+    {
+      "name": "collector_failed",
+      "note": "`null`: the collector itself failed. Nothing is written.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": null
+      },
+      "server": []
+    },
+    {
+      "name": "older_agent",
+      "note": "The key is absent from both: below the version gate the server sends nothing, and an older agent sends nothing.",
+      "config": {},
+      "payload": {},
+      "server": []
+    },
+    {
+      "name": "no_check_left",
+      "note": "`[]` in the config, or no key: the agent forgets its state. A check that comes back later runs at once. The key stays in the payload only while the config carries it.",
+      "config": {
+        "uptime_checks": []
+      },
+      "payload": {
+        "uptime_checks": []
+      },
+      "server": []
+    },
+    {
+      "name": "superseded_version",
+      "note": "The monitor was edited while its check ran: the agent still holds the old version, its result is dropped. The new version comes with the answer to this payload, and is checked at once whatever its interval says.",
+      "given": "edited",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000015",
+            "outcome": "failed",
+            "offset_ms": -9000,
+            "sent": 3,
+            "received": 0,
+            "address": "172.16.10.40",
+            "error": "no_reply"
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "version": "2026-12-23T09:00:00.123456Z",
+          "dropped": "superseded_version"
+        }
+      ]
+    },
+    {
+      "name": "unknown_or_reassigned",
+      "note": "An id the server does not know, or that another instance checks now: dropped and logged, the other results kept.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000016",
+            "outcome": "passed",
+            "offset_ms": 120,
+            "rtt_ms": 0.3,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.99",
+            "error": null
+          },
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000017",
+            "outcome": "passed",
+            "offset_ms": 180,
+            "rtt_ms": 0.4,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.40",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+          "dropped": "unknown_check"
+        },
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "passed",
+          "response_time_ms": 1,
+          "packet_loss_percent": 0
+        }
+      ]
+    },
+    {
+      "name": "device_polled_over_snmp",
+      "note": "A network device this instance polls, beside its monitors (AGC.9): an ICMP check like any other. The answer comes back when SNMP fails, and when snmpget is missing.",
+      "config": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "protocol": "icmp",
+            "host": "172.16.10.40",
+            "interval": 60,
+            "timeout": 2
+          },
+          {
+            "id": "device:0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+            "version": "2026-12-22T08:00:00.000000Z",
+            "protocol": "icmp",
+            "host": "172.16.10.10",
+            "interval": 60,
+            "timeout": 2
+          }
+        ]
+      },
+      "payload": {
+        "uptime_checks": [
+          {
+            "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+            "version": "2026-12-23T09:00:00.123456Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000018",
+            "outcome": "passed",
+            "offset_ms": 180,
+            "rtt_ms": 0.4,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.40",
+            "error": null
+          },
+          {
+            "id": "device:0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+            "version": "2026-12-22T08:00:00.000000Z",
+            "run": "5d1f0c3e-0000-4000-8000-000000000019",
+            "outcome": "passed",
+            "offset_ms": 176,
+            "rtt_ms": 0.402,
+            "sent": 3,
+            "received": 3,
+            "address": "172.16.10.10",
+            "error": null
+          }
+        ]
+      },
+      "server": [
+        {
+          "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+          "vote": "passed",
+          "response_time_ms": 1,
+          "packet_loss_percent": 0
+        },
+        {
+          "id": "device:0b6a3c52-7f4e-4f7e-9d0a-2f6f1c1e9a11",
+          "ping": "answers"
+        }
+      ]
+    }
+  ],
+  "over_limit": {
+    "note": "The config holds 301 entries: the agent runs the first 300 and answers this for the last one. Not spelled out as a scenario for its size.",
+    "result": {
+      "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+      "version": "2026-12-23T09:00:00.123456Z",
+      "run": "5d1f0c3e-0000-4000-8000-00000000001e",
+      "outcome": "not_checked",
+      "offset_ms": 0,
+      "address": null,
+      "error": "over_limit"
+    }
+  },
+  "hostile_config": {
+    "_note": "Entries the agent must refuse without sending a packet or starting a process. With a usable `id` and `version` it answers `invalid_target`; without both it drops the entry. Never quoted raw in a log line.",
+    "invalid_target": [
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "-f",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40; reboot",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.0/24",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "10.0.0.256",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "0.0.0.0",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "224.0.0.1",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "255.255.255.255",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "[fd00:10::40]",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40:80",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": null,
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "https",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "tcp",
+        "host": "172.16.10.21",
+        "port": 0,
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "tcp",
+        "host": "172.16.10.21",
+        "port": "80",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 3600
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 0,
+        "timeout": 2
+      }
+    ],
+    "dropped": [
+      "monitor:x",
+      null,
+      {
+        "id": null,
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 2
+      },
+      {
+        "id": "monitor:c8e5b7d1-0f4a-4b1c-9a27-2e6d8b3f5a43",
+        "version": 7,
+        "protocol": "icmp",
+        "host": "172.16.10.40",
+        "interval": 60,
+        "timeout": 2
+      }
+    ]
+  },
+  "hostile_payload": {
+    "_note": "Results the server drops, each on its own: the others of the payload are kept. Replay each entry alone, from a fresh monitor: they share one time, so two in a row would drop each other. A `failed` with an error it does not know still votes (a newer agent).",
+    "dropped": [
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000001f",
+        "outcome": "up",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000020",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": null,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000021",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": -1,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000022",
+        "outcome": "passed",
+        "offset_ms": "214",
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000023",
+        "outcome": "passed",
+        "offset_ms": null,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000024",
+        "outcome": "passed",
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 3,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      "passed",
+      null
+    ],
+    "_still_votes_note": "An unknown error code is a newer agent's. Counts that make no sense lose the packets, not the vote: no packets stored, no loss sample.",
+    "still_votes": [
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000028",
+        "outcome": "failed",
+        "offset_ms": 214,
+        "sent": 3,
+        "received": 0,
+        "address": "172.16.10.40",
+        "error": "a_code_from_a_newer_agent"
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-000000000029",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 0,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000002a",
+        "outcome": "passed",
+        "offset_ms": 214,
+        "rtt_ms": 0.4,
+        "sent": 3,
+        "received": 4,
+        "address": "172.16.10.40",
+        "error": null
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000002b",
+        "outcome": "failed",
+        "offset_ms": 214,
+        "sent": 0,
+        "received": 0,
+        "address": "172.16.10.40",
+        "error": "no_reply"
+      },
+      {
+        "id": "monitor:3f0c6a52-8c1e-4f4e-9d53-0b7a1f6e2c10",
+        "version": "2026-12-23T09:00:00.123456Z",
+        "run": "5d1f0c3e-0000-4000-8000-00000000002c",
+        "outcome": "failed",
+        "offset_ms": 214,
+        "sent": "3",
+        "received": 0,
+        "address": "172.16.10.40",
+        "error": "no_reply"
+      }
+    ]
+  }
+}

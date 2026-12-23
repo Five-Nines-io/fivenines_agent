@@ -10,19 +10,22 @@ the warnings keep a short entry for each (object, reason), to add them up.
 
 import os
 import time
-import traceback
 
-from fivenines_agent.cluster import pods, rows, values
+from fivenines_agent.cluster import pods, rows, usage, values
 from fivenines_agent.cluster.api import (
     METADATA_ONLY,
     PAGE_LIMIT,
     ApiClient,
     ApiServer,
     ReadError,
+    defect,
 )
 from fivenines_agent.cluster.fit import fit, is_problem
 from fivenines_agent.cluster.values import obj
 from fivenines_agent.debug import log
+
+# The one setting that weakens a check, off by default.
+SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
 
 # What is kept of the time given, for the work after the last answer.
 _LAST_WORK = 1
@@ -56,6 +59,9 @@ PATHS = {
     "pods": "/api/v1/pods",
     "volumes": "/api/v1/persistentvolumeclaims",
     "warnings": "/api/v1/events",
+    # Only when a kubelet was not read.
+    "node_metrics": usage.METRICS_NODES,
+    "pod_metrics": usage.METRICS_PODS,
 }
 
 # How many warnings keep their text while the events are read.
@@ -128,21 +134,16 @@ def _failed_section(name, error):
     return section
 
 
-def _place(exception):
-    """The type and the line of a defect of ours. Never its text, which can
-    quote what the cluster sent."""
-    last = traceback.extract_tb(exception.__traceback__)[-1]
-    where = f"{os.path.basename(last.filename)}:{last.lineno}"
-    return f"{type(exception).__name__} at {where}"
-
-
 class Reader:
     """Reads a cluster again and again. No row is kept from one read to the
     next: only what a read cannot tell by itself."""
 
-    def __init__(self, server, own_node):
-        self._server = server
+    def __init__(self, server, own_node, verify_kubelets=True):
+        self.server = server
         self.own_node = own_node
+        self.verify_kubelets = verify_kubelets
+        # The node whose kubelet is asked first.
+        self.first_kubelet = ""
         # {uid of a pod: since when it loops}
         self.loops = {}
         # {what: why it was not read}, to say each failure once.
@@ -161,21 +162,22 @@ class Reader:
         if self._abandoned is not None and self._abandoned.is_alive():
             # No other call behind it.
             deadline = 0
-        with ApiClient(self._server, deadline - _LAST_WORK) as api:
+        with ApiClient(self.server, deadline - _LAST_WORK) as api:
             reading = _Pass(self, api).run()
             self._abandoned = api.abandoned or self._abandoned
         fit(reading)
         return reading
 
-    def note(self, what, failure=None):
-        """Say that `what` was not read, once for as long as it lasts."""
+    def note(self, what, failure=None, detailed=None):
+        """Say that `what` was not read, once for as long as it lasts, whatever
+        becomes of `detailed`, the longer way to say it."""
         if failure is None:
             if self._failures.pop(what, None) is not None:
                 log(f"kubernetes: {what} read again", "info")
             return
         level = "debug" if self._failures.get(what) == str(failure) else "error"
         self._failures[what] = str(failure)
-        log(f"kubernetes: {what} not read: {failure}", level)
+        log(f"kubernetes: {what} not read: {detailed or failure}", level)
 
 
 class _Pass:
@@ -185,7 +187,9 @@ class _Pass:
         self._reader = reader
         self._api = api
         self._sections = {}
-        # {(namespace, claim): node}; None while the pods are not read.
+        # {name of a node: (address, port) of its kubelet}
+        self._kubelets = {}
+        # {(namespace, claim): {node: True}}; None while the pods are not read.
         self._mounts = None
         # The ReplicaSets and Jobs that own a listed pod, and what owns them:
         # {(namespace, uid): a pod's owner}. An owner is in its own namespace:
@@ -209,6 +213,7 @@ class _Pass:
             self._sections = {name: _failed_section(name, error) for name in SECTIONS}
         else:
             self._lists()
+            self._usage()
         cluster = {
             "uid": uid,
             "uid_error": uid_error,
@@ -229,7 +234,8 @@ class _Pass:
         return found, None
 
     def _lists(self):
-        self._read("nodes", self._nodes)
+        if not self._read("nodes", self._nodes):
+            self._kubelets.clear()
         self._read("deployments", self._plain(rows.deployment))
         self._read("statefulsets", self._plain(rows.statefulset))
         self._read("daemonsets", self._plain(rows.daemonset))
@@ -266,7 +272,7 @@ class _Pass:
                 failure = e.with_traceback(None)
             except Exception as e:
                 # It costs this section, not the push.
-                failure = ReadError("bad_json", _place(e))
+                failure = defect(e)
             if failure.error != "expired" or last:
                 break
             # The list changed too much between two pages: once more, whole.
@@ -282,9 +288,70 @@ class _Pass:
 
         return take
 
+    def _usage(self):
+        """Fill what the kubelets and metrics.k8s.io know into the rows, which
+        say "unknown" until then."""
+        node_rows, pod_rows, volume_rows = (
+            self._sections[name]["items"] or () for name in ("nodes", "pods", "volumes")
+        )
+        try:
+            measures = usage.Measures(pod_rows, volume_rows, self._mounts)
+            read, unread = self._ask_kubelets(measures.keep)
+            # Without a list of the nodes, no kubelet was asked.
+            whole = self._kubelets and not unread
+            metrics = usage.NOTHING if whole else self._ask_metrics(node_rows, pod_rows)
+            for row in node_rows:
+                usage.fill_node(row, read, unread, metrics)
+            for row in pod_rows:
+                usage.fill_pod(row, read, metrics)
+            for row in volume_rows:
+                usage.fill_volume(row, read, measures)
+        except Exception as e:
+            # It costs the figures, not the push.
+            self._reader.note("the usage", defect(e))
+        else:
+            self._reader.note("the usage")
+
+    def _ask_kubelets(self, keep):
+        reader = self._reader
+        read, unread, reader.first_kubelet = usage.ask_kubelets(
+            reader.server,
+            reader.verify_kubelets,
+            self._kubelets,
+            reader.first_kubelet,
+            time.monotonic() + self._api.left() - usage.METRICS_TIME,
+            keep,
+        )
+        if self._kubelets:
+            reader.note("the kubelets", *usage.describe(unread) if unread else ())
+        return read, unread
+
+    def _ask_metrics(self, node_rows, pod_rows):
+        """One of the two lists may be there without the other."""
+        found = []
+        for what, ask, of in (
+            ("nodes", usage.node_metrics, node_rows),
+            ("pods", usage.pod_metrics, pod_rows),
+        ):
+            if not of:
+                # Its list failed: nothing to fill, and time for the other.
+                found.append({})
+                continue
+            failure = None
+            try:
+                found.append(ask(self._api, of))
+            except ReadError as e:
+                # Without the frames of its traceback, which hold the page.
+                failure = e.with_traceback(None)
+                found.append({})
+            self._reader.note(f"the {what} of metrics.k8s.io", failure)
+        return usage.Metrics(*found)
+
     def _nodes(self, items, kept):
+        self._kubelets.clear()
         for item in items:
             row = rows.node(item)
+            self._kubelets[row["name"]] = rows.kubelet_endpoint(item)
             kept.add(
                 row,
                 row["name"] != self._reader.own_node,
@@ -304,7 +371,7 @@ class _Pass:
                     self._between[row["uid"]] = since
             namespace = values.string(obj(item.get("metadata")).get("namespace"))
             for claim, node in pods.claims(item):
-                mounts.setdefault((namespace, claim), node)
+                mounts.setdefault((namespace, claim), {})[node] = True
         self._mounts = mounts
 
     def _finish_pods(self):
@@ -391,12 +458,22 @@ _reader = None
 
 
 def read(deadline):
-    """Reader.read() of the cluster this pod runs in, NODE_NAME being the name
-    of its node."""
+    """Reader.read() of the cluster this pod runs in. NODE_NAME is the name of
+    its node; KUBELET_INSECURE_SKIP_VERIFY, "true" or anything else, whether to
+    take a kubelet whose certificate cannot be verified."""
     global _reader
     if _reader is None:
         server = ApiServer.in_cluster()
         if server is None:
             raise RuntimeError("not in a Kubernetes cluster")
-        _reader = Reader(server, os.environ.get("NODE_NAME"))
+        verify = os.environ.get(SKIP_VERIFY, "").strip().lower() != "true"
+        if not verify:
+            log(
+                f"kubernetes: {SKIP_VERIFY} is on: the certificate of a kubelet is"
+                " not checked, and the agent's token is sent to whatever answers at"
+                " a node's address: with it, one reads what the agent reads and,"
+                " in its namespace, reads and changes the Secret it keeps",
+                "warn",
+            )
+        _reader = Reader(server, os.environ.get("NODE_NAME"), verify)
     return _reader.read(deadline)

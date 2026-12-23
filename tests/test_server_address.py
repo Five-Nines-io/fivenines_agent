@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import traceback
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -298,20 +299,27 @@ def tls_server(authority):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             hosts.append(self.headers["Host"])
+            # An unread body can reset the connection when it closes, and the
+            # client then loses the answer (#528: suspected, not proved).
+            self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(204)
             self.end_headers()
 
-        def log_message(self, *args):
+        def log_request(self, *args):
             pass
 
     class Server(http.server.HTTPServer):
-        def handle_error(self, *args):
-            pass  # a client that refuses the certificate
-
         def get_request(self):
             sock, address = super().get_request()
             sock.settimeout(5)
-            return context.wrap_socket(sock, server_side=True), address
+            try:
+                return context.wrap_socket(sock, server_side=True), address
+            except OSError:
+                # socketserver drops it without a word. A client that refuses
+                # the certificate is expected; pytest shows this only when the
+                # test fails.
+                traceback.print_exc()
+                raise
 
     server = Server(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

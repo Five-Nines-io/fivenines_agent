@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from fivenines_agent.cluster import kubelet
 from fivenines_agent.cluster.api import ApiServer
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, VERSION_PATH
 
@@ -28,8 +29,8 @@ def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
 
-def certificates(directory):
-    """A CA and a server certificate for 127.0.0.1, in `directory`."""
+def certificates(directory, address="127.0.0.1"):
+    """A CA and a server certificate for `address`, in `directory`."""
     ca_key, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-ca")])
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-api")])
@@ -57,7 +58,7 @@ def certificates(directory):
             x509.BasicConstraints(ca=True, path_length=None),
         )
     )
-    address = x509.IPAddress(ipaddress.ip_address("127.0.0.1"))
+    address = x509.IPAddress(ipaddress.ip_address(address))
     (directory / "server.pem").write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
@@ -70,7 +71,8 @@ def certificates(directory):
 
 
 class KubernetesApi:
-    """A context manager.
+    """A context manager. It is also the kubelet of any node made with
+    `**its.kubelet`, and answers `summary` as such.
 
     lists     {a name of reading.PATHS: the objects of that list}
     answers   {path: [answer]}: given first, in order, the last one for good
@@ -83,6 +85,7 @@ class KubernetesApi:
         self.directory = directory
         self.lists = {name: [] for name in PATHS}
         self.answers = {}
+        self.summary = {"node": {"nodeName": "shop-1"}}
         self.forever = set()
         self.requests = []
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -107,7 +110,7 @@ class KubernetesApi:
 
     @property
     def url(self):
-        return f"https://127.0.0.1:{self._server.server_address[1]}"
+        return f"https://127.0.0.1:{self.port}"
 
     @property
     def server(self):
@@ -115,6 +118,20 @@ class KubernetesApi:
         return ApiServer(
             self.url, str(self.directory / "token"), str(self.directory / "ca.crt")
         )
+
+    @property
+    def port(self):
+        return self._server.server_address[1]
+
+    @property
+    def kubelet(self):
+        """What a node's object says of where its kubelet is."""
+        return {
+            "status": {
+                "addresses": [{"type": "InternalIP", "address": "127.0.0.1"}],
+                "daemonEndpoints": {"kubeletEndpoint": {"Port": self.port}},
+            }
+        }
 
     def asked(self, name):
         """The queries made to a list."""
@@ -137,6 +154,8 @@ class KubernetesApi:
             return 200, {"metadata": {"name": "kube-system", "uid": uid("cluster")}}
         if path == VERSION_PATH:
             return 200, {"gitVersion": "v1.37.4+k3s1"}
+        if path == kubelet.PATH:
+            return 200, self.summary
         for name, known in PATHS.items():
             if path == known:
                 return 200, self._page(self.lists[name], query)
@@ -145,7 +164,7 @@ class KubernetesApi:
     @staticmethod
     def _page(items, query):
         start = int(query.get("continue", 0))
-        end = start + int(query["limit"])
+        end = start + int(query.get("limit", len(items)))
         following = str(end) if end < len(items) else ""
         # Go writes an empty list as null.
         return {

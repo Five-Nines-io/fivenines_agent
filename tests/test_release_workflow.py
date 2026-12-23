@@ -1202,28 +1202,48 @@ def test_no_build_waits_for_lint_and_both_releases_do():
 
 def test_the_python_tests_on_linux_ask_for_full_coverage():
     job = _code(_job("test-linux"))
-    beside, main = [
+    beside, servers, main = [
         " ".join(c.split("\n            --junitxml")[0].replace("\\", " ").split())
         for c in job.split("poetry run pytest ")[1:]
     ]
-    # What the second process leaves out, the first one runs, and nothing else.
+    # What the last process leaves out, the two others run, and nothing else.
     assert beside == '"${scripts[@]}" -rs --no-cov'
-    assert main.startswith('tests/ "${scripts[@]/#/--ignore=}" -rs ')
+    assert servers == '"${databases[@]}" -rs --no-cov'
+    assert main.startswith(
+        'tests/ "${scripts[@]/#/--ignore=}" "${databases[@]/#/--ignore=}" -rs '
+    )
     # Job control: a background command would else ignore INT and QUIT.
-    assert '          set -m\n          read -ra scripts <<< "$SCRIPT_TESTS"\n' in job
-    listed = re.search(r"SCRIPT_TESTS: >-\n((?: {12}\S.*\n)+)", job).group(1).split()
-    assert listed and all((REPO_ROOT / name).is_file() for name in listed)
+    assert (
+        '          set -m\n          read -ra scripts <<< "$SCRIPT_TESTS"\n'
+        '          read -ra databases <<< "$DATABASE_TESTS"\n' in job
+    )
+    listed = {
+        name: re.search(name + r": >-\n((?: {12}\S.*\n)+)", job).group(1).split()
+        for name in ("SCRIPT_TESTS", "DATABASE_TESTS")
+    }
+    assert listed["SCRIPT_TESTS"]
+    assert all((REPO_ROOT / name).is_file() for name in sum(listed.values(), []))
+    # The two that need a real server get one, started before the installs.
+    assert listed["DATABASE_TESTS"] == [
+        "tests/test_mysql_integration.py",
+        "tests/test_postgresql_integration.py",
+    ]
+    start = 'run: sh ci/test-databases.sh start "$RUNNER_TEMP/databases"\n'
+    assert -1 < job.find(start) < job.find("pip install")
+    assert 'sh ci/test-databases.sh run "$RUNNER_TEMP/databases" \\\n' in job
+    assert "secrets." not in job and "docker login" not in job
     assert "--cov=fivenines_agent" in main and "--cov-fail-under=100" in main
-    for command in (beside, main):
+    for command in (beside, servers, main):
         assert not re.search(r"\s-(?:n|k|m)\b|--deselect", command)
-    # Either process failing fails the step.
+    # Any process failing fails the step.
     assert "--junitxml=test-results.xml || status=$?\n" in job
     assert 'wait "$beside" || status=1\n' in job and 'exit "$status"\n' in job
+    assert 'wait "$servers" || status=1\n' in job
     assert "continue-on-error" not in job
     # A skip leaves pytest green: every one must be known.
     assert (
-        "run: python3 ci/check-skipped-tests.py test-results.xml "
-        "test-results-scripts.xml\n" in job
+        "          python3 ci/check-skipped-tests.py\n          test-results.xml "
+        "test-results-scripts.xml test-results-databases.xml\n" in job
     )
 
 

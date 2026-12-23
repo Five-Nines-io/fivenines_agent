@@ -358,3 +358,63 @@ def event(reason, message, about="checkout-1", number=1, **changes):
         },
         changes,
     )
+
+
+# What a kubelet answers
+
+
+def used(millis, memory):
+    """The figures of a node or a container."""
+    return {
+        "cpu": {"usageNanoCores": millis * 10**6, "usageCoreNanoSeconds": 7},
+        "memory": {"workingSetBytes": memory, "usageBytes": 2 * memory},
+    }
+
+
+def disk(used_bytes, capacity):
+    return {"usedBytes": used_bytes, "capacityBytes": capacity, "availableBytes": 1}
+
+
+def pod_stats(name, *containers, claims=(), namespace="shop", **reference):
+    """`claims`: (name of a claim, its disk()) each."""
+    return {
+        "podRef": {
+            "name": name,
+            "namespace": namespace,
+            "uid": uid(f"{namespace}/{name}"),
+        }
+        | reference,
+        "containers": [
+            {"name": f"c{n}", **figures} for n, figures in enumerate(containers)
+        ],
+        # The pod's own figures hold what no container of it uses.
+        **used(9999, 9999),
+        "volume": [
+            {
+                "name": claim,
+                "pvcRef": {"name": claim, "namespace": namespace},
+                **figures,
+            }
+            for claim, figures in claims
+        ]
+        + [{"name": "settings", **disk(1, 2)}],
+    }
+
+
+def summary(*pods, **changes):
+    return {
+        "node": merged(
+            {
+                "nodeName": "shop-1",
+                "systemContainers": [{"name": PLANTED}],
+                **used(412, 3 * 2**30),
+                "fs": disk(20 * 2**30, 80 * 2**30),
+                "runtime": {
+                    "imageFs": disk(5 * 2**30, 300 * 2**30),
+                    "containerFs": disk(1, 200 * 2**30),
+                },
+            },
+            changes,
+        ),
+        "pods": list(pods),
+    }

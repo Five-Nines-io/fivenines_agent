@@ -223,12 +223,12 @@ def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
             assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
             assert reader.abandoned.is_alive()
             # Windows can wake a little before the time is up.
-            while reader.left() > 0:
-                time.sleep(0.01)
+            reader._deadline += 10
             with pytest.raises(ReadError) as raised:
                 reader.get("/version")
             assert (raised.value.error, raised.value.cause) == ("deadline", "not asked")
             abandoned = reader.abandoned
+        assert len(kubernetes.requests) == 1
     finally:
         released.set()
     abandoned.join(10)
@@ -345,6 +345,12 @@ def test_one_object_past_the_cap(kubernetes, monkeypatch):
             list(reader.objects(PODS))
     assert (raised.value.error, raised.value.cause) == ("bad_json", "too large")
     assert kubernetes.asked("pods")[-1]["limit"] == "1"
+    # Where a limit is ignored, fewer objects is not a question to ask.
+    kubernetes.requests.clear()
+    with client(kubernetes.server) as reader:
+        with pytest.raises(ReadError, match="too large"):
+            list(reader.objects(PODS, whole=True))
+    assert kubernetes.asked("pods") == [{}]
 
 
 def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):
@@ -419,9 +425,11 @@ def test_the_server_of_the_cluster_this_pod_runs_in():
     server = ApiServer.in_cluster(
         {
             "KUBERNETES_SERVICE_HOST": "192.0.2.1",
-            "KUBERNETES_SERVICE_PORT_HTTPS": "6443",
-        },
-        "/example",
+            "KUBERNETES_SERVICE_PORT": "6443",
+            # Not this one, which stays when somebody changes the two above.
+            "KUBERNETES_SERVICE_PORT_HTTPS": "443",
+            "SERVICE_ACCOUNT_DIR": "/example",
+        }
     )
     assert (server.url, server.token_file, server.ca_file) == (
         "https://192.0.2.1:6443",

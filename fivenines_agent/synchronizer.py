@@ -9,7 +9,7 @@ import ssl
 import threading
 import time
 from threading import Event, Lock, Thread
-from typing import NamedTuple
+from typing import Callable, NamedTuple, Optional
 
 import certifi
 
@@ -230,10 +230,13 @@ def _failure_class(error):
 
 class QueuedPayload(NamedTuple):
     """A serialize_payload blob and the time.monotonic() at which its tick
-    started, from which QUEUED_MS_HEADER counts."""
+    started, from which QUEUED_MS_HEADER counts. `settled`, when set, is
+    called once its send ended, answered or given up, or once the full queue
+    dropped it unsent (uptime_checks.Link)."""
 
     body: bytes
     waiting_since: float
+    settled: Optional[Callable[[], None]] = None
 
 
 # How much of an error answer's body a log line quotes (#288): its first
@@ -418,7 +421,11 @@ class Synchronizer(Thread):
     # of what the server sends, never once per config.
     _request_options_logged = ()
 
-    def __init__(self, token, queue, static_data=None, health=None):
+    # uptime_checks.Link: told whether each attempt to send to /collect got an
+    # HTTP answer. None without one (tests, a partially-constructed instance).
+    link = None
+
+    def __init__(self, token, queue, static_data=None, health=None, link=None):
         # A daemon (#284): a send stuck in a response that trickles in (the
         # socket timeout is per read) would otherwise hold the process at
         # exit, which joins every non-daemon thread without a timeout, and an
@@ -430,6 +437,7 @@ class Synchronizer(Thread):
         # agent_update.HealthRecords: told how each METRICS payload fared
         # (the `acked` record the updater judges a new version by), or None.
         self.health = health
+        self.link = link
         self._stop_event = Event()
         self.config_lock = Lock()
         # Single-flight guard: at most one get_config fetch in flight at a
@@ -591,6 +599,8 @@ class Synchronizer(Thread):
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
                 status = res.status
+                if self.link is not None and endpoint == "/collect":
+                    self.link.answered()
                 if res.status == 200:
                     body = res.read()
                 else:
@@ -639,6 +649,16 @@ class Synchronizer(Thread):
                     pass
                 else:
                     self._discard_conn()
+                if (
+                    self.link is not None
+                    and endpoint == "/collect"
+                    and status is None
+                    # A kept-alive connection the server had closed fails at
+                    # once and is rebuilt just below: no cut. One that timed
+                    # out is.
+                    and (not reused or isinstance(e, TimeoutError))
+                ):
+                    self.link.unanswered()
                 if reused and status is None:
                     # A kept-alive socket the server closed between requests
                     # fails on first reuse, before any status arrives (once
@@ -679,10 +699,14 @@ class Synchronizer(Thread):
         QueuedPayload: a tick the agent loop queued, sent with the time
         since that tick started (QUEUED_MS_HEADER).
         """
-        waiting_since = None
+        waiting_since = settled = None
         if isinstance(data, QueuedPayload):
-            data, waiting_since = data.body, data.waiting_since
-        response = self._post("/collect", data, waiting_since=waiting_since)
+            data, waiting_since, settled = data
+        try:
+            response = self._post("/collect", data, waiting_since=waiting_since)
+        finally:
+            if settled is not None:
+                settled()
         if response is None:
             if waiting_since is not None:
                 self._record_send(getattr(self._conn_local, "failure", SEND_NETWORK))
