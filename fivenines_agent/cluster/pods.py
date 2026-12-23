@@ -314,6 +314,13 @@ def _looping(containers, pod_ready, now):
     return min(recent, key=lambda container: container.ready, default=None)
 
 
+def crashed_lately(item, now):
+    """Whether a container keeps ending, though the pod can read ready until
+    the next time."""
+    containers = _containers(obj(item.get("spec")), obj(item.get("status")))
+    return _looping(containers, None, now) is not None
+
+
 def _memory_limit(spec, name):
     for container in objects(spec.get("containers")) + objects(
         spec.get("initContainers")

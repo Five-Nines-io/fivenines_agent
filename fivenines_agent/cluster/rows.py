@@ -364,7 +364,7 @@ def warning(item):
         item.get("lastTimestamp"),
         item.get("eventTime"),
     )
-    at = next(filter(None, map(values.seconds, times)), 0)
+    at = next(filter(None, map(values.instant, times)), 0)
     times_seen = values.count(series.get("count")) or values.count(item.get("count"))
     text = item.get("message")
     return (
@@ -385,5 +385,5 @@ def warning_row(event):
         "reason": reason,
         "message": warning_message(reason, text),
         "count": values.count(times_seen),
-        "last_at": values.moment(at or None),
+        "last_at": values.moment(int(at) or None),
     }

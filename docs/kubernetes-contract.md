@@ -196,7 +196,8 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. The agent removes user names, passwords and queries from their URLs, what follows `password=` or the
   like, and long tokens, before it cuts them.
-- `images` are cleaned the same way: a workload can be created with a URL as its image, password included.
+- `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
+  (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs.
 
 ## 4. The rows
 

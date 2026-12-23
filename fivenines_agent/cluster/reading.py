@@ -3,8 +3,9 @@
     reader = Reader(ApiServer.in_cluster(), own_node)
     reader.read(time.monotonic() + 45)
 
-Pages become rows as they come, and a list never holds more than about twice
-its cap, so memory follows what is sent and not what the cluster holds.
+Objects become rows as they come, and a list never holds more than about twice
+its cap, so memory follows what is sent and not what the cluster holds. Only
+the warnings keep a short entry for each (object, reason), to add them up.
 """
 
 import os
@@ -14,6 +15,7 @@ import traceback
 from fivenines_agent.cluster import pods, rows, values
 from fivenines_agent.cluster.api import (
     METADATA_ONLY,
+    PAGE_LIMIT,
     ApiClient,
     ApiServer,
     ReadError,
@@ -188,7 +190,9 @@ class _Pass:
         # The ReplicaSets and Jobs that own a listed pod, and what owns them:
         # {uid: a pod's owner}
         self._wanted = set()
-        self._owners = {}
+        self._owners = {"ReplicaSet": {}, "Job": {}}
+        # {uid of a pod: since when it loops}, of those between two crashes.
+        self._between = {}
         # {uid of a CronJob: its last_run}
         self._runs = {}
 
@@ -247,12 +251,12 @@ class _Pass:
 
     def _read(self, name, take, params=None):
         """Read the list `name` whole into its section, or make it an error;
-        whether it was read. take(pages, kept) turns the pages into rows."""
+        whether it was read. take(items, kept) turns the objects into rows."""
         accept = {"accept": METADATA_ONLY} if name == "replicasets" else {}
         for last in (False, True):
             kept = _Kept(CAPS.get(name, 1))
             try:
-                take(self._api.pages(PATHS[name], params, **accept), kept)
+                take(self._api.objects(PATHS[name], params, **accept), kept)
                 self._sections[name] = _read_section(name, kept)
                 self._reader.note(name)
                 return True
@@ -270,75 +274,77 @@ class _Pass:
 
     @staticmethod
     def _plain(row):
-        def take(pages, kept):
-            for items in pages:
-                for item in items:
-                    kept.add(row(item))
+        def take(items, kept):
+            for item in items:
+                kept.add(row(item))
 
         return take
 
-    def _nodes(self, pages, kept):
-        for items in pages:
-            for item in items:
-                row = rows.node(item)
-                kept.add(
-                    row,
-                    row["name"] != self._reader.own_node,
-                    row["created_at"] or "9999",
-                )
+    def _nodes(self, items, kept):
+        for item in items:
+            row = rows.node(item)
+            kept.add(
+                row,
+                row["name"] != self._reader.own_node,
+                row["created_at"] or "9999",
+            )
 
-    def _pods(self, pages, kept):
+    def _pods(self, items, kept):
         now = _now()
         mounts = {}
-        for items in pages:
-            for item in items:
-                if pods.is_listed(item, now):
-                    row = pods.pod(item, now, self._reader.loops)
-                    kept.add_problems_first(row, is_problem("pods", row))
-                namespace = values.string(obj(item.get("metadata")).get("namespace"))
-                for claim, node in pods.claims(item):
-                    mounts.setdefault((namespace, claim), node)
+        for item in items:
+            if pods.is_listed(item, now):
+                row = pods.pod(item, now, self._reader.loops)
+                kept.add_problems_first(row, is_problem("pods", row))
+                since = self._reader.loops.get(row["uid"])
+                if since and pods.crashed_lately(item, now):
+                    self._between[row["uid"]] = since
+            namespace = values.string(obj(item.get("metadata")).get("namespace"))
+            for claim, node in pods.claims(item):
+                mounts.setdefault((namespace, claim), node)
         self._mounts = mounts
 
     def _finish_pods(self):
         """Name each pod's workload, and remember since when pods loop."""
-        loops = {}
+        loops = self._between
         for row in self._sections["pods"]["items"]:
             owner = row["owner"]
             if isinstance(owner, pods.Via):
                 gone = {"kind": owner.kind, "name": None, "uid": owner.uid}
-                row["owner"] = self._owners.get(owner.uid, gone)
+                row["owner"] = self._owners[owner.kind].get(owner.uid, gone)
             if row["problem"] and row["problem"]["code"] == "crash_loop":
                 loops[row["uid"]] = row["problem"]["since"]
         self._reader.loops = loops
 
-    def _replicasets(self, pages, _kept):
-        for items in pages:
-            for item in items:
-                self._note_owner("ReplicaSet", item, rows.identity(item))
+    def _replicasets(self, items, _kept):
+        self._owners["ReplicaSet"].clear()
+        for item in items:
+            self._note_owner("ReplicaSet", item, rows.identity(item))
 
     def _note_owner(self, kind, item, keys):
         """Whose pods `item`'s are: its own controller's, or its own."""
         if keys["uid"] in self._wanted:
             own = {"kind": kind, "name": keys["name"], "uid": keys["uid"]}
             above = rows.controller(item)
-            self._owners[keys["uid"]] = own if above is None else rows.owner(above)
+            owner = own if above is None else rows.owner(above)
+            self._owners[kind][keys["uid"]] = owner
 
-    def _jobs(self, pages, kept):
+    def _jobs(self, items, kept):
         self._runs.clear()
-        for items in pages:
-            for item in items:
-                row = rows.job(item)
-                self._note_owner("Job", item, row)
-                above = rows.controller(item)
-                if above is not None and rows.is_kind(above, "batch", "CronJob"):
-                    self._note_run(values.uuid(above.get("uid")), row)
-                else:
-                    at = values.seconds(row["finished_at"] or row["started_at"])
-                    done = row["state"] == "complete"
-                    kept.add_problems_first(
-                        row, is_problem("jobs", row), done, -(at or 0)
-                    )
+        self._owners["Job"].clear()
+        for item in items:
+            row = rows.job(item)
+            self._note_owner("Job", item, row)
+            above = rows.controller(item)
+            cronjob = None
+            if above is not None and rows.is_kind(above, "batch", "CronJob"):
+                cronjob = values.uuid(above.get("uid"))
+            if cronjob:
+                self._note_run(cronjob, row)
+            else:
+                at = values.seconds(row["finished_at"] or row["started_at"])
+                done = row["state"] == "complete"
+                kept.add_problems_first(row, is_problem("jobs", row), done, -(at or 0))
 
     def _note_run(self, cronjob, row):
         """Keep the run of a CronJob that finished last."""
@@ -348,20 +354,20 @@ class _Pass:
         ):
             self._runs[cronjob] = rows.last_run(row)
 
-    def _warnings(self, pages, kept):
+    def _warnings(self, items, kept):
         """One row per object and reason; its text is the newest event's."""
         groups = {}
-        for items in pages:
-            for item in items:
-                event = rows.warning(item)
-                if event is None:
-                    continue
-                key, at, count, text = event
-                group = groups.setdefault(key, [at, 0, text])
-                if at >= group[0]:
-                    group[0], group[2] = at, text
-                group[1] += count
-            _drop_old_texts(groups)
+        for number, item in enumerate(items, 1):
+            if number % PAGE_LIMIT == 0:
+                _drop_old_texts(groups)
+            event = rows.warning(item)
+            if event is None:
+                continue
+            key, at, count, text = event
+            group = groups.setdefault(key, [at, 0, text])
+            if at >= group[0]:
+                group[0], group[2] = at, text
+            group[1] += count
         for key, (at, count, text) in groups.items():
             kept.add((key, at, count, text), -at)
         # The texts are read last, for the few that leave.

@@ -117,6 +117,14 @@ class ApiServer:
         return raw.decode("ascii")
 
 
+class _Session(requests.Session):
+    """Without redirects: requests reads the whole body of one, without a
+    limit, even when told not to follow it."""
+
+    def get_redirect_target(self, resp):
+        return None
+
+
 class ApiClient:
     """The calls of one read of the cluster, all of them over by `deadline`,
     on time.monotonic()."""
@@ -124,7 +132,7 @@ class ApiClient:
     def __init__(self, server, deadline):
         self._server = server
         self._deadline = deadline
-        self._session = requests.Session()
+        self._session = _Session()
         self._session.trust_env = False
         self._session.verify = server.ca_file
         self._session.headers["User-Agent"] = f"fivenines-kubernetes-agent/{VERSION}"
@@ -177,8 +185,9 @@ class ApiClient:
         self._first_error = self._first_error or error.error
         raise error
 
-    def pages(self, path, params=None, accept=JSON):
-        """The objects of the list at `path`, one page at a time."""
+    def objects(self, path, params=None, accept=JSON):
+        """The objects of the list at `path`, one by one. A page is asked for
+        once the one before it is used up and forgotten."""
         params = {**(params or {}), "limit": PAGE_LIMIT}
         while True:
             page = self.get(path, params, accept)
@@ -190,9 +199,15 @@ class ApiClient:
             ):
                 raise ReadError("bad_json", "not a list")
             following = obj(page.get("metadata")).get("continue")
-            # Released before the next page is asked for.
+            if not isinstance(following, (str, type(None))):
+                # Not to be taken for the end of the list.
+                raise ReadError("bad_json", "not a list")
             del page
-            yield items
+            items.reverse()
+            while items:
+                if self.left() <= 0:
+                    raise ReadError("deadline", "cut")
+                yield items.pop()
             if not following:
                 return
             params["continue"] = following

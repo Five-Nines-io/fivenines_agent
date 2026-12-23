@@ -119,6 +119,12 @@ def seconds(value):
     return moment if moment > 0 else None
 
 
+def instant(value):
+    """seconds(), with the fraction an event can have."""
+    at = seconds(value)
+    return at and at + float(_TIME_RE.fullmatch(value)[2] or 0)
+
+
 def moment(at):
     """Seconds since 1970 as the contract writes a time."""
     if at is None:

@@ -1,8 +1,10 @@
 """fivenines_agent/cluster/api.py against a real HTTPS server."""
 
+import gc
 import json
 import threading
 import time
+import weakref
 
 import pytest
 import requests
@@ -185,9 +187,11 @@ def test_an_answer_that_stops_in_the_middle_is_a_timeout():
     assert api._error_of(cut) == "timeout"
 
 
-def trickle(released):
+def trickle(released, status=200, **headers):
     def answer(handler):
-        handler.send_response(200)
+        handler.send_response(status)
+        for name, value in headers.items():
+            handler.send_header(name, value)
         handler.send_header("Content-Length", "100000")
         handler.end_headers()
         while not released.wait(0.05):
@@ -219,6 +223,15 @@ def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
     assert not abandoned.is_alive()
 
 
+def test_the_body_of_a_redirect_is_not_read(kubernetes):
+    released = threading.Event()
+    kubernetes.fail(PODS, trickle(released, 302, Location="/version"))
+    try:
+        assert failure(kubernetes.server, budget=3)[:2] == ("http_error", "HTTP 302")
+    finally:
+        released.set()
+
+
 def test_the_budget_ends_while_the_body_is_read(kubernetes, monkeypatch):
     def late(_response, _cap, _left):
         reader._deadline = 0
@@ -245,8 +258,8 @@ def test_a_list_is_read_page_by_page(kubernetes, monkeypatch):
     monkeypatch.setattr(api, "PAGE_LIMIT", 2)
     kubernetes.lists["pods"] = [{"n": n} for n in range(5)]
     with client(kubernetes.server) as reader:
-        pages = list(reader.pages(PODS, {"fieldSelector": "a=b"}, "application/x"))
-    assert pages == [[{"n": 0}, {"n": 1}], [{"n": 2}, {"n": 3}], [{"n": 4}]]
+        found = list(reader.objects(PODS, {"fieldSelector": "a=b"}, "application/x"))
+    assert found == [{"n": n} for n in range(5)]
     assert kubernetes.asked("pods") == [
         {"fieldSelector": "a=b", "limit": "2"},
         {"fieldSelector": "a=b", "limit": "2", "continue": "2"},
@@ -255,17 +268,64 @@ def test_a_list_is_read_page_by_page(kubernetes, monkeypatch):
     assert {h["Accept"] for *_rest, h in kubernetes.requests} == {"application/x"}
 
 
-def test_an_empty_list_is_one_empty_page(kubernetes):
+def test_an_empty_list_has_no_object(kubernetes):
     with client(kubernetes.server) as reader:
-        assert list(reader.pages(PODS)) == [[]]
+        assert list(reader.objects(PODS)) == []
 
 
-@pytest.mark.parametrize("body", [{}, {"items": {}}, {"items": [1]}], ids=repr)
+class Watched(dict):
+    """A dict that a WeakSet can hold."""
+
+    __hash__ = object.__hash__
+
+
+def test_a_page_is_forgotten_before_the_next_is_asked_for(kubernetes, monkeypatch):
+    held = weakref.WeakSet()
+    seen = []
+
+    def get(self, _path, params, _accept):
+        gc.collect()
+        seen.append(len(held))
+        page = [Watched(n=n) for n in range(3)]
+        held.update(page)
+        following = "more" if "continue" not in params else ""
+        return {"metadata": {"continue": following}, "items": page}
+
+    monkeypatch.setattr(ApiClient, "get", get)
+    with client(kubernetes.server) as reader:
+        for item in reader.objects(PODS):
+            assert item["n"] in range(3)
+    # The last one, still in the hands of whoever reads.
+    assert seen == [0, 1]
+
+
+def test_the_budget_ends_between_two_objects(kubernetes):
+    kubernetes.lists["pods"] = [{"n": n} for n in range(3)]
+    with client(kubernetes.server) as reader:
+        found = reader.objects(PODS)
+        assert next(found) == {"n": 0}
+        reader._deadline = 0
+        with pytest.raises(ReadError) as raised:
+            next(found)
+    assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"items": {}},
+        {"items": [1]},
+        {"items": [{}], "metadata": {"continue": False}},
+        {"items": [{}], "metadata": {"continue": 0}},
+    ],
+    ids=repr,
+)
 def test_an_answer_that_is_not_a_list(kubernetes, body):
     kubernetes.fail(PODS, (200, body))
     with client(kubernetes.server) as reader:
         with pytest.raises(ReadError) as raised:
-            list(reader.pages(PODS))
+            list(reader.objects(PODS))
     assert raised.value.error == "bad_json"
 
 
