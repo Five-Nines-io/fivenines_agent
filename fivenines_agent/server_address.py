@@ -73,6 +73,11 @@ _SCHEME = re.compile(r"(?i)([a-z][a-z0-9+.-]*)://")
 _NUMBER = re.compile(r"[0-9]+|0[xX][0-9a-fA-F]*")
 # The longest API_URL read; a DNS name has at most 253 characters.
 MAX_ADDRESS_CHARS = 300
+# A refused API_URL that is only scheme, host and port: the one kind shown.
+_SHOWN = re.compile(
+    rf"(?i:https?://)?{_LABEL.pattern}(?:\.{_LABEL.pattern})*(?::[0-9]{{1,5}})?/?"
+)
+MAX_SHOWN_CHARS = 253
 
 
 def _ip(host):
@@ -83,8 +88,11 @@ def _ip(host):
 
 
 def _refuse(value, why):
-    # Never quoted with an `@` in it: what stands before one is a credential.
-    shown = "" if "@" in value else f" '{log_safe(value[:MAX_ADDRESS_CHARS])}'"
+    # This line goes to the log. Anything beside a scheme, a host and a port (a
+    # path, a query, a user name, a word for a port) can be a secret: the value
+    # is then left out whole.
+    plain = len(value) <= MAX_SHOWN_CHARS and _SHOWN.fullmatch(value)
+    shown = f" '{log_safe(value)}'" if plain else ""
     raise SettingError(f"API_URL{shown} {why}; {EXPECTED}")
 
 

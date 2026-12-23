@@ -1,0 +1,592 @@
+[
+  {
+    "name": "environment variable in a pod",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/env",
+    "value": [
+      {
+        "name": "DATABASE_PASSWORD",
+        "value": "planted-value-7f3a"
+      }
+    ],
+    "refused_at": "/pods/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "argument in a pod",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/args",
+    "value": [
+      "--token",
+      "planted-value-7f3a"
+    ],
+    "refused_at": "/pods/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "argument in a deployment",
+    "base": "push/healthy.json",
+    "at": "/deployments/items/0/command",
+    "value": [
+      "serve",
+      "planted-value-7f3a"
+    ],
+    "refused_at": "/deployments/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "annotation on a pod",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/annotations",
+    "value": {
+      "example.com/note": "planted-value-7f3a"
+    },
+    "refused_at": "/pods/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "annotation on a node",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/annotations",
+    "value": {
+      "example.com/note": "planted-value-7f3a"
+    },
+    "refused_at": "/nodes/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "label on a pod",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/labels",
+    "value": {
+      "customer": "planted-value-7f3a"
+    },
+    "refused_at": "/pods/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "label on a claim",
+    "base": "push/healthy.json",
+    "at": "/volumes/items/0/labels",
+    "value": {
+      "customer": "planted-value-7f3a"
+    },
+    "refused_at": "/volumes/items/0",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "termination message in a problem",
+    "base": "push/problem_crash_loop.json",
+    "at": "/pods/items/0/problem/termination_message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "termination message in the problem's own text",
+    "base": "push/problem_crash_loop.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "the container runtime's text in a config problem",
+    "base": "push/problem_config.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "CreateContainerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "an expanded environment variable in a config problem",
+    "base": "push/problem_config.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "unable to provision SubPath `../planted-value-7f3a`: must not contain '..'",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "pattern"
+  },
+  {
+    "name": "text of an image problem whose reason is not listed",
+    "base": "push/problem_image.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "CreateContainerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "text of an unplaced pod whose reason is not listed",
+    "base": "push/problem_unplaced.json",
+    "at": "/pods/items/0/problem/reason",
+    "value": "SchedulerError",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a paused StatefulSet",
+    "base": "push/healthy.json",
+    "at": "/statefulsets/items/0/paused",
+    "value": true,
+    "refused_at": "/statefulsets/items/0/paused",
+    "keyword": "const"
+  },
+  {
+    "name": "a text in a oom problem",
+    "base": "push/problem_oom.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a text in a stuck_deleting problem",
+    "base": "push/problem_stuck_deleting.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a text in a not_ready problem",
+    "base": "push/problem_not_ready.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "type"
+  },
+  {
+    "name": "a paused DaemonSet",
+    "base": "push/healthy.json",
+    "at": "/daemonsets/items/0/paused",
+    "value": true,
+    "refused_at": "/daemonsets/items/0/paused",
+    "keyword": "const"
+  },
+  {
+    "name": "an API that answers and an error",
+    "base": "push/healthy.json",
+    "at": "/cluster/api/error",
+    "value": "timeout",
+    "refused_at": "/cluster/api/error",
+    "keyword": "type"
+  },
+  {
+    "name": "an API that does not answer and no error",
+    "base": "push/api_down.json",
+    "at": "/cluster/api/error",
+    "value": null,
+    "refused_at": "/cluster/api/error",
+    "keyword": "type"
+  },
+  {
+    "name": "an API that refuses for another reason",
+    "base": "push/api_down.json",
+    "at": "/cluster/api/status",
+    "value": "refused",
+    "refused_at": "/cluster/api/error",
+    "keyword": "const"
+  },
+  {
+    "name": "figures read from nowhere",
+    "base": "push/dead_node.json",
+    "at": "/nodes/items/1/usage/cpu_millis",
+    "value": 1,
+    "refused_at": "/nodes/items/1/usage/cpu_millis",
+    "keyword": "type"
+  },
+  {
+    "name": "a kubelet that was read and an error",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/usage/error",
+    "value": "timeout",
+    "refused_at": "/nodes/items/0/usage/error",
+    "keyword": "type"
+  },
+  {
+    "name": "no usage of a node and no error",
+    "base": "push/dead_node.json",
+    "at": "/nodes/items/1/usage/error",
+    "value": null,
+    "refused_at": "/nodes/items/1/usage/error",
+    "keyword": "type"
+  },
+  {
+    "name": "a host name as an address",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/internal_ip",
+    "value": "shop-1.example.com",
+    "refused_at": "/nodes/items/0/internal_ip",
+    "keyword": "not"
+  },
+  {
+    "name": "a uid that is not a UUID",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/uid",
+    "value": "abababababababababababababababababab",
+    "refused_at": "/pods/items/0/uid",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a creation time without its zone",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/created_at",
+    "value": "2026-12-19T14:20:55",
+    "refused_at": "/pods/items/0/created_at",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a control character in a name",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/name",
+    "value": "check\tout",
+    "refused_at": "/pods/items/0/name",
+    "keyword": "not"
+  },
+  {
+    "name": "a count past 2^31 - 1",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/restarts",
+    "value": 2147483648,
+    "refused_at": "/pods/items/0/restarts",
+    "keyword": "maximum"
+  },
+  {
+    "name": "a CPU figure past 2^31 - 1",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/requests/cpu_millis",
+    "value": 2147483648,
+    "refused_at": "/pods/items/0/requests/cpu_millis",
+    "keyword": "maximum"
+  },
+  {
+    "name": "termination message of an out of memory kill",
+    "base": "push/problem_oom.json",
+    "at": "/pods/items/0/last_oom/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/pods/items/0/last_oom",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "text of a warning whose reason is not listed",
+    "base": "push/problem_crash_loop.json",
+    "at": "/warnings/items/0/message",
+    "value": "planted-value-7f3a",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "type"
+  },
+  {
+    "name": "text of a Failed warning that is not a failed pull",
+    "base": "push/problem_image.json",
+    "at": "/warnings/items/0/message",
+    "value": "Error: failed to start container \"storefront\": exec: \"--token=planted-value-7f3a\": executable file not found",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "pattern"
+  },
+  {
+    "name": "the text of a failed mount with its arguments",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "MountVolume.SetUp failed for volume \"media\" : mount failed: exit status 32 Mounting arguments: -t cifs -o password=planted-value-7f3a //192.0.2.40/media /mnt",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
+    "name": "the text of a failed mount with its command",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "MountVolume.SetUp failed for volume \"media\" : mount failed: exit status 32 Mounting command: mount",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
+    "name": "the text of a failed mount with its arguments, unmounting",
+    "base": "push/problem_unplaced.json",
+    "at": "/warnings/items/0/message",
+    "value": "unmount failed: exit status 32 Unmounting arguments: /mnt/planted-value-7f3a",
+    "refused_at": "/warnings/items/0/message",
+    "keyword": "not"
+  },
+  {
+    "name": "the rest of a node's providerID",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/provider",
+    "value": "aws:///eu-west-1a/i-0123456789abcdef0",
+    "refused_at": "/nodes/items/0/provider",
+    "keyword": "not"
+  },
+  {
+    "name": "unknown field in the envelope",
+    "base": "push/healthy.json",
+    "at": "/configmaps",
+    "value": [],
+    "refused_at": "",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "unknown field in a section",
+    "base": "push/healthy.json",
+    "at": "/nodes/next",
+    "value": "x",
+    "refused_at": "/nodes",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "problems_complete in another section",
+    "base": "push/healthy.json",
+    "at": "/nodes/problems_complete",
+    "value": true,
+    "refused_at": "/nodes",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "another version",
+    "base": "push/healthy.json",
+    "at": "/contract",
+    "value": 2,
+    "refused_at": "/contract",
+    "keyword": "const"
+  },
+  {
+    "name": "no run",
+    "base": "push/healthy.json",
+    "at": "/agent/run_id",
+    "remove": true,
+    "refused_at": "/agent",
+    "keyword": "required"
+  },
+  {
+    "name": "a sequence number of 0",
+    "base": "push/healthy.json",
+    "at": "/agent/seq",
+    "value": 0,
+    "refused_at": "/agent/seq",
+    "keyword": "minimum"
+  },
+  {
+    "name": "rows in a failed section",
+    "base": "push/refused_kind.json",
+    "at": "/pods/items",
+    "value": [],
+    "refused_at": "/pods/items",
+    "keyword": "type"
+  },
+  {
+    "name": "a failed section without its reason",
+    "base": "push/refused_kind.json",
+    "at": "/pods/error",
+    "value": null,
+    "refused_at": "/pods/error",
+    "keyword": "type"
+  },
+  {
+    "name": "an error in a section read whole",
+    "base": "push/healthy.json",
+    "at": "/pods/error",
+    "value": "timeout",
+    "refused_at": "/pods/error",
+    "keyword": "type"
+  },
+  {
+    "name": "an error outside the list",
+    "base": "push/refused_kind.json",
+    "at": "/pods/error",
+    "value": "broken",
+    "refused_at": "/pods/error",
+    "keyword": "enum"
+  },
+  {
+    "name": "null rows in a section read whole",
+    "base": "push/healthy.json",
+    "at": "/deployments/items",
+    "value": null,
+    "refused_at": "/deployments/items",
+    "keyword": "type"
+  },
+  {
+    "name": "a cut section without its total",
+    "base": "push/truncated.json",
+    "at": "/pods/total",
+    "value": null,
+    "refused_at": "/pods/total",
+    "keyword": "type"
+  },
+  {
+    "name": "a pod that succeeded",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/phase",
+    "value": "Succeeded",
+    "refused_at": "/pods/items/0/phase",
+    "keyword": "enum"
+  },
+  {
+    "name": "a problem code outside the list",
+    "base": "push/problem_oom.json",
+    "at": "/pods/items/0/problem/code",
+    "value": "evicted",
+    "refused_at": "/pods/items/0/problem/code",
+    "keyword": "enum"
+  },
+  {
+    "name": "a counter left out",
+    "base": "push/healthy.json",
+    "at": "/deployments/items/0/available",
+    "remove": true,
+    "refused_at": "/deployments/items/0",
+    "keyword": "required"
+  },
+  {
+    "name": "a counter below 0",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/restarts",
+    "value": -1,
+    "refused_at": "/pods/items/0/restarts",
+    "keyword": "minimum"
+  },
+  {
+    "name": "a size past 2^63 - 1",
+    "base": "push/healthy.json",
+    "at": "/volumes/items/0/requested_bytes",
+    "value": 9223372036854775808,
+    "refused_at": "/volumes/items/0/requested_bytes",
+    "keyword": "maximum"
+  },
+  {
+    "name": "a quantity left as text",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/requests/cpu_millis",
+    "value": "100m",
+    "refused_at": "/pods/items/0/requests/cpu_millis",
+    "keyword": "type"
+  },
+  {
+    "name": "a digest set to null",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/machine_digest",
+    "value": null,
+    "refused_at": "/nodes/items/0/machine_digest",
+    "keyword": "type"
+  },
+  {
+    "name": "a raw machine id",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/machine_digest",
+    "value": "0123456789abcdef0123456789abcdef",
+    "refused_at": "/nodes/items/0/machine_digest",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a time without its zone",
+    "base": "push/healthy.json",
+    "at": "/nodes/read_at",
+    "value": "2026-12-23T10:00:02",
+    "refused_at": "/nodes/read_at",
+    "keyword": "pattern"
+  },
+  {
+    "name": "a line break in a text",
+    "base": "push/problem_unplaced.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "first\nsecond",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "not"
+  },
+  {
+    "name": "a text of 301 characters",
+    "base": "push/problem_unplaced.json",
+    "at": "/pods/items/0/problem/message",
+    "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "refused_at": "/pods/items/0/problem/message",
+    "keyword": "maxLength"
+  },
+  {
+    "name": "a name of 256 characters",
+    "base": "push/healthy.json",
+    "at": "/pods/items/0/name",
+    "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "refused_at": "/pods/items/0/name",
+    "keyword": "maxLength"
+  },
+  {
+    "name": "six images",
+    "base": "push/healthy.json",
+    "at": "/deployments/items/0/images",
+    "value": [
+      "registry.example.com/a:0",
+      "registry.example.com/a:1",
+      "registry.example.com/a:2",
+      "registry.example.com/a:3",
+      "registry.example.com/a:4",
+      "registry.example.com/a:5"
+    ],
+    "refused_at": "/deployments/items/0/images",
+    "keyword": "maxItems"
+  },
+  {
+    "name": "a stuck rollout on a StatefulSet",
+    "base": "push/healthy.json",
+    "at": "/statefulsets/items/0/rollout",
+    "value": "stuck",
+    "refused_at": "/statefulsets/items/0/rollout",
+    "keyword": "enum"
+  },
+  {
+    "name": "a role outside the list",
+    "base": "push/healthy.json",
+    "at": "/nodes/items/0/roles",
+    "value": [
+      "gpu"
+    ],
+    "refused_at": "/nodes/items/0/roles/0",
+    "keyword": "enum"
+  },
+  {
+    "name": "disks from the metrics API",
+    "base": "push/metrics_api.json",
+    "at": "/nodes/items/0/usage/disk_used_bytes",
+    "value": 1,
+    "refused_at": "/nodes/items/0/usage/disk_used_bytes",
+    "keyword": "type"
+  },
+  {
+    "name": "no usage and no reason",
+    "base": "push/k3s_one_node.json",
+    "at": "/volumes/items/1/usage_missing",
+    "value": null,
+    "refused_at": "/volumes/items/1/usage_missing",
+    "keyword": "type"
+  },
+  {
+    "name": "enroll without nodes",
+    "base": "enroll/with_key.json",
+    "at": "/nodes",
+    "value": [],
+    "refused_at": "/nodes",
+    "keyword": "minItems"
+  },
+  {
+    "name": "enroll with another reason",
+    "base": "enroll/with_key.json",
+    "at": "/reason",
+    "value": "again",
+    "refused_at": "/reason",
+    "keyword": "const"
+  },
+  {
+    "name": "the credential in the body",
+    "base": "enroll/with_key.json",
+    "at": "/key",
+    "value": "planted-value-7f3a",
+    "refused_at": "",
+    "keyword": "additionalProperties"
+  },
+  {
+    "name": "label on an enrolled node",
+    "base": "enroll/with_key.json",
+    "at": "/nodes/0/labels",
+    "value": {
+      "customer": "planted-value-7f3a"
+    },
+    "refused_at": "/nodes/0",
+    "keyword": "additionalProperties"
+  }
+]

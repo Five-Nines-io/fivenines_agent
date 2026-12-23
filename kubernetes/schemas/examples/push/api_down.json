@@ -1,0 +1,85 @@
+{
+  "contract": 1,
+  "sent_at": "2026-12-23T10:00:04Z",
+  "agent": {
+    "version": "1.25.0",
+    "chart_version": "1.0.0",
+    "run_id": "abd4fd28-6605-5d3c-b787-c1d130628dae",
+    "seq": 1874,
+    "node": "shop-1"
+  },
+  "cluster": {
+    "uid": "bd460f79-2c89-52a5-bd2c-7a2e19412317",
+    "git_version": null,
+    "api_cert_not_after": null,
+    "api": {
+      "status": "unreachable",
+      "error": "unreachable"
+    }
+  },
+  "nodes": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "deployments": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "statefulsets": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "daemonsets": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "cronjobs": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "jobs": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "problems_complete": null,
+    "items": null
+  },
+  "pods": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "problems_complete": null,
+    "items": null
+  },
+  "volumes": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  },
+  "warnings": {
+    "status": "error",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": null,
+    "error": "unreachable",
+    "items": null
+  }
+}
