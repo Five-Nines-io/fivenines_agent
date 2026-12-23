@@ -19,6 +19,7 @@ import os
 import re
 import ssl
 import time
+import traceback
 
 import requests
 import urllib3
@@ -33,6 +34,8 @@ SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # API server ignore the limit and answer everything at once.
 PAGE_LIMIT = 250
 
+USER_AGENT = f"fivenines-kubernetes-agent/{VERSION}"
+
 JSON = "application/json"
 METADATA_ONLY = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 
@@ -46,7 +49,7 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 15
 
 _TOKEN_RE = re.compile(rb"[A-Za-z0-9._~+/=-]+")
-_ERROR_OF_STATUS = {
+ERROR_OF_STATUS = {
     401: "forbidden",
     403: "forbidden",
     404: "not_found",
@@ -65,6 +68,14 @@ class ReadError(Exception):
         super().__init__(f"{error} ({cause})")
         self.error = error
         self.cause = cause
+
+
+def defect(exception):
+    """The ReadError of a defect of ours: its type and its line. Never its text,
+    which can quote what the cluster sent."""
+    last = traceback.extract_tb(exception.__traceback__)[-1]
+    where = f"{os.path.basename(last.filename)}:{last.lineno}"
+    return ReadError("bad_json", f"{type(exception).__name__} at {where}")
 
 
 class _TooLarge(ReadError):
@@ -97,12 +108,14 @@ class ApiServer:
         self.ca_file = ca_file
 
     @classmethod
-    def in_cluster(cls, environ=os.environ, directory=SERVICE_ACCOUNT):
-        """The API server of the cluster this pod runs in; None elsewhere."""
+    def in_cluster(cls, environ=os.environ):
+        """The API server of the cluster this pod runs in, None elsewhere: the
+        one of settings.py, from the same variables."""
         host = environ.get("KUBERNETES_SERVICE_HOST")
         if not host:
             return None
-        port = environ.get("KUBERNETES_SERVICE_PORT_HTTPS") or "443"
+        port = environ.get("KUBERNETES_SERVICE_PORT") or "443"
+        directory = environ.get("SERVICE_ACCOUNT_DIR") or SERVICE_ACCOUNT
         try:
             if ipaddress.ip_address(host).version == 6:
                 host = f"[{host}]"
@@ -141,7 +154,7 @@ class ApiClient:
         self._session = _Session()
         self._session.trust_env = False
         self._session.verify = server.ca_file
-        self._session.headers["User-Agent"] = f"fivenines-kubernetes-agent/{VERSION}"
+        self._session.headers["User-Agent"] = USER_AGENT
         self._first_error = None
         self._answered = False
         self._refused = False
@@ -175,7 +188,9 @@ class ApiClient:
     def get(self, path, params=None, accept=JSON):
         """The JSON object at `path`. ReadError when there is none."""
         left = self.left()
-        if left <= 0:
+        # A wait can end a little before its time: the clock alone would let
+        # another call begin behind the one that is stuck.
+        if left <= 0 or self.abandoned is not None:
             raise ReadError("deadline", "not asked")
         found = None
         try:
@@ -199,20 +214,22 @@ class ApiClient:
             # Its traceback holds this frame.
             del error
 
-    def objects(self, path, params=None, accept=JSON):
+    def objects(self, path, params=None, accept=JSON, whole=False):
         """The objects of the list at `path`, one by one. A page is asked for
-        once the one before it is used up and forgotten."""
-        params = {**(params or {}), "limit": PAGE_LIMIT}
+        once the one before it is used up and forgotten. `whole` asks for the
+        list in one page, where a limit would be ignored."""
+        params = {**(params or {}), **({} if whole else {"limit": PAGE_LIMIT})}
         while True:
             try:
                 page = self.get(path, params, accept)
             except _TooLarge:
-                if params["limit"] == 1:
+                if whole or params["limit"] == 1:
                     raise
                 # The same place in the list, fewer objects.
                 params["limit"] //= 2
                 continue
-            params["limit"] = min(PAGE_LIMIT, params["limit"] * 5 // 4 + 1)
+            if not whole:
+                params["limit"] = min(PAGE_LIMIT, params["limit"] * 5 // 4 + 1)
             # Go writes an empty list as null.
             items = page.get("items") if "items" in page else False
             items = [] if items is None else items
@@ -262,7 +279,7 @@ class ApiClient:
             if status != 200:
                 response.close()
                 raise ReadError(
-                    _ERROR_OF_STATUS.get(status, "http_error"), f"HTTP {status}"
+                    ERROR_OF_STATUS.get(status, "http_error"), f"HTTP {status}"
                 )
             body = json.loads(read_capped_body(response, BODY_MAX, self.left()))
         except BodyOverBudget:

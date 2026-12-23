@@ -224,8 +224,19 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 `usage.source` is `kubelet`, `metrics_api` or null (neither could be read: every figure is null). From `metrics_api` the four disk
 figures are null. `error`, a word of 3.2, says why the kubelet was not used; null when it was.
 
-The agent checks a kubelet's certificate against the cluster's CA before it sends its token, and never sends it when that fails,
-unless whoever installed it asked for that. `metrics_api` is then used, if the cluster has it.
+An answer of a kubelet over 4 MB, which some 450 pods on one node make, is not read, and `error` is `bad_json`. That node then has
+the processor and memory figures of `metrics_api`, or none in a cluster without it, and never those of its disks; its volumes have
+no `usage`, and `usage_missing` is `kubelet_unread`. The agent's own log names the node and gives the size as the reason.
+
+`metrics_api` gives all the pods of a cluster in one answer, which has the same limit: past some 9,000 pods, those whose node's
+kubelet is not read have no `usage`. It knows a pod by its name alone, so a figure from before the pod was created, that of the
+pod it replaced, is not taken. When a pod is replaced under the same name during a read, one push can give the old pod the figure
+of the new one; the next push corrects it.
+
+The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
+and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
+`KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token then goes to whatever answers at a node's address. With it, one can read
+all that section 6 lists, and read or change the Secret that keeps the cluster's secret.
 
 ### 4.2 `deployments`, `statefulsets`, `daemonsets`
 
@@ -277,7 +288,7 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 | `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null: it is no workload's copy, nor a pod of its own. An `ownerReference` can hold anything: an owner whose uid is not a UUID is read as no owner |
 | `restarts` | summed over its containers, init containers included |
 | `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none |
-| `usage` | `{cpu_millis, memory_bytes}`, or null when it was not read |
+| `usage` | `{cpu_millis, memory_bytes}`, the sum of its containers as `kubectl top pod` shows it, or null when it was not read |
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
 
@@ -327,7 +338,7 @@ One row per PersistentVolumeClaim.
 | `requested_bytes` | what the claim asks for |
 | `node` | a node it is mounted on; null when there is none, or when it is not known |
 | `usage` | `{used_bytes, capacity_bytes, space}`, or null |
-| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read) or `not_reported` (it was, and says nothing of this volume) |
+| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read, or the pods were not: nothing tells then which nodes mount it) or `not_reported` (it was, and says nothing of this volume) |
 
 A pod that still waits for its volume does not mount it: `node` is null and `usage_missing` is `not_mounted`.
 
