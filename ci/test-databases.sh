@@ -91,13 +91,15 @@ SQL
     MYSQL_ROOT_PASSWORD=$password
     POSTGRES_PASSWORD=$password
     export MYSQL_ROOT_PASSWORD POSTGRES_PASSWORD
-    serve mysql "$MYSQL" "mysqladmin ping -h 127.0.0.1 --protocol=tcp" \
-      -e MYSQL_ROOT_PASSWORD -p "127.0.0.1:$MYSQL_TCP:3306" \
-      -v "$DIR/socket:/var/run/mysqld" -v "$DIR/init:/docker-entrypoint-initdb.d:ro" \
-      > "$DIR/mysql.log" 2>&1 < /dev/null &
-    serve postgresql "$POSTGRES" "pg_isready -h 127.0.0.1" \
-      -e POSTGRES_PASSWORD -p "127.0.0.1:$POSTGRES_TCP:5432" \
-      > "$DIR/postgresql.log" 2>&1 < /dev/null &
+    # `exec`, for dash keeps the output it had when a function is redirected, and
+    # GitHub waits for a step until nothing holds its output.
+    (exec > "$DIR/mysql.log" 2>&1 < /dev/null
+      serve mysql "$MYSQL" "mysqladmin ping -h 127.0.0.1 --protocol=tcp" \
+        -e MYSQL_ROOT_PASSWORD -p "127.0.0.1:$MYSQL_TCP:3306" \
+        -v "$DIR/socket:/var/run/mysqld" -v "$DIR/init:/docker-entrypoint-initdb.d:ro") &
+    (exec > "$DIR/postgresql.log" 2>&1 < /dev/null
+      serve postgresql "$POSTGRES" "pg_isready -h 127.0.0.1" \
+        -e POSTGRES_PASSWORD -p "127.0.0.1:$POSTGRES_TCP:5432") &
     ;;
   run)
     # Two downloads, a start, and the time each takes to be stopped.

@@ -20,7 +20,7 @@ MIRROR = "public.ecr.aws/docker/library/"
 DOCKER = """#!/bin/sh
 echo "$*" >> "$CALLS"
 case $1 in
-  pull) case $3 in $FAIL_PULL) echo "toomanyrequests: $3" >&2; exit 1 ;; esac ;;
+  pull) sleep "${SLOW:-0}"; case $3 in $FAIL_PULL) echo "toomanyrequests: $3" >&2; exit 1 ;; esac ;;
   run) echo 0123abc ;;
   exec) case $2 in $DEAD) exit 1 ;; esac ;;
   inspect) echo false ;;
@@ -131,3 +131,22 @@ def test_an_unknown_mode_is_refused(tmp_path):
     for args in ([], ["start"], ["stop", str(tmp_path)]):
         done = subprocess.run(["sh", str(SCRIPT), *args], capture_output=True)
         assert done.returncode == 2
+
+
+def test_the_start_is_not_held_by_the_downloads(tmp_path, monkeypatch):
+    """GitHub waits 5 seconds for a step whose output something still holds."""
+    stub = tmp_path / "docker"
+    stub.write_text(DOCKER)
+    stub.chmod(0o755)
+    for name, value in (("CALLS", str(tmp_path / "calls")), ("SLOW", "4")):
+        monkeypatch.setenv(name, value)
+    for name in ("FAIL_PULL", "DEAD"):
+        monkeypatch.setenv(name, "none")
+    monkeypatch.setenv("PATH", "%s:%s" % (tmp_path, os.environ["PATH"]))
+    folder = tmp_path / "databases"
+    began = time.monotonic()
+    # Returns once the output is closed, not only when the script has ended.
+    subprocess.run(["sh", str(SCRIPT), "start", str(folder)], capture_output=True)
+    assert time.monotonic() - began < 3
+    done = subprocess.run(["sh", str(SCRIPT), "run", str(folder), "true"])
+    assert done.returncode == 0
