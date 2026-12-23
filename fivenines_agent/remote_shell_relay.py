@@ -158,7 +158,8 @@ async def dial(settings, path, budget=None):
 
     By hand rather than with websockets.connect(), which would use the system's
     resolver, follow a redirect and take a proxy from the environment. The
-    name, the addresses and the certificate are handled as for /collect.
+    name is looked up in DNS, as /collect does for fivenines.io, and the
+    certificate checked as _get_ssl_context says.
     """
     failure = DialFailed("dns")
     for family, record in ((socket.AF_INET, "A"), (socket.AF_INET6, "AAAA")):
