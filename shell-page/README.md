@@ -22,12 +22,16 @@ of every file, so that a file received from the site can be compared with this f
 |---------|-----|
 | `@xterm/xterm` | the terminal; the only code served that is not written here |
 | `playwright-core` | drives the browsers of the tests; never served |
+| `ws` | the WebSocket server of the tests' relay; never served |
 
 ## What it takes from a link
 
 What follows the `#` of a link never reaches a server. It is read once, then leaves the
-address bar. Each value has one shape (`site/page/link.js`), and a link with another opens
-nothing. From a link, the page never takes:
+address bar. A browser may still write the whole link in its history file, as Chromium and
+Firefox do. By then its first ticket is used, or too old after a minute; with the second, good
+for a day, whoever reads that file can cut the shell and nothing more. Each value has one
+shape (`site/page/link.js`), and a link with another opens nothing. From a link, the page
+never takes:
 
 - an address: every one it leads to is written in `site/page/addresses.js`;
 - a sentence: a code chooses among the page's own, and an unknown code has its card too;
@@ -40,6 +44,41 @@ at all (`keyLine` in `site/page/keys.js`).
 The public half of the keys made in a browser is kept there, under the site's storage. A
 passkey's private half never leaves the device that holds it: this page cannot read it.
 
+## A shell
+
+The link brings two tickets, which only the relay can read into anything, and the public
+halves of the person's passkeys. The rest is between this page and the machine, sealed for
+the two of them (`docs/remote-shell-protocol.md`), and the relay carries it unread.
+
+| File of `site/page/` | What it does |
+|----------------------|--------------|
+| `open-cards.js` | the cards before the terminal: who answers, for which account, the signature |
+| `machines.js` | the machines this browser knows, each by its lasting key |
+| `protocol.js`, `frames.js` | the messages and the sealed frames; every point is checked in one place |
+| `transport.js` | what waits, what was said held, what is sent again after a drop |
+| `session.js` | one shell from its link to its end, across the connections that drop |
+| `terminal-screen.js` | the terminal, its bar, what is said before it closes |
+| `end-cards.js` | one card for each reason a shell ends or never opens |
+
+- **A machine is known by its key, not by its name.** The first time, the page shows the code
+  that root saw on the machine. When a known name comes with another key, or a name looks
+  like a known one, the page asks for that code, and never prints it.
+- **The passkey signs one request**: this machine, this account, this session, these limits.
+- **Nothing sent wrong is skipped.** A frame that does not open, that comes out of its turn or
+  that the protocol does not name ends the shell, on both sides.
+- **A refusal and a close code are not signed.** They choose which card is shown, and nothing
+  else: an unknown one has its card, and none of its words is repeated.
+- **What a person does is told apart from what the terminal answers by itself**, because only
+  the first keeps an idle shell open. Nothing is taken from a person while the connection is
+  down: typed blind, it would arrive late, on another line.
+- **Every time shown comes from the machine's keepalives.** Two clocks count the limits of the
+  page: one may stop while a computer sleeps, the other may be changed.
+- **The page says that it holds output once the terminal has read it.** A slow screen slows the
+  machine. After 60 seconds it says so in any case, when a message comes: a hidden tab may
+  draw nothing, and its timers hardly run.
+- **Nobody waits for ever.** The relay says that no machine came, the machine that nobody
+  signed. If neither does, the page says it, after 90 seconds and 130.
+
 ## The terminal's frame
 
 A terminal library reads whatever a machine prints. It runs in a frame (`site/terminal/`)
@@ -48,8 +87,18 @@ that is sandboxed without an origin, so that a fault in it gives nothing else:
 - it cannot read the page, its storage or its keys, nor use its passkey;
 - it can load nothing from elsewhere and send no request, and it goes nowhere: a frame that
   loads a second document is closed, and it cannot move the tab through its history;
-- the page and the frame share one message port, handed over once. The page takes three
+- the page and the frame share one message port, handed over once. The page takes five
   facts from it, checks the shape of each, and listens to no other message;
+- the library is given text, not bytes: it drops what is not UTF-8, which the recording keeps as
+  U+FFFD, so the same bytes could hide on the screen what the recording shows;
+- an order to repeat something is held to the size of the screen, as a real terminal does: the
+  library would count to two thousand million. What the machine prints is read in small pieces,
+  because some browsers run the frame and the page on one thread, and "End session" must
+  answer whatever is printed;
+- at most 16 characters without a width (accents, mostly) stay on a letter, as in the replay of
+  a recording: a browser takes seconds to draw a letter that has a hundred thousand;
+- the first key in the frame gives the keyboard to the library: WebKit lets a frame focus its
+  content only once a person did something in it;
 - a link, a title or a clipboard order printed by the machine does nothing.
 
 The content policy refuses `<style>` elements and `style` attributes, which the library
@@ -86,6 +135,16 @@ alone: the other engines send nothing to a local address, even there).
 
 `test/keys.test.mjs` makes keys with a passkey in software (`test/passkey.mjs`), and once
 with Chromium's own virtual authenticator. The app is a stand-in that answers as each test says.
+
+`test/machine.mjs` is a machine behind its relay, written from the protocol's document on
+Node's own cryptography: it shares no code with the page. `test/protocol.test.mjs` holds the
+page to the protocol's vectors, which the machine's side answers to as well;
+`test/open.test.mjs`, `test/shell.test.mjs` and `test/ends.test.mjs` are a shell in each engine.
+
+`test/hidden.test.mjs` starts Chromium by itself, because a browser driven by a test never
+hides a tab. It leaves a loud command in a hidden tab for 80 seconds, with the slowest timers
+a browser has. Measured with Chromium 161: at most 1 second between two acknowledgements,
+and 1 second for a whole window of 256 KB. The machine gives up after 180.
 
 Every file is ASCII but the French and German sentences, which hold the characters of their
 language and no other (`test/strings.test.mjs`).

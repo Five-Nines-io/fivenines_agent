@@ -7,6 +7,7 @@ const LABEL = /^[a-z][a-z0-9-]{0,23}$/
 export const isLabel = (value) => typeof value === 'string' && LABEL.test(value)
 export const isPoint = (value) => fromBase64url(value)?.length === 65 && fromBase64url(value)[0] === 4
 export const isCredential = (value) => typeof value === 'string' && value.length <= 1364 && fromBase64url(value) !== null
+export const isUuid = (value) => typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
 const isState = (value) => typeof value === 'string' && /^[A-Za-z0-9_.=-]{1,1024}$/.test(value)
 
 // A name to show: no control character, none that is invisible or turns the text around.
@@ -22,13 +23,31 @@ const LINKS = {
   show: ({ credential, key, label }) => isCredential(credential) && isPoint(key) && isLabel(label) && { credential, key, label }
 }
 
+const read = (value) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64url(value)))
+const localeOf = ({ locale }) => typeof locale === 'string' ? locale : undefined
+
+// What opens a shell: the relay's two tickets, and the person's keys. The page cannot check
+// a ticket, only the relay can. It takes from it which session the machine has to name.
+const TICKET = String.raw`([0-9a-f]{8}\.[A-Za-z0-9_-]{1,3900}\.[A-Za-z0-9_-]{86})`
+const OPEN = new RegExp(`^#o=${TICKET}&r=${TICKET}&k=([A-Za-z0-9_-]{1,65536})$`)
+const KEYS_MOST = 20
+const readOpen = ([, open, resume, value]) => {
+  const [{ s: session, h: machine }, next] = [open, resume].map((ticket) => read(ticket.split('.')[1]))
+  const carried = read(value)
+  if (!isUuid(session) || !isUuid(machine) || next.s !== session || next.h !== machine || !Array.isArray(carried.keys)) return null
+  const keys = carried.keys.filter((key) => isCredential(key?.credential) && isPoint(key.key)).slice(0, KEYS_MOST).map(({ credential, key }) => ({ credential, key }))
+  return { kind: 'open', locale: localeOf(carried), open, resume, session, machine, keys }
+}
+
 // { kind, locale, ... } or null. `hash` is what follows the "#": it reaches no server.
 export const readLink = (hash) => {
-  const [, kind, value] = /^#([a-z]+)=([A-Za-z0-9_-]{1,16384})$/.exec(hash) ?? []
-  if (!Object.hasOwn(LINKS, kind)) return null
   try {
-    const carried = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64url(value)))
-    const read = LINKS[kind](carried)
-    return read ? { kind, locale: typeof carried.locale === 'string' ? carried.locale : undefined, ...read } : null
+    const opening = OPEN.exec(hash)
+    if (opening) return readOpen(opening)
+    const [, kind, value] = /^#([a-z]+)=([A-Za-z0-9_-]{1,16384})$/.exec(hash) ?? []
+    if (!Object.hasOwn(LINKS, kind)) return null
+    const carried = read(value)
+    const known = LINKS[kind](carried)
+    return known ? { kind, locale: localeOf(carried), ...known } : null
   } catch { return null }
 }

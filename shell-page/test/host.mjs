@@ -8,12 +8,15 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join, normalize } from 'node:path'
+import { WebSocketServer } from 'ws'
 
 export const NAME = 'shell.fivenines.io'
 // An empty page with no policy, to see an attack work before seeing it fail.
 export const OPEN = 'open.example'
 // The app, in its place: it writes down where it is asked, and sends the tab where the test says.
 const APP = 'app.fivenines.io'
+// The relay, in its place: it hands each connection of the page to the test's machine.
+const RELAY = 'relay.fivenines.io'
 const DIST = join(import.meta.dirname, '../dist')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' }
 
@@ -95,15 +98,24 @@ export const startHost = async () => {
     if (location) return response.writeHead(status, { ...headers, location }).end()
     response.writeHead(status, { ...headers, 'content-type': TYPES[extname(file)] }).end(readFileSync(join(DIST, file)))
   })
+  // As the real one: our page only, on its address, with the protocol's name and a ticket.
+  const relay = { machine: null, isDown: false }
+  const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, handleProtocols: () => 'fn-shell.v1' })
+  site.on('upgrade', (request, socket, head) => {
+    const [protocol, ticket] = (request.headers['sec-websocket-protocol'] ?? '').split(', ')
+    const isPage = request.headers.host === RELAY && request.url === '/page' && request.headers.origin === `https://${NAME}`
+    if (relay.isDown || !relay.machine || !isPage || protocol !== 'fn-shell.v1' || !ticket) return socket.destroy()
+    sockets.handleUpgrade(request, socket, head, (page) => relay.machine.connected(page, ticket))
+  })
   const sitePort = await listen(site)
 
   const refused = []
-  const sockets = new Set()
+  const clients = new Set()
   const proxy = createServer((request, response) => { refused.push(request.url); response.writeHead(403).end() })
   proxy.on('connect', (request, client) => {
-    sockets.add(client)
+    clients.add(client)
     client.on('error', () => {})
-    if (![NAME, OPEN, APP].some((name) => request.url === `${name}:443`)) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
+    if (![NAME, OPEN, APP, RELAY].some((name) => request.url === `${name}:443`)) { refused.push(request.url); return client.end('HTTP/1.1 403 Forbidden\r\n\r\n') }
     const upstream = connect(sitePort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 OK\r\n\r\n')
       client.pipe(upstream).pipe(client)
@@ -116,8 +128,9 @@ export const startHost = async () => {
     proxy: `http://127.0.0.1:${proxyPort}`,
     port: sitePort,
     app,
+    relay,
     requests, // what this site was asked for
     refused, // every other name the browser asked for
-    close: () => { sockets.forEach((socket) => socket.destroy()); proxy.close(); site.closeAllConnections(); site.close() }
+    close: () => { clients.forEach((socket) => socket.destroy()); proxy.close(); site.closeAllConnections(); site.close() }
   }
 }

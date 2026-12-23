@@ -2,11 +2,12 @@
 // read here, away from the page's keys, its storage and its passkey. It gets bytes to
 // show, and gives back what is typed. One port to the page, handed over once.
 //
-//   from the page: { write: Uint8Array } | { focus: true }
-//   to the page:   { cols, rows } | { drawn: bytes } | { typed: text }
+//   from the page: { write: Uint8Array }
+//   to the page:   { cols, rows } | { drawn: bytes } | { typed: Uint8Array } | { answered: Uint8Array } | { left: true }
 //
-// `typed` is all that goes to the machine: a person's typing, and what the terminal answers
-// by itself when the machine asks (where its cursor is, what it can do).
+// Both `typed` and `answered` go to the machine. The first is what a person did. The second is
+// what the terminal says by itself (where its cursor is, that the mouse moved over it), which
+// must not pass for a person: a program that asks every second would never look abandoned.
 const FONT = '"JetBrains Mono"'
 const THEME = {
   background: '#121214', foreground: '#edebe8', cursor: '#9b9bf4', cursorAccent: '#121214', selectionBackground: '#4a4a86',
@@ -17,6 +18,96 @@ const THEME = {
 
 const MOST = 1000 // columns or rows, as the page takes them
 const SCROLLBAR = 14 // drawn by xterm.js over its right edge
+const PIECE = 256 // characters read at once
+
+// xterm.js does not say why it sends something. The event being handled does: it sends a key,
+// a paste, a click or the wheel while it handles that event, and its answers while it reads
+// what the machine wrote. A composed character comes after its events, but its answers are
+// all sequences: they begin with an escape, which nobody composes.
+const HAND = ['keydown', 'keypress', 'input', 'paste', 'mousedown', 'mouseup', 'wheel']
+const byHand = (text) => {
+  const event = window.event
+  return HAND.includes(event?.type) || (event?.type === 'mousemove' && event.buttons > 0) || !text.startsWith('\x1b')
+}
+// Between the two marks of a paste (bracketed mode), an escape of its own could end it, and
+// the rest would go on as keys: it is taken out. Without that mode there are no marks, nothing
+// tells a paste from keys, and one that starts with an escape keeps that one.
+const unescaped = (text) => window.event?.type === 'paste' ? text.replace(/(?!^)\x1b(?!\[201~$)/g, '') : text
+
+// xterm.js repeats an order as many times as it is told, up to two thousand million times. A
+// real terminal stops at the size of its screen, beyond which nothing changes. So does this
+// one, and the library's own handler then runs: the parser it shows to all gives a copy of
+// the numbers, the one inside gives them to correct. The other orders with a count (@, P, X
+// and the moves) end at the edge by themselves. After a promise the library looks at its
+// clock, and lets the browser breathe before the next order if it is time.
+const clampCounts = (terminal) => {
+  const clamp = (finals, most) => {
+    for (const final of finals) {
+      terminal._core.registerCsiHandler({ final }, ({ params }) => {
+        params[0] = Math.min(params[0], most())
+        return params[0] > 1 && Promise.resolve(false)
+      })
+    }
+  }
+  clamp('LMST', () => terminal.rows)
+  clamp('IZ', () => terminal.cols)
+  // A character counts with the marks put on it. In insert mode each one moves the rest of its
+  // line, so a line of them is enough.
+  clamp('b', () => {
+    const { active } = terminal.buffer
+    const { cursorX, cursorY, baseY } = active
+    const line = active.getLine(baseY + cursorY)
+    const longest = Math.max(1, ...[1, 2].map((back) => line.getCell(cursorX - back)?.getChars().length ?? 0))
+    const room = terminal.modes.insertMode ? terminal.cols : terminal.rows * terminal.cols
+    return Math.max(1, Math.floor(room / longest))
+  })
+}
+
+// A cell takes every accent put on it, and drawing one that has a hundred thousand holds the
+// browser for seconds. No writing puts 16 on a letter: those beyond are dropped, here and in
+// the replay of a recording alike. BARE is all that xterm.js gives no width (or a newer table
+// than its own). A control character does not start the count again, since it skips some.
+const BARE = String.raw`\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\u06de\u1734\u302e\u302f`
+const MOST_BARE = 16
+const thinned = () => {
+  const [run, one, last] = [new RegExp(`[${BARE}\\p{Cc}]+`, 'gu'), new RegExp(`[${BARE}]`, 'gu'), new RegExp(`[${BARE}\\p{Cc}]$`, 'u')]
+  let count = 0
+  return (text) => {
+    const kept = text.replace(run, (found, at) => {
+      if (at > 0) count = 0
+      return found.replace(one, (character) => ++count > MOST_BARE ? '' : character)
+    })
+    if (text && !last.test(text)) count = 0
+    return kept
+  }
+}
+
+// An order that ends badly hides its letters from the library, which then goes on putting
+// accents on the same cell. So they are counted a second time where it joins them: the parts
+// of its answer that say nothing hold the count, and beyond 16 an accent no longer joins.
+const JOINS = 1
+const COUNT = 3 // the first of those bits
+const limitJoins = (terminal) => {
+  const widths = terminal._core.unicodeService._activeProvider
+  const properties = widths.charProperties.bind(widths)
+  widths.charProperties = (code, before) => {
+    const value = properties(code, before)
+    if (!(value & JOINS)) return value
+    const marks = (before >> COUNT) + 1
+    return marks > MOST_BARE ? 0 : value | marks << COUNT
+  }
+}
+
+const MAC = /^(Mac|iP)/.test(navigator.platform)
+// The keys that the terminal keeps for itself, by what they do.
+const own = (event, terminal) => {
+  if (event.type !== 'keydown' || event.altKey || event.metaKey || !event.ctrlKey) return null
+  if (event.shiftKey && event.code === 'KeyF') return 'leave'
+  if (event.shiftKey && event.code === 'KeyC') return 'copy'
+  // With nothing selected, and always on a Mac, which copies with another key, it interrupts.
+  if (!event.shiftKey && !MAC && event.key.toLowerCase() === 'c' && terminal.hasSelection()) return 'copy'
+  return null
+}
 
 const start = async (port) => {
   const box = document.getElementById('terminal')
@@ -38,10 +129,13 @@ const start = async (port) => {
     fontSize: 13,
     lineHeight: 1.18, // 20px, at every density
     scrollback: 5000,
+    macOptionClickForcesSelection: true, // Shift does it elsewhere, when a program takes the mouse
     theme: THEME
   })
   // A machine names no address behind another text (OSC 8): the text is shown, as text.
   terminal.parser.registerOscHandler(8, () => true)
+  clampCounts(terminal)
+  limitJoins(terminal)
 
   terminal.open(box)
 
@@ -62,12 +156,47 @@ const start = async (port) => {
     said = `${cols}x${rows}`
   }
   fit()
-  terminal.onData((typed) => port.postMessage({ typed }))
+  // In one piece, however long: the page takes a paste whole or not at all.
+  const say = (hand, bytes) => port.postMessage(hand ? { typed: bytes } : { answered: bytes })
+  terminal.onData((text) => say(byHand(text), new TextEncoder().encode(unescaped(text))))
+  // The oldest way to say where the mouse is: one byte for each character.
+  terminal.onBinary((text) => say(byHand(text), Uint8Array.from(text, (character) => character.charCodeAt(0))))
+  terminal.attachCustomKeyEventHandler((event) => {
+    const act = own(event, terminal)
+    if (!act) return true
+    event.preventDefault()
+    if (act === 'leave') port.postMessage({ left: true })
+    else if (terminal.hasSelection()) {
+      // xterm.js puts the selection in what is copied, a line that it had to fold in one piece.
+      document.execCommand('copy')
+      terminal.clearSelection() // the same keys then interrupt again
+    }
+    return false
+  })
   new ResizeObserver(fit).observe(box)
 
+  // The page gives the keyboard to the frame, and only then may the frame take it. WebKit lets
+  // it do so once a person did something in the frame: the first key, which then goes on.
+  addEventListener('focus', () => terminal.focus())
+  addEventListener('keydown', (event) => {
+    const isIn = () => document.activeElement === terminal.textarea
+    if (isIn()) return
+    terminal.focus()
+    if (isIn() && !terminal.textarea.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault()
+  }, true)
+
+  // xterm.js drops a byte that is not UTF-8 without a word, where the recording writes U+FFFD:
+  // the same bytes could hide a text here and show it there. So it gets text, decoded as the
+  // machine does. What is said drawn is counted in bytes, even for a piece of a character.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  const thin = thinned()
   port.onmessage = ({ data }) => {
-    if (data.write) terminal.write(data.write, () => port.postMessage({ drawn: data.write.length }))
-    if (data.focus) terminal.focus()
+    // Between two writes too, but never inside one, and a few characters may redraw the whole
+    // screen. So each write holds few: the page, which shares its thread with the frame in some
+    // browsers, keeps answering.
+    const text = thin(decoder.decode(data.write, { stream: true }))
+    for (let at = 0; at < text.length; at += PIECE) terminal.write(text.slice(at, at + PIECE))
+    terminal.write('', () => port.postMessage({ drawn: data.write.length }))
   }
 }
 
