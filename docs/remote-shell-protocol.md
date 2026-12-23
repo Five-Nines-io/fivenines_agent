@@ -205,8 +205,8 @@ are never used again.
 
 **The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
 request: `timeout` (none came in 120 seconds), `account`, `busy`, `error`. A recording that cannot start is
-`close` 9, since the machine's first frame leaves before it. A page that does not
-know a word says "refused", with the word.
+`close` 9, since the machine's first frame leaves before it. A page that does not know a word says that the shell
+could not be opened, without the word: a refusal is not signed, and the servers between could have written it.
 
 ## 6. The keys of the session
 
