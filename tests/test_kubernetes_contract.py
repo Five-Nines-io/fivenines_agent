@@ -418,6 +418,18 @@ def test_a_push_is_held_to_its_own_counts():
     assert errors_in("push", body) == [("/pods/total", "total")]
 
 
+@pytest.mark.parametrize("section", ["pods", "jobs"])
+def test_a_problem_is_cut_after_every_row_without_one(section):
+    body = push("truncated")
+    rows = {"pods": push("problem_oom"), "jobs": push("k3s_one_node")}[section]
+    body[section].update(problems_complete=False, items=rows[section]["items"][:1])
+    assert errors_in("push", body) == []
+    body[section]["items"] = rows[section]["items"][:2]
+    assert errors_in("push", body) == [
+        (f"/{section}/problems_complete", "problems_complete")
+    ]
+
+
 @pytest.mark.parametrize("which", ["machine", "boot"])
 def test_the_digests_are_the_documents(which):
     row = re.search(
@@ -805,9 +817,18 @@ def test_a_body_that_is_not_of_its_length_is_refused(stub, length):
     assert stub.refused[0]["errors"] == [("", "content_length")]
 
 
-def test_a_stub_that_ended_no_longer_changes():
+@pytest.mark.parametrize(
+    "sent",
+    [
+        HEAD + b"Content-Length: 99\r\n\r\n{",
+        HEAD.replace(b"/json", b"/xml") + b"Content-Length: 99\r\n\r\n{",
+        HEAD,
+    ],
+    ids=["its body", "its body of another type", "its headers"],
+)
+def test_a_stub_that_ended_no_longer_changes(sent):
     """Neither a client that keeps its connection nor one halfway through its
-    body holds the end, and what they do after is not in the test's lists."""
+    request holds the end, and what they do after is not in the test's lists."""
     data = json.dumps(load("examples/enroll/with_key.json")).encode()
     length = b"Content-Length: %d\r\n\r\n" % len(data)
     before = set(threading.enumerate())
@@ -815,7 +836,7 @@ def test_a_stub_that_ended_no_longer_changes():
         with connect(stub) as kept, connect(stub) as halfway:
             kept.sendall(HEAD + length + data)
             assert kept.recv(65536).startswith(b"HTTP/1.1 200 ")
-            halfway.sendall(HEAD + length + data[:10])
+            halfway.sendall(sent)
             stub.__exit__()
             assert set(threading.enumerate()) <= before
     assert [request["answer"] for request in stub.requests] == ["enroll_200_enrolled"]

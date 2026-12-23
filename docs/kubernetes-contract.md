@@ -38,14 +38,14 @@ The HTTP status decides; the body's `status` and `error` make it precise.
 | 202 | `pending` | collect | nobody has decided yet; nothing stored | a push again in 15 min |
 | 202 | `verifying` | both | another agent reports for this cluster, or did a moment ago; nothing stored, no secret | the same call again in 60 s |
 | 400 | `bad_json` | both | the body is not JSON | logs it, tries again next minute |
-| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour, and nothing in between (1.3) |
+| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour (1.3) |
 | 402 | `subscription_inactive` | both | | asks again every 15 min |
 | 403 | `disabled` | both | a person disabled this cluster | asks again every 15 min |
 | 403 | `no_room` | collect | no room left for this cluster | asks again every 15 min |
 | 409 | `copy` | collect | this cluster is a copy of another one | enrolls with its secret and `reason: "copy"` |
 | 410 | `ignored` | both | a person ignored this cluster | asks again once a day |
 | 413 | `too_large` | both | the body is past 8 MB | logs it, tries again next minute |
-| 422 | `invalid`, `fields` | both | the body's envelope does not follow the schema: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
+| 422 | `invalid`, `fields` | both | a push's envelope, or an `enroll`, does not follow the schema, unknown fields aside: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
 | 429 | `rate_limited` | both | | next minute, honouring `Retry-After` |
 | 503 | `unavailable` | both | | next minute, honouring `Retry-After` |
 
@@ -54,6 +54,8 @@ person, in English: it carries no credential, no value of the request and no fig
 
 ### 1.2 Rules for the agent
 
+- **One call a minute at most**, whatever the answers. The only exception is the first push, sent right after a successful
+  enroll. So after a 409 the copy enrolls at the next minute, and a 409 after that starts the same slow round, never a loop.
 - **No queue.** A push that did not get through is dropped; the next one says the state of then.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.
@@ -66,12 +68,15 @@ person, in English: it carries no credential, no value of the request and no fig
 ### 1.3 The key and the secret
 
 The secret is opaque. The agent keeps it in one Secret of its own namespace, which exists already, is empty at first, and is
-mounted as a file.
+mounted as a file. That Secret is created with the field present and empty: without it the file is missing, which is not empty.
 
-- **Before it enrolls**, the agent tries that write. Refused, it logs why and does not enroll. The answer to the write is never
-  logged.
-- **A lost answer.** An answer to `enroll` that did not come, cannot be read, or lacks the secret it should hold is lost: the
-  same enroll again next minute. That is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
+- **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
+  that cannot be changed. Refused, it logs why and does not enroll.
+- **The answer to a write** is the whole object. When it already holds a secret (the file is late), the agent uses it and does not
+  enroll. It takes nothing else from that answer, and never logs it.
+- **A lost answer** to `enroll` is a 200 or a 202 (but `verifying`) whose body cannot be read or lacks the secret, or no answer
+  at all: the same enroll again next minute. Any other status keeps its own rule and delay, its body readable or not. Asking
+  again is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
   3 minutes have passed, then the same cluster with a new secret, and the former secret stops working. A copy that asks again
   gets its own row back, with a new secret. A restart in between, so another `run_id`, changes nothing to it.
 - **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute.
@@ -82,10 +87,14 @@ mounted as a file.
 - A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
   again.
 - **The enrollment key is never used while the Secret holds something**, whatever the server answers.
-- **A 401 to `enroll`** refuses the key (or, for a copy, the original's secret): the same enroll again each hour, reading the
-  key's file again each time, so that a corrected key works without a restart.
+- **A 401 to `enroll`** refuses the key: the same enroll again each hour, reading the key's file again each time, so that a
+  corrected key works without a restart.
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
-  never enrolls again by itself.
+  never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
+  Secret and restarts the agent. Meanwhile the agent also reads the file every minute, and uses another secret at once when it
+  finds one.
+- **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
+  does not read the key's file.
 
 ## 2. Enrolling
 
@@ -179,8 +188,9 @@ Environment variables, arguments, annotations, labels and termination messages, 
 can hold the last lines of its log, so it is never read. ConfigMaps and Secrets are never read either.
 
 - **The agent's side refuses every unknown field**, at every level of the schemas: there is no field that could carry one of them.
-- **The server is tolerant**: it drops a field it does not know and a row it cannot read, and keeps the rest of the push. A section
-  that lost a row that way is treated as cut.
+- **The server is tolerant**: it drops a field it does not know, in both calls (a newer agent must still enroll), and a row of a
+  push it cannot read, and keeps the rest. A section that lost a row that way is treated as cut. A section whose own shape is
+  wrong counts as absent.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. The agent removes user names, passwords and queries from their URLs, and long tokens, before it cuts
   them.
@@ -404,6 +414,7 @@ Where it differs from the server, on purpose:
 - It is stricter. It answers 422 to a field or a row the server would drop, and 400 to a request without `Content-Type:
   application/json`, a body shorter than its `Content-Length`, or anything after the first gzip member: an agent that does so
   must not pass its tests.
+- A forced answer changes nothing in its state, but one that stores a push or gives a secret.
 - Its `superseded` is for good. The server takes a former run back once the other one has been silent for 3 minutes.
 
 `tests/test_kubernetes_contract.py` holds this document, the schemas, the examples and the stub together. After a change, it
