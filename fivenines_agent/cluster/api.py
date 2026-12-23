@@ -188,22 +188,27 @@ class ApiClient:
         left = self.left()
         if left <= 0:
             raise ReadError("deadline", "not asked")
+        found = None
         try:
-            return call_bounded(
-                lambda: self._get(path, params, accept, left), left, "kubernetes-api"
+            found, error = call_bounded(
+                lambda: self._answer(path, params, accept, left), left, "kubernetes-api"
             )
         except WorkerTimeout as e:
             self.abandoned = e.worker
             error = ReadError("deadline", "cut")
-        except ReadError as e:
-            error = e
         except RuntimeError:
             # The pod may not start another thread.
             error = ReadError("unreachable", "no thread")
+        if error is None:
+            return found
         if error.error == "forbidden" and not self._answered:
             self._refused = True
         self._first_error = self._first_error or error.error
-        raise error
+        try:
+            raise error
+        finally:
+            # Its traceback holds this frame.
+            del error
 
     def objects(self, path, params=None, accept=JSON):
         """The objects of the list at `path`, one by one. A page is asked for
@@ -240,6 +245,17 @@ class ApiClient:
             if not following:
                 return
             params["continue"] = following
+
+    def _answer(self, *asked):
+        """(the object, None), or (None, a ReadError). Returned, not raised:
+        call_bounded() would keep what it raises, and the frames that hold the
+        answer with it, until the next garbage collection. So would the
+        exception that the error comes from."""
+        try:
+            return self._get(*asked), None
+        except ReadError as e:
+            e.__context__ = None
+            return None, e
 
     def _get(self, path, params, accept, left):
         headers = {"Authorization": f"Bearer {self._server.token()}", "Accept": accept}

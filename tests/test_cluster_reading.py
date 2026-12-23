@@ -1,8 +1,10 @@
 """One whole read of a cluster, against a real HTTPS server, and the schemas."""
 
+import gc
 import json
 import threading
 import time
+import tracemalloc
 
 import pytest
 
@@ -233,6 +235,35 @@ def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
         "name": None,
         "uid": uid("shop/checkout-9"),
     }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"items": [], "x": "%s',
+        '["%s"]',
+        '{"items": [1, "%s"]}',
+        '{"items": [], "metadata": {"continue": ["%s"]}}',
+        '{"items": [{"metadata": {"name": "%s"}}]}',
+    ],
+)
+def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
+    size = 2 * 1024 * 1024
+    reader = reader_of(kubernetes)
+    reader.read(time.monotonic() + 30)
+    kubernetes.fail("deployments", (200, body % ("x" * size)))
+    reader.read(time.monotonic() + 30)
+    gc.collect()
+    gc.disable()
+    tracemalloc.start()
+    try:
+        found = reader.read(time.monotonic() + 30)
+        kept, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        gc.enable()
+    assert found["deployments"]["error"] == "bad_json"
+    assert kept < size / 2
 
 
 def test_an_owner_is_in_the_namespace_of_what_it_owns(kubernetes):

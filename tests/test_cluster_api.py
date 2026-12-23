@@ -10,6 +10,7 @@ import pytest
 import requests
 import urllib3
 
+from fivenines_agent import http_body
 from fivenines_agent.cluster import api
 from fivenines_agent.cluster.api import ApiClient, ApiServer, ReadError
 from tests.kubernetes_api import CERTIFICATE_END, TOKEN, KubernetesApi, certificates
@@ -293,6 +294,31 @@ def test_a_page_past_the_cap_is_asked_for_with_fewer_objects(kubernetes, monkeyp
         ("5", "3"),
         ("8", "4"),
     ]
+
+
+def test_a_page_past_the_cap_does_not_stay_in_memory(kubernetes, monkeypatch):
+    """Not until the next collection either: a list can hold many."""
+    made = []
+
+    class Buffer(bytearray):
+        def __init__(self):
+            super().__init__()
+            made.append(weakref.ref(self))
+
+    monkeypatch.setattr(http_body, "bytearray", Buffer, raising=False)
+    monkeypatch.setattr(api, "PAGE_LIMIT", 4)
+    monkeypatch.setattr(api, "BODY_MAX", 300)
+    kubernetes.lists["pods"] = [{"x": "x" * 200} for _ in range(6)]
+    gc.disable()
+    try:
+        with client(kubernetes.server) as reader:
+            for _item in reader.objects(PODS):
+                # One at most, the page in hand.
+                assert sum(buffer() is not None for buffer in made) <= 1
+        assert len(made) > 6
+        assert not [buffer for buffer in made if buffer() is not None]
+    finally:
+        gc.enable()
 
 
 def test_the_cap_fits_the_memory_of_the_pod():

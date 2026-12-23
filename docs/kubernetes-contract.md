@@ -245,9 +245,11 @@ all that section 6 lists, and read or change the Secret that keeps the cluster's
 
 - A StatefulSet is `complete` as soon as Kubernetes has no other version on its way (`currentRevision` is `updateRevision`): also
   when a copy sits on a dead node, and when it is new or being scaled and its copies are not all there. The counters say that.
-  With another version on its way, it is `complete` once every copy runs that version and is ready.
+  With another version on its way, it is `complete` once every copy runs that version and is ready. With a `partition`, once the
+  copies it lets change run it, ready or not: Kubernetes then keeps the two revisions apart, and a copy lost later is no rollout.
 - A DaemonSet is `complete` once every copy runs the last version, ready or not: the counters and the pods' problems say the rest.
-- With the update strategy `OnDelete`, a copy changes when a person deletes it: `rollout` is null until all are updated.
+- With the update strategy `OnDelete`, a copy changes when a person deletes it: `rollout` is null until all run the last version,
+  then `complete`, ready or not.
 
 ### 4.3 `cronjobs` and `jobs`
 

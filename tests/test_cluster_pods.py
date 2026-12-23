@@ -218,6 +218,19 @@ def test_a_pending_pod_may_still_wait_for_its_volume(state, mounted):
     assert pods.claims(item) == ([("data", "shop-1")] if mounted else [])
 
 
+@pytest.mark.parametrize("ready, mounted", [("True", True), ("False", False)])
+def test_a_pending_pod_that_pulls_its_image_has_its_volume(ready, mounted):
+    volumes = [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}]
+    creating = status_of(ready=False, state=waiting("ContainerCreating"))
+    status = {
+        "phase": "Pending",
+        "conditions": [k.condition("PodReadyToStartContainers", ready)],
+        "containerStatuses": [creating],
+    }
+    item = k.pod(spec={"volumes": volumes}, status=status)
+    assert pods.claims(item) == ([("data", "shop-1")] if mounted else [])
+
+
 # What is wrong with it
 
 
