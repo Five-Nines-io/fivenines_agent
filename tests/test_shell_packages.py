@@ -345,9 +345,10 @@ def test_the_next_session_ends_it_too(fake, monkeypatch):
     """`reap` did not come yet: the place must not be taken over in silence."""
     child, ended = left(fake), []
     monkeypatch.setattr(
-        opening, "end_audit_session", lambda n: (ended.append(n) or 1, True)
+        opening, "end_audit_session", lambda n, _: (ended.append(n) or 1, True)
     )
     every = opening.places_of(fake.machine, print)
+    assert every.take(1, 2, "B" * 43) is None and every.has_room(1)
     assert every.take(1, 2, "B" * 43) and every.take(1, 3, "C" * 43) is None
     with open(fake.path("run/places/1")) as f:
         assert ended == [AUDIT] and f.read() == f"pid 2\nkey {'B' * 43}\n"
@@ -389,6 +390,24 @@ def test_a_look_that_fails_does_not_find_nobody(monkeypatch):
     monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]))
     is_one = lambda pid: full() if pid == 5 else True  # noqa: E731
     assert processes.end_those(is_one, 0.05) == (0, False) and set(signals) == {6}
+
+
+def test_a_list_that_cannot_be_read_is_no_look(monkeypatch):
+    """Out of files for a moment: the next look is made all the same."""
+    looks, there = [], [5]
+
+    def lists():
+        looks.append(len(looks))
+        if len(looks) in (1, 4):  # the first, and one after a look that found nobody
+            raise OSError(24, "Too many open files")
+        return set(there)
+
+    runs(monkeypatch, None)
+    monkeypatch.setattr(processes, "_numbers", lists)
+    audits(monkeypatch, {5: AUDIT})
+    monkeypatch.setattr(processes, "signal_one", lambda *_: there.remove(5) or True)
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
+    assert len(looks) == 4 + processes.QUIET_LOOKS
 
 
 def test_one_that_ended_before_it_could_be_asked(monkeypatch):
@@ -605,13 +624,33 @@ def test_a_program_whose_first_thread_ended_is_not_dead(monkeypatch, held):
 
 def test_a_place_is_not_free_while_something_of_it_runs(fake, monkeypatch):
     child, answers, lines = left(fake), iter([(1, False), (1, True)]), []
-    monkeypatch.setattr(opening, "end_audit_session", lambda n: next(answers))
+    monkeypatch.setattr(opening, "end_audit_session", lambda *_: next(answers))
     every = opening.places_of(fake.machine, lines.append)
-    assert every.take(1, 2, "B" * 43) is None
-    assert "not all of them end" in lines[0]
-    assert every.take(1, 2, "B" * 43)
+    assert not every.has_room(1) and every.take(1, 2, "B" * 43) is None
+    assert lines == ["a session left 1 of its processes: not all of them end"]
+    assert every.has_room(1) and every.take(1, 2, "B" * 43)
     child.kill()
     child.wait()
+
+
+def test_one_that_the_kernel_holds_does_not_keep_the_others(fake, monkeypatch):
+    """Whichever is looked at first. The person waits 2 seconds at most."""
+    child, real, lines = left(fake), processes.signal_one, []
+    for number, audit in ((2, AUDIT + 1), (3, AUDIT + 2)):
+        with open(fake.path(f"run/places/{number}"), "w") as f:
+            f.write(f"pid 1\naudit {audit}\n")
+    held = {os.getppid(): AUDIT + 1, 1: AUDIT + 2}
+    audits(monkeypatch, {child.pid: AUDIT, **held})
+    monkeypatch.setattr(
+        processes, "signal_one", lambda pid, *a: pid in held or real(pid, *a)
+    )
+    began = time.monotonic()
+    assert opening.places_of(fake.machine, lines.append).has_room(3)
+    assert time.monotonic() - began < 3.0
+    assert child.wait(20) == -signal.SIGKILL
+    sizes = [os.stat(fake.path(f"run/places/{n}")).st_size for n in (1, 2, 3)]
+    assert sizes[0] == 0 and all(sizes[1:])
+    assert sum("not all of them end" in line for line in lines) == 2
 
 
 def test_the_dead_when_there_is_no_child(monkeypatch):

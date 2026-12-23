@@ -593,7 +593,7 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
     asked = []
-    ends = lambda audit: asked.append(audit) or not there  # noqa: E731
+    ends = lambda audit, _: asked.append(audit) or not there  # noqa: E731
     every = Places(fake.machine.run, fake.top, os.getuid(), ends)
     assert not every.has_room(1) and not every.has_room(1)
     there.clear()

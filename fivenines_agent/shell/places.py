@@ -18,6 +18,9 @@ from collections.abc import Callable, Iterator
 from fivenines_agent.shell.files import Unusable, open_directory
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
+# For all that killed sessions left. A person waits for the first; `reap` has the
+# second, less than TimeoutStopSec (20 s).
+OPEN_LIMIT, REAP_LIMIT = 2.0, 10.0
 AUDIT = re.compile(rb"^audit ([0-9]{1,10})$", re.MULTILINE)
 
 
@@ -52,11 +55,12 @@ class Places:
         run: str,
         top: str = "/",
         owner: int = 0,
-        ends: Callable[[int], bool] = lambda audit: True,
+        ends: Callable[[int, float], bool] = lambda audit, limit: True,
     ) -> None:
         """`run` is there already: systemd made it for the socket. `ends` is called
-        with the audit's number of each session that was killed, and says whether
-        nothing of it is left: its place is not free before."""
+        with the audit's number of each session that was killed and the seconds
+        that it has, and says whether nothing of it is left: its place is not free
+        before."""
         self._ends = ends
         self._path = os.path.join(run, "places")
         above = open_directory(run, top, owner)
@@ -108,21 +112,34 @@ class Places:
                 os.ftruncate(fd, 0)
         return held
 
-    def sweep(self) -> None:
+    def _left(self, directory: int) -> Iterator[tuple[int, list[bytes]]]:
+        """The places of the sessions that were killed, each locked by us in turn."""
+        for _, fd in self._files(directory):
+            if AUDIT.search(os.pread(fd, 4096, 0)) and _lock(fd):
+                yield fd, AUDIT.findall(os.pread(fd, 4096, 0))
+
+    def sweep(self, limit: float) -> None:
         """Ends what is left of the sessions that were killed. It can take seconds:
-        each place is kept by its own lock meanwhile, and the directory is free."""
+        each place is kept by its own lock meanwhile, and the directory is free. Each
+        has its share of the time, and what it does not need goes to those after it:
+        one that cannot be ended never keeps another from being looked at."""
+        until = time.monotonic() + limit
         directory = self._directory()
         try:
-            for _, fd in self._files(directory):
-                if AUDIT.search(os.pread(fd, 4096, 0)) and _lock(fd):
-                    numbers = AUDIT.findall(os.pread(fd, 4096, 0))
-                    if all([self._ends(int(number)) for number in numbers]):
-                        os.ftruncate(fd, 0)
+            many = sum(len(numbers) for _, numbers in self._left(directory))
+            for fd, numbers in self._left(directory):
+                clean = True
+                for number in numbers:
+                    share = (until - time.monotonic()) / max(many, 1)
+                    many -= 1
+                    clean &= self._ends(int(number), share)
+                if clean:
+                    os.ftruncate(fd, 0)
         finally:
             os.close(directory)
 
     def has_room(self, most: int) -> bool:
-        self.sweep()
+        self.sweep(OPEN_LIMIT)
         directory = self._open()
         try:
             return len(self._held(directory)) < most
@@ -131,8 +148,8 @@ class Places:
 
     def take(self, most: int, pid: int, key: str) -> Place | None:
         """A place with these two lines written in it, None when all are taken.
-        Whoever takes one reads `authorized_keys` only after."""
-        self.sweep()
+        Whoever takes one reads `authorized_keys` only after. `has_room` was asked
+        before, so the person does not wait a second time."""
         directory = self._open()
         try:
             held = self._held(directory)

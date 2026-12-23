@@ -185,7 +185,7 @@ def accounts_of(pid: int) -> list[int]:
     return [int(number) for row in rows for number in row[1:]]
 
 
-def end_audit_session(number: int, limit: float = 5.0) -> tuple[int, bool]:
+def end_audit_session(number: int, limit: float) -> tuple[int, bool]:
     """For a session whose program was killed: nothing is below it any more."""
     return end_those(lambda pid: _session_of(pid) == number, limit)
 
@@ -204,8 +204,13 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     others: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
     while quiet < QUIET_LOOKS and time.monotonic() < until:
+        try:
+            there = _numbers() - {os.getpid()}  # never this program itself
+        except OSError:
+            quiet = 0  # that was no look
+            time.sleep(0.01)
+            continue
         quiet += 1
-        there = _numbers() - {os.getpid()}  # never this program itself
         others &= there
         for pid in sorted(there, key=others.__contains__):  # the new ones first
             new = pid not in others

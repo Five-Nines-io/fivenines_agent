@@ -18,6 +18,7 @@ from fivenines_agent.shell import kernel, local, wayback
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.opening import Accepted, Opening, places_of
+from fivenines_agent.shell.places import REAP_LIMIT
 from fivenines_agent.shell.rehearse import refuse_imports, rehearse
 from fivenines_agent.shell.running import Running
 from fivenines_agent.shell.settings import Machine
@@ -175,7 +176,7 @@ def reap(machine: Machine, say: Callable[[str], None] = log) -> int:
         return 1
     os.chdir("/")
     try:
-        places_of(machine, say).sweep()
+        places_of(machine, say).sweep(REAP_LIMIT)
         wayback.sweep(machine)
     except (OSError, KeyError, Unusable) as error:
         say(f"what a session left cannot be looked for: {error}")

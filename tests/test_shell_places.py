@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -105,7 +106,7 @@ def test_two_sessions_never_count_at_the_same_time(run, monkeypatch):
 def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
     said = []
 
-    def slow(audit):
+    def slow(audit, limit):
         # Another program, meanwhile: this place is not free, the next one is.
         said.append(audit)
         assert places(run).take(1, 2, KEY) is None
@@ -117,8 +118,35 @@ def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
     os.close(every.take(2, 1, KEY)._fd)
     with open(f"{run}/places/1", "a", encoding="ascii") as f:
         f.write("audit 4000000001\n")
-    every.sweep()
+    every.sweep(5.0)
     assert said == [4_000_000_001] and text(run, 1) == ""
+
+
+def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
+    """A process that the kernel holds: the person waits a moment, whatever their
+    number, and what can be freed is, wherever it stands in the directory."""
+    assert module.OPEN_LIMIT == 2.0 and module.REAP_LIMIT == 10.0
+    monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)
+    good, asked = 4_000_000_000, []
+
+    def ends(audit, limit):
+        asked.append(audit)
+        if audit != good:
+            time.sleep(limit)
+        return audit == good
+
+    every = Places(run, run, os.getuid(), ends)
+    for free in range(1, 11):
+        for number in range(1, 11):
+            with open(f"{run}/places/{number}", "w", encoding="ascii") as f:
+                f.write(f"pid 1\naudit {good + (number != free) * number}\n")
+        began = time.monotonic()
+        assert every.has_room(10) and (place := every.take(10, 1, KEY))
+        assert 0.4 < time.monotonic() - began < 1.2
+        assert len(asked) == 10 and text(run, free) == f"pid 1\nkey {KEY}\n"
+        assert all(text(run, n) for n in range(1, 11))
+        place.leave()
+        asked.clear()
 
 
 def test_what_is_no_place_is_not_looked_at(run):

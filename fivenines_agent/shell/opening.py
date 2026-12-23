@@ -95,8 +95,8 @@ def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
     """They end what a session left whose program was killed. systemd ends its unit,
     not a program that sudo moved to another one."""
 
-    def ends(audit: int) -> bool:
-        many, clean = end_audit_session(audit)
+    def ends(audit: int, limit: float) -> bool:
+        many, clean = end_audit_session(audit, limit)
         how = "ended" if clean else "not all of them end"
         say(f"a session left {many} of its processes: {how}")
         return clean
