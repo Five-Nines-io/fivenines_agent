@@ -8,6 +8,7 @@ import os
 import signal
 import time
 from collections.abc import Callable, Collection
+from typing import NamedTuple
 
 from fivenines_agent.shell.kernel import signal_one
 
@@ -15,6 +16,7 @@ STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
 LATE_MOST = 20
 QUIET_LOOKS = 3
+PARENT_ROUNDS = 5
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 # What /proc says of one that ended. Any other error says nothing of it.
@@ -46,53 +48,87 @@ def _numbers() -> set[int]:
     return {int(name) for name in os.listdir("/proc") if name.isdigit()}
 
 
-def _table() -> tuple[dict[int, tuple[int, int]], bool]:
-    """Each process: its parent, and its group. And whether all could be read."""
-    table, whole = {}, True
+class Seen(NamedTuple):
+    """A process, as one read says it."""
+
+    parent: int
+    group: int
+    began: int
+    runs: bool
+
+
+def _table() -> tuple[dict[int, Seen], bool]:
+    """Every process, and whether that is all.
+
+    They are read one after the other, and a parent can end meanwhile: its child has
+    another one then, and would not be found below us. So one whose parent is not
+    there, or is newer than itself (the number of an ended one is given again), is
+    read again, and so is one that could not be read."""
+    table: dict[int, Seen] = {}
     try:
-        pids = _numbers()
+        look = _numbers()
     except OSError:
         return {}, False
-    for pid in pids:
-        try:
-            fields = _fields(pid)
-        except GONE:
-            continue  # it ended meanwhile
-        except OSError:
-            whole = False
-            continue
-        table[pid] = int(fields[1]), int(fields[2])
-    return table, whole
+    failed: set[int] = set()
+    for _ in range(PARENT_ROUNDS):
+        for pid in look:
+            table.pop(pid, None)
+            failed.discard(pid)
+            try:
+                fields = _fields(pid)
+            except GONE:
+                continue  # it ended meanwhile
+            except OSError:
+                failed.add(pid)
+                continue
+            parent, group, began = int(fields[1]), int(fields[2]), int(fields[19])
+            table[pid] = Seen(parent, group, began, not _is_dead(fields))
+        look = set(failed)
+        for pid, one in table.items():
+            above = table.get(one.parent)
+            if one.parent and (above is None or above.began > one.began):
+                look |= {pid, one.parent}
+        if not look:
+            break
+    alone = any(one.parent and one.parent not in table for one in table.values())
+    return table, not failed and not alone
 
 
 def children() -> set[int]:
     me = os.getpid()
-    return {pid for pid, (parent, _) in _table()[0].items() if parent == me}
+    return {pid for pid, one in _table()[0].items() if one.parent == me}
 
 
-def _below(spare: Collection[int]) -> tuple[set[int], set[int], bool]:
-    """The processes under this one, dead ones too, the groups that have no other
-    member, and whether that is all. `spare` and what is under them are left out."""
-    table, whole = _table()
+def _under(table: dict[int, Seen], spare: Collection[int]) -> set[int]:
     under: dict[int, list[int]] = {}
-    for pid, (parent, _) in table.items():
-        under.setdefault(parent, []).append(pid)
+    for pid, one in table.items():
+        under.setdefault(one.parent, []).append(pid)
     below: set[int] = set()
     look = [os.getpid()]
     while look:
         more = [pid for pid in under.get(look.pop(), []) if pid not in spare]
         below.update(more)
         look += more
-    groups = {group for pid, (_, group) in table.items() if pid in below}
-    groups -= {group for pid, (_, group) in table.items() if pid not in below}
+    return below
+
+
+def _below(spare: Collection[int]) -> tuple[set[int], set[int], bool]:
+    """The processes under this one, dead ones too, the groups that have no other
+    member, and whether that is all. `spare` and what is under them are left out."""
+    table, whole = _table()
+    below = _under(table, spare)
+    groups = {one.group for pid, one in table.items() if pid in below}
+    groups -= {one.group for pid, one in table.items() if pid not in below}
     # The kernel says 0 or -1 for one that is about to be nothing.
     return below, {group for group in groups if group > 1}, whole
 
 
-def below() -> tuple[set[int], bool]:
-    """Every process of this session but this one, and whether that is all."""
-    below, _, whole = _below(())
-    return below, whole
+def below() -> tuple[dict[int, int], bool]:
+    """Every process of this session that runs, but this one: its number, and when it
+    began. And whether that is all."""
+    table, whole = _table()
+    ours = {pid: table[pid] for pid in _under(table, ())}
+    return {pid: one.began for pid, one in ours.items() if one.runs}, whole
 
 
 def _signal(pid: int, number: int) -> None:

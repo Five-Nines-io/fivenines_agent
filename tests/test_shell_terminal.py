@@ -401,7 +401,8 @@ def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
         80: (me, -1),  # about to be nothing
         81: (me, 0),
     }
-    monkeypatch.setattr(processes, "_table", lambda: (table, True))
+    seen = {pid: processes.Seen(*two, 1, True) for pid, two in table.items()}
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True))
     below, groups, whole = processes._below({60})
     assert below == {51, 52, 53, 70, 80, 81} and groups == {52} and whole
 

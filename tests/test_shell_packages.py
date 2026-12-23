@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -34,6 +35,15 @@ def fake(tmp_path):
     return FakeMachine(tmp_path)
 
 
+def held(machine, sure=False):
+    """By number, when all could be looked at."""
+    look = packages.holders(machine, sure)
+    assert not look.missed and all(
+        processes.started_at(pid) in (began, None) for pid, began in look.held
+    )
+    return {pid: path for (pid, _), path in look.held.items()}
+
+
 def worker(path, mode="a", call="lockf"):
     argv = [sys.executable, "-c", WORKS, path, mode, call]
     child = subprocess.Popen(argv, stdout=subprocess.PIPE)
@@ -52,17 +62,17 @@ def lock(fake):
 
 
 def test_nobody(fake):
-    assert packages.holders(fake.machine) == {}  # no package manager that we know
+    assert held(fake.machine) == {}  # no package manager that we know
     open(fake.machine.package_locks[0], "w").close()
-    assert packages.holders(fake.machine) == {}
+    assert held(fake.machine) == {}
 
 
 @pytest.mark.parametrize("call", ["lockf", "flock"])
 def test_a_child_that_holds_it(fake, lock, call):
     with worker(lock, call=call) as child:
-        assert packages.holders(fake.machine) == {child.pid: lock}
+        assert held(fake.machine) == {child.pid: lock}
         open(lock + ".go", "w").close()
-    assert packages.holders(fake.machine) == {}
+    assert held(fake.machine) == {}
 
 
 @pytest.mark.parametrize("sure", [False, True])
@@ -72,15 +82,9 @@ def test_two_that_hold_two_locks(fake, lock, sure):
     object.__setattr__(fake.machine, "package_locks", (lock, other))
     with worker(lock) as one, worker(other) as two:
         both = {one.pid: lock, two.pid: other}
-        assert packages.holders(fake.machine, sure) == both
+        assert held(fake.machine, sure) == both
         for path in both.values():
             open(path + ".go", "w").close()
-
-
-def test_a_lock_of_one_that_can_only_read_it(fake, lock):
-    with worker(lock, "r", "flock"):
-        assert packages.holders(fake.machine) == {}
-        open(lock + ".go", "w").close()
 
 
 @pytest.mark.parametrize("call", ["lockf", "flock"])
@@ -94,22 +98,34 @@ def test_one_that_is_missing_from_the_table(fake, lock, tmp_path, call):
         readers[0].wait(20)
         os.unlink(lock + ".go")
     with worker(lock, call=call) as child:
-        assert packages.holders(fake.machine) == {}
-        assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
+        assert held(fake.machine) == {}
+        both = {child.pid: lock} | ({} if call == "flock" else {readers[0].pid: lock})
+        assert held(fake.machine, sure=True) == both
         for path in (lock, lock + ".other"):
             open(path + ".go", "w").close()
     for one in readers:  # only root can look at one that is about to end
         one.wait(20)
     with open(lock, "a") as f:  # it writes to it, and has no lock
         readers.append(subprocess.Popen(["sleep", "0.5"], stdout=f))
-    assert packages.holders(fake.machine, sure=True) == {}
+    assert held(fake.machine, sure=True) == {}
     for one in readers:
         one.communicate()
 
 
+def test_another_file_with_the_same_name(fake, lock, tmp_path):
+    """Of another root: what is installed there is not this machine's."""
+    fake.write("etc/locks", "")
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
+    os.mkdir(tmp_path / "other")
+    other = str(tmp_path / "other" / os.path.basename(lock))
+    with worker(other):
+        assert held(fake.machine, sure=True) == {}
+        open(other + ".go", "w").close()
+
+
 def test_the_table_is_read_again(fake, lock, monkeypatch):
     """A kernel before 4.1 does not say it with the files of a process."""
-    tables = iter(["/dev/null", "/proc/locks", "/dev/null"])
+    tables = iter(["/dev/null", "/dev/null", "/proc/locks", "/dev/null"])
     monkeypatch.setattr(packages, "LOCKED", re.compile("nothing"))
     real = open
     monkeypatch.setattr(
@@ -119,7 +135,7 @@ def test_the_table_is_read_again(fake, lock, monkeypatch):
         raising=False,
     )
     with worker(lock) as child:
-        assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
+        assert held(fake.machine, sure=True) == {child.pid: lock}
         assert next(tables, None) is None
         open(lock + ".go", "w").close()
 
@@ -127,11 +143,11 @@ def test_the_table_is_read_again(fake, lock, monkeypatch):
 def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
     """The person's can have so many files that a look at them never ends."""
     with worker(lock) as child:
-        assert packages.holders(fake.machine) == {child.pid: lock}
+        assert held(fake.machine) == {child.pid: lock}
         object.__setattr__(fake.machine, "root", os.getuid() + 1)
         looked, real = [], os.listdir
         monkeypatch.setattr(os, "listdir", lambda p: looked.append(p) or real(p))
-        assert packages.holders(fake.machine, sure=True) == {}
+        assert held(fake.machine) == held(fake.machine, sure=True) == {}
         assert set(looked) == {"/proc"}
         open(lock + ".go", "w").close()
 
@@ -139,55 +155,67 @@ def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
 def test_a_file_with_another_name_is_not_looked_at(fake, lock, tmp_path, monkeypatch):
     """It can be on a disk that does not answer, and a look at it never comes back."""
     looked, real = [], os.stat
+    fake.write("etc/locks", "")
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
 
-    def stat(path, *arguments):
-        looked.append(os.path.basename(os.readlink(path)) if "/fd/" in path else "")
-        return real(path, *arguments)
+    def stat(path, *arguments, **more):
+        there = str(path)
+        looked.append(os.path.basename(os.readlink(there)) if "/fd/" in there else "")
+        return real(path, *arguments, **more)
 
     with open(tmp_path / "far away", "w") as far, worker(lock) as child:
         with subprocess.Popen(["sleep", "60"], stdout=far) as other:
             monkeypatch.setattr(packages.os, "stat", stat)
-            assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
+            assert held(fake.machine, sure=True) == {child.pid: lock}
             other.kill()
         assert set(looked) == {"", os.path.basename(lock)}
         monkeypatch.undo()
         open(lock + ".go", "w").close()
 
 
-@pytest.mark.parametrize("where", ["a file", "a process", "the list", "none"])
+@pytest.mark.parametrize("where", ["a file", "a process", "the list"])
 def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
-    """And whoever holds it is found all the same, when another one is unreadable."""
-    real, below = os.readlink, packages.below
+    """Whoever is found, there can be another one."""
 
     def fails(path):
         raise OSError(5, "Input/output error")
 
-    if where == "a file":
-        monkeypatch.setattr(packages.os, "readlink", fails)
-    elif where == "a process":
-        monkeypatch.setattr(packages, "accounts_of", fails)
-    elif where == "the list":
-        monkeypatch.setattr(packages, "below", lambda: (set(), False))
     with worker(lock) as child:
-        if where == "none":
-            assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
+        began = processes.started_at(child.pid)
+        all_of_them = packages.Look({(child.pid, began): lock}, None)
+        assert packages.holders(fake.machine, sure=True) == all_of_them
+        if where == "a file":  # nor is it in the table
+            fake.write("etc/locks", "")
+            object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
+            monkeypatch.setattr(packages.os, "readlink", fails)
+        elif where == "a process":
+            monkeypatch.setattr(packages, "accounts_of", fails)
         else:
-            with pytest.raises(OSError):
-                packages.holders(fake.machine, sure=True)
-        if where == "a process":  # nor can it be known whether it ended
-            monkeypatch.setattr(packages, "started_at", fails)
-            with pytest.raises(OSError):
-                packages.holders(fake.machine, sure=True)
-            monkeypatch.setattr(packages, "started_at", lambda pid: None)
-            assert packages.holders(fake.machine, sure=True) == {}  # it did
-        monkeypatch.setattr(packages, "below", lambda: ({1, child.pid}, False))
-        monkeypatch.setattr(
-            packages, "accounts_of", lambda n: fails(n) if n == 1 else [0, os.getuid()]
+            monkeypatch.setattr(packages, "below", lambda: ({child.pid: began}, False))
+        found = packages.holders(fake.machine, sure=True)
+        assert found.missed and found.held == (
+            {} if where == "a file" else all_of_them[0]
         )
-        monkeypatch.setattr(packages.os, "readlink", real)
-        assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
-        monkeypatch.setattr(packages, "below", below)
+        monkeypatch.undo()
         open(lock + ".go", "w").close()
+
+
+def test_one_that_is_dead_has_no_file_to_look_at(fake, lock, monkeypatch):
+    """The kernel says so in more than one way."""
+
+    def refused(*_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(packages, "_in_files", refused)
+    monkeypatch.setattr(packages, "below", lambda: ({7: 1}, True))
+    monkeypatch.setattr(packages, "accounts_of", lambda _: [os.getuid()])
+    for began, missed in ((None, False), (1, True)):
+        monkeypatch.setattr(packages, "started_at", lambda _: began)  # noqa: B023
+        found = packages.holders(fake.machine, sure=True)
+        assert not found.held and bool(found.missed) is missed
+    monkeypatch.setattr(packages, "started_at", refused)
+    assert packages.holders(fake.machine, sure=True).missed
+    assert packages._began_after(7, 0.0, failed := []) is False and failed
 
 
 def test_a_lock_that_cannot_be_looked_at_is_not_another_system(fake, lock, monkeypatch):
@@ -199,22 +227,20 @@ def test_a_lock_that_cannot_be_looked_at_is_not_another_system(fake, lock, monke
     with worker(lock) as child:
         monkeypatch.setattr(packages.os, "stat", fails)
         for sure in (True, False):
-            with pytest.raises(OSError):
-                packages.holders(fake.machine, sure)
+            assert packages.holders(fake.machine, sure).missed
         monkeypatch.undo()
-        assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
+        assert held(fake.machine, sure=True) == {child.pid: lock}
         open(lock + ".go", "w").close()
 
 
 def test_the_files_tell_when_the_table_cannot_be_read(fake, lock):
     object.__setattr__(fake.machine, "locks", fake.path("etc/absent"))
     with worker(lock) as child:
-        assert packages.holders(fake.machine, sure=True) == {child.pid: lock}
-        with pytest.raises(OSError):
-            packages.holders(fake.machine)
+        found = packages.holders(fake.machine, sure=True)
+        assert found.missed and [pid for pid, _ in found.held] == [child.pid]
+        found = packages.holders(fake.machine)
+        assert found.missed and not found.held
         open(lock + ".go", "w").close()
-    with pytest.raises(OSError):
-        packages.holders(fake.machine, sure=True)
 
 
 def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
@@ -231,28 +257,35 @@ def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
         monkeypatch.setattr(packages.os, "stat", two)
         for paths in ((lock, away), (away, lock)):
             object.__setattr__(fake.machine, "package_locks", paths)
-            assert packages.holders(fake.machine) == {child.pid: lock}
+            assert held(fake.machine).keys() == {child.pid}
+            assert held(fake.machine, sure=True).keys() == {child.pid}
         monkeypatch.undo()
         open(lock + ".go", "w").close()
 
 
 def test_a_lock_of_another_file_with_the_same_number(fake, lock, tmp_path):
+    """The table cannot tell it from ours, so it counts. One that waits for its lock
+    does not, nor does one that is not of this session."""
     with worker(str(tmp_path / "other")) as child:
         number = os.stat(lock).st_ino
         rows = [
             f"1: POSIX  ADVISORY  WRITE {pid} fe:01:{number} 0 EOF\n"
             for pid in (child.pid, 1, 2**22 + 1)
         ]
-        rows.append(f"2: -> POSIX  ADVISORY  WRITE {child.pid} fe:01:{number} 0 EOF\n")
-        fake.write("etc/locks", "".join(rows))
+        waits = f"2: -> POSIX  ADVISORY  WRITE {child.pid} fe:01:{number} 0 EOF\n"
         object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
-        assert packages.holders(fake.machine) == {}
+        fake.write("etc/locks", "".join(rows))
+        assert held(fake.machine) == {child.pid: lock}
+        fake.write("etc/locks", "".join(rows[1:]) + waits)
+        assert held(fake.machine) == held(fake.machine, sure=True) == {}
         open(str(tmp_path / "other.go"), "w").close()
 
 
 def test_a_number_of_a_file_that_is_another_s_now(fake, lock, monkeypatch):
     """Closed between the two looks, and another file has its number."""
     ours, real = [], os.stat
+    fake.write("etc/locks", "")
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
 
     def stat(path, *arguments):
         found = real(path, *arguments)
@@ -262,25 +295,27 @@ def test_a_number_of_a_file_that_is_another_s_now(fake, lock, monkeypatch):
         return found
 
     with worker(lock) as child:
-        assert packages.holders(fake.machine) == {child.pid: lock}
+        assert held(fake.machine, sure=True) == {child.pid: lock}
         monkeypatch.setattr(packages.os, "stat", stat)
-        assert packages.holders(fake.machine) == {} and ours
+        assert held(fake.machine, sure=True) == {} and ours
         monkeypatch.undo()
         open(lock + ".go", "w").close()
 
 
 def test_one_that_ends_while_it_is_looked_at(fake, lock, monkeypatch):
+    fake.write("etc/locks", "")
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
     with worker(lock) as child:
 
         def ended(path):
             raise FileNotFoundError(2, "No such file or directory", path)
 
         monkeypatch.setattr(packages.os, "listdir", ended)
-        monkeypatch.setattr(packages, "below", lambda: ({child.pid}, True))
-        assert packages.holders(fake.machine) == {}
+        monkeypatch.setattr(packages, "below", lambda: ({child.pid: 1}, True))
+        assert held(fake.machine, sure=True) == {}
         monkeypatch.undo()
         monkeypatch.setattr(packages.os, "stat", lambda p, s=os.stat: _gone(p, s))
-        assert packages.holders(fake.machine) == {}
+        assert held(fake.machine, sure=True) == {}
         monkeypatch.undo()
         open(lock + ".go", "w").close()
 
@@ -528,7 +563,7 @@ def test_a_dead_one_counts_once(monkeypatch):
 
 def test_a_chain_outside_ends_for_sure(monkeypatch, tmp_path):
     """A real one: none of it is our child, and each lives for a moment."""
-    name = "rs-chain"
+    name = f"rs-{uuid.uuid4().hex[:12]}"  # a comm has 15 characters
     text = (
         "import os, time\n"
         f"open('/proc/self/comm', 'w').write('{name}')\n"

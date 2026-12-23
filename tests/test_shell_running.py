@@ -18,6 +18,8 @@ from fivenines_agent.shell import (
     kernel,
     local,
     opening,
+    packages,
+    places,
     processes,
     program,
     relayed,
@@ -35,6 +37,7 @@ from tests.shell_machine import WORKS, FakeMachine
 
 ACCOUNT = "shell-seb"
 AUDIT = 4_000_000_001
+FAILED = packages.Look({}, OSError(24, "Too many open files"))
 
 
 def audited(pid):
@@ -746,7 +749,7 @@ def test_it_has_work_to_do_after_the_lock(fake, agent, lock, monkeypatch):
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     open(lock + ".go", "w").close()
-    wait_for(lambda: not running.holders(fake.machine, sure=True))
+    wait_for(lambda: running.holders(fake.machine, sure=True) == ({}, None))
     time.sleep(0.2)
     assert is_alive(pid) and not has_room(fake)
     os.unlink(lock + ".after")
@@ -882,9 +885,7 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
 
     def fails(machine, sure):
         looks.append(sure)
-        if len(looks) == 1:
-            raise OSError(24, "Too many open files")
-        return real(machine, sure)
+        return FAILED if len(looks) == 1 else real(machine, sure)
 
     monkeypatch.setattr(running, "holders", fails)
     open(lock + ".go", "w").close()
@@ -901,7 +902,7 @@ def test_a_table_that_cannot_be_read_when_the_end_comes(fake, agent, lock, monke
 
     def holds(machine, sure):
         if sure and fails and fails.pop():
-            raise OSError(24, "Too many open files")
+            return FAILED
         return real(machine, sure)
 
     monkeypatch.setattr(running, "holders", holds)
@@ -924,7 +925,7 @@ def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
 
     def fails(machine, sure):
         late.append(is_alive(pid))
-        raise OSError(5, "Input/output error")
+        return FAILED
 
     monkeypatch.setattr(running, "holders", fails)
     open(lock + ".go", "w").close()
@@ -934,12 +935,21 @@ def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
     nothing_is_left(fake)
 
 
-def test_one_that_ended_when_it_was_found(fake, agent, monkeypatch):
+def test_one_that_ends_beside_one_that_cannot_be_read(fake, agent, monkeypatch):
+    """To have found somebody says nothing of the others."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.7)
     agent.open()
-    monkeypatch.setattr(running, "holders", lambda *_: {2**22 + 1: "a lock"})
+    ends = packages.Look({(2**22 + 1, 1): "a lock"}, FAILED.missed)
+    looks = []
+
+    def fails(machine, sure):
+        looks.append(program.now())
+        return FAILED if len(looks) > 1 else ends
+
+    monkeypatch.setattr(running, "holders", fails)
     agent.type("close")
     agent.end()
-    assert not any("may finish" in line for line in agent.lines)
+    assert looks[-1] - looks[1] >= 0.7
     nothing_is_left(fake)
 
 
@@ -1024,17 +1034,27 @@ def test_no_session_that_could_not_be_found_again(
     nothing_is_left(fake)
 
 
+def when_a_key_is_there(monkeypatch, then):
+    """`then`, once, in the look for the locks that comes after the key: one that
+    came right after a look would be typed, and rightly so."""
+    done = []
+
+    def slow(self, now, sure=False):
+        if not sure and not done:
+            while not self._session.to_terminal:
+                self._listen()
+            done.append(then(self))
+        return {}
+
+    monkeypatch.setattr(running.Running, "_holders", slow)
+    return done
+
+
 def test_a_term_while_we_looked(fake, agent, monkeypatch):
     """What waits to be typed then is never typed."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
-
-    def slow(self, now, sure=False):
-        if self._session.to_terminal:
-            self._wake.stop()
-        return {}
-
-    monkeypatch.setattr(running.Running, "_holders", slow)
+    when_a_key_is_there(monkeypatch, lambda self: self._wake.stop())
     late = fake.path("run/late")
     agent.type("typed", f"touch {late}\n".encode())
     agent.end()
@@ -1069,15 +1089,7 @@ def test_a_close_while_we_looked(fake, agent, monkeypatch):
     """The person closed the page before the look was over: that is heard first."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
-    closes = []
-
-    def slow(self, now, sure=False):
-        if self._session.to_terminal and not closes:
-            closes.append(1)
-            agent.type("close")
-        return {}
-
-    monkeypatch.setattr(running.Running, "_holders", slow)
+    closes = when_a_key_is_there(monkeypatch, lambda self: agent.type("close"))
     late = fake.path("run/late")
     agent.type("typed", f"touch {late}\n".encode())
     agent.end()
@@ -1111,24 +1123,124 @@ def test_a_file_of_root_that_cannot_be_used_since(fake, agent, monkeypatch):
 
 def test_a_start_that_takes_long(fake, agent, monkeypatch):
     """The recording begins when the shell does, and the limits count that time."""
-    real, late = running.start_shell, []
+    real, late = running.why_not, []
 
     def slow(*arguments):
-        found = real(*arguments)
-        late.append(program.now())
         time.sleep(0.3)
-        return found
+        late.append(program.now())
+        return real(*arguments)
 
     began = []
     started = session.Session.terminal_started
-    monkeypatch.setattr(running, "start_shell", slow)
+    monkeypatch.setattr(running, "why_not", slow)
     monkeypatch.setattr(
         session.Session,
         "terminal_started",
         lambda self, now, at: began.append(now) or started(self, now, at),
     )
     agent.open()
-    assert began[0] >= late[0] + 0.3
+    assert began[0] >= late[0]
+
+
+def test_a_start_that_takes_too_long(fake, agent, monkeypatch, tmp_path):
+    """A limit passed while the account was looked up: its shell runs nothing."""
+    ran, real, moved = tmp_path / "ran", running.why_not, [0.0]
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    clock = agent.program._clock
+    agent.program._clock = lambda: clock() + moved[0]
+
+    def slow(*arguments):
+        moved[0] = session.START_LIMIT + 1
+        return real(*arguments)
+
+    monkeypatch.setattr(running, "why_not", slow)
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert not ran.exists() and agent.page.closed == session.SILENT_PAGE
+    assert any("ended before the shell ran" in line for line in agent.lines)
+    assert any("nothing was recorded" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_a_shell_that_ends_before_its_word(fake, agent, monkeypatch):
+    """Its recording begins when it started all the same, not with the session."""
+    monkeypatch.setattr(terminal, "_run_shell", lambda *_: os._exit(127))
+    clock, moved, began = agent.program._clock, [0.0], []
+    real = session.Session.terminal_started
+    agent.program._clock = lambda: clock() + moved[0]
+
+    def spy(one, now, wall):
+        began.append(now)
+        return real(one, now, wall)
+
+    def later():  # the session is there, and the page takes its time
+        moved[0] = 5.0
+        return set()
+
+    monkeypatch.setattr(session.Session, "terminal_started", spy)
+    monkeypatch.setattr(running, "children", later)
+    first = agent.program._clock()
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert len(began) == 1 and began[0] >= first + 5
+    nothing_is_left(fake)
+
+
+# What the program does from the request to the word, in this order.
+STEPS = [
+    (running, "start_shell"),
+    (terminal, "environment"),
+    (terminal, "_set_size"),
+    (terminal, "_give"),
+    (running, "why_not"),
+    (running, "audit_session"),
+    (places.Place, "add"),
+    (relayed.Relayed, "tick"),
+    # From here on it runs, and what it shows is recorded.
+    (session.Session, "terminal_started"),
+    (session.Session, "output"),
+]
+
+
+@pytest.mark.parametrize("event", ["a TERM", "a limit"])
+@pytest.mark.parametrize("step", range(len(STEPS)), ids=[name for _, name in STEPS])
+def test_an_end_before_each_step(fake, agent, monkeypatch, tmp_path, step, event):
+    ran, order, moved = tmp_path / "ran", [], [0.0]
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    clock = agent.program._clock
+    agent.program._clock = lambda: clock() + moved[0]
+
+    def before(number, real):
+        def does(*arguments, **more):
+            if number not in order and len(order) == number:  # the first time, there
+                order.append(number)
+                if number == step and event == "a TERM":
+                    agent.program.wake.stop()
+                elif number == step:
+                    moved[0] = session.START_LIMIT + 1
+            return real(*arguments, **more)
+
+        return does
+
+    for number, (where, name) in enumerate(STEPS):
+        monkeypatch.setattr(where, name, before(number, getattr(where, name)))
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    # The clock is read right before `tick`, and a TERM is asked for right after it.
+    late = step > (7 if event == "a TERM" else 6)
+    why = 11 if event == "a TERM" else session.SILENT_PAGE
+    if late and event == "a limit":  # that one is for a start, and it has started
+        agent.shows(b"$ " if os.getuid() else b"# ")
+        agent.type("close")
+        why = session.CLOSED_BY_PERSON
+    agent.end()
+    assert order[: step + 1] == list(range(step + 1))
+    assert agent.page.closed == why
+    said = "the recording's hash" if late else "nothing was recorded"
+    assert ran.exists() is late and any(said in line for line in agent.lines)
+    nothing_is_left(fake)
 
 
 def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
@@ -1136,12 +1248,10 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
 
-    def slow(self, now, sure=False):
-        if self._session.to_terminal:
-            self._clock = lambda: program.now() + 200.0
-        return {}
+    def later(self):
+        self._clock = lambda: program.now() + 200.0
 
-    monkeypatch.setattr(running.Running, "_holders", slow)
+    when_a_key_is_there(monkeypatch, later)
     late = fake.path("run/late")
     agent.type("typed", f"touch {late}\n".encode())
     agent.end()

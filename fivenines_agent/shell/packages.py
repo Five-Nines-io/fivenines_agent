@@ -8,6 +8,8 @@ chooses: to write to the file of the lock takes root.
 import errno
 import os
 import re
+import time
+from typing import NamedTuple
 
 from fivenines_agent.shell.processes import (
     GONE,
@@ -22,47 +24,62 @@ from fivenines_agent.shell.settings import Machine
 HELD = re.compile(
     r"\d+: (?:POSIX|FLOCK) +\S+ +WRITE +([0-9]+) [0-9a-f]+:[0-9a-f]+:([0-9]+) .*"
 )
-FLAGS = re.compile(r"flags:\s*([0-7]+)")
 # What Linux 4.1 and later say of a file that a process has open.
 LOCKED = re.compile(r"^lock:\s*\d+: (?:POSIX|FLOCK) +\S+ +WRITE ", re.MULTILINE)
 SURE = 3
+TABLES_MOST = 10
+TICKS = os.sysconf("SC_CLK_TCK")  # a second, where /proc says when one began
+
+Process = tuple[int, int]  # its number, and when it began
 Files = list[tuple[str, os.stat_result]]
 
 
-def _writes_to(
-    pid: int, files: Files, root: int, locked: bool, failed: list[OSError]
-) -> str | None:
-    """Which of these very files it has open for writing, and `locked`. The table
-    gives a number that a file of another disk can have too, and a lock of rpm is open
-    to all who can read it. Of root's processes alone: the others can have any number
-    of files, and be long to look at. And of files with that name alone: a look at one
-    of a disk that does not answer would never come back."""
-    if accounts_of(pid)[1:2] != [root]:  # the one it acts as
-        return None
+class Look(NamedTuple):
+    held: dict[Process, str]  # who was seen with a lock, and which
+    missed: OSError | None  # there can be another one, whoever was found
+
+
+def _files(machine: Machine, failed: list[OSError]) -> Files:
+    files: Files = []
+    for path in machine.package_locks:
+        try:
+            files.append((path, os.stat(path)))
+        except FileNotFoundError:
+            pass  # another kind of system
+        except OSError as error:
+            failed.append(error)
+    return files
+
+
+def _in_table(machine: Machine) -> set[tuple[int, int]]:
+    """Who has a lock to write, and the number of its file."""
+    with open(machine.locks) as f:  # a busy machine can have very many
+        rows = (HELD.fullmatch(line.rstrip("\n")) for line in f)
+        return {(int(row[1]), int(row[2])) for row in rows if row}
+
+
+def _in_files(pid: int, files: Files, failed: list[OSError]) -> str | None:
+    """Which of these very files it has open and holds the lock of. Of files with
+    that name alone: a look at one of a disk that does not answer would never come
+    back."""
     for fd in os.listdir(f"/proc/{pid}/fd"):
         there = f"/proc/{pid}/fd/{fd}"
         try:
             name = os.path.basename(os.readlink(there))
-            named = [one for one in files if os.path.basename(one[0]) == name]
-            for path, wanted in named:
-                if os.path.samestat(os.stat(there), wanted):
-                    break
-            else:
-                continue
-            with open(f"/proc/{pid}/fdinfo/{fd}") as f:
-                text = f.read()
-            # Still the same: the number of one that is closed is given again.
-            if not os.path.samestat(os.stat(there), wanted):
-                continue
+            for path, wanted in files:
+                if os.path.basename(path) != name:
+                    continue
+                if not os.path.samestat(os.stat(there), wanted):
+                    continue
+                with open(f"/proc/{pid}/fdinfo/{fd}") as f:
+                    text = f.read()
+                # Still the same: the number of one that is closed is given again.
+                if LOCKED.search(text) and os.path.samestat(os.stat(there), wanted):
+                    return path
         except GONE:
             continue  # closed meanwhile
         except OSError as error:
             failed.append(error)
-            continue
-        flags = FLAGS.search(text)
-        if flags and int(flags[1], 8) & os.O_ACCMODE:
-            if not locked or LOCKED.search(text):
-                return path
     return None
 
 
@@ -74,48 +91,86 @@ def _ended(pid: int) -> bool:
         return False
 
 
-def holders(machine: Machine, sure: bool = False) -> dict[int, str]:
-    """The processes of this session that hold one, and which.
+def _began_after(pid: int, then: float, failed: list[OSError]) -> bool:
+    """Whether the number is another one's since."""
+    try:
+        return (started_at(pid) or 0) > then
+    except OSError as error:
+        failed.append(error)
+        return False
+
+
+def _is_for(pid: int, machine: Machine, failed: list[OSError]) -> bool:
+    """Whether root is one of its accounts: nobody else can write to the file of a
+    lock. When that cannot be read, it can be one."""
+    try:
+        return machine.root in accounts_of(pid)
+    except GONE:
+        return False  # it ended
+    except OSError as error:
+        failed.append(error)
+        return True
+
+
+def holders(machine: Machine, sure: bool = False) -> Look:
+    """The processes of this session that had one, at any moment of this look.
+
+    All of it takes time, and they go on meanwhile. So the kernel's table is read
+    before anything else, and again at the end. One that is in it counts, even when it
+    has let go since: dnf writes its history then. (The table names a file by its
+    number, which one of another disk can have too. Such a one is waited for as well.)
+    Who it is, is read after the table and in one read with whose it is; one that
+    began later is another, with the same number. And the last table names nobody
+    that was not looked at.
 
     The kernel gives its table a page at a time, and one that is held is missing from
-    it when another goes away at that moment. To be `sure`, the table is read again,
-    and the files of each process are looked at, which misses none. An OSError says
-    that nobody was found and that not all could be looked at."""
-    files: Files = []
+    it when another goes away at that moment. To be `sure`, it is read `SURE` times,
+    and the files of each process of root are looked at, which misses none."""
     failed: list[OSError] = []
-    for path in machine.package_locks:
+    held: dict[Process, str] = {}
+    rows: dict[tuple[int, int], float] = {}  # and the time before its last table
+    known: dict[int, float] = {}  # who was looked at, and the same
+    for tables in range(1, TABLES_MOST + 1):
+        now = time.clock_gettime(time.CLOCK_BOOTTIME) * TICKS
         try:
-            files.append((path, os.stat(path)))
-        except FileNotFoundError:
-            pass  # another kind of system
-        except OSError as error:
-            failed.append(error)
-    numbers = {found.st_ino for _, found in files}
-    held: set[int] = set()
-    for _ in range(SURE if sure else 1):
-        if not files:
-            break
-        try:
-            with open(machine.locks) as f:  # a busy machine can have very many
-                rows = (HELD.fullmatch(line.rstrip("\n")) for line in f)
-                held |= {int(row[1]) for row in rows if row and int(row[2]) in numbers}
+            rows.update(dict.fromkeys(_in_table(machine), now))
         except OSError as error:
             failed.append(error)  # the files of each process can still tell
-    found: dict[int, str] = {}
-    if held or (files and sure):
+        files = _files(machine, failed)
+        paths = {found.st_ino: path for path, found in files}
+        seen = {
+            pid: (paths[number], then)
+            for (pid, number), then in rows.items()
+            if number in paths
+            and (pid not in known or _began_after(pid, known[pid], failed))
+        }
+        every = sure and tables == 1 and bool(files)
+        if not every and not seen:
+            if not sure or tables >= SURE:
+                break
+            continue
         ours, whole = below()
         if not whole:
             failed.append(OSError(errno.EIO, "not every process can be read"))
-        for pid in ours if sure else ours & held:
+        for pid in seen.keys() - ours.keys() if whole else ():
+            known[pid] = now  # not ours, or it ended
+        for pid in ours if every else ours.keys() & seen.keys():
+            path, then = seen.get(pid, (None, now))
+            if ours[pid] > then:
+                path = None  # not the one of the table: the next one says more
+            elif path:
+                known[pid] = now
+            if not path and not every or not _is_for(pid, machine, failed):
+                continue
             try:
-                locked = pid not in held
-                if name := _writes_to(pid, files, machine.root, locked, failed):
-                    found[pid] = name
+                path = path or _in_files(pid, files, failed)
             except GONE:
-                pass  # it ended meanwhile
+                continue  # it ended meanwhile
             except OSError as error:
                 if not _ended(pid):
                     failed.append(error)
-    if failed and not found:
-        raise failed[0]
-    return found
+            if path:
+                held[pid, ours[pid]] = path
+    else:
+        failed.append(OSError(errno.EAGAIN, "it goes from hand to hand"))
+    return Look(held, failed[0] if failed else None)

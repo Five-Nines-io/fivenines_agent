@@ -3,6 +3,9 @@ them in ci/remote_shell_real.py."""
 
 import pathlib
 import re
+import sys
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOCKET = ROOT / "systemd/fivenines-shell.socket"
@@ -47,6 +50,7 @@ def test_the_person_inherits_no_restriction():
     }
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the remote shell is for Linux")
 def test_the_program_of_the_same_release_knows_each_word(monkeypatch, capsys):
     """`-` alone hides that one is not known, and only for what comes after an end."""
     from fivenines_agent.shell import program

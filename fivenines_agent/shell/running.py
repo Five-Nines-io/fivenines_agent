@@ -12,7 +12,7 @@ from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.opening import Accepted, why_stopped
-from fivenines_agent.shell.packages import holders
+from fivenines_agent.shell.packages import Process, holders
 from fivenines_agent.shell.processes import (
     audit_session,
     children,
@@ -43,7 +43,6 @@ FINISH_LIMIT = 600.0  # for a package manager at work when the session ends
 AFTER_LOCK = 60.0
 UNSURE_LIMIT = 10.0  # when it cannot be known whether there is one
 
-Process = tuple[int, int]  # its number, and when it began
 NO_NUMBER = (
     "the shell got no number of its own in the kernel's audit: this kernel was built "
     "without audit, or this is a container that was started from somebody's login"
@@ -74,7 +73,7 @@ def _may_run(one: Process) -> bool:
 
 
 class Stopped(Exception):
-    """A TERM came before the shell ran anything."""
+    """A TERM, or the end of the session, came before the shell ran anything."""
 
 
 class Running:
@@ -104,6 +103,7 @@ class Running:
         self._relayed = Relayed(self._session, self._say, now)
         self._spare = children()
         self._terminal: Terminal | None = None
+        self._began = now  # the recording, with the shell
         self._clean = False  # the terminal is closed and nothing is left of it
         self._clean_at = NEVER
         self._clean_until = self._seal_until = NEVER
@@ -243,20 +243,22 @@ class Running:
 
     def _start(self, now: float) -> None:
         session, user = self._session, self._opened.account.user
+        self._began = now  # of a shell that never asks for the word
         try:
             self._terminal = start_shell(
                 self._machine, user, session.size, self._network, self._let_it_run
             )
-        except Stopped:
-            self._say("told to stop before the shell ran anything")
+        except Stopped as why:
+            self._say(f"{why} before the shell ran anything")
             return  # the loop looks at once why
         except (OSError, KeyError, Unusable) as error:
             self._say(f"no terminal could be opened: {error}")
             session.end(self._clock(), ERROR)
             return
-        now = self._clock()  # to look an account up can take long
-        session.terminal_started(now, int(time.time()))
-        session.output(now, FIRST_LINE)
+        # The time at which the limits were asked. One that was reached since is
+        # for the next look, when there is something to end.
+        session.terminal_started(self._began, int(time.time()))
+        session.output(self._began, FIRST_LINE)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
     def _let_it_run(self, pid: int) -> None:
@@ -271,8 +273,12 @@ class Running:
         if number is None or number == audit_session("self"):
             raise OSError(errno.ENOTSUP, NO_NUMBER)
         self._place.add(audit=number)
-        if self._wake.is_told:
-            raise Stopped
+        self._began = self._clock()
+        self._relayed.tick(self._began)
+        if self._session.reason is not None:
+            raise Stopped("the session ended")
+        if self._wake.is_told:  # the last thing that is asked
+            raise Stopped("told to stop")
 
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session
@@ -348,16 +354,11 @@ class Running:
         for one, (path, until) in self._seen.items() if sure else ():
             if now < until and _may_run(one):
                 found[one] = path
-        try:
-            for pid, path in holders(self._machine, sure).items():
-                if (began := started_at(pid)) is not None:
-                    found[pid, began] = path
-            self._unsure = False
-        except OSError as error:
-            if not found and not self._unsure:
-                self._say(f"the package manager's lock cannot be read: {error}")
-            self._unsure = True
-        return found
+        held, missed = holders(self._machine, sure)
+        if missed and not self._unsure:
+            self._say(f"the package manager's lock cannot be read: {missed}")
+        self._unsure = missed is not None  # whoever was found
+        return found | held
 
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until all are done
