@@ -46,3 +46,8 @@ https://a:password=pl@nted
 https://bob:planted#x@h.example":
 https://bob:x%zz@h\":
 https://planted:1234#x@h.example
+# made-up addresses proving that a password never reaches a log
+# (tests/test_kubernetes_loop.py; allowed by the maintainer on 2026-12-23;
+# the hook's match runs to the next space or slash)
+http://user:{OTHER}@127.0.0.1:{port}")
+https://user:planted@example.test",

@@ -1,0 +1,1864 @@
+"""The loop of the Kubernetes agent, against the stub that plays the server
+(tests/kubernetes_stub.py) and a small Kubernetes API that knows one Secret.
+
+The clock is false: a day of waiting takes no time. Only the tests of a signal
+start a real process. Every test ends by looking for the key, each secret the
+server gave and the pod's token in what was logged.
+"""
+
+import base64
+import copy
+import datetime
+import gzip
+import ipaddress
+import json
+import os
+import re
+import runpy
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import types
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from fivenines_agent import shutdown
+from fivenines_agent.bounded import WorkerTimeout
+from fivenines_agent.cluster import __main__ as entry
+from fivenines_agent.cluster import door, loop, settings, vault
+from tests.kubernetes_stub import KubernetesStub, load
+
+ROOT = Path(__file__).resolve().parent.parent
+KEY = "example-key-planted"
+TOKEN = "pod-token-planted"
+OLD = "an-older-secret-planted-0123456789abcdef"
+OTHER = "another-secret-planted-0123456789abcdef"
+UID = "bd460f79-2c89-52a5-bd2c-7a2e19412317"
+START = 1_798_020_000  # the wall clock at monotonic 0
+MINUTE, QUARTER, HOUR, DAY = 60, 900, 3600, 86400
+
+
+class Done(BaseException):
+    """The test has seen enough."""
+
+
+class Clock:
+    """What the loop reads of the time module. sleep() moves it."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.until = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return START + self.now
+
+    def sleep(self, seconds):
+        assert seconds > 0
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.now >= self.until:
+            raise Done
+
+
+class Api:
+    """The one Secret, behind the Kubernetes API. `mounted` is its directory
+    in the pod, which follows only when sync() is called."""
+
+    def __init__(self, mounted):
+        self.mounted = mounted
+        self.data = {"secret": ""}
+        self.status = 200
+        self.only_tries = False  # any other write is refused
+        self.raw = None  # answered as it is
+        self.location = None  # where its answers point
+        self.webhook = {}  # what it writes instead, None for nothing
+        self.patches = []
+        self.requests = []
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_PATCH(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                self.send(*api.patch(self.path, self.headers, json.loads(body)))
+
+            def send(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                if api.location is not None:
+                    self.send_header("Location", api.location)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        ).start()
+
+    def patch(self, path, headers, body):
+        self.requests.append((path, dict(headers)))
+        if self.status != 200 or self.only_tries and "tried_at" not in body["data"]:
+            said = json.dumps({"message": self.held() or ""}).encode()
+            return (503 if self.only_tries else self.status), said
+        assert set(body) == {"data"}
+        for name, value in {**body["data"], **self.webhook}.items():
+            if name in body["data"] and value is not None:
+                self.data[name] = value
+        self.patches.append(sorted(body["data"]))
+        if self.raw is not None:
+            return 200, self.raw
+        return 200, json.dumps({"kind": "Secret", "data": self.data}).encode()
+
+    def held(self):
+        return base64.b64decode(self.data["secret"]).decode()
+
+    def put(self, secret):
+        self.data["secret"] = base64.b64encode(secret.encode()).decode()
+
+    def sync(self):
+        self.mounted.mkdir(exist_ok=True)
+        for name, value in self.data.items():
+            (self.mounted / name).write_bytes(base64.b64decode(value))
+
+
+class World:
+    def __init__(self, tmp_path, stub, monkeypatch):
+        self.stub, self.clock = stub, Clock()
+        self.api = Api(tmp_path / "secret")
+        self.api.sync()
+        self.key_file = tmp_path / "key"
+        self.key_file.write_text(KEY + "\n")
+        self.alive = tmp_path / "alive"
+        account = tmp_path / "account"
+        account.mkdir()
+        (account / "token").write_text(TOKEN)
+        self.settings = settings.Settings(
+            url=stub.url,
+            tls=None,
+            node="shop-1",
+            cluster_name=None,
+            chart_version="1.0.0",
+            key_file=str(self.key_file),
+            secret_dir=str(self.api.mounted),
+            secret_name="fivenines-agent",
+            namespace="fivenines",
+            kubernetes_url=f"http://127.0.0.1:{self.api.server.server_address[1]}",
+            service_account=str(account),
+            liveness_file=str(self.alive),
+        )
+        example = load("examples/push/healthy.json")
+        self.reading = {
+            key: value
+            for key, value in example.items()
+            if key not in ("contract", "sent_at", "agent")
+        }
+        self.reading["cluster"]["uid_error"] = None
+        self.reads = []  # (when, deadline)
+        self.read_takes = 0
+        self.calls = []  # (when, call, credential)
+        self.credentials = {KEY, TOKEN, OLD, OTHER}
+        self.on_sleep = None
+        real_post = door.post
+
+        def post(url, call, credential, *rest):
+            self.calls.append((self.clock.now, call, credential))
+            answer = real_post(url, call, credential, *rest)
+            if answer.body.get("secret"):
+                self.credentials.add(answer.body["secret"])
+            return answer
+
+        monkeypatch.setattr(door, "post", post)
+        self.start()
+
+    def start(self, **options):
+        """A new process of the agent."""
+        self.loop = loop.Loop(self.settings, self.read, clock=self.clock, **options)
+
+    def read(self, deadline):
+        self.reads.append((self.clock.now, deadline))
+        self.clock.now += self.read_takes
+        return copy.deepcopy(self.reading)
+
+    def run(self, seconds):
+        """Let `seconds` go by, from the first turn on; the calls made."""
+        begin, before = self.clock.now, len(self.calls)
+        self.clock.until = begin + seconds
+        with pytest.raises(Done):
+            self.loop.run()
+        return [(round(when - begin), call) for when, call, _ in self.calls[before:]]
+
+    def hold(self, secret=OLD, pending=False):
+        """The cluster enrolled before this process started."""
+        self.api.put(secret)
+        self.api.sync()
+        self.stub.add_cluster(secret, pending)
+        self.start()
+
+    def answers(self):
+        return [request["answer"] for request in self.stub.requests]
+
+    def last_body(self, call="collect"):
+        return [r["body"] for r in self.stub.requests if r["call"] == call][-1]
+
+
+def keep_in(logged):
+    """A log() that keeps (level, text)."""
+    return lambda text, level="info": logged.append((level, text))
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, capfd):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "LOG_LEVEL"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    logged = []
+    monkeypatch.setattr(loop, "log", keep_in(logged))
+    with KubernetesStub(key=KEY) as stub:
+        world = World(tmp_path, stub, monkeypatch)
+        world.logged = logged
+        yield world
+        world.api.server.shutdown()
+        world.api.server.server_close()
+    assert stub.refused == []
+    out, err = capfd.readouterr()
+    everything = out + err + "".join(text for _level, text in logged)
+    # What server_address.certificate_hint() advises, nobody can do in a pod.
+    for advice in ("system's list", "restart the agent"):
+        assert advice not in everything
+    bodies = "".join(json.dumps(request["body"]) for request in stub.requests)
+    # Lists, since pytest takes minutes to explain a `not in` on the bodies.
+    encoded = {base64.b64encode(it.encode()).decode() for it in world.credentials}
+    for credential in world.credentials | encoded:
+        found = [credential in everything, credential in bodies]
+        assert (credential, found) == (credential, [False, False])
+    for _path, headers in world.api.requests:
+        assert headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def texts(world, level=None):
+    return [text for at, text in world.logged if level in (None, at)]
+
+
+# Enrolling
+
+
+def test_it_enrolls_then_pushes_each_minute(world):
+    calls = world.run(181)
+    assert calls == [
+        (0, "enroll"),
+        (0, "collect"),
+        (60, "collect"),
+        (120, "collect"),
+        (180, "collect"),
+    ]
+    assert [credential for _, _, credential in world.calls] == [KEY] + [
+        world.api.held()
+    ] * 4
+    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
+    pushed = [r["body"] for r in world.stub.requests if r["call"] == "collect"]
+    assert [body["agent"]["seq"] for body in pushed] == [1, 2, 3, 4]
+    assert len({body["agent"]["run_id"] for body in pushed}) == 1
+    assert pushed[0]["sent_at"] == "2026-12-23T10:16:40Z"
+    assert "uid_error" not in pushed[0]["cluster"]
+    assert pushed[0]["pods"] == world.reading["pods"]
+    # Said once, not each minute.
+    assert texts(world) == [
+        "Enrolled",
+        "The cluster's secret is kept in its Secret",
+        "The server stores what the agent reads",
+    ]
+
+
+def test_what_an_enrollment_says(world):
+    world.run(1)
+    body = world.last_body("enroll")
+    assert body["cluster"] == {
+        "uid": world.reading["cluster"]["uid"],
+        "name": "k3s, 3 nodes",
+        "git_version": "v1.37.4+k3s1",
+    }
+    assert "reason" not in body and "seq" not in body["agent"]
+    assert body["nodes_total"] == 3
+    assert set(body["nodes"][0]) == set(loop.NODE_FIELDS)
+    path, headers = world.api.requests[0]
+    assert path == "/api/v1/namespaces/fivenines/secrets/fivenines-agent"
+    assert headers["Content-Type"] == "application/merge-patch+json"
+
+
+def test_the_nodes_of_an_enrollment_its_own_first_then_the_oldest(world):
+    row = world.reading["nodes"]["items"][0]
+    rows = [
+        {
+            **row,
+            "name": f"node-{i}",
+            "created_at": f"2026-01-01T00:{i // 60:02}:{i % 60:02}Z",
+        }
+        for i in reversed(range(499))
+    ]
+    rows.append({**row, "name": "undated", "created_at": None})
+    rows.append({**row, "name": "shop-1"})
+    del rows[-1]["boot_digest"]
+    world.reading["nodes"].update(items=rows, total=700, status="truncated")
+    body, missing = world.loop._introduction(world.reading)
+    assert missing is None
+    assert body["nodes_total"] == 700
+    names = [node["name"] for node in body["nodes"]]
+    assert names == ["shop-1"] + [f"node-{i}" for i in range(499)]
+    assert "boot_digest" not in body["nodes"][0]
+
+
+@pytest.mark.parametrize(
+    ("given", "version", "nodes", "name"),
+    [
+        ("shop", "v1.37.4+k3s1", 3, "shop"),
+        (None, "v1.37.4+k3s1", 1, "shop-1"),
+        (None, "v1.37.4+rke2r1", 3, "RKE2, 3 nodes"),
+        (None, "v1.37.4-eks-ce1d5eb", 2, "EKS, 2 nodes"),
+        (None, "v1.37.4-gke.1014001", 2, "GKE, 2 nodes"),
+        (None, "v1.37.4", 2, "Kubernetes, 2 nodes"),
+        (None, None, 2, "Kubernetes, 2 nodes"),
+    ],
+)
+def test_the_name_of_a_cluster(world, given, version, nodes, name):
+    world.settings = world.settings._replace(cluster_name=given)
+    world.start()
+    world.reading["cluster"]["git_version"] = version
+    section = world.reading["nodes"]
+    section.update(items=section["items"][:nodes], total=nodes)
+    world.run(1)
+    assert world.last_body("enroll")["cluster"]["name"] == name
+
+
+@pytest.mark.parametrize(
+    ("status", "why"),
+    [
+        (403, "Role must allow `patch`"),
+        (404, "does not exist"),
+        (401, "refuses the service account's token"),
+        (422, "HTTP 422"),
+    ],
+)
+def test_no_enrollment_while_the_secret_cannot_be_written(world, status, why):
+    world.api.status = status
+    assert world.run(61) == []
+    assert len(texts(world, "error")) == 1 and why in texts(world)[0]
+    world.api.status = 200
+    assert world.run(1)[0] == (0, "enroll")
+
+
+def test_no_enrollment_when_the_kubernetes_api_does_not_answer(world):
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    world.settings = world.settings._replace(kubernetes_url=f"http://127.0.0.1:{port}")
+    world.start()
+    assert world.run(1) == []
+    assert "no answer: ConnectionError, NewConnectionError" in texts(world)[0]
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"[]", b'{"data": 3}'])
+def test_no_enrollment_when_the_answer_to_the_write_cannot_be_read(world, raw):
+    world.api.raw = raw
+    assert world.run(1) == []
+    assert "its answer cannot be read" in texts(world)[0]
+
+
+@pytest.mark.parametrize("instead", [None, "", "b3RoZXI=", 3])
+def test_no_enrollment_when_the_write_is_changed_on_its_way(world, instead):
+    """An admission webhook: the API answers 200 all the same."""
+    world.api.webhook = {"tried_at": instead}
+    assert world.run(61) == []
+    assert len(texts(world)) == 1
+    assert "the API did not keep tried_at as sent" in texts(world)[0]
+    world.api.webhook = {}
+    assert world.run(1)[0] == (0, "enroll")
+
+
+def test_no_enrollment_without_the_pods_token(world):
+    os.remove(os.path.join(world.settings.service_account, "token"))
+    assert world.run(1) == []
+    assert texts(world) == ["Cannot read the service account's token"]
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (
+            lambda reading: reading["cluster"].update(uid=None, uid_error="forbidden"),
+            "kube-system could not be read (forbidden; the agent's ClusterRole must "
+            "allow get)",
+        ),
+        (
+            lambda reading: reading["nodes"].update(
+                status="error", items=None, total=None, error="timeout"
+            ),
+            "the nodes could not be read (timeout)",
+        ),
+        (lambda reading: reading.pop("nodes"), "nodes could not be read (not read)"),
+        (
+            lambda reading: reading["nodes"].update(items=[], total=0),
+            "lists no node",
+        ),
+    ],
+)
+def test_no_enrollment_without_the_nodes_or_the_uid(world, change, why):
+    change(world.reading)
+    assert world.run(61) == []
+    assert world.api.requests == []
+    assert len(texts(world)) == 1 and why in texts(world)[0]
+
+
+def test_an_answer_lost_on_the_way_is_asked_for_again(world):
+    """The server took the enrollment and we never heard: it holds us for 3
+    minutes, then gives another secret."""
+    world.stub.answer("enroll", "network_error", times=1)
+    world.stub.answer("enroll", "202_verifying", times=2)
+    assert world.run(181)[:5] == [
+        (0, "enroll"),
+        (60, "enroll"),
+        (120, "enroll"),
+        (180, "enroll"),
+        (180, "collect"),
+    ]
+    assert {credential for _, call, credential in world.calls if call == "enroll"} == {
+        KEY
+    }
+    assert world.stub.requests[-1]["answer"] == "collect_200_stored"
+
+
+def test_an_enrollment_that_times_out_is_asked_for_again(world, monkeypatch):
+    """The same, the answer being only late, its status included: our worker is
+    abandoned."""
+    ended = threading.Event()
+    post = door.post
+    monkeypatch.setattr(door, "post", lambda *args: post(*args[:6]))
+
+    def bounded(call, seconds, what):
+        if what == "The call to Fivenines" and not ended.is_set():
+            call()  # the server took it
+            raise WorkerTimeout(Worker(ended), seconds)
+        return call()
+
+    world.start(bounded=bounded)
+    world.clock.sleep = lambda seconds, sleep=world.clock.sleep: (
+        world.clock.now >= 1090 and ended.set(),
+        sleep(seconds),
+    )
+    # At 60 the first one still runs: none is sent beside it.
+    assert world.run(121) == [(0, "enroll"), (120, "enroll"), (120, "collect")]
+    assert "The call to Fivenines took more than 32 seconds" in texts(world)[0]
+    assert "of an earlier turn still runs" in texts(world)[1]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        [],
+        {"status": "enrolled"},
+        {"status": "enrolled", "secret": "short"},
+        {"status": "enrolled", "secret": "a secret with blanks\r\nX-Header: planted"},
+        {"status": "pending", "secret": None},
+    ],
+)
+@pytest.mark.parametrize("http_status", [200, 202])
+def test_an_answer_to_enroll_without_its_secret_is_a_lost_one(world, http_status, body):
+    world.stub.answer("enroll", {"http_status": http_status, "body": body}, times=1)
+    assert world.run(61) == [(0, "enroll"), (60, "enroll"), (60, "collect")]
+    assert world.api.patches == [["tried_at"], ["tried_at"], ["cluster_uid", "secret"]]
+
+
+def test_a_secret_that_cannot_be_kept_is_used_and_kept_later(world):
+    """The write worked before the enrollment and no longer does."""
+    world.api.only_tries = True
+    assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
+    assert world.api.held() == ""
+    world.api.only_tries = False
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
+@pytest.mark.parametrize(
+    "webhook, named",
+    [
+        ({"secret": None}, "secret"),
+        ({"secret": "b3RoZXI="}, "secret"),
+        ({"cluster_uid": None}, "cluster_uid"),
+        ({"secret": None, "cluster_uid": None}, "secret and cluster_uid"),
+    ],
+)
+def test_a_secret_changed_on_its_way_is_not_a_kept_one(world, webhook, named):
+    world.api.webhook = webhook
+    assert world.run(121) == [
+        (0, "enroll"),
+        (0, "collect"),
+        (60, "collect"),
+        (120, "collect"),
+    ]
+    written = ["cluster_uid", "secret"]
+    assert world.api.patches == [["tried_at"], written, written, written]
+    assert f"did not keep {named} as sent" in texts(world, "error")[0]
+    assert "The cluster's secret is kept in its Secret" not in texts(world)
+    world.api.webhook = {}
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_a_secret_is_written_each_minute_whatever_the_wait(world):
+    world.stub.answer("collect", "410_ignored", times=1)
+    world.api.only_tries = True
+    calls = world.run(601)
+    assert calls == [(0, "enroll"), (0, "collect")]
+    # The try, the write right after the enroll, then one each minute.
+    assert len(world.api.requests) == 2 + 10
+    world.api.only_tries = False
+    begin, world.clock.until = world.clock.now, world.clock.now + 61
+    with pytest.raises(Done):
+        world.loop._wait(begin, begin + DAY)
+    assert world.api.held() == world.calls[-1][2]
+    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
+
+
+def test_a_write_that_cannot_even_start_ends_nothing(world):
+    """Out of threads, in the middle of a long wait."""
+    world.stub.answer("collect", "410_ignored", times=1)
+    world.api.only_tries = True
+    world.run(1)
+    bounded = world.loop._call_bounded
+
+    def starved(call, seconds, what):
+        raise RuntimeError(world.calls[-1][2])
+
+    world.loop._call_bounded = starved
+    world.clock.until = world.clock.now + 121
+    with pytest.raises(Done):
+        world.loop._wait(world.clock.now, world.clock.now + DAY)
+    assert "RuntimeError" in texts(world, "error")[-1]
+    world.loop._call_bounded, world.api.only_tries = bounded, False
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_a_secret_is_written_when_nothing_can_be_read(world):
+    world.api.only_tries = True
+    world.run(1)
+    world.api.only_tries = False
+    world.loop._reader = lambda deadline: {}["a defect of ours"]
+    assert world.run(1) == []
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_an_enrollment_key_refused_is_read_again_each_hour(world):
+    world.key_file.write_text(OTHER)
+    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "enroll")]
+    assert "The enrollment key is refused" in texts(world, "error")[0]
+    world.key_file.write_text(KEY)
+    world.clock.now += HOUR
+    assert world.run(1)[0] == (0, "enroll")
+    assert world.answers()[-2:] == ["enroll_200_enrolled", "collect_200_stored"]
+
+
+# The Secret at start
+
+
+def test_a_restart_with_the_secret_filled_never_uses_the_key(world):
+    world.key_file.unlink()
+    world.hold()
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert world.api.requests == []
+
+
+def test_a_restart_before_the_mounted_file_follows(world):
+    """The container restarts right after it enrolled: its file is still empty,
+    and the answer to the write says what the Secret holds."""
+    world.hold()
+    (world.api.mounted / "secret").write_text("")
+    assert world.run(1) == [(0, "collect")]
+    assert world.calls[-1][2] == OLD
+    assert texts(world)[0] == "The Secret already holds a secret: not enrolling"
+
+
+@pytest.mark.parametrize("held", ["neither ascii: \u00e9", "too short"])
+def test_a_secret_nobody_can_read_is_not_overwritten(world, held):
+    world.api.put(held)
+    assert world.run(1) == []
+    assert "holds something that is not a cluster's secret" in texts(world)[0]
+
+
+@pytest.mark.parametrize("held", ["%%%", "\u00e9", 3])
+def test_a_secret_that_is_not_base64_is_not_overwritten(world, held):
+    world.api.data["secret"] = held
+    assert world.run(1) == []
+    assert "holds something that is not a cluster's secret" in texts(world)[0]
+
+
+def test_a_blank_secret_is_an_empty_one(world):
+    world.api.put(" \n")
+    world.api.sync()
+    assert world.run(1)[0] == (0, "enroll")
+
+
+@pytest.mark.parametrize(
+    ("spoil", "why"),
+    [
+        (lambda path: path.unlink(), "FileNotFoundError"),
+        (lambda path: (path.unlink(), path.mkdir()), "Cannot read"),
+        (lambda path: path.write_bytes(b"\xff\xfe"), "UnicodeDecodeError"),
+        (lambda path: path.write_bytes(b"a" * 5000), "ValueError"),
+        (lambda path: path.write_text("not a secret"), "not a cluster's secret"),
+    ],
+)
+def test_a_secret_that_cannot_be_read_is_not_an_empty_one(world, spoil, why):
+    spoil(world.api.mounted / "secret")
+    assert world.run(61) == []
+    assert world.reads == [] and world.api.requests == []
+    assert len(texts(world)) == 1
+    assert why in texts(world)[0] and "not enrolling" in texts(world)[0]
+
+
+def test_it_enrolls_once_the_file_is_there(world):
+    path = world.api.mounted / "secret"
+    path.unlink()
+    world.run(1)
+    path.write_text("")
+    assert world.run(1)[0] == (0, "enroll")
+
+
+@pytest.mark.parametrize("key", [None, "", "two words", "line\nbreak"])
+def test_no_enrollment_without_a_key(world, key):
+    if key is None:
+        world.key_file.unlink()
+    else:
+        world.key_file.write_text(key)
+    assert world.run(61) == []
+    assert len(texts(world)) == 1 and "enrollment key" in texts(world)[0]
+
+
+# Each answer to a push
+
+
+@pytest.mark.parametrize(
+    ("answer", "wait", "why"),
+    [
+        ("collect_200_stored", MINUTE, "stores"),
+        ("collect_200_already_stored", MINUTE, "stores"),
+        ("collect_200_superseded", MINUTE, "newer agent"),
+        ("collect_202_pending", QUARTER, "accept it"),
+        ("202_verifying", MINUTE, "Another agent"),
+        ("400_bad_json", MINUTE, "bad_json"),
+        ("401_unauthorized", HOUR, "will not enroll again by itself"),
+        ("402_subscription_inactive", QUARTER, "subscription"),
+        ("403_disabled", QUARTER, "disabled"),
+        ("collect_403_no_room", QUARTER, "no room"),
+        ("410_ignored", DAY, "ignored"),
+        ("413_too_large", MINUTE, "8 MB"),
+        ("422_invalid", MINUTE, "(invalid): /"),
+        ("429_rate_limited", MINUTE, "HTTP 429"),
+        ("503_unavailable", 120, "HTTP 503"),
+        ("network_error", MINUTE, "No answer from http"),
+        ({"http_status": 500}, MINUTE, "HTTP 500"),
+        ({"http_status": 404, "body": "<html>"}, MINUTE, "HTTP 404"),
+        ({"http_status": 201}, MINUTE, "HTTP 201"),
+        ({"http_status": 403, "body": "<html>"}, QUARTER, "disabled"),
+        ({"http_status": 202, "body": "cut {"}, QUARTER, "accept it"),
+        ({"http_status": 200, "body": "[" * 5000}, MINUTE, "stores"),
+        ({"http_status": 200, "body": "a" * 70000}, MINUTE, "stores"),
+    ],
+)
+def test_an_answer_to_a_push(world, answer, wait, why):
+    world.hold()
+    world.stub.answer("collect", answer, times=1)
+    assert world.run(wait + 1) == [(0, "collect"), (wait, "collect")]
+    assert why in texts(world)[0]
+    # Asking again is another push, never the same one.
+    first, second = [r["body"] for r in world.stub.requests]
+    assert (first["agent"]["seq"], second["agent"]["seq"]) == (1, 2)
+    assert first["sent_at"] != second["sent_at"]
+    # Nothing is read while it waits, and the loop shows that it lives.
+    assert len(world.reads) == 2
+    assert max(world.clock.sleeps) <= 30
+
+
+@pytest.mark.parametrize(
+    ("answer", "wait"),
+    [
+        ("202_verifying", MINUTE),
+        ("400_bad_json", MINUTE),
+        ("402_subscription_inactive", QUARTER),
+        ("403_disabled", QUARTER),
+        ("410_ignored", DAY),
+        ("413_too_large", MINUTE),
+        ("422_invalid", MINUTE),
+        ("429_rate_limited", MINUTE),
+        ("503_unavailable", 120),
+        ("network_error", MINUTE),
+        ({"http_status": 409}, MINUTE),
+    ],
+)
+def test_an_answer_to_an_enrollment(world, answer, wait):
+    world.stub.answer("enroll", answer, times=1)
+    assert world.run(wait + 1) == [(0, "enroll"), (wait, "enroll"), (wait, "collect")]
+    assert {c for _, call, c in world.calls if call == "enroll"} == {KEY}
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "wait"),
+    [
+        ("5", 60),
+        ("61", 61),
+        ("0090", 90),
+        ("3600", 3600),
+        ("3601", 3600),
+        ("9" * 5000, 3600),
+        ("-90", 60),
+        ("90.5", 60),
+        ("Wed, 23 Dec 2026 10:30:00 GMT", 60),
+        ("\u0669\u0669\u0669".encode().decode("latin-1"), 60),
+        ("", 60),
+    ],
+)
+@pytest.mark.parametrize("http_status", [429, 503, 500])
+def test_retry_after(world, http_status, retry_after, wait):
+    world.hold()
+    given = {"http_status": http_status, "headers": {"Retry-After": retry_after}}
+    world.stub.answer("collect", given, times=1)
+    assert world.run(wait + 1) == [(0, "collect"), (wait, "collect")]
+
+
+def test_retry_after_counts_from_the_answer(world):
+    world.hold()
+    world.read_takes = 40
+    given = {"http_status": 503, "headers": {"Retry-After": "90"}}
+    world.stub.answer("collect", given, times=1)
+    assert world.run(131)[1] == (40 + 90 + 40, "collect")
+
+
+@pytest.mark.parametrize(
+    ("config", "wait"),
+    [
+        ({"interval_seconds": 30}, 30),
+        ({"interval_seconds": 300, "unknown": 1}, 300),
+        ({"interval_seconds": 3600}, 3600),
+        ({"interval_seconds": 3601}, 60),
+        ({"interval_seconds": 29}, 60),
+        ({"interval_seconds": True}, 60),
+        ({"interval_seconds": "300"}, 60),
+        ({}, 60),
+        ([], 60),
+    ],
+)
+def test_the_interval_of_the_server(world, config, wait):
+    world.hold()
+    body = {"status": "stored", "config": config}
+    world.stub.answer("collect", {"http_status": 200, "body": body}, times=1)
+    assert world.run(wait + 1) == [(0, "collect"), (wait, "collect")]
+
+
+@contextmanager
+def somewhere_else():
+    """(its address, what reached it): each connection, whatever it asks for."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.05)
+    reached, over = [], threading.Event()
+
+    def serve():
+        while not over.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with connection:
+                connection.settimeout(5)
+                reached.append(connection.recv(65536))
+                connection.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}", reached
+    finally:
+        over.set()
+        thread.join(5)
+        listener.close()
+
+
+@pytest.mark.parametrize("http_status", [301, 302, 307, 308])
+@pytest.mark.parametrize("call", ["enroll", "collect"])
+def test_a_redirect_is_never_followed(world, http_status, call):
+    """Neither the key nor the secret goes where it points, and the address,
+    which can hold anything, is not in the log."""
+    if call == "collect":
+        world.hold()
+    with somewhere_else() as (url, reached):
+        to = {"Location": f"{url}/planted/{call}"}
+        world.stub.answer(call, {"http_status": http_status, "headers": to})
+        assert world.run(121) == [(0, call), (60, call), (120, call)]
+        assert reached == []
+    said = [text for text in texts(world) if "HTTP" in text]
+    assert said == [f"The server answered HTTP {http_status} to {call}; trying again"]
+    assert "planted" not in "".join(texts(world))
+
+
+@pytest.mark.parametrize("http_status", [301, 302, 307, 308])
+def test_a_redirect_of_the_secrets_write_is_never_followed(world, http_status):
+    """Nor is it a write: nothing is enrolled, and the agent goes on."""
+    with somewhere_else() as (url, reached):
+        world.api.status, world.api.location = http_status, f"{url}/planted"
+        for write in (
+            lambda kept: kept.try_write("now", 10),
+            lambda kept: kept.save(OTHER, UID, 10),
+        ):
+            with pytest.raises(vault.VaultError, match=f": HTTP {http_status}$"):
+                write(vault.Vault(world.settings))
+        assert world.run(121) == []
+        assert reached == []
+    assert len(world.api.requests) == 5 and world.api.patches == []
+    assert len(texts(world)) == 1 and "planted" not in texts(world)[0]
+    world.api.status = 200
+    assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
+
+
+REDIRECT = b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: %d\r\n\r\n"
+
+
+def test_the_body_of_a_redirect_stops_at_the_cap():
+    """requests would read it whole, to prepare the request it does not send."""
+    chunk, sent = b"a" * 65536, []
+    size = 64 * 1024 * 1024
+
+    def body():
+        yield REDIRECT % size
+        for _ in range(size // len(chunk)):
+            yield chunk
+            sent.append(len(chunk))
+
+    with answering(body()) as (url, _got):
+        status, _headers, kept = door.send("POST", url, KEY, b"", {}, 20, 1000)
+    assert (status, kept) == (302, b"")
+    # What the sockets of both ends hold, far from the whole.
+    assert sum(sent) < size / 2
+
+
+def test_the_body_of_a_redirect_stops_at_the_deadline(monkeypatch):
+    """And its status is known before."""
+    monkeypatch.setattr(door, "CONNECT_TIMEOUT", 0.2)
+    known = []
+    begin = time.monotonic()
+    with answering([REDIRECT % 400] + [b"a"] * 400, pause=0.02) as (url, _got):
+        status, _headers, kept = door.send(
+            "POST",
+            url,
+            KEY,
+            b"",
+            {},
+            0.5,
+            1000,
+            arrived=lambda status, _headers: known.append(time.monotonic() - begin),
+        )
+        took = time.monotonic() - begin
+    assert (status, kept) == (302, b"")
+    assert known[0] < took < 4  # 8 seconds for the whole of it
+    assert known[0] < 0.5
+
+
+def test_a_redirect_to_nowhere_is_an_answer_too():
+    head = b"HTTP/1.1 302 Found\r\nLocation: http://[\r\nContent-Length: 0\r\n\r\n"
+    with answering([head]) as (url, _got):
+        assert door.send("POST", url, KEY, b"", {}, 10, 1000)[0] == 302
+
+
+def test_a_401_stops_the_pushes_for_good(world):
+    world.hold()
+    world.stub.revoke()
+    assert world.run(3 * HOUR + 1) == [(at * HOUR, "collect") for at in range(4)]
+    assert {credential for _, _, credential in world.calls} == {OLD}
+    assert world.api.requests == []
+    # Said again each time, a line an hour.
+    assert len(texts(world, "error")) == 4
+    # An emptied Secret changes nothing: the key does not serve again.
+    world.api.put("")
+    world.api.sync()
+    assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
+
+
+def test_after_a_401_another_secret_is_used_at_once(world):
+    world.hold()
+    world.stub.revoke()
+    world.run(121)
+    (world.api.mounted / "secret").unlink()
+    world.run(61)
+    world.api.put(OTHER)
+    world.api.sync()
+    world.stub.add_cluster(OTHER)
+    begin = world.clock.now
+    world.run(61)
+    assert world.calls[-1][2] == OTHER
+    # Without waiting for the hour, and one call for each secret.
+    assert world.calls[-2][0] - begin <= 60
+    assert world.answers()[-1] == "collect_200_stored"
+
+
+def test_a_secret_replaced_in_the_middle_of_the_hour(world):
+    world.hold()
+    world.stub.revoke()
+    world.stub.add_cluster(OTHER)
+    sleep = world.clock.sleep
+
+    def replace(seconds):
+        sleep(seconds)
+        if world.clock.now >= begin + 1000 and world.api.held() == OLD:
+            world.api.put(OTHER)
+            world.api.sync()
+
+    begin, world.clock.sleep = world.clock.now, replace
+    calls = world.run(HOUR)
+    assert calls[:3] == [(0, "collect"), (1020, "collect"), (1080, "collect")]
+
+
+def test_a_secret_put_back_after_its_own_401_is_not_used(world):
+    world.hold()
+    world.stub.revoke()
+    world.run(1)
+    world.api.put(OTHER)
+    world.api.sync()
+    assert world.run(61)[-1] == (60, "collect")
+    assert world.calls[-1][2] == OTHER
+    world.api.put(OLD)
+    world.api.sync()
+    calls = world.run(1800)
+    assert [credential for _, _, credential in world.calls[-len(calls) :]] == [OTHER]
+
+
+def test_a_copy_enrolls_with_its_secret_then_asks_each_quarter(world):
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    calls = world.run(60 + 2 * QUARTER + 1)
+    assert calls == [
+        (0, "collect"),
+        (60, "enroll"),
+        (60 + QUARTER, "collect"),
+        (60 + 2 * QUARTER, "collect"),
+    ]
+    assert world.last_body("enroll")["reason"] == "copy"
+    assert world.calls[1][2] == OLD
+    assert world.calls[2][2] == world.api.held() != OLD
+    assert world.answers()[-1] == "collect_202_pending"
+    world.stub.accept()
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert world.answers()[-1] == "collect_200_stored"
+
+
+def test_a_copy_whose_secret_is_refused_enrolls_no_more(world):
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.run(1)
+    world.stub.revoke()
+    world.key_file.unlink()  # not looked at
+    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "collect")]
+    assert "will not enroll again by itself" in texts(world, "error")[-1]
+    assert {credential for _when, _call, credential in world.calls} == {OLD}
+    # A person gives it another secret.
+    world.api.put(OTHER)
+    world.api.sync()
+    world.stub.add_cluster(OTHER)
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert [credential for *_, credential in world.calls[-2:]] == [OLD, OTHER]
+
+
+def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
+    """Its own was never written: the file still holds the original's."""
+    world.hold()
+    world.api.only_tries = True
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.answer("collect", "401_unauthorized")
+    calls = world.run(2 * HOUR)
+    assert calls == [
+        (0, "collect"),
+        (60, "enroll"),
+        (60 + QUARTER, "collect"),
+        (60 + QUARTER + HOUR, "collect"),
+    ]
+    assert OLD not in [credential for *_, credential in world.calls[2:]]
+    assert world.api.held() == OLD
+
+
+def test_a_copy_enrolls_with_its_own_secret_whatever_its_secret_still_holds(world):
+    """The original's, since its own was never written: one it had already."""
+    world.hold()
+    world.api.only_tries = True
+    for answer in ("409_copy", "401_unauthorized", "409_copy"):
+        world.stub.answer("collect", answer, times=1)
+    calls = world.run(60 + QUARTER + HOUR + 61)
+    assert calls[-2:] == [
+        (60 + QUARTER + HOUR, "collect"),
+        (60 + QUARTER + HOUR + 60, "enroll"),
+    ]
+    assert OLD not in [credential for *_, credential in world.calls[2:]]
+
+
+def test_a_copy_that_restarts_before_its_file_follows(world):
+    """Its file still holds the original's secret, the Secret its own."""
+    world.hold()
+    world.api.put(OTHER)
+    world.stub.add_cluster(OTHER, pending=True)
+    world.stub.answer("collect", "409_copy", times=1)
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert world.calls[-1][2] == OTHER
+
+
+def test_a_copy_does_not_enroll_while_its_former_secret_is_not_kept(world):
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.loop._uid, world.loop._unsaved, world.api.status = UID, True, 503
+    assert world.run(121) == [(0, "collect")]
+    world.api.status = 200
+    assert world.run(1) == [(0, "enroll")]
+
+
+def test_the_pointers_of_a_422(world):
+    world.hold()
+    fields = ["", "/pods/items/3/uid", "/a value", OLD, 3, "/nodes"]
+    body = {"status": "error", "error": "invalid", "fields": fields}
+    world.stub.answer("collect", {"http_status": 422, "body": body}, times=1)
+    world.stub.answer("collect", {"http_status": 422, "body": {"fields": 3}}, times=1)
+    world.run(61)
+    assert texts(world) == [
+        "The server refused what the agent sent (invalid): (the whole body), "
+        "/pods/items/3/uid",
+        "The server refused what the agent sent (invalid): no field named",
+    ]
+
+
+def test_a_server_that_echoes_the_credential(world):
+    """The fixture looks for it in the log."""
+    world.hold()
+    for status in (200, 202, 400, 401, 402, 403, 409, 410, 413, 422, 429, 500):
+        echo = {"status": OLD, "error": OLD, "message": OLD, "fields": [f"/{OLD}"]}
+        answer = {"http_status": status, "headers": {"X-Echo": OLD}, "body": echo}
+        world.stub.answer("collect", answer, times=1)
+        world.start()
+        world.run(1)
+    assert len(texts(world)) == 12
+
+
+# The clock
+
+
+def test_the_loop_does_not_drift(world):
+    world.hold()
+    world.read_takes = 44.7
+    pushed = [when for when, _call in world.run(600)]
+    assert pushed == [round(44.7 + 60 * i) for i in range(10)]
+
+
+def test_a_turn_that_runs_into_the_next_skips_it(world):
+    world.hold()
+    body = {"status": "stored", "config": {"interval_seconds": 30}}
+    world.stub.answer("collect", {"http_status": 200, "body": body})
+    world.read_takes = 40
+    world.run(181)
+    assert [when - 1000 for when, _ in world.reads] == [0, 60, 120, 180]
+
+
+def test_a_machine_that_was_starved_starts_a_new_grid(world):
+    world.hold()
+    world.run(1)
+    sleep = world.clock.sleep
+
+    def starved(seconds):
+        world.clock.sleep = sleep
+        sleep(seconds)
+        world.clock.now += 500
+
+    world.clock.sleep = starved
+    world.run(700)
+    begin = world.reads[1][0]
+    late, after = world.reads[2][0], world.reads[3][0]
+    assert late - begin > 500 and after - late == 60
+    assert world.reads[2][1] - late == 45
+
+
+def test_the_reading_has_45_seconds(world):
+    world.hold()
+    world.run(1)
+    when, deadline = world.reads[0]
+    assert deadline - when == 45
+
+
+class Worker:
+    """A thread left behind, until `ended` is set."""
+
+    def __init__(self, ended):
+        self._ended = ended
+
+    def is_alive(self):
+        return not self._ended.is_set()
+
+
+def test_a_reading_that_outlives_its_time(world):
+    """Said as such in the push; none is started beside it; after 3 minutes the
+    file of the liveness probe is left alone."""
+    world.api.data["cluster_uid"] = base64.b64encode(UID.encode()).decode()
+    world.hold()
+    ended, started = threading.Event(), []
+
+    def bounded(call, seconds, what):
+        if what != "The reading" or ended.is_set():
+            return call()
+        started.append(seconds)
+        world.clock.now += seconds
+        raise WorkerTimeout(Worker(ended), seconds)
+
+    world.start(bounded=bounded)
+    calls = world.run(181)
+    assert [when for when, _ in calls] == [47, 60, 120, 180]
+    assert started == [47]
+    body = world.last_body()
+    assert body["cluster"]["api"] == {"status": "unreachable", "error": "deadline"}
+    assert body["cluster"]["uid"] == UID
+    for name in loop.SECTIONS:
+        assert (body[name]["status"], body[name]["error"]) == ("error", "deadline")
+        assert body[name]["read_at"]
+    assert world.alive.exists()
+    world.clock.now = 1000 + 47 + 181
+    world.alive.unlink()
+    world.run(61)
+    assert not world.alive.exists()
+    assert sum("stuck" in text for text in texts(world)) == 1
+    ended.set()
+    world.run(61)
+    assert world.alive.exists()
+    assert world.last_body()["cluster"]["api"]["status"] == "ok"
+
+
+def test_without_a_uid_nothing_says_which_cluster_this_is(world):
+    world.hold()
+    world.reading["cluster"].update(uid=None, uid_error="unreachable")
+    assert world.run(1) == []
+    assert "kube-system could not be read (unreachable)" in texts(world)[0]
+    # Kept beside the secret, it serves when the API is down.
+    (world.api.mounted / "cluster_uid").write_text("not a uid")
+    assert world.run(1) == []
+    (world.api.mounted / "cluster_uid").write_text(UID + "\n")
+    assert world.run(1) == [(0, "collect")]
+    assert world.last_body()["cluster"]["uid"] == UID
+
+
+def test_a_reading_that_raises_pushes_nothing(world):
+    world.hold()
+
+    def defect(_deadline):
+        raise RuntimeError(f"an answer of the API with {OLD}")
+
+    world.loop._reader = defect
+    assert world.run(121) == []
+    assert len(texts(world)) == 1
+    assert "RuntimeError" in texts(world)[0] and "in defect" in texts(world)[0]
+    world.loop._reader = world.read
+    assert world.run(1) == [(0, "collect")]
+
+
+def test_a_defect_in_a_turn_does_not_end_the_loop(world):
+    world.hold()
+    world.reading["pods"]["items"][0]["planted"] = OLD.encode()  # not JSON
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert len(texts(world)) == 1 and "TypeError" in texts(world)[0]
+
+
+def test_a_section_that_was_not_read_is_not_sent(world):
+    world.hold()
+    del world.reading["volumes"]
+    world.run(1)
+    assert "volumes" not in world.last_body()
+
+
+def test_a_push_past_8_mb_is_not_sent(world):
+    world.hold()
+    world.reading["pods"]["items"] = ["a" * 1024] * 8192
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert world.stub.requests == []
+    assert "8 MB" in texts(world)[0]
+
+
+def test_the_file_of_the_liveness_probe_does_not_need_the_server(world):
+    world.hold()
+    world.stub.answer("collect", "network_error")
+    touched = []
+    sleep = world.clock.sleep
+
+    def watch(seconds):
+        touched.append(world.alive.exists())
+        world.alive.unlink()
+        sleep(seconds)
+
+    world.clock.sleep = watch
+    world.run(301)
+    assert len(touched) >= 10 and all(touched)
+
+
+def test_a_liveness_file_that_cannot_be_touched_is_said_once(world, tmp_path):
+    world.hold()
+    world.settings = world.settings._replace(liveness_file=str(tmp_path / "no" / "x"))
+    world.start()
+    world.run(121)
+    assert sum("Cannot touch" in text for text in texts(world)) == 1
+
+
+def test_the_same_trouble_is_said_once_an_hour(world):
+    world.hold()
+    world.stub.answer("collect", "503_unavailable")
+    world.run(2 * HOUR)
+    assert len(texts(world)) == 3
+
+
+# One request
+
+
+def _whole_request(connection):
+    """Its body comes apart from its headers. Hanging up with a part of it
+    unread resets the connection, and Windows then drops the answer."""
+    got = b""
+    while more := connection.recv(65536):
+        got += more
+        head, blank, body = got.partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", head)
+        if blank and len(body) >= int(length[1] if length else 0):
+            break
+    return got
+
+
+@contextmanager
+def answering(chunks, pause=0.0, until=None):
+    """A server that sends these bytes to the first who connects, and hangs up
+    at once, or once `until` is set."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    got = []
+
+    def serve():
+        connection, _ = listener.accept()
+        with connection:
+            got.append(_whole_request(connection))
+            try:
+                for chunk in chunks:
+                    connection.sendall(chunk)
+                    time.sleep(pause)
+                if until is not None:
+                    until.wait(30)
+            except OSError:
+                pass  # it left, which is what the test is about
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}", got
+    finally:
+        listener.close()
+        thread.join(5)
+
+
+def test_an_answer_that_trickles_in_is_given_up_in_time(monkeypatch):
+    """The deadline of http_body's reader is looked at every 64 KB."""
+    monkeypatch.setattr(door, "CONNECT_TIMEOUT", 0.2)
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
+    begin = time.monotonic()
+    with answering([head] + [b"a"] * 400, pause=0.02) as (url, _got):
+        status, _headers, body = door.send("POST", url, KEY, b"", {}, 0.5, 1000)
+    assert (status, body) == (200, b"")
+    assert time.monotonic() - begin < 4
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        b"Content-Length: 9\r\n\r\ncut",
+        b"Transfer-Encoding: chunked\r\n\r\n3\r\ncut\r\n",
+        b"Content-Length: 1001\r\n\r\n" + b"a" * 1001,
+    ],
+)
+def test_a_status_counts_without_its_whole_body(rest):
+    with answering([b"HTTP/1.1 503 Busy\r\nRetry-After: 7\r\n" + rest]) as (url, _):
+        status, headers, body = door.send("POST", url, KEY, b"", {}, 10, 1000)
+    assert (status, headers["Retry-After"], body) == (503, "7", b"")
+
+
+@pytest.mark.parametrize(
+    "enrolled, head, wait, said",
+    [
+        (True, "410 Gone", DAY, "ignored in Fivenines"),
+        (True, "429 Slow\r\nRetry-After: 300", 300, "HTTP 429"),
+        (True, "401 No", HOUR, "no longer knows this cluster"),
+        (False, "200 OK", MINUTE, "answer to enroll holds no secret"),
+    ],
+)
+def test_a_status_counts_when_its_body_stops_in_the_middle(
+    world, monkeypatch, enrolled, head, wait, said
+):
+    """The worker is still in the body when its time is up."""
+    if enrolled:
+        world.hold()
+    in_the_body, over = threading.Event(), threading.Event()
+    real_read, workers = door._read, []
+
+    def read(*args):
+        in_the_body.set()
+        return real_read(*args)
+
+    def bounded(call, seconds, what):
+        if what != "The call to Fivenines":
+            return call()
+        in_the_body.clear()  # the writes of the Secret read bodies too
+        workers.append(threading.Thread(target=call, daemon=True))
+        workers[0].start()
+        assert in_the_body.wait(30)
+        raise WorkerTimeout(workers[0], seconds)
+
+    monkeypatch.setattr(door, "_read", read)
+    cut = f'HTTP/1.1 {head}\r\nContent-Length: 900\r\n\r\n{{"secret": "{OTHER}"'
+    with answering([cut.encode()], until=over) as (url, _got):
+        world.settings = world.settings._replace(url=url)
+        world.start(bounded=bounded)
+        started = world.clock.now
+        assert world.loop._turn(started) == started + wait
+        assert workers[0].is_alive()
+        over.set()
+        workers[0].join(30)
+    assert len(world.calls) == 1 and said in texts(world)[-1]
+    assert world.loop._unsaved is False
+
+
+@pytest.mark.parametrize("answer", [[b"not HTTP\r\n\r\n"], []])
+def test_no_answer_at_all(answer):
+    with answering(answer) as (url, _got):
+        with pytest.raises(door.NoAnswer):
+            door.send("POST", url, KEY, b"", {}, 10, 1000)
+
+
+BARE = {400: 60, 402: QUARTER, 403: QUARTER, 410: DAY, 413: 60, 422: 60}
+
+
+@pytest.mark.parametrize(
+    "call, status, wait",
+    [(call, *row) for call in ("enroll", "collect") for row in BARE.items()]
+    + [("enroll", 200, 60), ("enroll", 202, 60), ("enroll", 401, HOUR)]
+    + [("collect", 200, 60), ("collect", 202, QUARTER), ("collect", 401, HOUR)]
+    + [("enroll", 503, 60), ("collect", 503, 60)],
+)
+def test_what_a_status_orders_without_a_body(call, status, wait):
+    order = door.order(call, door.Answer(status, {}, 0), KEY)
+    assert order.wait == wait and not order.push and order.secret is None
+
+
+def test_a_netrc_never_replaces_the_credential(tmp_path, monkeypatch):
+    (tmp_path / ".netrc").write_text("machine 127.0.0.1 login a password b\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ok = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+    with answering([ok]) as (url, got):
+        assert door.send("POST", url, KEY, b"{}", {}, 10, 1000)[2] == b"ok"
+    assert f"Authorization: Bearer {KEY}".encode() in got[0]
+    assert got[0].endswith(b"\r\n\r\n{}")
+
+
+def test_our_server_goes_through_the_proxy_and_the_cluster_does_not(world, monkeypatch):
+    no = b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
+    with answering([no]) as (proxy, got):
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+            monkeypatch.setenv(name, proxy.replace("//", f"//user:{OTHER}@"))
+        tls = ssl.create_default_context()
+        url = "https://api.example.test"
+        world.settings = world.settings._replace(url=url, tls=tls)
+        world.start()
+        world.run(1)
+    assert got[0].startswith(b"CONNECT api.example.test:443 ")
+    assert KEY.encode() not in got[0]  # that travels inside the tunnel
+    assert world.api.patches == [["tried_at"]]
+
+
+def test_plain_http_to_this_machine_never_meets_a_proxy(world, monkeypatch):
+    with answering([]) as (proxy, got):
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+            monkeypatch.setenv(name, proxy)
+        world.hold()
+        world.run(1)
+        assert world.answers() == ["collect_200_stored"] and got == []
+        socket.create_connection(("127.0.0.1", int(proxy.split(":")[-1]))).close()
+
+
+def test_a_proxy_that_does_not_answer_is_not_quoted(world, monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    monkeypatch.setenv("HTTPS_PROXY", f"http://user:{OTHER}@127.0.0.1:{port}")
+    world.settings = world.settings._replace(url="https://api.example.test")
+    world.hold()
+    world.run(1)
+    assert "ProxyError" in texts(world)[0]
+
+
+def test_what_goes_on_the_wire(monkeypatch):
+    sent = {}
+
+    def send(method, url, credential, data, headers, *_args, **options):
+        sent.update(url=url, data=data, headers=headers)
+        return 200, {}, b"{}"
+
+    monkeypatch.setattr(door, "send", send)
+    door.post("https://api.example.test", "collect", KEY, {"a": 1}, 10)
+    assert sent["url"] == "https://api.example.test/kubernetes/v1/collect"
+    assert json.loads(gzip.decompress(sent["data"])) == {"a": 1}
+    assert sent["headers"] == {
+        "Content-Type": "application/json",
+        "Content-Encoding": "gzip",
+    }
+
+
+def _certificate(directory):
+    """A self-signed certificate for 127.0.0.1."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    (directory / "ca.crt").write_bytes(certificate.public_bytes(pem))
+    (directory / "key.pem").write_bytes(
+        key.private_bytes(
+            pem,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+
+
+def _over_tls(server, directory):
+    """Have `server` answer over TLS, with a certificate made there."""
+    _certificate(directory)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(directory / "ca.crt", directory / "key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.handle_error = lambda *_args: None  # a handshake the client refused
+
+
+def test_the_pods_token_goes_only_to_the_api_of_the_cluster(world, monkeypatch):
+    for name in ("HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://192.0.2.1:9")  # nobody is there
+    account = Path(world.settings.service_account)
+    _over_tls(world.api.server, account)
+    url = world.settings.kubernetes_url.replace("http:", "https:")
+    kept = vault.Vault(world.settings._replace(kubernetes_url=url))
+    kept.save(OLD, "a-uid", 10)
+    assert world.api.held() == OLD
+    world.api.requests.clear()
+    _certificate(account)  # another one: that API is not the cluster's
+    monkeypatch.setenv("API_URL", "fivenines.example.test")
+    # Nothing about API_CA_FILE: that is for our server.
+    with pytest.raises(vault.VaultError, match="SSLCertVerificationError$"):
+        kept.save(OTHER, "a-uid", 10)
+    assert world.api.requests == []
+
+
+def test_a_server_with_an_authority_of_its_own(world, environ, tmp_path):
+    _over_tls(world.stub._server, tmp_path)
+    environ["API_URL"] = world.stub.url.replace("http:", "https:")
+    stored = ["collect_200_stored"]
+    for ca_file, answers in (("", []), (str(tmp_path / "ca.crt"), stored)):
+        environ["API_CA_FILE"] = ca_file
+        found = settings.from_env()
+        world.settings = world.settings._replace(url=found.url, tls=found.tls)
+        world.hold()
+        world.run(1)
+        assert world.answers() == answers
+    assert texts(world)[0].endswith(
+        "SSLCertVerificationError. The server's certificate is signed by an "
+        "authority this image does not know: give the certificate of that "
+        "authority with API_CA_FILE"
+    )
+
+
+# The settings
+
+
+SETTINGS = (
+    "API_URL",
+    "API_CA_FILE",
+    "NODE_NAME",
+    "CLUSTER_NAME",
+    "CHART_VERSION",
+    "KEY_FILE",
+    "SECRET_DIR",
+    "SECRET_NAME",
+    "LIVENESS_FILE",
+    "SERVICE_ACCOUNT_DIR",
+    "KUBERNETES_SERVICE_HOST",
+    "KUBERNETES_SERVICE_PORT",
+)
+
+
+@pytest.fixture
+def environ(tmp_path):
+    """The environment of a pod, put back after."""
+    (tmp_path / "namespace").write_text("fivenines\n")
+    with mock.patch.dict(os.environ):
+        for name in SETTINGS:
+            os.environ.pop(name, None)
+        os.environ.update(
+            NODE_NAME="shop-1",
+            KUBERNETES_SERVICE_HOST="192.0.2.1",
+            SERVICE_ACCOUNT_DIR=str(tmp_path),
+        )
+        yield os.environ
+
+
+def test_the_settings_by_default(environ, tmp_path, monkeypatch):
+    del environ["SERVICE_ACCOUNT_DIR"]
+    monkeypatch.setattr(settings, "SERVICE_ACCOUNT", str(tmp_path))
+    found = settings.from_env()
+    assert found.tls.check_hostname and found.tls.verify_mode == ssl.CERT_REQUIRED
+    assert found == settings.Settings(
+        url="https://api.fivenines.io:443",
+        tls=found.tls,
+        node="shop-1",
+        cluster_name=None,
+        chart_version=None,
+        key_file="/etc/fivenines/key/key",
+        secret_dir="/etc/fivenines/secret",
+        secret_name="fivenines-agent",
+        namespace="fivenines",
+        kubernetes_url="https://192.0.2.1:443",
+        service_account=str(tmp_path),
+        liveness_file="/run/fivenines/alive",
+    )
+
+
+def test_the_settings_given(environ):
+    environ.update(
+        API_URL=" https://fivenines.example.test:8443/ ",
+        CLUSTER_NAME=" shop\n" + "x" * 300,
+        CHART_VERSION="1.0.0",
+        KUBERNETES_SERVICE_HOST="2001:db8::1",
+        KUBERNETES_SERVICE_PORT="6443",
+    )
+    found = settings.from_env()
+    assert found.url == "https://fivenines.example.test:8443"
+    assert found.cluster_name == "shop " + "x" * 250
+    assert found.chart_version == "1.0.0"
+    assert found.kubernetes_url == "https://[2001:db8::1]:6443"
+
+
+@pytest.mark.parametrize(
+    "given, url",
+    [
+        ("example.test", "https://example.test:443"),
+        ("example.test:8443", "https://example.test:8443"),
+        ("[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+        ("127.0.0.1:3000", "https://127.0.0.1:3000"),
+        ("localhost:3000", "http://localhost:3000"),
+        ("https://localhost", "https://localhost:443"),
+        ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+        ("http://[::1]:3000", "http://[::1]:3000"),
+    ],
+)
+def test_an_address(environ, given, url):
+    environ["API_URL"] = given
+    assert settings.from_env().url == url
+
+
+# The refused addresses that hold a scheme, a host and a port and nothing else:
+# the only ones the message quotes.
+SHOWN = (
+    "http://example.test",
+    "http://192.0.2.1",
+    "http://localhost.example.test",
+    "https://example.test:0",
+)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        " ",
+        "ftp://example.test",
+        "http://example.test",
+        "http://192.0.2.1",
+        "http://localhost.example.test",
+        "http://127.0.0.1@example.test",
+        "example.test/planted",
+        "example test",
+        "https://example.test:0",
+        "https://",
+        "https://user:planted@example.test",
+        "https://example.test/?key=planted",
+        "https://example.test/#planted",
+        "https://example.test:port",
+        "https://[planted",
+        "it's 'planted' here",
+        "planted\n'",
+    ],
+)
+def test_an_address_that_is_not_a_servers(environ, url):
+    environ["API_URL"] = url
+    shown = f"'{url}' " if url in SHOWN else ""
+    why = f"^API_URL {re.escape(shown)}[a-z][^']*; expected host"
+    with pytest.raises(ValueError, match=why) as raised:
+        settings.from_env()
+    assert "planted" not in str(raised.value)
+
+
+@pytest.mark.parametrize("content", [None, "", "not a certificate", "cut"])
+def test_an_authority_that_cannot_be_used(environ, tmp_path, content):
+    path = tmp_path / "authority"
+    if content == "cut":
+        _certificate(tmp_path)
+        content = (tmp_path / "ca.crt").read_text()[:-40]
+    if content is not None:
+        path.write_text(content)
+    environ.update(API_URL="example.test", API_CA_FILE=str(path))
+    with pytest.raises(ValueError, match="API_CA_FILE"):
+        settings.from_env()
+
+
+def test_an_authority_without_a_server_of_its_own_is_ignored(environ, capfd):
+    environ["API_CA_FILE"] = "/nowhere"
+    assert settings.from_env().url == "https://api.fivenines.io:443"
+    assert "API_CA_FILE is ignored" in capfd.readouterr().out
+
+
+def test_an_authority_only_adds_to_the_usual_ones(environ, tmp_path):
+    _certificate(tmp_path)
+    usual = settings.from_env().tls.get_ca_certs(binary_form=True)
+    environ.update(API_URL="example.test", API_CA_FILE=str(tmp_path / "ca.crt"))
+    found = settings.from_env().tls
+    assert found.check_hostname and found.verify_mode == ssl.CERT_REQUIRED
+    assert usual and set(usual) <= set(found.get_ca_certs(binary_form=True))
+
+
+@pytest.mark.parametrize("name", ["NODE_NAME", "KUBERNETES_SERVICE_HOST"])
+def test_a_setting_that_is_missing(environ, name):
+    del environ[name]
+    with pytest.raises(ValueError, match=name):
+        settings.from_env()
+
+
+def test_a_pod_without_a_service_account(environ, tmp_path):
+    (tmp_path / "namespace").unlink()
+    with pytest.raises(ValueError, match="service account"):
+        settings.from_env()
+
+
+# The entry point
+
+
+@pytest.fixture
+def process(monkeypatch):
+    """main() without touching this process's signals."""
+    handlers = {}
+    monkeypatch.setattr(entry.signal, "signal", handlers.__setitem__)
+    logged = []
+    monkeypatch.setattr(entry, "log", keep_in(logged))
+    return handlers, logged
+
+
+def test_a_pod_not_set_up_ends_with_the_reason(process, environ, monkeypatch):
+    handlers, logged = process
+    del environ["NODE_NAME"]
+    given = {}
+    stdout = types.SimpleNamespace(reconfigure=lambda **options: given.update(options))
+    monkeypatch.setattr(sys, "stdout", stdout)
+    assert entry.main(None) == 1
+    assert logged[0][0] == "critical" and "NODE_NAME" in logged[0][1]
+    assert handlers[signal.SIGTERM] is handlers[signal.SIGINT] is entry._stop
+    assert given == {"line_buffering": True}
+
+
+def test_a_loop_that_ends_ends_the_process(process, environ, monkeypatch):
+    def run(self):
+        raise RuntimeError(OLD)
+
+    monkeypatch.setattr(entry.Loop, "run", run)
+    assert entry.main(None) == 1
+    _handlers, logged = process
+    assert "on node shop-1, for " in logged[0][1]
+    assert "RuntimeError" in logged[-1][1] and OLD not in logged[-1][1]
+
+
+def test_a_signal_ends_the_process_at_once(monkeypatch):
+    codes = []
+    monkeypatch.setattr(entry.os, "_exit", codes.append)
+    entry._stop(signal.SIGTERM, None)
+    assert codes == [0]
+
+
+AGENT = """
+import json, os, sys, time
+from fivenines_agent.cluster import __main__ as entry
+def read(deadline):
+    print("reading", flush=True)
+    if os.environ.get("BLOCK"):
+        time.sleep(60)
+    return json.load(open(os.environ["READING"]))
+sys.exit(entry.main(read))
+"""
+
+
+def _agent(world, tmp_path, url, how=("-c", AGENT), **environ):
+    world.hold()
+    (Path(world.settings.service_account) / "namespace").write_text("fivenines")
+    (tmp_path / "reading.json").write_text(json.dumps(world.reading))
+    return subprocess.Popen(
+        [sys.executable, *how],
+        cwd=ROOT,
+        env={
+            "PATH": os.environ["PATH"],
+            "SERVICE_ACCOUNT_DIR": world.settings.service_account,
+            "READING": str(tmp_path / "reading.json"),
+            "NODE_NAME": "shop-1",
+            "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+            "API_URL": url,
+            "SECRET_DIR": world.settings.secret_dir,
+            "KEY_FILE": world.settings.key_file,
+            "LIVENESS_FILE": world.settings.liveness_file,
+            **environ,
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def _stopped(agent):
+    """How it ends once asked to: (code, seconds, what it wrote)."""
+    begin = time.monotonic()
+    agent.send_signal(signal.SIGTERM)
+    try:
+        out, _ = agent.communicate(timeout=20)
+    finally:
+        agent.kill()
+    return agent.returncode, time.monotonic() - begin, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
+def test_sigterm_in_the_middle_of_a_reading(world, tmp_path):
+    agent = _agent(world, tmp_path, world.stub.url, BLOCK="1")
+    assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
+    assert "Kubernetes agent" in agent.stdout.readline()
+    while "reading" not in agent.stdout.readline():
+        assert agent.poll() is None
+    code, seconds, out = _stopped(agent)
+    assert code == 0 and seconds < 3 and "Traceback" not in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
+def test_sigterm_in_the_middle_of_a_push(world, tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        silent.settimeout(30)
+        agent = _agent(world, tmp_path, f"http://127.0.0.1:{silent.getsockname()[1]}")
+        connection, _ = silent.accept()
+        with connection:
+            assert connection.recv(10).startswith(b"POST")
+            code, seconds, out = _stopped(agent)
+    assert code == 0 and seconds < 3
+    assert "Traceback" not in out and OLD not in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
+def test_the_program_itself_starts_turns_and_stops(world, tmp_path):
+    """`read` is not written yet: nothing may be sent meanwhile."""
+    how = ("-m", "fivenines_agent.cluster")
+    agent = _agent(world, tmp_path, world.stub.url, how)
+    assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
+    assert "Kubernetes agent" in agent.stdout.readline()
+    while "NotImplementedError" not in (line := agent.stdout.readline()):
+        assert line
+    assert world.alive.exists()
+    code, seconds, out = _stopped(agent)
+    assert code == 0 and seconds < 3
+    assert world.stub.requests == [] and world.api.requests == []
+
+
+def test_the_program_itself_says_why_it_cannot_start():
+    # Not an empty one: Windows needs SYSTEMROOT.
+    environ = {name: at for name, at in os.environ.items() if name != "NODE_NAME"}
+    result = subprocess.run(
+        [sys.executable, "-m", "fivenines_agent.cluster"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=environ,
+    )
+    assert result.returncode == 1
+    assert "NODE_NAME" in result.stdout and result.stderr == ""
+
+
+def test_what_python_m_runs(process, monkeypatch):
+    """In this process, for the coverage: it starts in others above."""
+    monkeypatch.setattr(shutdown, "exit_now", sys.exit)
+    monkeypatch.delenv("NODE_NAME", raising=False)
+    monkeypatch.delitem(sys.modules, entry.__name__)
+    with pytest.raises(SystemExit, match="1"):
+        runpy.run_module("fivenines_agent.cluster", run_name="__main__")
+    with pytest.raises(NotImplementedError):
+        entry.read(0)
+
+
+# The host agent
+
+
+def test_the_host_agent_never_loads_this_package():
+    probe = (
+        "import sys\n"
+        "sys.argv = ['fivenines_agent', '--check-imports']\n"
+        "from fivenines_agent.__main__ import start\n"
+        "start()\n"
+        "print([n for n in sys.modules if n.startswith('fivenines_agent.cluster')])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, cwd=ROOT
+    )
+    assert result.stdout.splitlines()[-1] == "[]", result.stderr
+
+
+def test_this_package_never_loads_the_host_agent():
+    probe = (
+        "import sys, fivenines_agent.cluster.__main__\n"
+        "print([n for n in ('agent', 'collectors', 'synchronizer')\n"
+        "       if f'fivenines_agent.{n}' in sys.modules])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, cwd=ROOT
+    )
+    assert result.stdout.splitlines() == ["[]"], result.stderr
