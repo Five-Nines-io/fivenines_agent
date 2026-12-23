@@ -4396,7 +4396,7 @@ publish_mirror
 # (write_system_token).
 # Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, the new tree is made root's before it is reachable, a previous tree the account owns is deleted as that account, and a failed unpack leaves the previous tree in place;
 #   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, unpacks into the install directory itself or keeping the archive's owners, deletes an account-owned tree as root, or removes the previous tree before the new one is ready; write_system_token writes through a TOKEN link or leaves the directory root's;
-#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown and stat are shell functions (not root; stat names the owner a test gives), su and setsid are scripts on PATH recording the account they run as, /etc/fivenines_agent is rewritten to the scratch directory;
+#   why_new=test-distro runs both installers as root in a container, but not on a draft pull request; seam=chown and stat are shell functions (not root; stat names the owner a test gives), su and setsid are scripts on PATH recording the account they run as, /etc/fivenines_agent is rewritten to the scratch directory;
 #   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour), or that the real su runs rm as the account
 ROOTDIRS="$WORK/rootdirs"
 rm -rf "$ROOTDIRS"
