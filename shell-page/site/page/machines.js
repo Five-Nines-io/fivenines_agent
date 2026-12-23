@@ -1,0 +1,37 @@
+// The machines this browser knows: the lasting key of each, under its name. Whoever holds the
+// key can prove it, so a name that comes with another key is another machine until a person
+// says otherwise. A browser that keeps nothing meets every machine for the first time.
+import { pointHash } from './protocol.js'
+
+const PREFIX = 'machine:'
+
+const all = () => {
+  try {
+    return Object.keys(localStorage).filter((key) => key.startsWith(PREFIX)).map((key) => ({ name: key.slice(PREFIX.length), key: localStorage.getItem(key) }))
+  } catch { return [] }
+}
+
+// What two names have in common for an eye that reads fast: web-1, web1 and web-l.
+const looks = (name) => name.replace(/[._-]/g, '').replaceAll('0', 'o').replace(/[1i]/g, 'l')
+
+// { is: 'known', before } where `before` is its last name, if another; 'changed'; 'lookalike'
+// of the name `like`; or 'new'.
+export const recognize = async ({ name, identity }) => {
+  const key = await pointHash(identity)
+  const known = all()
+  const here = known.find((machine) => machine.name === name)
+  if (here) return { is: here.key === key ? 'known' : 'changed' }
+  const before = known.find((machine) => machine.key === key)
+  if (before) return { is: 'known', before: before.name }
+  const like = known.find((machine) => looks(machine.name) === looks(name))
+  return like ? { is: 'lookalike', like: like.name } : { is: 'new' }
+}
+
+// One name for a key, and one key for a name.
+export const remember = async ({ name, identity }) => {
+  const key = await pointHash(identity)
+  try {
+    for (const machine of all()) if (machine.key === key) localStorage.removeItem(PREFIX + machine.name)
+    localStorage.setItem(PREFIX + name, key)
+  } catch { /* nothing is kept */ }
+}
