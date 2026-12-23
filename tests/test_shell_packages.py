@@ -7,6 +7,8 @@ import re
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -164,6 +166,8 @@ def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
             monkeypatch.setattr(packages, "started_at", fails)
             with pytest.raises(OSError):
                 packages.holder(fake.machine, sure=True)
+            monkeypatch.setattr(packages, "started_at", lambda pid: None)
+            assert packages.holder(fake.machine, sure=True) is None  # it did
         monkeypatch.setattr(packages, "below", lambda: ({1, child.pid}, False))
         monkeypatch.setattr(
             packages, "accounts_of", lambda n: fails(n) if n == 1 else [0, os.getuid()]
@@ -448,12 +452,90 @@ def test_a_chain_outside_ends_for_sure(monkeypatch, tmp_path):
     assert not any(there() for _ in range(20))
 
 
+# Yama lets a program that is not root trace its own children alone, but for the one
+# that says yes. Root needs none of it.
+SAYS_YES = "import ctypes, time; ctypes.CDLL(None).prctl(0x59616D61, -1, 0, 0, 0)"
+
+
+def fails_as(number):
+    def fails(*_):
+        raise OSError(number, os.strerror(number))
+
+    return fails
+
+
+def traceable(does):
+    argv = [sys.executable, "-c", f"{SAYS_YES}; print(flush=True); {does}"]
+    child = subprocess.Popen(argv, stdout=subprocess.PIPE)
+    child.stdout.read(1)
+    return child
+
+
+def test_a_number_is_nobody_else_s_until_the_signal_on_an_old_kernel(monkeypatch):
+    """It ends right after it was asked, and its parent takes it away at once."""
+    monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
+    child = traceable("time.sleep(60)")
+    parent = threading.Thread(target=child.wait)
+    parent.start()
+
+    def is_one(pid):
+        os.kill(pid, signal.SIGKILL)
+        for _ in range(30):
+            time.sleep(0.01)
+            os.kill(pid, 0)  # raises once the number is free
+        return True
+
+    assert kernel.signal_one(child.pid, signal.SIGKILL, is_one)
+    parent.join(20)
+    assert child.returncode == -signal.SIGKILL
+
+
+@pytest.mark.parametrize(
+    "there, answer, code",
+    [(True, True, 0), (True, False, errno.ESRCH), (False, True, errno.ESRCH)],
+    ids=["it", "another", "a thread that is another's now"],
+)
+def test_the_one_that_holds(monkeypatch, there, answer, code):
+    """What `_signal_traced` does in a process of its own, in this one."""
+
+    def leaves(status):
+        raise SystemExit(status)
+
+    child = traceable("time.sleep(60)")
+    with monkeypatch.context() as here:
+        here.setattr(os, "fork", lambda: 0)
+        here.setattr(os, "_exit", leaves)
+        here.setattr(kernel.os.path, "exists", lambda path: there)
+        with pytest.raises(SystemExit) as left_with:
+            kernel._signal_traced(child.pid, signal.SIGKILL, lambda pid: answer)
+    assert left_with.value.code == code
+    if code:
+        assert child.poll() is None
+        child.kill()
+    assert child.wait(20) == -signal.SIGKILL
+
+
+def test_no_signal_for_one_that_cannot_be_traced(monkeypatch):
+    """Nobody traces itself. And one that ended is not an error."""
+    with pytest.raises(PermissionError, match="ptrace"):
+        kernel._trace(os.getpid())
+    monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
+    signals = []
+    monkeypatch.setattr(os, "kill", lambda *a: signals.append(a))
+    with pytest.raises(PermissionError, match="could not be held"):
+        monkeypatch.setattr(kernel, "_trace", fails_as(errno.EPERM))
+        kernel.signal_one(os.getpid(), signal.SIGKILL, lambda pid: True)
+    monkeypatch.setattr(kernel, "_trace", fails_as(errno.ENOENT))
+    assert not kernel.signal_one(os.getpid(), signal.SIGKILL, lambda pid: True)
+    assert not signals
+
+
 @pytest.mark.parametrize("held", [True, False], ids=["held", "an old kernel"])
 def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     """The one that had it ends after the look, and a stranger gets it."""
     if not held:
         monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
-    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    stranger = traceable("time.sleep(60)")
     before = set(os.listdir("/proc/self/fd"))
     answers = iter([True, False])
     runs(monkeypatch, lambda: [stranger.pid])
@@ -501,10 +583,14 @@ def test_one_that_starts_another_and_ends_is_found(monkeypatch):
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True) and signals
 
 
-def test_a_program_whose_first_thread_ended_is_not_dead(monkeypatch):
+@pytest.mark.parametrize("held", [True, False], ids=["held", "an old kernel"])
+def test_a_program_whose_first_thread_ended_is_not_dead(monkeypatch, held):
     """The kernel says `Z` for it, as for one that nobody took away."""
+    if not held:
+        monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
     text = (
-        "import ctypes, platform, threading, time\n"
+        f"{SAYS_YES}\n"
+        "import platform, threading\n"
         "threading.Thread(target=time.sleep, args=(60,)).start()\n"
         "number = {'x86_64': 60, 'aarch64': 93}[platform.machine()]\n"
         "ctypes.CDLL(None).syscall(number, 0)\n"
