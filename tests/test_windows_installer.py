@@ -663,9 +663,10 @@ def test_the_final_check_is_red_unless_every_job_passed(
         assert "::error::test-windows" in done.stdout
 
 
-def test_the_final_check_runs_whatever_failed_and_its_name_tells_a_draft():
-    """A skipped check counts as passed, and a pull request that leaves draft
-    keeps its commit: with one name the draft's green would pass for all."""
+def test_the_final_check_runs_whatever_failed_and_its_name_tells_the_run():
+    """A skipped check counts as passed, and a check stays on its commit: with
+    one name a draft's green, or a push run's, would pass for the whole run of
+    the pull request."""
     workflow = _read(WINDOWS_WORKFLOW)
     job = _job(workflow, FINAL)
     assert "\n    permissions: {}\n" in job
@@ -678,23 +679,21 @@ def test_the_final_check_runs_whatever_failed_and_its_name_tells_a_draft():
         for text in (_whole(), name)
     )
     assert name == (
-        "( %s ) && 'Windows checks' || 'Windows checks (tests only)'" % rule
+        "( %s ) && (github.event_name == 'pull_request' && 'Windows checks' ||"
+        " 'Windows checks (no pull request)') || 'Windows checks (tests only)'" % rule
     )
     said = _expression(name)
-    for event, draft, whole in (
-        ("push", None, True),
-        (DISPATCH, None, True),
-        ("pull_request", False, True),
-        ("pull_request", True, False),
+    for event, draft, whole, suffix in (
+        ("push", None, True, " (no pull request)"),
+        (DISPATCH, None, True, " (no pull request)"),
+        ("pull_request", False, True, ""),
+        ("pull_request", True, False, " (tests only)"),
     ):
         contexts = _contexts(event, PULL, draft)
-        assert said(contexts) == (
-            "Windows checks" if whole else "Windows checks (tests only)"
-        )
+        assert said(contexts) == "Windows checks" + suffix
         # GitHub reads a skipped required check as passed: a whole run never
-        # skips it, whatever the others did. A draft's run does once cancelled:
-        # made ready before its tests ended, the pull request would keep that
-        # red beside the whole run's check, which has the other name.
+        # skips it, whatever the others did. A draft's run does once cancelled,
+        # by a newer push or by hand: nobody reads a red there.
         for result in ("success", "failure", "cancelled", "skipped"):
             needs = {n: {"result": result, "outputs": {}} for n in _job_needs(job)}
             for cancelled in (False, True):

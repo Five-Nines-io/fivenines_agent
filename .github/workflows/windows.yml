@@ -28,8 +28,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
-  # For a branch without a pull request. GitHub does not count such a run as a
-  # check of one.
+  # For a branch without a pull request. Such a run is never a check of one: its
+  # last check has another name.
   workflow_dispatch:
     inputs:
       domain_controller:
@@ -4559,9 +4559,10 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The one check to require on a pull request. Two names: a pull request that
-  # leaves draft keeps its commit, and with one name the draft's green check
-  # would pass for the whole run until that run ends.
+  # The one check to require on a pull request. Three names, since a check stays
+  # on its commit: with one, the green of a draft, or of a run started by a push
+  # or by hand, which tests the branch alone, would pass for the whole run of
+  # the pull request until that run ends.
   windows-checks:
     name: >-
       ${{
@@ -4569,7 +4570,8 @@ jobs:
       github.event_name != 'pull_request' ||
       !github.event.pull_request.draft
       )
-      && 'Windows checks' || 'Windows checks (tests only)'
+      && (github.event_name == 'pull_request' && 'Windows checks' ||
+      'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
     needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
