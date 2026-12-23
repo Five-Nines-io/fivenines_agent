@@ -38,9 +38,10 @@ for (const engine of ENGINES) {
       assert.deepEqual(await page.evaluate(async () => {
         const logo = document.querySelector('.logo')
         await document.fonts.ready
+        await document.fonts.load('13px "JetBrains Mono"')
         await logo.decode()
         return [[...document.fonts].map(({ status }) => status), logo.naturalWidth]
-      }), [['loaded'], 68])
+      }), [['loaded', 'loaded'], 68])
       assert.deepEqual([await refusals(page), page.said], [[], []])
       await page.context().close()
     })
