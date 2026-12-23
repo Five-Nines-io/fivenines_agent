@@ -1,0 +1,290 @@
+# The remote shell's protocol, version 1
+
+A person opens a terminal on a machine from a web page. What goes between the two passes through
+servers that must be able neither to read it, nor to change it, nor to open a terminal themselves.
+This page says, to the byte, what the two ends exchange.
+
+- **The machine** is the root-side program of a host. It has one lasting P-256 key, made on the host,
+  that never leaves it.
+- **The page** runs in the person's browser. The person has a passkey (WebAuthn, ES256).
+- **The machine's administrator** wrote on the machine which passkeys may open a shell. Nothing that
+  comes over the network adds one.
+
+Status: **not released.** Until the first release that carries it, anything here can still change. The
+code of 12 characters (section 2) is waiting for a review of its length and cost.
+
+The vectors, [`tests/fixtures/remote_shell/protocol.json`](../tests/fixtures/remote_shell/protocol.json),
+hold good and bad examples of each section. They are made by
+[`tests/remote_shell_reference.py`](../tests/remote_shell_reference.py), a second, plain writing of
+this page. An implementation is right when it accepts every good one, and refuses every bad one for the
+reason named.
+
+## 1. Conventions
+
+- `a || b` is one after the other. `u16`, `u32` and `u64` are unsigned, big-endian. Text is UTF-8.
+- **base64url** is without padding, and has one spelling only: a reader refuses `=`, any other
+  character, and stray bits in the last character.
+- **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses any other form, and a
+  point that is not on the curve.
+- **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. An integer is
+  written as one: `60.0` and `true` are not integers. The machine also refuses an object that names a
+  member twice, at any depth.
+- **The labels.** Everything signed or hashed starts with one, so that a signature made for one use never
+  passes for another. Each ends with a zero byte, and none is the beginning of another:
+
+| For | Label |
+|---|---|
+| the machine's signature of a hello | `fivenines-shell/hello` `00` |
+| the hash of a request, which the passkey signs | `fivenines-shell/request` `00` |
+| the machine's signature of a recording so far | `fivenines-shell/recording` `00` |
+| the machine's signature of a whole recording | `fivenines-shell/recording-end` `00` |
+| the code of 12 characters | `fivenines-shell/code` `00` |
+
+- **The machine's signatures** are ECDSA over SHA-256, as 64 bytes `r || s`, 32 each: what WebCrypto
+  reads. The passkey's signature is DER, as WebAuthn gives it.
+
+## 2. Names and keys
+
+- A **label** names a person on a machine: `[a-z][a-z0-9-]{0,23}`. Their account is `shell-<label>`.
+- A machine's **name**: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.
+- A **session** is a UUID in lower case.
+- A line of the machine's `authorized_keys` is `p256:<point, base64 with its padding> <label>`, with one
+  space, and nothing before or after.
+- The **fingerprint** of a key, a machine's or a passkey's, is `base64url(SHA-256(point))`, 43 characters.
+  Nothing else is hashed.
+
+**The code** lets a person compare the machine they see in the page with the one they manage:
+
+    raw    = PBKDF2-HMAC-SHA256(password = the machine's lasting point, 65 bytes,
+                                salt     = "fivenines-shell/code" 00 || name,
+                                600,000 rounds, 8 bytes)
+    number = the first 60 bits of raw
+    code   = number as 12 characters of 5 bits, the highest first, written XXXX-XXXX-XXXX
+
+The alphabet is `0123456789ABCDEFGHJKMNPQRSTVWXYZ`: no I, L, O or U. When a person types a code, spaces
+and hyphens are dropped, letters are put in upper case, `O` is read as `0`, `I` and `L` as `1`. What is not
+12 characters of the alphabet after that is no code.
+
+An impostor would have to find a key whose code is the same. The rounds make each try cost over a million
+hashes, and the name in the salt makes the tries for one machine useless against another.
+
+## 3. The messages
+
+Each is one binary WebSocket message. Its first byte is its type.
+
+| Type | Name | From | After the type | Whole size |
+|---|---|---|---|---|
+| `01` | hello | machine | signature, 64. JSON | 67 to 8,192 |
+| `02` | request | page | point, 65. Four parts (section 5) | 67 to 8,192 |
+| `03` | refusal | machine | one word, ASCII, `[a-z_]{1,64}` | 2 to 65 |
+| `10` | frame | both | number, u64. Sealed bytes (section 7) | 10 to 65,536 |
+| `11` | ack | both | number, u64 | 9 |
+
+A session is: the hello, the request, then frames and acks. A refusal takes the place of the hello, or
+follows the request; the connection then ends.
+
+**The refusal is not signed**, and the servers between can make one up. It explains, no more: the page
+shows what it knows of the word, and never opens, retries or remembers anything because of it.
+
+## 4. The hello
+
+`01 || signature || JSON`. The signature is the lasting key's, of `"fivenines-shell/hello" 00 || JSON`,
+the bytes as they are sent.
+
+```json
+{"v":1,"session":"0b8f...","nonce":"...","identity":"...","machine_key":"...","name":"web-1",
+ "accounts":[{"key":"...","user":"shell-seb","sudo":false}],"max_minutes":60,"idle_minutes":15}
+```
+
+| Member | |
+|---|---|
+| `v` | the highest version the machine speaks, an integer from 1. It speaks all those before |
+| `session` | the session |
+| `nonce` | 32 random bytes, base64url, new for each hello |
+| `identity` | the lasting point, base64url |
+| `machine_key` | the point of a key made for this hello and used once, base64url |
+| `name` | the machine's name |
+| `accounts` | 1 to 50, one for each of its keys: `key`, the passkey's fingerprint; `user`; `sudo`, true or false |
+| `max_minutes` | the longest session, 1 to 1,440 |
+| `idle_minutes` | how long without a person before it ends, 1 to 1,440 |
+
+With 50 accounts and the longest names it takes 5,856 bytes.
+
+The page looks in this order, and stops with the first word that applies: `size`; `form` (strict JSON,
+every member there, of its type and within its limits); `version` (`v` under 1, seen before the other
+members); `key` (`identity` or `machine_key` is not a point); `signature`; `session` (not the one the page
+opened). A member it does not know is ignored. A later version keeps all of these members, and their meaning.
+
+A good signature says "the one who holds this lasting key wrote this", not "this is the right machine".
+The page compares `identity` with the one it remembers for that name, or shows the code.
+
+The page then finds the person's account by the fingerprint of the passkey it will ask for. When the
+person has several, on different accounts, they choose first, and the page asks for that one only.
+
+## 5. The request
+
+    02 || the passkey's point, 65
+       || u16 || authenticator data, exactly 37
+       || u16 || client data JSON,   1 to 2,048
+       || u16 || signature, DER,     1 to 72
+       || u16 || request JSON,       1 to 4,096
+
+and nothing after. Each `u16` is the size of the part that follows it.
+
+```json
+{"v":1,"action":"shell.open","session":"0b8f...","hello":"...","nonce":"...","machine":"...",
+ "machine_key":"...","page_key":"...","name":"web-1","user":"shell-seb","sudo":false,"max_minutes":60}
+```
+
+| Member | |
+|---|---|
+| `v` | the version of the session: the highest that both speak, never over the hello's |
+| `action` | `shell.open` |
+| `session`, `nonce`, `name`, `machine_key` | the hello's |
+| `hello` | `base64url(SHA-256(the hello's JSON))` |
+| `machine` | the fingerprint of the hello's `identity` |
+| `page_key` | the point of a key made for this request and used once, base64url |
+| `user`, `sudo` | those of the account |
+| `max_minutes` | an integer, 1 to the hello's |
+
+The page asks the passkey for an assertion with
+
+    challenge = SHA-256("fivenines-shell/request" 00 || request JSON)
+
+with user verification required, and no extension. The bytes hashed are the bytes sent.
+
+**The machine checks, in this order**, and answers with the first word that applies. The keys are those
+of its `authorized_keys`. The site (`rpId` and origin) is in its own settings, never in what it receives.
+
+| Word | When |
+|---|---|
+| `malformed` | the message does not cut into its parts, as above |
+| `key_unknown` | the passkey's point is not one of its keys, byte for byte |
+| `signature` | it is not this key's signature of `authenticator data \|\| SHA-256(client data)`, or its DER is not the shortest |
+| `webauthn_client_data` | the client data is not strict JSON |
+| `webauthn_type` | `type` is not `webauthn.get` |
+| `webauthn_origin` | `origin` is not the site's, character for character |
+| `webauthn_cross_origin` | `crossOrigin` is there and is not `false`, or `topOrigin` is there |
+| `webauthn_rp` | bytes 0 to 31 of the authenticator data are not SHA-256 of the `rpId` |
+| `webauthn_user_present` | bit 0 of the flags (byte 32) is not set |
+| `webauthn_user_verified` | bit 2 is not set |
+| `webauthn_flags` | bit 6 or 7 is set (more data follows), or bit 4 without bit 3 (backed up, yet cannot be) |
+| `challenge` | `challenge` is not `base64url` of the hash above |
+| `request_form` | the request is not strict JSON with exactly the members above, each of its type |
+| `request_version` | `v` is not from 1 to the hello's |
+| `request_action`, `request_session`, `request_hello`, `request_nonce`, `request_machine`, `request_machine_key`, `request_name`, `request_user`, `request_sudo` | that member is not what the machine expects |
+| `request_max_minutes` | not from 1 to the hello's |
+| `request_page_key` | not a point |
+
+Members of the client data that are not named here are ignored: browsers add some, on purpose. The
+signature counter is ignored too: a synced passkey sends 0, and the nonce already makes a request good
+for one hello only. **A hello takes one request**: whatever the answer, its nonce and its `machine_key`
+are never used again.
+
+**The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
+request: `timeout` (none came in 120 seconds), `account`, `busy`, `recording`, `error`. A page that does not
+know a word says "refused", with the word.
+
+## 6. The keys of the session
+
+    shared            = ECDH(page_key, machine_key): X, 32 bytes
+    salt              = the challenge, 32 bytes
+    page to machine   = HKDF-SHA256(shared, salt, "fivenines-shell/1 page to machine", 32 bytes)
+    machine to page   = HKDF-SHA256(shared, salt, "fivenines-shell/1 machine to page", 32 bytes)
+
+`1` is the version of the request. The salt covers the request, which covers the hello, so two ends that
+did not see the same bytes have different keys. Both sides forget their one-time private key and `shared`
+once they have the two keys.
+
+## 7. Frames
+
+    sealed = AES-256-GCM(key of that direction, nonce = 00000000 || counter as u64, plaintext, no other data)
+
+with its tag of 16 bytes at the end. **The counter is each side's own**: 1 for the first frame of that
+direction, then one more each time. The number in the message (section 8) is the transport's, and is
+never used to open a frame. A frame is sealed once. To send it again is to send the same bytes.
+
+    plaintext = kind || u16, size of the body || body || zeros
+
+padded to the next multiple of 128 bytes, and not one block more. The reader checks the kind, the size,
+the zeros and their number.
+
+| Kind | Name | From | Body |
+|---|---|---|---|
+| `01` | typed | page | 1 to 32,768 bytes: what the person did (a key, a paste, a click, the wheel) |
+| `02` | answer | page | 1 to 32,768 bytes: what the terminal says by itself (where the cursor is, its colors, focus, a mouse that only moves) |
+| `03` | resize | page | u16 columns, u16 rows, each 1 to 1,000 |
+| `04` | stay | page | nothing: the person asks for more time before the idle limit |
+| `05` | alive | page | nothing: sent for each keepalive, when it arrives |
+| `06` | close | page | nothing: the person ends the session |
+| `81` | output | machine | 1 to 32,768 bytes of the terminal |
+| `82` | keepalive | machine | u32, u32: the seconds left before the idle close, and before the time limit. Every 10 seconds |
+| `83` | close | machine | 1 byte, why (below) |
+
+- **The start.** The machine's first frame is a keepalive, sent as soon as it accepts the request. The
+  page's first frame is a resize, then it answers the keepalive. The machine starts the terminal at that
+  size once the page's `alive` is there: it proves that the page has the keys.
+- **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
+  limit. The page tells them apart.
+- **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
+  comes, up or down: typing and `stay` show in the next, and the idle clock can stand still.
+- **`close` is the last frame of its direction.** Without one, the page says that the session was cut, not
+  that it ended.
+- The machine ends a session after 180 seconds without a frame it could open.
+- **Any fault ends the session**: a frame that does not open, an unknown kind or one of the other side, a
+  body outside its limits, padding that is not as above, a first frame that is not the one named, a frame
+  after a `close`. Nothing is skipped.
+
+Why it ended: 0 unknown, 1 the shell exited, 2 the person closed it, 3 the time limit, 4 idle, 5 nothing
+from the page, 6 the recording is full, 7 the shell was turned off on the machine, 8 the key was removed,
+9 the recording could not be stored, 10 ended by the server, 11 the machine is stopping, 12 an error.
+
+## 8. The transport
+
+It brings the frames across a connection that drops. It knows nothing of what is in them.
+
+- Each direction numbers its frames from 1. `ack` N says "I hold all of yours up to N"; 0 is none.
+- A frame is kept until it is acknowledged. The next number is taken; one already held is ignored; any
+  other ends the session. So does an `ack` of a frame never sent, or lower than the last one.
+- **After a drop**, the first message of each side is its `ack`. Each reads the other's, forgets up to
+  there, and sends the rest again, the same bytes under the same numbers. Anything before that `ack` ends
+  the session.
+- Not acknowledged at most: 1 MB from the machine, 64 KB from the page (whole messages). A frame that
+  would pass it waits, except `keepalive`, `alive` and `close`.
+- An `ack` leaves within 50 ms of a frame, and at once when half of the other's window is held. The page
+  acknowledges output once it is drawn.
+
+## 9. The recording
+
+What the terminal showed, never what was typed. It is an [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/)
+file: UTF-8, one JSON value per line, each line ended by one line feed.
+
+```json
+{"version":3,"term":{"cols":80,"rows":24,"type":"xterm-256color"},"timestamp":1798000000,"fivenines":{"v":1,"session":"0b8f...","name":"web-1","user":"shell-seb","machine":"<the lasting point, base64url>"}}
+[0.200,"o","$ "]
+[0.600,"r","120x40"]
+[298.000,"s","<signature, base64url>"]
+```
+
+An event is `[seconds since the one before, code, text]`, with three decimals. Times are rounded to the
+millisecond from the start of the session, then subtracted, so that the errors do not add up.
+
+| Code | |
+|---|---|
+| `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD |
+| `r` | the new size, `COLUMNSxROWS` |
+| `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
+| `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
+
+An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
+the label `recording-end`**. Without the second label, a file cut right after a signature would look whole.
+
+A reader, given the machine's key **from elsewhere** than the file, and the session it asked for, compares
+them with the first line, then checks every signature:
+
+- `whole`: every signature is good, and the last line is the one that ends it.
+- `cut`: every signature is good, and the end is missing. What follows the last signature is not proven.
+- `changed`: a signature is wrong, a line is not JSON, the first line is not as above, or something follows
+  the end. Nothing in it is proven.
+
+A last line without its line feed is a line cut short, and is not read.

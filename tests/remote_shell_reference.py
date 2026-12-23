@@ -1,0 +1,1219 @@
+"""The protocol of the remote shell, written a second time, to make its vectors.
+
+docs/remote-shell-protocol.md is the specification. This file is its plainest
+translation: it builds tests/fixtures/remote_shell/protocol.json, which the
+machine's side and the page are both tested with. It shares no code with the
+program it judges, and is never shipped.
+
+    poetry run python tests/remote_shell_reference.py          # writes the file
+
+Same input, same bytes: the keys come from fixed words and the signatures are
+the deterministic ones of RFC 6979, so a change of the file is a change of the
+protocol. Every key here is a TEST key, used nowhere else.
+"""
+
+import codecs
+import hashlib
+import json
+import os
+import re
+import struct
+import sys
+from base64 import b64decode, b64encode, urlsafe_b64encode
+from typing import Any, Callable
+
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    decode_dss_signature,
+    encode_dss_signature,
+)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "fixtures",
+    "remote_shell",
+    "protocol.json",
+)
+
+LABEL_HELLO = b"fivenines-shell/hello\0"
+LABEL_REQUEST = b"fivenines-shell/request\0"
+LABEL_RECORDING = b"fivenines-shell/recording\0"
+LABEL_RECORDING_END = b"fivenines-shell/recording-end\0"
+LABEL_CODE = b"fivenines-shell/code\0"
+INFO = {
+    "page": b"fivenines-shell/1 page to machine",
+    "machine": b"fivenines-shell/1 machine to page",
+}
+CODE_ROUNDS = 600_000
+CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+HELLO, REQUEST, REFUSAL, FRAME, ACK = 0x01, 0x02, 0x03, 0x10, 0x11
+KINDS = {
+    "page": {
+        "typed": 0x01,
+        "answer": 0x02,
+        "resize": 0x03,
+        "stay": 0x04,
+        "alive": 0x05,
+        "close": 0x06,
+    },
+    "machine": {"output": 0x81, "keepalive": 0x82, "close": 0x83},
+}
+TEXT = ("typed", "answer", "output")
+MAX_TEXT = 32_768
+BLOCK = 128
+
+LABEL = r"[a-z][a-z0-9-]{0,23}"
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+HELLO_MEMBERS = {
+    "v": int,
+    "session": str,
+    "nonce": str,
+    "identity": str,
+    "machine_key": str,
+    "name": str,
+    "accounts": list,
+    "max_minutes": int,
+    "idle_minutes": int,
+}
+REQUEST_MEMBERS = {
+    "v": int,
+    "action": str,
+    "session": str,
+    "hello": str,
+    "nonce": str,
+    "machine": str,
+    "machine_key": str,
+    "page_key": str,
+    "name": str,
+    "user": str,
+    "sudo": bool,
+    "max_minutes": int,
+}
+
+
+# --- small pieces -----------------------------------------------------------
+
+
+def b64u(data: bytes) -> str:
+    return urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def un64u(text: str, size: int) -> bytes | None:
+    """The bytes, or None unless `text` is their one and only spelling."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]*", text):
+        return None
+    try:
+        data = b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
+    except ValueError:
+        return None
+    return data if len(data) == size and b64u(data) == text else None
+
+
+def sha(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def fixed_key(word: str) -> ec.EllipticCurvePrivateKey:
+    number = int.from_bytes(sha(b"fivenines test vector: " + word.encode()), "big")
+    return ec.derive_private_key(number, ec.SECP256R1())
+
+
+def scalar(key: ec.EllipticCurvePrivateKey) -> str:
+    return key.private_numbers().private_value.to_bytes(32, "big").hex()
+
+
+def point(key: ec.EllipticCurvePrivateKey) -> bytes:
+    return key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+
+def on_curve(data: bytes | None) -> bool:
+    if data is None or len(data) != 65 or data[0] != 4:
+        return False
+    try:
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), data)
+    except ValueError:
+        return False
+    return True
+
+
+def sign_der(key: ec.EllipticCurvePrivateKey, message: bytes) -> bytes:
+    return key.sign(message, ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
+
+
+def sign_raw(key: ec.EllipticCurvePrivateKey, message: bytes) -> bytes:
+    r, s = decode_dss_signature(sign_der(key, message))
+    return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
+def check_der(public: bytes, signature: bytes, message: bytes) -> bool:
+    try:
+        if encode_dss_signature(*decode_dss_signature(signature)) != signature:
+            return False
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), public).verify(
+            signature, message, ec.ECDSA(hashes.SHA256())
+        )
+    except (ValueError, InvalidSignature):
+        return False
+    return True
+
+
+def check_raw(public: bytes, signature: bytes, message: bytes) -> bool:
+    if len(signature) != 64:
+        return False
+    r, s = (int.from_bytes(x, "big") for x in (signature[:32], signature[32:]))
+    return check_der(public, encode_dss_signature(r, s), message)
+
+
+def read_object(data: bytes) -> dict[str, Any] | None:
+    """A JSON object with no member named twice, or None."""
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError("a member named twice")
+        return dict(pairs)
+
+    def no_constant(word: str) -> None:
+        raise ValueError(word)
+
+    try:
+        value = json.loads(
+            data.decode("utf-8"), object_pairs_hook=once, parse_constant=no_constant
+        )
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def compact(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def code(identity: bytes, name: str) -> str:
+    raw = hashlib.pbkdf2_hmac(
+        "sha256", identity, LABEL_CODE + name.encode(), CODE_ROUNDS, 8
+    )
+    bits = int.from_bytes(raw, "big") >> 4
+    text = "".join(CODE_ALPHABET[(bits >> 5 * i) & 31] for i in range(11, -1, -1))
+    return "-".join((text[:4], text[4:8], text[8:]))
+
+
+def typed_code(text: str) -> str | None:
+    """What a person typed, in the printed form; None when it is no code."""
+    text = re.sub(r"[ -]", "", text)
+    if not re.fullmatch(r"[0-9A-Za-z]{12}", text):
+        return None
+    text = text.upper().replace("O", "0").replace("I", "1").replace("L", "1")
+    if "U" in text:
+        return None
+    return "-".join((text[:4], text[4:8], text[8:]))
+
+
+def key_line(line: str) -> tuple[bytes, str] | None:
+    m = re.fullmatch(rf"p256:([A-Za-z0-9+/]{{87}}=) ({LABEL})", line)
+    if not m:
+        return None
+    data = b64decode(m[1])
+    if b64encode(data).decode() != m[1] or not on_curve(data):
+        return None
+    return data, m[2]
+
+
+# --- the hello --------------------------------------------------------------
+
+
+def hello_message(key: ec.EllipticCurvePrivateKey, text: bytes) -> bytes:
+    return bytes([HELLO]) + sign_raw(key, LABEL_HELLO + text) + text
+
+
+def shape(value: dict[str, Any], members: dict[str, type]) -> bool:
+    return all(type(value.get(name)) is kind for name, kind in members.items())
+
+
+def hello_problems(message: bytes, session: str) -> list[str]:
+    """Every reason for the page to refuse this hello, in the order it looks."""
+    if not 67 <= len(message) <= 8192 or message[0] != HELLO:
+        return ["size"]
+    signature, text = message[1:65], message[65:]
+    hello = read_object(text)
+    if hello is None or type(hello.get("v")) is not int:
+        return ["form"]
+    if hello["v"] < 1:
+        return ["version"]
+    if not shape(hello, HELLO_MEMBERS):
+        return ["form"]
+    accounts = hello["accounts"]
+    if (
+        un64u(hello["nonce"], 32) is None
+        or not re.fullmatch(NAME, hello["name"])
+        or not 1 <= hello["max_minutes"] <= 1440
+        or not 1 <= hello["idle_minutes"] <= 1440
+        or not 1 <= len(accounts) <= 50
+        or any(
+            type(a) is not dict
+            or not shape(a, {"key": str, "user": str, "sudo": bool})
+            or un64u(a["key"], 32) is None
+            or not re.fullmatch("shell-" + LABEL, a["user"])
+            for a in accounts
+        )
+    ):
+        return ["form"]
+    identity = un64u(hello["identity"], 65)
+    if not on_curve(identity) or not on_curve(un64u(hello["machine_key"], 65)):
+        return ["key"]
+    assert identity is not None
+    found = []
+    if not check_raw(identity, signature, LABEL_HELLO + text):
+        found.append("signature")
+    if hello["session"] != session:
+        found.append("session")
+    return found
+
+
+# --- the request ------------------------------------------------------------
+
+
+def request_message(
+    key: bytes, authenticator: bytes, client: bytes, signature: bytes, text: bytes
+) -> bytes:
+    out = bytes([REQUEST]) + key
+    for part in (authenticator, client, signature, text):
+        out += struct.pack(">H", len(part)) + part
+    return out
+
+
+def request_parts(message: bytes) -> tuple[bytes, list[bytes]] | None:
+    if not 67 <= len(message) <= 8192 or message[0] != REQUEST:
+        return None
+    parts, at = [], 66
+    for least, most in ((37, 37), (1, 2048), (1, 72), (1, 4096)):
+        if len(message) < at + 2:
+            return None
+        size = struct.unpack_from(">H", message, at)[0]
+        at += 2
+        if not least <= size <= most or len(message) < at + size:
+            return None
+        parts.append(message[at : at + size])
+        at += size
+    return (message[1:66], parts) if at == len(message) else None
+
+
+def request_problems(message: bytes, machine: dict[str, Any]) -> list[str]:
+    """Every reason for the machine to refuse, in its order. It answers with
+    the first; the vectors want exactly one."""
+    cut = request_parts(message)
+    if cut is None:
+        return ["malformed"]
+    key, (authenticator, client_text, signature, text) = cut
+    account = machine["keys"].get(key)
+    if account is None:
+        return ["key_unknown"]
+    found = []
+    if not check_der(key, signature, authenticator + sha(client_text)):
+        found.append("signature")
+    client = read_object(client_text)
+    if client is None:
+        return found + ["webauthn_client_data"]
+    flags = authenticator[32]
+    for wrong, word in (
+        (client.get("type") != "webauthn.get", "webauthn_type"),
+        (client.get("origin") != machine["origin"], "webauthn_origin"),
+        (
+            client.get("crossOrigin", False) is not False or "topOrigin" in client,
+            "webauthn_cross_origin",
+        ),
+        (authenticator[:32] != sha(machine["rp_id"].encode()), "webauthn_rp"),
+        (not flags & 0x01, "webauthn_user_present"),
+        (not flags & 0x04, "webauthn_user_verified"),
+        (flags & 0xC0 or flags & 0x18 == 0x10, "webauthn_flags"),
+        (client.get("challenge") != b64u(sha(LABEL_REQUEST + text)), "challenge"),
+    ):
+        if wrong:
+            found.append(word)
+    request = read_object(text)
+    if (
+        request is None
+        or set(request) != set(REQUEST_MEMBERS)
+        or not shape(request, REQUEST_MEMBERS)
+    ):
+        return found + ["request_form"]
+    hello = json.loads(machine["hello"])
+    if not 1 <= request["v"] <= hello["v"]:
+        found.append("request_version")
+    expected = {
+        "action": "shell.open",
+        "session": hello["session"],
+        "hello": b64u(sha(machine["hello"])),
+        "nonce": hello["nonce"],
+        "machine": b64u(sha(machine["identity"])),
+        "machine_key": hello["machine_key"],
+        "name": hello["name"],
+        "user": account["user"],
+        "sudo": account["sudo"],
+    }
+    for name, value in expected.items():
+        if request[name] != value:
+            found.append("request_" + name)
+    if not 1 <= request["max_minutes"] <= hello["max_minutes"]:
+        found.append("request_max_minutes")
+    if not on_curve(un64u(request["page_key"], 65)):
+        found.append("request_page_key")
+    return found
+
+
+# --- the keys and the frames ------------------------------------------------
+
+
+def derive(
+    mine: ec.EllipticCurvePrivateKey, theirs: bytes, challenge: bytes
+) -> dict[str, bytes]:
+    shared = mine.exchange(
+        ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), theirs)
+    )
+    return {
+        who: HKDF(hashes.SHA256(), 32, salt=challenge, info=info).derive(shared)
+        for who, info in INFO.items()
+    }
+
+
+def plaintext(kind: int, body: bytes) -> bytes:
+    text = struct.pack(">BH", kind, len(body)) + body
+    return text + bytes(-len(text) % BLOCK)
+
+
+def seal(key: bytes, counter: int, text: bytes) -> bytes:
+    return AESGCM(key).encrypt(bytes(4) + struct.pack(">Q", counter), text, None)
+
+
+def frame(key: bytes, number: int, text: bytes, counter: int | None = None) -> bytes:
+    counter = number if counter is None else counter
+    return struct.pack(">BQ", FRAME, number) + seal(key, counter, text)
+
+
+def open_frame(
+    key: bytes, counter: int, sender: str, sealed: bytes
+) -> tuple[str, bytes] | None:
+    """The kind and the body, or None: the session is over."""
+    try:
+        text = AESGCM(key).decrypt(bytes(4) + struct.pack(">Q", counter), sealed, None)
+    except InvalidTag:
+        return None
+    if not text or len(text) % BLOCK:
+        return None
+    kind, size = struct.unpack_from(">BH", text)
+    body = text[3 : 3 + size]
+    name = {v: k for k, v in KINDS[sender].items()}.get(kind)
+    if name is None or plaintext(kind, body) != text:
+        return None
+    if name in TEXT:
+        return (name, body) if 1 <= size <= MAX_TEXT else None
+    if name == "resize":
+        fine = size == 4 and all(1 <= x <= 1000 for x in struct.unpack(">HH", body))
+        return (name, body) if fine else None
+    fixed = {"keepalive": 8, "close": 1} if sender == "machine" else {}
+    return (name, body) if size == fixed.get(name, 0) else None
+
+
+# --- the transport ----------------------------------------------------------
+
+
+class Transport:
+    """One side: what it holds of the other's, what the other holds of its."""
+
+    def __init__(self) -> None:
+        self.held = self.sent = self.acknowledged = 0
+        self.first = False
+
+    def step(self, action: str, number: int = 0) -> str:
+        if action == "send":
+            self.sent += 1
+            return f"sends {self.sent}"
+        if action == "resume":
+            self.first = True
+            return f"sends ack {self.held}"
+        if action == "ack":
+            if not self.acknowledged <= number <= self.sent:
+                return "over"  # never sent, or already said to be held
+            self.acknowledged = number
+            again, self.first = self.first, False
+            rest = range(number + 1, self.sent + 1)
+            return (
+                "sends again " + (",".join(map(str, rest)) or "-")
+                if again
+                else (f"forgets up to {number}")
+            )
+        if self.first:
+            return "over"  # after a drop, the other side says first what it holds
+        if number <= self.held:
+            return "ignores"
+        if number != self.held + 1:
+            return "over"
+        self.held = number
+        return "delivers"
+
+
+# --- the recording ----------------------------------------------------------
+
+
+class Recording:
+    def __init__(self, key: ec.EllipticCurvePrivateKey, header: dict[str, Any]) -> None:
+        self.key, self.text, self.last = key, compact(header) + b"\n", 0
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def event(self, at: int, kind: str, data: str) -> None:
+        wait, self.last = at - self.last, at
+        value = json.dumps(data, ensure_ascii=False)
+        self.text += f'[{wait // 1000}.{wait % 1000:03},"{kind}",{value}]\n'.encode()
+
+    def output(self, at: int, data: bytes, final: bool = False) -> None:
+        text = self.decoder.decode(data, final)
+        if text:
+            self.event(at, "o", text)
+
+    def sign(self, at: int, label: bytes = LABEL_RECORDING) -> None:
+        message = label + sha(self.text)
+        self.event(at, "s", b64u(sign_raw(self.key, message)))
+
+
+def recording_verdict(text: bytes) -> tuple[str, int]:
+    """whole, cut or changed; and how many bytes from the start are signed."""
+    lines = text.split(b"\n")
+    lines.pop()  # what follows the last line feed: nothing, or a line cut short
+    header = read_object(lines[0]) if lines else None
+    ours = header.get("fivenines") if header else None
+    identity = un64u(str(ours.get("machine")), 65) if type(ours) is dict else None
+    if identity is None or not on_curve(identity):
+        return "changed", 0
+    at, signed, ended = 0, 0, False
+    for line in lines:
+        if ended:
+            return "changed", signed  # nothing follows the last signature
+        if at:
+            try:
+                _, kind, data = json.loads(line)
+            except ValueError:
+                return "changed", signed
+            if kind == "s":
+                signature, digest = un64u(data, 64) or b"", sha(text[:at])
+                ended = check_raw(identity, signature, LABEL_RECORDING_END + digest)
+                if not ended and not check_raw(
+                    identity, signature, LABEL_RECORDING + digest
+                ):
+                    return "changed", signed
+                signed = at + len(line) + 1
+        at += len(line) + 1
+    if ended:
+        return ("whole", signed) if at == len(text) else ("changed", signed)
+    return "cut", signed
+
+
+# --- the vectors ------------------------------------------------------------
+
+
+SESSION = "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64"
+RP_ID, ORIGIN = "shell.example.test", "https://shell.example.test"
+IDENTITY = fixed_key("the machine's lasting key")
+MACHINE_KEY = fixed_key("the machine's key for one session")
+PAGE_KEY = fixed_key("the page's key for one session")
+PASSKEY = fixed_key("the passkey of seb")
+OTHER_PASSKEY = fixed_key("the passkey of ada")
+STRANGER = fixed_key("a key nobody authorized")
+OFF_CURVE = b"\4" + bytes(63) + b"\1"
+ACCOUNTS = {
+    point(PASSKEY): {"user": "shell-seb", "sudo": False},
+    point(OTHER_PASSKEY): {"user": "shell-ada", "sudo": True},
+}
+HELLO_VALUES: dict[str, Any] = {
+    "v": 1,
+    "session": SESSION,
+    "nonce": b64u(sha(b"fivenines test vector: the nonce")),
+    "identity": b64u(point(IDENTITY)),
+    "machine_key": b64u(point(MACHINE_KEY)),
+    "name": "web-1",
+    "accounts": [{"key": b64u(sha(k)), **a} for k, a in ACCOUNTS.items()],
+    "max_minutes": 60,
+    "idle_minutes": 15,
+}
+HELLO_TEXT = compact(HELLO_VALUES)
+MACHINE = {
+    "keys": ACCOUNTS,
+    "rp_id": RP_ID,
+    "origin": ORIGIN,
+    "identity": point(IDENTITY),
+    "hello": HELLO_TEXT,
+}
+REQUEST_VALUES: dict[str, Any] = {
+    "v": 1,
+    "action": "shell.open",
+    "session": SESSION,
+    "hello": b64u(sha(HELLO_TEXT)),
+    "nonce": HELLO_VALUES["nonce"],
+    "machine": b64u(sha(point(IDENTITY))),
+    "machine_key": HELLO_VALUES["machine_key"],
+    "page_key": b64u(point(PAGE_KEY)),
+    "name": "web-1",
+    "user": "shell-seb",
+    "sudo": False,
+    "max_minutes": 60,
+}
+
+
+def build_request(
+    values: dict[str, Any] | None = None,
+    text: bytes | None = None,
+    client: dict[str, Any] | None = None,
+    client_text: Callable[[bytes], bytes] = lambda text: text,
+    flags: int = 0x05,
+    rp_id: str = RP_ID,
+    count: int = 0,
+    passkey: ec.EllipticCurvePrivateKey = PASSKEY,
+    key: bytes | None = None,
+    signature: Callable[[bytes], bytes] = lambda signature: signature,
+) -> bytes:
+    """A request that differs from the good one by what is given, signed after."""
+    if text is None:
+        text = compact({**REQUEST_VALUES, **(values or {})})
+    members = {
+        "type": "webauthn.get",
+        "challenge": b64u(sha(LABEL_REQUEST + text)),
+        "origin": ORIGIN,
+        "crossOrigin": False,
+        **(client or {}),
+    }
+    said = client_text(compact({k: v for k, v in members.items() if v is not None}))
+    authenticator = sha(rp_id.encode()) + bytes([flags]) + struct.pack(">I", count)
+    signed = sign_der(passkey, authenticator + sha(said))
+    return request_message(
+        key or point(passkey), authenticator, said, signature(signed), text
+    )
+
+
+def request_cases() -> tuple[list[Any], list[Any]]:
+    good = build_request()
+    ada = {"user": "shell-ada", "sudo": True}
+    without = {k: v for k, v in REQUEST_VALUES.items() if k != "sudo"}
+    twice = compact(REQUEST_VALUES)[:-1] + b',"user":"shell-seb"}'
+    accepted = [
+        ("the plain one", good),
+        ("another person, with sudo", build_request(ada, passkey=OTHER_PASSKEY)),
+        ("a shorter session", build_request({"max_minutes": 1})),
+        ("crossOrigin left out", build_request(client={"crossOrigin": None})),
+        (
+            "a member added by the browser",
+            build_request(client={"other_keys_can_be_added_here": "yes"}),
+        ),
+        ("a synced passkey", build_request(flags=0x1D)),
+        ("a passkey that could be synced", build_request(flags=0x0D)),
+        ("a signature counter", build_request(count=4711)),
+        (
+            "members in another order",
+            build_request(text=compact(dict(reversed(REQUEST_VALUES.items())))),
+        ),
+    ]
+
+    def changed(name: str, value: Any) -> bytes:
+        return build_request({name: value})
+
+    def longer(signature: bytes) -> bytes:
+        """The same numbers, with a zero before the second that needs none."""
+        r_size = signature[3]
+        s_at = 4 + r_size
+        assert signature[s_at + 1] == 32 and len(signature) < 72
+        return (
+            bytes([0x30, signature[1] + 1])
+            + signature[2:s_at]
+            + b"\x02\x21\0"
+            + signature[s_at + 2 :]
+        )
+
+    refused = [
+        ("a byte too many at the end", "malformed", good + b"\0"),
+        ("a byte missing at the end", "malformed", good[:-1]),
+        ("nothing after the key", "malformed", good[:67]),
+        (
+            "authenticator data with an extension",
+            "malformed",
+            request_message(
+                point(PASSKEY),
+                sha(RP_ID.encode()) + b"\x85" + bytes(4) + b"\xa0",
+                b"{}",
+                b"\0",
+                b"{}",
+            ),
+        ),
+        (
+            "client data of 2,049 bytes",
+            "malformed",
+            build_request(client={"pad": "x" * (2049 - 180)}, client_text=pad_client),
+        ),
+        ("a key nobody authorized", "key_unknown", build_request(passkey=STRANGER)),
+        (
+            "the key in its short form",
+            "key_unknown",
+            build_request(key=b"\2" + point(PASSKEY)[1:33] + bytes(32)),
+        ),
+        (
+            "the signature of somebody else under this key",
+            "signature",
+            build_request(passkey=OTHER_PASSKEY, key=point(PASSKEY)),
+        ),
+        (
+            "one bit of the signature changed",
+            "signature",
+            build_request(signature=lambda s: s[:-1] + bytes([s[-1] ^ 1])),
+        ),
+        (
+            "a signature written the long way",
+            "signature",
+            build_request(count=2, signature=longer),
+        ),
+        (
+            "client data that is no JSON",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: t[:-1]),
+        ),
+        (
+            "client data with a member twice",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: t[:-1] + b',"type":"webauthn.get"}'),
+        ),
+        (
+            "client data that is a list",
+            "webauthn_client_data",
+            build_request(client_text=lambda t: b"[" + t + b"]"),
+        ),
+        (
+            "made to create a key, not to sign",
+            "webauthn_type",
+            build_request(client={"type": "webauthn.create"}),
+        ),
+        (
+            "signed on another site",
+            "webauthn_origin",
+            build_request(client={"origin": "https://example.test"}),
+        ),
+        (
+            "the origin with a port",
+            "webauthn_origin",
+            build_request(client={"origin": ORIGIN + ":443"}),
+        ),
+        (
+            "signed in a frame of another site",
+            "webauthn_cross_origin",
+            build_request(client={"crossOrigin": True}),
+        ),
+        (
+            "a site above ours is named",
+            "webauthn_cross_origin",
+            build_request(client={"topOrigin": "https://example.test"}),
+        ),
+        (
+            "crossOrigin is null",
+            "webauthn_cross_origin",
+            build_request(client_text=lambda t: t.replace(b"false", b"null")),
+        ),
+        (
+            "a passkey of another site",
+            "webauthn_rp",
+            build_request(rp_id="example.test"),
+        ),
+        ("nobody touched the key", "webauthn_user_present", build_request(flags=0x04)),
+        (
+            "the person was not checked",
+            "webauthn_user_verified",
+            build_request(flags=1),
+        ),
+        ("synced, yet not syncable", "webauthn_flags", build_request(flags=0x15)),
+        ("says an extension follows", "webauthn_flags", build_request(flags=0x85)),
+        ("says a new key follows", "webauthn_flags", build_request(flags=0x45)),
+        (
+            "the challenge of another request",
+            "challenge",
+            build_request(client={"challenge": b64u(sha(b"another"))}),
+        ),
+        (
+            "the hash without its label",
+            "challenge",
+            build_request(client={"challenge": b64u(sha(compact(REQUEST_VALUES)))}),
+        ),
+        (
+            "the challenge with base64 padding",
+            "challenge",
+            build_request(
+                client={
+                    "challenge": b64u(sha(LABEL_REQUEST + compact(REQUEST_VALUES)))
+                    + "="
+                }
+            ),
+        ),
+        ("a request that is no JSON", "request_form", build_request(text=b"open")),
+        ("a member missing", "request_form", build_request(text=compact(without))),
+        ("a member unknown", "request_form", changed("extra", 1)),
+        ("a member twice", "request_form", build_request(text=twice)),
+        ("sudo as a word", "request_form", changed("sudo", "false")),
+        ("minutes as true", "request_form", changed("max_minutes", True)),
+        ("minutes with a point", "request_form", changed("max_minutes", 60.0)),
+        ("a version never offered", "request_version", changed("v", 2)),
+        ("another action", "request_action", changed("action", "shell.close")),
+        (
+            "another session",
+            "request_session",
+            changed("session", "1" + SESSION[1:]),
+        ),
+        ("another hello", "request_hello", changed("hello", b64u(sha(b"another")))),
+        ("another nonce", "request_nonce", changed("nonce", b64u(bytes(32)))),
+        (
+            "another machine",
+            "request_machine",
+            changed("machine", b64u(sha(point(STRANGER)))),
+        ),
+        (
+            "another key in the machine's place",
+            "request_machine_key",
+            changed("machine_key", b64u(point(STRANGER))),
+        ),
+        ("another name", "request_name", changed("name", "web-2")),
+        ("the account of somebody else", "request_user", changed("user", "shell-ada")),
+        ("sudo that root did not give", "request_sudo", changed("sudo", True)),
+        ("longer than allowed", "request_max_minutes", changed("max_minutes", 61)),
+        ("zero minutes", "request_max_minutes", changed("max_minutes", 0)),
+        (
+            "a page key off the curve",
+            "request_page_key",
+            changed("page_key", b64u(OFF_CURVE)),
+        ),
+        (
+            "a page key in its short form",
+            "request_page_key",
+            changed("page_key", b64u(b"\2" + point(PAGE_KEY)[1:33])),
+        ),
+        (
+            "a page key with base64 padding",
+            "request_page_key",
+            changed("page_key", b64u(point(PAGE_KEY)) + "="),
+        ),
+    ]
+    return accepted, refused
+
+
+def pad_client(text: bytes) -> bytes:
+    """Exactly one byte over the limit, whatever the other members take."""
+    return text[:-2] + b"x" * (2049 - len(text)) + text[-2:]
+
+
+def hello_cases() -> tuple[list[Any], list[Any]]:
+    def with_(**values: Any) -> bytes:
+        return hello_message(IDENTITY, compact({**HELLO_VALUES, **values}))
+
+    many = [
+        {
+            "key": b64u(sha(bytes([i]))),
+            "user": f"shell-a-label-of-24-letters-{i:02}",
+            "sudo": False,
+        }
+        for i in range(51)
+    ]
+    good = hello_message(IDENTITY, HELLO_TEXT)
+    accepted = [
+        ("the plain one", good),
+        ("a member this version does not know", with_(later="yes")),
+        ("a later version: the page answers with its own", with_(v=2)),
+        (
+            "the largest: fifty accounts and the longest names",
+            with_(
+                name="w" * 64, accounts=many[:50], max_minutes=1440, idle_minutes=1440
+            ),
+        ),
+    ]
+    refused = [
+        ("too short", "size", good[:66]),
+        ("longer than 8,192 bytes", "size", with_(later="x" * 8000)),
+        ("no JSON", "form", good[:-1]),
+        ("a version before the first", "version", with_(v=0)),
+        ("no version", "form", with_(v=None)),
+        ("a name with a space", "form", with_(name="web 1")),
+        ("a name with a line feed at its end", "form", with_(name="web-1\n")),
+        ("a name of 65 characters", "form", with_(name="w" * 65)),
+        ("no account", "form", with_(accounts=[])),
+        ("fifty-one accounts", "form", with_(accounts=many)),
+        (
+            "an account that is not one of ours",
+            "form",
+            with_(accounts=[{**HELLO_VALUES["accounts"][0], "user": "root"}]),
+        ),
+        ("a nonce of 31 bytes", "form", with_(nonce=b64u(bytes(31)))),
+        ("more than a day", "form", with_(max_minutes=1441)),
+        ("a key off the curve", "key", with_(machine_key=b64u(OFF_CURVE))),
+        (
+            "signed by another machine",
+            "signature",
+            hello_message(STRANGER, HELLO_TEXT),
+        ),
+        (
+            "one byte changed after the signature",
+            "signature",
+            good.replace(b'"web-1"', b'"web-2"'),
+        ),
+        (
+            "signed with the label of a recording",
+            "signature",
+            bytes([HELLO])
+            + sign_raw(IDENTITY, LABEL_RECORDING + HELLO_TEXT)
+            + HELLO_TEXT,
+        ),
+        ("another session", "session", with_(session="1" + SESSION[1:])),
+    ]
+    return accepted, refused
+
+
+def frame_cases(keys: dict[str, bytes]) -> tuple[list[Any], list[Any]]:
+    page, machine = KINDS["page"], KINDS["machine"]
+    accepted = []
+    for sender, counter, name, body in (
+        ("machine", 1, "keepalive", struct.pack(">II", 900, 3600)),
+        ("page", 1, "resize", struct.pack(">HH", 80, 24)),
+        ("page", 2, "typed", b"l"),
+        ("page", 3, "typed", "caf\u00e9 \u6f22\U0001f600\r".encode()),
+        ("page", 4, "answer", b"\x1b[24;80R"),
+        ("page", 5, "stay", b""),
+        ("page", 6, "alive", b""),
+        ("page", 7, "typed", b"x" * 125),
+        ("page", 8, "typed", b"x" * 126),
+        ("page", 2**32 + 1, "typed", b"\3"),
+        ("page", 9, "close", b""),
+        ("machine", 2, "output", "Last login\r\n".encode()),
+        ("machine", 3, "output", b"\xff\x00\x1b[31m$ "),
+        ("machine", 4, "output", bytes(range(256)) * 128),
+        ("machine", 5, "close", b"\1"),
+    ):
+        text = plaintext(KINDS[sender][name], body)
+        accepted.append(
+            {
+                "from": sender,
+                "counter": counter,
+                "kind": name,
+                "body": body.hex(),
+                # Left out of the large ones: the body and its zeros say it.
+                "plaintext": text.hex() if len(text) <= 1024 else None,
+                "message": frame(keys[sender], counter, text).hex(),
+            }
+        )
+
+    good = frame(keys["page"], 2, plaintext(page["typed"], b"l"))
+
+    def bad(kind: int, body: bytes, sender: str = "page") -> bytes:
+        return frame(keys[sender], 2, plaintext(kind, body))
+
+    def raw(text: bytes) -> bytes:
+        return frame(keys["page"], 2, text)
+
+    refused = [
+        ("one bit changed", "page", 2, good[:-1] + bytes([good[-1] ^ 1])),
+        ("sealed for another place", "page", 3, good),
+        ("the page's own frame sent back to it", "machine", 2, good),
+        ("no tag", "page", 2, good[:9] + b"\0"),
+        ("an unknown kind", "page", 2, bad(0x7F, b"")),
+        (
+            "a kind of the machine, from the page",
+            "page",
+            2,
+            bad(machine["output"], b"x"),
+        ),
+        ("typing, from the machine", "machine", 2, bad(page["typed"], b"x", "machine")),
+        ("typing without a byte", "page", 2, bad(page["typed"], b"")),
+        ("typing of 32,769 bytes", "page", 2, bad(page["typed"], b"x" * 32_769)),
+        ("alive with a body", "page", 2, bad(page["alive"], b"x")),
+        ("a resize of 3 bytes", "page", 2, bad(page["resize"], b"\0\1\0")),
+        ("a resize to no column", "page", 2, bad(page["resize"], b"\0\0\0\1")),
+        ("a resize to 1,001 rows", "page", 2, bad(page["resize"], b"\0\1\3\xe9")),
+        (
+            "a keepalive that says one time only",
+            "machine",
+            2,
+            bad(machine["keepalive"], b"\0\0\3\x84", "machine"),
+        ),
+        ("close with no reason", "machine", 2, bad(machine["close"], b"", "machine")),
+        ("padding that is not zero", "page", 2, raw(b"\1\0\1l" + b"\1" * 124)),
+        ("one block of padding too many", "page", 2, raw(b"\1\0\1l" + bytes(252))),
+        ("no padding", "page", 2, raw(b"\1\0\1l")),
+        ("a length past the end", "page", 2, raw(b"\1\0\x7e" + b"x" * 125)),
+        ("nothing sealed", "page", 2, raw(b"")),
+    ]
+    return accepted, refused
+
+
+def transport_cases() -> list[Any]:
+    scripts: dict[str, list[tuple[str, int]]] = {
+        "in order": [("frame", 1), ("frame", 2), ("frame", 3)],
+        "a frame that skips a number": [("frame", 1), ("frame", 3)],
+        "the first frame is not 1": [("frame", 2)],
+        "acknowledged": [("send", 0), ("send", 0), ("ack", 1), ("ack", 2)],
+        "acknowledged twice, then an ack that goes back": [
+            ("send", 0),
+            ("send", 0),
+            ("ack", 2),
+            ("ack", 2),
+            ("ack", 1),
+        ],
+        "a frame never sent is acknowledged": [("send", 0), ("ack", 2)],
+        "a drop: each side says what it holds, then the rest again": [
+            ("send", 0),
+            ("send", 0),
+            ("send", 0),
+            ("frame", 1),
+            ("resume", 0),
+            ("ack", 1),
+            ("frame", 1),
+            ("frame", 2),
+            ("ack", 3),
+        ],
+        "a drop with nothing on the way": [
+            ("send", 0),
+            ("ack", 1),
+            ("resume", 0),
+            ("ack", 1),
+            ("frame", 1),
+        ],
+        "after a drop, a frame before the ack": [("resume", 0), ("frame", 1)],
+        "a second drop before the first ack": [
+            ("send", 0),
+            ("resume", 0),
+            ("resume", 0),
+            ("ack", 0),
+        ],
+    }
+    cases = []
+    for name, steps in scripts.items():
+        side = Transport()
+        cases.append(
+            {
+                "name": name,
+                "steps": [
+                    (
+                        {"event": e, "n": n, "then": side.step(e, n)}
+                        if e in ("frame", "ack")
+                        else {"event": e, "then": side.step(e)}
+                    )
+                    for e, n in steps
+                ],
+            }
+        )
+    return cases
+
+
+def recording_cases() -> list[Any]:
+    header = {
+        "version": 3,
+        "term": {"cols": 80, "rows": 24, "type": "xterm-256color"},
+        "timestamp": 1798000000,
+        "fivenines": {
+            "v": 1,
+            "session": SESSION,
+            "name": "web-1",
+            "user": "shell-seb",
+            "machine": b64u(point(IDENTITY)),
+        },
+    }
+    r = Recording(IDENTITY, header)
+    r.output(200, b"$ ")
+    r.output(1_300, b"ls\r\n\x1b[34mcaf\xc3")
+    r.output(1_301, b'\xa9\x1b[0m "\\ \xe2\x80\xa8')
+    r.output(1_400, b"\xff\xe6\xbc")
+    r.event(2_000, "r", "120x40")
+    r.sign(300_000)
+    r.event(301_000, "m", "connection_lost")
+    r.event(301_500, "m", "connection_back")
+    r.output(302_000, b"", final=True)
+    r.sign(302_000, LABEL_RECORDING_END)
+    whole = r.text
+    lines = whole.splitlines(keepends=True)
+    other = Recording(STRANGER, header)
+    other.output(200, b"$ ")
+    other.sign(300, LABEL_RECORDING_END)
+    crossed = (
+        lines[0]
+        + (
+            '[0.000,"s","%s"]\n' % b64u(sign_raw(IDENTITY, LABEL_HELLO + sha(lines[0])))
+        ).encode()
+    )
+    cases = []
+    for name, text in (
+        ("whole", whole),
+        ("its last line gone", b"".join(lines[:-1])),
+        ("cut after the first signature", b"".join(lines[:7])),
+        ("cut inside a line", whole[:-20]),
+        ("one character changed", whole.replace(b"[34m", b"[35m")),
+        ("a line taken out", b"".join(lines[:2] + lines[3:])),
+        ("an earlier signature taken out", b"".join(lines[:6] + lines[7:])),
+        ("signed by another key than its first line says", other.text),
+        ("a signature with the label of a hello", crossed),
+        ("a line after the last signature", whole + b'[0.100,"o","x"]\n'),
+        ("a few letters after the last signature", whole + b"[0.1"),
+        ("nothing but its first line", lines[0]),
+        ("empty", b""),
+    ):
+        verdict, signed = recording_verdict(text)
+        cases.append(
+            {
+                "name": name,
+                "text": text.decode(),
+                "verdict": verdict,
+                "signed_bytes": signed,
+            }
+        )
+    return cases
+
+
+def key_line_cases() -> list[Any]:
+    good = b64encode(point(PASSKEY)).decode()
+    return [
+        {"name": name, "line": line, "valid": key_line(line) is not None}
+        for name, line in (
+            ("the plain one", f"p256:{good} seb"),
+            ("a label of 24 characters", f"p256:{good} a23456789-123456789-1234"),
+            ("a label of 25 characters", f"p256:{good} a23456789-123456789-12345"),
+            ("a label that starts with a dash", f"p256:{good} -seb"),
+            ("a label that starts with a digit", f"p256:{good} 1seb"),
+            ("a capital", f"p256:{good} Seb"),
+            ("a quote", f"p256:{good} seb'"),
+            ("a line feed at the end", f"p256:{good} seb\n"),
+            ("two spaces", f"p256:{good}  seb"),
+            ("something after the label", f"p256:{good} seb x"),
+            ("no label", f"p256:{good}"),
+            ("no padding", f"p256:{good[:-1]} seb"),
+            (
+                "stray bits before the padding",
+                f"p256:{good[:-2]}{chr(ord(good[-2]) + 1)}= seb",
+            ),
+            ("another curve's name", f"p384:{good} seb"),
+            ("a point off the curve", f"p256:{b64encode(OFF_CURVE).decode()} seb"),
+        )
+    ]
+
+
+def order_cases() -> list[Any]:
+    return [
+        {"name": name, "from": sender, "kinds": kinds, "over_at": over}
+        for name, sender, kinds, over in (
+            ("the page starts with its size", "page", ["resize", "typed"], None),
+            ("the page types first", "page", ["typed"], 0),
+            ("the page closes first", "page", ["close"], 0),
+            (
+                "the machine starts with a keepalive",
+                "machine",
+                ["keepalive", "output"],
+                None,
+            ),
+            ("the machine speaks first", "machine", ["output"], 0),
+            ("the machine closes first", "machine", ["close"], 0),
+            (
+                "something after close",
+                "machine",
+                ["keepalive", "output", "close", "output"],
+                3,
+            ),
+            ("typing after close", "page", ["resize", "close", "typed"], 2),
+        )
+    ]
+
+
+def build() -> dict[str, Any]:
+    keys = derive(
+        MACHINE_KEY, point(PAGE_KEY), sha(LABEL_REQUEST + compact(REQUEST_VALUES))
+    )
+    hello_good, hello_bad = hello_cases()
+    request_good, request_bad = request_cases()
+    frame_good, frame_bad = frame_cases(keys)
+    names = ("web-1", "web-2", "db.example.test")
+    return {
+        "about": "The vectors of docs/remote-shell-protocol.md, made by "
+        "tests/remote_shell_reference.py. Bytes are in hex. Every key is a TEST key, "
+        "used nowhere else.",
+        "test_keys": {
+            name: {"private": scalar(key), "public": point(key).hex()}
+            for name, key in (
+                ("identity", IDENTITY),
+                ("machine_key", MACHINE_KEY),
+                ("page_key", PAGE_KEY),
+                ("passkey_seb", PASSKEY),
+                ("passkey_ada", OTHER_PASSKEY),
+                ("stranger", STRANGER),
+            )
+        },
+        "key_lines": key_line_cases(),
+        "codes": {
+            "about": "The code of a machine, from its lasting key and its name.",
+            "printed": [
+                {"identity": point(k).hex(), "name": n, "code": code(point(k), n)}
+                for k, n in [(IDENTITY, n) for n in names] + [(STRANGER, "web-1")]
+            ],
+            "typed": [
+                {"text": t, "code": typed_code(t)}
+                for t in (
+                    "K7QF-2MXD-9TRA",
+                    " k7qf 2mxd9tra ",
+                    "K7QF-2MXD-9TRAA",
+                    "OIL0-1234-5678",
+                    "K7QF-2MXD-9TRU",
+                    "",
+                )
+            ],
+        },
+        "hello": {
+            "session": SESSION,
+            "accepted": [
+                {"name": n, "message": m.hex(), "text": m[65:].decode()}
+                for n, m in hello_good
+            ],
+            "refused": [
+                {"name": n, "why": w, "message": m.hex()} for n, w, m in hello_bad
+            ],
+        },
+        "request": {
+            "machine": {
+                "rp_id": RP_ID,
+                "origin": ORIGIN,
+                "hello": HELLO_TEXT.decode(),
+                "keys": [{"key": k.hex(), **a} for k, a in ACCOUNTS.items()],
+            },
+            "text": compact(REQUEST_VALUES).decode(),
+            "challenge": sha(LABEL_REQUEST + compact(REQUEST_VALUES)).hex(),
+            "accepted": [{"name": n, "message": m.hex()} for n, m in request_good],
+            "refused": [
+                {"name": n, "refusal": w, "message": m.hex()} for n, w, m in request_bad
+            ],
+        },
+        "keys": {
+            "shared": MACHINE_KEY.exchange(ec.ECDH(), PAGE_KEY.public_key()).hex(),
+            "salt": sha(LABEL_REQUEST + compact(REQUEST_VALUES)).hex(),
+            **{who + "_info": info.decode() for who, info in INFO.items()},
+            **{who + "_sends_with": key.hex() for who, key in keys.items()},
+        },
+        "frames": {
+            "accepted": frame_good,
+            "refused": [
+                {"name": n, "from": s, "counter": c, "message": m.hex()}
+                for n, s, c, m in frame_bad
+            ],
+            "order": order_cases(),
+        },
+        "transport": transport_cases(),
+        "recording": recording_cases(),
+    }
+
+
+def text_of(vectors: dict[str, Any]) -> str:
+    return json.dumps(vectors, indent=1, ensure_ascii=True) + "\n"
+
+
+if __name__ == "__main__":
+    os.makedirs(os.path.dirname(PATH), exist_ok=True)
+    with open(PATH, "w", encoding="ascii", newline="\n") as f:
+        f.write(text_of(build()))
+    sys.stdout.write(f"{PATH}: {os.path.getsize(PATH)} bytes\n")
