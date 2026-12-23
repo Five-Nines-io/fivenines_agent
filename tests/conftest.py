@@ -14,6 +14,7 @@ default run mode, whatever the shell running pytest exported, and the last
 keeps dry-run ticks off the host's apt and the network.
 """
 
+import itertools
 import os
 from unittest.mock import MagicMock, patch
 
@@ -90,8 +91,17 @@ def _not_in_an_admin_group(monkeypatch):
     monkeypatch.setattr(sudo_refusals, "_in_admin_group", lambda: False)
 
 
+@pytest.fixture(scope="session")
+def _config_dirs(tmp_path_factory):
+    """An empty directory for each test, numbered here: tmp_path_factory lists
+    every directory of the run to number the next one, and made for each test
+    that took a quarter of the suite's time on Linux."""
+    root = tmp_path_factory.mktemp("cfg")
+    return (root / str(n) for n in itertools.count())
+
+
 @pytest.fixture(autouse=True)
-def _no_host_journal_policy(tmp_path_factory, monkeypatch):
+def _no_host_journal_policy(_config_dirs, monkeypatch):
     """Keep the suite off the real host's journal allowlist.
 
     journal_policy reads CONFIG_DIR/journal_units.allow, and env.config_dir()
@@ -102,7 +112,9 @@ def _no_host_journal_policy(tmp_path_factory, monkeypatch):
     test_systemd). test_journal_policy.py's own config_dir fixture overrides
     this one, which is what lets it exercise a real file.
     """
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path_factory.mktemp("cfg")))
+    config_dir = next(_config_dirs)
+    config_dir.mkdir(mode=0o700)
+    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
     journal_policy.reset_cache()
     yield
     journal_policy.reset_cache()

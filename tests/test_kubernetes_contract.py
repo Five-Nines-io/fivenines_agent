@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 import urllib.parse
 from contextlib import closing
@@ -842,9 +843,13 @@ def test_a_body_that_is_not_of_its_length_is_refused(stub, length):
     ],
     ids=["its body", "its body of another type", "its headers"],
 )
-def test_a_stub_that_ended_no_longer_changes(sent):
+def test_a_stub_that_ended_no_longer_changes(sent, monkeypatch):
     """Neither a client that keeps its connection nor one halfway through its
     request holds the end, and what they do after is not in the test's lists."""
+    if sys.platform == "win32":
+        # A read there waits for its whole time, 30 s: closing does not wake it.
+        # Still long enough for the clients below to have sent.
+        monkeypatch.setattr(kubernetes_stub._Handler, "timeout", 5)
     data = json.dumps(load("examples/enroll/with_key.json")).encode()
     length = b"Content-Length: %d\r\n\r\n" % len(data)
     before = set(threading.enumerate())
@@ -853,6 +858,8 @@ def test_a_stub_that_ended_no_longer_changes(sent):
             kept.sendall(HEAD + length + data)
             assert kept.recv(65536).startswith(b"HTTP/1.1 200 ")
             halfway.sendall(sent)
+            while len(stub._server._open) < 2:
+                time.sleep(0.01)  # Else it may end without having seen this one.
             stub.__exit__()
             assert set(threading.enumerate()) <= before
     assert [request["answer"] for request in stub.requests] == ["enroll_200_enrolled"]

@@ -507,6 +507,8 @@ def test_a_command_finishing_just_past_its_own_timeout_is_not_abandoned(monkeypa
 def test_the_abandoned_worker_is_a_daemon(monkeypatch):
     """An abandoned worker must never keep the process alive at shutdown: the
     agent has to be able to exit while a wedged sudo is still out there."""
+    import fivenines_agent.subprocess_utils as subprocess_utils
+
     released = threading.Event()
     captured = {}
     real_thread = threading.Thread
@@ -521,10 +523,11 @@ def test_the_abandoned_worker_is_a_daemon(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(subprocess, "run", wedged_run)
+    monkeypatch.setattr(subprocess_utils, "_ABANDON_GRACE", 0.05)
     monkeypatch.setattr(threading, "Thread", recording_thread)
     try:
         with pytest.raises(subprocess.TimeoutExpired):
-            run_privileged(["sudo", "-n", "true"], timeout=1)
+            run_privileged(["sudo", "-n", "true"], timeout=0.05)
         assert captured["thread"].daemon is True
         assert captured["thread"].is_alive()
     finally:
