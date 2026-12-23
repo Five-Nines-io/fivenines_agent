@@ -813,7 +813,8 @@ def test_a_server_that_echoes_the_credential(world):
 def test_the_loop_does_not_drift(world):
     world.hold()
     world.read_takes = 44.7
-    assert [when for when, _ in world.run(600)] == [round(44.7 + 60 * i) for i in range(10)]
+    pushed = [when for when, _call in world.run(600)]
+    assert pushed == [round(44.7 + 60 * i) for i in range(10)]
 
 
 def test_a_turn_that_runs_into_the_next_skips_it(world):
