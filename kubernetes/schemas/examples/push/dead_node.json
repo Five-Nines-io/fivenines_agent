@@ -269,33 +269,6 @@
     "problems_complete": true,
     "items": [
       {
-        "uid": "15594abe-e174-5352-abb1-a95e30f71f33",
-        "namespace": "shop",
-        "name": "checkout-7c9d8b6f5d-hw2rz",
-        "node": "shop-2",
-        "created_at": "2026-12-19T14:20:55Z",
-        "deleting_since": "2026-12-23T09:52:44Z",
-        "phase": "Running",
-        "ready": false,
-        "owner": {
-          "kind": "Deployment",
-          "name": "checkout",
-          "uid": "07859339-dcf4-5507-963d-95b6aa0de560"
-        },
-        "restarts": 0,
-        "requests": {
-          "cpu_millis": 100,
-          "memory_bytes": 134217728
-        },
-        "limits": {
-          "cpu_millis": 250,
-          "memory_bytes": 268435456
-        },
-        "usage": null,
-        "last_oom": null,
-        "problem": null
-      },
-      {
         "uid": "3901883a-6e38-520c-b115-1cafb588ec2e",
         "namespace": "kube-system",
         "name": "svclb-traefik-kq5nf",
@@ -329,6 +302,33 @@
           "exit_code": null,
           "memory_limit_bytes": null
         }
+      },
+      {
+        "uid": "15594abe-e174-5352-abb1-a95e30f71f33",
+        "namespace": "shop",
+        "name": "checkout-7c9d8b6f5d-hw2rz",
+        "node": "shop-2",
+        "created_at": "2026-12-19T14:20:55Z",
+        "deleting_since": "2026-12-23T09:52:44Z",
+        "phase": "Running",
+        "ready": false,
+        "owner": {
+          "kind": "Deployment",
+          "name": "checkout",
+          "uid": "07859339-dcf4-5507-963d-95b6aa0de560"
+        },
+        "restarts": 0,
+        "requests": {
+          "cpu_millis": 100,
+          "memory_bytes": 134217728
+        },
+        "limits": {
+          "cpu_millis": 250,
+          "memory_bytes": 268435456
+        },
+        "usage": null,
+        "last_oom": null,
+        "problem": null
       },
       {
         "uid": "86897822-3f96-5ea5-8e18-fb7a8bf1e09c",
