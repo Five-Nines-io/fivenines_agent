@@ -18,6 +18,8 @@ CONFIG_RESPONSE = json.dumps({
         "load_average": True,
         "io": True,
         "network": True,
+        # Asks ip.fivenines.io: Test 3b of ci/test-distro.sh reads the answer.
+        "ipv4": True,
         "partitions": True,
         "files": True,
         "ports": False,

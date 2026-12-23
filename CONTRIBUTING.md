@@ -33,9 +33,46 @@ with tests that cover it. `make test` fails below 100% line coverage of
 (`windows.yml`, where the tests that need Linux skip), and runs the built Linux
 binaries across a matrix of distributions (`build-release.yml`).
 Once a branch changes the Windows installer or its CI (the paths are listed in
-`windows/installer/README.md`, "Domain controllers"), that push and every later
-push of the branch also run the MSI on real domain controllers (`windows.yml`'s
-DC job, about 25 minutes).
+`windows/installer/README.md`, "Domain controllers"), every run of its pull
+request that runs everything also runs the MSI on real domain controllers
+(`windows.yml`'s DC job, about 25 minutes).
+
+## What CI runs on a pull request
+
+A run on a pull request tests your branch joined to the branch it goes into,
+`main` as a rule, as that one is then. A draft gets the quick tests; mark it
+ready for everything. Changing the branch it goes into starts no run and keeps
+the old checks: close the pull request and open it again.
+
+| Pull request | `build-release.yml` runs | `windows.yml` runs |
+|---|---|---|
+| Ready for review | everything a push to `main` runs | everything a push to `main` runs |
+| Draft | the lint, the Python tests and the tests of the scripts | the Python and PowerShell tests |
+| Ready, but from a fork or opened by Dependabot | as for a draft | everything a push to `main` runs |
+
+Each workflow ends with a check of all its jobs: `Linux checks` and
+`Windows checks` after everything, `Linux checks (tests only)` and
+`Windows checks (tests only)` after the quick tests. They are green only when
+every job passed; the domain controllers may be left out, when the installer did
+not change. While the pull request conflicts with `main`, GitHub starts no run
+and the checks are missing. A draft made ready before its quick tests ended lets
+them end, beside the whole run.
+
+Without a pull request, a push to any branch but `main` runs nothing, except on
+`feature/**`, where it publishes a pre-release, and `release/**`, where it does
+that and runs `windows.yml` too. Use those names only when you want one. To run
+a workflow on any other branch, start it by hand. None of these runs counts as a
+check of a pull request: their last check has another name.
+
+**A pull request from a fork** never builds the Linux binaries, so it never gets
+`Linux checks`. Once a maintainer has read the change, they push it to a branch
+of this repository and open the pull request from there.
+
+**A pull request of Dependabot's** does not build the Linux binaries at first:
+those jobs can write to our container registry, so somebody reads the change
+before it runs there. Once the quick tests have ended, read the last commit,
+click "Convert to draft", then "Ready for review": that click starts the whole
+run. After another push, whoever made it, read and click again.
 
 ## Security checks
 
@@ -96,8 +133,6 @@ build tool, edit the `.in` file and run `sh ci/requirements/compile.sh`
 (needs [uv](https://docs.astral.sh/uv/)); Dependabot does not update these
 files. A weekly cold build of `main` checks that every download still resolves.
 
-Dependabot's pull requests for action updates run only CodeQL and Bandit: the
-build and release workflows run on pushes to `feature/**`, `fix/**` and
-`release/**` branches, not on pull requests. Before tagging a release that
-includes an action update, push it on a `feature/**` branch so the build, the
-pre-release and its attestation run once with the new version.
+The jobs that publish never run on a pull request. Before tagging a release
+that includes an update of an action they use, push it on a `feature/**` branch
+so the pre-release and its attestation run once with the new version.
