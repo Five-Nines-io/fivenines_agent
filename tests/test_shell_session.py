@@ -344,6 +344,24 @@ def test_a_full_window_stops_the_terminal():
     assert page.closed == 1 and len(page.shown) == 8 * 32_768 and session.page_over
 
 
+@pytest.mark.parametrize("reason", [2, 3, 7])
+def test_the_recording_has_all_that_the_page_got_and_can_have_more(reason):
+    both = Both().start()
+    session, page = both.session, both.page
+    both.acks = False
+    for letter in b"abcdefgh":  # the last one waits for the window
+        assert session.reads_terminal
+        session.output(1.0, bytes([letter]) * 32_768)
+        both.carry(1.0)
+    session.end(2.0, reason)
+    both.acks = True
+    both.carry(2.0)
+    verdict, text, _ = both.store.verdict()
+    shown, recorded = page.shown.decode(), outputs(text)
+    assert (verdict, page.closed) == ("whole", reason)
+    assert recorded == shown + "h" * 32_768 and shown.endswith("g")
+
+
 @pytest.mark.parametrize(
     "socket, most", [("to_page", 262_144), ("to_store", 1_048_576)]
 )

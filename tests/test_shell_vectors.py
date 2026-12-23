@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import itertools
 import struct
 
 import pytest
@@ -457,6 +458,36 @@ def test_the_recording_is_the_vector():
     assert digest == hashlib.sha256(whole).hexdigest()
     with pytest.raises(ValueError):
         text.mark(1302.0, "hello")
+
+
+# One of each kind that the standard tells apart: what stands alone, what goes on,
+# what begins two, three and four bytes, and what is never there.
+KINDS_OF_BYTES = bytes.fromhex("41 80 8f 90 9f a0 bf c2 e0 e1 ed f0 f1 f4 ff")
+
+
+def test_a_replaced_character_comes_when_a_browser_shows_it():
+    """Four bytes one by one, so cut everywhere, and the end after each number of
+    them: `ed` and `ed a0` are among them."""
+    for size in range(1, 5):
+        for data in itertools.product(KINDS_OF_BYTES, repeat=size):
+            ours, browser = recording.Characters(), reference.Utf8()
+            for byte in map(int.to_bytes, data):
+                assert ours.read(byte) == browser.decode(byte), data
+            assert ours.read(b"", last=True) == browser.decode(b"", True), data
+
+
+@pytest.mark.parametrize("cut", [b"\xed", b"\xed\xa0"])
+def test_a_recording_that_ends_on_a_cut_character(cut):
+    text = recording.Text(
+        key_of("identity"), reference.SESSION, "", "", (80, 24), 0.0, 0
+    )
+    text.output(1.0, b"a" + cut)
+    text.resize(2.0, (100, 30))
+    text.end(3.0)
+    seen = [reference.event(line) for line in text.take().splitlines()[1:-1]]
+    late = [("o", "\ufffd")] if len(cut) == 1 else []
+    first = ("o", "a" + "\ufffd" * (len(cut) - 1) * 2)
+    assert seen == [first, ("r", "100x30"), *late]
 
 
 def test_the_sealed_file_is_the_vector():
