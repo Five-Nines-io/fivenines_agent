@@ -1,7 +1,8 @@
 """The remote shell as the agent holds it: what of the server's configuration is
 read, the report, and that none of it can harm the monitoring.
 
-The thread's own work (the relay, the root side) is in test_remote_shell_relay.py.
+The thread's own work (the relay, the root side) is in test_remote_shell_relay.py
+and test_remote_shell_session.py.
 """
 
 import json
@@ -100,7 +101,7 @@ def no_thread(monkeypatch):
 def test_the_servers_configuration_is_read(name):
     section = RAILS[name]["remote_shell"]
     assert read_settings(section, "fivenines.io") == Settings(
-        "relay.fivenines.io", 443, section["token"]
+        "relay.fivenines.io", 443, section["token"], tuple(section["open"])
     )
 
 
@@ -218,6 +219,26 @@ def test_a_token_that_is_not_one_is_refused(token):
 def test_a_section_that_is_not_an_object_is_refused(section):
     with pytest.raises(Refused):
         read_settings(section, "fivenines.io")
+
+
+@pytest.mark.parametrize(
+    "asked", [SID, {}, None, 1, [1], [SID.upper()], [SID + "\n"], ["../" + SID]]
+)
+def test_what_to_open_is_a_list_of_ids(asked):
+    section = {**RAILS["config_idle"]["remote_shell"], "open": asked}
+    with pytest.raises(Refused):
+        read_settings(section, "fivenines.io")
+
+
+def test_a_long_list_to_open_is_cut_before_it_is_read():
+    section = {**RAILS["config_idle"]["remote_shell"], "open": [SID] * 10 + [1] * 1000}
+    assert read_settings(section, "fivenines.io").open == (SID,) * 10
+
+
+def test_an_older_server_names_nothing_to_open():
+    section = dict(RAILS["config_idle"]["remote_shell"])
+    del section["open"]
+    assert read_settings(section, "fivenines.io").open == ()
 
 
 def test_an_unknown_member_is_ignored():
@@ -458,13 +479,13 @@ def test_keys_that_cannot_be_read_are_not_no_key(machine):
         remote_shell.answer_alone()
 
 
-def test_the_open_sessions_are_counted(machine):
-    assert remote_shell.open_sessions() == 0
+def test_the_open_sessions_are_listed(machine):
+    assert remote_shell.session_ids() == []
     sessions = Path(remote_shell.SESSIONS_PATH)
     sessions.mkdir(parents=True)
     for name in (f"{SID}.sock", "x.sock", SID, f".{SID}.sock"):
         (sessions / name).write_text("")
-    assert remote_shell.open_sessions() == 1
+    assert remote_shell.session_ids() == [SID]
 
 
 def test_sessions_that_cannot_be_listed_are_not_none(machine, monkeypatch):
@@ -472,7 +493,7 @@ def test_sessions_that_cannot_be_listed_are_not_none(machine, monkeypatch):
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(remote_shell.os, "listdir", refused)
-    assert remote_shell.open_sessions() is None
+    assert remote_shell.session_ids() is None
 
 
 # --- the monitoring is never harmed
@@ -515,7 +536,7 @@ def test_a_refused_configuration_is_said_once_and_never_quoted(
 def test_an_error_on_the_thread_stays_there(machine, monkeypatch):
     """Whatever ends the asyncio side is logged, once at error, and the thread
     starts over; the report says it does not know meanwhile."""
-    relay = pytest.importorskip("fivenines_agent.remote_shell_relay")
+    relay = pytest.importorskip("fivenines_agent.remote_shell_session")
     machine.shell_set_up()
     lines, rests = [], []
     monkeypatch.setattr(
@@ -549,18 +570,18 @@ def test_an_error_on_the_thread_stays_there(machine, monkeypatch):
 def test_the_shell_never_stops_the_agents_start(monkeypatch):
     monkeypatch.setattr(remote_shell, "os_family", lambda: "linux")
     monkeypatch.setattr(remote_shell, "RemoteShell", MagicMock(side_effect=OSError))
-    assert make_remote_shell(ACCOUNT) is None
+    assert make_remote_shell(ACCOUNT, bool) is None
 
 
 @pytest.mark.parametrize("family", ["windows", "darwin"])
 def test_only_linux_has_the_shell(monkeypatch, family):
     monkeypatch.setattr(remote_shell, "os_family", lambda: family)
-    assert make_remote_shell(ACCOUNT) is None
+    assert make_remote_shell(ACCOUNT, bool) is None
 
 
 def test_linux_has_the_shell(machine, no_thread, monkeypatch):
     monkeypatch.setattr(remote_shell, "os_family", lambda: "linux")
-    assert isinstance(make_remote_shell(ACCOUNT), RemoteShell)
+    assert isinstance(make_remote_shell(ACCOUNT, bool), RemoteShell)
 
 
 def test_importing_the_agent_loads_nothing_for_the_shell():

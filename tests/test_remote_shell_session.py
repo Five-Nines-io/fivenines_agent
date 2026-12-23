@@ -1,0 +1,1069 @@
+"""The remote shell's sessions, between a relay and a root side of our own
+(remote_shell_fakes.py). The WebSockets, TLS and the unix sockets are real; the
+root side is what the test says, message by message."""
+
+import asyncio
+import shutil
+import ssl
+import struct
+import tempfile
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from websockets.exceptions import ConnectionClosed
+
+from fivenines_agent import remote_shell
+from fivenines_agent import remote_shell_relay as relay_module
+from fivenines_agent import remote_shell_session as session_module
+from fivenines_agent.remote_shell import LineState, Settings
+from fivenines_agent.remote_shell_relay import Worker
+from fivenines_agent.remote_shell_session import Pace, Sessions
+from tests import remote_shell_fakes as fakes
+
+RINGING = fakes.RAILS["collect"]["config_ringing"]["remote_shell"]
+TOKEN = RINGING["token"]
+SID = RINGING["open"][0]
+MESSAGES = {v["name"]: bytes.fromhex(v["hex"]) for v in fakes.ENVELOPES["accepted"]}
+START = (0x80, uuid.UUID(SID).bytes)
+MACHINE, RECORDING = b"\x01", b"\x02"
+CONNECTED, LOST, DIAL, HANG_UP = 0x83, 0x84, 0x85, 0x86
+FRAME = MESSAGES["first frame of the page"]
+ACK = MESSAGES["ack"]
+
+
+def ids(count, first=1):
+    return [str(uuid.UUID(int=n)) for n in range(first, first + count)]
+
+
+async def eventually(true, within=5):
+    async with asyncio.timeout(within):
+        while not true():
+            await asyncio.sleep(0.005)
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory):
+    return fakes.make_certificate(tmp_path_factory.mktemp("relay"))
+
+
+@pytest.fixture(autouse=True)
+def place(certificate, monkeypatch):
+    """The agent trusts our relay, finds our root side, and never waits long
+    between two dials."""
+    context = ssl.create_default_context(cafile=str(certificate))
+    monkeypatch.setattr(relay_module, "_get_ssl_context", lambda: context)
+    directory = Path(tempfile.mkdtemp(prefix="rs"))  # short: a unix socket's path
+    (directory / "sessions").mkdir()
+    monkeypatch.setattr(remote_shell, "SOCKET_PATH", str(directory / "shell.sock"))
+    monkeypatch.setattr(remote_shell, "SESSIONS_PATH", str(directory / "sessions"))
+    waits = []
+
+    def uniform(low, high):
+        waits.append((low, high))
+        return 0
+
+    monkeypatch.setattr(relay_module, "_random", SimpleNamespace(uniform=uniform))
+    yield SimpleNamespace(directory=directory, waits=waits)
+    shutil.rmtree(directory)
+
+
+@pytest.fixture
+def lines(monkeypatch):
+    said = []
+    monkeypatch.setattr(
+        session_module, "log", lambda m, level="info": said.append((level, m))
+    )
+    return said
+
+
+class Root:
+    """The root side's end of one session."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+
+    async def read(self):
+        async with asyncio.timeout(5):
+            kind, size = struct.unpack("!BI", await self.reader.readexactly(5))
+            return kind, await self.reader.readexactly(size)
+
+    def write(self, kind, content=b""):
+        self.writer.write(fakes.message(kind, content))
+
+    def carry(self, message):
+        """A message of the relay's envelope."""
+        self.write(message[0], message[1:])
+
+    def hang_up(self, which, code=1000, reason=b""):
+        self.write(HANG_UP, which + struct.pack("!H", code) + reason)
+
+    async def dial(self, which):
+        self.write(DIAL, which)
+        assert await self.read() == (CONNECTED, which)
+
+    async def lost(self, which):
+        kind, content = await self.read()
+        assert (kind, content[:1]) == (LOST, which)
+        return int.from_bytes(content[1:3], "big"), content[3:].decode()
+
+    async def gone(self):
+        """Read what is left, until the agent has left."""
+        async with asyncio.timeout(5):
+            try:
+                return await self.reader.read()
+            except ConnectionError:
+                return b""
+
+
+class World:
+    """An agent's sessions, a relay and a root side."""
+
+    def __init__(self, relay):
+        self.relay = relay
+        self.roots = asyncio.Queue()
+        self.stopping = False
+        self.shell = SimpleNamespace(
+            settings=Settings("localhost", relay.port, TOKEN),
+            configs=1,
+            stopping=lambda: self.stopping,
+            line=LineState("off", 0.0),
+        )
+        self.worker = Worker(self.shell)
+        self.sessions = Sessions(self.worker)
+        self.release = asyncio.Event()
+
+    async def answer(self, reader, writer):
+        self.roots.put_nowait(Root(reader, writer))
+        await self.release.wait()
+
+    async def root(self):
+        async with asyncio.timeout(5):
+            return await self.roots.get()
+
+    async def started(self, session_id=SID):
+        """A session just asked for, as the root side sees it."""
+        self.sessions.open(session_id)
+        root = await self.root()
+        assert await root.read() == (0x80, uuid.UUID(session_id).bytes)
+        return root
+
+    async def link(self, count=1):
+        """The relay's end of its newest connection, the *count*th."""
+        await eventually(lambda: len(self.relay.links) == count)
+        return self.relay.links[-1]
+
+    def configure(self, settings):
+        self.shell.settings = settings
+        self.shell.configs += 1
+        self.worker.wake()
+
+    @property
+    def paths(self):
+        return [request.path for request in self.relay.requests]
+
+
+@asynccontextmanager
+async def open_world(certificate, at="shell.sock"):
+    async with fakes.FakeRelay(certificate).serve() as relay:
+        world = World(relay)
+        path = str(Path(remote_shell.SOCKET_PATH).parent / at)
+        async with fakes.root_side(path, world.answer):
+            try:
+                yield world
+            finally:
+                world.release.set()
+                for task in list(world.sessions._tasks.values()):
+                    task.cancel()
+                    await asyncio.wait([task])
+
+
+def play(certificate, scenario, **kwargs):
+    async def body():
+        async with asyncio.timeout(20):
+            async with open_world(certificate, **kwargs) as world:
+                await scenario(world)
+
+    asyncio.run(body())
+
+
+# --- a session, from the start to the end
+
+
+def test_a_session_from_the_first_dial_to_the_end(certificate, lines):
+    """The order of the contract: /machine, then /recording once the signature
+    is accepted. Every message arrives as it was sent, on its own side."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        page = await world.link()
+        root.carry(MESSAGES["hello"])
+        assert await page.recv() == MESSAGES["hello"]
+        await page.send(MESSAGES["request"])
+        assert await root.read() == (2, MESSAGES["request"][1:])
+
+        await root.dial(RECORDING)
+        disk = await world.link(2)
+        assert world.paths == [f"/machine/{SID}", f"/recording/{SID}"]
+        for request in world.relay.requests:
+            assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+            assert "Origin" not in request.headers
+        await disk.send(MESSAGES["stored nothing yet"])
+        assert await root.read() == (0x22, bytes(8))
+        root.carry(MESSAGES["recording data"])
+        root.carry(FRAME)
+        assert await disk.recv() == MESSAGES["recording data"]
+        assert await page.recv() == FRAME
+
+        root.hang_up(MACHINE, 1000, b"closed")
+        await page.wait_closed()
+        assert (page.close_code, page.close_reason) == (1000, "closed")
+        end = MESSAGES["recording end, the program exited"]
+        root.carry(end)
+        assert await disk.recv() == end
+        await disk.close(1000)
+        assert await root.lost(RECORDING) == (1000, "")
+        root.hang_up(RECORDING)
+        root.writer.close()
+        await eventually(lambda: not world.sessions._tasks)
+        world.sessions.open(SID)  # both the line and /collect name it
+        assert not world.sessions._tasks
+
+    play(certificate, scenario)
+    assert lines == [
+        ("info", f"Remote shell: session {SID} asked for"),
+        ("info", f"Remote shell: session {SID} over"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "which, message",
+    [
+        (MACHINE, b"\x7f" + b"of tomorrow"),
+        (MACHINE, b"\x10" + bytes(65535)),
+        (MACHINE, b"\x1f"),
+        (RECORDING, b"\x20" + bytes(65535)),
+        (RECORDING, b"\x2f"),
+    ],
+)
+def test_any_type_is_carried_both_ways(certificate, which, message):
+    """Known or not, up to the largest message there is, down to a type alone."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(which)
+        link = await world.link()
+        await link.send(message)
+        assert await root.read() == (message[0], message[1:])
+        root.carry(message)
+        assert await link.recv() == message
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize(
+    "which, message",
+    [
+        (MACHINE, b"\x80" + START[1]),
+        (MACHINE, b"\x86\x01\x03\xe8"),
+        (MACHINE, b"\xff"),
+        (MACHINE, MESSAGES["stored"]),
+        (RECORDING, FRAME),
+        (MACHINE, "text"),
+        (RECORDING, b""),
+    ],
+)
+def test_a_message_that_may_not_come_there_ends_the_connection(
+    certificate, which, message
+):
+    """The relay can never speak for the agent on the root side's socket."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(which)
+        link = await world.link()
+        await link.send(message)
+        assert await root.lost(which) == (1008, "not_allowed")
+        await link.wait_closed()
+        assert link.close_code == 1008
+
+    play(certificate, scenario)
+
+
+def test_a_message_too_big_is_said_as_such(certificate):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        await (await world.link()).send(b"\x10" + bytes(65536))
+        code, _reason = await root.lost(MACHINE)
+        assert code == 1009
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize(
+    "code, reason",
+    [(4003, "ended_by_admin"), (4002, ""), (1001, ""), (4999, "\u00e9" * 61)],
+)
+def test_the_code_and_the_reason_reach_the_root_side(certificate, code, reason):
+    """Whatever the relay delivered before closing arrives first."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        await link.send(FRAME)
+        await link.send(ACK)
+        await link.close(code, reason)
+        assert await root.read() == (0x10, FRAME[1:])
+        assert await root.read() == (0x11, ACK[1:])
+        assert await root.lost(MACHINE) == (code, reason)
+
+    play(certificate, scenario)
+
+
+# --- connections that drop
+
+
+def test_nothing_waits_for_a_connection_that_is_down(certificate):
+    """What the root side sent before it knew of the loss is thrown away: older
+    bytes first would end the session."""
+
+    async def scenario(world):
+        root = await world.started()
+        root.carry(FRAME)  # before any connection
+        await root.dial(MACHINE)
+        (await world.link()).transport.abort()
+        assert await root.lost(MACHINE) == (1006, "")
+        root.carry(FRAME)
+        await root.dial(MACHINE)
+        root.carry(ACK)
+        assert await (await world.link(2)).recv() == ACK
+
+    play(certificate, scenario)
+
+
+def test_the_two_connections_do_not_drop_together(certificate):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        page = await world.link()
+        await root.dial(RECORDING)
+        await (await world.link(2)).close(4001)
+        assert await root.lost(RECORDING) == (4001, "")
+        root.carry(FRAME)
+        assert await page.recv() == FRAME
+
+    play(certificate, scenario)
+
+
+def test_a_dial_is_tried_until_it_works(certificate, place, monkeypatch):
+    """At the contract's pace. The root side hears nothing of the failures."""
+    slept, sleep = [], asyncio.sleep
+
+    async def no_sleep(seconds):
+        slept.append(seconds)
+        await sleep(0)
+
+    async def scenario(world):
+        world.relay.statuses = [(503, [("Retry-After", "7")]), (429, [])]
+        world.relay.statuses += [(404, [("Retry-After", "9999")])] * 5
+        root = await world.started()
+        with monkeypatch.context() as patch:
+            patch.setattr(session_module.asyncio, "sleep", no_sleep)
+            await root.dial(MACHINE)
+        assert len(world.paths) == 8
+
+    play(certificate, scenario)
+    assert place.waits == [
+        (0, 0),
+        (0.125, 0.25),
+        (0.25, 0.5),
+        (0.5, 1),
+        (1, 2),
+        (2, 4),
+        (2.5, 5),
+        (2.5, 5),
+    ]
+    assert 7 in slept and 60 in slept and max(slept) == 60
+
+
+def test_the_waits_start_over_after_a_connection_that_lasted(
+    certificate, place, monkeypatch
+):
+    """And not before: a relay that takes and drops is not dialled in a loop."""
+
+    async def scenario(world):
+        root = await world.started()
+        for count, steady in ((1, 60), (2, 60), (3, 0), (4, 60)):
+            monkeypatch.setattr(session_module, "STEADY", steady)
+            await root.dial(MACHINE)
+            await (await world.link(count)).close(4002)
+            assert await root.lost(MACHINE) == (4002, "")
+
+    play(certificate, scenario)
+    assert place.waits == [(0, 0), (0.125, 0.25), (0.25, 0.5), (0, 0)]
+
+
+def test_a_refused_token_waits_for_another(certificate):
+    async def scenario(world):
+        world.relay.statuses = [(401, [])]
+        root = await world.started()
+        root.write(DIAL, MACHINE)
+        await eventually(lambda: len(world.paths) == 1)
+        await asyncio.sleep(0.05)
+        assert len(world.paths) == 1
+        world.configure(world.shell.settings._replace(token="newer"))
+        assert await root.read() == (CONNECTED, MACHINE)
+        assert world.relay.requests[1].headers["Authorization"] == "Bearer newer"
+
+    play(certificate, scenario)
+
+
+def test_a_session_outlives_the_configuration_it_came_from(certificate):
+    """The key gone closes the line; only a 4003 ends a session."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        world.configure(None)
+        (await world.link()).transport.abort()
+        await root.lost(MACHINE)
+        await root.dial(MACHINE)
+        assert world.relay.requests[1].headers["Authorization"] == f"Bearer {TOKEN}"
+
+    play(certificate, scenario)
+
+
+def test_the_root_side_can_stop_a_dial(certificate, monkeypatch):
+    async def scenario(world):
+        never = asyncio.Event()
+        dials = []
+
+        async def dial(_settings, path, *_budget):
+            dials.append(path)
+            try:
+                await never.wait()
+            finally:
+                dials.append("stopped")
+
+        root = await world.started()
+        with monkeypatch.context() as patch:
+            patch.setattr(relay_module, "dial", dial)
+            root.write(DIAL, MACHINE)
+            root.write(DIAL, MACHINE)  # at it already
+            await eventually(lambda: dials)
+            root.hang_up(MACHINE)
+            root.hang_up(RECORDING)  # nothing there
+            await eventually(lambda: len(dials) > 1)
+            assert dials == [f"/machine/{SID}", "stopped"]
+        await root.dial(MACHINE)
+
+    play(certificate, scenario)
+
+
+def test_a_connection_can_be_opened_again_while_it_is_up(certificate):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        old = await world.link()
+        await root.dial(MACHINE)  # no word of the loss of the first
+        await old.wait_closed()
+        root.carry(FRAME)
+        assert await (await world.link(2)).recv() == FRAME
+
+    play(certificate, scenario)
+
+
+# --- what the agent holds is bounded
+
+
+def slow_relay(monkeypatch):
+    """The relay's end reads nothing: what is sent to it stays in the agent."""
+
+    async def full(_link, _message):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(relay_module.Link, "send", full)
+
+
+@pytest.mark.parametrize("which, most", [(MACHINE, 1 << 19), (RECORDING, 1 << 21)])
+def test_a_relay_that_reads_nothing_costs_a_bounded_memory(
+    certificate, monkeypatch, which, most
+):
+    """Past what the root side may have on its way, the connection is dropped,
+    and with it what waited."""
+    slow_relay(monkeypatch)
+    message = (b"\x10" if which == MACHINE else b"\x20") + bytes(65535)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(which)
+        for _ in range(most // len(message)):
+            root.carry(message)
+        await asyncio.sleep(0.1)
+        assert world.relay.links[0].state.name == "OPEN"
+        for _ in range(3):
+            root.carry(message)
+        assert await root.lost(which) == (1006, "")
+
+    play(certificate, scenario)
+
+
+def test_what_waits_is_sent_before_the_close(certificate, monkeypatch):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        for _ in range(4):
+            root.carry(FRAME)
+        root.hang_up(MACHINE, 1000)
+        root.hang_up(MACHINE, 4000)  # the first one counts
+        root.carry(ACK)  # and nothing after it
+        received = [message async for message in link]
+        assert received == [FRAME] * 4
+        assert link.close_code == 1000
+
+    play(certificate, scenario)
+
+
+def test_a_close_never_waits_for_long(certificate, monkeypatch):
+    slow_relay(monkeypatch)
+    monkeypatch.setattr(session_module, "GOODBYE", 0.05)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.carry(FRAME)
+        root.hang_up(MACHINE)
+        await link.wait_closed()
+        assert link.close_code == 1006
+
+    play(certificate, scenario)
+
+
+def test_nothing_the_relay_says_after_the_end_reaches_the_root_side(
+    certificate, monkeypatch
+):
+    slow_relay(monkeypatch)
+    monkeypatch.setattr(session_module, "GOODBYE", 0.2)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.carry(FRAME)  # holds the close back
+        root.hang_up(MACHINE)
+        await asyncio.sleep(0.05)
+        await link.send(FRAME)
+        await link.wait_closed()
+        root.write(DIAL, RECORDING)
+        assert await root.read() == (CONNECTED, RECORDING)
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize(
+    "code, reason, expected",
+    [
+        (4003, b"ended", (4003, "ended")),
+        (1006, b"\xff", (1000, "")),
+        (0, b"", (1000, "")),
+    ],
+)
+def test_a_close_is_always_one_that_can_be_sent(certificate, code, reason, expected):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.hang_up(MACHINE, code, reason)
+        await link.wait_closed()
+        assert (link.close_code, link.close_reason) == expected
+
+    play(certificate, scenario)
+
+
+def test_what_the_agent_does_not_know_is_ignored(certificate):
+    """A local type of tomorrow, a third WebSocket, contents of another size."""
+
+    async def scenario(world):
+        root = await world.started()
+        for kind in (0x80, 0x81, 0x82, CONNECTED, LOST, 0x87, 0xFF):
+            root.write(kind, MACHINE)
+        for content in (b"", b"\x00", b"\x03", b"\x01\x01"):
+            root.write(DIAL, content)
+        for content in (b"", b"\x01", b"\x01\x03", b"\x03\x03\xe8"):
+            root.write(HANG_UP, content)
+        await root.dial(MACHINE)
+        assert world.paths == [f"/machine/{SID}"]
+
+    play(certificate, scenario)
+
+
+def test_a_message_too_long_ends_the_session(certificate, lines):
+    async def scenario(world):
+        root = await world.started()
+        root.writer.write(struct.pack("!BI", 0x10, 65536))
+        await root.gone()
+        await eventually(lambda: not world.sessions._tasks)
+
+    play(certificate, scenario)
+    assert lines[-1][1].endswith("over: Refused: a message too long")
+
+
+def test_a_root_side_that_asks_for_nothing_is_left(certificate, monkeypatch):
+    monkeypatch.setattr(session_module, "IDLE", 0.05)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        await asyncio.sleep(0.2)
+        assert world.sessions._tasks  # it holds a connection
+        root.hang_up(MACHINE)
+        assert await root.gone() == b""
+        await eventually(lambda: not world.sessions._tasks)
+
+    play(certificate, scenario)
+
+
+# --- a relay that stopped answering
+
+
+@pytest.fixture
+def quick_pings(monkeypatch):
+    monkeypatch.setattr(session_module, "PING_EVERY", 0.05)
+    monkeypatch.setattr(session_module, "PATIENCE", 0.2)
+    monkeypatch.setattr(session_module, "PATIENCE_SENDING", 1.0)
+
+
+def test_a_relay_that_answers_is_kept(certificate, quick_pings):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        await asyncio.sleep(0.5)  # ten pings
+        root.carry(FRAME)
+        assert await (await world.link()).recv() == FRAME
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize("sending, least, most", [(False, 0.15, 0.9), (True, 0.9, 5)])
+def test_a_silent_relay_is_dropped(certificate, quick_pings, sending, least, most):
+    """Later when something is on its way: the ping waits behind it. The time
+    counts from the last thing the relay said."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        link.transport.pause_reading()  # the cable is there, and nothing answers
+        since = time.monotonic()
+        if sending:
+            root.carry(FRAME)
+        assert await root.lost(MACHINE) == (1006, "")
+        assert least < time.monotonic() - since < most
+
+    play(certificate, scenario)
+
+
+def test_a_ping_that_cannot_even_leave(certificate, quick_pings, monkeypatch):
+    async def stuck(_link):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(relay_module.Link, "ping", stuck)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        assert await root.lost(MACHINE) == (1006, "")
+
+    play(certificate, scenario)
+
+
+def test_small_messages_never_cost_an_honest_relay_its_connection(
+    certificate, monkeypatch
+):
+    """TLS adds more to an `ack` than the ack itself is."""
+    monkeypatch.setattr(session_module, "TLS_MAX_BYTES", 20_000)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        for _ in range(3000):
+            await link.send(ACK)
+            assert await root.read() == (ACK[0], ACK[1:])
+
+    play(certificate, scenario)
+
+
+def test_what_tls_keeps_for_itself_is_bounded(certificate, monkeypatch):
+    monkeypatch.setattr(session_module, "TLS_MAX_BYTES", 50_000)
+
+    async def scenario(world):
+        world.relay.context.num_tickets = 2000
+        root = await world.started()
+        root.write(DIAL, MACHINE)
+        with pytest.raises(TimeoutError):  # dialled again and again, never up
+            async with asyncio.timeout(0.5):
+                await root.read()
+        world.relay.context.num_tickets = 2
+        assert await root.read() == (CONNECTED, MACHINE)
+
+    play(certificate, scenario)
+
+
+def acks(count, first=0):
+    return [ACK[:1] + struct.pack("!Q", n) for n in range(first, first + count)]
+
+
+async def in_a_hurry(link, messages):
+    """All of them, as fast as the relay can."""
+    for number, message in enumerate(messages):
+        await link.send(message)
+        if number % 100 == 0:
+            await asyncio.sleep(0)  # the agent's turn, on the same loop
+
+
+def test_a_flood_of_small_messages_is_only_slowed(certificate, quick_pings):
+    """None lost, each in its turn. What waits is no silence: the connection
+    stays, though the agent's pings are answered behind it."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        since = time.monotonic()
+        flood = asyncio.create_task(in_a_hurry(link, acks(3000)))
+        for message in acks(3000):
+            assert await root.read() == (message[0], message[1:])
+        assert time.monotonic() - since > (3000 - 200) / 2000 - 0.1
+        await flood
+        assert len(world.relay.links) == 1
+
+    play(certificate, scenario)
+
+
+def test_the_connections_share_one_allowance(certificate):
+    async def scenario(world):
+        links = []
+        roots = []
+        for count, session_id in enumerate(ids(4), 1):
+            roots.append(await world.started(session_id))
+            await roots[-1].dial(MACHINE)
+            links.append(await world.link(count))
+        since = time.monotonic()
+        floods = [asyncio.create_task(in_a_hurry(i, acks(700))) for i in links]
+        for root in roots:
+            for message in acks(700):
+                assert await root.read() == (message[0], message[1:])
+        assert time.monotonic() - since > (4 * 700 - 200) / 2000 - 0.1
+        await asyncio.gather(*floods)
+
+    play(certificate, scenario)
+
+
+def test_a_paste_is_not_slowed(certificate):
+    """1 MB in frames of 32 KB."""
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        frames = [FRAME[:1] + bytes([n]) * 32767 for n in range(32)]
+        since = time.monotonic()
+        paste = asyncio.create_task(in_a_hurry(link, frames))
+        for frame in frames:
+            assert await root.read() == (frame[0], frame[1:])
+        assert time.monotonic() - since < 1
+        await paste
+
+    play(certificate, scenario)
+
+
+def test_a_root_side_that_reads_late_gets_everything(certificate, monkeypatch):
+    """What came for it waits here, bounded, then in TCP."""
+    links = []
+    made = relay_module.Link.connection_made
+
+    def seen(link, transport):
+        links.append(link)
+        made(link, transport)
+
+    monkeypatch.setattr(relay_module.Link, "connection_made", seen)
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.reader._transport.pause_reading()
+        frames = [FRAME[:1] + bytes([n]) * 60000 for n in range(100)]
+        flood = asyncio.create_task(in_a_hurry(link, frames))
+        await eventually(lambda: links[0].recv_messages.paused)
+        await asyncio.sleep(0.3)
+        waiting = len(links[0]._unread)
+        assert 0 < waiting <= 1 << 19
+        await asyncio.sleep(0.2)
+        assert len(links[0]._unread) == waiting
+        root.reader._transport.resume_reading()
+        for frame in frames:
+            assert await root.read() == (frame[0], frame[1:])
+        await flood
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize("ours", [False, True])
+def test_a_connection_lost_in_the_middle_of_a_flood(certificate, lines, ours):
+    """By the relay, or by the root side that dials again: what was waiting is
+    lost with it, and nothing is given to a connection that is over."""
+    broken = []
+
+    async def scenario(world):
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: broken.append(context)
+        )
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        await in_a_hurry(link, acks(4000))
+        if ours:
+            root.write(DIAL, MACHINE)
+            over = CONNECTED
+        else:
+            link.transport.abort()
+            over = LOST
+        read = 0
+        while (await root.read())[0] != over:
+            read += 1
+        assert read < 4000
+        await asyncio.sleep(0.6)  # past what the flood is worth of rest
+
+    play(certificate, scenario)
+    assert all(level == "info" for level, _ in lines)
+    assert broken == []
+
+
+def test_the_limits_of_a_session():
+    """As they ship: the tests shorten them."""
+    assert session_module.TLS_MAX_BYTES == 1024 * 1024
+    assert session_module.TLS_GIVES_BACK == 4
+    assert session_module.WAITING_MAX == {1: 512 * 1024, 2: 2048 * 1024}
+    assert session_module.GOODBYE == session_module.JOIN_TIMEOUT == 10
+    assert session_module.IDLE == 60
+    assert (session_module.SESSIONS_MAX, session_module.STARTS_MAX) == (10, 64)
+    assert session_module.REMEMBERED == 600
+    assert (session_module.PING_EVERY, session_module.PATIENCE) == (15, 10)
+    assert session_module.PATIENCE_SENDING == 60
+
+
+# --- which sessions
+
+
+def test_a_restarted_agent_takes_the_sessions_back(certificate, place, lines):
+    """By the socket of each, without a word first, and with the token of the
+    first configuration that comes."""
+    (place.directory / "sessions" / "x.sock").touch()
+
+    async def scenario(world):
+        settings, world.shell.settings = world.shell.settings, None
+        watching = asyncio.create_task(world.sessions.watch())
+        root = await world.root()
+        root.write(DIAL, MACHINE)
+        await asyncio.sleep(0.05)
+        assert world.paths == []  # no token yet
+        world.configure(settings._replace(open=(SID,)))  # open: not started again
+        assert await root.read() == (CONNECTED, MACHINE)
+        assert world.paths == [f"/machine/{SID}"]
+        assert len(world.sessions._tasks) == 1
+        watching.cancel()
+
+    play(certificate, scenario, at=f"sessions/{SID}.sock")
+    assert lines[0] == ("info", f"Remote shell: session {SID} taken back")
+
+
+def test_the_configuration_opens_a_session(certificate):
+    async def scenario(world):
+        watching = asyncio.create_task(world.sessions.watch())
+        await asyncio.sleep(0.02)
+        assert world.roots.empty()
+        world.configure(world.shell.settings._replace(open=(SID,)))
+        assert await (await world.root()).read() == START
+        world.configure(world.shell.settings)  # level-triggered: named again
+        await asyncio.sleep(0.05)
+        assert world.roots.empty()
+        watching.cancel()
+
+    play(certificate, scenario)
+
+
+def test_the_line_opens_a_session(certificate):
+    async def ring(link):
+        await link.send(MESSAGES["open"])
+        await link.send(MESSAGES["open"][:-1])  # not an id
+        await link.wait_closed()
+
+    async def scenario(world):
+        world.relay.scripts = [ring, fakes.hold]
+        world.worker.ready = True
+        line = asyncio.create_task(world.worker.hold_line())
+        root = await world.root()
+        assert await root.read() == (0x80, MESSAGES["open"][1:])
+        assert world.roots.empty()
+        line.cancel()
+
+    play(certificate, scenario)
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_an_id_is_started_once_unless_the_root_side_crashed(certificate, ended):
+    """`hang up` alone is a refusal: the id is open, or there is no room."""
+
+    async def scenario(world):
+        root = await world.started()
+        if ended:
+            root.hang_up(MACHINE)
+        root.writer.close()
+        await eventually(lambda: not world.sessions._tasks)
+        world.sessions.open(SID)
+        assert bool(world.sessions._tasks) is not ended
+
+    play(certificate, scenario)
+
+
+def test_a_crash_of_the_root_side_closes_its_connections(certificate):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        await root.dial(RECORDING)
+        await world.link(2)
+        root.writer.close()
+        for link in world.relay.links:
+            await link.wait_closed()
+            assert link.close_code == 1000
+        await eventually(lambda: not world.sessions._tasks)
+
+    play(certificate, scenario)
+
+
+def test_an_id_is_forgotten_after_a_while(certificate, monkeypatch):
+    async def scenario(world):
+        root = await world.started()
+        root.hang_up(MACHINE)
+        root.writer.close()
+        await eventually(lambda: not world.sessions._tasks)
+        monkeypatch.setattr(session_module, "REMEMBERED", 0)
+        world.sessions.open(SID)
+        assert list(world.sessions._tasks) == [SID]
+
+    play(certificate, scenario)
+
+
+def test_an_agent_that_stops_takes_no_new_session(certificate):
+    """/collect gives it to the next one. What it carries goes on to the end."""
+
+    async def scenario(world):
+        root = await world.started()
+        world.stopping = True
+        world.sessions.open(ids(1)[0])
+        assert list(world.sessions._tasks) == [SID]
+        await root.dial(MACHINE)
+
+    play(certificate, scenario)
+
+
+def test_so_many_sessions_at_once_and_no_more(certificate):
+    async def scenario(world):
+        for session_id in ids(40):
+            world.sessions.open(session_id)
+        assert list(world.sessions._tasks) == ids(10)
+
+    play(certificate, scenario)
+
+
+def test_a_relay_that_rings_without_end_starts_few_sessions(certificate, lines):
+    """Nobody answers here: without a bound each id would cost a connection and
+    two lines of log."""
+
+    async def scenario(world):
+        Path(remote_shell.SOCKET_PATH).unlink()
+        for session_id in ids(200):
+            world.sessions.open(session_id)
+            await eventually(lambda: not world.sessions._tasks)
+        world.sessions.open(SID)
+        assert not world.sessions._tasks
+        assert len(world.sessions._known) <= 64
+
+    play(certificate, scenario)
+    assert len(lines) == 2 * 64
+    assert "over: FileNotFoundError" in lines[-1][1]
+
+
+def test_a_root_side_that_cannot_be_reached_in_time(certificate, monkeypatch, lines):
+    monkeypatch.setattr(session_module, "JOIN_TIMEOUT", 0.01)
+
+    async def never(_path):
+        await asyncio.Event().wait()
+
+    async def scenario(world):
+        monkeypatch.setattr(session_module.asyncio, "open_unix_connection", never)
+        world.sessions.open(SID)
+        await eventually(lambda: not world.sessions._tasks)
+
+    play(certificate, scenario)
+    assert lines[-1][1].startswith(f"Remote shell: session {SID} over: TimeoutError")
+
+
+def test_an_error_in_a_session_ends_that_one_alone(certificate, monkeypatch, lines):
+    async def scenario(world):
+        good = await world.started()
+        with monkeypatch.context() as patch:
+
+            async def broken(_session, _fresh):
+                raise ValueError("broken\nline")
+
+            patch.setattr(session_module.Session, "run", broken)
+            world.sessions.open(ids(1)[0])
+            await eventually(lambda: len(world.sessions._tasks) == 1)
+        await good.dial(MACHINE)
+
+    play(certificate, scenario)
+    assert any(line.endswith("over: ValueError: broken line") for _, line in lines)
+
+
+def test_a_root_side_that_leaves_while_the_relay_speaks(certificate):
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.writer.transport.abort()
+        with pytest.raises(ConnectionClosed):
+            while True:  # large, and in turn with the agent, on the same loop
+                await link.send(FRAME + bytes(60000))
+                await asyncio.sleep(0)
+        await eventually(lambda: not world.sessions._tasks)
+
+    play(certificate, scenario)
+
+
+def test_the_waits_are_the_contracts(monkeypatch):
+    """At once, then 0.25 s doubling to 5 s, each between half and whole."""
+    monkeypatch.setattr(
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: (low, high))
+    )
+    pace = Pace()
+    assert [high for _, high in (pace.next() for _ in range(8))] == [
+        0,
+        0.25,
+        0.5,
+        1,
+        2,
+        4,
+        5,
+        5,
+    ]

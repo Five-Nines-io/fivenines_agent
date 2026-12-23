@@ -37,7 +37,7 @@ def check_imports(optional):
     lazy = ("fivenines_agent.snmp", "fivenines_agent.windows_update_helper")
     if sys.platform != "win32":
         # The remote shell, with websockets, which no Windows build bundles.
-        lazy += ("fivenines_agent.remote_shell_relay",)
+        lazy += ("fivenines_agent.remote_shell_session",)
     for name in lazy + tuple(optional):
         importlib.import_module(name)
 

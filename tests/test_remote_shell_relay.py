@@ -22,6 +22,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
 from fivenines_agent import dns_resolver, remote_shell
 from fivenines_agent import remote_shell_relay as relay_module
+from fivenines_agent import remote_shell_session
 from fivenines_agent.remote_shell import (
     LineState,
     RemoteShell,
@@ -67,7 +68,7 @@ def dice(monkeypatch):
 def lines(monkeypatch):
     """What is logged by both modules: (level, message)."""
     said = []
-    for module in (remote_shell, relay_module):
+    for module in (remote_shell, relay_module, remote_shell_session):
         monkeypatch.setattr(
             module, "log", lambda m, level="info": said.append((level, m))
         )
@@ -759,10 +760,21 @@ def test_a_socket_counts_what_it_reads(read):
 
         theirs.sendall(bytes(300))
         assert take() == 100 and counted.budget is None  # not asked to count
-        counted.budget = 100
+        counted.count(100, 0)
         assert take() == 100 and counted.budget == 0
+        counted.handed(100)  # gives nothing back
         with pytest.raises(ConnectionAbortedError):
             take()
+
+
+def test_what_is_handed_over_gives_back_and_never_more_than_the_budget():
+    with relay_module.Socket() as counted:
+        counted.count(1000, 4)
+        counted._spend(900)
+        counted.handed(100)
+        assert counted.budget == 500
+        counted.handed(1000)
+        assert counted.budget == 1000
 
 
 def test_the_line_is_read_through_a_socket_that_counts(certificate, trusted, dice):
@@ -807,13 +819,49 @@ def test_what_tls_sends_of_its_own_is_counted(
 
 def test_the_limits():
     """As they ship: the tests above shorten them."""
-    assert relay_module.LINE_MAX_BYTES == 4 * 1024 * 1024
+    assert relay_module.LINE_MAX_BYTES == 1024 * 1024
     assert relay_module.UNSENT_MAX_BYTES == 1024 * 1024
+    assert relay_module.UNITS_PER_SECOND == 2000
+    assert (relay_module.UNIT, relay_module.AT_ONCE) == (2048, 0.1)
     assert relay_module.CONNECT_TIMEOUT == 5
     assert relay_module.TLS_TIMEOUT == 10
     assert relay_module.UPGRADE_TIMEOUT == 10
     assert relay_module.ASK_TIMEOUT == 20
     assert remote_shell.KEYS_MAX_BYTES == 65536
+
+
+def test_pings_are_answered_no_faster_than_the_agent_reads(certificate, trusted, dice):
+    """On the line too, where nothing else would slow them."""
+    took = []
+
+    async def ping_flood(link):
+        since = time.monotonic()
+        for number in range(2000):
+            last = await link.ping()
+            if number % 50 == 0:
+                await asyncio.sleep(0)
+        await last
+        took.append(time.monotonic() - since)
+        await link.wait_closed()
+
+    async def scenario(relay):
+        relay.scripts = [ping_flood]
+        async with Line(relay) as line:
+            await eventually(lambda: took)
+            assert line.shell.line.state == "up"
+        # Less what goes at once, and the last piece: up to 341 pings.
+        assert took[0] > (2000 - 200 - 341) / 2000 - 0.05
+        assert len(relay.links) == 1
+
+    with_relay(certificate, scenario)
+
+
+def test_the_allowance_does_not_pile_up():
+    reading = relay_module.Reading()
+    reading.took(200, 1000.0)
+    assert reading.due == 1000.0  # at once, after hours of silence
+    reading.took(1000, 1000.0)
+    assert reading.due == 1000.5
 
 
 def test_a_relay_that_pings_and_reads_nothing_is_dropped(
@@ -1350,11 +1398,11 @@ def test_an_error_in_one_loop_never_ends_the_other(
 
 
 def test_what_asyncio_would_print_is_a_debug_line(monkeypatch, lines):
-    async def work(worker):
+    async def work(_worker, *_loops):
         asyncio.get_running_loop().call_exception_handler({"message": "Fatal error"})
 
     monkeypatch.setattr(Worker, "run", work)
-    relay_module.run(shell_for(None))
+    remote_shell_session.run(shell_for(None))
     assert lines == [("debug", "Remote shell: Fatal error")]
 
 

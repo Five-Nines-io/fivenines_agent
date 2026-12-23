@@ -1,7 +1,8 @@
-"""The remote shell's thread: the root side's report, and the line to the relay.
+"""A connection to the relay, the line, and the root side's report.
 
-Loaded by remote_shell.py, on its own thread, only where root set the shell up:
-importing it costs a few megabytes (asyncio, websockets).
+Loaded with remote_shell_session.py by remote_shell.py, on its own thread, only
+where root set the shell up: importing them costs a few megabytes (asyncio,
+websockets).
 
 The line is one idle WebSocket to the relay, so that a shell opens in a second
 or two instead of at the next /collect. It is held while the server's
@@ -21,6 +22,7 @@ import socket
 import ssl
 import struct
 import time
+import uuid
 
 from websockets.asyncio.client import ClientConnection
 from websockets.client import ClientProtocol
@@ -44,6 +46,7 @@ SUBPROTOCOL = Subprotocol("fn-shell.v1")
 MAX_MESSAGE = 65536
 
 # On the line, the first byte of a message is its type.
+OPEN = 0x30
 BYE = 0x31
 
 # On the root side's socket: type (1 byte), length (4), content.
@@ -69,11 +72,19 @@ REPLACED_WAIT = 300
 LONGEST_WAIT = 600  # whatever a `bye` or a Retry-After says
 # All that a relay may send on one line, counted on the socket: the handshakes, a
 # few bytes for each session, a pong every 30 seconds (about 28 bytes with what
-# TLS adds: weeks of them). Past it the line is dropped, and comes back at its
+# TLS adds: 13 days of them). Past it the line is dropped, and comes back at its
 # pace.
-LINE_MAX_BYTES = 1 << 22
+LINE_MAX_BYTES = 1 << 20
 # What may wait to be written to a relay that stopped reading.
 UNSENT_MAX_BYTES = 1 << 20
+# How fast the agent reads what the relay sends, all connections together: this
+# many units a second, a unit being a message or 2 KB of a larger one (4 MB/s),
+# and at once what a tenth of a second is worth. The thread shares the agent's
+# processor with the collection. What comes faster waits in TCP. People stay far
+# below: their keys, an acknowledgement every 50 ms, a paste.
+UNITS_PER_SECOND = 2000
+UNIT = 2048
+AT_ONCE = 0.1
 
 # The root side.
 ASK_EVERY = 300
@@ -118,6 +129,16 @@ class Socket(socket.socket):
     on what TLS hands over: TLS has messages of its own, which it never shows."""
 
     budget = None  # in bytes; None: not counted
+    back = 0  # what each byte handed to the application gives back
+
+    def count(self, budget, back):
+        self.budget = self._most = budget
+        self.back = back
+
+    def handed(self, size):
+        """TLS handed *size* bytes over."""
+        if self.back:
+            self.budget = min(self._most, self.budget + size * self.back)
 
     # asyncio reads with one or the other, by the version of Python.
 
@@ -138,10 +159,24 @@ class Socket(socket.socket):
                 raise ConnectionAbortedError("more than this connection may read")
 
 
-class Link(ClientConnection):
-    """One WebSocket to the relay, bounded in what it holds."""
+class Reading:
+    """What was read lately, by every Link: when the next unit may be."""
 
-    def __init__(self, protocol):
+    def __init__(self):
+        self.due = 0.0
+
+    def took(self, units, now):
+        self.due = max(self.due, now - AT_ONCE) + units / UNITS_PER_SECOND
+
+
+_reading = Reading()
+
+
+class Link(ClientConnection):
+    """One WebSocket to the relay, bounded in what it holds and in how fast it
+    reads."""
+
+    def __init__(self, protocol, sock):
         super().__init__(
             protocol,
             ping_interval=None,  # keep_alive() knows what the relay does
@@ -149,10 +184,61 @@ class Link(ClientConnection):
             max_queue=4,
         )
         self.heard = self.loop.time()
+        self._sock = sock
         self._ending = False
+        self._unread = bytearray()  # came, and not given to the library yet
+        self._later = None
+        self._messages = 0
+
+    def connection_made(self, transport):
+        super().connection_made(transport)
+        # The library's queue has room again: first what waits here. Soon, since
+        # it says so from inside recv().
+        self.recv_messages.resume = lambda: self.loop.call_soon(self._feed)
 
     def data_received(self, data):
         self.heard = self.loop.time()
+        self._sock.handed(len(data))
+        self._unread += data
+        self._feed()
+
+    # Over: the library takes nothing more.
+
+    def eof_received(self):
+        self._unread.clear()
+        return super().eof_received()
+
+    def connection_lost(self, exc):
+        self._unread.clear()
+        super().connection_lost(exc)
+
+    def process_event(self, event):
+        self._messages += 1  # pings and parts of messages too
+        super().process_event(event)
+
+    def _feed(self):
+        """Give the library what came, piece by piece, no faster than _reading
+        allows. Nothing more is read until that is done and its queue has room."""
+        if self._later is not None:
+            self._later.cancel()
+            self._later = None
+        now = self.loop.time()
+        queue = self.recv_messages
+        while self._unread and _reading.due <= now:
+            piece = bytes(self._unread[:UNIT])
+            del self._unread[:UNIT]
+            self.heard = now  # it waited here: not a silence of the relay's
+            self._messages = 0
+            self._give(piece)
+            _reading.took(max(1, self._messages), now)
+        if self._unread:
+            self.transport.pause_reading()
+            if not queue.paused:
+                self._later = self.loop.call_at(_reading.due, self._feed)
+        elif not queue.paused:
+            self.transport.resume_reading()
+
+    def _give(self, data):
         super().data_received(data)
         # The library answers each ping: a relay that sends them and reads
         # nothing would fill this buffer.
@@ -175,8 +261,9 @@ def lookup(host, family):
     return (answers[0].address, resolver.used) if answers else None
 
 
-async def dial(settings, path, budget=None):
+async def dial(settings, path, budget=None, back=0):
     """A Link to *path*, up and speaking our sub-protocol. Raises DialFailed.
+    *budget* and *back*: Socket.count's.
 
     By hand rather than with websockets.connect(), which would use the system's
     resolver, follow a redirect and take a proxy from the environment. The
@@ -190,7 +277,7 @@ async def dial(settings, path, budget=None):
             continue
         address, resolver = found
         try:
-            link = await _connect(settings, path, family, address, budget)
+            link = await _connect(settings, path, family, address, budget, back)
         except DialFailed as e:
             # A machine without IPv6 says `tcp` for the second address: it must
             # not hide what the first one said.
@@ -213,7 +300,7 @@ def _get_ssl_context():
     return synchronizer._get_ssl_context()
 
 
-async def _connect(settings, path, family, address, budget):
+async def _connect(settings, path, family, address, budget, back):
     """TCP, then TLS."""
     loop = asyncio.get_running_loop()
     protocol = ClientProtocol(
@@ -227,7 +314,7 @@ async def _connect(settings, path, family, address, budget):
     except OSError:  # a kernel without IPv6, or no descriptor left
         raise DialFailed("tcp") from None
     try:
-        sock.budget = budget
+        sock.count(budget, back)
         sock.setblocking(False)
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT):
@@ -239,7 +326,7 @@ async def _connect(settings, path, family, address, budget):
         try:
             async with asyncio.timeout(TLS_TIMEOUT):
                 _transport, link = await loop.create_connection(
-                    lambda: Link(protocol),
+                    lambda: Link(protocol, sock),
                     sock=sock,
                     ssl=_get_ssl_context(),
                     server_hostname=settings.host,
@@ -372,6 +459,8 @@ class Worker:
         # Whether the root side said `ready` last. No answer changes nothing:
         # a question that failed once must not cost the line.
         self.ready = False
+        # Told of each session the line asks for: Sessions.open().
+        self.on_open = lambda _session_id: None
         self._changed = asyncio.Event()
 
     def wake(self):
@@ -399,11 +488,10 @@ class Worker:
         except TimeoutError:
             pass
 
-    async def run(self):
+    async def run(self, *others):
         self.shell.worker = self
-        await asyncio.gather(
-            self._forever(self.watch_root_side), self._forever(self.hold_line)
-        )
+        loops = (self.watch_root_side, self.hold_line, *others)
+        await asyncio.gather(*(self._forever(loop) for loop in loops))
 
     async def _forever(self, loop):
         """An unexpected error in one loop never ends the other."""
@@ -438,7 +526,8 @@ class Worker:
                 if answer is not None:
                     self.ready = answer["state"] == "ready"
                     self._wake()
-            self.shell.sessions = remote_shell.open_sessions()
+            ids = remote_shell.session_ids()
+            self.shell.sessions = None if ids is None else len(ids)
             await asyncio.sleep(LOOK_EVERY)
 
     # --- the line
@@ -512,6 +601,8 @@ class Worker:
                 message = await link.recv()
                 if message[:1] == bytes([BYE]) and len(message) == 3:
                     spread = int.from_bytes(message[1:], "big")
+                elif message[:1] == bytes([OPEN]) and len(message) == 17:
+                    self.on_open(str(uuid.UUID(bytes=message[1:])))
         except ConnectionClosed:
             pass
         finally:
@@ -536,18 +627,3 @@ class Worker:
         """Close the line once it is no longer the one to hold."""
         await self.until(lambda: self._elsewhere(settings))
         await link.close()
-
-
-def run(shell):
-    """The thread's work, until an error it cannot go on from."""
-
-    async def main():
-        # asyncio would print what a broken connection raises, traceback and all.
-        asyncio.get_running_loop().set_exception_handler(
-            lambda _loop, context: log(
-                f"Remote shell: {log_safe(context.get('message'))}", "debug"
-            )
-        )
-        await Worker(shell).run()
-
-    asyncio.run(main())
