@@ -98,8 +98,8 @@ class FakeRelay:
             return None
         status, headers = self.statuses.pop(0)
         response = connection.respond(http.HTTPStatus(status), "refused\n")
-        for name, value in headers.items():
-            response.headers[name] = value
+        for name, value in headers:
+            response.headers[name] = value  # adds: a name can come twice
         return response
 
     async def _handle(self, link):

@@ -323,7 +323,7 @@ def test_without_a_configuration_the_line_is_off_whatever_the_root_side_does(
 
 def test_the_time_in_a_state_counts_from_its_change(certificate, trusted, dice):
     async def scenario(relay):
-        relay.statuses = [(500, {}), (503, {})]
+        relay.statuses = [(500, []), (503, [])]
         async with Line(relay) as line:
             seen = {}
 
@@ -428,7 +428,7 @@ def test_another_address_moves_the_line(certificate, trusted, dice, lines):
 
 def test_a_refused_token_waits_for_the_next_configuration(certificate, trusted, dice):
     async def scenario(relay):
-        relay.statuses = [(401, {})]
+        relay.statuses = [(401, [])]
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.error == "http_401")
             await asyncio.sleep(0.1)
@@ -452,13 +452,13 @@ def test_the_relay_can_ask_for_time(certificate, trusted, monkeypatch):
             relay_module, "_random", SimpleNamespace(uniform=lambda low, high: high)
         )
         relay.statuses = [
-            (429, {"Retry-After": "30"}),
-            (503, {"Retry-After": "2"}),
-            (503, {"Retry-After": "86400"}),
-            (503, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
-            (503, {"Retry-After": "9" * 5000}),
-            (302, {"Location": "https://localhost:1/line"}),
-            (500, {}),
+            (429, [("Retry-After", "30")]),
+            (503, [("Retry-After", "2"), ("Retry-After", "9")]),
+            (503, [("Retry-After", "86400")]),
+            (503, [("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")]),
+            (503, [("Retry-After", "9" * 5000)]),
+            (302, [("Location", "https://localhost:1/line")]),
+            (500, []),
         ]
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.state == "up")
@@ -492,7 +492,7 @@ def test_the_pace_doubles_to_a_minute(dice):
 
 def test_a_failed_line_is_said_once(certificate, trusted, dice, lines):
     async def scenario(relay):
-        relay.statuses = [(500, {})] * 5
+        relay.statuses = [(500, [])] * 5
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.state == "up")
 
@@ -551,6 +551,32 @@ def test_a_ping_that_cannot_even_be_written_is_silence():
         assert aborted == [1]
 
     run(scenario())
+
+
+def test_a_ping_leaves_every_thirty_seconds(monkeypatch):
+    """The wait for its answer is part of them. On a clock of our own."""
+    clock, pings = SimpleNamespace(now=0.0), []
+
+    async def sleep(seconds):
+        clock.now += seconds
+
+    async def ping():
+        if len(pings) == 3:
+            raise ConnectionClosedOK(None, None)
+        pings.append(clock.now)
+
+    link = SimpleNamespace(
+        loop=SimpleNamespace(time=lambda: clock.now), heard=1e9, ping=ping
+    )
+
+    async def scenario():
+        monkeypatch.setattr(relay_module.asyncio, "sleep", sleep)
+        await relay_module.keep_alive(
+            link, relay_module.PING_EVERY, relay_module.PING_PATIENCE
+        )
+
+    run(scenario())
+    assert pings == [30, 60, 90]
 
 
 def test_the_pings_end_with_the_connection():

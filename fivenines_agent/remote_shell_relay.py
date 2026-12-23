@@ -1,7 +1,7 @@
 """The remote shell's thread: the root side's report, and the line to the relay.
 
 Loaded by remote_shell.py, on its own thread, only where root set the shell up:
-importing it costs about half a megabyte (asyncio, websockets).
+importing it costs a few megabytes (asyncio, websockets).
 
 The line is one idle WebSocket to the relay, so that a shell opens in a second
 or two instead of at the next /collect. It is held while the server's
@@ -233,8 +233,8 @@ async def _upgrade(link, token):
         raise DialFailed("timeout") from None
     except InvalidStatus as e:
         status = e.response.status_code
-        wait = e.response.headers.get("Retry-After", "")
-        seconds = int(wait) if _SECONDS.fullmatch(wait) else 0
+        waits = e.response.headers.get_all("Retry-After")  # get() refuses two
+        seconds = int(waits[0]) if waits and _SECONDS.fullmatch(waits[0]) else 0
         raise DialFailed(f"http_{status}", min(seconds, LONGEST_WAIT)) from None
     except InvalidHandshake as e:
         cut = isinstance(e.__cause__, EOFError)
@@ -251,8 +251,9 @@ async def _upgrade(link, token):
 
 async def keep_alive(link, every, patience):
     """Ping, and drop the connection when nothing at all comes back in time."""
+    pause = every
     while True:
-        await asyncio.sleep(every)
+        await asyncio.sleep(pause)
         sent = link.loop.time()
         try:
             async with asyncio.timeout(patience):
@@ -265,6 +266,7 @@ async def keep_alive(link, every, patience):
         if link.heard < sent:
             link.transport.abort()
             return
+        pause = every - patience
 
 
 async def ask(path):
