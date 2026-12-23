@@ -92,26 +92,27 @@ export class Session {
   ask(message, keys, longest) {
     this.#do(() => {
       if (this.#step !== 'signing') return
+      // On a connection that is gone the machine never saw it: there is nothing to come back to.
+      if (!this.#send(message)) return this.#end('dropped_early')
       this.#keys = keys
       this.#step = 'asked'
       this.#lastSign = this.#lastHeard = now()
       this.#late = lateness(this.#lastSign.steady / 1000, longest * 60)
-      this.#send(message)
     })
   }
 
   // Nothing is taken from the person before the machine's first frame, nor while the connection
   // is down: what is typed blind arrives late, on another line.
   typed(bytes) { this.#do((at) => this.#mayType() && this.#put(frames.TYPED, bytes, { at })) }
-  stay() { this.#do(() => this.#mayType() && this.#put(frames.STAY, NOTHING)) }
-  answered(bytes) { this.#do(() => this.#sized && this.#put(frames.ANSWER, bytes)) }
+  stay() { this.#do((at) => this.#mayType() && this.#put(frames.STAY, NOTHING, { at })) }
+  answered(bytes) { this.#do((at) => this.#sized && this.#put(frames.ANSWER, bytes, { at })) }
 
   // The terminal's first size starts the shell.
   resized({ cols, rows }) {
-    this.#do(async () => {
+    this.#do(async (at) => {
       if (this.#step !== 'begun') return
       this.#sized = true
-      await this.#put(frames.RESIZE, u16(cols, rows))
+      await this.#put(frames.RESIZE, u16(cols, rows), { at })
       for (const left of this.#unanswered.splice(0)) await this.#put(frames.ALIVE, left, { hurry: true })
       if (this.#toClose) await this.#close()
     })
@@ -149,13 +150,14 @@ export class Session {
     }).catch(() => this.#end(this.#keys ? 'error' : 'request_changed'))
   }
 
-  // The time is looked at before anything that arrives is used.
+  // The time is looked at before anything that arrives is used: `at` is when it came, and it
+  // may have waited here since, while the tab slept.
   async #inTime(at) {
     if (this.#step === 'hello' && since(this.#stepped, at) >= ANSWER_WITHIN) return this.#end(this.#reached ? 'machine_silent' : 'relay_down')
     if (this.#step === 'signing' && since(this.#stepped, at) >= SIGN_WITHIN) return this.#end('not_signed')
     if (!this.#lastSign) return true
-    if (since(this.#lastSign, at) >= GIVE_UP) return this.#end(this.#step === 'begun' ? 'page_silent' : 'dropped_early')
-    if (this.#outgoing.isTooLate(at)) {
+    if (since(this.#lastSign) >= GIVE_UP) return this.#end(this.#step === 'begun' ? 'page_silent' : 'dropped_early')
+    if (this.#outgoing.isTooLate()) {
       await this.#close()
       return this.#end('error')
     }

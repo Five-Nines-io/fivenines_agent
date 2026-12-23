@@ -5,6 +5,9 @@ import assert from 'node:assert/strict'
 import { ENGINES, refusals, startBrowser } from './browser.mjs'
 import { atMachine } from './machine.mjs'
 
+// Text without two parts alike, so that one lost, repeated or out of its place shows.
+const numbers = (count) => Array.from({ length: count }, (_, at) => String(at).padStart(8, '.')).join('')
+
 for (const engine of ENGINES) {
   describe(engine, () => {
     let browser
@@ -32,7 +35,7 @@ for (const engine of ENGINES) {
       await page.setViewportSize({ width: 700, height: 500 })
       await machine.until(() => machine.heard.at(-1).kind === 'resize' && machine.heard.at(-1).body.readUInt16BE(0) < cols)
       // A paste larger than a frame, and than what may be on its way at one time.
-      const paste = '0123456789abcdef'.repeat(12_000)
+      const paste = numbers(24_000)
       await page.keyboard.insertText(paste)
       await machine.until(() => machine.text('typed').length === 3 + paste.length)
       assert.ok(machine.text('typed').slice(3) === paste)
@@ -92,7 +95,7 @@ for (const engine of ENGINES) {
       const { page, machine } = await at()
       machine.acksFrames = false
       await page.keyboard.type('$')
-      const paste = '0123456789abcdef'.repeat(12_000)
+      const paste = numbers(24_000)
       await page.keyboard.insertText(paste)
       await machine.until(() => machine.count('typed') === 2)
       machine.acksFrames = true

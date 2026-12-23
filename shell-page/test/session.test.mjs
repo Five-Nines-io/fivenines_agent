@@ -109,31 +109,71 @@ test('a frame that left once may be held, even if the next connection never carr
   assert.deepEqual(said, ['dropped', 'back', 'dropped', 'back'])
 })
 
-test('a minute of waiting counts from the key, not from the end of what the page was doing', async () => {
-  const { session, said, until } = await begin()
-  machine.acksFrames = false
-  session.typed(typed(32_768))
-  await machine.until(() => machine.count('typed') === 1)
+// Everything that is asked of the session waits behind one encryption, until the test lets go.
+const block = () => {
   let goOn
   const held = new Promise((go) => { goOn = go })
   SubtleCrypto.prototype.encrypt = async function (...given) { await held; return encrypt.apply(this, given) }
-  session.stay()
-  session.typed(typed(32_768)) // no room for it
-  later(29)
-  SubtleCrypto.prototype.encrypt = encrypt
-  goOn()
-  await machine.until(() => machine.count('stay') === 1)
-  for (const seconds of [29, 58]) {
-    later(seconds)
-    const answers = machine.count('alive')
-    machine.alive()
-    await machine.until(() => machine.count('alive') === answers + 1)
-  }
-  assert.deepEqual(said, [])
-  later(61)
+  return () => { SubtleCrypto.prototype.encrypt = encrypt; goOn() }
+}
+const beat = async (seconds) => {
+  later(seconds)
+  const answers = machine.count('alive')
   machine.alive()
+  await machine.until(() => machine.count('alive') === answers + 1)
+}
+
+test('a minute of waiting counts from the key, whatever the page was doing, and whatever waits before it', async () => {
+  for (const before of ['typed', 'answered']) {
+    const { session, said, until } = await begin()
+    later(0)
+    machine.acksFrames = false
+    session.typed(typed(32_768))
+    await machine.until(() => machine.count('typed') === 1)
+    const goOn = block()
+    session.stay()
+    session[before](typed(32_768)) // no room for it
+    session.typed(typed(1))
+    later(29)
+    goOn()
+    await machine.until(() => machine.count('stay') === 1)
+    await beat(29)
+    await beat(58)
+    assert.deepEqual(said, [])
+    later(61)
+    machine.alive()
+    await until('error')
+    assert.deepEqual([said, machine.count('typed'), machine.count('answer')], [['error'], 1, 0], before)
+  }
+})
+
+test('an ack that came in time, and is read too late, frees nothing', async () => {
+  const { session, said, until } = await begin()
+  machine.acksFrames = false
+  session.typed(typed(32_768))
+  session.typed(typed(32_768))
+  await machine.until(() => machine.count('typed') === 1)
+  await beat(29)
+  await beat(58)
+  const goOn = block()
+  session.stay() // behind what waits: it seals nothing
+  machine.alive()
+  machine.acknowledge()
+  await new Promise((done) => setTimeout(done, 50))
+  later(61)
+  goOn()
   await until('error')
   assert.deepEqual([said, machine.count('typed')], [['error'], 1])
+})
+
+test('a request that finds its connection closed has not left: nothing waits for its answer', async () => {
+  open?.leave()
+  machine = new Machine({ passkeys: [makePasskey()] })
+  const said = []
+  const session = open = new Session({ session: machine.session, open: machine.ticket('open'), resume: machine.ticket('resume') },
+    { hello: () => { socket.readyState = 2; setImmediate(() => session.ask(Uint8Array.of(2), {}, 60)) }, over: (why) => said.push(why) })
+  await machine.until(() => said.length > 0)
+  assert.deepEqual([said, machine.connections], [['dropped_early'], 1])
 })
 
 test('a session that ended while it was sealing says nothing after its end', async () => {

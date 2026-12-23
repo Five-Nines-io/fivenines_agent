@@ -193,6 +193,7 @@ export const openShell = (t, link, signal, live) => {
       }
       const ready = async (machine) => {
         askingCode = false
+        if (signal.aborted) return
         if (ended) return over()
         const shown = await code
         if (!signal.aborted && !ended) showSign(t, link, { hello, machine, code: shown, accounts, until: at.steady + SIGN_WITHIN * 1000, sign })

@@ -142,10 +142,11 @@ for (const engine of ENGINES) {
         document.querySelector('textarea').dispatchEvent(paste)
       }, size)
       await paste(1024 * 1024 - 11)
+      await page.waitForTimeout(200)
+      assert.equal((await said())[0], '')
       await paste(1024 * 1024 - 12)
       await page.waitForFunction(() => heard.typed)
-      await page.waitForTimeout(100)
-      assert.equal((await said())[0].length, 1024 * 1024)
+      assert.ok((await said())[0] === `\x1b[200~${'x'.repeat(1024 * 1024 - 12)}\x1b[201~`)
       // A program that follows the mouse: moving over it is nobody's work, a click and the wheel are.
       await print(page, frame, '\x1b[?1003h\x1b[?1006h')
       await page.mouse.move(200, 200)
