@@ -308,12 +308,12 @@ def test_the_name_of_an_image_is_no_token(image):
         ("https://bob:!pl!@h.example/a: a!pl!b", "https://h.example/a: a[REDACTED]b"),
         # The letters of an escape, in one case or the other.
         (
-            "https://bob:not%2Fplanted@reg/a: not%2fplanted refused",
-            "https://reg/a: [REDACTED] refused",
+            "https://bob:not%2Fplanted@h.example/a: not%2fplanted refused",
+            "https://h.example/a: [REDACTED] refused",
         ),
         (
-            "https://bob:pl%c3%a9nted@reg/a: pl%C3%a9nted refused",
-            "https://reg/a: [REDACTED] refused",
+            "https://bob:pl%c3%a9nted@h.example/a: pl%C3%a9nted refused",
+            "https://h.example/a: [REDACTED] refused",
         ),
         ("https://bob:ab@h.example/a: ab is short", "https://h.example/a: ab is short"),
     ],
