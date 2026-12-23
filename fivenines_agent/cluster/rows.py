@@ -272,6 +272,8 @@ def statefulset(item):
         and (ready or 0) < desired
     ):
         # One is, until its copies are ready; the count takes them as they are.
+        # With a partition or OnDelete the revisions differ for good, whatever
+        # becomes of the copies: nothing to wait for.
         rollout = "progressing"
     return _workload(item, desired, ready, available, updated, False, rollout)
 

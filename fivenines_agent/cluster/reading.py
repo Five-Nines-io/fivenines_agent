@@ -262,7 +262,8 @@ class _Pass:
                 self._reader.note(name)
                 return True
             except ReadError as e:
-                failure = e
+                # Without the frames of its traceback, which hold the page.
+                failure = e.with_traceback(None)
             except Exception as e:
                 # It costs this section, not the push.
                 failure = ReadError("bad_json", _place(e))

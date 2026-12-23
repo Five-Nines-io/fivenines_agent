@@ -74,7 +74,7 @@ def claims(item):
     phase = status.get("phase")
     if node is None or phase in ("Succeeded", "Failed"):
         return []
-    if phase == "Pending" and not _has_volumes(status):
+    if phase == "Pending" and not _has_volumes(item):
         return []
     pod = obj(item.get("metadata")).get("name")
     found = []
@@ -89,10 +89,15 @@ def claims(item):
     return found
 
 
-def _has_volumes(status):
+def _has_volumes(item):
     """Whether a pod that is Pending has its volumes: the kubelet mounts them
-    all before it does anything for a container, its image included."""
-    for container in _statuses(status):
+    all before it makes the pod's sandbox, which PodReadyToStartContainers
+    says, and before it does anything for a container, its image included."""
+    ready = obj(conditions(item).get("PodReadyToStartContainers"))
+    if ready.get("status") == "True":
+        return True
+    # An older cluster does not say it.
+    for container in _statuses(obj(item.get("status"))):
         state = obj(container.get("state"))
         reason = obj(state.get("waiting")).get("reason")
         if state.get("running") or state.get("terminated"):
