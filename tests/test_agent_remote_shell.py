@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fivenines_agent.agent import exit_event
 from fivenines_agent.synchronizer import Synchronizer
 from tests.test_agent_update_wiring import _construct, make_agent
 from tests.test_synchronizer_request_options import _sync
@@ -103,7 +104,7 @@ def test_init_hands_the_configurations_to_the_shell(tmp_path, there):
     shell = MagicMock() if there else None
     with patch("fivenines_agent.agent.make_remote_shell", return_value=shell) as make:
         agent, sync_class = _construct(tmp_path, dry=False)
-    make.assert_called_once_with({})
+    make.assert_called_once_with({}, exit_event.is_set)
     assert agent.remote_shell is shell
     synchronizer = sync_class.return_value
     synchronizer.start.assert_called_once_with()

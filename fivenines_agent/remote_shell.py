@@ -19,8 +19,8 @@ The shell can never harm the monitoring:
   a minute later.
 
 What the server can say is `config["remote_shell"]`, read member by member
-(read_settings) and never spread into arguments: an address, a token. No value
-of it becomes a command, a path or a file.
+(read_settings) and never spread into arguments: an address, a token, the ids
+(UUIDs, checked) of the sessions asked for. None becomes a command or a path.
 
 This module imports neither asyncio nor websockets.
 """
@@ -72,6 +72,9 @@ DEFAULT_DOMAIN = "fivenines.io"
 # The relay's name there, and room for another one beside it.
 _OUR_RELAY = re.compile(r"relay(?:-[a-z0-9-]{0,56}[a-z0-9])?\.fivenines\.io")
 
+# How many ids of one configuration are looked at.
+MAX_OPEN = 10
+
 
 class Settings(NamedTuple):
     """What the server asked for, once checked."""
@@ -79,6 +82,9 @@ class Settings(NamedTuple):
     host: str
     port: int
     token: str
+    # The sessions that wait for this machine. The line brings the same ids,
+    # sooner: a dead line only delays the opening.
+    open: tuple[str, ...] = ()
 
     def __repr__(self):
         return f"Settings({self.host}:{self.port})"  # never the token
@@ -131,7 +137,13 @@ def read_settings(section, domain):
     token = section.get("token")
     if not isinstance(token, str) or _TOKEN.fullmatch(token) is None:
         raise Refused("token is not a token")
-    return Settings(host, port, token)
+    asked = section.get("open", [])
+    if not isinstance(asked, list):
+        raise Refused("open is not a list")
+    asked = asked[:MAX_OPEN]
+    if not all(isinstance(i, str) and SESSION_ID.fullmatch(i) for i in asked):
+        raise Refused("open holds something else than ids")
+    return Settings(host, port, token, tuple(asked))
 
 
 def read_answer(content):
@@ -236,20 +248,17 @@ def unsupported_reason(user_install):
     return None
 
 
-def open_sessions():
-    """How many sessions the root side holds: one socket for each. None when
-    that cannot be told."""
+def session_ids():
+    """The sessions the root side holds: one socket for each. None when that
+    cannot be told."""
     try:
         names = os.listdir(SESSIONS_PATH)
     except (FileNotFoundError, NotADirectoryError):
-        return 0
+        return []
     except OSError:
         return None
-    return sum(
-        1
-        for name in names
-        if name.endswith(".sock") and SESSION_ID.fullmatch(name[: -len(".sock")])
-    )
+    ids = [name[: -len(".sock")] for name in names if name.endswith(".sock")]
+    return [i for i in ids if SESSION_ID.fullmatch(i)]
 
 
 def is_root_already(context):
@@ -272,7 +281,9 @@ class RemoteShell:
     # The thread's Worker (remote_shell_relay), once its loop runs.
     worker = None
 
-    def __init__(self, user_context):
+    def __init__(self, user_context, stopping=lambda: False):
+        # Whether the agent is stopping: a new session is then left to the next.
+        self.stopping = stopping
         self.domain = remote_shell_domain()
         self.unsupported = unsupported_reason(user_context.get("is_user_install"))
         self.is_root = is_root_already(user_context)
@@ -352,9 +363,9 @@ class RemoteShell:
             try:
                 # Here and not at the top: only a machine with the shell pays
                 # for asyncio and websockets.
-                from fivenines_agent import remote_shell_relay
+                from fivenines_agent import remote_shell_session
 
-                remote_shell_relay.run(self)
+                remote_shell_session.run(self)
             except Exception as e:
                 problem = f"{type(e).__name__}: {log_safe(e)}"
                 level = "debug" if problem == said else "error"
@@ -366,13 +377,13 @@ class RemoteShell:
             time.sleep(RESTART_WAIT)
 
 
-def make_remote_shell(user_context):
+def make_remote_shell(user_context, stopping):
     """The agent's RemoteShell, None where the shell does not exist (anything
     but Linux) or could not be made: it must never stop the agent's start."""
     if os_family() != "linux":
         return None
     try:
-        return RemoteShell(user_context)
+        return RemoteShell(user_context, stopping)
     except Exception as e:
         log(f"Remote shell: not started: {type(e).__name__}: {log_safe(e)}", "error")
         return None
