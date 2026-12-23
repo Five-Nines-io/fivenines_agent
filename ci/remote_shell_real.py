@@ -1,0 +1,403 @@
+"""The remote shell on a real machine: the real units under systemd, the real
+program as root, and an account with sudo.
+
+    sudo PYTHON -m ci.remote_shell_real [--again] [TEST ...]
+
+at the root of the repository.
+
+Only on a throwaway machine (a CI runner, a VM): it makes accounts, writes
+/etc/fivenines_shell and a rule of sudo, and installs the units. The agent is
+there already, /opt/fivenines/fivenines_agent and its account `fivenines`.
+
+This program plays the agent, as its account, with the relay, the page and the
+server that stores of the tests behind it. PYTHON needs `cryptography`.
+"""
+
+import os
+import pathlib
+import pwd
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import uuid
+
+from fivenines_agent.shell import local
+from fivenines_agent.shell.forms import write_key_line
+from fivenines_agent.shell.settings import Machine, write_identity
+from tests import remote_shell_reference as reference
+from tests.shell_agent import Agent, wait_for
+from tests.shell_machine import RECORDING_KEY, connected, start
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LAUNCHER = "/opt/fivenines/fivenines_agent"
+SETTINGS = pathlib.Path("/etc/fivenines_shell")
+RUN = pathlib.Path("/run/fivenines-shell")
+UNITS = ("fivenines-shell.socket", "fivenines-shell@.service")
+ACCOUNT = "shell-seb"
+SUDO = pathlib.Path("/etc/sudoers.d/shell-seb")
+WAY_BACK = RUN / "sessions" / f"{reference.SESSION}.sock"
+
+failed = []
+
+
+def check(what, right, seen=""):
+    print(f"{'PASS' if right else 'FAIL'}: {what}", flush=True)
+    if not right:
+        failed.append(what)
+        print(f"    seen: {seen!r}", flush=True)
+
+
+def said(*command):
+    done = subprocess.run(command, capture_output=True, text=True)
+    return (done.stdout + done.stderr).strip()
+
+
+def show(name, unit):
+    return said("systemctl", "show", "-p", name, unit).partition("=")[2]
+
+
+# --- the machine ------------------------------------------------------------------
+
+
+def write(path, text, mode=0o644):
+    path.write_text(text)
+    path.chmod(mode)
+
+
+def install():
+    """What `shell allow` does."""
+    if not said("getent", "passwd", ACCOUNT):
+        subprocess.run(["useradd", "-m", "-s", "/bin/bash", ACCOUNT], check=True)
+    write(SUDO, f"{ACCOUNT} ALL=(ALL) NOPASSWD: ALL\n", 0o440)
+    SETTINGS.mkdir(mode=0o755, exist_ok=True)
+    write(
+        SETTINGS / "config",
+        f"rp_id {reference.RP_ID}\norigin {reference.ORIGIN}\n"
+        f"recording_key {RECORDING_KEY}\nname web-1\nmax_sessions 2\n",
+    )
+    write(SETTINGS / "accounts", f"{ACCOUNT} sudo\n", 0o600)
+    allow(reference.PASSKEY)
+    key = write_identity(reference.IDENTITY, Machine().marks())
+    write(SETTINGS / "machine_key", key.decode(), 0o600)
+    for unit in UNITS:
+        shutil.copyfile(ROOT / "systemd" / unit, f"/etc/systemd/system/{unit}")
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "--now", UNITS[0]], check=True)
+
+
+def allow(key):
+    line = write_key_line(reference.point(key), "seb")
+    write(SETTINGS / "authorized_keys", line + "\n")
+
+
+# --- the agent ----------------------------------------------------------------------
+
+
+def connect(path=RUN / "shell.sock", account="fivenines"):
+    """As this account: the kernel says who is there."""
+    who = pwd.getpwnam(account)
+    came = socket.socket(socket.AF_UNIX)
+    groups = os.getgroups()
+    os.setgroups([])
+    os.setegid(who.pw_gid)
+    os.seteuid(who.pw_uid)
+    try:
+        came.connect(str(path))
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(groups)
+    return came
+
+
+def session(**more):
+    return Agent(connect()).open({"sudo": True}, **more)
+
+
+def runs(agent, command):
+    """What a command prints in the person's shell."""
+    agent.page.shown = b""
+    agent.type("typed", b"echo '<''<'; " + command.encode() + b"; echo '>''>'\n")
+    agent.until(lambda: b">>\r\n" in agent.page.shown)
+    shown = agent.page.shown.split(b"<<\r\n", 1)[1].split(b">>\r\n")[0]
+    return shown.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+
+
+def instances():
+    """The units of the sessions, those that ended or failed too."""
+    listed = said(
+        "systemctl",
+        "list-units",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "fivenines-shell@*",
+    )
+    return [line.split()[0] for line in listed.splitlines() if line.strip()]
+
+
+def leaves_nothing(what):
+    try:
+        wait_for(lambda: not instances(), 15)
+    except AssertionError:
+        pass
+    check(f"{what}: no unit is left", not instances(), instances())
+    mine = said("pgrep", "-u", ACCOUNT)
+    check(f"{what}: no process of the account is left", not mine, mine)
+    check(f"{what}: no way back is left", not list(WAY_BACK.parent.iterdir()))
+
+
+# --- the tests --------------------------------------------------------------------------
+
+
+def the_socket():
+    print("=== the socket", flush=True)
+    seen = said("stat", "-c", "%a %U %G", str(RUN / "shell.sock"), str(RUN))
+    check(
+        "who may connect",
+        seen.split("\n") == ["660 root fivenines", "755 root root"],
+        seen,
+    )
+    for account in ("nobody", ACCOUNT):
+        try:
+            connect(account=account).close()
+            check(f"{account} is kept out", False)
+        except PermissionError:
+            check(f"{account} is kept out", True)
+
+
+def a_whole_session():
+    print("=== a session, from the request to the exit", flush=True)
+    agent = session(size=(100, 30))
+    unit = instances()[0]
+    main = show("MainPID", unit)
+    check("the terminal's size", runs(agent, "stty size") == "30 100")
+    number = pwd.getpwnam(ACCOUNT).pw_uid
+    seen = runs(agent, "id -un; whoami; cat /proc/self/loginuid; echo; umask; pwd")
+    check(
+        "whose shell it is",
+        seen == f"{ACCOUNT}\n{ACCOUNT}\n{number}\n0022\n/home/{ACCOUNT}",
+        seen,
+    )
+    seen = runs(agent, "stat -c '%U %a' $(tty)")
+    check("the terminal is its own", seen == f"{ACCOUNT} 600", seen)
+    seen = runs(agent, "sudo -n id -u; sudo -n cat /proc/self/loginuid")
+    check(
+        "sudo works, and the audit still names the account",
+        seen == f"0\n{number}",
+        seen,
+    )
+    seen = runs(
+        agent, "env | grep -E '^(LD_|OPENSSL|PYTHON|_PYI|_MEI|INVOCATION|JOURNAL)'"
+    )
+    check("nothing of the program is in its environment", seen == "", seen)
+    seen = runs(agent, "grep -E 'NoNewPrivs|Seccomp:|SigIgn|SigBlk' /proc/$$/status")
+    check(
+        "nothing is taken from it",
+        re.findall(r":\s*(\w+)", seen)[-2:] == ["0", "0"],
+        seen,
+    )
+    here = os.readlink("/proc/1/ns/net")
+    seen = runs(agent, "readlink /proc/self/ns/net")
+    check("the shell has the machine's network", seen == here, seen)
+    seen = os.readlink(f"/proc/{main}/ns/net")
+    check("the program does not", seen != here, seen)
+    seen = runs(agent, "cat /proc/$$/cgroup; sudo -n cat /proc/self/cgroup")
+    check("sudo stays in the unit", seen.count(unit) >= 2, seen)
+    seen = said("systemctl", "stop", unit)
+    check(
+        "it cannot be stopped by hand",
+        "refused" in seen and show("MainPID", unit) == main,
+        seen,
+    )
+    agent.type("typed", b"exit\n")
+    agent.end()
+    check("the page is told why it ended", agent.page.closed == 1, agent.page.closed)
+    check("the recording is whole", agent.store.verdict()[0] == "whole")
+    leaves_nothing("after an exit")
+    log = said("journalctl", "-u", unit, "--no-pager", "-o", "cat")
+    check(
+        "the log says how it ended", "ended: exit. The recording's hash: " in log, log
+    )
+    check("nothing was imported late", "late import" not in log, log)
+
+
+STAYS = (
+    "trap '' HUP TERM; (setsid sleep 1000 &); (setsid sudo -n sleep 1000 &);"
+    " (sudo -n nohup setsid sleep 1000 > /dev/null 2>&1 &)"
+)
+
+
+def a_close():
+    print("=== the person closes, with programs that want to stay", flush=True)
+    agent = session()
+    runs(agent, STAYS)
+    before = said("pgrep", "-cx", "sleep")
+    agent.type("close")
+    agent.end()
+    check("the page is told", agent.page.closed == 2, agent.page.closed)
+    after = said("pgrep", "-fa", "sleep 1000")
+    check(f"root's own programs ended too ({before} there were)", not after, after)
+    leaves_nothing("after a close")
+
+
+def the_agent_starts_again():
+    print("=== the agent starts again", flush=True)
+    agent = session()
+    first = runs(agent, "echo $$")
+    agent.here.close()
+    for account in ("nobody", ACCOUNT):
+        try:
+            connect(WAY_BACK, account).close()
+            check(f"{account} has no way back", False)
+        except PermissionError:
+            check(f"{account} has no way back", True)
+    agent.here = connect(WAY_BACK)
+    agent.here.settimeout(20)
+    agent.reader = local.Reader()
+    agent.up.clear()
+    check("it is the same shell", runs(agent, "echo $$") == first)
+    agent.type("typed", b"exit\n")
+    agent.end()
+    check("the recording is whole", agent.store.verdict()[0] == "whole")
+    leaves_nothing("after a way back")
+
+
+def the_ends_from_root():
+    print("=== a TERM, and what root's files say then", flush=True)
+    off = SETTINGS / "off"
+    for what, reason, before, after in (
+        ("the machine stops", 11, lambda: None, lambda: None),
+        ("`off`", 7, off.touch, off.unlink),
+        (
+            "the key is gone",
+            8,
+            lambda: allow(reference.OTHER_PASSKEY),
+            lambda: allow(reference.PASSKEY),
+        ),
+    ):
+        agent = session()
+        runs(agent, STAYS)
+        before()
+        os.kill(int(show("MainPID", instances()[0])), signal.SIGTERM)
+        agent.end()
+        after()
+        check(f"{what}: {reason}", agent.page.closed == reason, agent.page.closed)
+        check(f"{what}: the recording is whole", agent.store.verdict()[0] == "whole")
+        leaves_nothing(what)
+
+
+def a_program_that_is_killed():
+    print("=== the program itself is killed", flush=True)
+    agent = session()
+    runs(agent, STAYS)
+    os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
+    agent.end()
+    wait_for(lambda: not instances(), 30)
+    after = said("pgrep", "-fa", "sleep 1000")
+    check(
+        "systemd ends the rest", not after and not said("pgrep", "-u", ACCOUNT), after
+    )
+    agent = session()
+    check("the same session can open again", runs(agent, "echo again") == "again")
+    agent.type("close")
+    agent.end()
+    leaves_nothing("after a kill")
+
+
+def a_burst():
+    print("=== a burst of connections", flush=True)
+    for _ in range(60):
+        connect().close()
+    wait_for(lambda: not instances(), 180)
+    most = int(show("MaxConnections", UNITS[0]))
+    came = [connect() for _ in range(most + 5)]
+    # At once: a program that nobody talks to hangs up as well, but later.
+    wait_for(lambda: sum(map(is_closed, came)) >= 5)
+    dropped = sum(map(is_closed, came))
+    check("past the socket's limit they are dropped", dropped == 5, dropped)
+    for one in came:
+        one.close()
+    wait_for(lambda: not instances(), 180)
+    state = show("ActiveState", UNITS[0])
+    check("the socket still listens", state == "active", state)
+
+
+def is_closed(connection):
+    try:
+        return connection.recv(1, socket.MSG_DONTWAIT | socket.MSG_PEEK) == b""
+    except BlockingIOError:
+        return False
+
+
+def more_than_the_places():
+    print("=== six requests at once, for two places", flush=True)
+    agents = [Agent(connect()) for _ in range(6)]
+    for agent in agents:
+        agent.here.settimeout(100)  # they all start at once
+    requests = [a.request({"sudo": True}, uuid.uuid4().bytes) for a in agents]
+    for agent, request in zip(agents, requests):
+        agent.send(request)
+    words = [agent.answer() for agent in agents]
+    check(
+        "two are accepted, the others are told `busy`",
+        sorted(map(str, words)) == ["None"] * 2 + ["busy"] * 4,
+        words,
+    )
+    late = Agent(connect())
+    late.send(start(uuid.uuid4().bytes), connected())
+    word = late.answer()
+    check("one that comes later is told so in place of the hello", word == "busy", word)
+    for agent, word in zip(agents, words):
+        if word is None:
+            size = struct.pack(">HH", 80, 24)
+            agent.type("resize", size)
+            agent.until(lambda: agent.page.shown[-2:] == b"$ ")
+            check("an accepted one has its shell", runs(agent, "echo here") == "here")
+            agent.type("close")
+    for agent in [*agents, late]:
+        agent.end()
+    check("nobody hangs", True)
+    leaves_nothing("after a burst")
+
+
+def main():
+    if os.geteuid() != 0 or not os.access(LAUNCHER, os.X_OK):
+        sys.exit(f"this runs as root, with {LAUNCHER} there")
+    wanted = [name for name in sys.argv[1:] if name != "--again"]
+    if SETTINGS.exists() and "--again" not in sys.argv:
+        sys.exit(f"{SETTINGS} is there already: only on a throwaway machine")
+    print(said("systemctl", "--version").split("\n")[0], flush=True)
+    wait_for(lambda: not instances(), 60)  # those of the run before
+    install()
+    tests = (
+        the_socket,
+        a_whole_session,
+        a_close,
+        the_agent_starts_again,
+        the_ends_from_root,
+        a_program_that_is_killed,
+        a_burst,
+        more_than_the_places,
+    )
+    unknown = set(wanted) - {test.__name__ for test in tests}
+    if unknown:
+        sys.exit(f"no such test: {', '.join(sorted(unknown))}")
+    ran = [test for test in tests if test.__name__ in wanted or not wanted]
+    for test in ran:
+        try:
+            test()
+        except Exception as error:
+            check(f"{test.__name__} ran to its end", False, repr(error))
+    if failed:
+        print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))
+    print(f"{len(ran)} tests, {len(failed)} checks failed")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

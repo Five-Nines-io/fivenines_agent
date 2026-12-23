@@ -195,5 +195,6 @@ def is_alive(pid):
 def wait_for(what, seconds=20):
     limit = time.monotonic() + seconds
     while not what():
-        assert time.monotonic() < limit
+        if time.monotonic() >= limit:
+            raise TimeoutError("it did not come")
         time.sleep(0.01)

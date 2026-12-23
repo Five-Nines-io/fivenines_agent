@@ -1,0 +1,36 @@
+[Unit]
+Description=Five Nines remote shell, one session
+# An order, not a dependency: when the machine stops, the session stops before
+# the agent does, or the end of its recording could not leave.
+After=fivenines-agent.service
+# needrestart restarts services after an upgrade of packages, one that was typed
+# in this very shell too: a session is not to be stopped by hand. A shutdown
+# still stops it.
+RefuseManualStop=yes
+# A session that failed leaves no unit behind.
+CollectMode=inactive-or-failed
+
+[Service]
+# The link of the live release. This line never changes: a rollback can leave
+# this file above an older program.
+ExecStart=/opt/fivenines/fivenines_agent shell session %i
+WorkingDirectory=/
+# The library reads its settings, when it is loaded, at a path nobody owns.
+Environment=OPENSSL_CONF=/dev/null
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+# The program is told first, says goodbye to the page and ends what it started
+# itself. It leaves 10 seconds later at the latest. Whatever is left then is
+# killed.
+KillMode=mixed
+TimeoutStopSec=20
+# When the memory is full the kernel kills one program of the person, and the
+# session goes on.
+OOMPolicy=continue
+#
+# NO HARDENING DIRECTIVE HERE. Whatever this file sets, the person's shell
+# inherits: NoNewPrivileges breaks sudo, ProtectSystem breaks apt, PrivateTmp
+# hides files, and what is filtered by seccomp stays so in every program they
+# start. The program restricts itself instead: it leaves the network, and the
+# shell goes back to the machine's just before it starts.
