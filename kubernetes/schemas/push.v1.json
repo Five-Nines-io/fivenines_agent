@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fivenines.io/schemas/kubernetes/push.v1.json",
+  "title": "Kubernetes agent push, version 1 (POST /kubernetes/v1/collect)",
+  "description": "Three layers, each usable alone: envelope (the body, its sections not looked into), <name>_section (one section, its rows not looked into), and one definition per kind of row. This root puts them together. docs/kubernetes-contract.md says what each field means.",
+  "$ref": "#/$defs/envelope",
+  "properties": {
+    "nodes": { "$ref": "#/$defs/nodes_section", "properties": { "items": { "items": { "$ref": "#/$defs/node" } } } },
+    "deployments": { "$ref": "#/$defs/deployments_section", "properties": { "items": { "items": { "$ref": "#/$defs/deployment" } } } },
+    "statefulsets": { "$ref": "#/$defs/statefulsets_section", "properties": { "items": { "items": { "$ref": "#/$defs/statefulset" } } } },
+    "daemonsets": { "$ref": "#/$defs/daemonsets_section", "properties": { "items": { "items": { "$ref": "#/$defs/daemonset" } } } },
+    "cronjobs": { "$ref": "#/$defs/cronjobs_section", "properties": { "items": { "items": { "$ref": "#/$defs/cronjob" } } } },
+    "jobs": { "$ref": "#/$defs/jobs_section", "properties": { "items": { "items": { "$ref": "#/$defs/job" } } } },
+    "pods": { "$ref": "#/$defs/pods_section", "properties": { "items": { "items": { "$ref": "#/$defs/pod" } } } },
+    "volumes": { "$ref": "#/$defs/volumes_section", "properties": { "items": { "items": { "$ref": "#/$defs/volume" } } } },
+    "warnings": { "$ref": "#/$defs/warnings_section", "properties": { "items": { "items": { "$ref": "#/$defs/warning" } } } }
+  },
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract", "sent_at", "agent", "cluster"],
+      "properties": {
+        "contract": { "const": 1 },
+        "sent_at": { "$ref": "#/$defs/time" },
+        "agent": { "$ref": "#/$defs/agent" },
+        "cluster": { "$ref": "#/$defs/cluster" },
+        "nodes": true,
+        "deployments": true,
+        "statefulsets": true,
+        "daemonsets": true,
+        "cronjobs": true,
+        "jobs": true,
+        "pods": true,
+        "volumes": true,
+        "warnings": true
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "chart_version", "run_id", "seq", "node"],
+      "properties": {
+        "version": { "$ref": "#/$defs/string" },
+        "chart_version": { "$ref": "#/$defs/string_or_null" },
+        "run_id": { "$ref": "#/$defs/uuid" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+        "node": { "$ref": "#/$defs/string", "description": "the name of the node the agent runs on" }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid", "git_version", "api_cert_not_after", "api"],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid", "description": "the uid of the kube-system namespace" },
+        "git_version": { "$ref": "#/$defs/string_or_null" },
+        "api_cert_not_after": { "$ref": "#/$defs/time_or_null" },
+        "api": { "$ref": "#/$defs/api" }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "error"],
+      "properties": {
+        "status": { "enum": ["ok", "unreachable", "refused"] },
+        "error": { "$ref": "#/$defs/error_or_null" }
+      },
+      "if": { "properties": { "status": { "const": "ok" } } },
+      "then": { "properties": { "error": { "type": "null" } } },
+      "else": { "properties": { "error": { "type": "string" } } }
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "read_at", "total", "error", "items"],
+      "properties": {
+        "status": { "$ref": "#/$defs/section_status" },
+        "read_at": { "$ref": "#/$defs/time" },
+        "total": { "$ref": "#/$defs/count_or_null" },
+        "error": { "$ref": "#/$defs/error_or_null" },
+        "items": { "type": ["array", "null"] }
+      },
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": {
+        "properties": {
+          "total": { "type": "null" },
+          "error": { "type": "string" },
+          "items": { "type": "null" }
+        }
+      },
+      "else": {
+        "properties": {
+          "total": { "type": "integer" },
+          "error": { "type": "null" },
+          "items": { "type": "array" }
+        }
+      }
+    },
+    "section_problems_first": {
+      "description": "section, with problems_complete: pods and jobs",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "read_at", "total", "error", "problems_complete", "items"],
+      "properties": {
+        "status": { "$ref": "#/$defs/section_status" },
+        "read_at": { "$ref": "#/$defs/time" },
+        "total": { "$ref": "#/$defs/count_or_null" },
+        "error": { "$ref": "#/$defs/error_or_null" },
+        "problems_complete": { "type": ["boolean", "null"] },
+        "items": { "type": ["array", "null"] }
+      },
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": {
+        "properties": {
+          "total": { "type": "null" },
+          "error": { "type": "string" },
+          "problems_complete": { "type": "null" },
+          "items": { "type": "null" }
+        }
+      },
+      "else": {
+        "properties": {
+          "total": { "type": "integer" },
+          "error": { "type": "null" },
+          "problems_complete": { "type": "boolean" },
+          "items": { "type": "array" }
+        }
+      }
+    },
+    "nodes_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 500 } } },
+    "deployments_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 3000 } } },
+    "statefulsets_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 3000 } } },
+    "daemonsets_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 3000 } } },
+    "cronjobs_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 1000 } } },
+    "jobs_section": { "$ref": "#/$defs/section_problems_first", "properties": { "items": { "maxItems": 1000 } } },
+    "pods_section": { "$ref": "#/$defs/section_problems_first", "properties": { "items": { "maxItems": 10000 } } },
+    "volumes_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 3000 } } },
+    "warnings_section": { "$ref": "#/$defs/section", "properties": { "items": { "maxItems": 200 } } },
+    "section_status": { "enum": ["ok", "truncated", "error"] },
+    "error_or_null": {
+      "enum": [
+        "forbidden",
+        "timeout",
+        "throttled",
+        "expired",
+        "http_error",
+        "tls_error",
+        "unreachable",
+        "bad_json",
+        "deadline",
+        "not_found",
+        "owners_unread",
+        null
+      ]
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "name",
+        "created_at",
+        "ready",
+        "ready_changed_at",
+        "ready_reason",
+        "pressure",
+        "unschedulable",
+        "roles",
+        "kubelet_version",
+        "os_image",
+        "kernel_version",
+        "container_runtime",
+        "arch",
+        "os",
+        "provider",
+        "internal_ip",
+        "virtual",
+        "capacity",
+        "allocatable",
+        "kubelet_cert_not_after",
+        "usage"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "name": { "$ref": "#/$defs/string" },
+        "created_at": { "$ref": "#/$defs/time_or_null" },
+        "ready": { "enum": ["true", "false", "unknown"] },
+        "ready_changed_at": { "$ref": "#/$defs/time_or_null" },
+        "ready_reason": { "$ref": "#/$defs/string_or_null" },
+        "pressure": { "$ref": "#/$defs/node_pressure" },
+        "unschedulable": { "$ref": "#/$defs/boolean_or_null" },
+        "roles": { "type": "array", "uniqueItems": true, "items": { "enum": ["control-plane", "etcd", "worker"] } },
+        "kubelet_version": { "$ref": "#/$defs/string_or_null" },
+        "os_image": { "$ref": "#/$defs/string_or_null" },
+        "kernel_version": { "$ref": "#/$defs/string_or_null" },
+        "container_runtime": { "$ref": "#/$defs/string_or_null" },
+        "arch": { "$ref": "#/$defs/string_or_null" },
+        "os": { "$ref": "#/$defs/string_or_null" },
+        "provider": {
+          "$ref": "#/$defs/string_or_null",
+          "not": { "type": "string", "pattern": "[:/]" },
+          "description": "what stands before the :// of the node's providerID, never the rest"
+        },
+        "internal_ip": { "$ref": "#/$defs/ip_or_null" },
+        "machine_digest": { "$ref": "#/$defs/digest", "description": "absent when unknown, never null" },
+        "boot_digest": { "$ref": "#/$defs/digest", "description": "absent when unknown, never null" },
+        "virtual": { "type": "boolean" },
+        "capacity": { "$ref": "#/$defs/node_resources" },
+        "allocatable": { "$ref": "#/$defs/node_resources" },
+        "kubelet_cert_not_after": { "$ref": "#/$defs/time_or_null" },
+        "usage": { "$ref": "#/$defs/node_usage" }
+      }
+    },
+    "node_pressure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["memory", "disk", "pid"],
+      "properties": {
+        "memory": { "$ref": "#/$defs/boolean_or_null" },
+        "disk": { "$ref": "#/$defs/boolean_or_null" },
+        "pid": { "$ref": "#/$defs/boolean_or_null" }
+      }
+    },
+    "node_resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu_millis", "memory_bytes", "pods"],
+      "properties": {
+        "cpu_millis": { "$ref": "#/$defs/cpu_millis_or_null" },
+        "memory_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "pods": { "$ref": "#/$defs/count_or_null" }
+      }
+    },
+    "node_usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "error",
+        "cpu_millis",
+        "memory_bytes",
+        "disk_used_bytes",
+        "disk_capacity_bytes",
+        "image_disk_used_bytes",
+        "image_disk_capacity_bytes"
+      ],
+      "properties": {
+        "source": { "enum": ["kubelet", "metrics_api", null] },
+        "error": { "$ref": "#/$defs/error_or_null" },
+        "cpu_millis": { "$ref": "#/$defs/cpu_millis_or_null" },
+        "memory_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "disk_used_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "disk_capacity_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "image_disk_used_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "image_disk_capacity_bytes": { "$ref": "#/$defs/bytes_or_null" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "source": { "enum": ["metrics_api", null] } } },
+          "then": {
+            "properties": {
+              "disk_used_bytes": { "type": "null" },
+              "disk_capacity_bytes": { "type": "null" },
+              "image_disk_used_bytes": { "type": "null" },
+              "image_disk_capacity_bytes": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "source": { "type": "null" } } },
+          "then": { "properties": { "cpu_millis": { "type": "null" }, "memory_bytes": { "type": "null" } } }
+        }
+      ]
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "created_at",
+        "desired",
+        "ready",
+        "available",
+        "updated",
+        "images",
+        "paused",
+        "rollout",
+        "settled"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "created_at": { "$ref": "#/$defs/time_or_null" },
+        "desired": { "$ref": "#/$defs/count_or_null" },
+        "ready": { "$ref": "#/$defs/count_or_null" },
+        "available": { "$ref": "#/$defs/count_or_null" },
+        "updated": { "$ref": "#/$defs/count_or_null" },
+        "images": { "$ref": "#/$defs/images" },
+        "paused": { "$ref": "#/$defs/boolean_or_null" },
+        "rollout": { "enum": ["complete", "progressing", "stuck", null] },
+        "settled": { "$ref": "#/$defs/boolean_or_null" }
+      }
+    },
+    "statefulset": {
+      "description": "deployment's keys; its rollout is never stuck",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "created_at",
+        "desired",
+        "ready",
+        "available",
+        "updated",
+        "images",
+        "paused",
+        "rollout",
+        "settled"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "created_at": { "$ref": "#/$defs/time_or_null" },
+        "desired": { "$ref": "#/$defs/count_or_null" },
+        "ready": { "$ref": "#/$defs/count_or_null" },
+        "available": { "$ref": "#/$defs/count_or_null" },
+        "updated": { "$ref": "#/$defs/count_or_null" },
+        "images": { "$ref": "#/$defs/images" },
+        "paused": { "$ref": "#/$defs/boolean_or_null" },
+        "rollout": { "enum": ["complete", "progressing", null] },
+        "settled": { "$ref": "#/$defs/boolean_or_null" }
+      }
+    },
+    "daemonset": {
+      "description": "deployment's keys; its rollout is never stuck",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "created_at",
+        "desired",
+        "ready",
+        "available",
+        "updated",
+        "images",
+        "paused",
+        "rollout",
+        "settled"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "created_at": { "$ref": "#/$defs/time_or_null" },
+        "desired": { "$ref": "#/$defs/count_or_null" },
+        "ready": { "$ref": "#/$defs/count_or_null" },
+        "available": { "$ref": "#/$defs/count_or_null" },
+        "updated": { "$ref": "#/$defs/count_or_null" },
+        "images": { "$ref": "#/$defs/images" },
+        "paused": { "$ref": "#/$defs/boolean_or_null" },
+        "rollout": { "enum": ["complete", "progressing", null] },
+        "settled": { "$ref": "#/$defs/boolean_or_null" }
+      }
+    },
+    "cronjob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "images",
+        "schedule",
+        "time_zone",
+        "suspended",
+        "last_schedule_at",
+        "last_success_at",
+        "active",
+        "last_run"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "images": { "$ref": "#/$defs/images" },
+        "schedule": { "$ref": "#/$defs/string_or_null" },
+        "time_zone": { "$ref": "#/$defs/string_or_null" },
+        "suspended": { "$ref": "#/$defs/boolean_or_null" },
+        "last_schedule_at": { "$ref": "#/$defs/time_or_null" },
+        "last_success_at": { "$ref": "#/$defs/time_or_null" },
+        "active": { "$ref": "#/$defs/count_or_null" },
+        "last_run": { "$ref": "#/$defs/cronjob_run_or_null" }
+      }
+    },
+    "cronjob_run_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["name", "state", "reason", "started_at", "finished_at"],
+      "properties": {
+        "name": { "$ref": "#/$defs/string" },
+        "state": { "enum": ["complete", "failed"] },
+        "reason": { "$ref": "#/$defs/string_or_null" },
+        "started_at": { "$ref": "#/$defs/time_or_null" },
+        "finished_at": { "$ref": "#/$defs/time_or_null" }
+      }
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid", "namespace", "name", "images", "state", "reason", "started_at", "finished_at"],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "images": { "$ref": "#/$defs/images" },
+        "state": { "enum": ["active", "suspended", "complete", "failed"] },
+        "reason": { "$ref": "#/$defs/string_or_null" },
+        "started_at": { "$ref": "#/$defs/time_or_null" },
+        "finished_at": { "$ref": "#/$defs/time_or_null" }
+      }
+    },
+    "pod": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "node",
+        "created_at",
+        "deleting_since",
+        "phase",
+        "ready",
+        "owner",
+        "restarts",
+        "requests",
+        "limits",
+        "usage",
+        "last_oom",
+        "problem"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "node": { "$ref": "#/$defs/string_or_null" },
+        "created_at": { "$ref": "#/$defs/time_or_null" },
+        "deleting_since": { "$ref": "#/$defs/time_or_null" },
+        "phase": { "enum": ["Pending", "Running", "Failed", "Unknown"] },
+        "ready": { "$ref": "#/$defs/boolean_or_null" },
+        "owner": { "$ref": "#/$defs/pod_owner_or_null" },
+        "restarts": { "$ref": "#/$defs/count_or_null" },
+        "requests": { "$ref": "#/$defs/pod_resources" },
+        "limits": { "$ref": "#/$defs/pod_resources" },
+        "usage": { "$ref": "#/$defs/pod_usage_or_null" },
+        "last_oom": { "$ref": "#/$defs/pod_oom_or_null" },
+        "problem": { "$ref": "#/$defs/pod_problem_or_null" }
+      }
+    },
+    "pod_owner_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["kind", "name", "uid"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string_or_null" },
+        "uid": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "pod_resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu_millis", "memory_bytes"],
+      "properties": {
+        "cpu_millis": { "$ref": "#/$defs/cpu_millis_or_null" },
+        "memory_bytes": { "$ref": "#/$defs/bytes_or_null" }
+      }
+    },
+    "pod_usage_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["cpu_millis", "memory_bytes"],
+      "properties": {
+        "cpu_millis": { "$ref": "#/$defs/cpu_millis_or_null" },
+        "memory_bytes": { "$ref": "#/$defs/bytes_or_null" }
+      }
+    },
+    "pod_oom_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["container", "finished_at"],
+      "properties": {
+        "container": { "$ref": "#/$defs/string" },
+        "finished_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "pod_problem_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "container", "reason", "message", "since", "exit_code", "memory_limit_bytes"],
+      "properties": {
+        "code": { "enum": ["unplaced", "image", "config", "crash_loop", "oom", "stuck_deleting", "not_ready"] },
+        "container": { "$ref": "#/$defs/string_or_null" },
+        "reason": { "$ref": "#/$defs/string_or_null" },
+        "message": { "$ref": "#/$defs/message_or_null" },
+        "since": { "$ref": "#/$defs/time_or_null" },
+        "exit_code": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
+        "memory_limit_bytes": { "$ref": "#/$defs/bytes_or_null" }
+      },
+      "if": { "properties": { "code": { "enum": ["crash_loop", "oom", "stuck_deleting", "not_ready"] } } },
+      "then": {
+        "description": "no text for these: the only one Kubernetes has is the container's termination message",
+        "properties": { "message": { "type": "null" } }
+      }
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uid",
+        "namespace",
+        "name",
+        "phase",
+        "storage_class",
+        "requested_bytes",
+        "node",
+        "usage",
+        "usage_missing"
+      ],
+      "properties": {
+        "uid": { "$ref": "#/$defs/uuid" },
+        "namespace": { "$ref": "#/$defs/string" },
+        "name": { "$ref": "#/$defs/string" },
+        "phase": { "enum": ["Pending", "Bound", "Lost"] },
+        "storage_class": { "$ref": "#/$defs/string_or_null" },
+        "requested_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "node": { "$ref": "#/$defs/string_or_null" },
+        "usage": { "$ref": "#/$defs/volume_usage_or_null" },
+        "usage_missing": { "enum": ["not_mounted", "kubelet_unread", "not_reported", null] }
+      },
+      "if": { "properties": { "usage": { "type": "null" } } },
+      "then": { "properties": { "usage_missing": { "type": "string" } } },
+      "else": { "properties": { "usage_missing": { "type": "null" } } }
+    },
+    "volume_usage_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["used_bytes", "capacity_bytes", "space"],
+      "properties": {
+        "used_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "capacity_bytes": { "$ref": "#/$defs/bytes_or_null" },
+        "space": { "enum": ["node_disk", "own", "shared", null] }
+      }
+    },
+    "warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "name", "reason", "message", "count", "last_at"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/string" },
+        "namespace": { "$ref": "#/$defs/string_or_null" },
+        "name": { "$ref": "#/$defs/string" },
+        "reason": { "$ref": "#/$defs/string" },
+        "message": { "$ref": "#/$defs/message_or_null" },
+        "count": { "$ref": "#/$defs/count_or_null" },
+        "last_at": { "$ref": "#/$defs/time_or_null" }
+      },
+      "if": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "FailedScheduling",
+              "ErrImageNeverPull",
+              "InspectFailed",
+              "FailedMount",
+              "FailedAttachVolume",
+              "FailedMapVolume",
+              "FailedBinding",
+              "ProvisioningFailed"
+            ]
+          }
+        }
+      },
+      "else": {
+        "description": "the text of any other reason stays in the cluster",
+        "properties": { "message": { "type": "null" } }
+      }
+    },
+    "images": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/string" } },
+    "string": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f]" }
+    },
+    "string_or_null": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 255,
+      "not": { "type": "string", "pattern": "[\\u0000-\\u001f\\u007f]" }
+    },
+    "message_or_null": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 300,
+      "not": { "type": "string", "pattern": "[\\u0000-\\u001f\\u007f]" }
+    },
+    "ip_or_null": {
+      "description": "an IPv4 or IPv6 address, without port, prefix or zone",
+      "type": ["string", "null"],
+      "minLength": 2,
+      "maxLength": 45,
+      "not": { "type": "string", "pattern": "[^0-9A-Fa-f.:]" }
+    },
+    "uuid": {
+      "type": "string",
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "digest": { "type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+    "time": {
+      "description": "UTC, whole seconds",
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"
+    },
+    "time_or_null": {
+      "description": "UTC, whole seconds",
+      "type": ["string", "null"],
+      "maxLength": 20,
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"
+    },
+    "boolean_or_null": { "type": ["boolean", "null"] },
+    "count_or_null": { "type": ["integer", "null"], "minimum": 0, "maximum": 2147483647 },
+    "cpu_millis_or_null": { "type": ["integer", "null"], "minimum": 0, "maximum": 2147483647 },
+    "bytes_or_null": { "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 }
+  }
+}
