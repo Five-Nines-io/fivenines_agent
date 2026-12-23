@@ -33,7 +33,7 @@ _OPTIONS_RE = re.compile(r"\boptions:\(.*?(?:(?=\serrcode:\()|\Z)", re.DOTALL)
 # from each label in it, a long one would cost the square of its length.
 _LABELLED = (
     r"(?<![\w.-])(?=[\w.-]*?(?:pass|pwd|secret|token|credential|authorization"
-    r"|(?:api|access|private|client)[_.-]?key))[\w.-]*+"
+    r"|(?:api|access|account|private|client)[_.-]?key))[\w.-]*+"
 )
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
@@ -121,8 +121,11 @@ _TOKEN_RE = re.compile(
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|soat|ffct)-[\w.-]{20,}"
     r"|glagent-(?![\w-]{10}[0-9a-f]{40})[\w-]{50}(?![\w-])"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    # Slack; "xoxo-2026-12-23" is a version.
-    r"|xox[a-np-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"
+    # Slack, the old ones that end with a short run too; "xoxo-2026-12-23" is a
+    # version.
+    r"|xox(?!o-[0-9]{4}-[0-9]{2}-[0-9]{2}-)[a-z]-(?=[0-9])"
+    r"(?:(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}|(?:[0-9]+-){3}[0-9a-fA-F]{10,})"
+    r"[\w.-]*"
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
     # version, with a commit's id behind it or not.
     r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
