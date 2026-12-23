@@ -186,7 +186,9 @@ class ApiClient:
     def get(self, path, params=None, accept=JSON):
         """The JSON object at `path`. ReadError when there is none."""
         left = self.left()
-        if left <= 0:
+        # A wait can end a little before its time: the clock alone would let
+        # another call begin behind the one that is stuck.
+        if left <= 0 or self.abandoned is not None:
             raise ReadError("deadline", "not asked")
         found = None
         try:

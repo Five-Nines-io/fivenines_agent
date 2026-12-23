@@ -15,6 +15,7 @@ from tests import kubernetes_objects as k
 from tests.kubernetes_api import KubernetesApi, certificates, uid
 from tests.kubernetes_objects import NOW, PLANTED, ago
 from tests.kubernetes_stub import errors_in
+from tests.test_cluster_api import trickle
 
 AGENT = {
     "version": "1.24.0",
@@ -409,7 +410,7 @@ def test_a_read_ends_in_time_with_what_it_has(kubernetes, monkeypatch):
     """A slow list costs itself and those after it, never the push."""
     monkeypatch.setattr(reading, "_LAST_WORK", 0.2)
     release = threading.Event()
-    kubernetes.fail("statefulsets", lambda _handler: release.wait(20))
+    kubernetes.fail("statefulsets", trickle(release))
     one_of_each(kubernetes)
     reader = reader_of(kubernetes)
     try:
@@ -417,8 +418,7 @@ def test_a_read_ends_in_time_with_what_it_has(kubernetes, monkeypatch):
         found = read(kubernetes, reader, budget=2.5)
         assert time.monotonic() - start < 6
         assert outcome(found["deployments"]) == ("ok", None)
-        assert found["statefulsets"]["error"] in ("timeout", "deadline")
-        for name in SECTIONS[3:]:
+        for name in SECTIONS[2:]:
             assert outcome(found[name]) == ("error", "deadline")
     finally:
         release.set()

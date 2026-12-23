@@ -223,12 +223,12 @@ def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
             assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
             assert reader.abandoned.is_alive()
             # Windows can wake a little before the time is up.
-            while reader.left() > 0:
-                time.sleep(0.01)
+            reader._deadline += 10
             with pytest.raises(ReadError) as raised:
                 reader.get("/version")
             assert (raised.value.error, raised.value.cause) == ("deadline", "not asked")
             abandoned = reader.abandoned
+        assert len(kubernetes.requests) == 1
     finally:
         released.set()
     abandoned.join(10)
