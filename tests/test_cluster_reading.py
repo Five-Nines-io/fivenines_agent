@@ -429,13 +429,29 @@ def test_no_call_is_made_behind_one_that_is_still_stuck(kubernetes):
     release = threading.Event()
     stuck = threading.Thread(target=release.wait, args=(20,), daemon=True)
     stuck.start()
-    reader._abandoned = stuck
+    reader.left_behind = stuck
     found = read(kubernetes, reader)
     assert {outcome(found[name]) for name in SECTIONS} == {("error", "deadline")}
     assert kubernetes.requests == []
     release.set()
     stuck.join()
     assert outcome(read(kubernetes, reader)["nodes"]) == ("ok", None)
+
+
+def test_a_call_left_behind_is_known_after_a_defect_too(kubernetes, monkeypatch):
+    """Else the next read would make another call behind it."""
+    stuck = object()
+
+    def broken(self):
+        self._api.abandoned = stuck
+        raise RuntimeError
+
+    monkeypatch.setattr(reading._Pass, "run", broken)
+    reader = reader_of(kubernetes)
+    assert reader.left_behind is None
+    with pytest.raises(RuntimeError):
+        read(kubernetes, reader)
+    assert reader.left_behind is stuck
 
 
 # Who owns a pod
@@ -743,21 +759,3 @@ def test_the_newest_warnings_are_kept_and_the_others_lose_their_text(
 
 def test_dates_are_the_clocks():
     assert abs(reading._now() - time.time()) < 5
-
-
-# The pod's own cluster
-
-
-def test_read_is_that_of_the_pods_cluster(kubernetes, monkeypatch):
-    monkeypatch.setattr(reading, "_reader", None)
-    monkeypatch.setattr(reading.ApiServer, "in_cluster", lambda: None)
-    with pytest.raises(RuntimeError):
-        reading.read(time.monotonic() + 30)
-    monkeypatch.setattr(reading.ApiServer, "in_cluster", lambda: kubernetes.server)
-    monkeypatch.setenv("NODE_NAME", "shop-9")
-    found = reading.read(time.monotonic() + 30)
-    assert found["cluster"]["uid"] == uid("cluster")
-    first = reading._reader
-    assert first.own_node == "shop-9"
-    reading.read(time.monotonic() + 30)
-    assert reading._reader is first

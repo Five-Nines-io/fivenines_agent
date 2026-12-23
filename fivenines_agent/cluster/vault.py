@@ -10,6 +10,7 @@ import json
 import os
 import re
 
+from fivenines_agent.cluster.api import read_token
 from fivenines_agent.cluster.door import SECRET, NoAnswer, send
 
 MAX_FILE_BYTES = 4096
@@ -99,8 +100,7 @@ class Vault:
             for key, value in values.items()
         }
         try:
-            # Read each time: Kubernetes renews it.
-            token = read_file(os.path.join(self._account, "token"))
+            token = read_token(os.path.join(self._account, "token"))
         except (OSError, ValueError):
             raise VaultError("Cannot read the service account's token") from None
         try:

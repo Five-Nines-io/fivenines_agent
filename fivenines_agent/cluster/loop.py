@@ -45,6 +45,7 @@ SECTIONS = (
 NODE_FIELDS = ("uid", "name", "ready", "internal_ip", "machine_digest", "boot_digest")
 MAX_NODES = 500
 KUBE_SYSTEM = "the namespace kube-system"
+API_CALL = "A call to the cluster's API"
 
 # The whole reading, and how long past it read() may take to hand it over.
 READING_SECONDS = 45
@@ -134,11 +135,22 @@ def _described(git_version, nodes_total):
 class Loop:
     """`read(deadline)` gives {"cluster": {uid, uid_error, git_version,
     api_cert_not_after, api}} and the sections, before `deadline` on the
-    monotonic clock. `clock` is what the time module is."""
+    monotonic clock. A call that read() gave up on and that still runs is what
+    `left_behind()` gives, a thread or None: read() comes back in time all the
+    same, so nothing else says that it is stuck. `clock` is what the time
+    module is."""
 
-    def __init__(self, settings, read, clock=time, bounded=call_bounded):
+    def __init__(
+        self,
+        settings,
+        read,
+        left_behind=lambda: None,
+        clock=time,
+        bounded=call_bounded,
+    ):
         self.settings = settings
         self._reader = read
+        self._left_behind = left_behind
         self._clock = clock
         self._call_bounded = bounded
         self._vault = Vault(settings)
@@ -272,6 +284,7 @@ class Loop:
             self._fine("secret")
         self._save()
         reading = self._read()
+        self._watch_left_behind()
         if reading is None:
             return started + MINUTE
         self._uid = reading["cluster"]["uid"] or self._uid or self._vault.uid()
@@ -310,6 +323,13 @@ class Loop:
             return None
         self._fine("reading")
         return reading
+
+    def _watch_left_behind(self):
+        """Count what read() left behind among the workers, from now on."""
+        worker = self._left_behind()
+        watched, _since = self._workers.get(API_CALL, (None, None))
+        if worker is not None and worker is not watched:
+            self._workers[API_CALL] = (worker, self._clock.monotonic())
 
     def _agent(self):
         return {

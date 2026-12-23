@@ -421,29 +421,6 @@ def test_an_answer_that_is_not_a_list(kubernetes, body):
     assert raised.value.error == "bad_json"
 
 
-def test_the_server_of_the_cluster_this_pod_runs_in():
-    server = ApiServer.in_cluster(
-        {
-            "KUBERNETES_SERVICE_HOST": "192.0.2.1",
-            "KUBERNETES_SERVICE_PORT": "6443",
-            # Not this one, which stays when somebody changes the two above.
-            "KUBERNETES_SERVICE_PORT_HTTPS": "443",
-            "SERVICE_ACCOUNT_DIR": "/example",
-        }
-    )
-    assert (server.url, server.token_file, server.ca_file) == (
-        "https://192.0.2.1:6443",
-        "/example/token",
-        "/example/ca.crt",
-    )
-    for host, url in (
-        ("2001:db8::1", "https://[2001:db8::1]:443"),
-        ("kubernetes.default.svc", "https://kubernetes.default.svc:443"),
-    ):
-        assert ApiServer.in_cluster({"KUBERNETES_SERVICE_HOST": host}).url == url
-    assert ApiServer.in_cluster({}) is None
-
-
 def test_the_token_never_travels_in_clear():
     with pytest.raises(ValueError):
         ApiServer("http://192.0.2.1", "token", "ca.crt")

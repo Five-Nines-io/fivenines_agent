@@ -1,6 +1,6 @@
 """One whole read of the cluster: the nine sections (contract, section 3).
 
-    reader = Reader(ApiServer.in_cluster(), own_node)
+    reader = Reader.of(settings)
     reader.read(time.monotonic() + 45)
 
 Objects become rows as they come, and a list never holds more than about twice
@@ -21,11 +21,9 @@ from fivenines_agent.cluster.api import (
     defect,
 )
 from fivenines_agent.cluster.fit import fit, is_problem
+from fivenines_agent.cluster.settings import SKIP_VERIFY
 from fivenines_agent.cluster.values import obj
 from fivenines_agent.debug import log
-
-# The one setting that weakens a check, off by default.
-SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
 
 # What is kept of the time given, for the work after the last answer.
 _LAST_WORK = 1
@@ -148,8 +146,28 @@ class Reader:
         self.loops = {}
         # {what: why it was not read}, to say each failure once.
         self._failures = {}
-        # The call the last read gave up on.
-        self._abandoned = None
+        # The call to the API server that a read gave up on, a thread. The loop
+        # judges how long it may last.
+        self.left_behind = None
+
+    @classmethod
+    def of(cls, settings):
+        """The one of the cluster this pod runs in, for its whole life."""
+        if not settings.verify_kubelets:
+            log(
+                f"kubernetes: {SKIP_VERIFY} is on: the certificate of a kubelet is"
+                " not checked, and the agent's token is sent to whatever answers at"
+                " a node's address: with it, one reads what the agent reads and,"
+                " in its namespace, reads and changes the Secret it keeps",
+                "warn",
+            )
+        account = settings.service_account
+        server = ApiServer(
+            settings.kubernetes_url,
+            os.path.join(account, "token"),
+            os.path.join(account, "ca.crt"),
+        )
+        return cls(server, settings.node, settings.verify_kubelets)
 
     def read(self, deadline):
         """{"cluster": ..., and the nine sections by name}, what a push holds
@@ -159,12 +177,14 @@ class Reader:
         Whatever the cluster answers, or does not, is in there; an exception
         is a defect of this program.
         """
-        if self._abandoned is not None and self._abandoned.is_alive():
+        if self.left_behind is not None and self.left_behind.is_alive():
             # No other call behind it.
             deadline = 0
         with ApiClient(self.server, deadline - _LAST_WORK) as api:
-            reading = _Pass(self, api).run()
-            self._abandoned = api.abandoned or self._abandoned
+            try:
+                reading = _Pass(self, api).run()
+            finally:
+                self.left_behind = api.abandoned or self.left_behind
         fit(reading)
         return reading
 
@@ -452,28 +472,3 @@ def _drop_old_texts(groups):
         newest = sorted(groups.values(), key=lambda group: -group[0])
         for group in newest[_TEXTS_KEPT:]:
             group[2] = None
-
-
-_reader = None
-
-
-def read(deadline):
-    """Reader.read() of the cluster this pod runs in. NODE_NAME is the name of
-    its node; KUBELET_INSECURE_SKIP_VERIFY, "true" or anything else, whether to
-    take a kubelet whose certificate cannot be verified."""
-    global _reader
-    if _reader is None:
-        server = ApiServer.in_cluster()
-        if server is None:
-            raise RuntimeError("not in a Kubernetes cluster")
-        verify = os.environ.get(SKIP_VERIFY, "").strip().lower() != "true"
-        if not verify:
-            log(
-                f"kubernetes: {SKIP_VERIFY} is on: the certificate of a kubelet is"
-                " not checked, and the agent's token is sent to whatever answers at"
-                " a node's address: with it, one reads what the agent reads and,"
-                " in its namespace, reads and changes the Secret it keeps",
-                "warn",
-            )
-        _reader = Reader(server, os.environ.get("NODE_NAME"), verify)
-    return _reader.read(deadline)

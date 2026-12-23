@@ -34,7 +34,6 @@ from fivenines_agent import shutdown
 from fivenines_agent.bounded import WorkerTimeout
 from fivenines_agent.cluster import __main__ as entry
 from fivenines_agent.cluster import door, loop, reading, settings, vault
-from fivenines_agent.cluster.api import ApiServer
 from tests import kubernetes_api
 from tests import kubernetes_objects as k
 from tests.kubernetes_stub import KubernetesStub, load
@@ -152,7 +151,8 @@ class World:
         self.alive = tmp_path / "alive"
         account = tmp_path / "account"
         account.mkdir()
-        (account / "token").write_text(TOKEN)
+        self.token = TOKEN
+        (account / "token").write_text(self.token)
         self.settings = settings.Settings(
             url=stub.url,
             tls=None,
@@ -165,6 +165,7 @@ class World:
             namespace="fivenines",
             kubernetes_url=f"http://127.0.0.1:{self.api.server.server_address[1]}",
             service_account=str(account),
+            verify_kubelets=True,
             liveness_file=str(self.alive),
         )
         example = load("examples/push/healthy.json")
@@ -191,9 +192,11 @@ class World:
         monkeypatch.setattr(door, "post", post)
         self.start()
 
-    def start(self, **options):
+    def start(self, read=None, **options):
         """A new process of the agent."""
-        self.loop = loop.Loop(self.settings, self.read, clock=self.clock, **options)
+        self.loop = loop.Loop(
+            self.settings, read or self.read, clock=self.clock, **options
+        )
 
     def read(self, deadline):
         self.reads.append((self.clock.now, deadline))
@@ -249,12 +252,13 @@ def world(tmp_path, monkeypatch, capfd):
         assert advice not in everything
     bodies = "".join(json.dumps(request["body"]) for request in stub.requests)
     # Lists, since pytest takes minutes to explain a `not in` on the bodies.
+    world.credentials.add(world.token)
     encoded = {base64.b64encode(it.encode()).decode() for it in world.credentials}
     for credential in world.credentials | encoded:
         found = [credential in everything, credential in bodies]
         assert (credential, found) == (credential, [False, False])
     for _path, headers in world.api.requests:
-        assert headers["Authorization"] == f"Bearer {TOKEN}"
+        assert headers["Authorization"] == f"Bearer {world.token}"
 
 
 def texts(world, level=None):
@@ -1527,6 +1531,7 @@ SETTINGS = (
     "SECRET_NAME",
     "LIVENESS_FILE",
     "SERVICE_ACCOUNT_DIR",
+    settings.SKIP_VERIFY,
     "KUBERNETES_SERVICE_HOST",
     "KUBERNETES_SERVICE_PORT",
 )
@@ -1564,6 +1569,7 @@ def test_the_settings_by_default(environ, tmp_path, monkeypatch):
         namespace="fivenines",
         kubernetes_url="https://192.0.2.1:443",
         service_account=str(tmp_path),
+        verify_kubelets=True,
         liveness_file="/run/fivenines/alive",
     )
 
@@ -1581,6 +1587,44 @@ def test_the_settings_given(environ):
     assert found.cluster_name == "shop " + "x" * 250
     assert found.chart_version == "1.0.0"
     assert found.kubernetes_url == "https://[2001:db8::1]:6443"
+
+
+@pytest.mark.parametrize(
+    "host, port, url",
+    [
+        ("192.0.2.1", None, "https://192.0.2.1:443"),
+        ("2001:db8::1", "6443", "https://[2001:db8::1]:6443"),
+        ("[2001:db8::1]", None, "https://[2001:db8::1]:443"),
+        ("kubernetes.default.svc", "6443", "https://kubernetes.default.svc:6443"),
+    ],
+)
+def test_the_api_server_of_the_cluster(environ, tmp_path, host, port, url):
+    """The same for what reads the cluster and for what keeps the secret."""
+    environ["KUBERNETES_SERVICE_HOST"] = host
+    # Not this one, which stays when somebody changes the two above.
+    environ["KUBERNETES_SERVICE_PORT_HTTPS"] = "443"
+    if port:
+        environ["KUBERNETES_SERVICE_PORT"] = port
+    found = settings.from_env()
+    assert found.kubernetes_url == url
+    reader = reading.Reader.of(found)
+    assert (reader.server.url, reader.own_node) == (url, "shop-1")
+    assert reader.server.token_file == str(tmp_path / "token")
+    assert reader.server.ca_file == str(tmp_path / "ca.crt")
+
+
+@pytest.mark.parametrize(
+    "value, verify", [(None, True), ("false", True), ("1", True), ("True ", False)]
+)
+def test_the_setting_that_takes_any_kubelet(environ, monkeypatch, value, verify):
+    logged = []
+    monkeypatch.setattr(reading, "log", keep_in(logged))
+    if value is not None:
+        environ[settings.SKIP_VERIFY] = value
+    assert reading.Reader.of(settings.from_env()).verify_kubelets is verify
+    assert [level for level, _ in logged] == ([] if verify else ["warn"])
+    # What that token opens is not only reading.
+    assert all("changes the Secret" in text for _, text in logged)
 
 
 @pytest.mark.parametrize(
@@ -1710,15 +1754,19 @@ def _is_the_cluster(body):
     assert k.PLANTED not in json.dumps(body)
 
 
+@pytest.mark.parametrize("length", [4097, 60_000])
+def test_a_long_token_of_the_service_account(world, length):
+    """What reads the cluster takes it: what keeps the secret does too."""
+    world.token = "t" * length
+    (Path(world.settings.service_account) / "token").write_text(world.token)
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+
+
 def test_what_is_read_enrolls_and_is_pushed(world, cluster):
     """The stub holds each body to its schema, and refuses the others."""
     reader = reading.Reader(cluster.server, "shop-1")
     # The loop's clock is false, and the reading's is not.
-    world.loop = loop.Loop(
-        world.settings,
-        lambda _deadline: reader.read(time.monotonic() + 30),
-        clock=world.clock,
-    )
+    world.start(lambda _deadline: reader.read(time.monotonic() + 30))
     assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
     enrolled = world.last_body("enroll")
     assert enrolled["cluster"]["name"] == "shop-1"
@@ -1726,16 +1774,75 @@ def test_what_is_read_enrolls_and_is_pushed(world, cluster):
     _is_the_cluster(world.last_body())
 
 
-@pytest.mark.parametrize("host", ["192.0.2.1", "2001:db8::1", "example.test"])
-@pytest.mark.parametrize("port", [None, "6443"])
-def test_both_halves_find_the_same_api_server(environ, host, port):
-    environ["KUBERNETES_SERVICE_HOST"] = host
-    environ.pop("KUBERNETES_SERVICE_PORT", None)
-    if port:
-        environ["KUBERNETES_SERVICE_PORT"] = port
-    ours, server = settings.from_env(), ApiServer.in_cluster(environ)
-    assert server.url == ours.kubernetes_url
-    assert server.token_file == f"{ours.service_account}/token"
+def _half_an_answer(over):
+    """An answer whose headers come a byte at a time: no timeout ends it."""
+
+    def answer(handler):
+        handler.close_connection = True
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nX-A: ")
+        while not over.wait(0.02):
+            handler.wfile.write(b"a")
+            handler.wfile.flush()
+
+    return answer
+
+
+def test_a_call_to_the_cluster_that_never_ends(world, cluster, monkeypatch):
+    """The reading comes back in time, each time, with nothing: only the file
+    of the liveness probe has the pod restarted."""
+    monkeypatch.setattr(reading, "_LAST_WORK", 0)
+    over = threading.Event()
+    cluster.fail("nodes", _half_an_answer(over))
+    reader = reading.Reader(cluster.server, "shop-1")
+    seconds = [1]
+    world.hold()
+    world.start(
+        lambda _deadline: reader.read(time.monotonic() + seconds[0]),
+        left_behind=lambda: reader.left_behind,
+    )
+    try:
+        world.run(181)
+        asked = len(cluster.requests)
+        stuck = reader.left_behind
+        assert stuck.is_alive() and world.alive.exists()
+        world.alive.unlink()
+        world.run(61)
+        assert not world.alive.exists()
+        assert sum("API is stuck" in text for text in texts(world)) == 1
+        # Nothing was asked behind it.
+        assert len(cluster.requests) == asked
+        assert world.last_body()["nodes"]["error"] == "deadline"
+    finally:
+        over.set()
+    stuck.join(30)
+    del cluster.answers[reading.PATHS["nodes"]]
+    seconds[0] = 30
+    world.run(61)
+    assert world.alive.exists()
+    _is_the_cluster(world.last_body())
+
+
+def test_a_reading_cut_by_the_loops_own_deadline(world, cluster, monkeypatch):
+    """What it has is pushed, not nine sections that say nothing was read."""
+    monkeypatch.setattr(reading, "_LAST_WORK", 0.2)
+    monkeypatch.setattr(loop, "READING_SECONDS", 3)
+    over = threading.Event()
+    cluster.fail("statefulsets", _half_an_answer(over))
+    world.hold()
+    reader = reading.Reader(cluster.server, "shop-1")
+    try:
+        # The two halves share the clock of the machine.
+        world.loop = loop.Loop(world.settings, reader.read, lambda: reader.left_behind)
+        world.loop._turn(time.monotonic())
+    finally:
+        over.set()
+    body = world.last_body()
+    assert body["cluster"]["uid"] == kubernetes_api.uid("cluster")
+    found = {
+        name: (body[name]["status"], body[name].get("error")) for name in loop.SECTIONS
+    }
+    assert found["nodes"] == found["deployments"] == ("ok", None)
+    assert found["statefulsets"] == ("error", "deadline")
 
 
 # The entry point
@@ -1746,6 +1853,15 @@ def process(monkeypatch):
     """main() without touching this process's signals."""
     handlers = {}
     monkeypatch.setattr(entry.signal, "signal", handlers.__setitem__)
+    # The thread that waits for a signal would outlive the test.
+    monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
+    # None of these is there on Windows.
+    for name, instead in (
+        ("pthread_sigmask", lambda *_: None),
+        ("sigwait", None),
+        ("SIG_BLOCK", 0),
+    ):
+        monkeypatch.setattr(entry.signal, name, instead, raising=False)
     logged = []
     monkeypatch.setattr(entry, "log", keep_in(logged))
     return handlers, logged
@@ -1757,7 +1873,7 @@ def test_a_pod_not_set_up_ends_with_the_reason(process, environ, monkeypatch):
     given = {}
     stdout = types.SimpleNamespace(reconfigure=lambda **options: given.update(options))
     monkeypatch.setattr(sys, "stdout", stdout)
-    assert entry.main(None) == 1
+    assert entry.main() == 1
     assert logged[0][0] == "critical" and "NODE_NAME" in logged[0][1]
     assert handlers[signal.SIGTERM] is handlers[signal.SIGINT] is entry._stop
     assert given == {"line_buffering": True}
@@ -1768,7 +1884,7 @@ def test_a_loop_that_ends_ends_the_process(process, environ, monkeypatch):
         raise RuntimeError(OLD)
 
     monkeypatch.setattr(entry.Loop, "run", run)
-    assert entry.main(None) == 1
+    assert entry.main() == 1
     _handlers, logged = process
     assert "on node shop-1, for " in logged[0][1]
     assert "RuntimeError" in logged[-1][1] and OLD not in logged[-1][1]
@@ -1779,17 +1895,29 @@ def test_a_signal_ends_the_process_at_once(monkeypatch):
     monkeypatch.setattr(entry.os, "_exit", codes.append)
     entry._stop(signal.SIGTERM, None)
     assert codes == [0]
+    awaited = []
+    monkeypatch.setattr(entry.signal, "sigwait", awaited.append, raising=False)
+    entry._stop_on_a_signal()
+    assert codes == [0, 0] and signal.SIGTERM in awaited[0]
 
 
 AGENT = """
-import json, os, sys, time
+import json, os, signal, sys, time, types
 from fivenines_agent.cluster import __main__ as entry
+def deaf(self):
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+    print("reading", flush=True)
+    time.sleep(60)
+if os.environ.get("DEAF"):
+    entry.Loop.run = deaf
 def read(deadline):
     print("reading", flush=True)
     if os.environ.get("BLOCK"):
         time.sleep(60)
     return json.load(open(os.environ["READING"]))
-sys.exit(entry.main(read))
+reader = types.SimpleNamespace(read=read, left_behind=None)
+entry.Reader = types.SimpleNamespace(of=lambda _settings: reader)
+sys.exit(entry.main())
 """
 
 
@@ -1797,7 +1925,7 @@ def _agent(world, tmp_path, url, how=("-c", AGENT), **environ):
     world.hold()
     (Path(world.settings.service_account) / "namespace").write_text("fivenines")
     (tmp_path / "reading.json").write_text(json.dumps(world.reading))
-    return subprocess.Popen(
+    agent = subprocess.Popen(
         [sys.executable, *how],
         cwd=ROOT,
         env={
@@ -1816,6 +1944,11 @@ def _agent(world, tmp_path, url, how=("-c", AGENT), **environ):
         stderr=subprocess.STDOUT,
         text=True,
     )
+    # A line that never comes would hold the test for ever.
+    agent.limit = threading.Timer(60, agent.kill)
+    agent.limit.daemon = True
+    agent.limit.start()
+    return agent
 
 
 def _stopped(agent):
@@ -1825,17 +1958,21 @@ def _stopped(agent):
     try:
         out, _ = agent.communicate(timeout=20)
     finally:
+        agent.limit.cancel()
         agent.kill()
     return agent.returncode, time.monotonic() - begin, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
-def test_sigterm_in_the_middle_of_a_reading(world, tmp_path):
-    agent = _agent(world, tmp_path, world.stub.url, BLOCK="1")
+@pytest.mark.parametrize("how", ["BLOCK", "DEAF"])
+def test_sigterm_in_the_middle_of_a_reading(world, tmp_path, how):
+    """DEAF: the main thread hears no signal while it waits, which is what
+    happens when one comes right before the wait begins."""
+    agent = _agent(world, tmp_path, world.stub.url, **{how: "1"})
     assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
     assert "Kubernetes agent" in agent.stdout.readline()
-    while "reading" not in agent.stdout.readline():
-        assert agent.poll() is None
+    while "reading" not in (line := agent.stdout.readline()):
+        assert line
     code, seconds, out = _stopped(agent)
     assert code == 0 and seconds < 3 and "Traceback" not in out
 
@@ -1897,7 +2034,6 @@ def test_what_python_m_runs(process, monkeypatch):
     monkeypatch.delitem(sys.modules, entry.__name__)
     with pytest.raises(SystemExit, match="1"):
         runpy.run_module("fivenines_agent.cluster", run_name="__main__")
-    assert entry.read is reading.read
 
 
 # The host agent

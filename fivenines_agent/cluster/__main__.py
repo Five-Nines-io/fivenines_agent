@@ -3,13 +3,16 @@
 import os
 import signal
 import sys
+import threading
 
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster.loop import Loop, failure
-from fivenines_agent.cluster.reading import read
+from fivenines_agent.cluster.reading import Reader
 from fivenines_agent.cluster.settings import from_env
 from fivenines_agent.debug import log
 from fivenines_agent.shutdown import exit_now
+
+SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
 def _stop(_signum, _frame):
@@ -21,13 +24,23 @@ def _stop(_signum, _frame):
     os._exit(0)
 
 
-def main(read):
-    """Run until a signal; return 1 when the pod is not set up for it.
+def _stop_on_a_signal():
+    signal.sigwait(SIGNALS)
+    os._exit(0)
 
-    `read` is what reads the cluster: see Loop."""
+
+def main():
+    """Run until a signal; return 1 when the pod is not set up for it."""
     # First: as process 1 of its container, Python ignores SIGTERM until then.
-    for name in (signal.SIGTERM, signal.SIGINT):
+    for name in SIGNALS:
         signal.signal(name, _stop)
+    if hasattr(signal, "sigwait"):  # not on Windows
+        # A handler runs on the main thread alone: a signal that comes right
+        # before one of its waits begins is only seen at the end of that wait,
+        # later than Kubernetes waits for. Every thread started from here on
+        # blocks them too.
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        threading.Thread(target=_stop_on_a_signal, daemon=True).start()
     # A container's stdout is a pipe, which Python writes in blocks.
     sys.stdout.reconfigure(line_buffering=True)
     try:
@@ -37,7 +50,8 @@ def main(read):
         return 1
     log(f"Kubernetes agent {VERSION} on node {settings.node}, for {settings.url}")
     try:
-        Loop(settings, read).run()
+        reader = Reader.of(settings)
+        Loop(settings, reader.read, lambda: reader.left_behind).run()
     except Exception as e:
         log(failure("The Kubernetes agent stopped", e), "error")
     return 1
@@ -45,4 +59,4 @@ def main(read):
 
 if __name__ == "__main__":
     # Not sys.exit(): a worker left behind must not hold the end.
-    exit_now(main(read))
+    exit_now(main())
