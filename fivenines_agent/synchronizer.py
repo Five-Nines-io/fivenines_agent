@@ -884,6 +884,11 @@ class Synchronizer(Thread):
                         hostname,
                         port,
                         timeout=self.config["request_options"]["timeout"],
+                        # Not used (the socket is connected). Without it
+                        # http.client builds a default context, which on
+                        # Windows loads every store whole: one bad entry there
+                        # would fail this connection, already checked.
+                        context=ssl_context,
                     )
                     conn.sock = sock
                     # The connection is cached and reused across requests now.

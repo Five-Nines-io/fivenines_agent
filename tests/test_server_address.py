@@ -12,6 +12,8 @@ import ipaddress
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -62,10 +64,13 @@ from fivenines_agent.synchronizer import Synchronizer
         ("localhost", ("localhost", 80, False)),
         ("localhost:3000", ("localhost", 3000, False)),
         ("http://localhost:3000/", ("localhost", 3000, False)),
-        ("127.0.0.1:3000", ("127.0.0.1", 3000, False)),
-        ("[::1]:3000", ("::1", 3000, False)),
+        ("http://127.0.0.1:3000", ("127.0.0.1", 3000, False)),
+        ("http://[::1]:3000", ("::1", 3000, False)),
         ("https://localhost:8443", ("localhost", 8443, True)),
-        ("https://127.0.0.1", ("127.0.0.1", 443, True)),
+        # Only that name goes without the word http, as before API_URL took
+        # more than a name.
+        ("127.0.0.1:8443", ("127.0.0.1", 8443, True)),
+        ("[::1]", ("::1", 443, True)),
         # Only the exact name is this machine.
         ("localhost.example", ("localhost.example", 443, True)),
         ("localhosted:3000", ("localhosted", 3000, True)),
@@ -93,6 +98,8 @@ def test_an_address_is_read(value, expected):
         ("-mon.corp", "host name that cannot be read"),
         ("a" * 64 + ".corp", "host name that cannot be read"),
         ("\u00fc" * 80, "host name that cannot be read"),
+        # The codec would read it as strasse.example, another name.
+        ("stra\u00dfe.example", "xn-- form"),
         (".".join(["a" * 60] * 4 + ["a" * 12]), "host name that cannot be read"),
         ("a." * 200, "is too long"),
         ("https://mon.corp/api", "must not hold a path"),
@@ -344,6 +351,30 @@ def test_an_unknown_authority_is_refused_and_said(
     assert "name its file in API_CA_FILE" in out
 
 
+def test_the_hint_is_for_a_customer_s_server_alone(monkeypatch):
+    error = ssl.SSLCertVerificationError("unknown")
+    error.verify_code = 20
+    assert server_address.certificate_hint(error) == ""
+    monkeypatch.setenv("API_URL", "mon.corp")
+    assert "API_CA_FILE" in server_address.certificate_hint(error)
+
+
+def test_the_connection_builds_no_context_of_its_own(
+    monkeypatch, authority, tls_server, no_system_store, mon_corp
+):
+    """http.client's default one loads every Windows store whole: a bad entry
+    there would fail a connection that was already checked."""
+    port, hosts = tls_server
+    monkeypatch.setenv("API_URL", f"mon.corp:{port}")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.pem"))
+    with patch(
+        "http.client.ssl._create_default_https_context", side_effect=ssl.SSLError
+    ):
+        conn = _connect()
+    assert _post_works(conn)
+    conn.close()
+
+
 def test_a_certificate_for_another_name_is_refused(
     monkeypatch, capsys, authority, tls_server, no_system_store
 ):
@@ -446,7 +477,7 @@ def test_each_family_keeps_its_first_address(monkeypatch):
     with patch.object(server_address.socket, "getaddrinfo", return_value=answers):
         known, timeout = server_address.known_addresses(parse_address("mon.corp"))
     assert known == {v4: "10.0.0.5", v6: "fd00::1"}
-    assert timeout is None
+    assert timeout == pytest.approx(5, abs=0.5)
 
 
 def test_a_family_without_an_address_is_not_tried(monkeypatch, capsys):
@@ -483,10 +514,22 @@ def test_dns_is_asked_when_the_system_does_not_know(monkeypatch, error):
         ("A",),
         ("AAAA",),
     ]
-    assert all(c.kwargs == {} for c in dns.return_value.resolve.call_args_list)
+    for c in dns.return_value.resolve.call_args_list:
+        assert c.kwargs == {"timeout": pytest.approx(5, abs=0.5)}
 
 
-def test_a_stuck_lookup_is_abandoned_once_and_leaves_dns_less_time(monkeypatch):
+@pytest.mark.parametrize("spent, left", [(4.5, 2.75), (5.0, 2.5)])
+def test_dns_gets_the_time_the_system_left(monkeypatch, spent, left):
+    """A lookup that fails late costs as much as one that never answers."""
+    monkeypatch.setenv("API_URL", "mon.corp")
+    clock = MagicMock(side_effect=[100.0, 100.0 + spent])
+    monkeypatch.setattr(server_address.time, "monotonic", clock)
+    monkeypatch.setattr(server_address, "system_lookup", lambda host: {})
+    known = server_address.known_addresses(parse_address("mon.corp"))
+    assert known == (None, left)
+
+
+def test_a_stuck_lookup_is_abandoned_once(monkeypatch):
     monkeypatch.setenv("API_URL", "mon.corp")
     monkeypatch.setattr(server_address, "SYSTEM_LOOKUP_TIMEOUT", 0.05)
     release = threading.Event()
@@ -507,14 +550,31 @@ def test_a_stuck_lookup_is_abandoned_once_and_leaves_dns_less_time(monkeypatch):
             # The first still runs: no second thread behind it.
             assert _connect() is None
             assert len(calls) == 1
-            timeouts = [c.kwargs for c in dns.return_value.resolve.call_args_list]
-            assert timeouts == [{"timeout": 2.5}] * 4
+            assert dns.return_value.resolve.call_count == 4
             release.set()
-            server_address._stalled_lookup.join(5)
+            for worker in server_address._stalled_lookups:
+                worker.join(5)
             assert _connect() is None
             assert len(calls) == 2
     finally:
         release.set()
+
+
+def test_two_threads_never_forget_a_stuck_lookup(monkeypatch):
+    """Two that connect together may each start one; the one that ends must
+    not hide the one that does not."""
+    stuck, ended = threading.Event(), MagicMock()
+    ended.is_alive.return_value = False
+    worker = threading.Thread(target=stuck.wait, args=(10,), daemon=True)
+    worker.start()
+    monkeypatch.setattr(server_address, "_stalled_lookups", [worker, ended])
+    try:
+        with patch.object(server_address.socket, "getaddrinfo") as lookup:
+            assert server_address.system_lookup("mon.corp") == {}
+            lookup.assert_not_called()
+            assert server_address._stalled_lookups == [worker]
+    finally:
+        stuck.set()
 
 
 # --- API_CA_FILE --------------------------------------------------------------
@@ -525,8 +585,9 @@ def _context():
 
 
 def test_every_certificate_of_the_file_is_trusted(authority, tmp_path):
-    """Two of them, Windows line ends, and text around, as openssl prints."""
+    """Two of them, Windows line ends, and what else a bundle can hold."""
     both = (authority / "ca.pem").read_bytes() + b"\nsubject=caf\xc3\xa9\n"
+    both += b"-----BEGIN X509 CRL-----\nMIIB\n-----END X509 CRL-----\n---------\n"
     both += (authority / "other.pem").read_bytes()
     path = tmp_path / "both.pem"
     path.write_bytes(both.replace(b"\n", b"\r\n"))
@@ -545,6 +606,8 @@ def test_a_file_that_is_not_one_is_refused(monkeypatch, authority, tmp_path):
         "text": (b"hello\n", "is not a certificate file"),
         "utf16": (good.decode().encode("utf-16"), "is not a certificate file"),
         "cut": (good + good[: len(good) // 2], "is cut or damaged"),
+        "cut_first_line": (good + b"-----BEGIN CERTIFIC", "is cut or damaged"),
+        "no_dash": (good + good[1:], "is cut or damaged"),
         "damaged": (damaged, "is not a certificate file"),
         "cut_der": (der[:-10], "is not a certificate file"),
     }
@@ -576,6 +639,7 @@ def test_a_fifo_is_refused_without_waiting(tmp_path):
 def test_a_bad_file_never_makes_a_context(monkeypatch, tmp_path):
     """A file that went bad after the start: no connection, never one checked
     by the lists that are left."""
+    monkeypatch.setenv("API_URL", "mon.corp")
     monkeypatch.setenv("API_CA_FILE", str(tmp_path / "gone.pem"))
     with pytest.raises(SettingError):
         _connect()
@@ -658,6 +722,7 @@ def test_the_agent_does_not_start_on_a_bad_setting(
     monkeypatch, capsys, agent_class, name, value
 ):
     value = os.path.abspath(value) if name == "API_CA_FILE" else value
+    monkeypatch.setenv("API_URL", "mon.corp")
     monkeypatch.setenv(name, value)
     monkeypatch.setattr("sys.argv", ["fivenines-agent"])
     with pytest.raises(SystemExit) as exit_info:
@@ -698,33 +763,110 @@ def test_only_a_customer_s_agent_writes_each_line_at_once(
     assert out.reconfigure.call_args_list == expected
 
 
+def test_without_a_server_of_its_own_an_agent_ignores_the_file(
+    monkeypatch, capsys, tmp_path, agent_class
+):
+    """fivenines.io's agents ran whatever these said before: they still do,
+    and trust no more than they did."""
+    monkeypatch.setenv("API_CA_FILE", str(tmp_path / "gone.pem"))
+    monkeypatch.setattr("sys.argv", ["fivenines-agent"])
+    main_module.start()
+    agent_class.return_value.run.assert_called_once_with()
+    assert "[WARN]" in capsys.readouterr().out
+    context = MagicMock()
+    server_address.add_authorities(context)
+    assert context.mock_calls == []
+
+    monkeypatch.delenv("API_CA_FILE")
+    path = tmp_path / ".env"
+    path.write_text("API_CA_FILE: /x\n")
+    check_settings(str(path))
+
+
 def test_an_empty_ca_file_is_an_unset_one(monkeypatch):
     monkeypatch.setenv("API_CA_FILE", " ")
     assert server_address.ca_file() is None
 
 
-def test_a_byte_order_mark_does_not_hide_the_address(tmp_path):
-    """Windows PowerShell 5.1's `-Encoding UTF8` starts the file with one; the
-    agent would report to fivenines.io with the customer's token."""
-    import subprocess
-    import sys
-
-    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_URL=mon.corp\r\n")
-    env = {k: v for k, v in os.environ.items() if k not in ("API_URL", "DRY_RUN")}
-    result = subprocess.run(
+def _start_with_env_file(tmp_path, content):
+    """What start() of a new process does with this `.env`: a stub Agent says
+    which server it would report to."""
+    (tmp_path / ".env").write_bytes(content)
+    env = {k: v for k, v in os.environ.items() if k != "DRY_RUN"}
+    return subprocess.run(
         [
             sys.executable,
             "-c",
-            "import fivenines_agent.agent\n"
+            "import sys\n"
+            "import fivenines_agent.agent as agent\n"
             "from fivenines_agent.env import api_url\n"
-            "print(api_url())",
+            "class Agent:\n"
+            "    def run(self):\n"
+            "        print('server', api_url())\n"
+            "agent.Agent = Agent\n"
+            "from fivenines_agent.__main__ import start\n"
+            "sys.argv = ['fivenines_agent']\n"
+            "start()\n",
         ],
         env={**env, "CONFIG_DIR": str(tmp_path)},
         capture_output=True,
         text=True,
         timeout=60,
     )
-    assert result.stdout.strip() == "mon.corp", result.stderr
+
+
+@pytest.mark.parametrize(
+    "content, server",
+    [
+        (b"API_URL=mon.corp\n", "mon.corp"),
+        (b"export API_URL = 'mon.corp:8443' # ours\n", "mon.corp:8443"),
+        # Windows PowerShell 5.1's `-Encoding UTF8` starts the file with a byte
+        # order mark, which hides the name of the first line.
+        (b"\xef\xbb\xbfAPI_URL=mon.corp\r\n", "mon.corp"),
+        # Nobody asked for another server: fivenines.io's, whatever else is
+        # wrong with the file.
+        (b"# API_URL: mon.corp\nLOG_LEVEL: x\n", "api.fivenines.io"),
+    ],
+)
+def test_the_env_file_names_the_server(tmp_path, content, server):
+    result = _start_with_env_file(tmp_path, content)
+    assert result.stdout.splitlines()[-1] == f"server {server}", result.stderr
+    server_address.read_env_file(tmp_path / ".env")
+    assert server_address.api_url() == server
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b'API_URL="hunter2',
+        b"API_URL: hunter2",
+        b"API_URL",
+        b"API_URL=a\nAPI_CA_FILE: /x",
+    ],
+)
+def test_a_line_of_the_env_file_that_cannot_be_read_stops_the_agent(tmp_path, line):
+    """python-dotenv skips such a line: the agent would report to fivenines.io
+    with the customer's token."""
+    result = _start_with_env_file(tmp_path, b"LOG_LEVEL=info\n" + line + b"\n")
+    assert result.returncode == 1
+    (said,) = result.stdout.splitlines()
+    assert said.startswith("[CRITICAL]") and "without a value" in said
+    assert "hunter2" not in said
+    with pytest.raises(SettingError, match="without a value"):
+        check_settings(str(tmp_path / ".env"))
+
+
+def test_the_environment_wins_over_the_env_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("API_URL", "mon.corp")
+    path = tmp_path / ".env"
+    path.write_text("API_URL: other.corp\n")
+    check_settings(str(path))
+    assert os.environ["API_URL"] == "mon.corp"
+
+
+def test_without_an_env_file_there_is_nothing_to_read(tmp_path):
+    check_settings(str(tmp_path / ".env"))
+    assert "API_URL" not in os.environ
 
 
 @pytest.mark.parametrize(

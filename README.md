@@ -731,8 +731,8 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
 - `API_URL` is a host name, `host:port` or `https://host:port`; the host can be
   an IP address (`[2001:db8::5]:8443` for IPv6 with a port). A name is looked up
   the way the system does it, `/etc/hosts` included, then through DNS. Plain
-  `http://` is accepted for this machine only (`localhost`, `127.0.0.1`), since
-  every request carries the host's token.
+  `http://` is accepted for this machine only (`http://127.0.0.1:3000`;
+  `localhost` alone means it too), since every request carries the host's token.
 - `API_CA_FILE` is needed only when the server's certificate comes from an
   authority of your own that the system does not know yet: the absolute path of
   that authority's root certificate (PEM, one or more, or DER), readable by the
@@ -740,6 +740,11 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   list (the machine's Root and Intermediate stores on Windows), the public list
   it ships with, and this file.
 - The certificate is always checked; there is no setting to turn that off.
+- On a new machine, write the two lines before you install the agent: the
+  installers start it, and until it reads `API_URL` it reports to fivenines.io
+  with the token you gave it. The same goes for a
+  [move between the two kinds of installation](#switching-between-user-level-and-system-installation),
+  which leaves `.env` behind: write it in the new place first.
 
 Restart the agent after a change of either line, of the file, or of the system's
 list. With a value it cannot use, the agent sends nothing, writes one line that

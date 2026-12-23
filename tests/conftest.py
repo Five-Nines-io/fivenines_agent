@@ -56,7 +56,7 @@ def _reset_process_caches():
     synchronizer_module._ssl_context = None
     ip_module._ssl_context = None
     dns_resolver_module._resolver = None
-    server_address_module._stalled_lookup = None
+    server_address_module._stalled_lookups.clear()
     docker_module.invalidate_docker_client()
     # qemu's process-global state: the log-once register and the
     # LIBVIRT_AUTOSTART QEMUCollector writes into the real environment, and the
@@ -136,8 +136,10 @@ def _default_run_mode(monkeypatch):
     monkeypatch.delenv("LOG_LEVEL", raising=False)
     monkeypatch.delenv("APT_REPOSITORY_CHECKS", raising=False)
     # fivenines.io's agent, whatever the shell or a .env names.
-    monkeypatch.delenv("API_URL", raising=False)
-    monkeypatch.delenv("API_CA_FILE", raising=False)
+    # Set first, so that what a test's own .env puts there is taken back too.
+    for name in ("API_URL", "API_CA_FILE"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setattr(cli, "_args", None)
 
 

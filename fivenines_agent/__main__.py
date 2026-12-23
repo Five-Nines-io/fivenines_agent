@@ -1,4 +1,5 @@
 import importlib
+import os
 import signal
 import sys
 import traceback
@@ -89,6 +90,7 @@ def start():
         )
         return
 
+    from fivenines_agent.agent import CONFIG_DIR
     from fivenines_agent.debug import log
     from fivenines_agent.env import dry_run
     from fivenines_agent.server_address import (
@@ -97,22 +99,23 @@ def start():
         custom_server,
     )
 
-    if custom_server() and hasattr(sys.stdout, "reconfigure"):
-        # The frozen binary ignores the unit's PYTHONUNBUFFERED (PyInstaller
-        # runs Python isolated), so a log line waits for 8 KB of them: the
-        # reason a customer's own server is not reached must show at once.
-        sys.stdout.reconfigure(line_buffering=True)
-
     # Before anything is sent: an agent told to report to a customer's own
     # server never starts with an address or a certificate file it cannot
     # use. Its supervisor starts it again, so it recovers once that is fixed.
     # After --check-imports returned: the setting is not the release's fault.
     try:
-        check_settings()
+        # The `.env` agent.py loaded, whatever CONFIG_DIR it set.
+        check_settings(os.path.join(CONFIG_DIR, ".env"))
     except SettingError as e:
         log(str(e), "critical")
         if not dry_run():
             sys.exit(1)
+
+    if custom_server() and hasattr(sys.stdout, "reconfigure"):
+        # The frozen binary ignores the unit's PYTHONUNBUFFERED (PyInstaller
+        # runs Python isolated), so a log line waits for 8 KB of them: the
+        # reason a customer's own server is not reached must show at once.
+        sys.stdout.reconfigure(line_buffering=True)
 
     if not dry_run():
         # One agent per installation (I6 of the auto-update design): taken
@@ -122,7 +125,6 @@ def start():
         # service must not fail). Kept in a module global for the process's
         # life: closing the descriptor would release it.
         global _agent_lock
-        from fivenines_agent.agent import CONFIG_DIR
         from fivenines_agent.agent_update import LOCK_WAIT, acquire_agent_lock
 
         # The directory the agent's other state files use (agent.py read it

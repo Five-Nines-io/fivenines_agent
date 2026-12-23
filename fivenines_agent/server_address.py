@@ -14,11 +14,12 @@ A value that cannot be used is a SettingError, whose message says what to
 write. __main__.start() checks both before the agent sends anything: a bad
 address never falls back to fivenines.io, which would hand it the customer's
 token, and a bad file never falls back to a connection checked by less than
-what was asked for.
+what was asked for. The same goes for a line of `.env` that names one of them
+and that python-dotenv skipped (`API_URL: mon.corp`).
 
 Without API_URL the agent talks to fivenines.io, found through DNS and
-checked against the bundled certifi list, plus API_CA_FILE should it be set:
-with neither, none of the rest runs.
+checked against the bundled certifi list alone: API_CA_FILE is then ignored,
+with a warning, and none of the rest runs.
 """
 
 import ipaddress
@@ -27,7 +28,11 @@ import re
 import socket
 import ssl
 import stat
+import threading
+import time
 from typing import NamedTuple
+
+from dotenv.parser import parse_stream
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log
@@ -101,7 +106,12 @@ def _check_name(value, host):
     host = host.removesuffix(".")
     if not host.isascii():
         try:
-            host = host.encode("idna").decode("ascii")
+            encoded = host.encode("idna")
+            # This codec (IDNA 2003) turns a few letters into others: the
+            # German sharp s into `ss`, which can be somebody else's name.
+            if encoded.decode("idna") != host.lower():
+                _refuse(value, "needs its host name in its xn-- form")
+            host = encoded.decode("ascii")
         except UnicodeError:
             _refuse(value, "has a host name that cannot be read")
     labels = host.split(".")
@@ -144,9 +154,8 @@ def parse_address(value):
         loopback = address.is_loopback
     if scheme == "http" and not loopback:
         _refuse(value, "asks for plain http, allowed for this machine only")
-    # Without a scheme, this machine means plain http: `localhost` always did,
-    # and no public authority certifies a loopback address.
-    tls = scheme == "https" or not loopback
+    # Without a scheme only the name `localhost` means plain http, as before.
+    tls = scheme == "https" or (scheme is None and host.lower() != "localhost")
     port = 443 if tls else 80
     if port_text is not None:
         if not _PORT.fullmatch(port_text) or not 1 <= int(port_text) <= 65535:
@@ -180,11 +189,11 @@ WINDOWS_STORES = ("ROOT", "CA")
 # A larger API_CA_FILE is not one (the whole public list is 300 KB).
 CA_FILE_MAX_BYTES = 4 * 1024 * 1024
 
-_PEM_BEGIN = b"-----BEGIN CERTIFICATE-----"
 _PEM_BLOCK = re.compile(
     rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----"
 )
-
+# The first or last line of something else in the file (a key, a CRL).
+_PEM_OTHER = re.compile(rb"-----(BEGIN|END) (?!.*CERTIFICATE)[A-Z0-9 ]+-----")
 
 # X509_V_ERR_*: a self-signed certificate (alone, in the chain), an issuer
 # that is not known (18 to 21).
@@ -216,12 +225,24 @@ def _read_ca_file(path):
     return data
 
 
+def _damaged(rest):
+    """True when *rest*, a certificate file without its whole certificates,
+    still has a line that begins or ends one, or a piece of such a line."""
+    lines = [line.strip() for line in rest.splitlines()]
+    return any(
+        line.startswith(b"-----")
+        and line.strip(b"-")
+        and not _PEM_OTHER.fullmatch(line)
+        for line in lines
+    )
+
+
 def add_ca_file(context, path):
     """Trust the certificates of *path* too. SettingError unless every one of
     them could be loaded: a file cut short is refused, not half used."""
     data = _read_ca_file(path)
     blocks = _PEM_BLOCK.findall(data)
-    if len(blocks) != data.count(_PEM_BEGIN):
+    if _damaged(_PEM_BLOCK.sub(b"", data)):
         raise SettingError(
             f"API_CA_FILE '{log_safe(path)}' has a certificate that is cut or damaged"
         )
@@ -270,11 +291,12 @@ def add_system_store(context):
 
 
 def add_authorities(context):
-    """Add to *context*, which trusts the bundled list, the system's list when
-    API_URL names another server, and API_CA_FILE. Only ever adds a trusted
+    """Add to *context*, which trusts the bundled list, the system's list and
+    API_CA_FILE, when API_URL names another server. Only ever adds a trusted
     certificate: how the server is checked never changes."""
-    if custom_server():
-        add_system_store(context)
+    if not custom_server():
+        return
+    add_system_store(context)
     path = ca_file()
     if path is not None:
         add_ca_file(context, path)
@@ -282,9 +304,12 @@ def add_authorities(context):
 
 def certificate_hint(error):
     """What to add to the log line of *error* when the server's certificate
-    comes from an authority this agent does not know, else an empty string."""
-    if isinstance(error, ssl.SSLCertVerificationError) and (
-        error.verify_code in _UNKNOWN_AUTHORITY
+    comes from an authority this agent does not know, else an empty string.
+    For a customer's own server: fivenines.io's is not theirs to add."""
+    if (
+        custom_server()
+        and isinstance(error, ssl.SSLCertVerificationError)
+        and error.verify_code in _UNKNOWN_AUTHORITY
     ):
         return (
             " (add your certificate authority to this system's list, or name "
@@ -295,19 +320,21 @@ def certificate_hint(error):
 
 # --- Its address --------------------------------------------------------------
 
-# How long one lookup by the system resolver may take. Past it, DNS gets what
-# is left of the 10 s it takes at most without this lookup (5 s a family), so
-# a send's ladder keeps its bound.
+# How long one lookup by the system resolver may take, and all of a name's
+# lookups: DNS gets what the system's left of the 10 s it takes at most alone
+# (5 s a family), so a send's ladder keeps its bound.
 SYSTEM_LOOKUP_TIMEOUT = 5.0
-DNS_TIMEOUT_AFTER_STALL = 2.5
+RESOLUTION_BUDGET = 10.0
 
-# The lookup abandoned at its deadline: no other starts while it runs.
-_stalled_lookup = None
+# The lookups abandoned at their deadline: no other starts while one runs, so
+# there are never more of them than threads that connected at the same time.
+_lookup_lock = threading.Lock()
+_stalled_lookups: list = []
 
 
 def system_lookup(host):
-    """({family: address}, stalled): the first address of each family the
-    system resolver gives *host*, and whether it gave no answer in time.
+    """{family: address}, the first address of each family the system resolver
+    gives *host*; empty when it gives none, or none in time.
 
     It reads /etc/hosts, which dnspython does not, and comes first for that
     reason: on a closed network with no DNS server, asking DNS first would
@@ -316,10 +343,10 @@ def system_lookup(host):
     before 2.26 (CentOS 7) never reads resolv.conf again, so an agent started
     before the network would otherwise never find a name.
     """
-    global _stalled_lookup
-    if _stalled_lookup is not None and _stalled_lookup.is_alive():
-        return {}, True
-    _stalled_lookup = None
+    with _lookup_lock:
+        _stalled_lookups[:] = [w for w in _stalled_lookups if w.is_alive()]
+        if _stalled_lookups:
+            return {}
     addresses: dict = {}
     try:
         answers = call_bounded(
@@ -328,16 +355,17 @@ def system_lookup(host):
             name="server-lookup",
         )
     except WorkerTimeout as e:
-        _stalled_lookup = e.worker
+        with _lookup_lock:
+            _stalled_lookups.append(e.worker)
         log(f"The system resolver gave no answer for {host} in time", "debug")
-        return {}, True
+        return {}
     except (OSError, RuntimeError, UnicodeError) as e:
         # RuntimeError: no thread could start.
         log(f"The system resolver does not know {host}: {e}", "debug")
-        return {}, False
+        return {}
     for family, _, _, _, sockaddr in answers:
         addresses.setdefault(family, sockaddr[0])
-    return addresses, False
+    return addresses
 
 
 def known_addresses(server):
@@ -349,16 +377,60 @@ def known_addresses(server):
         return {family: server.host}, None
     if not custom_server():
         return None, None
-    addresses, stalled = system_lookup(server.host)
-    return addresses or None, DNS_TIMEOUT_AFTER_STALL if stalled else None
+    started = time.monotonic()
+    addresses = system_lookup(server.host)
+    left = RESOLUTION_BUDGET - (time.monotonic() - started)
+    return addresses or None, left / 2
 
 
-def check_settings():
-    """Raise SettingError when API_URL or API_CA_FILE cannot be used; say
-    where the agent reports when API_URL is set."""
-    if custom_server():
-        server = parse_address(api_url())
-        log(f"Reporting to {server} (API_URL)", "info")
+# --- At start -----------------------------------------------------------------
+
+_ENV_LINE = re.compile(r"\s*(?:export\s+)?['\"]?(API_URL|API_CA_FILE)\b")
+
+
+def read_env_file(path):
+    """Take from `.env` what load_dotenv() left out of the two settings: the
+    name of its first line hides behind the byte order mark Windows PowerShell
+    5.1 writes. SettingError for a line that names one and gives no value (for
+    API_CA_FILE, only beside an API_URL): the agent would report to
+    fivenines.io with the customer's token."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            lines = list(parse_stream(f))
+    except (OSError, UnicodeError):
+        return  # load_dotenv() read it, or found none
+    set_before = set(os.environ)
+    unread = []
+    for line in lines:
+        # What is around the name is not shown: it can be a password.
+        named = _ENV_LINE.match(line.original.string)
+        if named is None or named.group(1) in set_before:
+            continue
+        if line.error or line.value is None:
+            unread.append(named.group(1))
+        else:
+            os.environ[named.group(1)] = line.value
+    if "API_URL" in unread or (unread and custom_server()):
+        raise SettingError(
+            f"{log_safe(path)} names {unread[0]} without a value the "
+            f"agent can read; write {unread[0]}=value"
+        )
+
+
+def check_settings(env_path=None):
+    """Raise SettingError when API_URL or API_CA_FILE cannot be used (read
+    *env_path*, the agent's `.env`, first); say where the agent reports when
+    API_URL is set."""
+    if env_path is not None:
+        read_env_file(env_path)
     path = ca_file()
+    if not custom_server():
+        if path is not None:
+            log(
+                "API_CA_FILE is ignored: it goes with API_URL, which is not set", "warn"
+            )
+        return
+    server = parse_address(api_url())
+    log(f"Reporting to {server} (API_URL)", "info")
     if path is not None:
         add_ca_file(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), path)

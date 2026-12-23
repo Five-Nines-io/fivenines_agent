@@ -308,15 +308,20 @@ fi
 # The dry run never contacts the API, so it resolves no name and makes no TLS
 # handshake. On CentOS 7 (glibc 2.17, the floor) run the binary for real for
 # a moment against ip.fivenines.io with a dummy TOKEN in a config directory of
-# its own: the startup config fetch resolves the name with the bundled
-# dnspython, connects, and runs the TLS handshake with the bundled OpenSSL,
-# verifying the certificate against the bundled certifi. ip.fivenines.io
-# answers every path, so the fetch then reads a status. Required, in order:
+# its own: the startup config fetch resolves the name, connects, and runs the
+# TLS handshake with the bundled OpenSSL. ip.fivenines.io answers every path,
+# so the fetch then reads a status. Required, in order:
 #   Trying A (...) / Trying AAAA (...)     the name resolved
 #   Connected via A (...) / AAAA (...)     logged only once wrap_socket (the
 #                                          handshake) returned
 #   Sync time: ... ms                      logged only on a status 200
 #   or "failed: HTTP <code>"               any other status
+# With API_URL set the agent asks the system's resolver first and trusts the
+# image's certificate list too, as for a customer's own server (Test 3c), so
+# this run alone would pass with a dnspython or a certifi that does not work
+# in the binary. Every fivenines.io agent has only those two, and so has the
+# ipv4 collector whatever API_URL says: a run against the mock API of Test 3,
+# which asks for that collector, must therefore also report an address.
 # One retry, so a network blip does not fail a release.
 echo ""
 echo "=== Test 3b: TLS handshake ==="
@@ -332,6 +337,18 @@ tls_handshake_lines() {
     step == 2 && (/\] Sync time: / || /failed: HTTP [0-9][0-9][0-9]/) { print; step = 3; exit }
     END { exit step == 3 ? 0 : 1 }
   ' "$1"
+}
+
+# TERM, then KILL after 15 s.
+stop_tls_agent() {
+  kill -TERM "$tls_pid" 2> /dev/null || true
+  tls_waited=0
+  while kill -0 "$tls_pid" 2> /dev/null && [ "$tls_waited" -lt 15 ]; do
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  kill -KILL "$tls_pid" 2> /dev/null || true
+  wait "$tls_pid" 2> /dev/null || true
 }
 
 # One attempt: start the agent, wait up to 40 s for the three lines, then
@@ -354,14 +371,7 @@ tls_handshake_attempt() {
     sleep 1
     tls_waited=$((tls_waited + 1))
   done
-  kill -TERM "$tls_pid" 2> /dev/null || true
-  tls_waited=0
-  while kill -0 "$tls_pid" 2> /dev/null && [ "$tls_waited" -lt 15 ]; do
-    sleep 1
-    tls_waited=$((tls_waited + 1))
-  done
-  kill -KILL "$tls_pid" 2> /dev/null || true
-  wait "$tls_pid" 2> /dev/null || true
+  stop_tls_agent
   # Never show the token, whatever a line holds.
   if [ "$tls_found" -eq 0 ]; then
     echo "--- lines found ---"
@@ -375,16 +385,53 @@ tls_handshake_attempt() {
   return "$tls_found"
 }
 
+# One real run against the mock API of Test 3, whose config asks for the
+# host's address: at debug level the payload logged holds it.
+bundled_lookup_attempt() {
+  tls_dir=$(mktemp -d) || return 1
+  printf '%s' "$TLS_TOKEN" > "$tls_dir/TOKEN"
+  chmod 600 "$tls_dir/TOKEN"
+  python3 "${SCRIPTS_DIR}/ci/mock_api_server.py" "$MOCK_API_PORT" > /dev/null 2>&1 &
+  lookup_mock=$!
+  sleep 1
+  env CONFIG_DIR="$tls_dir" API_URL="localhost:${MOCK_API_PORT}" LOG_LEVEL=debug \
+    "$AGENT_EXECUTABLE" > "$tls_dir/agent.log" 2>&1 < /dev/null &
+  tls_pid=$!
+  tls_found=1
+  tls_waited=0
+  while [ "$tls_waited" -lt 40 ]; do
+    if grep -qE '"ipv4": "[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"' "$tls_dir/agent.log"; then
+      tls_found=0
+      break
+    fi
+    kill -0 "$tls_pid" 2> /dev/null || break
+    sleep 1
+    tls_waited=$((tls_waited + 1))
+  done
+  stop_tls_agent
+  kill "$lookup_mock" 2> /dev/null || true
+  wait "$lookup_mock" 2> /dev/null || true
+  if [ "$tls_found" -eq 0 ]; then
+    echo "bundled dnspython and certifi: ip.fivenines.io answered"
+  else
+    echo "--- agent log (info and above) ---"
+    grep -E '^\[(INFO|WARN|ERROR|CRITICAL)\]' "$tls_dir/agent.log" |
+      sed "s/$TLS_TOKEN/[TOKEN]/g" | head -n 60
+  fi
+  rm -rf "$tls_dir"
+  return "$tls_found"
+}
+
 if grep -q '^CentOS Linux release 7\.' /etc/centos-release 2> /dev/null; then
-  if tls_handshake_attempt; then
+  if tls_handshake_attempt && bundled_lookup_attempt; then
     record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io"
   else
     echo "First attempt failed, retrying in 10 s"
     sleep 10
-    if tls_handshake_attempt; then
+    if tls_handshake_attempt && bundled_lookup_attempt; then
       record_result "tls-handshake" "PASS" "resolved, handshake and HTTP status with ip.fivenines.io (second attempt)"
     else
-      record_result "tls-handshake" "FAIL" "no handshake with ip.fivenines.io after two attempts"
+      record_result "tls-handshake" "FAIL" "no handshake with ip.fivenines.io, or none with the bundled lookup and list, after two attempts"
     fi
   fi
 else
