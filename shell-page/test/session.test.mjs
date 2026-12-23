@@ -47,7 +47,11 @@ globalThis.WebSocket = class extends EventTarget {
     machine.alive()
   }
 
-  close(code) { this.readyState = this.theirs.readyState = 3; setImmediate(() => this.theirs.emit('close', code)) }
+  // As a real one: what was sent before still arrives.
+  close(code) {
+    this.readyState = 3
+    setImmediate(() => { this.theirs.readyState = 3; this.theirs.emit('close', code) })
+  }
 }
 
 const later = (seconds) => { Date.now = () => day() + seconds * 1000 }
