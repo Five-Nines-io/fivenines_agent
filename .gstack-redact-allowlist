@@ -38,3 +38,8 @@ postgres://token:pw@host1,host2
 -----BEGIN RSA PRIVATE KEY-----
 -----BEGIN PRIVATE KEY-----
 postgres://user:{s}@db
+# made-up addresses proving that a password never reaches a log
+# (tests/test_kubernetes_loop.py; allowed by the maintainer on 2026-12-23;
+# the hook's match runs to the next space or slash)
+http://user:{OTHER}@127.0.0.1:{port}")
+https://user:planted@example.test",
