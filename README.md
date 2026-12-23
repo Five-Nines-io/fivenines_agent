@@ -2766,14 +2766,15 @@ checks with the agent's configuration, and the agent sends each result with its
 metrics. It takes a server that sends this list; without one, the agent checks
 nothing.
 
-- A ping is three packets, at most a second apart, IPv4 or IPv6. One reply is
+- A ping is three packets, about a second apart at most, IPv4 or IPv6. One reply is
   enough for the check to pass; the lost packets are reported as a figure.
 - A TCP check opens a connection and closes it at once. Nothing is sent on it.
 - At most 25 checks and 10 name lookups run at once, on threads of their own. A
   slow target never holds the agent's metrics back by more than 10 seconds.
-- Only a host name or an IP address is accepted. `0.0.0.0`, `::`, multicast and
-  broadcast addresses are refused, also when a name resolves to one, and so are
-  link-local IPv6 addresses (`fe80::`), which need an interface name.
+- Only a host name or an IP address is accepted. `0.0.0.0`, `::`,
+  `255.255.255.255` and multicast addresses are refused, also when a name
+  resolves to one, and so are link-local IPv6 addresses (`fe80::`), which need an
+  interface name, and IPv4 addresses written as IPv6 ones (`::ffff:10.0.0.1`).
 - After the agent lost its own connection to the server, the checks started
   before that connection came back are thrown away: they say that the agent was
   cut off, not that the targets were down.
