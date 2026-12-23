@@ -58,6 +58,8 @@ _ASSIGNED_RE = re.compile(
 _OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
 _MARK_RE = re.compile(r"""\\*["']""")
 _UNTIL_BLANK_RE = re.compile(r"\S*")
+# After what was taken for a value, and was the key of one.
+_THEN_RE = re.compile(r"\s*:\s*(?=\\*\")")
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
 _WORD_RE = re.compile(r"[^\s\"]+")
@@ -95,8 +97,10 @@ _TOKEN_RE = re.compile(
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    # Slack; "xapp-controller" names an image, and "xapp-2026-12-23" a version.
-    r"|(?:xox[a-z]|xapp)-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"
+    # Slack; "xapp-controller" names an image, and "xapp-2026-12-23" a version,
+    # with a commit's id behind it or not.
+    r"|(?:xox[a-z]|xapp)-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}"
+    r"(?![0-9a-f]{40}(?![0-9A-Za-z]))[0-9A-Za-z]{20,}[\w.-]*"
     r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
     r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
@@ -199,6 +203,10 @@ def _without_assigned(text):
         own = _OPENING_RE.match(text, start)
         if own and (around is None or around[0] == own[0]):
             at = _closing(own[0], text, own.end())[1]
+            while then := _THEN_RE.match(text, at):
+                kept += [then[0], _REDACTED]
+                own = _OPENING_RE.match(text, then.end())
+                at = _closing(own[0], text, own.end())[1]
         elif around:
             at = _closing(around[0], text, start)[0]
         else:
@@ -213,10 +221,12 @@ def _redact(text):
 
 
 def _alone(part):
-    """A pattern for `part`, but not inside a longer word."""
+    """A pattern for `part`, but not inside a longer word. What an address
+    writes as "%2F" can be "%2f" elsewhere."""
     before = r"(?<!\w)" if re.match(r"\w", part) else ""
     after = r"(?!\w)" if re.search(r"\w\Z", part) else ""
-    return f"{before}{re.escape(part)}{after}"
+    written = re.sub("%[0-9A-Fa-f]{2}", r"(?i:\g<0>)", re.escape(part))
+    return f"{before}{written}{after}"
 
 
 def _any(parts, after=""):

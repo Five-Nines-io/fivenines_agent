@@ -279,6 +279,7 @@ def test_a_token_that_says_what_it_is_goes(token):
         "reg.example/xoxo-frontend-service:1",
         "reg.example/shop/api:xapp-2026-12-23",
         "reg.example/shop/api:xapp-2026-12-23-build-1234567",
+        f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}",
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
@@ -305,6 +306,15 @@ def test_the_name_of_an_image_is_no_token(image):
         # A token in the place of the user, a file that is named by one.
         ("https://pl%2Fnted@reg/a: ./pl/nted.txt", "https://reg/a: ./[REDACTED].txt"),
         ("https://bob:!pl!@h.example/a: a!pl!b", "https://h.example/a: a[REDACTED]b"),
+        # The letters of an escape, in one case or the other.
+        (
+            "https://bob:not%2Fplanted@reg/a: not%2fplanted refused",
+            "https://reg/a: [REDACTED] refused",
+        ),
+        (
+            "https://bob:pl%c3%a9nted@reg/a: pl%C3%a9nted refused",
+            "https://reg/a: [REDACTED] refused",
+        ),
         ("https://bob:ab@h.example/a: ab is short", "https://h.example/a: ab is short"),
     ],
 )
@@ -369,6 +379,18 @@ def test_what_a_text_costs_follows_its_length(piece):
     costs = [(cost(480), cost(4 * 480)) for _ in range(12)]
     short, long = map(min, zip(*costs))
     assert long < 8 * short
+
+
+@pytest.mark.parametrize("label", ["bad secret", "invalid credentials"])
+@pytest.mark.parametrize(
+    "said",
+    ['"auth": "planted words"', '"password" : \\"planted\\"', '"planted"']
+    + ['"planted": refused', '"a": "planted": "planted"'],
+)
+def test_what_is_quoted_after_a_label_goes_a_key_and_its_value(label, said):
+    left = message(f"{label}: {said} is not valid")
+    assert "planted" not in left and "words" not in left
+    assert left.endswith("is not valid")
 
 
 def test_a_token_in_three_parts_goes_whole():
