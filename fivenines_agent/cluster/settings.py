@@ -1,19 +1,22 @@
 """What the pod's environment says. Read once, at start."""
 
-import ipaddress
 import os
 import re
 import ssl
 from typing import NamedTuple
-from urllib.parse import urlsplit
 
 import certifi
 
+from fivenines_agent.env import api_url
+from fivenines_agent.server_address import (
+    SettingError,
+    add_authorities,
+    check_settings,
+    parse_address,
+)
+
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 TEXT_MAX = 255
-
-# A name or an address, and a port: nothing that a credential needs.
-_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]+")
 
 _CONTROL_TO_SPACE = {c: " " for c in (*range(0x20), 0x7F)}
 
@@ -38,8 +41,9 @@ def text(value):
     return (value or "").translate(_CONTROL_TO_SPACE).strip()[:TEXT_MAX] or None
 
 
-def from_env(environ):
+def from_env():
     """The Settings; ValueError says which one is missing or unusable."""
+    environ = os.environ
     node = text(environ.get("NODE_NAME"))
     if node is None:
         raise ValueError("NODE_NAME is not set: the node this pod runs on")
@@ -49,9 +53,10 @@ def from_env(environ):
             namespace = f.read().strip()
     except (OSError, ValueError):
         raise ValueError("cannot read the service account's namespace") from None
+    url, tls = _server()
     return Settings(
-        url=_server_url(environ.get("API_URL", "api.fivenines.io")),
-        tls=_authorities(environ),
+        url=url,
+        tls=tls,
         node=node,
         cluster_name=text(environ.get("CLUSTER_NAME")),
         chart_version=text(environ.get("CHART_VERSION")),
@@ -65,54 +70,18 @@ def from_env(environ):
     )
 
 
-# API_URL and API_CA_FILE mean what they mean for the Linux agent
-# (Five-Nines-io/fivenines_agent#501), whose module is to replace these two
-# functions: it also takes the system's list, and DER.
-
-
-def _server_url(value):
-    """API_URL as scheme://host[:port]. A host alone is HTTPS, but for the name
-    localhost. Plain http is for this machine: each request carries the
-    cluster's secret. The value is never quoted back: it can hold a password."""
-    value = value.strip()
+def _server():
+    """(API_URL as scheme://host:port, the authorities its certificate is
+    checked against), as the Linux agent reads API_URL and API_CA_FILE."""
     try:
-        parts = urlsplit(value if "://" in value else f"//{value}")
-        host = parts.hostname or ""
-        # Reading the port raises when it is not one.
-        usable = parts.port != 0 and _HOST.fullmatch(parts.netloc)
-    except ValueError:
-        usable = False
-    if not usable or parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ValueError("API_URL is not host, host:port or https://host:port")
-    scheme = parts.scheme or ("http" if host == "localhost" else "https")
-    if scheme not in ("http", "https"):
-        raise ValueError("API_URL is not an https address")
-    if scheme == "http" and not _loopback(host):
-        raise ValueError("API_URL asks for plain http, allowed for this machine only")
-    return f"{scheme}://{parts.netloc}"
-
-
-def _loopback(host):
-    try:
-        return host == "localhost" or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _authorities(environ):
-    """The bundled list, and what API_CA_FILE holds when API_URL is set. A file
-    that cannot be used stops the agent: it never goes on with less."""
-    context = ssl.create_default_context(cafile=certifi.where())
-    path = environ.get("API_CA_FILE", "").strip()
-    if path and "API_URL" in environ:
-        try:
-            context.load_verify_locations(cafile=path)
-        except (OSError, ValueError) as e:  # ssl.SSLError is an OSError
-            raise ValueError(
-                f"API_CA_FILE {path} cannot be used ({type(e).__name__}): it must "
-                "hold your certificate authority, PEM"
-            ) from None
-    return context
+        url = str(parse_address(api_url()))
+    except SettingError as e:
+        # It quotes the value, where a token can stand behind a `/` or a `?`.
+        raise ValueError(re.sub(r"(?s)'.*' ", "", str(e))) from None
+    check_settings()
+    tls = ssl.create_default_context(cafile=certifi.where())
+    add_authorities(tls)
+    return url, tls
 
 
 def _kubernetes_url(environ):

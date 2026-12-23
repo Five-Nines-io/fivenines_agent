@@ -25,6 +25,7 @@ import types
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -1272,7 +1273,9 @@ def test_the_pods_token_goes_only_to_the_api_of_the_cluster(world, monkeypatch):
     assert world.api.held() == OLD
     world.api.requests.clear()
     _certificate(account)  # another one: that API is not the cluster's
-    with pytest.raises(vault.VaultError, match="SSLError"):
+    monkeypatch.setenv("API_URL", "fivenines.example.test")
+    # Nothing about API_CA_FILE: that is for our server.
+    with pytest.raises(vault.VaultError, match="SSLCertVerificationError$"):
         kept.save(OTHER, "a-uid", 10)
     assert world.api.requests == []
 
@@ -1282,34 +1285,57 @@ def test_a_server_with_an_authority_of_its_own(world, environ, tmp_path):
     environ["API_URL"] = world.stub.url.replace("http:", "https:")
     stored = ["collect_200_stored"]
     for ca_file, answers in (("", []), (str(tmp_path / "ca.crt"), stored)):
-        found = settings.from_env({**environ, "API_CA_FILE": ca_file})
+        environ["API_CA_FILE"] = ca_file
+        found = settings.from_env()
         world.settings = world.settings._replace(url=found.url, tls=found.tls)
         world.hold()
         world.run(1)
         assert world.answers() == answers
-    assert "SSLCertVerificationError" in texts(world, "error")[0]
+    assert "SSLCertVerificationError (add your certificate" in texts(world)[0]
+    assert "API_CA_FILE" in texts(world)[0]
 
 
 # The settings
 
 
+SETTINGS = (
+    "API_URL",
+    "API_CA_FILE",
+    "NODE_NAME",
+    "CLUSTER_NAME",
+    "CHART_VERSION",
+    "KEY_FILE",
+    "SECRET_DIR",
+    "SECRET_NAME",
+    "LIVENESS_FILE",
+    "SERVICE_ACCOUNT_DIR",
+    "KUBERNETES_SERVICE_HOST",
+    "KUBERNETES_SERVICE_PORT",
+)
+
+
 @pytest.fixture
 def environ(tmp_path):
+    """The environment of a pod, put back after."""
     (tmp_path / "namespace").write_text("fivenines\n")
-    return {
-        "NODE_NAME": "shop-1",
-        "KUBERNETES_SERVICE_HOST": "192.0.2.1",
-        "SERVICE_ACCOUNT_DIR": str(tmp_path),
-    }
+    with mock.patch.dict(os.environ):
+        for name in SETTINGS:
+            os.environ.pop(name, None)
+        os.environ.update(
+            NODE_NAME="shop-1",
+            KUBERNETES_SERVICE_HOST="192.0.2.1",
+            SERVICE_ACCOUNT_DIR=str(tmp_path),
+        )
+        yield os.environ
 
 
 def test_the_settings_by_default(environ, tmp_path, monkeypatch):
     del environ["SERVICE_ACCOUNT_DIR"]
     monkeypatch.setattr(settings, "SERVICE_ACCOUNT", str(tmp_path))
-    found = settings.from_env(environ)
+    found = settings.from_env()
     assert found.tls.check_hostname and found.tls.verify_mode == ssl.CERT_REQUIRED
     assert found == settings.Settings(
-        url="https://api.fivenines.io",
+        url="https://api.fivenines.io:443",
         tls=found.tls,
         node="shop-1",
         cluster_name=None,
@@ -1332,7 +1358,7 @@ def test_the_settings_given(environ):
         KUBERNETES_SERVICE_HOST="2001:db8::1",
         KUBERNETES_SERVICE_PORT="6443",
     )
-    found = settings.from_env(environ)
+    found = settings.from_env()
     assert found.url == "https://fivenines.example.test:8443"
     assert found.cluster_name == "shop " + "x" * 250
     assert found.chart_version == "1.0.0"
@@ -1342,18 +1368,19 @@ def test_the_settings_given(environ):
 @pytest.mark.parametrize(
     "given, url",
     [
-        ("example.test", "https://example.test"),
+        ("example.test", "https://example.test:443"),
         ("example.test:8443", "https://example.test:8443"),
         ("[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
         ("127.0.0.1:3000", "https://127.0.0.1:3000"),
         ("localhost:3000", "http://localhost:3000"),
-        ("https://localhost", "https://localhost"),
+        ("https://localhost", "https://localhost:443"),
         ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
         ("http://[::1]:3000", "http://[::1]:3000"),
     ],
 )
 def test_an_address(environ, given, url):
-    assert settings.from_env({**environ, "API_URL": given}).url == url
+    environ["API_URL"] = given
+    assert settings.from_env().url == url
 
 
 @pytest.mark.parametrize(
@@ -1375,11 +1402,15 @@ def test_an_address(environ, given, url):
         "https://example.test/#planted",
         "https://example.test:port",
         "https://[planted",
+        "it's 'planted' here",
+        "planted\n'",
     ],
 )
 def test_an_address_that_is_not_a_servers(environ, url):
-    with pytest.raises(ValueError, match="API_URL") as raised:
-        settings.from_env({**environ, "API_URL": url})
+    environ["API_URL"] = url
+    why = "^API_URL [a-z][^']*; expected host"
+    with pytest.raises(ValueError, match=why) as raised:
+        settings.from_env()
     assert "planted" not in str(raised.value)
 
 
@@ -1393,20 +1424,35 @@ def test_an_authority_that_cannot_be_used(environ, tmp_path, content):
         path.write_text(content)
     environ.update(API_URL="example.test", API_CA_FILE=str(path))
     with pytest.raises(ValueError, match="API_CA_FILE"):
-        settings.from_env(environ)
+        settings.from_env()
+
+
+def test_an_authority_without_a_server_of_its_own_is_ignored(environ, capfd):
+    environ["API_CA_FILE"] = "/nowhere"
+    assert settings.from_env().url == "https://api.fivenines.io:443"
+    assert "API_CA_FILE is ignored" in capfd.readouterr().out
+
+
+def test_an_authority_only_adds_to_the_usual_ones(environ, tmp_path):
+    _certificate(tmp_path)
+    usual = settings.from_env().tls.get_ca_certs(binary_form=True)
+    environ.update(API_URL="example.test", API_CA_FILE=str(tmp_path / "ca.crt"))
+    found = settings.from_env().tls
+    assert found.check_hostname and found.verify_mode == ssl.CERT_REQUIRED
+    assert usual and set(usual) <= set(found.get_ca_certs(binary_form=True))
 
 
 @pytest.mark.parametrize("name", ["NODE_NAME", "KUBERNETES_SERVICE_HOST"])
 def test_a_setting_that_is_missing(environ, name):
     del environ[name]
     with pytest.raises(ValueError, match=name):
-        settings.from_env(environ)
+        settings.from_env()
 
 
 def test_a_pod_without_a_service_account(environ, tmp_path):
     (tmp_path / "namespace").unlink()
     with pytest.raises(ValueError, match="service account"):
-        settings.from_env(environ)
+        settings.from_env()
 
 
 # The entry point
@@ -1422,28 +1468,26 @@ def process(monkeypatch):
     return handlers, logged
 
 
-def test_a_pod_not_set_up_ends_with_the_reason(process, monkeypatch):
+def test_a_pod_not_set_up_ends_with_the_reason(process, environ, monkeypatch):
     handlers, logged = process
+    del environ["NODE_NAME"]
     given = {}
     stdout = types.SimpleNamespace(reconfigure=lambda **options: given.update(options))
     monkeypatch.setattr(sys, "stdout", stdout)
-    assert entry.main(None, {}) == 1
+    assert entry.main(None) == 1
     assert logged[0][0] == "critical" and "NODE_NAME" in logged[0][1]
     assert handlers[signal.SIGTERM] is handlers[signal.SIGINT] is entry._stop
     assert given == {"line_buffering": True}
 
 
-@pytest.mark.parametrize("given", [{}, {"API_CA_FILE": "/nowhere"}])
-def test_a_loop_that_ends_ends_the_process(process, environ, monkeypatch, given):
+def test_a_loop_that_ends_ends_the_process(process, environ, monkeypatch):
     def run(self):
         raise RuntimeError(OLD)
 
     monkeypatch.setattr(entry.Loop, "run", run)
-    assert entry.main(None, {**environ, **given}) == 1
+    assert entry.main(None) == 1
     _handlers, logged = process
     assert "on node shop-1, for " in logged[0][1]
-    # As for the Linux agent: the file goes with API_URL.
-    assert ("API_CA_FILE is ignored" in dict(logged).get("warn", "")) is bool(given)
     assert "RuntimeError" in logged[-1][1] and OLD not in logged[-1][1]
 
 
@@ -1505,6 +1549,7 @@ def _stopped(agent):
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
 def test_sigterm_in_the_middle_of_a_reading(world, tmp_path):
     agent = _agent(world, tmp_path, world.stub.url, BLOCK="1")
+    assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
     assert "Kubernetes agent" in agent.stdout.readline()
     while "reading" not in agent.stdout.readline():
         assert agent.poll() is None
@@ -1530,6 +1575,7 @@ def test_the_program_itself_starts_turns_and_stops(world, tmp_path):
     """`read` is not written yet: nothing may be sent meanwhile."""
     how = ("-m", "fivenines_agent.cluster")
     agent = _agent(world, tmp_path, world.stub.url, how)
+    assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
     assert "Kubernetes agent" in agent.stdout.readline()
     while "NotImplementedError" not in (line := agent.stdout.readline()):
         assert line

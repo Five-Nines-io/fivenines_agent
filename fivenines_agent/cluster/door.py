@@ -17,6 +17,7 @@ from requests.adapters import HTTPAdapter
 from requests.utils import get_environ_proxies
 
 from fivenines_agent import payload_json
+from fivenines_agent.server_address import certificate_hint
 
 MINUTE = 60
 QUARTER = 15 * MINUTE
@@ -105,7 +106,12 @@ def send(
                 body = _read(response.raw, max_bytes, deadline)
             return response.status_code, response.headers, body
     except Exception as e:
-        raise NoAnswer(_why(e)) from None
+        errors = list(_causes(e))
+        # `tls` is our server's: what to do about the authority of another one,
+        # the cluster's API, is not this.
+        hints = [certificate_hint(error) for error in errors if tls is not None]
+        names = ", ".join(type(error).__name__ for error in errors)
+        raise NoAnswer(names + "".join(hints)) from None
 
 
 def _read(raw, max_bytes, deadline):
@@ -124,16 +130,14 @@ def _read(raw, max_bytes, deadline):
     return body
 
 
-def _why(error):
-    """The classes of an exception and of what caused it, never their text."""
-    names = []
+def _causes(error):
+    """An exception and what caused it, for their classes, never their text."""
     while isinstance(error, Exception):
-        names.append(type(error).__name__)
+        yield error
         cause = error.args[0] if error.args else None
         # urllib3's MaxRetryError holds the cause and says nothing itself.
         reason = getattr(cause, "reason", None)
         error = reason if isinstance(reason, Exception) else cause
-    return ", ".join(names)
 
 
 def post(url, call, credential, body, timeout, tls=None):

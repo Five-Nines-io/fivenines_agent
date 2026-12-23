@@ -26,7 +26,7 @@ def _stop(_signum, _frame):
     os._exit(0)
 
 
-def main(read, environ=os.environ):
+def main(read):
     """Run until a signal; return 1 when the pod is not set up for it.
 
     `read` is what reads the cluster: see Loop."""
@@ -36,13 +36,11 @@ def main(read, environ=os.environ):
     # A container's stdout is a pipe, which Python writes in blocks.
     sys.stdout.reconfigure(line_buffering=True)
     try:
-        settings = from_env(environ)
+        settings = from_env()
     except ValueError as e:
         log(f"The Kubernetes agent cannot start: {e}", "critical")
         return 1
     log(f"Kubernetes agent {VERSION} on node {settings.node}, for {settings.url}")
-    if environ.get("API_CA_FILE") and "API_URL" not in environ:
-        log("API_CA_FILE is ignored: it goes with API_URL, which is not set", "warn")
     try:
         Loop(settings, read).run()
     except Exception as e:
