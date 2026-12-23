@@ -320,8 +320,16 @@ update script read where releases come from, then writes `API_URL` as the first
 line of the config directory's `.env`, keeping its other lines, then `TOKEN`:
 the service starts after all three. An IPv6 address goes in parentheses,
 `SERVER=(2001:db8::5):8443`, since Windows Installer reads brackets as the name
-of a property. Without `SERVER` nothing of this is read or written, so an
-upgrade keeps the server a host has. The authority of its certificate goes in
+of a property. Without `SERVER` a host keeps the server it has: the record is
+not touched, and a `.env` that sets `API_URL` still decides where the agent
+reports, which the MSI's log says. An uninstall leaves that `.env` and may
+delete the account it was written for, whom alone it grants besides SYSTEM and
+Administrators: the next install, with or without `SERVER`, writes it again for
+its own account, with the same content, and fails when it cannot. A `.env` with any other permissions of
+its own is an administrator's choice: it is left as it is, and the log says when
+they do not name the agent's account. An agent that may not read its `.env`
+stops and names the file and the account in its own log, rather than report to
+fivenines.io. The authority of its certificate goes in
 the machine's trusted roots first. The MSI itself asks that server for nothing;
 `fivenines_setup.ps1` checks it before `msiexec` runs. An MSI that reads
 `SERVER` says so in its property `SERVERPROPERTY`; for a server of your own the

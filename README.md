@@ -845,8 +845,9 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   rather than take that server's token to fivenines.io.
 
 Restart the agent after a change of either line, of the file, or of the system's
-list. With a value it cannot use, the agent sends nothing, writes one line that
-starts with `[CRITICAL]` in its log and exits; its service starts it again a few
+list. With a value it cannot use, or a `.env` its account may not read, the
+agent sends nothing, writes one line that starts with `[CRITICAL]` in its log
+and exits; its service starts it again a few
 seconds later (up to a minute on Windows). Nothing does on UNRAID, on Synology
 or for a user-level agent: start it yourself. `.env` is a UTF-8 file: the
 UTF-16 one that `>` writes in Windows PowerShell stops the agent with a Python

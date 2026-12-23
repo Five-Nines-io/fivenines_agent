@@ -79,8 +79,8 @@ param(
     # (see $keepToken below).
     [string]$Token,
     # The MSI's SERVER: a Fivenines server of your own, HOST[:PORT]. Empty
-    # (every install for fivenines.io, and the updater's upgrades), nothing
-    # is read nor written for it: a host keeps the server it has.
+    # (every install for fivenines.io, and the updater's upgrades), a host
+    # keeps the server it has (Update-KeptEnv).
     [string]$Server = ""
 )
 
@@ -671,7 +671,12 @@ $agentDirectories = @($configDirectory, $logsDirectory)
 #     name (a hard link) is left as it is, except that a file whose owner
 #     would be refused (another account, or the account an uninstall
 #     deleted, whose files a reinstall finds) is given to Administrators
-#     with the directory's ACEs alone, protected or not;
+#     with the directory's ACEs alone, protected or not. Each file left so
+#     is named in the MSI's log;
+#   * an install without SERVER writes a .env again for the account when it
+#     is as this installer wrote it for another one (ReadOfAnotherAccount):
+#     Administrators own it, so the rule above leaves it, and the agent
+#     could not read it;
 #   * TOKEN is written into a new file of a random name created relative to
 #     the config directory's handle, with its protected DACL in the call,
 #     then renamed over TOKEN relative to that same handle: a rename
@@ -1314,7 +1319,10 @@ function Initialize-AgentDirectoryType {
                         outcome.FilesUpdated++;
                         continue;
                     }
-                    if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { continue; }
+                    if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) {
+                        outcome.FilesSkipped.Add(name + " (permissions of its own)");
+                        continue;
+                    }
                     RawAcl updated = Inherit(descriptor, dacl, descriptor.Owner, true);
                     if (SameEffect(updated, descriptor.DiscretionaryAcl)) { continue; }
                     Write(file, null, updated, false, name);
@@ -1563,17 +1571,97 @@ function Initialize-AgentDirectoryType {
                         if (info.SizeHigh != 0 || (info.SizeLow == 0 && !empty) || info.SizeLow > most) {
                             throw new InvalidOperationException(name + " in " + path + " is empty or larger than " + most + " bytes");
                         }
-                        byte[] data = new byte[info.SizeLow];
-                        int read = 0;
-                        using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileAccess.Read)) {
-                            while (read < data.Length) {
-                                int n = stream.Read(data, read, data.Length - read);
-                                if (n <= 0) { break; }
-                                read += n;
-                            }
+                        return Contents(file, info);
+                    }
+                }
+            } finally {
+                Restore(previous);
+            }
+        }
+
+        // The bytes of the open file, whose size the caller has checked.
+        static byte[] Contents(SafeFileHandle file, FileInformation info) {
+            byte[] data = new byte[info.SizeLow];
+            int read = 0;
+            using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileAccess.Read)) {
+                while (read < data.Length) {
+                    int n = stream.Read(data, read, data.Length - read);
+                    if (n <= 0) { break; }
+                    read += n;
+                }
+            }
+            Array.Resize(ref data, read);
+            return data;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool LookupAccountSidW(string system, byte[] sid, StringBuilder name, ref uint nameSize, StringBuilder domain, ref uint domainSize, out int use);
+
+        // Whether sid is a user's, or nobody's any more (SidTypeUser,
+        // SidTypeDeletedAccount, ERROR_NONE_MAPPED). One that cannot be
+        // looked up now, such as a domain group while the domain does not
+        // answer, counts as nobody's.
+        static bool UserOrDeleted(SecurityIdentifier sid) {
+            byte[] bytes = new byte[sid.BinaryLength];
+            sid.GetBinaryForm(bytes, 0);
+            StringBuilder name = new StringBuilder(1024), domain = new StringBuilder(1024);
+            uint nameSize = 1024, domainSize = 1024;
+            int use;
+            if (LookupAccountSidW(null, bytes, name, ref nameSize, domain, ref domainSize, out use)) { return use == 1 || use == 6; }
+            return Marshal.GetLastWin32Error() == 1332;
+        }
+
+        // What the file name of the directory path holds when it is as
+        // WriteNamed wrote it for another account than sid (the account an
+        // uninstall deleted, or the one the service ran as before): one
+        // name, of at most most bytes, its protected DACL granting
+        // Administrators, SYSTEM and that one account FullControl and
+        // nothing else (an account, not a group: sid may be in one, and
+        // read the file already). sid cannot read it, and UpdateFiles leaves it, its
+        // owner being Administrators: the caller writes it again for sid.
+        // Null for any other file; unnamed then says that its permissions
+        // are its own and give sid nothing, which is the administrator's
+        // choice. The rights and the bytes come from one handle, which
+        // follows no link. Changes nothing.
+        public static byte[] ReadOfAnotherAccount(string path, string root, string sid, string name, int most, out bool unnamed) {
+            unnamed = false;
+            SecurityIdentifier account = new SecurityIdentifier(sid);
+            byte[] previous = Enable("SeBackupPrivilege");
+            try {
+                using (Chain chain = OpenChain(path, root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
+                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal); }
+                    if (chain.Missing) { return null; }
+                    SafeFileHandle file;
+                    bool created;
+                    int status = Open(chain.Leaf, name, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
+                    if (status < 0) { throw NtFailure("cannot open " + name + " in " + path, status); }
+                    using (file) {
+                        FileInformation info = Information(file, name);
+                        if ((info.Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 || info.Links != 1) { return null; }
+                        RawSecurityDescriptor descriptor = Read(file, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, name);
+                        RawAcl dacl = descriptor.DiscretionaryAcl;
+                        if (dacl == null || (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) { return null; }
+                        bool ours = AllowOnly(dacl);
+                        bool administrators = false, system = false;
+                        SecurityIdentifier other = null;
+                        foreach (GenericAce ace in dacl) {
+                            CommonAce common = ace as CommonAce;
+                            if (common == null) { continue; }
+                            SecurityIdentifier who = common.SecurityIdentifier;
+                            if (who == account) { return null; }
+                            if ((common.AccessMask & FULL_CONTROL) != FULL_CONTROL || (common.AceFlags & AceFlags.InheritOnly) != 0) { ours = false; }
+                            if (who == Administrators) { administrators = true; }
+                            else if (who == LocalSystem) { system = true; }
+                            else if (other == null) { other = who; }
+                            else if (other != who) { ours = false; }
                         }
-                        Array.Resize(ref data, read);
-                        return data;
+                        if (!ours || !administrators || !system || other == null || !UserOrDeleted(other) || OwnerRefusal(name, descriptor.Owner, account) != null ||
+                            info.SizeHigh != 0 || info.SizeLow > most) {
+                            unnamed = true;
+                            return null;
+                        }
+                        return Contents(file, info);
                     }
                 }
             } finally {
@@ -1687,6 +1775,48 @@ function Write-AgentToken {
         [FiveninesAgentDirectory]::WriteToken($Directory, $Root, $Sid, $Token)
     } catch {
         throw ("Could not write TOKEN in {0}: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
+    }
+}
+
+# The .env an install without SERVER finds. One the installer wrote for an
+# account the service no longer runs as (fivenines_uninstall.ps1 leaves the
+# file and deletes its account; msiexec /x leaves both) is written again for
+# this one, with the same bytes. The agent ends at each start on a .env it
+# may not read, so the install fails when that one cannot be written, as it
+# does for TOKEN. One an administrator gave permissions of its own is left as
+# it is, and said when they do not name the account; that, and a .env this
+# step cannot read, never fail the install.
+function Update-KeptEnv {
+    param([string]$Directory, [string]$Root, [string]$Sid, [string]$AccountName)
+
+    try {
+        $unnamed = $false
+        $data = [FiveninesAgentDirectory]::ReadOfAnotherAccount($Directory, $Root, $Sid, ".env", 65536, [ref]$unnamed)
+    } catch {
+        Write-Host ("Warning: the .env in {0} could not be checked: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
+        return
+    }
+    if ($null -ne $data) {
+        try {
+            [FiveninesAgentDirectory]::WriteNamed($Directory, $Root, $Sid, ".env", $data)
+        } catch {
+            throw ("The .env in {0} can be read by another account only, and could not be written again for '{1}': {2}. Close what holds it open, or remove it, and install again." -f
+                $Directory, $AccountName, $_.Exception.GetBaseException().Message)
+        }
+    }
+    try {
+        if ($null -ne $data) {
+            Write-Host ("Kept the .env in {0}, written again for '{1}': only the account before it could read it." -f $Directory, $AccountName)
+        } elseif ($unnamed) {
+            Write-Host ("Warning: the .env in {0} has permissions of its own, which do not name '{1}'. The agent does not start when it cannot read that file." -f $Directory, $AccountName)
+        }
+        $kept = [FiveninesAgentDirectory]::ReadNamed($Directory, $Root, ".env", 65536, $true)
+        # More than a byte order mark is missing: the line that sets API_URL.
+        if ($null -ne $kept -and (Get-OtherSettings $kept).Length -lt $kept.Length - 3) {
+            Write-Host ("SERVER was not given, and the .env in {0} sets API_URL: the agent reports to the server it names." -f $Directory)
+        }
+    } catch {
+        Write-Host ("Warning: the .env in {0} could not be checked: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
     }
 }
 
@@ -1937,6 +2067,8 @@ if ($serverUrl) {
         throw ("Could not write .env in {0}: {1}" -f $configDirectory, $_.Exception.GetBaseException().Message)
     }
     Write-Host ("The agent reports to {0}, and its updates come from there." -f $serverUrl)
+} else {
+    Update-KeptEnv -Directory $configDirectory -Root $programData -Sid $sid -AccountName $bareName
 }
 
 # TOKEN last, once the service runs as the account: a step that fails

@@ -158,14 +158,31 @@ function Save-ServiceState([string[]]$looks) {
     Write-Host "::endgroup::"
 }
 
+# The agent the service runs, as its process ID and start: the wrapper's
+# child. Null when there is none.
+function Get-AgentProcess {
+    $service = Get-CimInstance Win32_Service -Filter "Name = 'fivenines-agent'"
+    if (-not $service -or $service.State -ne "Running" -or -not $service.ProcessId) { return $null }
+    $agent = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($service.ProcessId) AND Name = 'fivenines-agent-windows-amd64.exe'")
+    if ($agent.Count -ne 1) { return $null }
+    return "{0} {1}" -f $agent[0].ProcessId, $agent[0].CreationDate.Ticks
+}
+# That version is installed and its agent stays up: one process, ten seconds
+# long. The service alone does not tell: it reads Running for a moment at
+# each start of an agent that ends at once.
 function Test-Installed([string]$version) {
     $products = @(Get-Products)
     if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $version) { return $false }
     $looks = @()
-    for ($i = 0; $i -lt 30; $i++) {
-        $status = (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue).Status
-        if ($status -eq "Running") { return $true }
-        $looks += "{0:HH:mm:ss} {1} {2}" -f (Get-Date), $status, (((& sc.exe queryex fivenines-agent) -join " ") -replace "\s+", " ")
+    $was = $null
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 45; $i++) {
+        $agent = Get-AgentProcess
+        if (-not $agent -or $agent -ne $was) {
+            $was = $agent
+            $watch.Restart()
+        } elseif ($watch.Elapsed.TotalSeconds -ge 10) { return $true }
+        $looks += "{0:HH:mm:ss} agent [{1}] {2}" -f (Get-Date), $agent, (((& sc.exe queryex fivenines-agent) -join " ") -replace "\s+", " ")
         Start-Sleep -Seconds 2
     }
     try { Save-ServiceState $looks } catch { Write-Host "  its state could not be read: $_" }
@@ -173,6 +190,21 @@ function Test-Installed([string]$version) {
 }
 function Get-Record { return (Get-ItemProperty -LiteralPath $AgentKey -Name Server -ErrorAction SilentlyContinue).Server }
 function Get-DotEnv { if (Test-Path -LiteralPath $DotEnv) { return [System.IO.File]::ReadAllText($DotEnv) } return $null }
+# The files of the agent's directories the service's account cannot use:
+# those of an earlier install whose rights name an account that is gone.
+function Get-UnusableFiles {
+    $name = (Get-CimInstance Win32_Service -Filter "Name = 'fivenines-agent'").StartName -replace "^\.\\", "$env:COMPUTERNAME\"
+    $sid = (New-Object System.Security.Principal.NTAccount $name).Translate([System.Security.Principal.SecurityIdentifier])
+    foreach ($file in @(Get-ChildItem -LiteralPath $Config -File -Force) + @(Get-ChildItem -LiteralPath (Join-Path $Config "logs") -File -Force)) {
+        try { $acl = [System.IO.File]::GetAccessControl($file.FullName) } catch [System.IO.FileNotFoundException] { continue }
+        $rights = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+                $_.IdentityReference -eq $sid -and $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF })
+        if ($rights.Count -eq 0) { $file.Name }
+    }
+}
+function Install-Msi([string]$log) {
+    return (Start-Process msiexec -ArgumentList "/i `"$(Join-Path $Packages 'updater-a.msi')`" TOKEN=$Token /qn /norestart /l*v `"$Logs\$log`"" -Wait -PassThru).ExitCode
+}
 function Test-NothingThere {
     return (@(Get-Products).Count -eq 0 -and -not (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) -and
         -not (Get-Record) -and "$(Get-DotEnv)" -notmatch "API_URL")
@@ -650,16 +682,63 @@ exit 0
     Assert "and keeps the other setting" ((Get-DotEnv) -ceq "LOG_LEVEL=info`n" -and -not (Test-Path -LiteralPath "$DotEnv.fivenines-new"))
     Assert "nobody is asked for anything" (@(Get-Asked | Where-Object { $_ -notlike "POST ``[::1``] *" }).Count -eq 0)
 
-    # Without SERVER, the MSI reads and writes nothing of all this.
+    # Without SERVER, the MSI reads and writes nothing of all this. The
+    # account of the agent it installs is a new one: what an uninstall left,
+    # .env among it, must be that one's to use.
     Start-Step "the MSI without SERVER"
-    $code = (Start-Process msiexec -ArgumentList "/i `"$(Join-Path $Packages 'updater-a.msi')`" TOKEN=$Token /qn /norestart /l*v `"$Logs\hosted.log`"" -Wait -PassThru).ExitCode
+    Copy-Item -LiteralPath "$Lab\own-ca.crt" -Destination (Join-Path $Config "authority.crt")
+    $code = Install-Msi "hosted.log"
     Assert "installed (exit $code)" ($code -eq 0 -and (Test-Installed $A))
     Assert "no record, and .env as it was" ($null -eq (Get-Record) -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+    $unusable = @(Get-UnusableFiles)
+    Assert "the agent's account can use every file ($($unusable -join ', '))" ($unusable.Count -eq 0)
+    $log = [System.IO.File]::ReadAllText("$Logs\hosted.log")
+    Assert "the MSI's log says so" ($log.Contains("Kept the .env in $Config, written again for") -and $log.Contains("Left the permissions of .env in $Config as they are"))
     # The other way round: the updater of a host without a server does come
     # to the packages' mirrors, so their silence above meant something.
     Assert "its updater asks the packages' own mirror" ((Invoke-Script $Updater @("-UpdateNow")) -ne 99 -and @(Get-Asked) -contains "PORT 18443")
     Assert "your server hears nothing" (@(Get-Asked | Where-Object { $_ -match "$([regex]::Escape($Own))|\[::1\]" }).Count -eq 0)
     Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+
+    Start-Step "setup without -Server, over the .env an uninstall left"
+    Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-MsiUrl", "$OwnUrl/agent/latest/$MsiName")) -eq 0 -and (Test-Installed $B))
+    Assert "no record, and .env as it was" ($null -eq (Get-Record) -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+    $unusable = @(Get-UnusableFiles)
+    Assert "the agent's account can use every file ($($unusable -join ', '))" ($unusable.Count -eq 0)
+    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0)
+
+    # Windows' own list of programs removes the package alone: the address
+    # and the record stay, and the account goes with the next uninstall only.
+    Start-Step "removed by msiexec alone, then the MSI without SERVER"
+    Set-Latest $A
+    Assert "installed for your server" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 0 -and (Test-Installed $A))
+    $settings = Get-DotEnv
+    $code = (Start-Process msiexec -ArgumentList "/x `"$(Join-Path $Packages 'updater-a.msi')`" /qn /norestart /l*v `"$Logs\removed.log`"" -Wait -PassThru).ExitCode
+    Assert "removed (exit $code)" ($code -eq 0 -and @(Get-Products).Count -eq 0)
+    Assert "the address and the record stay" ($settings -match "^API_URL=$([regex]::Escape($OwnUrl))\n" -and (Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $OwnUrl)
+    # As a machine that lost the account since, or was given another one.
+    & net.exe user fivenines-agent /delete | Out-Null
+    $since = Get-Now
+    $code = Install-Msi "again.log"
+    Assert "installed again (exit $code)" ($code -eq 0 -and (Test-Installed $A))
+    Assert "the address and the record are as they were" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $OwnUrl)
+    Assert "the agent reports to your server" (Wait-Tick $A $since)
+    Assert "the MSI's log says so" ([System.IO.File]::ReadAllText("$Logs\again.log").Contains("sets API_URL: the agent reports to the server it names"))
+
+    # An administrator's own rights on .env, without the agent's account.
+    Start-Step "a .env the agent may not read"
+    & icacls.exe $DotEnv /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" /remove:g "fivenines-agent" | Out-Null
+    & sc.exe stop fivenines-agent | Out-Null
+    (Get-Service -Name "fivenines-agent").WaitForStatus("Stopped", [TimeSpan]::FromSeconds(60))
+    & sc.exe start fivenines-agent | Out-Null
+    $said = $false
+    for ($i = 0; $i -lt 30 -and -not $said; $i++) {
+        Start-Sleep -Seconds 1
+        $said = @(Get-ChildItem -LiteralPath (Join-Path $Config "logs") -File | Where-Object {
+                (Read-Shared $_.FullName).Contains("The agent cannot read ${DotEnv}: the account it runs as, fivenines-agent, has no right to.") }).Count -gt 0
+    }
+    Assert "its log names the file and the account" $said
+    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Test-NothingThere))
 } finally {
     [System.IO.File]::WriteAllBytes($hosts, $hostsBefore)
     Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue

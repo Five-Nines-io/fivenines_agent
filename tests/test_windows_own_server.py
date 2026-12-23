@@ -97,6 +97,21 @@ def test_the_address_is_written_before_the_token():
     assert text.index("if ($Server) {") < read < account < record < env < token
 
 
+# Value: protects=an agent that starts on the .env an earlier install left, whose account an uninstall deleted; fails_when=the account step no longer writes it again before TOKEN, or does it where SERVER writes .env itself; why_new=the .env is new with SERVER, and kept by the uninstall; seam=none; no_claim=the rights, which windows.yml and ci/windows-own-server.ps1 read on Windows
+def test_a_kept_env_is_written_again_without_a_server():
+    text = _read(ACCOUNT)
+    main = text[text.index("# The server of your own: for the updater first") :]
+    with_server, without = main.split("\n} else {\n")[:2]
+    assert "Update-KeptEnv" not in with_server
+    assert without.lstrip().startswith("Update-KeptEnv ")
+    assert main.index("Update-KeptEnv ") < main.index("# TOKEN last,")
+    kept = _function(ACCOUNT, "Update-KeptEnv")
+    assert kept.index("::ReadOfAnotherAccount(") < kept.index("::WriteNamed(")
+    # Only the write fails the install: reading .env and judging it warn.
+    assert kept.count("throw") == 1
+    assert kept.index("::WriteNamed(") < kept.index("throw (")
+
+
 # Value: protects=an install without -Server, unchanged; fails_when=the property gets a value of its own, or a script passes or reads it unasked; why_new=a property every install now carries; seam=none; no_claim=what msiexec does with it
 def test_the_property_is_empty_unless_asked():
     product = _read("windows/installer/Product.wxs")

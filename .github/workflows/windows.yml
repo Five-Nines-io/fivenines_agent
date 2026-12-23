@@ -412,7 +412,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content windows/installer/CreateServiceAccount.ps1 -Raw
-          foreach ($fn in 'Initialize-AgentDirectoryType', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory', 'Write-AgentToken') {
+          foreach ($fn in 'Initialize-AgentDirectoryType', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory', 'Write-AgentToken', 'Get-OtherSettings', 'Update-KeptEnv') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in CreateServiceAccount.ps1" }
             Invoke-Expression $m.Value
@@ -514,7 +514,7 @@ jobs:
           Assert-VictimsUntouched
           $skipped = $o.FilesSkipped -join "; "
           Write-Host "Skipped: $skipped"
-          foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)")) {
+          foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)", "protected.txt (permissions of its own)")) {
             if ($o.FilesSkipped -notcontains $want) { throw "not reported as skipped: $want ($skipped)" }
           }
           $firstSds = @{}
@@ -605,6 +605,68 @@ jobs:
           if ($o.Refusal) { throw "a .env in a protected directory was refused: $($o.Refusal)" }
           if (($o.FilesTakenBack -join "; ") -ne ".env (S-1-5-20)" -or (Get-Sd $protectedEnv) -notmatch "^O:BA") { throw "the .env was not taken back: $($o.FilesTakenBack -join '; ') $(Get-Sd $protectedEnv)" }
           Write-Host "A .env of another owner in a protected directory is taken back."
+
+          # Value: protects=a .env the installer wrote for an account since deleted or replaced is written again for the service's, same bytes, so the agent starts on it, while one an administrator protected is left and said, and every protected file left is named; fails_when=the shape test lets another protected .env through (rights an administrator chose are lost) or misses the installer's own (the agent ends at each start); why_new=the file is owned by Administrators, so no case above takes it back; seam=LOCAL SERVICE stands for the account, and an identifier nobody has for the deleted one
+          $keptDir = Join-Path $root "kept-env"
+          Get-Outcome $keptDir $root | Out-Null
+          $keptEnv = Join-Path $keptDir ".env"
+          $gone = "S-1-5-21-1111111111-2222222222-3333333333-1009"
+          $keptBytes = [System.Text.Encoding]::ASCII.GetBytes("LOG_LEVEL=info`nA=b`r`n")
+          function Get-KeptSaid { return @(Update-KeptEnv -Directory $keptDir -Root $root -Sid $sid -AccountName "the-account" 6>&1 | ForEach-Object { "$_" }) -join "`n" }
+          function Assert-KeptBytes {
+            if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($keptEnv)) -cne [Convert]::ToBase64String($keptBytes)) { throw "the .env does not hold what it held" }
+          }
+          if (Get-KeptSaid) { throw "something was said of a .env that does not exist" }
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $o = Get-Outcome $keptDir $root
+          if ($o.FilesSkipped -notcontains ".env (permissions of its own)") { throw "the protected .env was left without being named: $($o.FilesSkipped -join '; ')" }
+          if ((Get-Sd $keptEnv) -notmatch ";;;$gone\)") { throw "the test's .env does not name the other account: $(Get-Sd $keptEnv)" }
+          $said = Get-KeptSaid
+          if ($said -notmatch "written again for 'the-account'" -or $said -match "Warning|API_URL") { throw "said: $said" }
+          Assert-KeptBytes
+          $keptSd = Get-Sd $keptEnv
+          $who = @((Get-Acl -LiteralPath $keptEnv).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+          if ($keptSd -notmatch "^O:BA" -or -not (Get-Acl -LiteralPath $keptEnv).AreAccessRulesProtected -or ($who -join ",") -ne "S-1-5-18,S-1-5-19,S-1-5-32-544") { throw "written again with the wrong rights: $keptSd" }
+          if (Get-KeptSaid) { throw "a second run said something" }
+          if ((Get-Sd $keptEnv) -ne $keptSd) { throw "a second run changed the .env" }
+          foreach ($rights in @(
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;$gone)",
+              "D:P(A;;FA;;;BA)(A;;FA;;;$gone)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$gone)(A;;FA;;;BU)",
+              "D:P(D;;FA;;;BG)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$gone)")) {
+            Remove-Item -LiteralPath $keptEnv -Force
+            [System.IO.File]::WriteAllBytes($keptEnv, $keptBytes)
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $acl.SetSecurityDescriptorSddlForm($rights, [System.Security.AccessControl.AccessControlSections]::Access)
+            [System.IO.File]::SetAccessControl($keptEnv, $acl)
+            $keptSd = Get-Sd $keptEnv
+            $said = Get-KeptSaid
+            if ($said -notmatch "Warning: the .env in .* do not name 'the-account'") { throw "$keptSd, said: $said" }
+            if ((Get-Sd $keptEnv) -ne $keptSd) { throw "the rights an administrator chose were changed: $keptSd, then $(Get-Sd $keptEnv)" }
+            Assert-KeptBytes
+          }
+          Remove-Item -LiteralPath $keptEnv -Force
+          $keptBytes = [System.Text.Encoding]::ASCII.GetBytes("LOG_LEVEL=info`nAPI_URL=https://monitor.example.test`n")
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $said = Get-KeptSaid
+          if ($said -notmatch "written again" -or $said -notmatch "sets API_URL: the agent reports to the server it names" -or $said -match "monitor") { throw "said: $said" }
+          Assert-KeptBytes
+          # One that cannot be replaced: the install must fail, or it would
+          # leave an agent that ends at each start.
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $held = New-Object System.IO.FileStream($keptEnv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+          $raised = $null
+          try { Get-KeptSaid | Out-Null } catch { $raised = $_.Exception.Message } finally { $held.Dispose() }
+          if ($raised -notmatch "could not be written again for 'the-account'") { throw "a .env that could not be replaced did not fail: $raised" }
+          Assert-KeptBytes
+          Remove-Item -LiteralPath $keptEnv -Force
+          New-Link "/H" $keptEnv $victimFile
+          Get-KeptSaid | Out-Null
+          Assert-VictimsUntouched
+          Remove-Item -LiteralPath $keptEnv -Force
+          Write-Host "A .env written for another account is written again for this one; any other is left."
 
           # Value: protects=a directory an administrator created by hand (owned by a direct member of Administrators, not the group) is accepted; fails_when=the Administrators membership check breaks (the group looked up by an English name, a wrong offset in the member list) and such a directory is refused; why_new=an elevated runner token makes the group the owner, so no other test reaches that branch; seam=none; no_claim=nested group membership
           $admin = "fn-ci-admin"
