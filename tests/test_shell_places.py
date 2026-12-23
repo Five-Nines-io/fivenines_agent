@@ -102,6 +102,25 @@ def test_two_sessions_never_count_at_the_same_time(run, monkeypatch):
     assert every.take(3, 1, KEY)
 
 
+def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
+    said = []
+
+    def slow(audit):
+        # Another program, meanwhile: this place is not free, the next one is.
+        said.append(audit)
+        assert places(run).take(1, 2, KEY) is None
+        there = places(run).take(2, 3, KEY)
+        there.leave()
+        return True
+
+    every = Places(run, run, os.getuid(), slow)
+    os.close(every.take(2, 1, KEY)._fd)
+    with open(f"{run}/places/1", "a", encoding="ascii") as f:
+        f.write("audit 4000000001\n")
+    every.sweep()
+    assert said == [4_000_000_001] and text(run, 1) == ""
+
+
 def test_what_is_no_place_is_not_looked_at(run):
     every = places(run)
     for name in ("abc", "1.old", b"\xc2\xb2".decode()):  # the last is a digit to Python

@@ -198,13 +198,12 @@ class Running:
         session, user = self._session, self._opened.account.user
         try:
             self._terminal = start_shell(
-                self._machine, user, session.size, self._network
+                self._machine, user, session.size, self._network, self._note_audit
             )
         except (OSError, KeyError) as error:
             self._say(f"no terminal could be opened: {error}")
             session.end(now, ERROR)
             return
-        self._note_audit(self._terminal.pid)
         session.terminal_started(now, int(time.time()))
         session.output(now, FIRST_LINE)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
@@ -280,13 +279,15 @@ class Running:
             self._terminal.close()
             self._terminal = None
 
-    def _holder(self) -> tuple[int, str] | None:
-        """Who of the session holds the package manager's lock."""
+    def _holder(self, known: tuple[int, str] | None = None) -> tuple[int, str] | None:
+        """Who of the session holds the package manager's lock. One that is `known`
+        still does when it cannot be read."""
         try:
             return holder(self._machine)
         except OSError as error:
-            self._say(f"the package manager's lock cannot be read: {error}")
-            return None
+            if not known:
+                self._say(f"the package manager's lock cannot be read: {error}")
+            return known
 
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until it is done
@@ -298,7 +299,7 @@ class Running:
         self._clean_at = now + FINISH_EVERY
         held = None
         if now < self._finish_until and not self._relayed.all_at_once:
-            held = self._holder()
+            held = self._holder(self._holds)
         if held and not self._holds:
             self._say(f"process {held[0]} holds {held[1]}: it may finish")
         elif self._holds and not held:

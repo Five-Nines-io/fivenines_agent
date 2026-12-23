@@ -30,6 +30,9 @@ def _writes_to(pid: int, wanted: os.stat_result) -> bool:
                 continue
             with open(f"/proc/{pid}/fdinfo/{fd}") as f:
                 flags = FLAGS.search(f.read())
+            # Still the same: the number of one that is closed is given again.
+            if not os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), wanted):
+                continue
         except OSError:
             continue  # closed meanwhile
         if flags and int(flags[1], 8) & os.O_ACCMODE:

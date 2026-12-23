@@ -740,6 +740,27 @@ def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
     assert held[0] is False
 
 
+def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch):
+    """A package manager that was there still is."""
+    works(agent, lock)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    real, looks = running.holder, []
+
+    def fails(machine):
+        looks.append(machine)
+        if len(looks) == 1:
+            raise OSError(24, "Too many open files")
+        return real(machine)
+
+    monkeypatch.setattr(running, "holder", fails)
+    wait_for(lambda: len(looks) > 1)
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
 def test_a_table_that_cannot_be_read(fake, agent, lock):
     object.__setattr__(fake.machine, "locks", fake.path("etc/absent"))
     pids = started(agent.open())
@@ -773,7 +794,7 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
 
-    def slow(self):
+    def slow(self, known=None):
         if self._session.to_terminal:
             self._clock = lambda: program.now() + 200.0
 

@@ -1,10 +1,12 @@
-"""Three calls of the kernel that Python 3.11 does not give."""
+"""Calls of the kernel that our Python 3.11 does not give."""
 
 import ctypes
 import os
+from collections.abc import Callable
 
 PR_SET_CHILD_SUBREAPER = 36
 CLONE_NEWNET = 0x40000000
+PIDFD_SEND_SIGNAL, PIDFD_OPEN = 424, 434  # on every processor
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -36,3 +38,26 @@ def leave_network() -> int:
 
 def enter_network(network: int) -> None:
     _check("setns", _libc.setns(network, CLONE_NEWNET))
+
+
+def signal_one(pid: int, number: int, is_one: Callable[[int], bool]) -> bool:
+    """Whether it was the one that is meant, and got the signal. The number of a
+    process that ended is given to another; one that is held keeps it. A kernel
+    before 5.3 holds none: it is asked right before the signal then."""
+    held = _libc.syscall(PIDFD_OPEN, pid, 0)
+    try:
+        if not is_one(pid):
+            return False
+        if held < 0:
+            os.kill(pid, number)
+        else:
+            _check(
+                "pidfd_send_signal",
+                _libc.syscall(PIDFD_SEND_SIGNAL, held, number, None, 0),
+            )
+        return True
+    except ProcessLookupError:
+        return False
+    finally:
+        if held >= 0:
+            os.close(held)

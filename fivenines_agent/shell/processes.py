@@ -4,11 +4,12 @@ The program is a "subreaper" (kernel.py), so whatever a shell started stays
 below it in the tree, even a program that went to the background by itself.
 """
 
-import itertools
 import os
 import signal
 import time
 from collections.abc import Callable, Collection
+
+from fivenines_agent.shell.kernel import signal_one
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
@@ -151,18 +152,19 @@ def end_audit_session(number: int, limit: float = 5.0) -> tuple[int, bool]:
 def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     """Those that are not below us: how many were found, and whether none is left.
 
-    Each is asked for right before its signal: the number of one that ended is
-    given to another. And one look that finds nobody proves nothing, since one that
-    starts another and ends can have been between the two. A dead one is not left:
-    only its parent, who may be anybody, can take it away."""
+    One look that finds nobody proves nothing, since one that starts another and
+    ends can have been between the two. A program that does only that could stay
+    unseen; to leave our unit takes root, who could change the audit's number as
+    well. A dead one is not left: only its parent, who may be anybody, can take it
+    away."""
     seen: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
-    words = itertools.cycle((signal.SIGSTOP, signal.SIGKILL))
     while quiet < QUIET_LOOKS and time.monotonic() < until:
-        quiet, word = quiet + 1, next(words)
+        quiet += 1
         for pid in _table(dead=False):
-            if pid != os.getpid() and is_one(pid):
-                _signal(pid, word)
+            if pid == os.getpid() or not is_one(pid):
+                continue
+            if signal_one(pid, signal.SIGKILL, is_one):
                 seen.add(pid)
                 quiet = 0
         time.sleep(0.01)

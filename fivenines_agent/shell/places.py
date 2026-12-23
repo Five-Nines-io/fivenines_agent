@@ -13,7 +13,7 @@ import fcntl
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from fivenines_agent.shell.files import Unusable, open_directory
 
@@ -67,11 +67,15 @@ class Places:
             os.close(above)
         self._where = (self._path, top, owner)
 
-    def _open(self) -> int:
-        """The directory, locked: two sessions never count at the same time."""
+    def _directory(self) -> int:
         fd = open_directory(*self._where)
         if fd is None:
             raise Unusable(f"{self._path} is not there any more")
+        return fd
+
+    def _open(self) -> int:
+        """The directory, locked: two sessions never count at the same time."""
+        fd = self._directory()
         for _ in range(WAIT_TRIES):
             if _lock(fd):
                 return fd
@@ -79,28 +83,43 @@ class Places:
         os.close(fd)
         raise Unusable(f"{self._path} stays locked by another process")
 
-    def _held(self, directory: int) -> set[int]:
-        """The numbers of those that are taken. The others are empty after it."""
-        held = set()
+    def _files(self, directory: int) -> Iterator[tuple[int, int]]:
+        """The number of each place, and its file."""
         for name in os.listdir(directory):
             if name.isascii() and name.isdigit():
                 flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
                 fd = os.open(name, flags, dir_fd=directory)
-                if not _lock(fd):
-                    held.add(int(name))
-                elif all(
-                    [self._ends(int(n)) for n in AUDIT.findall(os.read(fd, 4096))]
-                ):
-                    os.ftruncate(fd, 0)
-                else:  # it is looked for again the next time
-                    held.add(int(name))
-                os.close(fd)
+                try:
+                    yield int(name), fd
+                finally:
+                    os.close(fd)
+
+    def _held(self, directory: int) -> set[int]:
+        """The numbers of those that are taken. The others are empty after it."""
+        held = set()
+        for number, fd in self._files(directory):
+            # One that says a number of the audit was not free after `sweep`.
+            if not _lock(fd) or AUDIT.search(os.read(fd, 4096)):
+                held.add(number)
+            else:
+                os.ftruncate(fd, 0)
         return held
 
     def sweep(self) -> None:
-        self.has_room(0)
+        """Ends what is left of the sessions that were killed. It can take seconds:
+        each place is kept by its own lock meanwhile, and the directory is free."""
+        directory = self._directory()
+        try:
+            for _, fd in self._files(directory):
+                if AUDIT.search(os.pread(fd, 4096, 0)) and _lock(fd):
+                    numbers = AUDIT.findall(os.pread(fd, 4096, 0))
+                    if all([self._ends(int(number)) for number in numbers]):
+                        os.ftruncate(fd, 0)
+        finally:
+            os.close(directory)
 
     def has_room(self, most: int) -> bool:
+        self.sweep()
         directory = self._open()
         try:
             return len(self._held(directory)) < most
@@ -110,6 +129,7 @@ class Places:
     def take(self, most: int, pid: int, key: str) -> Place | None:
         """A place with these two lines written in it, None when all are taken.
         Whoever takes one reads `authorized_keys` only after."""
+        self.sweep()
         directory = self._open()
         try:
             held = self._held(directory)

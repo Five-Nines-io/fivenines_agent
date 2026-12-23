@@ -10,8 +10,10 @@ import os
 import pwd
 import re
 import signal
+import socket
 import struct
 import termios
+from collections.abc import Callable
 
 from fivenines_agent.shell import kernel
 from fivenines_agent.shell.files import Unusable, read_file
@@ -81,6 +83,14 @@ def _name_in_the_audit(account: pwd.struct_passwd) -> None:
         pass  # a kernel without audit
 
 
+def _wait_for_the_word(gate: int) -> None:
+    """The audit has a number for this process now. It runs nothing before whoever
+    started it wrote that number down: one that is gone never will."""
+    os.write(gate, b"1")
+    if not os.read(gate, 1):
+        raise ConnectionAbortedError("the program is gone")
+
+
 def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
     os.setgroups(groups)
     os.setresgid(account.pw_gid, account.pw_gid, account.pw_gid)
@@ -93,6 +103,7 @@ def _run_shell(
     groups: list[int],
     variables: dict[str, str],
     network: int | None,
+    gate: int,
 ) -> None:
     """In the new process, which becomes the shell. It never returns."""
     try:
@@ -104,7 +115,8 @@ def _run_shell(
         if network is not None:
             kernel.enter_network(network)
         _name_in_the_audit(account)
-        os.closerange(3, 1024)  # with `named`; each is closed by the exec too
+        _wait_for_the_word(gate)
+        os.closerange(3, 1024)  # each is closed by the exec too
         _become(account, groups)
         os.umask(0o022)
         try:
@@ -171,32 +183,37 @@ class Terminal:
 
 
 def start_shell(
-    machine: Machine, name: str, size: tuple[int, int], network: int | None
+    machine: Machine,
+    name: str,
+    size: tuple[int, int],
+    network: int | None,
+    note: Callable[[int], None],
 ) -> Terminal:
     """A login shell of the account, on a terminal of its own. `network` is the
-    machine's, when this program left it."""
+    machine's, when this program left it. `note` gets the number of the process
+    before that process runs anything."""
     account = machine.user(name)
     groups = os.getgrouplist(name, account.pw_gid)
     variables = environment(machine, account)
-    named = theirs = -1
+    ours, gate = socket.socketpair()
     master, slave = os.openpty()
     try:
-        named, theirs = os.pipe()
         os.set_blocking(master, False)
         _set_size(master, size)
         _give(slave, account)
         pid = os.fork()
         if pid == 0:
-            _run_shell(slave, account, groups, variables, network)
-        # Before it runs a program of the person, the audit has a number for it, and
-        # whoever called us can write it down: it closes the pipe then, or ends.
-        os.close(theirs)
-        theirs = -1
-        os.read(named, 1)
+            ours.close()
+            _run_shell(slave, account, groups, variables, network, gate.fileno())
+        gate.close()
+        if ours.recv(1):  # else it ended, and the terminal shows why
+            note(pid)
+            ours.send(b"1")
     except BaseException:
         os.close(master)
         raise
     finally:
-        for fd in {slave, named, theirs} - {-1}:
-            os.close(fd)
+        os.close(slave)
+        ours.close()
+        gate.close()
     return Terminal(master, pid, size)

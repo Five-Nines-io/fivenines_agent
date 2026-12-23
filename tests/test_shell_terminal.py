@@ -112,7 +112,7 @@ def run_shell(fake, network=9):
     account = fake.machine.user("shell-seb")
     variables = terminal.environment(fake.machine, account)
     with pytest.raises(Left):
-        terminal._run_shell(7, account, [1500, 4], variables, network)
+        terminal._run_shell(7, account, [1500, 4], variables, network, 11)
 
 
 def test_the_new_process_gives_up_everything_in_order(fake, monkeypatch):
@@ -130,7 +130,8 @@ def test_the_new_process_gives_up_everything_in_order(fake, monkeypatch):
         "dup2",
         "enter_network",
         "open",
-        "closerange",  # and whoever forked us goes on
+        "_wait_for_the_word",
+        "closerange",
         "setgroups",
         "setresgid",
         "setresuid",  # nothing of root is left from here on
@@ -194,6 +195,7 @@ def recorded(monkeypatch, **fails):
     note(terminal.kernel, "enter_network")
     note(signal, "signal")
     note(signal, "pthread_sigmask")
+    note(terminal, "_wait_for_the_word")
     note(terminal, "open", OSError(30, "no audit here"))
     return calls
 
@@ -219,7 +221,7 @@ def test_a_shell_that_cannot_be_forked_leaves_nothing_open(fake, monkeypatch):
     monkeypatch.setattr(os, "fork", none_left)
     before = set(os.listdir("/proc/self/fd"))
     with pytest.raises(BlockingIOError):
-        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None)
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, print)
     assert set(os.listdir("/proc/self/fd")) == before
 
 
@@ -235,8 +237,73 @@ def test_the_new_process_never_comes_back(fake, monkeypatch):
 
     monkeypatch.setattr(terminal, "_run_shell", runs)
     with pytest.raises(Left):
-        terminal.start_shell(fake.machine, "shell-seb", (80, 24), 9)
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), 9, print)
     assert calls[0][1].pw_name == "shell-seb" and calls[0][4] == 9
+
+
+@pytest.fixture
+def as_we_are(fake, monkeypatch):
+    """Without root the shell stays the user of the test. What it runs first."""
+    ran = fake.path("run/ran")
+    fake.write("run/.profile", f"echo ran > {ran}; exit\n")
+    variables = {"HOME": fake.path("run"), "SHELL": "/bin/sh"}
+    monkeypatch.setattr(terminal, "environment", lambda *_: variables)
+    for name in ("_give", "_become", "_name_in_the_audit"):
+        monkeypatch.setattr(terminal, name, lambda *_: None)
+    return ran
+
+
+def ends(shown):
+    os.waitpid(shown.pid, 0)
+    shown.close()
+
+
+def test_nothing_runs_before_the_process_is_noted(fake, as_we_are):
+    noted = []
+
+    def note(pid):
+        time.sleep(0.3)
+        noted.append((pid, os.path.exists(as_we_are)))
+
+    shown = terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, note)
+    ends(shown)
+    assert noted == [(shown.pid, False)] and os.path.exists(as_we_are)
+
+
+def test_nothing_runs_when_it_cannot_be_noted(fake, as_we_are):
+    """As when we are killed at that moment."""
+    pids, before = [], set(os.listdir("/proc/self/fd"))
+
+    def note(pid):
+        pids.append(pid)
+        raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError, match="No space"):
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, note)
+    assert os.waitstatus_to_exitcode(os.waitpid(pids[0], 0)[1]) == 127
+    assert not os.path.exists(as_we_are)
+    assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_one_that_ended_before_is_not_noted(fake, as_we_are, monkeypatch):
+    monkeypatch.setattr(terminal, "_run_shell", lambda *_: os._exit(127))
+    noted = []
+    shown = terminal.start_shell(
+        fake.machine, "shell-seb", (80, 24), None, noted.append
+    )
+    ends(shown)
+    assert noted == []
+
+
+def test_the_word_that_comes_or_never_does():
+    ours, gate = socket.socketpair()
+    ours.send(b"1")
+    terminal._wait_for_the_word(gate.fileno())
+    assert ours.recv(9) == b"1"
+    ours.shutdown(socket.SHUT_WR)
+    with pytest.raises(ConnectionAbortedError):
+        terminal._wait_for_the_word(gate.fileno())
+    ours.close(), gate.close()
 
 
 def test_the_audit_names_the_account(fake, monkeypatch, tmp_path):

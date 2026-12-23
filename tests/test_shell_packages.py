@@ -10,7 +10,14 @@ import pytest
 if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
-from fivenines_agent.shell import opening, packages, processes, program, wayback
+from fivenines_agent.shell import (
+    kernel,
+    opening,
+    packages,
+    processes,
+    program,
+    wayback,
+)
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_agent import wait_for
@@ -88,6 +95,25 @@ def test_a_lock_of_another_file_with_the_same_number(fake, lock, tmp_path):
         object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
         assert packages.holder(fake.machine) is None
         open(str(tmp_path / "other.go"), "w").close()
+
+
+def test_a_number_of_a_file_that_is_another_s_now(fake, lock, monkeypatch):
+    """Closed between the two looks, and another file has its number."""
+    ours, real = [], os.stat
+
+    def stat(path, *arguments):
+        found = real(path, *arguments)
+        if str(path).startswith("/proc/") and os.path.samestat(found, real(lock)):
+            ours.append(path)
+            return found if len(ours) % 2 else real("/dev/null")
+        return found
+
+    with worker(lock) as child:
+        assert packages.holder(fake.machine) == (child.pid, lock)
+        monkeypatch.setattr(packages.os, "stat", stat)
+        assert packages.holder(fake.machine) is None and ours
+        monkeypatch.undo()
+        open(lock + ".go", "w").close()
 
 
 def test_one_that_ends_while_it_is_looked_at(fake, lock, monkeypatch):
@@ -183,27 +209,33 @@ def test_the_next_session_ends_it_too(fake, monkeypatch):
 
 
 def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
-    signals = []
+    signals, table = [], {5: (1, 5), 6: (1, 6)}
     audits(monkeypatch, {5: AUDIT})
-    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5), 6: (1, 6)})
-    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
-    assert processes.end_audit_session(AUDIT, 0.05) == (1, False)
-    assert {pid for pid, _ in signals} == {5}
-    table = {5: (1, 5)}
     monkeypatch.setattr(processes, "_table", lambda dead: dict(table))
-    monkeypatch.setattr(processes, "_signal", lambda *_: table.clear())
+    monkeypatch.setattr(processes, "signal_one", lambda *a: not signals.append(a))
+    assert processes.end_audit_session(AUDIT, 0.05) == (1, False)
+    assert {a[:2] for a in signals} == {(5, signal.SIGKILL)}
     # It ended: no more waiting.
+    monkeypatch.setattr(processes, "signal_one", lambda *_: table.pop(5))
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
 
 
-def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch):
+@pytest.mark.parametrize("held", [True, False], ids=["held", "an old kernel"])
+def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     """The one that had it ends after the look, and a stranger gets it."""
-    signals, owners = [], iter([AUDIT, 7])
-    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5)})
-    monkeypatch.setattr(processes, "audit_session", lambda pid: next(owners, 7))
-    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
-    assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
-    assert signals == [(5, signal.SIGSTOP)]
+    if not held:
+        monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    before = set(os.listdir("/proc/self/fd"))
+    answers = iter([True, False])
+    monkeypatch.setattr(processes, "_table", lambda dead: {stranger.pid: (1, 1)})
+    is_one = lambda pid: next(answers, False)  # noqa: E731
+    assert processes.end_those(is_one, 20.0) == (0, True)
+    assert stranger.poll() is None
+    assert kernel.signal_one(stranger.pid, signal.SIGKILL, lambda pid: True)
+    assert stranger.wait(20) == -signal.SIGKILL
+    assert not kernel.signal_one(stranger.pid, signal.SIGKILL, lambda pid: True)
+    assert set(os.listdir("/proc/self/fd")) == before
 
 
 def test_one_that_starts_another_and_ends_is_found(monkeypatch):
@@ -212,7 +244,7 @@ def test_one_that_starts_another_and_ends_is_found(monkeypatch):
     signals = []
     audits(monkeypatch, {5: AUDIT})
     monkeypatch.setattr(processes, "_table", lambda dead: next(tables, {}))
-    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    monkeypatch.setattr(processes, "signal_one", lambda *a: not signals.append(a))
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True) and signals
 
 
