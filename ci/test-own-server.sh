@@ -883,6 +883,12 @@ for how in empty directory dangling unreadable; do
     check "an update too" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.29.0"
     step "record-$how-updater" sh "$UPDATER" --update-now 1.30.0
     check "the updater too" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.29.0"
+    if [ "$how" = dangling ]; then
+        for turn in disable enable; do
+            step "record-dangling-$turn" sh "$UPDATER" "--$turn"
+            check "--$turn replaces no link" "[ $RC -ne 0 ] && [ -L '$RECORD' ] && [ ! -e '$LAB/nowhere' ]"
+        done
+    fi
 done
 if [ -n "$R" ]; then
     step record-unreadable-disable sh "$UPDATER" --disable
