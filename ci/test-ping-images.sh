@@ -22,6 +22,12 @@ trap 'rm -rf "$LOGS"' EXIT
 # shellcheck disable=SC2016 # read by the container's shell
 INSTALL='
 if command -v apt-get > /dev/null; then
+  # Debian 11 is past its end of life, its security packages in the archive
+  # (ci/test-distro.sh, use_debian11_security_archive).
+  if grep -q "^VERSION_CODENAME=bullseye$" /etc/os-release; then
+    sed -i "s#deb.debian.org/debian-security#archive.debian.org/debian-security#" \
+      /etc/apt/sources.list
+  fi
   apt-get -o Acquire::Check-Valid-Until=false update -qq && apt-get install -y -qq iputils-ping
 elif command -v dnf > /dev/null; then
   dnf install -y -q iputils util-linux
@@ -32,17 +38,22 @@ elif command -v yum > /dev/null; then
     /etc/yum.repos.d/CentOS-*.repo && yum install -y -q iputils
 fi > /tmp/install.log 2>&1 || { tail -n 20 /tmp/install.log; exit 1; }
 '
+# From every directory: Rocky has one in /usr/bin and one in /usr/sbin.
 # shellcheck disable=SC2016 # read by the container's shell
-REMOVE='for p in ping ping6; do f="$(command -v $p)" && rm -f "$f"; done;'
+REMOVE='for d in $(echo "$PATH" | tr : " "); do rm -f "$d/ping" "$d/ping6"; done;'
 
 # $1 log, $2 image, $3 mode, $4 what to run first, then docker options
 run() {
   log=$1 image=$2 mode=$3 first=$4
   shift 4
-  timeout -s KILL 300 docker run --rm "$@" -v "$AGENT_DIR:/agent:ro" -v "$ROOT/ci:/ci:ro" \
+  name="ping-$$-${log##*/}"
+  timeout -s KILL 300 docker run --rm --name "$name" "$@" -v "$AGENT_DIR:/agent:ro" -v "$ROOT/ci:/ci:ro" \
     "$image" sh -c "$first sh /ci/test-ping.sh $mode /agent/$NAME/$NAME" \
     > "$log" 2>&1 < /dev/null
-  echo "$?" > "$log.rc"
+  rc=$?
+  echo "$rc" > "$log.rc"
+  # Only the client ended: the container is stopped by its name.
+  [ "$rc" -ne 137 ] || timeout -s KILL 30 docker kill "$name" > /dev/null 2>&1
 }
 
 CLOSED='net.ipv4.ping_group_range=1 0'

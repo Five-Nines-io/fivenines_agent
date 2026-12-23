@@ -30,7 +30,9 @@ class FakeWindows:
         self.sent_at = []
         self.closed = []
         self.buffers = {}
-        self.create_event = True
+        # How many events are left, and requests whose wait fails.
+        self.events_left = 99
+        self.failed_waits = set()
         self.handle = 7
         for name in (
             "IcmpCreateFile",
@@ -69,7 +71,8 @@ class FakeWindows:
 
     def _CreateEventW(self, *_args):
         self.error = 8
-        return len(self.events) + 1 if self.create_event else 0
+        self.events_left -= 1
+        return len(self.events) + 1 if self.events_left >= 0 else 0
 
     def _send(self, event, target, data, size, buffer, room, timeout):
         assert data[:size] == icmp_windows._PAYLOAD and room == len(buffer)
@@ -96,6 +99,9 @@ class FakeWindows:
         return self._send(event, target, data, size, buffer, room, timeout)
 
     def _WaitForSingleObject(self, event, milliseconds):
+        if event in self.failed_waits:
+            self.error = 6
+            return 0xFFFFFFFF
         ends, answer, target, buffer = self.events[event]
         until = self.now + milliseconds / 1000
         if ends > until:
@@ -210,7 +216,7 @@ def test_what_breaks_on_this_machine_is_no_verdict(windows):
 
 def test_no_event_left(windows):
     fake = windows()
-    fake.create_event = False
+    fake.events_left = 0
     with pytest.raises(OSError) as raised:
         icmp_windows.ping("10.0.0.1", 1)
     assert raised.value.errno == 8
@@ -225,6 +231,44 @@ def test_what_the_system_still_holds_is_never_freed(windows, capsys):
     (kept,) = icmp_windows._abandoned
     assert len(kept.requests) == 3
     assert "still holds" in capsys.readouterr().out
+
+
+def test_what_the_system_gave_back_is_freed_by_the_next_ping(windows):
+    # The second packet has no event, while the first waits for its answer.
+    fake = windows(ok(1.5, 1), ok(0.001, 1), ok(0.001, 1), ok(0.001, 1))
+    fake.events_left = 1
+    with pytest.raises(OSError):
+        icmp_windows.ping("10.0.0.1", 2)
+    assert fake.closed == [] and len(icmp_windows._abandoned) == 1
+    fake.now += 1
+    fake.events_left = 3
+    assert len(icmp_windows.ping("10.0.0.1", 2).rtts) == 3
+    assert icmp_windows._abandoned == []
+    assert fake.closed[:2] == [("icmp", 7), ("event", 1)]
+
+
+def test_a_wait_that_fails_says_nothing_of_the_request(windows):
+    fake = windows(ok(0.5, 1), ok(0.001, 1), ok(0.001, 1), ok(0.001, 1))
+    fake.failed_waits = {1}
+    with pytest.raises(OSError) as raised:
+        icmp_windows.ping("10.0.0.1", 1)
+    assert raised.value.errno == 6
+    assert fake.closed == [] and len(icmp_windows._abandoned) == 1
+    fake.failed_waits = set()
+    fake.now += 1
+    icmp_windows.ping("10.0.0.1", 1)
+    assert icmp_windows._abandoned == []
+
+
+def test_a_system_that_ends_nothing_is_not_asked_for_ever(windows, monkeypatch):
+    monkeypatch.setattr(icmp_windows, "_MAX_ABANDONED", 2)
+    never = (1e9, 0, 0, None)
+    fake = windows(*[never] * 9)
+    for _ in range(2):
+        icmp_windows.ping("10.0.0.1", 1)
+    with pytest.raises(OSError, match="too many"):
+        icmp_windows.ping("10.0.0.1", 1)
+    assert len(fake.answers) == 3
 
 
 @pytest.mark.parametrize("handle", [None, INVALID])

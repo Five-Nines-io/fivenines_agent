@@ -6,7 +6,7 @@ target cannot be reached. How they are sent, by system:
 
 - Linux: the kernel's unprivileged ICMP socket (SOCK_DGRAM), which needs no
   privilege when the process's group is inside net.ipv4.ping_group_range
-  (0 to 2147483647 where systemd sets it, closed by default in the kernel).
+  (closed by default in the kernel, opened by some distributions only).
   Where the kernel refuses it, the system's `ping` command, which carries the
   privilege itself (a file capability or the setuid bit).
 - Windows: the IP Helper API ping.exe itself uses (icmp_windows.py), never
@@ -50,17 +50,20 @@ from fivenines_agent.subprocess_utils import run_privileged
 PING_MISSING = "the ping command is missing"
 _PROBE_TARGET = "127.0.0.1"
 
-# What a socket call answers when the network, not the agent, is the reason.
-UNREACHABLE_ERRNOS = frozenset(
-    (
-        errno.EHOSTUNREACH,
-        errno.ENETUNREACH,
-        errno.EHOSTDOWN,
-        errno.ENETDOWN,
-        errno.EADDRNOTAVAIL,
-        errno.EAFNOSUPPORT,
-    )
-)
+# What a socket call answers when the network says the target cannot be
+# reached, or this host has no route to it.
+_UNREACHABLE = frozenset((errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN))
+
+
+def says_unreachable(e, version):
+    """Whether a socket's error speaks of the target. Everything else is this
+    machine's trouble and must never read as a target that is down: no file
+    descriptor, no memory, the interface down (ENETDOWN), a unit that may not
+    open such a socket (EAFNOSUPPORT), and over IPv4 no local port left
+    (EADDRNOTAVAIL), which over IPv6 is also how the kernel says it has no
+    address to reach the target from."""
+    return e.errno in _UNREACHABLE or (version == 6 and e.errno == errno.EADDRNOTAVAIL)
+
 
 # Linux values the socket module does not name.
 _SO_TIMESTAMPNS = 35
@@ -70,6 +73,9 @@ _IPV6_RECVERR = 25
 # struct sock_extended_err: errno, origin, type, code.
 _EXTENDED_ERR = struct.Struct("=IBBB")
 _ORIGIN_LOCAL = 1
+# Datagrams read in one go, more than the socket's buffer holds: a flood must
+# not keep a ping past its end.
+_MAX_READS = 1000
 
 
 class _Family(NamedTuple):
@@ -108,9 +114,6 @@ def ping(address, timeout):
     try:
         sock = _open_socket(family)
     except OSError as e:
-        if e.errno in UNREACHABLE_ERRNOS:
-            # No IPv6 on this host.
-            return PingResult(0, [], True)
         if not _refused(e):
             raise
         return _ping_command(address, timeout, family)
@@ -207,7 +210,7 @@ class _SocketPing:
         try:
             self.sock.sendto(packet, (str(self.target), 0))
         except OSError as e:
-            if e.errno in UNREACHABLE_ERRNOS:
+            if says_unreachable(e, self.target.version):
                 self.unreachable = True
                 return False
             raise
@@ -226,17 +229,16 @@ class _SocketPing:
                 answered = True
                 until = min(until, time.monotonic() + REPLY_GAP)
             left = until - time.monotonic()
-            # Even with no time left, what already arrived is read: the
-            # kernel dated it, and this thread may just have waited its turn.
-            if not self.poller.poll(max(math.ceil(left * 1000), 0)):
-                if left <= 0:
-                    return
-                continue
+            self.poller.poll(max(math.ceil(left * 1000), 0))
             self._read_replies()
             self._read_errors()
+            # Even with no time left, what already arrived was read, once: the
+            # kernel dated it, and this thread may just have waited its turn.
+            if left <= 0:
+                return
 
     def _read_replies(self):
-        while True:
+        for _ in range(_MAX_READS):
             try:
                 data, ancillary, _flags, source = self.sock.recvmsg(2048, 512)
             except BlockingIOError:
@@ -263,7 +265,7 @@ class _SocketPing:
         """Read what the kernel holds against the socket: a router, the target
         or this host (nobody answered the ARP request) says a packet did not
         arrive. The request stays pending: the next one may be answered."""
-        while True:
+        for _ in range(_MAX_READS):
             try:
                 _data, ancillary, _flags, _source = self.sock.recvmsg(
                     512, 512, _MSG_ERRQUEUE
@@ -279,7 +281,7 @@ class _SocketPing:
     def _take_error(self, value):
         code, origin, icmp_type, icmp_code = _EXTENDED_ERR.unpack_from(value)
         if origin == _ORIGIN_LOCAL:
-            told = code in UNREACHABLE_ERRNOS
+            told = code in _UNREACHABLE
         else:
             told = (
                 icmp_type in self.family.unreachable
@@ -324,19 +326,26 @@ _ICMP_ERROR = re.compile(
     r"^From .*(?:unreachable|unknown|prohibited|filtered|exceeded)",
     re.MULTILINE | re.IGNORECASE,
 )
+# How the command starts a line about its own trouble: its name, with its
+# whole path in the newer iputils, or "connect" alone in the older ones.
+_COMMAND_SAYS = r"^(?:(?:\S*/)?ping6?|connect): "
 # iputils when the send itself finds no route, and BusyBox's warning for an
 # ICMP error it received.
 _NO_ROUTE = re.compile(
-    r"^ping6?: .*(?:unreachable|exceeded|no route to host"
-    r"|cannot assign requested address|address family not supported)",
+    _COMMAND_SAYS + r".*(?:unreachable|exceeded|no route to host)",
+    re.MULTILINE | re.IGNORECASE,
+)
+# Over IPv6 only (says_unreachable).
+_NO_SOURCE = re.compile(
+    _COMMAND_SAYS + r".*cannot assign requested address",
     re.MULTILINE | re.IGNORECASE,
 )
 _NOT_PERMITTED = re.compile(
-    r"^ping6?: .*(?:not permitted|permission denied|cap_net_raw|must be root)",
+    _COMMAND_SAYS + r".*(?:not permitted|permission denied|cap_net_raw|must be root)",
     re.MULTILINE | re.IGNORECASE,
 )
 # A local firewall refusing the packets, not the account.
-_SEND_REFUSED = re.compile(r"^ping6?: send\w*: ", re.MULTILINE)
+_SEND_REFUSED = re.compile(_COMMAND_SAYS + r"send\w*: ", re.MULTILINE)
 
 
 def _ping_command(address, timeout, family, count=PACKETS):
@@ -363,12 +372,21 @@ def _ping_command(address, timeout, family, count=PACKETS):
 
 def _read_ping_output(output, target, timeout):
     transmitted = _TRANSMITTED.search(output)
-    unreachable = bool(_ICMP_ERROR.search(output) or _NO_ROUTE.search(output))
-    if transmitted is None and not unreachable:
+    sent = int(transmitted.group(1)) if transmitted else 0
+    unreachable = bool(
+        _ICMP_ERROR.search(output)
+        or _NO_ROUTE.search(output)
+        or (target.version == 6 and _NO_SOURCE.search(output))
+    )
+    if not sent and not unreachable:
+        # No packet left: nothing was learnt about the target.
         if _NOT_PERMITTED.search(output):
             raise PingUnavailable("the ping command is not allowed to send a ping")
-        raise RuntimeError("the ping command printed no statistics")
-    sent = int(transmitted.group(1)) if transmitted else 0
+        raise RuntimeError(
+            "the ping command sent nothing"
+            if transmitted
+            else "the ping command printed no statistics"
+        )
     rtts = {}
     for reply in _REPLY.finditer(output):
         # The exit code and the "received" count say nothing of who answered.

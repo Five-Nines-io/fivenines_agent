@@ -10,6 +10,7 @@ import errno
 import socket
 import struct
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -20,11 +21,52 @@ from fivenines_agent.icmp_result import PingResult, PingUnavailable
 # --- Real packets ---
 
 
-def test_a_real_ping_of_loopback():
+def kernel_lets_us_ping():
+    """Linux, with this account inside net.ipv4.ping_group_range (the CI job
+    opens it)."""
+    if icmp.is_windows():
+        return False
+    try:
+        icmp._open_socket(icmp._V4).close()
+    except PermissionError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1"])
+def test_a_real_ping_of_loopback(monkeypatch, address):
     assert icmp.ping_refusal() is None
-    result = icmp.ping("127.0.0.1", 2)
+    limit = 2000
+    if kernel_lets_us_ping():
+        # Through the kernel's socket and nothing else, and timed by the
+        # kernel: the agent's thread runs 30 ms after each packet.
+        limit = 20
+        monkeypatch.setattr(icmp, "run_privileged", None)
+        poll = icmp.select.poll
+
+        class LatePoll:
+            def __init__(self):
+                self.poller = poll()
+                self.register = self.poller.register
+
+            def poll(self, milliseconds):
+                ready = self.poller.poll(milliseconds)
+                time.sleep(0.03)
+                return ready
+
+        monkeypatch.setattr(
+            icmp, "select", SimpleNamespace(poll=LatePoll, POLLIN=1, POLLERR=8)
+        )
+    result = icmp.ping(address, 2)
     assert (result.sent, len(result.rtts), result.unreachable) == (3, 3, False)
-    assert all(0 <= rtt < 2000 for rtt in result.rtts)
+    assert all(0 <= rtt < limit for rtt in result.rtts)
+
+
+@pytest.mark.parametrize("family", [icmp._V4, icmp._V6])
+def test_the_socket_hears_what_routers_say(family):
+    if kernel_lets_us_ping():
+        with icmp._open_socket(family) as sock:
+            assert sock.getsockopt(family.level, family.recverr) == 1
 
 
 # --- The kernel's socket, faked: what a LAN cannot show on demand ---
@@ -41,11 +83,18 @@ class FakeSocket:
         self.stamp = stamp
         self.arrivals = []
         self.sent_at = []
-        self.soft_error = 0
         self.closed = False
+        # The error the next call returns, as the kernel does once an ICMP
+        # error came, until SO_ERROR is read.
+        self.soft_error = None
+        # The kind of datagram that never stops coming, and how many came.
+        self.flood = None
+        self.flooded = 0
 
     def sendto(self, packet, address):
         assert address == ("10.0.0.1", 0) or address == ("fd00::1", 0)
+        if self.soft_error is not None:
+            raise self.soft_error
         sequence = struct.unpack("!H", packet[6:8])[0]
         got = self.answer(sequence, packet)
         if isinstance(got, OSError):
@@ -63,8 +112,14 @@ class FakeSocket:
         raise BlockingIOError
 
     def recvmsg(self, _size, _ancillary, flags=0):
+        if self.flood == flags:
+            self.flooded += 1
+            assert self.flooded < 100_000, "it reads for ever"
+            self.clock.now += 0.0001
+            return b"junk", [], flags, (self.source, 0)
         if flags == icmp._MSG_ERRQUEUE:
             _at, _kind, value = self._next("error")
+            self.soft_error = OSError(errno.EHOSTUNREACH, "an earlier packet")
             return b"", [value, (99, 99, b"")], flags, ("0.0.0.0", 0)
         at, kind, value = self._next("reply", "raise")
         if kind == "raise":
@@ -82,7 +137,9 @@ class FakeSocket:
             )
         return data, ancillary, 0, (source or self.source, 0)
 
-    def getsockopt(self, _level, _name):
+    def getsockopt(self, level, name):
+        assert (level, name) == (socket.SOL_SOCKET, socket.SO_ERROR)
+        self.soft_error = None
         return 0
 
     def __enter__(self):
@@ -112,6 +169,8 @@ def network(monkeypatch):
 
         def poll(self, milliseconds):
             arrivals = self.sock.arrivals
+            if self.sock.flood is not None:
+                return [1]
             until = clock.now + milliseconds / 1000
             if arrivals and arrivals[0][0] <= until:
                 clock.now = max(clock.now, arrivals[0][0]) + clock.late
@@ -130,8 +189,9 @@ def network(monkeypatch):
         ),
     )
 
-    def run(answer, address="10.0.0.1", timeout=2, **options):
+    def run(answer, address="10.0.0.1", timeout=2, flood=None, **options):
         made.socket = FakeSocket(clock, answer, source=address, **options)
+        made.socket.flood = flood
         monkeypatch.setattr(icmp, "_open_socket", lambda _family: made.socket)
         result = icmp.ping(address, timeout)
         assert made.socket.closed
@@ -283,10 +343,43 @@ def test_no_route(network):
     assert result == PingResult(0, [], True)
 
 
+@pytest.mark.parametrize(
+    "address, code",
+    [
+        ("10.0.0.1", errno.EADDRNOTAVAIL),
+        ("10.0.0.1", errno.ENETDOWN),
+        ("fd00::1", errno.ENETDOWN),
+        ("10.0.0.1", errno.ENOBUFS),
+    ],
+)
+def test_this_machines_trouble_is_no_verdict(network, address, code):
+    with pytest.raises(OSError) as raised:
+        network.ping(lambda *_: OSError(code, "x"), address=address)
+    assert raised.value.errno == code
+
+
+def test_no_address_to_reach_an_ipv6_target_from(network):
+    result = network.ping(
+        lambda *_: OSError(errno.EADDRNOTAVAIL, "x"), address="fd00::1"
+    )
+    assert result == PingResult(0, [], True)
+
+
+@pytest.mark.parametrize("flood", [0, icmp._MSG_ERRQUEUE])
+def test_a_flood_does_not_hold_a_ping(network, flood):
+    result = network.ping(lambda *_: [], timeout=1, flood=flood)
+    assert result == PingResult(3, [], False)
+    # Two seconds between the packets, one for the last, and what one read
+    # takes past each end.
+    assert network.clock.now - 1000 < 4
+
+
 def test_the_route_goes_away_halfway(network):
     result = network.ping(
         lambda s, p: (
-            [(0.001, "reply", reply(p))] if s == 1 else OSError(errno.ENETDOWN, "down")
+            [(0.001, "reply", reply(p))]
+            if s == 1
+            else OSError(errno.ENETUNREACH, "down")
         )
     )
     assert (result.sent, len(result.rtts), result.unreachable) == (1, 1, True)
@@ -342,16 +435,16 @@ def test_the_command_when_the_kernel_refuses_the_socket(on_linux, monkeypatch, c
     assert "shell" not in options and options["stdin"] == subprocess.DEVNULL
 
 
-def test_no_ipv6_on_the_host_is_unreachable(on_linux, monkeypatch):
-    refuse_socket(monkeypatch, errno.EAFNOSUPPORT)
-    assert icmp.ping("fd00::1", 1) == PingResult(0, [], True)
-
-
-def test_no_file_descriptor_left_is_the_agents_trouble(on_linux, monkeypatch):
-    refuse_socket(monkeypatch, errno.EMFILE)
+@pytest.mark.parametrize("code", ["EMFILE", "EAFNOSUPPORT", "ENETDOWN"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "fd00::1"])
+def test_a_socket_that_breaks_is_the_agents_trouble(
+    on_linux, monkeypatch, code, address
+):
+    # EAFNOSUPPORT: a unit whose RestrictAddressFamilies= leaves it out.
+    refuse_socket(monkeypatch, getattr(errno, code))
     with pytest.raises(OSError):
-        icmp.ping("127.0.0.1", 1)
-    assert icmp.ping_refusal() == "the ICMP socket failed (EMFILE)"
+        icmp.ping(address, 1)
+    assert icmp.ping_refusal() == f"the ICMP socket failed ({code})"
 
 
 @pytest.mark.parametrize(
@@ -425,6 +518,11 @@ def test_the_command_is_tried_on_loopback(on_linux, monkeypatch):
             "ping: => missing cap_net_raw+p capability or setuid?\n",
             "the ping command is not allowed to send a ping",
         ),
+        # Rocky 9, Debian 13, Ubuntu 26.04.
+        (
+            "/usr/bin/ping: socket: Operation not permitted\n",
+            "the ping command is not allowed to send a ping",
+        ),
         (
             "\n--- 127.0.0.1 ping statistics ---\n"
             "0 packets transmitted, 0 received\n",
@@ -482,6 +580,19 @@ def read(output, target="10.0.0.1", timeout=2):
             PingResult(3, [0.036, 0.043, 0.041], False),
         ),
         (IPUTILS_NO_ROUTE, "10.0.0.1", PingResult(0, [], True)),
+        # The same from CentOS 7's and Ubuntu 18.04's, then from the newer
+        # ones, which name themselves as they were called.
+        ("connect: Network is unreachable\n", "10.0.0.1", PingResult(0, [], True)),
+        (
+            "/usr/bin/ping: connect: Network is unreachable\n",
+            "10.0.0.1",
+            PingResult(0, [], True),
+        ),
+        (
+            "/usr/bin/ping: connect: Cannot assign requested address\n",
+            "fd00::1",
+            PingResult(0, [], True),
+        ),
         (
             "ping: sendmsg: No route to host\n" + STATISTICS.format(0),
             "10.0.0.1",
@@ -563,6 +674,13 @@ def test_the_output_of_ping(output, target, expected):
         "firewall rules\n",
         # A local firewall: the target was never asked.
         "ping: sendmsg: Operation not permitted\n" + STATISTICS.format(0),
+        "/usr/bin/ping: sendmsg: Network is down\n" + STATISTICS.format(0),
+        # Nothing left, and nobody says why.
+        "\n--- 10.0.0.1 ping statistics ---\n0 packets transmitted, 0 received\n",
+        # Over IPv4, no local port or address left; and a unit that may not
+        # open such a socket.
+        "ping: connect: Cannot assign requested address\n",
+        "ping: socket: Address family not supported by protocol\n",
     ],
 )
 def test_an_output_that_says_nothing_of_the_target(output):

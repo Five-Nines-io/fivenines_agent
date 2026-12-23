@@ -709,6 +709,19 @@ def test_windows_services_is_not_a_linux_capability():
     assert "windows_services" in probe._windows_probe_specs()
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("refusal", [None, "the ping command is missing"])
+def test_the_ping_is_reported_on_both_systems(windows, refusal):
+    with patch(
+        "fivenines_agent.permissions.is_windows", return_value=windows
+    ), patch(
+        "fivenines_agent.permissions.ping_refusal", return_value=refusal
+    ), _patched_probe({"default": True}, exclude=("_can_send_ping",)):
+        probe = PermissionProbe()
+        assert probe.get_all()["icmp_ping"] is (refusal is None)
+        assert probe.get_reasons().get("icmp_ping") == refusal
+
+
 def test_banner_uses_windows_groups(capsys):
     """On Windows, the banner shows Windows groupings: its Services section holds
     Windows services only, its Networking one the ping only, and there is no

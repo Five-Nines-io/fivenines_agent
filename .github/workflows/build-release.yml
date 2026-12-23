@@ -114,6 +114,11 @@ jobs:
           POETRY_INSTALLER_ONLY_BINARY: ":all:"
         run: poetry install --no-interaction --only main,test
 
+      # The runner's kernel lets no account ping through its ICMP socket (range
+      # "1 0"): opened, tests/test_icmp.py sends real packets through it.
+      - name: Open the kernel's ping range
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
       # -rs names each skipped test and why in the log. The tests of the CI and
       # installer scripts mostly wait: they run beside the agent's.
       - name: Run tests with coverage (100% required)

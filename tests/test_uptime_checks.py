@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fivenines_agent import agent as agent_module
 from fivenines_agent import (
     check_scheduler,
     icmp,
@@ -90,7 +91,7 @@ def agent(network):
     one.permissions = {"icmp_ping": True}
     one._telemetry = {}
     yield one
-    one.uptime_checks.close()
+    one.uptime_checks.forget()
 
 
 def tick(agent, config, started=None):
@@ -443,7 +444,9 @@ def test_hostile_entries_leave_the_others_alone(agent, network):
         {"interval": float("nan")},
         {"interval": 10**400},
         {"interval": "60"},
+        {"interval": 59},
         {"timeout": None},
+        {"timeout": 5.1},
         {"timeout": 0.5},
         {"timeout": True},
         {"protocol": None},
@@ -522,6 +525,37 @@ def test_a_vote_is_kept_before_a_newer_not_checked(agent, network):
     # Alone, the not_checked goes.
     (result,) = tick(agent, config, now + 60)["uptime_checks"]
     assert result["error"] == "ping_unavailable"
+
+
+(ENTRY,) = SCENARIOS["icmp_passed"]["config"]["uptime_checks"]
+
+
+def test_a_tick_waits_for_its_checks_and_nothing_else(agent, network):
+    config = {"interval": 60, "uptime_checks": [{**ENTRY, "host": "10.0.0.1"}]}
+    start = time.monotonic()
+    network.pings["10.0.0.1"] = PingResult(3, [0.4], False)
+    assert len(tick(agent, config, start)["uptime_checks"]) == 1
+    # Nothing is due, nothing runs.
+    assert tick(agent, config, start + 1)["uptime_checks"] == []
+    assert time.monotonic() - start < 4
+
+
+def test_a_slow_check_holds_neither_a_short_interval_nor_a_stop(agent, network):
+    gate = network.pings["10.0.0.1"] = Gate(PingResult(3, [0.4], False))
+    config = {"interval": 1, "uptime_checks": [{**ENTRY, "host": "10.0.0.1"}]}
+    start = time.monotonic()
+    assert tick(agent, config, start)["uptime_checks"] == []
+    assert 0.4 < time.monotonic() - start < 4
+    stop = threading.Timer(0.1, agent_module.exit_event.set)
+    stop.start()
+    start = time.monotonic()
+    try:
+        assert tick(agent, {**config, "interval": 60}, start)["uptime_checks"] == []
+        assert time.monotonic() - start < 4
+    finally:
+        stop.join()
+        agent_module.exit_event.clear()
+        gate.open.set()
 
 
 def test_the_tick_waits_ten_seconds_or_half_its_interval():

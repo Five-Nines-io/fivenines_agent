@@ -1,5 +1,6 @@
 """CheckScheduler: what is due, what waits, what is reported (#494)."""
 
+import gc
 import socket
 import threading
 import time
@@ -16,7 +17,7 @@ SOON = 5
 def scheduler():
     one = CheckScheduler()
     yield one
-    one.close()
+    one.forget()
 
 
 def make(name="a", run=lambda address: address, host="10.0.0.1", **more):
@@ -26,6 +27,14 @@ def make(name="a", run=lambda address: address, host="10.0.0.1", **more):
 
 def finished(scheduler, wait=SOON):
     return scheduler.finished(time.monotonic() + wait)
+
+
+def idle(scheduler):
+    """Wait for the scheduler's threads to end."""
+    end = time.monotonic() + SOON
+    while scheduler._runs.threads or scheduler._lookups.threads:
+        assert time.monotonic() < end
+        time.sleep(0.01)
 
 
 def told(results):
@@ -49,8 +58,9 @@ def test_times_are_the_checks_own(scheduler):
     before = time.monotonic()
     scheduler.begin([make(run=lambda address: time.sleep(0.05))], before)
     (one,) = finished(scheduler)
-    assert before <= one.started <= one.ended - 0.05 <= time.monotonic()
-    assert 50 <= one.offset_ms(before) < 5000
+    # 0.03: Windows' clock moves by 16 ms at a time.
+    assert before <= one.started <= one.ended - 0.03 <= time.monotonic()
+    assert 30 <= one.offset_ms(before) < 5000
     assert isinstance(one.offset_ms(before), int)
     # Carried by a later tick, it ended before that tick started.
     assert one._replace(ended=100.0).offset_ms(151.5) == -51500
@@ -106,10 +116,9 @@ def test_a_check_still_running_when_due_again_is_over_budget_once(scheduler):
     assert told(finished(scheduler)) == [("a", "late", None)]
 
 
-def test_the_longest_waiting_goes_first(scheduler, monkeypatch):
+def test_the_longest_waiting_goes_first():
     order = []
-    monkeypatch.setattr(check_scheduler, "RUN_THREADS", 1)
-    one_thread = CheckScheduler()
+    one_thread = CheckScheduler(run_threads=1)
 
     def check(name, interval):
         return make(name, run=lambda _a: order.append(name), interval=interval)
@@ -121,7 +130,6 @@ def test_the_longest_waiting_goes_first(scheduler, monkeypatch):
     # At 1110: fast has waited since 1060, slow since 1100, new since now.
     one_thread.begin([check("new", 60), slow, fast], 1110.0)
     finished(one_thread)
-    one_thread.close()
     assert order == ["fast", "slow", "new"]
 
 
@@ -147,6 +155,29 @@ def test_a_check_that_raises_is_an_agent_error_and_quotes_nothing(scheduler, cap
     assert told(finished(scheduler)) == [("a", None, "agent_error")]
     out = capsys.readouterr().out
     assert "ValueError" in out and "secret" not in out
+
+
+def test_a_trouble_that_lasts_is_said_once_an_hour(scheduler, monkeypatch, capsys):
+    # A local firewall that drops every ping, on every check, at every turn.
+    codes = [check_scheduler.errno.EPERM] * 9 + [check_scheduler.errno.ENOBUFS]
+
+    def run(_address):
+        raise OSError(codes.pop(0), "to 10.0.0.1")
+
+    def turn(checks, at):
+        scheduler.begin([make(str(n), run=run) for n in range(checks)], at)
+        assert len(finished(scheduler)) == checks
+        return capsys.readouterr().out.splitlines()
+
+    (line,) = turn(3, 1000.0)
+    assert "PermissionError EPERM" in line and "10.0.0.1" not in line
+    assert turn(3, 1060.0) == []
+    monkeypatch.setattr(check_scheduler, "_SAY_AGAIN", 0)
+    assert turn(1, 1120.0) != []
+    monkeypatch.undo()
+    assert turn(2, 1180.0) == []
+    # Another trouble is another line.
+    assert "ENOBUFS" in turn(1, 1240.0)[0]
 
 
 def test_at_most_25_checks_run_at_once(scheduler):
@@ -194,8 +225,14 @@ def test_the_first_address_the_system_gives(monkeypatch):
     [
         (socket.gaierror(socket.EAI_NONAME, "unknown"), "dns_failed"),
         (socket.gaierror(socket.EAI_AGAIN, "try again"), "dns_failed"),
-        (OSError(111, "refused"), "dns_failed"),
+        (socket.gaierror(socket.EAI_FAIL, "failed"), "dns_failed"),
+        (OSError(check_scheduler.errno.ECONNREFUSED, "refused"), "dns_failed"),
+        # This machine's trouble, not the name's.
+        (socket.gaierror(socket.EAI_MEMORY, "memory"), "agent_error"),
+        (socket.gaierror(socket.EAI_FAMILY, "family"), "agent_error"),
         (OSError(check_scheduler.errno.EMFILE, "files"), "agent_error"),
+        (OSError(check_scheduler.errno.EACCES, "denied"), "agent_error"),
+        (MemoryError(), "agent_error"),
         (UnicodeError("label"), "agent_error"),
     ],
 )
@@ -226,9 +263,7 @@ def test_a_lookup_without_an_answer_is_dns_failed_and_its_late_answer_dropped(
     # At the moment its time ran out, whenever somebody looked.
     assert one.ended - one.started == pytest.approx(0.2)
     release.set()
-    scheduler.close()
-    scheduler._lookups.shutdown(wait=True)
-    scheduler._runs.shutdown(wait=True)
+    idle(scheduler)
     assert ran == [] and finished(scheduler, 0) == []
 
 
@@ -239,7 +274,7 @@ def test_a_late_answer_nobody_was_waiting_for_is_dns_failed_too(scheduler, monke
         check_scheduler, "resolve", lambda _n: time.sleep(0.2) or "10.0.0.1"
     )
     scheduler.begin([make(host="printer.lan")], 1000.0)
-    scheduler._lookups.shutdown(wait=True)
+    idle(scheduler)
     (one,) = finished(scheduler, 0)
     assert one.error == "dns_failed"
     assert one.ended - one.started == pytest.approx(0.05)
@@ -295,35 +330,34 @@ def test_stuck_lookups_never_hold_the_addresses(scheduler, monkeypatch):
 
 
 def test_a_check_that_leaves_the_list_is_not_run_any_more(monkeypatch):
-    monkeypatch.setattr(check_scheduler, "RUN_THREADS", 1)
     monkeypatch.setattr(check_scheduler, "resolve", lambda _n: looked.wait(SOON) and "")
     looked = threading.Event()
     release = threading.Event()
     ran = []
-    scheduler = CheckScheduler()
+    scheduler = CheckScheduler(run_threads=1)
 
     def run(address):
         ran.append(address)
         release.wait(SOON)
 
     scheduler.begin(
-        [make("a", run=run), make("b", run=ran.append), make("c", host="c.lan")],
+        [make("a", run=run), make("b", run=ran.append), make("c", host="c.lan")]
+        + [make("d", run=None, refused="no")],
         1000.0,
     )
     while not ran:
         time.sleep(0.01)
-    # b waits for the thread, c for its lookup, a runs: none counts any more.
+    # b waits for the thread, c for its lookup, a runs, d ended and nobody
+    # read it: none counts any more.
     scheduler.forget()
     release.set()
     looked.set()
-    scheduler._lookups.shutdown(wait=True)
-    scheduler._runs.shutdown(wait=True)
+    idle(scheduler)
     assert ran == ["10.0.0.1"]
     assert finished(scheduler) == []
 
 
 def test_a_lookup_forgotten_before_its_turn_is_not_made(monkeypatch):
-    monkeypatch.setattr(check_scheduler, "LOOKUP_THREADS", 1)
     release = threading.Event()
     asked = []
 
@@ -333,25 +367,92 @@ def test_a_lookup_forgotten_before_its_turn_is_not_made(monkeypatch):
         return "10.0.0.1"
 
     monkeypatch.setattr(check_scheduler, "resolve", resolve)
-    scheduler = CheckScheduler()
+    scheduler = CheckScheduler(lookup_threads=1)
     scheduler.begin([make("a", host="a.lan"), make("b", host="b.lan")], 1000.0)
     while not asked:
         time.sleep(0.01)
     scheduler.forget()
     release.set()
-    scheduler._lookups.shutdown(wait=True)
+    idle(scheduler)
     assert asked == ["a.lan"]
 
 
-def test_no_thread_left_is_an_agent_error(scheduler, monkeypatch):
-    def submit(*_args):
-        raise RuntimeError("can't start new thread")
+class NoThreads:
+    """Threads the host refuses to start, after the first `allowed`."""
 
-    monkeypatch.setattr(scheduler._runs, "submit", submit)
-    scheduler.begin([make()], 1000.0)
-    (one,) = finished(scheduler)
-    assert one.error == "agent_error"
-    assert one.started == one.ended
+    def __init__(self, monkeypatch, error, allowed=0):
+        self.error = error
+        self.allowed = allowed
+        self.start = threading.Thread.start
+        monkeypatch.setattr(threading.Thread, "start", lambda one: self(one))
+
+    def __call__(self, thread):
+        if self.allowed == 0:
+            raise self.error
+        self.allowed -= 1
+        self.start(thread)
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("can't start new thread"), MemoryError()]
+)
+@pytest.mark.parametrize("host", ["10.0.0.1", "printer.lan"])
+def test_no_thread_left_is_an_agent_error_until_there_is_one(
+    scheduler, monkeypatch, error, host
+):
+    monkeypatch.setattr(check_scheduler, "resolve", lambda _n: "10.0.0.1")
+    ran = []
+    checks = [make(str(n), run=ran.append, host=host) for n in range(3)]
+    refused = NoThreads(monkeypatch, error)
+    for turn in (1000.0, 1060.0):
+        scheduler.begin(checks, turn)
+        first = finished(scheduler, 0)
+        assert [one.error for one in first] == ["agent_error"] * 3
+        assert all(one.started == one.ended for one in first)
+    refused.allowed = 100
+    scheduler.begin(checks, 1120.0)
+    assert [one.error for one in finished(scheduler)] == [None] * 3
+    # What could not start did not run later either.
+    assert ran == ["10.0.0.1"] * 3
+
+
+def test_the_threads_already_there_take_what_waits(scheduler, monkeypatch):
+    ran = []
+    release = threading.Event()
+
+    def run(address):
+        release.wait(SOON)
+        ran.append(address)
+
+    NoThreads(monkeypatch, RuntimeError("no thread"), allowed=1)
+    scheduler.begin([make(str(n), run=run) for n in range(5)], 1000.0)
+    assert finished(scheduler, 0) == []
+    release.set()
+    assert [one.error for one in finished(scheduler)] == [None] * 5
+    assert len(ran) == 5
+
+
+def test_what_no_longer_counts_does_not_stay_in_the_queue(monkeypatch):
+    """Behind a dead resolver, configs that keep changing."""
+    stuck = threading.Event()
+    monkeypatch.setattr(check_scheduler, "resolve", lambda _n: stuck.wait(SOON) and "")
+    scheduler = CheckScheduler()
+
+    def kept():
+        gc.collect()
+        return sum(type(one) is check_scheduler._Job for one in gc.get_objects())
+
+    before = kept()
+    for turn in range(5):
+        scheduler.begin(
+            [make(str(n), version=str(turn), host="a.lan") for n in range(300)],
+            1000.0 + turn,
+        )
+        # The last config's, and what the ten stuck threads hold.
+        assert kept() - before <= 310
+    scheduler.forget()
+    assert kept() - before <= 10
+    stuck.set()
 
 
 def test_a_host_without_checks_has_no_thread(scheduler):
@@ -359,3 +460,16 @@ def test_a_host_without_checks_has_no_thread(scheduler):
     scheduler.begin([], 1000.0)
     assert finished(scheduler) == []
     assert threading.active_count() == before
+
+
+def test_no_thread_stays_between_two_ticks(scheduler, monkeypatch):
+    # A new thread also reads /etc/resolv.conf again, which glibc before 2.26
+    # does once per thread.
+    monkeypatch.setattr(check_scheduler, "resolve", lambda _n: "10.0.0.1")
+    before = threading.active_count()
+    scheduler.begin([make("a"), make("b", host="b.lan")], 1000.0)
+    assert len(finished(scheduler)) == 2
+    end = time.monotonic() + SOON
+    while threading.active_count() > before:
+        assert time.monotonic() < end
+        time.sleep(0.01)

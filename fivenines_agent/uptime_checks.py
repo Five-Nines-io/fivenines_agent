@@ -131,9 +131,6 @@ class UptimeChecks:
         self._last_problems = None
         self._scheduler.forget()
 
-    def close(self):
-        self._scheduler.close()
-
     def results(self, tick_started, report_interval, stopped):
         """data["uptime_checks"]: what ended since the last payload."""
         wait = min(HARVEST_DEADLINE, report_interval / 2)

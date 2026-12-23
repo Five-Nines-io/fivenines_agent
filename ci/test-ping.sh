@@ -5,8 +5,9 @@
 # Usage: sh ci/test-ping.sh MODE AGENT
 #   AGENT  the agent's executable
 #   MODE   passes       the ping must pass
-#          unavailable  this user cannot ping: the agent must say so, with a
-#                       reason, and never report a target that does not answer
+#          unavailable  no ping command, and the kernel's socket refused: the
+#                       agent must say so, with the reason, and never report a
+#                       target that does not answer
 #          command      as the distro's own ping command does for this user: a
 #                       reply means it must pass, a refusal unavailable
 #
@@ -37,12 +38,15 @@ echo "user: $(as_user id)"
 echo "net.ipv4.ping_group_range: $(cat /proc/sys/net/ipv4/ping_group_range)"
 echo "ping command: $ping $(readlink -f "$ping" 2> /dev/null)"
 
+expected="the ping command is missing"
 if [ "$MODE" = command ]; then
   MODE=unavailable
-  if as_user "ping -n -c 1 127.0.0.1" > "$WORK/ping" 2>&1; then
+  expected="the ping command is not allowed to send a ping"
+  # By its path, as the agent calls it: the newer ones name themselves so.
+  if as_user "'$ping' -n -c 1 127.0.0.1" > "$WORK/ping" 2>&1; then
     MODE=passes
   fi
-  tail -n 2 "$WORK/ping"
+  cat "$WORK/ping"
 fi
 
 as_user "CONFIG_DIR='$WORK' timeout 60 '$AGENT' --dry-run" > "$WORK/out" 2>&1
@@ -64,8 +68,9 @@ if [ "$rc" -eq 0 ]; then
         && { echo "ok: the ping passes"; exit 0; }
       ;;
     unavailable)
-      [ "$capability" = false ] && [ -n "$reason" ] \
+      [ "$capability" = false ] \
         && has outcome '"not_checked"' && has error '"ping_unavailable"' \
+        && [ "$reason" = "$expected" ] \
         && { echo "ok: this user cannot ping, and the agent says so"; exit 0; }
       ;;
   esac

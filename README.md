@@ -2797,9 +2797,11 @@ echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping
 sudo sysctl -p /etc/sysctl.d/60-ping.conf
 ```
 
-On Alpine the range is closed, and BusyBox's `ping` then works for root only: open
-the range as above, and make sure it is set again at boot
-(`rc-update add sysctl boot`).
+With the range closed, a user without privilege could still ping through the
+`ping` of CentOS 7, Debian 12 and Ubuntu 20.04, 22.04 and 24.04, but not through
+the one of Rocky Linux 8 to 10, Fedora, Debian 13, Ubuntu 26.04 or Alpine
+(measured in their container images): there, open the range as above. On Alpine,
+also make sure it is set again at boot (`rc-update add sysctl boot`).
 
 In a container, the container engine sets the range, whatever the image; Docker
 opens it. A `ping` command with a file capability also stops working under a

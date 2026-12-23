@@ -6,14 +6,16 @@ event of its own: the synchronous form would hold the thread for the whole
 timeout of each packet, three times over.
 
 The system writes the reply into the request's buffer whenever it comes, so
-the handle, the buffers and the events of a request the system still holds are
-never freed (_abandoned): each request has its own timeout, so that is not
-expected to happen.
+the handle, the buffers and the events of a ping are freed only once Windows
+has signalled the event of each of its requests. A ping that ends before that
+(something broke halfway) is kept in _abandoned, and the next ones free it once
+its requests are over.
 """
 
 import ctypes
 import socket
 import struct
+import threading
 import time
 from typing import Any
 
@@ -25,6 +27,7 @@ from fivenines_agent.icmp_result import GAP, PACKETS, REPLY_GAP, PingResult
 _LATE = 5.0
 
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
+_WAIT_OBJECT_0 = 0
 _WAIT_TIMEOUT = 0x102
 _IO_PENDING = 997
 _PAYLOAD = b"fivenines-agent ping".ljust(56, b"\0")
@@ -43,7 +46,6 @@ _UNREACHABLE = frozenset(
         11005,  # port unreachable
         11013,  # time to live exceeded in transit
         11014,  # time to live exceeded in reassembly
-        11018,  # bad destination
         11040,  # IPv6: destination unreachable
         11041,  # IPv6: time exceeded
         11045,  # IPv6: scope mismatch
@@ -52,8 +54,11 @@ _UNREACHABLE = frozenset(
     )
 )
 
-# What the system still holds (module docstring).
+# The pings the system still holds (module docstring), under _abandoned_lock.
 _abandoned: list = []
+_abandoned_lock = threading.Lock()
+# Past it no ping is sent: each would leak one more.
+_MAX_ABANDONED = 100
 
 
 class _Options(ctypes.Structure):
@@ -273,11 +278,12 @@ class _WindowsPing:
         if request.over:
             return
         milliseconds = max(int(seconds * 1000), 0)
-        if (
-            self.kernel32.WaitForSingleObject(request.event, milliseconds)
-            == _WAIT_TIMEOUT
-        ):
+        waited = self.kernel32.WaitForSingleObject(request.event, milliseconds)
+        if waited == _WAIT_TIMEOUT:
             return
+        if waited != _WAIT_OBJECT_0:
+            # The wait failed: the request may well be running still.
+            raise OSError(_last_error(), "WaitForSingleObject")
         elapsed = (time.perf_counter() - request.sent_at) * 1000
         request.over = True
         if not self.parse(request.buffer, _BUFFER_BYTES):
@@ -302,17 +308,36 @@ class _WindowsPing:
             self.broken = int(status)
 
     def _close(self):
-        if any(not request.over for request in self.requests):
-            log("Ping: Windows still holds a request past its timeout", "error")
-            _abandoned.append(self)
+        if self.free():
             return
+        log("Ping: Windows still holds a request, kept until it is over", "error")
+        with _abandoned_lock:
+            _abandoned.append(self)
+
+    def free(self):
+        """Give everything back if the system holds no request any more."""
+        for request in self.requests:
+            if not request.over:
+                waited = self.kernel32.WaitForSingleObject(request.event, 0)
+                request.over = waited == _WAIT_OBJECT_0
+        if not all(request.over for request in self.requests):
+            return False
         self.iphlpapi.IcmpCloseHandle(self.handle)
         for request in self.requests:
             self.kernel32.CloseHandle(request.event)
+        return True
+
+
+def _free_abandoned():
+    with _abandoned_lock:
+        _abandoned[:] = [one for one in _abandoned if not one.free()]
+        if len(_abandoned) >= _MAX_ABANDONED:
+            raise OSError(0, "Windows holds too many pings that never ended")
 
 
 def ping(address, timeout):
     """icmp.ping on Windows."""
+    _free_abandoned()
     return _WindowsPing(address, timeout).run()
 
 

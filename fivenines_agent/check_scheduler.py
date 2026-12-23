@@ -1,8 +1,8 @@
 """Run checks on a schedule, off the collection loop.
 
 A CheckScheduler holds everything on the instance: the threads, what is due,
-what is running and what finished. Nothing here knows what a check does: a
-Check carries the function to call.
+what waits, what is running and what finished. Nothing here knows what a check
+does: a Check carries the function to call.
 
 Each tick:
 
@@ -15,11 +15,14 @@ due at once, and so is one whose version changed; the longest waiting goes
 first. A check still waiting or running when it is due again is not started
 twice: that turn is reported over_budget.
 
-A name is resolved in a pool of its own, before its check takes one of the
+A name is resolved in a lane of its own, before its check takes one of the
 threads that run checks: getaddrinfo has no timeout, and a dead resolver must
 not hold back the checks that need none. No answer RESOLVE_TIMEOUT after the
 lookup started is dns_failed; the late answer is dropped, and the stuck lookup
 keeps its thread until the system gives up.
+
+What breaks on this machine (no thread, no memory, no file descriptor) is
+agent_error, never a word about the target.
 """
 
 import errno
@@ -28,7 +31,7 @@ import socket
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 from typing import Any, Callable, NamedTuple, Optional
 
 from fivenines_agent.check_address import ip_literal
@@ -46,8 +49,20 @@ AGENT_ERROR = "agent_error"
 # The longest finished() sleeps before it asks `stopped` again: a shutdown
 # must not wait for a slow target.
 _STOP_POLL = 0.25
-# getaddrinfo failures that are this process's, not the name's.
-_OUT_OF_RESOURCES = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)
+# A trouble that lasts is an error line this often, a debug one in between: at
+# every turn of every check it would fill the journal.
+_SAY_AGAIN = 3600
+# The answers of getaddrinfo that speak of the name or of its DNS servers: no
+# such name, no address (-5 on Linux, 11004 on Windows), try again, failed.
+# Any other (EAI_MEMORY...) is this machine's trouble.
+_NAME_ERRORS = (socket.EAI_NONAME, -5, 11004, socket.EAI_AGAIN, socket.EAI_FAIL)
+# And the errors of the socket it asks a server through, which it passes on.
+_SERVER_ERRORS = (
+    errno.ECONNREFUSED,
+    errno.ETIMEDOUT,
+    errno.EHOSTUNREACH,
+    errno.ENETUNREACH,
+)
 
 
 class Check(NamedTuple):
@@ -87,11 +102,31 @@ class _Job:
     def __init__(self, check):
         self.check = check
         self.run_id = str(uuid.uuid4())
+        # None for a name, until it is resolved.
+        self.address = None if ip_literal(check.host) is None else check.host
         self.started = None
         # When its lookup started, while it is not answered.
         self.resolving_since = None
         # Ended, or not wanted any more: nothing it does later counts.
         self.over = False
+
+
+class _Lane:
+    """What waits for one of `size` threads, oldest first, and how many of
+    them there are.
+
+    Not an executor: its submit() queues the work before it starts a thread,
+    so a check whose thread could not start stays queued, may still run, and
+    nothing can take it, or a check the config dropped, out of the queue.
+    Here a check waits in `waiting`, which holds the ones still wanted only,
+    and the threads end once nothing waits."""
+
+    def __init__(self, name, size, work):
+        self.name = name
+        self.size = size
+        self.work = work
+        self.waiting = deque()
+        self.threads = 0
 
 
 class _Slot:
@@ -112,23 +147,30 @@ def resolve(name):
     return str(socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)[0][4][0])
 
 
+def _name_failed(e):
+    """Whether a lookup's error is about the name or its DNS servers."""
+    if isinstance(e, socket.gaierror):
+        return e.errno in _NAME_ERRORS
+    return e.errno in _SERVER_ERRORS
+
+
 class CheckScheduler:
-    def __init__(self):
-        # Threads start with the first check that needs one: a host with no
-        # check has none.
-        self._runs = ThreadPoolExecutor(RUN_THREADS, "check")
-        self._lookups = ThreadPoolExecutor(LOOKUP_THREADS, "check-lookup")
-        # Guards everything below; notified when a check ends.
+    def __init__(self, run_threads=RUN_THREADS, lookup_threads=LOOKUP_THREADS):
+        self._runs = _Lane("check", run_threads, self._run)
+        self._lookups = _Lane("check-lookup", lookup_threads, self._look_up)
+        # Guards everything here, the lanes included; notified when a check
+        # ends.
         self._changed = threading.Condition()
         self._slots = {}
         self._finished = []
+        # What was last logged as an error, and when.
+        self._said = {}
 
     def begin(self, checks, tick_started):
         """Start every check of `checks` that is due at `tick_started`. A
         check that is no longer in the list is forgotten: back later, it runs
         at once. The ids must be distinct."""
         due = []
-        jobs = []
         with self._changed:
             self._expire_lookups()
             slots = {}
@@ -147,6 +189,8 @@ class CheckScheduler:
                 if slots.get(check_id) is not slot and slot.job is not None:
                     slot.job.over = True
             self._slots = slots
+            for lane in (self._lookups, self._runs):
+                lane.waiting = deque(job for job in lane.waiting if not job.over)
             # The position settles equal waits, so two checks are never
             # compared with each other.
             for _due_since, _position, check, slot in sorted(due):
@@ -156,16 +200,17 @@ class CheckScheduler:
                 elif check.refused is not None:
                     self._answer(check, tick_started, check.refused)
                 else:
-                    slot.job = _Job(check)
-                    jobs.append(slot.job)
-        for job in jobs:
-            if ip_literal(job.check.host) is None:
-                self._submit(job, self._lookups, self._look_up, job)
-            else:
-                self._submit(job, self._runs, self._run, job, job.check.host)
+                    job = _Job(check)
+                    lane = self._lookups if job.address is None else self._runs
+                    lane.waiting.append(job)
+                    slot.job = job
+            # Whatever broke in an earlier tick, what still waits gets its
+            # threads here.
+            self._staff(self._lookups)
+            self._staff(self._runs)
 
     def forget(self):
-        """No check any more: drop what is running and what finished."""
+        """No check any more: drop what waits, what runs and what finished."""
         self.begin([], 0)
         with self._changed:
             self._finished = []
@@ -184,13 +229,6 @@ class CheckScheduler:
                 self._changed.wait(max(wake - now, 0))
             finished, self._finished = self._finished, []
         return finished
-
-    def close(self):
-        """Give the idle threads back (the agent itself exits through
-        os._exit and needs no such thing)."""
-        self.forget()
-        self._runs.shutdown(wait=False, cancel_futures=True)
-        self._lookups.shutdown(wait=False, cancel_futures=True)
 
     # Below, with the lock held.
 
@@ -226,58 +264,79 @@ class CheckScheduler:
             if now >= end:
                 self._end(job, end, error=DNS_FAILED)
 
-    # Below, on the pools' threads (and _submit on the caller's).
+    def _say(self, what, e):
+        # Never the message, which can quote the target.
+        code = getattr(e, "errno", None)
+        line = f"Checks: {what}: {type(e).__name__} {errno.errorcode.get(code, code)}"
+        now = time.monotonic()
+        again = now - self._said.get(line, -math.inf) >= _SAY_AGAIN
+        if again:
+            self._said[line] = now
+        log(line, "error" if again else "debug")
 
-    def _submit(self, job, pool, fn, *args):
+    def _staff(self, lane):
+        """Start threads for what waits in `lane`, up to its size."""
         try:
-            pool.submit(fn, *args)
-        except RuntimeError as e:
-            # No thread left on the host. submit() queues its work before it
-            # starts a thread: ending the job here keeps a later thread from
-            # running it.
-            log(f"Checks: no thread to run a check: {type(e).__name__}", "error")
-            self._fail(job, AGENT_ERROR)
+            for _ in range(min(len(lane.waiting), lane.size - lane.threads)):
+                threading.Thread(
+                    target=self._work, args=(lane,), name=lane.name, daemon=True
+                ).start()
+                lane.threads += 1
+        except Exception as e:
+            # No thread or no memory left on the host. The threads already
+            # there take what waits; without any, nobody would.
+            self._say("no thread to run a check", e)
+            while lane.waiting and not lane.threads:
+                self._end(lane.waiting.popleft(), time.monotonic(), error=AGENT_ERROR)
 
-    def _fail(self, job, error):
-        with self._changed:
-            self._end(job, time.monotonic(), error=error)
+    def _next(self, lane):
+        """The job a thread of `lane` takes, or None: the thread then ends."""
+        if not lane.waiting:
+            lane.threads -= 1
+            return None
+        job = lane.waiting.popleft()
+        now = time.monotonic()
+        if job.started is None:
+            job.started = now
+        if job.address is None:
+            job.resolving_since = now
+        return job
+
+    # Below, on the lanes' threads.
+
+    def _work(self, lane):
+        while True:
+            with self._changed:
+                job = self._next(lane)
+            if job is None:
+                return
+            try:
+                lane.work(job)
+            except Exception as e:
+                with self._changed:
+                    self._say(f"a {lane.name} broke", e)
+                    self._end(job, time.monotonic(), error=AGENT_ERROR)
 
     def _look_up(self, job):
-        with self._changed:
-            if job.over:
-                return
-            job.started = job.resolving_since = time.monotonic()
-        address = error = None
+        address = None
         try:
             address = resolve(job.check.host)
-        except Exception as e:
-            error = DNS_FAILED
-            if not isinstance(e, OSError) or e.errno in _OUT_OF_RESOURCES:
-                # The type alone: the message can quote the name.
-                log(f"Checks: a lookup broke: {type(e).__name__}", "error")
-                error = AGENT_ERROR
+        except OSError as e:
+            if not _name_failed(e):
+                raise
         with self._changed:
             self._expire_lookups()
+            if address is None:
+                self._end(job, time.monotonic(), error=DNS_FAILED)
             if job.over:
                 return
             job.resolving_since = None
-        if error is not None:
-            self._fail(job, error)
-        else:
-            self._submit(job, self._runs, self._run, job, address)
+            job.address = address
+            self._runs.waiting.append(job)
+            self._staff(self._runs)
 
-    def _run(self, job, address):
-        with self._changed:
-            if job.over:
-                return
-            if job.started is None:
-                job.started = time.monotonic()
-        result = error = None
-        try:
-            result = job.check.run(address)
-        except Exception as e:
-            log(f"Checks: a check broke: {type(e).__name__}", "error")
-            error = AGENT_ERROR
+    def _run(self, job):
+        result = job.check.run(job.address)
         ended = time.monotonic()
         with self._changed:
-            self._end(job, ended, result, error)
+            self._end(job, ended, result)

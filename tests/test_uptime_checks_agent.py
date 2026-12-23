@@ -226,7 +226,7 @@ def play(monkeypatch, tmp_path):
             agent_module.exit_event.set()
             thread.join(10)
             agent_module.exit_event.clear()
-            agent.uptime_checks.close()
+            agent.uptime_checks.forget()
             world.server.shutdown()
             world.server.server_close()
             assert not thread.is_alive()
@@ -363,6 +363,68 @@ def test_a_payload_the_full_queue_drops_is_settled():
 # The rest of the agent's wiring.
 
 
+def test_checks_start_before_the_collectors_and_only_results_hold_the_next(
+    monkeypatch,
+):
+    """Three ticks nobody sends. Each collection waits for the tick's ping.
+    The first tick does not serialize and the second carries no result:
+    neither keeps the third from sending its own."""
+    pinged = threading.Event()
+    monkeypatch.setattr(icmp, "ping", lambda *_: pinged.set() or PASS)
+    agent = Agent.__new__(Agent)
+    agent.static_data = {}
+    agent.permissions = MagicMock()
+    agent.permissions.get.return_value = True
+    agent.uptime_checks = uptime_checks.UptimeChecks()
+    agent.apt_state_worker = agent.update_request = agent.health_records = None
+    agent.queue = SynchronizationQueue(10)
+    agent.synchronizer = MagicMock()
+    versions = iter("112")
+    agent.synchronizer.get_config.side_effect = lambda: {
+        "enabled": True,
+        "uptime_checks": [{**PING, "version": next(versions)}],
+    }
+    ticks = []
+
+    def collect(data, _started):
+        if len(ticks) != 1:
+            assert pinged.wait(5), "the checks start after the collectors"
+        pinged.clear()
+        # A device that no longer answers SNMP changes nothing here.
+        data["snmp"] = {"error": "timeout"}
+        if not ticks:
+            data["broken"] = object()
+
+    def wait(_running_time):
+        ticks.append(1)
+        if len(ticks) == 3:
+            agent_module.exit_event.set()
+
+    agent_module.exit_event.clear()
+    try:
+        with patch.multiple(
+            agent,
+            _collect_metrics=collect,
+            _wait_interval=wait,
+            _cleanup=MagicMock(),
+            _handle_sighup_refresh=MagicMock(),
+            _apply_config_driven_refresh=MagicMock(),
+            _handle_capture_request=MagicMock(),
+            _handle_image_inventory=MagicMock(),
+            _handle_apt_state=MagicMock(),
+            _packages_sync_with_telemetry=MagicMock(),
+            _systemd_inventory_sync_with_telemetry=MagicMock(),
+        ):
+            agent.run()
+    finally:
+        agent_module.exit_event.clear()
+    sent = [
+        json.loads(gzip.decompress(agent.queue.get(timeout=1).body)) for _ in range(2)
+    ]
+    assert [len(one["uptime_checks"]) for one in sent] == [0, 1]
+    assert sent[1]["uptime_checks"][0]["version"] == "2"
+
+
 def test_a_host_switched_off_forgets_its_checks():
     agent = Agent.__new__(Agent)
     agent.synchronizer = MagicMock()
@@ -407,6 +469,6 @@ def test_the_dry_run_pings_loopback():
             checks.begin([entry], now)
             (result,) = checks.results(now, 60, lambda: False)
     finally:
-        checks.close()
+        checks.forget()
     ping.assert_called_once_with("127.0.0.1", 2)
     assert result["outcome"] == "passed"

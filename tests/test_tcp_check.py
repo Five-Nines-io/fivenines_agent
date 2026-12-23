@@ -3,6 +3,8 @@
 import errno
 import socket
 import struct
+import threading
+from contextlib import suppress
 
 import pytest
 
@@ -26,8 +28,29 @@ def test_a_port_nobody_listens_on():
     assert tcp_connect("127.0.0.1", port, 5) == ConnectResult(error="refused")
 
 
+def test_a_target_that_cuts_at_once_was_open():
+    """It accepted: some connections are reset before the agent looks."""
+    with socket.create_server(("127.0.0.1", 0), backlog=64) as server:
+
+        def serve():
+            with suppress(OSError):
+                while True:
+                    taken, _ = server.accept()
+                    # Close with a reset.
+                    taken.setsockopt(
+                        socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                    )
+                    taken.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        port = server.getsockname()[1]
+        results = [tcp_connect("127.0.0.1", port, 5) for _ in range(300)]
+        assert [one for one in results if one.error is not None] == []
+
+
 class FakeSocket:
-    def __init__(self, error=None, info=None, itself=False):
+    def __init__(self, error=None, info=b"", itself=False, address="10.0.0.1"):
+        self.address = address
         self.error = error
         self.info = info
         self.itself = itself
@@ -42,15 +65,16 @@ class FakeSocket:
         assert seconds == 2
 
     def connect(self, target):
-        assert target == ("10.0.0.1", 80)
+        assert target == (self.address, 80)
         if self.error is not None:
             raise self.error
 
     def getsockname(self):
-        return ("10.0.0.1", 80) if self.itself else ("10.0.0.9", 40000)
+        # The target's own port, used by another address of this machine.
+        return (self.address if self.itself else "10.0.0.9", 80, 0, 0)
 
     def getpeername(self):
-        return ("10.0.0.1", 80)
+        raise OSError(errno.ENOTCONN, "the target already cut")
 
     def getsockopt(self, *_args):
         if isinstance(self.info, Exception):
@@ -58,32 +82,57 @@ class FakeSocket:
         return self.info
 
 
-def connect(monkeypatch, **fake):
-    monkeypatch.setattr(tcp_check.socket, "socket", lambda *_a: FakeSocket(**fake))
-    return tcp_connect("10.0.0.1", 80, 2)
+def connect(monkeypatch, address="10.0.0.1", **fake):
+    one = FakeSocket(address=address, **fake)
+    monkeypatch.setattr(tcp_check.socket, "socket", lambda *_a: one)
+    return tcp_connect(address, 80, 2)
 
 
 @pytest.mark.parametrize(
-    "error, expected",
+    "address, error, expected",
     [
-        (ConnectionRefusedError(), "refused"),
-        (ConnectionResetError(), "refused"),
-        (TimeoutError(), "timeout"),
-        (OSError(errno.EHOSTUNREACH, "x"), "unreachable"),
-        (OSError(errno.ENETUNREACH, "x"), "unreachable"),
+        ("10.0.0.1", ConnectionRefusedError(), "refused"),
+        ("10.0.0.1", TimeoutError(), "timeout"),
+        ("10.0.0.1", OSError(errno.EHOSTUNREACH, "x"), "unreachable"),
+        ("10.0.0.1", OSError(errno.ENETUNREACH, "x"), "unreachable"),
+        # No address of this machine to reach it from.
+        ("fd00::1", OSError(errno.EADDRNOTAVAIL, "x"), "unreachable"),
+        # A firewall on the way: "administratively prohibited".
+        ("fd00::1", OSError(errno.EACCES, "x"), "unreachable"),
     ],
 )
-def test_failures(monkeypatch, error, expected):
-    assert connect(monkeypatch, error=error) == ConnectResult(error=expected)
+def test_failures(monkeypatch, address, error, expected):
+    result = connect(monkeypatch, address, error=error)
+    assert result == ConnectResult(error=expected)
 
 
-def test_a_local_trouble_is_no_verdict(monkeypatch):
+@pytest.mark.parametrize(
+    "address, code",
+    [
+        ("10.0.0.1", errno.EMFILE),
+        # Every local port is taken, or the local firewall refuses.
+        ("10.0.0.1", errno.EADDRNOTAVAIL),
+        ("10.0.0.1", errno.EPERM),
+        ("fd00::1", errno.EPERM),
+        ("10.0.0.1", errno.EACCES),
+        ("10.0.0.1", errno.ENETDOWN),
+        ("fd00::1", errno.EAFNOSUPPORT),
+    ],
+)
+def test_a_local_trouble_is_no_verdict(monkeypatch, address, code):
     with pytest.raises(OSError):
-        connect(monkeypatch, error=OSError(errno.EMFILE, "x"))
+        connect(monkeypatch, address, error=OSError(code, "x"))
 
 
-def test_a_socket_connected_to_itself_is_a_closed_port(monkeypatch):
-    assert connect(monkeypatch, itself=True) == ConnectResult(error="refused")
+@pytest.mark.parametrize("error", [ConnectionResetError(), BrokenPipeError()])
+def test_a_connection_already_cut_was_open(monkeypatch, error):
+    assert connect(monkeypatch, error=error).error is None
+
+
+@pytest.mark.parametrize("address", ["10.0.0.1", "fd00:0::1"])
+def test_a_socket_connected_to_itself_is_a_closed_port(monkeypatch, address):
+    result = connect(monkeypatch, address, itself=True)
+    assert result == ConnectResult(error="refused")
 
 
 def tcp_info(rtt_us, retransmits=0):
