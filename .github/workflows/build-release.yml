@@ -1116,9 +1116,11 @@ jobs:
       - name: Run the updater on OpenRC
         run: docker exec openrc sh /src/ci/test-updater-real.sh /artifacts/fivenines-agent-alpine-amd64.tar.gz
 
-  # The one check to require on a pull request. Two names: a pull request that
-  # leaves draft keeps its commit, and with one name the draft's green check
-  # would pass for the whole run until that run ends.
+  # The one check to require on a pull request. A name of its own for every
+  # other run: a pull request that leaves draft keeps its commit, so with one
+  # name the draft's green check, or that of a push to its feature/** branch
+  # (tested alone, not joined to main), would pass for the whole run until it
+  # ends.
   linux-checks:
     name: >-
       ${{
@@ -1129,7 +1131,8 @@ jobs:
       (github.event.pull_request.user.login != 'dependabot[bot]' ||
       github.event.action == 'ready_for_review'))
       )
-      && 'Linux checks' || 'Linux checks (tests only)'
+      && (github.event_name == 'pull_request' && 'Linux checks' ||
+      'Linux checks (no pull request)') || 'Linux checks (tests only)'
       }}
     needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc]
     # Also when a job failed or the run was cancelled: a skipped check counts

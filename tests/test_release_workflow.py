@@ -1088,11 +1088,20 @@ def test_the_last_check_waits_for_every_job_and_names_the_run():
     assert set(_needs(job)) == set(_jobs()) - _PUBLISHING - {"linux-checks"}
     assert "\n    permissions: {}\n" in job
     assert "          WHOLE: *whole\n" in job
-    # The same rule chooses the name: a draft's must not be the whole run's.
+    # The same rule chooses the name: only a pull request's whole run has the
+    # required one. A draft's or a branch's green check stays on the commit.
     name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
-    assert " ".join(name.split()) == (
-        "${{ ( %s ) && 'Linux checks' || 'Linux checks (tests only)' }}" % _whole()
-    )
+    name = " ".join(name.split())
+    assert "( %s ) && " % _whole() in name
+    for event, draft, said in (
+        ("pull_request", False, "Linux checks"),
+        ("pull_request", True, "Linux checks (tests only)"),
+        ("push", None, "Linux checks (no pull request)"),
+        ("workflow_dispatch", None, "Linux checks (no pull request)"),
+        ("schedule", None, "Linux checks (no pull request)"),
+    ):
+        run = {"github.event_name": event, "github.event.pull_request.draft": draft}
+        assert _value(name.strip("${} "), run) == said
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

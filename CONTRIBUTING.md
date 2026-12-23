@@ -56,17 +56,21 @@ not change. While the pull request conflicts with `main`, GitHub starts no run
 and the checks are missing. A draft made ready before its quick tests ended lets
 them end, beside the whole run.
 
-A push to a branch without a pull request runs nothing, except on `feature/**`,
-where it publishes a pre-release, and `release/**`, where it does that and runs
-`windows.yml` too. Use those names only when you want one. To run a workflow on
-any other branch, start it by hand; that run does not count as a check of a pull
-request.
+Without a pull request, a push to any branch but `main` runs nothing, except on
+`feature/**`, where it publishes a pre-release, and `release/**`, where it does
+that and runs `windows.yml` too. Use those names only when you want one. To run
+a workflow on any other branch, start it by hand. None of these runs counts as a
+check of a pull request: their last check has another name.
+
+**A pull request from a fork** never builds the Linux binaries, so it never gets
+`Linux checks`. Once a maintainer has read the change, they push it to a branch
+of this repository and open the pull request from there.
 
 **A pull request of Dependabot's** does not build the Linux binaries at first:
 those jobs can write to our container registry, so somebody reads the change
-before it runs there. Read the last commit, click "Convert to draft", then
-"Ready for review": that click starts the whole run. After another push by
-Dependabot, read and click again.
+before it runs there. Once the quick tests have ended, read the last commit,
+click "Convert to draft", then "Ready for review": that click starts the whole
+run. After another push by Dependabot, read and click again.
 
 ## Security checks
 
