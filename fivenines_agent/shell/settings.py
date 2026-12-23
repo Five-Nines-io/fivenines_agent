@@ -52,6 +52,13 @@ class Machine:
     product_uuid: str = "/sys/class/dmi/id/product_uuid"
     shadow: str = "/etc/shadow"
     languages: tuple[str, ...] = ("/etc/locale.conf", "/etc/default/locale")
+    locks: str = "/proc/locks"
+    package_locks: tuple[str, ...] = (
+        "/var/lib/dpkg/lock-frontend",
+        "/var/lib/dpkg/lock",
+        "/var/lib/rpm/.rpm.lock",
+        "/usr/lib/sysimage/rpm/.rpm.lock",
+    )
     agent: str = "fivenines"
     user: Callable[[str], pwd.struct_passwd] = pwd.getpwnam
     host_name: Callable[[], str] = socket.gethostname

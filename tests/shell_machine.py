@@ -15,6 +15,23 @@ DAY = 86_400
 SESSION_RAW = bytes.fromhex(reference.SESSION.replace("-", ""))
 
 
+# What apt does when the terminal of its person closes: it goes on.
+WORKS = """
+import fcntl, os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+held = open(sys.argv[1], sys.argv[2])
+getattr(fcntl, sys.argv[3])(held, fcntl.LOCK_EX if sys.argv[2] != "r" or
+    sys.argv[3] == "flock" else fcntl.LOCK_SH)
+print(f"pid={os.getpid()}=", flush=True)
+while not os.path.exists(sys.argv[1] + ".go"):
+    time.sleep(0.01)
+if os.path.exists(sys.argv[1] + ".more"):
+    print("more" * 50_000, flush=True)  # over what a terminal keeps
+print("all is set" + " up", flush=True)
+open(sys.argv[1] + ".done", "w").close()
+"""
+
+
 class FakeMachine:
     """Root is the user who runs the tests, and so is the agent."""
 
@@ -35,6 +52,7 @@ class FakeMachine:
             product_uuid=self.path("sys/product_uuid"),
             shadow=self.path("etc/shadow"),
             languages=(self.path("etc/locale.conf"), self.path("etc/default/locale")),
+            package_locks=(self.path("etc/lock-frontend"),),
             user=self._user,
             host_name=lambda: "Web-1.",
             date=lambda: self.day * DAY + 1.0,

@@ -322,7 +322,9 @@ def test_the_command_line(monkeypatch, capsys):
     )
     assert program.main(["session"]) == program.main(["session", "0-12-0"]) == 0
     assert calls[0][0] == 3 and calls[0][1].top == "/" and calls[0][1].root == 0
-    for wrong in ([], ["x"], ["session", "a", "b"]):
+    monkeypatch.setattr(program, "reap", lambda machine: machine.root + 7)
+    assert program.main(["reap"]) == program.main(["reap", "0-12-0"]) == 7
+    for wrong in ([], ["x"], ["session", "a", "b"], ["reap", "a", "b"]):
         assert program.main(wrong) == 2
         assert "usage" in capsys.readouterr().err
     assert len(calls) == 2

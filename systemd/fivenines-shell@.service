@@ -14,6 +14,9 @@ CollectMode=inactive-or-failed
 # The link of the live release. This line never changes: a rollback can leave
 # this file above an older program.
 ExecStart=/opt/fivenines/fivenines_agent shell session %i
+# What a session leaves when its program is killed. It names the link too: the
+# release that the session ran from can be gone by then.
+ExecStopPost=/opt/fivenines/fivenines_agent shell reap %i
 WorkingDirectory=/
 # The library reads its settings, when it is loaded, at a path nobody owns.
 Environment=OPENSSL_CONF=/dev/null

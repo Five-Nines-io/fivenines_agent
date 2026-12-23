@@ -367,7 +367,7 @@ millisecond from the start of the session, then subtracted, so that the errors d
 |---|---|
 | `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD, as in the page (section 7) |
 | `r` | the new size, `COLUMNSxROWS`, when it is not the one before |
-| `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
+| `m` | a mark: `connection_lost`, `connection_back`, `near_limit`, or `output_left_out` (section 10: what came next after the end had no room). A reader shows one it does not know as it is |
 | `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
 
 An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
@@ -439,6 +439,14 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
   Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
   can lose more than 180 seconds of it, within the same bytes.
+- **After the `close`, a package manager may finish**, 600 seconds at most: stopped in the middle of its work, it
+  leaves the machine half configured. Nobody types any more, but the recording goes on with what the terminal shows,
+  and its last chunk comes only then. The 600 seconds above count from that chunk. **From the end of the session to the
+  last try to store, 1,200 seconds at most, whatever drops or starts again in between.** Of that output, the text over
+  8 MiB, or that comes while 1,048,576 bytes wait for their `stored`, is read and thrown away, under one mark
+  `output_left_out` each time it begins: a program that nobody reads would wait, and be stopped after all. Nothing is
+  waited for when the machine stops, the key is removed, the shell is turned off, or our server does not say that it
+  ended the session for the person.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

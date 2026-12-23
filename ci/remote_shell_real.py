@@ -221,7 +221,9 @@ def a_whole_session():
     leaves_nothing("after an exit")
     log = said("journalctl", "_UID=0", "-u", unit, "--no-pager", "-o", "cat")
     check(
-        "the log says how it ended", "ended: exit. The recording's hash: " in log, log
+        "the log says how it ended",
+        "ended: exit" in log and "the recording's hash: " in log,
+        log,
     )
     check("nothing was imported late", "late import" not in log, log)
 
@@ -317,9 +319,25 @@ def a_program_that_is_killed():
     print("=== the program itself is killed", flush=True)
     agent = session()
     starts_what_stays(agent)
-    os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
+    # Not in our unit any more: only the audit's number tells it.
+    away = "sudo -n systemd-run --scope setsid sleep 1000"
+    runs(agent, f"({away} > /dev/null 2>&1 &)")
+    wait_for(lambda: "audit " in (RUN / "places/1").read_text())
+    unit = instances()[0]
+
+    def escaped():
+        return [
+            pid
+            for pid in said("pgrep", "-x", "sleep").split()
+            if unit not in pathlib.Path(f"/proc/{pid}/cgroup").read_text()
+        ]
+
+    wait_for(escaped)
+    os.kill(int(show("MainPID", unit)), signal.SIGKILL)
     agent.end()
     wait_for(lambda: not instances(), 30)
+    check("no way back is left of it", not WAY_BACK.exists())
+    check("nor what its place said", (RUN / "places/1").read_text() == "")
     after = said("pgrep", "-fa", "sleep 1000")
     check(
         "systemd ends the rest", not after and not said("pgrep", "-u", ACCOUNT), after
@@ -329,6 +347,54 @@ def a_program_that_is_killed():
     agent.type("close")
     agent.end()
     leaves_nothing("after a kill")
+
+
+PACKAGE = "fivenines-shell-test"
+SLOW = """#!/bin/sh
+touch /run/fivenines-shell-test.begun
+sleep 8
+echo the slow one is done
+"""
+
+
+def a_package():
+    print("=== the person closes while apt installs a package", flush=True)
+    tree = pathlib.Path("/root/fivenines-shell-test")
+    shutil.rmtree(tree, ignore_errors=True)
+    (tree / "DEBIAN").mkdir(parents=True)
+    tree.chmod(0o755)
+    write(
+        tree / "DEBIAN/control",
+        f"Package: {PACKAGE}\nVersion: 1\nArchitecture: all\n"
+        "Maintainer: test <test@example.org>\nDescription: a slow one\n",
+    )
+    write(tree / "DEBIAN/postinst", SLOW, 0o755)
+    said("dpkg-deb", "-b", str(tree), f"/var/tmp/{PACKAGE}.deb")
+    begun = pathlib.Path("/run/fivenines-shell-test.begun")
+    begun.unlink(missing_ok=True)
+    agent = session()
+    unit = instances()[0]
+    # Through a pipe: the one that reads what apt says must stay as well. The machine
+    # may be at its own updates.
+    apt = "sudo -n apt-get -o DPkg::Lock::Timeout=60 install -y"
+    line = f"{apt} /var/tmp/{PACKAGE}.deb 2>&1 | tee /var/tmp/said"
+    agent.type("typed", line.encode() + b"\n")
+    try:
+        wait_for(begun.exists, 90)
+        agent.here.settimeout(120)  # nothing is said while apt works
+        agent.type("close")
+        agent.end()
+        check("the page is told", agent.page.closed == 2, agent.page.closed)
+        verdict, text = agent.store.verdict()[:2]
+        done = verdict == "whole" and b"the slow one is done" in text
+        check("the recording has what apt said after the close", done, text[-500:])
+        leaves_nothing("after a package")
+        status = said("dpkg-query", "-W", "-f", "${Status}", PACKAGE)
+        check("it is installed whole", status == "install ok installed", status)
+        log = said("journalctl", "-u", unit, "--no-pager", "-o", "cat")
+        check("the log says who was waited for", "it may finish" in log, log)
+    finally:
+        said("dpkg", "--purge", "--force-all", PACKAGE)
 
 
 def a_burst():
@@ -403,6 +469,7 @@ def main():
         the_agent_starts_again,
         the_ends_from_root,
         a_program_that_is_killed,
+        a_package,
         a_burst,
         more_than_the_places,
     )

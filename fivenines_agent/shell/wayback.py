@@ -69,6 +69,14 @@ def is_open(machine: Machine, session: str) -> bool:
         return _answers(directory, session + ".sock")
 
 
+def sweep(machine: Machine) -> None:
+    """Takes away the sockets of the sessions that were killed."""
+    with _sessions(machine) as directory:
+        for name in os.listdir(directory):
+            if name.endswith(".sock") and not _answers(directory, name):
+                os.unlink(name, dir_fd=directory)
+
+
 class WayBack:
     def __init__(self, machine: Machine, session: str) -> None:
         self._name = session + ".sock"

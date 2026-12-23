@@ -21,6 +21,7 @@ from fivenines_agent.shell.handshake import (
     refusal,
 )
 from fivenines_agent.shell.places import Place, Places
+from fivenines_agent.shell.processes import end_audit_session
 from fivenines_agent.shell.settings import (
     Machine,
     Settings,
@@ -88,6 +89,17 @@ def why_stopped(machine: Machine, key: str) -> int:
     if key not in {fingerprint(one.point) for one in people}:
         return KEY_REMOVED
     return MACHINE_STOPPING
+
+
+def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
+    """They end what a session left whose program was killed. systemd ends its unit,
+    not a program that sudo moved to another one."""
+
+    def ends(audit: int) -> None:
+        many = end_audit_session(audit)
+        say(f"a session was killed: {many} of its processes were left, and ended")
+
+    return Places(machine.run, machine.top, machine.root, ends)
 
 
 class Opening:
@@ -226,7 +238,7 @@ class Opening:
                 f"{changed} is not the one the machine's key was made with: this "
                 "machine is a copy (`fivenines_agent shell on` makes a key of its own)",
             )
-        places = Places(machine.run, machine.top, machine.root)
+        places = places_of(machine, self._log)
         if not places.has_room(settings.max_sessions):
             raise Stop("busy", self._busy(settings))
         offer = Offer(

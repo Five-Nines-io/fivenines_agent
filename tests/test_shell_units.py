@@ -35,6 +35,7 @@ def test_the_person_inherits_no_restriction():
     sets for its program, the shell of the person has too."""
     assert set(settings(SERVICE, "Service")) == {
         "ExecStart",
+        "ExecStopPost",
         "WorkingDirectory",
         "Environment",
         "StandardInput",

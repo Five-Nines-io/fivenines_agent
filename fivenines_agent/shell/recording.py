@@ -22,7 +22,7 @@ from fivenines_agent.shell.signing import sign
 
 MAGIC = b"FNSHELL1"
 MORE, LAST = 0x01, 0x02
-MARKS = ("connection_lost", "connection_back", "near_limit")
+MARKS = ("connection_lost", "connection_back", "near_limit", "output_left_out")
 SUITE = hpke.Suite(hpke.KEM.P256, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 
 

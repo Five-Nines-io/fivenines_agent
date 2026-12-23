@@ -3,17 +3,22 @@ has it. It is how `remove` finds a session that is still being opened.
 
 `remove` can be one version older or newer than a session, so this cannot
 change: the directory, a number as a name, the lock (flock), and `pid`, `key`,
-`user`, one a line, a line that is not known being ignored. A place whose lock is
-free is nobody's, whatever it says.
+`user`, `audit`, one a line, a line that is not known being ignored. A place
+whose lock is free is nobody's, whatever it says. One that says something then
+is that of a session that was killed: whoever finds it ends what it left,
+before the place is another's.
 """
 
 import fcntl
 import os
+import re
 import time
+from collections.abc import Callable
 
 from fivenines_agent.shell.files import Unusable, open_directory
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
+AUDIT = re.compile(rb"^audit ([0-9]{1,10})$", re.MULTILINE)
 
 
 def _lock(fd: int) -> bool:
@@ -39,8 +44,16 @@ class Place:
 
 
 class Places:
-    def __init__(self, run: str, top: str = "/", owner: int = 0) -> None:
-        """`run` is there already: systemd made it for the socket."""
+    def __init__(
+        self,
+        run: str,
+        top: str = "/",
+        owner: int = 0,
+        ends: Callable[[int], None] = lambda audit: None,
+    ) -> None:
+        """`run` is there already: systemd made it for the socket. `ends` is called
+        with the audit's number of each session that was killed."""
+        self._ends = ends
         self._path = os.path.join(run, "places")
         above = open_directory(run, top, owner)
         if above is None:
@@ -65,17 +78,24 @@ class Places:
         os.close(fd)
         raise Unusable(f"{self._path} stays locked by another process")
 
-    @staticmethod
-    def _held(directory: int) -> set[int]:
+    def _held(self, directory: int) -> set[int]:
+        """The numbers of those that are taken. The others are empty after it."""
         held = set()
         for name in os.listdir(directory):
             if name.isascii() and name.isdigit():
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+                flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
                 fd = os.open(name, flags, dir_fd=directory)
                 if not _lock(fd):
                     held.add(int(name))
+                else:
+                    for number in AUDIT.findall(os.read(fd, 4096)):
+                        self._ends(int(number))
+                    os.ftruncate(fd, 0)
                 os.close(fd)
         return held
+
+    def sweep(self) -> None:
+        self.has_room(0)
 
     def has_room(self, most: int) -> bool:
         directory = self._open()
@@ -97,7 +117,6 @@ class Places:
             flags |= os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
             fd = os.open(str(number), flags, 0o600, dir_fd=directory)
             fcntl.flock(fd, fcntl.LOCK_EX)
-            os.ftruncate(fd, 0)
             place = Place(fd)
             place.add(pid=pid, key=key)
             return place

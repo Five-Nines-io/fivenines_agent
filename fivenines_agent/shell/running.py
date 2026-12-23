@@ -10,7 +10,9 @@ from fivenines_agent.shell import local
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.opening import Accepted, why_stopped
+from fivenines_agent.shell.packages import holder
 from fivenines_agent.shell.processes import (
+    audit_session,
     children,
     end_all,
     has_ended,
@@ -30,6 +32,9 @@ LAST_READS = 4
 END_EVERY = 0.05
 END_LIMIT = 10.0  # for a process that the kernel holds
 SEAL_LIMIT = 2.0  # for the recording, which does not wait for that one
+LOCKS_EVERY = 2.0
+FINISH_EVERY = 0.5
+FINISH_LIMIT = 600.0  # for a package manager at work when the session ends
 
 WORDS = {
     1: "exit",
@@ -78,6 +83,11 @@ class Running:
         self._clean_at = NEVER
         self._clean_until = self._seal_until = NEVER
         self._more_dead = False
+        self._locks_at = now
+        self._audit: int | None = None
+        self._holds: tuple[int, str] | None = None
+        self._finish_until = NEVER
+        self._finished = False  # nobody is waited for any more
 
     def _say(self, text: str) -> None:
         self._log(f"session {self._opened.session}: {text}")
@@ -102,8 +112,8 @@ class Running:
             self._say_what_is_kept()
         finally:
             self._way_back.leave()
-            if not self._clean:  # an error of ours
-                self._end_processes(self._clock() + END_LIMIT)
+            if not self._clean:
+                self._end_after_an_error()
 
     def _look(self, stopped: bool) -> None:
         if stopped:
@@ -113,6 +123,10 @@ class Running:
         # Read here, after all that can take time: what was typed too long ago
         # never reaches the terminal.
         now = self._clock()
+        if self._terminal and self._session.reason is None and now >= self._locks_at:
+            self._locks_at = now + LOCKS_EVERY
+            self._session.hold_idle(now, self._holder() is not None)
+            self._note_audit(self._terminal.pid)
         self._relayed.tick(now)
         self._work(now)
         self._relayed.tick(now)
@@ -127,7 +141,8 @@ class Running:
         if self.link:
             wants[self.link.fileno()] = self.link.events
         if self._terminal:
-            events = select.POLLIN if self._session.reads_terminal else 0
+            reads = self._session.reads_terminal or self._holds
+            events = select.POLLIN if reads and not self._terminal.over else 0
             events |= select.POLLOUT if events and self._session.to_terminal else 0
             if events:  # without it the kernel would still say that it is over
                 wants[self._terminal.fileno()] = events
@@ -194,6 +209,15 @@ class Running:
         session.output(now, FIRST_LINE)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
+    def _note_audit(self, pid: int) -> None:
+        """Written in the place, for the one that looks after a kill (`places_of`).
+        The shell gets it once it runs, so not at once."""
+        if self._audit is None:
+            number = audit_session(pid)
+            if number is not None and number != audit_session("self"):
+                self._audit = number
+                self._place.add(audit=number)
+
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session
         self._more_dead = take_away_others({terminal.pid, *self._spare})
@@ -218,6 +242,12 @@ class Running:
         """Nobody types any more, then nothing of it is left, then its place is
         another's. The recording can still be on its way."""
         self._more_dead = False
+        if self._finish_until == NEVER:
+            self._finish_until = now + FINISH_LIMIT
+            self._say(f"ended: {WORDS[self._session.reason or ERROR]}")
+        if self._lets_finish(now):
+            self._read_last(now, 1, whole=False)
+            return
         if self._clean_until == NEVER:
             self._clean_until = now + END_LIMIT
             self._seal_until = now + SEAL_LIMIT
@@ -235,24 +265,65 @@ class Running:
 
     def _seal(self, now: float) -> None:
         """What was shown until the last program ended is in the recording."""
-        session, terminal = self._session, self._terminal
-        for _ in range(LAST_READS if terminal else 0):
-            data = terminal.read() if terminal else b""
-            if data:
-                session.last_output(now, data)
+        self._read_last(now, LAST_READS)
         self._close_terminal()
-        session.seal(now)
-        word = WORDS[session.reason or ERROR]
-        seal = session.recording_hash or "nothing was recorded"
-        self._say(f"ended: {word}. The recording's hash: {seal}")
+        self._session.seal(now)
+        seal = self._session.recording_hash
+        self._say(f"the recording's hash: {seal}" if seal else "nothing was recorded")
+
+    def _read_last(self, now: float, reads: int, whole: bool = True) -> None:
+        for _ in range(reads if self._terminal else 0):
+            if data := self._terminal.read() if self._terminal else b"":
+                self._session.last_output(now, data, whole)
 
     def _close_terminal(self) -> None:
         if self._terminal:
             self._terminal.close()
             self._terminal = None
 
-    def _end_processes(self, until: float) -> None:
+    def _holder(self) -> tuple[int, str] | None:
+        """Who of the session holds the package manager's lock."""
+        try:
+            return holder(self._machine)
+        except OSError as error:
+            self._say(f"the package manager's lock cannot be read: {error}")
+            return None
+
+    def _lets_finish(self, now: float) -> bool:
+        """Whether a package manager is still at work, and may be. Until it is done
+        nothing is ended, since what reads its output counts too."""
+        if self._finished:
+            return False
+        if self._holds and now < self._clean_at and not self._relayed.all_at_once:
+            return True  # its output woke us, and it was looked at just now
+        self._clean_at = now + FINISH_EVERY
+        held = None
+        if now < self._finish_until and not self._relayed.all_at_once:
+            held = self._holder()
+        if held and not self._holds:
+            self._say(f"process {held[0]} holds {held[1]}: it may finish")
+        elif self._holds and not held:
+            self._say(f"process {self._holds[0]} is waited for no more")
+        self._holds = held
+        self._finished = held is None
+        return not self._finished
+
+    def _end_after_an_error(self) -> None:
+        """The loop is broken, and only a TERM is still heard. A package manager that
+        could not write what it does would fail: it is read, and goes nowhere."""
+        now = self._clock()
+        self._finish_until = min(self._finish_until, now + FINISH_LIMIT)
+        while self._lets_finish(now):
+            wants = {self._wake.fileno(): select.POLLIN}
+            if self._terminal and not self._terminal.over:
+                self._terminal.read()
+                wants[self._terminal.fileno()] = select.POLLIN
+            wait(FINISH_EVERY, wants)
+            if self._wake.told_to_stop():
+                self._relayed.all_at_once = True
+            now = self._clock()
         self._close_terminal()
+        until = now + END_LIMIT
         while end_all(self._spare) and self._clock() < until:
             wait(END_EVERY, {})
         self._place.leave()

@@ -6,11 +6,13 @@ below it in the tree, even a program that went to the background by itself.
 
 import os
 import signal
+import time
 from collections.abc import Collection
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
 TAKE_MOST = 256  # dead children, each time the loop looks
+NO_AUDIT = 0xFFFFFFFF
 
 
 def _table() -> dict[int, tuple[int, int]]:
@@ -51,6 +53,11 @@ def _below(spare: Collection[int]) -> tuple[set[int], set[int]]:
     groups -= {group for pid, (_, group) in table.items() if pid not in below}
     # The kernel says 0 or -1 for one that is about to be nothing.
     return below, {group for group in groups if group > 1}
+
+
+def below() -> set[int]:
+    """Every process of this session, but this one."""
+    return _below(())[0]
 
 
 def _signal(pid: int, number: int) -> None:
@@ -116,6 +123,36 @@ def _catch(spare: Collection[int]) -> None:
             _take_away(ours)
     finally:
         os.close(fd)
+
+
+def audit_session(pid: int | str) -> int | None:
+    """The number that the kernel's audit gave when the shell took its account. Only
+    root changes it, and every program that the shell starts has it, under sudo or
+    in another unit too. None: this kernel gives none."""
+    try:
+        with open(f"/proc/{pid}/sessionid") as f:
+            number = int(f.read())
+    except (OSError, ValueError):
+        return None
+    return None if number == NO_AUDIT else number
+
+
+def end_audit_session(number: int, limit: float = 0.5) -> int:
+    """For a session whose program was killed: nothing is below it any more. How
+    many were found."""
+    seen: set[int] = set()
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        found = {pid for pid in _table() if audit_session(pid) == number}
+        found.discard(os.getpid())
+        for word in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in found:
+                _signal(pid, word)
+        seen |= found
+        if not found:
+            break
+        time.sleep(0.01)
+    return len(seen)
 
 
 def end_all(spare: Collection[int]) -> int:

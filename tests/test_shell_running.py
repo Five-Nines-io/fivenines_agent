@@ -26,10 +26,11 @@ from fivenines_agent.shell import (
 )
 from fivenines_agent.shell.link import Link
 from fivenines_agent.shell.places import Places
+from fivenines_agent.shell.session import Session
 from fivenines_agent.shell.transport import WINDOW
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, here, is_alive, lost, wait_for, way_back
-from tests.shell_machine import FakeMachine
+from tests.shell_machine import WORKS, FakeMachine
 
 ACCOUNT = "shell-seb"
 
@@ -82,7 +83,8 @@ def test_a_session_from_the_request_to_the_exit(fake, agent):
     assert agent.lines[-1].endswith(
         f"the server has {size} of the recording's {size} bytes"
     )
-    assert "ended: exit. The recording's hash: " in agent.lines[-2]
+    assert "the recording's hash: " in agent.lines[-2]
+    assert "ended: exit" in agent.lines[-3]
     nothing_is_left(fake)
 
 
@@ -116,7 +118,8 @@ def test_a_term_right_behind_the_request(fake, agent, monkeypatch):
     agent.send(agent.request())
     agent.end()
     assert agent.page.closed == 11
-    assert "ended: machine_stopping. The recording's hash: nothing" in agent.lines[-1]
+    assert "ended: machine_stopping" in agent.lines[-2]
+    assert "nothing was recorded" in agent.lines[-1]
     assert (local.RECORDING, 1000, "no_recording") in agent.hung_up
     nothing_is_left(fake)
 
@@ -155,7 +158,7 @@ def test_the_page_is_over_right_behind_the_request(fake, agent, monkeypatch):
     agent.send(agent.request(), lost(local.MACHINE, 4003, "right_lost"))
     agent.end()
     assert any("is over: 4003 right_lost" in line for line in agent.lines)
-    assert "ended: ended_by_server" in agent.lines[-1]
+    assert "ended: ended_by_server" in agent.lines[-2]
     nothing_is_left(fake)
 
 
@@ -472,7 +475,7 @@ def test_nothing_is_left_of_it(fake, agent, ends, reason):
     pids = started(agent.open())
     ends(agent)
     agent.end()
-    assert f"ended: {running.WORDS[reason]}. " in " ".join(agent.lines)
+    assert f"ended: {running.WORDS[reason]} " in " ".join(agent.lines)
     assert not any(map(is_alive, pids))
     nothing_is_left(fake)
 
@@ -574,6 +577,185 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     assert agent.store.verdict()[0] == "whole"  # it does not wait for them
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
+
+
+# --- an end that does not break a package --------------------------------------------------------------
+
+
+@pytest.fixture
+def lock(fake):
+    path = fake.machine.package_locks[0]
+    open(path, "w").close()
+    return path
+
+
+def works(agent, lock):
+    """The person started a package manager, which is at work."""
+    agent.open()
+    argv = f"{sys.executable} -c '{WORKS}' {lock} a lockf"
+    script = lock + ".sh"
+    with open(script, "w") as f:
+        f.write(argv + "\n")
+    agent.type("typed", f"sh {script}\n".encode())
+    agent.until(lambda: agent.page.shown.count(b"=") >= 2)
+    return int(agent.page.shown.split(b"pid=")[1].split(b"=")[0])
+
+
+def has_room(fake):
+    return Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+
+
+ENDS = {
+    "the person closed": lambda agent: agent.type("close"),
+    "our server, for the person": lambda agent: agent.lose(1, 4003, "ended"),
+    "our server cannot say": lambda agent: agent.lose(1, 4003, "server_unreachable"),
+    "not stored": lambda agent: agent.lose(local.RECORDING, 4004, "disk_full"),
+}
+
+
+@pytest.mark.parametrize("ends", ENDS.values(), ids=ENDS)
+def test_a_package_manager_finishes(fake, agent, lock, ends):
+    pid = works(agent, lock)
+    ends(agent)
+    said = f"process {pid} holds {lock}: it may finish"
+    wait_for(lambda: any(said in line for line in agent.lines))
+    assert is_alive(pid) and not has_room(fake)
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert os.path.exists(lock + ".done")
+    assert any(f"process {pid} is waited for no more" in x for x in agent.lines)
+    if ends is not ENDS["not stored"]:
+        verdict, text = agent.store.verdict()[:2]
+        assert verdict == "whole" and b"all is set up" in text
+    nothing_is_left(fake)
+
+
+AT_ONCE = {
+    "a TERM": lambda agent: agent.program.wake.stop(),
+    "the right is lost": lambda agent: agent.lose(1, 4003, "right_lost"),
+    "a word we do not know": lambda agent: agent.lose(1, 4003, "something_new"),
+    "of the other connection": lambda agent: agent.lose(2, 4003, "stopped"),
+}
+
+
+@pytest.mark.parametrize("ends", AT_ONCE.values(), ids=AT_ONCE)
+def test_nothing_goes_on_without_trust(fake, agent, lock, ends):
+    pid = works(agent, lock)
+    ends(agent)
+    agent.end()
+    assert not is_alive(pid) and not os.path.exists(lock + ".done")
+    assert not any("may finish" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_what_is_not_recorded_is_still_read(fake, agent, lock, monkeypatch):
+    """Or the package manager would wait for a reader, until it is killed."""
+    works(agent, lock)
+    monkeypatch.setattr(session, "LAST_MOST", 0)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    open(lock + ".more", "w").close()
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert os.path.exists(lock + ".done")
+    verdict, text = agent.store.verdict()[:2]
+    assert verdict == "whole" and text.count(b"output_left_out") == 1
+    nothing_is_left(fake)
+
+
+def test_a_term_ends_the_wait(fake, agent, lock):
+    pid = works(agent, lock)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    agent.program.wake.stop()
+    agent.end()
+    assert not is_alive(pid) and not os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
+def test_it_has_ten_minutes(fake, agent, lock, monkeypatch):
+    assert running.FINISH_LIMIT == 600.0
+    monkeypatch.setattr(running, "FINISH_LIMIT", 0.7)
+    pid = works(agent, lock)
+    agent.type("close")
+    agent.end()
+    assert any("may finish" in line for line in agent.lines)
+    assert not is_alive(pid) and not os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("told, over", [(False, False), (False, True), (True, False)])
+def test_it_finishes_after_an_error_of_ours(fake, agent, lock, monkeypatch, told, over):
+    pid = works(agent, lock)
+    monkeypatch.setattr("threading.excepthook", lambda hook: None)
+
+    def broken(*_):
+        raise RuntimeError("ours")
+
+    def ends(self):
+        self.over = True
+        return b""
+
+    if over:  # nobody has the terminal any more: it is not looked at again
+        monkeypatch.setattr(terminal.Terminal, "read", ends)
+    monkeypatch.setattr(relayed.Relayed, "tick", broken)
+    agent.type("typed", b"x")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    if told:
+        agent.program.wake.stop()
+    else:
+        open(lock + ".go", "w").close()
+    agent.end()
+    agent.thread.join(20)
+    assert os.path.exists(lock + ".done") is not told and not is_alive(pid)
+    nothing_is_left(fake)
+
+
+def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    held, holds = [], Session.hold_idle
+
+    def hold(self, now, is_held):
+        held.append(is_held)
+        holds(self, now, is_held)
+
+    monkeypatch.setattr(Session, "hold_idle", hold)
+    works(agent, lock)
+    agent.type("stay")
+    wait_for(lambda: held[-1:] == [True])
+    open(lock + ".go", "w").close()
+    wait_for(lambda: held[-1:] == [False])
+    assert held[0] is False
+
+
+def test_a_table_that_cannot_be_read(fake, agent, lock):
+    object.__setattr__(fake.machine, "locks", fake.path("etc/absent"))
+    pids = started(agent.open())
+    agent.type("close")
+    agent.end()
+    assert any("the package manager's lock cannot be read" in x for x in agent.lines)
+    assert not any(map(is_alive, pids))
+    nothing_is_left(fake)
+
+
+def test_the_place_says_the_number_of_the_audit(fake, agent, monkeypatch):
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    asked, audit_number = [], 4_000_000_001
+
+    def audit(pid):
+        asked.append(pid)
+        return 7 if pid == "self" or len(asked) < 6 else audit_number
+
+    monkeypatch.setattr(running, "audit_session", audit)
+    agent.open()
+    for _ in range(4):
+        agent.type("typed", b"echo a$((1 + 1))\n")
+        agent.shows(b"a2")
+        agent.page.shown = b""
+    agent.type("typed", b"echo b$((1 + 1))\n")
+    agent.shows(b"b2")
+    with open(fake.path("run/places/1")) as f:
+        assert f.read().split("\n")[-2:] == [f"audit {audit_number}", ""]
 
 
 # --- as a process of its own -----------------------------------------------------------
