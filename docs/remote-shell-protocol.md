@@ -264,7 +264,7 @@ the zeros and their number.
   frame *received* would not do: old frames let through one by one would keep it going.
 - **What a person typed is given to the terminal within 240 seconds, or never**: at most 60 in the page, waiting
   for the window (section 8), and 180 on the way. One thing can hold it longer, as at any terminal: a program that
-  does not read what is typed.
+  does not read what is typed, for example while its long output waits for a slow connection.
 - **When the page gives up.** It stops trying, forgets its keys and says that the session was cut 180 seconds
   after the last keepalive it opened arrived, or after it sent the request when none came. That keepalive was
   sent before it arrived, so the machine has ended by then. When none came, no terminal was started.
@@ -311,8 +311,9 @@ It brings the frames across a connection that drops. It knows nothing of what is
   here too.
 - An `ack` should leave within 50 ms of a frame, and at once when half of the other's window is held. This is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
-  the other side wait, and never ends a session before those 180 seconds. The page acknowledges output once it is
-  drawn.
+  the other side wait, and never ends a session before those 180 seconds.
+- **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
+  seconds or more after that output, drawn or not.
 
 ## 9. The recording
 

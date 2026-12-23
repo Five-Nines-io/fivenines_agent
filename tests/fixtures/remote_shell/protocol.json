@@ -5485,12 +5485,12 @@
    "proven_bytes": 0
   },
   {
-   "name": "a first line too long",
+   "name": "a first line too long, and well signed",
    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
-   "before": "{\"later\":\"",
+   "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\",\"later\":\"",
    "times": 262144,
-   "after": "\",\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[0.100,\"s\",\"AEjHbiizH6a5GzyF88ToB0Wrn5Y_2eOaIOf_D82p6oJvE8UPa8luDp6aZZDqCl-vK30_2o9q8o2aKh87nZy_pw\"]\n",
+   "after": "\"}}\n[0.200,\"o\",\"$ \"]\n[0.100,\"s\",\"O2lcoo6C0EhikCKYMjhhWUIHYFRk0MvOf3XTOkJy6cOQurA64oTsMj86dOOs17YLUEepRgrX_gejHkXRVS4HEQ\"]\n",
    "verdict": "changed",
    "proven_bytes": 0
   }
@@ -5678,6 +5678,24 @@
     "file": "464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d360469a8b84c0adfff09fc708019b71d557605869c6f5d3560de7ef4401b3fe94a4bfcdd750dab913bae2876cb0e357447d4a95fe2ded3f565b72cf13b27da1d2155753c94e297aa711655a49a0cf5c3dad795c61a1861022759394dd3f1320eccb09bf59588f88637fe86cd7f55ec5c30fc01908749efcecca9aa77ded3ec278d4c4a80fd6809b6bea020df2d3cbbf63dc530642b400427a62984e7af0df55d45112dddb06dbe04104f5951d60681ba4da63c611e558c12c7d9428130029921a369b455761c7434dd9c2a7e11398b421f004c96911cef51f232bdcc42f3e48f3ed6687cfe3015f4155b43d167033f905e8912fa06d269d5036a982699246d87807888ec1e2f776bdfad73b01e9edd019a4b5a3c1a25c0fec5218e28842ae1c55d1ffe185c8d354a2b05d3dc139465db6b3f2908b14aaa961748f025756cd2664e5bb9a4dd21504728e373051dc9fa141029d8f00cf129b47ea7a54a0897f2974991ebc0cda81455dbfcf82f94cf66f63f7427fc57cdeebb28af357c846c0b681c88ce32d5777480686db29141bffe71ee18104940cb18ea252a6c53e2a675ea6b88af850c643396b6778cfa3672192a2ce864907b78e657c6989c064ebb3a11cf392d57ee72fd93c8c76d5cccb8708e22d85222b035a5d693f9db45e58b6fec21607cbea2e1bb85e0c1d9c72e6a4570710a9ed068ce83bcbd426355eeeac18f72c01eb901101b25a61c32bccf90a6b54bec7250a69f67e80be6394a776d27c89f612feb2a6967021eb882bea374365109568305b91de5cf1fd074b634b47bba343ed2605075dabea64294f99687a28aedc795551b6c9777227c1ecea8d1aa24216d52e54f338f77fa62b9daf535c4765284407949c7bff1fd65693c4c16baf076d9373c30e912597bb7365082577807347fc769a178c7eddcd0f93d0388b0155d14e46a2a4788592808403662d133cd0fc2d42d3bbff0fbc45efc4ad20499df14b9cb482a077bbe848b216d71b1d746a4cad0dc33ae0b13544613515eab13b10396c7adccb8f9d5b2473827e69f8db438a9fc5a8e3a25607188cc8d3d19eaa1ff03dc60ec3211391128622a059f3c878ba82bf886820110e3365ebe40d87a2eb7ec7824ac33dff4db1f975051505392befd284741a6d611b0a7ec65e6288e1c371eaf7c816eec00b64b3ac77a8533367dbb4505b417c0d3144be8715d148dab800718dcc6e6f332f91dca3193af46b199d078f5dcaa083bedacb91f278bd29db34b613dea58f623ca5449a09d64d7d2116075b92ebb9cd822f887f08a39b624464e7cbde5246c35b697dc186404f60115616de38a8b33ba011e44803d77a09da3f9d8a4056695e4b34d9ee73dd61a4a094acfb377b93ad612340669b71d9c528ebadf579ae37ec132b24052d3ae8b41510531ac3207292a7cf112bbc00cde430736a4a944ea45cff8946207c48c21f59a735e2a029e97cf970e0937087cabeedc9a6dc9abd05795",
     "verdict": "changed",
     "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n",
+    "proven_bytes": 0
+   },
+   {
+    "name": "a chunk of 401 bytes, cut",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "file": "464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d360469a8b84c0adfff09fc708019b71d557605869c6f5d3560de7ef4401b3fe94a4bfcdd750dab913bae2876cb0e357447d4a95fe2ded3f565b72cf13b27da1d2155753c94e297aa711655a49a0cf5c3dad795c61a1861022759394dd3f1320eccb09bf59588f88637fe86cd7f55ec5c30fc01917878",
+    "verdict": "changed",
+    "text": "",
+    "proven_bytes": 0
+   },
+   {
+    "name": "a chunk over the largest, cut",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "file": "464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d360469a8b84c0adfff09fc708019b71d557605869c6f5d3560de7ef4401b3fe94a4bfcdd750dab913bae2876cb0e357447d4a95fe2ded3f565b72cf13b27da1d2155753c94e297aa711655a49a0cf5c3dad795c61a1861022759394dd3f1320eccb09bf59588f88637fe86cd7f55ec5c30fc81107878",
+    "verdict": "changed",
+    "text": "",
     "proven_bytes": 0
    },
    {

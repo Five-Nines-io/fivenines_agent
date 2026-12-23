@@ -1997,13 +1997,13 @@ def long_line_cases() -> list[Any]:
         ("a line cut at the longest", b'[1.000,"o","%b', MAX_LINE - 13, False),
         ("a line that does not end", b'[1.000,"o","%b', MAX_LINE - 12, False),
         ("a first line that does not end", b"%b", MAX_LINE, False),
-        ("a first line too long", b'{"later":"%b",', MAX_LINE, False),
+        ("a first line too long, and well signed", b"%b", MAX_LINE, True),
     ):
         text = line % (b"x" * times)
-        if ended:
+        if line == b"%b" and ended:
+            text = recording_with(later="x" * times)
+        elif ended:
             text = recording_with(text)
-        elif line[:1] == b"{":
-            text += recording_with()[1:]
         elif len(line) > 2:
             text = recording_whole().splitlines(keepends=True)[0] + text
         verdict, proven = recording_verdict(text, SESSION, sha(point(IDENTITY)))
@@ -2091,6 +2091,8 @@ def sealed_cases() -> dict[str, Any]:
         ("one bit of a chunk changed", head + first + good[1][:-1] + b"\0"),
         ("two chunks in the other order", head + first + good[2] + good[1] + good[3]),
         ("a chunk missing", head + first + b"".join(good[2:])),
+        ("a chunk of 401 bytes, cut", head + b"\x01\x91xx"),
+        ("a chunk over the largest, cut", head + b"\x81\x10xx"),
         ("a chunk twice", head + first + first + b"".join(good[1:])),
         ("something after the last chunk", head + b"".join(good) + b"\0"),
         (
