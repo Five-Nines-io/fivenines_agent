@@ -8,10 +8,12 @@ on:
       - main
     paths:
       - 'shell-page/**'
+      - 'tests/fixtures/remote_shell/**'
       - .github/workflows/shell-page.yml
   pull_request:
     paths:
       - 'shell-page/**'
+      - 'tests/fixtures/remote_shell/**'
       - .github/workflows/shell-page.yml
   workflow_dispatch:
 
@@ -45,7 +47,7 @@ jobs:
 
       # From package-lock.json alone, each package checked against its digest, none of
       # their scripts run.
-      - name: Install the two packages
+      - name: Install the packages
         run: npm ci --ignore-scripts
 
       - name: Install the browser

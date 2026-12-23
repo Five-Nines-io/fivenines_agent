@@ -34,8 +34,19 @@ test('the three languages say the same things', () => {
   assert.deepEqual(shape(de), shape(en))
 })
 
+// Every sentence as a person reads it: with a name and without, for one minute and for many.
+const said = (value, path = []) => {
+  if (typeof value === 'string') return [value]
+  if (typeof value !== 'function') return Object.entries(value).flatMap(([key, inside]) => said(inside, [...path, key]))
+  const facts = [{ name: 'web-1', most: 60, idle: 15, minutes: 23, at: '14:26' }, { most: 1, idle: 1, minutes: 1, at: '14:26' }]
+  const calls = path[0] === 'over' && path[1] !== 'backTo' ? facts.map((given) => [given]) : [['web-1', 'web-l'], [null, 1], [1, 1]]
+  return calls.flatMap((given) => said(value(...given)))
+}
+
 test('in French, no line begins with a punctuation mark', () => {
-  assert.equal(/ [:;?!\u00bb]|\u00ab /.exec(readFileSync(join(ROOT, 'site/page/strings/fr.js'), 'utf8')), null)
+  const sentences = said(fr)
+  assert.ok(sentences.length > 200)
+  for (const sentence of sentences) assert.equal(/ [:;?!\u00bb]|\u00ab |[a-z\u00e0-\u00ff][;?!]/.exec(sentence), null, sentence)
 })
 
 test('the first language the page speaks, else English', () => {

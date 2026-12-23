@@ -57,6 +57,19 @@ export const holdsKey = async ({ credential, key }, signal) => {
   } catch { return false }
 }
 
+// The person's signature of a request, by one of `keys`: { key, response }, or null when they
+// did not sign. Only the machine can say what it is worth.
+export const signRequest = async (challenge, keys, signal) => {
+  try {
+    const { rawId, response } = await navigator.credentials.get({
+      signal,
+      publicKey: { rpId: SITE, challenge, allowCredentials: keys.map(({ credential }) => ({ type: 'public-key', id: fromBase64url(credential) })), userVerification: 'required' }
+    })
+    const used = keys.find(({ credential }) => credential === toBase64url(rawId))
+    return used ? { key: used.key, response } : null
+  } catch { return null }
+}
+
 // The public half of the keys made in this browser. A browser that keeps nothing still makes
 // keys: their command is shown later, with the passkey.
 export const keepKey = ({ credential, key, label, device }) => {
