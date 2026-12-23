@@ -21,10 +21,16 @@ $AgentChecksSince = Get-Date
 $AgentHoldSeconds = 10
 $AgentStartSeconds = 60
 
-# The unexpected ends of the service, whose first parameter names it.
+# The unexpected ends of the service, whose first parameter names it. A log that
+# cannot be read throws: it is not a log without any.
 function Get-UnexpectedStops([datetime]$Since = $script:AgentChecksSince) {
-    @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = 7031, 7034; StartTime = $Since } -ErrorAction SilentlyContinue |
-        Where-Object { @("Fivenines Monitoring Agent", "fivenines-agent") -contains $_.Properties[0].Value })
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; Id = 7031, 7034; StartTime = $Since } -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike "NoMatchingEventsFound,*") { throw }
+        return
+    }
+    $events | Where-Object { @("Fivenines Monitoring Agent", "fivenines-agent") -contains $_.Properties[0].Value }
 }
 
 # The agent the service runs, as its process ID and its start: the wrapper's

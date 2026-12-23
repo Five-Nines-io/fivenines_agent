@@ -1811,6 +1811,65 @@ jobs:
           }
           if ($script:failed -gt 0) { throw "$($script:failed) plan line case(s) failed" }
 
+      # The check every E2E step below relies on must still turn red: each fault
+      # on scripted processes and events, and the event log's own answers.
+      - name: Verify the check of a running agent turns red
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
+          if (@(Get-UnexpectedStops (Get-Date)).Count -ne 0) { throw "an event log without any stop reads as one with some" }
+          function Get-WinEvent { throw "the log cannot be read" }
+          $refused = "nothing"
+          try { $null = Get-UnexpectedStops (Get-Date) } catch { $refused = "$_" }
+          if ($refused -ne "the log cannot be read") { throw "an event log that cannot be read reads as one without any stop: $refused" }
+          function Get-WinEvent {
+            foreach ($name in "Fivenines Monitoring Agent", "fivenines-agent", "Print Spooler") {
+              [pscustomobject]@{ Name = $name; Properties = @([pscustomobject]@{ Value = $name }) }
+            }
+          }
+          $ours = @(Get-UnexpectedStops (Get-Date) | ForEach-Object { $_.Name }) -join ", "
+          if ($ours -ne "Fivenines Monitoring Agent, fivenines-agent") { throw "the unexpected stops read as the agent's are: $ours" }
+          Remove-Item function:Get-WinEvent
+
+          $AgentStartSeconds = 1
+          $now = Get-Date
+          $old = "10 " + $now.AddMinutes(-5).Ticks
+          $new = "11 " + $now.AddSeconds(-8).Ticks
+          # One answer per look, the last one repeated.
+          function Get-AgentProcess {
+            $script:Look++
+            return $script:Looks[[Math]::Min($script:Look, $script:Looks.Count) - 1]
+          }
+          function Get-UnexpectedStops { return $script:Stops }
+          function Check-Fault([string]$What, $Looks, [string]$Expected, [hashtable]$Read, $Stops = @()) {
+            $script:Looks = @($Looks); $script:Look = 0
+            $script:Stops = @($Stops)
+            $fault = Get-AgentFault @Read
+            if ($(if ($Expected) { "$fault" -notlike "*$Expected*" } else { $null -ne $fault })) { throw "${What}: expected [$Expected], got [$fault]" }
+            $thrown = $null
+            $script:Looks = @($Looks); $script:Look = 0
+            try { Assert-AgentRunning $What @Read } catch { $thrown = "$_" }
+            if ($(if ($Expected) { "$thrown" -notlike "*does not keep running*$Expected*" } else { $null -ne $thrown })) { throw "${What}: Assert-AgentRunning threw [$thrown]" }
+            Write-Host "ok   $What -> [$fault]"
+          }
+          $since = @{ StartedAfter = $now.AddSeconds(-30) }
+          $crash = [pscustomobject]@{ TimeCreated = $now; Id = 7031 }
+          Check-Fault "the same agent" @($old) "" @{ Same = $old }
+          Check-Fault "a new agent" @($null, $new) "" $since
+          Check-Fault "no agent before" @($old) "no agent process was running before" @{ Same = "" }
+          Check-Fault "the agent stopped" @($null) "is gone" @{ Same = $old }
+          Check-Fault "the agent restarted" @($new) "is another process" @{ Same = $old }
+          Check-Fault "the agent never replaced" @($old) "is from before" $since
+          Check-Fault "no agent after an install" @($null) "no agent process after" $since
+          $young = "12 " + (Get-Date).Ticks
+          Check-Fault "an agent that ends within its 10 seconds" @($young, $null) "is gone" $since
+          Check-Fault "an agent restarted within its 10 seconds" @($young, ("13 " + (Get-Date).Ticks)) "is another process" $since
+          Check-Fault "an agent restarted after a crash" @($old) "ended unexpectedly" @{ Same = $old } @($crash)
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          $script:Looks = @("14 " + (Get-Date).AddSeconds(-8).Ticks); $script:Look = 0; $script:Stops = @()
+          if ($null -ne (Get-AgentFault @since) -or $watch.Elapsed.TotalSeconds -lt 1.5) { throw "an agent 8 seconds old was not held to its 10 seconds" }
+
       # fivenines_updater.ps1's functions, dot-sourced: the handle reader on
       # real files and links, signed releases on local mirrors, the
       # transactions with msiexec and the health scripted, the task.

@@ -2722,7 +2722,7 @@ def test_the_updater_e2e_proves_each_agent_it_looks_at():
         assert re.search(r"(?m)^ +(?:Wait-Metrics|Assert-AgentRunning) ", until), until
 
 
-# Value: protects=the shared check of a running agent; fails_when=it starts the service itself (a refusal that stopped the agent would pass, as in the domain controller's old check), holds the process for less than the restart delay, forgets the unexpected stops, takes a missing earlier process for "no process to compare", accepts after an install a process from before it, or does not reach the domain controller; why_new=new script; seam=none; no_claim=its behavior, which only a Windows machine shows
+# Value: protects=the shared check of a running agent; fails_when=it starts the service itself (a refusal that stopped the agent would pass, as in the domain controller's old check), holds the process for less than the restart delay, forgets the unexpected stops, takes a missing earlier process for "no process to compare", accepts after an install a process from before it, or does not reach the domain controller; why_new=new script; seam=none; no_claim=its behavior, which the Windows tests job plays fault by fault
 def test_the_shared_check_of_a_running_agent():
     code = _code(AGENT_RUNNING)
     assert not re.search(r"Start-Service|Restart-Service|\.Start\(|sc\.exe", code)
@@ -2734,6 +2734,20 @@ def test_the_shared_check_of_a_running_agent():
     assert "Id = 7031, 7034; StartTime = $Since" in code
     assert '-not $Same) { return "no agent process was running before" }' in code
     assert "$start -lt $StartedAfter) { return" in code
+    # The Windows tests job, a draft's too, shows that it still turns red.
+    tests = _job(_read(WINDOWS_WORKFLOW), "test-windows")
+    assert tests.count(". ./%s" % AGENT_RUNNING) == 1
+    faults = (
+        "no agent process was running before",
+        "ended unexpectedly",
+        "is gone",
+        "is another process",
+        "is from before",
+        "no agent process after",
+    )
+    assert len(re.findall(r'\breturn "(?!\{0\})', code)) == len(faults)
+    for fault in faults:
+        assert fault in code and '"%s"' % fault in tests, fault
     # Each caller says which process it means: the one from before a refusal,
     # or one started after the install.
     calls = re.findall(r"(?m)^ +Assert-AgentRunning .*$", _read(WINDOWS_WORKFLOW))
