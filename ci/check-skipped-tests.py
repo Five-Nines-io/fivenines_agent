@@ -5,10 +5,12 @@ Usage: python3 ci/check-skipped-tests.py JUNIT_XML...
 A skipped test leaves the suite green: 1,535 of them ran nowhere in CI while
 it ran the suite on Windows only. So each skip on the Linux job must be one of
 ALLOWED, for the reason written there, and at least MIN_PASSED tests must have
-passed, which also catches tests that are no longer collected.
+passed, which also catches tests that are no longer collected. So do the numbers
+in NEEDED, for modules too small for MIN_PASSED to notice.
 """
 
 import sys
+from collections import Counter
 from xml.etree import ElementTree
 
 # Each test that may skip, its parameters included, and its reason's start.
@@ -47,11 +49,13 @@ ALLOWED = {
 # A little under what passed when this was written (8,799), and by less than the
 # 98 tests of the job's second process.
 MIN_PASSED = 8750
+# The only tests that ask a real server, and how many of them must have passed.
+NEEDED = {"tests.test_mysql_integration": 5, "tests.test_postgresql_integration": 3}
 
 
 def check(paths):
     """What is wrong with the results in `paths` together, a line each."""
-    passed, skipped, wrong = 0, 0, []
+    passed, skipped, wrong = Counter(), 0, []
     for case in (c for p in paths for c in ElementTree.parse(p).iter("testcase")):
         module, test = case.get("classname") or "", case.get("name") or ""
         skip = case.find("skipped")
@@ -62,19 +66,27 @@ def check(paths):
             if reason is None or not message.startswith(reason):
                 wrong.append("%s::%s did not run: %s" % (module, test, message))
         elif case.find("failure") is None and case.find("error") is None:
-            passed += 1
+            passed[module] += 1
     if wrong:
         wrong.append(
             "Give this job what those tests need. One that cannot run here goes in "
             "ALLOWED, in ci/check-skipped-tests.py, with its reason."
         )
-    if passed < MIN_PASSED:
+    for module, least in NEEDED.items():
+        if passed[module] < least:
+            wrong.append(
+                "%s: %d tests passed, at least %d must. If tests were removed on "
+                "purpose, lower NEEDED in ci/check-skipped-tests.py."
+                % (module, passed[module], least)
+            )
+    total = sum(passed.values())
+    if total < MIN_PASSED:
         wrong.append(
             "%d tests passed, at least %d must. If tests were removed on purpose, "
-            "lower MIN_PASSED in ci/check-skipped-tests.py." % (passed, MIN_PASSED)
+            "lower MIN_PASSED in ci/check-skipped-tests.py." % (total, MIN_PASSED)
         )
     allowed = sum(map(len, ALLOWED.values()))
-    print("%d tests passed, %d skipped, %d allowed to" % (passed, skipped, allowed))
+    print("%d tests passed, %d skipped, %d allowed to" % (total, skipped, allowed))
     return wrong
 
 

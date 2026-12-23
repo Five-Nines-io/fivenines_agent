@@ -6,26 +6,42 @@ import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "ci/test-databases.sh"
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="runs a shell script with a stand-in docker"
+    sys.platform != "linux",
+    reason="runs a shell script that needs GNU timeout, with a stand-in docker",
 )
 MIRROR = "public.ecr.aws/docker/library/"
-# FAIL_PULL holds what no download succeeds for, DEAD the containers that stop.
+# What no download succeeds for, and which containers do not start, never answer,
+# or answer at the second try only. STATE is what docker says of one that does not
+# answer, nothing when docker itself fails. A download waits for the file GATE.
+PLAY = {"FAIL_PULL": "", "FAIL_RUN": "", "DEAD": "", "LATE": "", "STATE": "false"}
 DOCKER = """#!/bin/sh
 echo "$*" >> "$CALLS"
 case $1 in
-  pull) sleep "${SLOW:-0}"; case $3 in $FAIL_PULL) echo "toomanyrequests: $3" >&2; exit 1 ;; esac ;;
-  run) echo 0123abc ;;
-  exec) case $2 in $DEAD) exit 1 ;; esac ;;
-  inspect) echo false ;;
+  pull)
+    while [ -n "${GATE:-}" ] && [ ! -e "$GATE" ]; do sleep 0.1; done
+    case $3 in $FAIL_PULL) echo "toomanyrequests: $3" >&2; exit 1 ;; esac ;;
+  run)
+    case $5 in $FAIL_RUN) echo "port is already allocated" >&2; exit 125 ;; esac
+    echo 0123abc ;;
+  exec)
+    case $2 in
+      $DEAD) exit 1 ;;
+      $LATE) [ -e "$CALLS.late" ] || { : > "$CALLS.late"; exit 1; } ;;
+    esac ;;
+  inspect) [ -n "$STATE" ] || { echo "Cannot connect" >&2; exit 1; }; echo "$STATE" ;;
   logs) echo "the last words of $4" ;;
 esac
+"""
+# A clock 25 seconds later each time it is read, by either server's process.
+DATE = """#!/bin/sh
+echo >> "$CALLS.clock"
+echo $(($(wc -l < "$CALLS.clock") * 25))
 """
 CHILD = (
     "import os; names = ('MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'PG_PORT',"
@@ -37,35 +53,37 @@ CHILD = (
 )
 
 
+def _stand_ins(folder, **others):
+    for name, text in {"docker": DOCKER, **others}.items():
+        (folder / name).write_text(text)
+        (folder / name).chmod(0o755)
+    calls = folder / "calls"
+    calls.touch()
+    path = "%s:%s" % (folder, os.environ["PATH"])
+    return {**os.environ, "PATH": path, "PYTHONUTF8": "1", "CALLS": str(calls), **PLAY}
+
+
 @pytest.fixture
 def servers(tmp_path):
     """Runs both modes, and returns the exit code, what each said, the calls to
     docker and the password."""
 
-    def play(fail_pull="none", dead="none", command=(sys.executable, "-c", CHILD)):
-        stub = tmp_path / "docker"
-        stub.write_text(DOCKER)
-        stub.chmod(0o755)
+    def play(command=(sys.executable, "-c", CHILD), stand_ins=None, **what):
+        env = {**_stand_ins(tmp_path, **(stand_ins or {})), **what}
         calls = tmp_path / "calls"
-        calls.touch()
-        env = {
-            **os.environ,
-            "PATH": "%s:%s" % (tmp_path, os.environ["PATH"]),
-            "PYTHONUTF8": "1",
-            "CALLS": str(calls),
-            "FAIL_PULL": fail_pull,
-            "DEAD": dead,
-        }
         base = ["sh", str(SCRIPT)]
         folder = str(tmp_path / "databases")
-        began = time.monotonic()
         start, run = (
             subprocess.run(
-                args, capture_output=True, text=True, encoding="utf-8", env=env
+                args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=120,
             )
             for args in (base + ["start", folder], base + ["run", folder, *command])
         )
-        assert time.monotonic() - began < 30
         assert start.returncode == 0, start.stderr
         password = (tmp_path / "databases/password").read_text()
         # GitHub hides it from the first line on, and no other line has it.
@@ -81,7 +99,7 @@ def servers(tmp_path):
 def test_both_servers_there_run_the_command_with_what_the_tests_read(servers):
     code, out, calls = servers()
     assert code == 0, out
-    assert "child ['127.0.0.1', '33306', 'root', '55432', '1', '1']\n" in out
+    assert "child ['127.0.0.1', '13306', 'root', '15432', '1', '1']\n" in out
     assert "child True 32 '\\xe9\\xf6'\n" in out
     assert "::error" not in out and MIRROR not in calls
     # Images by digest only, and never one the run fetches by itself.
@@ -98,7 +116,7 @@ def test_the_commands_failure_is_the_scripts(servers):
 
 
 def test_a_refused_download_is_tried_from_the_mirror_with_the_same_digest(servers):
-    code, out, calls = servers(fail_pull="mysql@*")
+    code, out, calls = servers(FAIL_PULL="mysql@*")
     assert code == 0, out
     first, second = [
         c.split()[-1] for c in calls.splitlines() if "pull -q" in c and "mysql" in c
@@ -108,7 +126,7 @@ def test_a_refused_download_is_tried_from_the_mirror_with_the_same_digest(server
 
 
 def test_no_download_is_red_and_says_so(servers):
-    code, out, calls = servers(fail_pull="*postgres@*")
+    code, out, calls = servers(FAIL_PULL="*postgres@*")
     assert code == 1 and "child" not in out
     assert (
         "::error::postgresql: its image could not be downloaded, from Docker Hub "
@@ -120,33 +138,57 @@ def test_no_download_is_red_and_says_so(servers):
 
 
 def test_a_server_that_stops_is_red_with_its_log(servers):
-    code, out, _ = servers(dead="test-mysql")
+    code, out, _ = servers(DEAD="test-mysql")
     assert code == 1 and "child" not in out
-    assert "::error::mysql: the server did not answer within 60s, or stopped." in out
+    assert "::error::mysql: the server stopped. Its log:" in out
     assert "the last words of test-mysql" in out
     assert "could not be downloaded" not in out
 
 
-def test_an_unknown_mode_is_refused(tmp_path):
-    for args in ([], ["start"], ["stop", str(tmp_path)]):
-        done = subprocess.run(["sh", str(SCRIPT), *args], capture_output=True)
-        assert done.returncode == 2
+@pytest.mark.parametrize("state", ["true", ""])
+def test_a_server_that_never_answers_is_red_with_its_log(servers, state):
+    code, out, _ = servers(DEAD="test-mysql", STATE=state, stand_ins={"date": DATE})
+    assert code == 1 and "child" not in out
+    assert "::error::mysql: the server did not answer within 60s. Its log:" in out
+    assert "the last words of test-mysql" in out
 
 
-def test_the_start_is_not_held_by_the_downloads(tmp_path, monkeypatch):
+def test_docker_not_saying_whether_a_server_runs_is_not_a_stopped_one(servers):
+    code, out, calls = servers(LATE="test-mysql", STATE="")
+    assert code == 0, out
+    assert "inspect" in calls and "::error" not in out
+
+
+def test_a_container_that_does_not_start_is_red_and_says_so(servers):
+    code, out, _ = servers(FAIL_RUN="test-postgresql")
+    assert code == 1 and "child" not in out
+    assert "::error::postgresql: its container could not be started, or not" in out
+    assert "port is already allocated" in out
+
+
+def test_a_wrong_use_is_refused(tmp_path):
+    folder = str(tmp_path)
+    for args in ([], ["start"], ["stop", folder], ["run", folder]):
+        done = subprocess.run(
+            ["sh", str(SCRIPT), *args], capture_output=True, timeout=30
+        )
+        assert done.returncode == 2 and b"usage: " in done.stderr
+
+
+def test_the_start_is_not_held_by_the_downloads(tmp_path):
     """GitHub waits 5 seconds for a step whose output something still holds."""
-    stub = tmp_path / "docker"
-    stub.write_text(DOCKER)
-    stub.chmod(0o755)
-    for name, value in (("CALLS", str(tmp_path / "calls")), ("SLOW", "4")):
-        monkeypatch.setenv(name, value)
-    for name in ("FAIL_PULL", "DEAD"):
-        monkeypatch.setenv(name, "none")
-    monkeypatch.setenv("PATH", "%s:%s" % (tmp_path, os.environ["PATH"]))
-    folder = tmp_path / "databases"
-    began = time.monotonic()
-    # Returns once the output is closed, not only when the script has ended.
-    subprocess.run(["sh", str(SCRIPT), "start", str(folder)], capture_output=True)
-    assert time.monotonic() - began < 3
-    done = subprocess.run(["sh", str(SCRIPT), "run", str(folder), "true"])
+    gate = tmp_path / "gate"
+    env = {**_stand_ins(tmp_path), "GATE": str(gate)}
+    base = ["sh", str(SCRIPT)]
+    folder = str(tmp_path / "databases")
+    try:
+        # Returns once the output is closed, not only when the script has ended,
+        # and no download can end before the gate is there.
+        subprocess.run(
+            base + ["start", folder], capture_output=True, env=env, timeout=30
+        )
+        assert not list(Path(folder).glob("*.verdict"))
+    finally:
+        gate.touch()
+    done = subprocess.run(base + ["run", folder, "true"], env=env, timeout=120)
     assert done.returncode == 0

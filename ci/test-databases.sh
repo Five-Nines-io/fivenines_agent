@@ -9,18 +9,26 @@
 # DIR is new, and holds the servers' logs and the passwords, made here for one
 # run: no secret of the repository is needed, a fork's pull request runs this.
 # A server that is not there is a failure that says why, never a skipped test.
+# Nothing stops the servers, for the machine is thrown away after the job. On
+# yours: docker rm -f test-mysql test-postgresql
 set -u
 
 # mysql:8.4 and postgres:16 on 2026-12-23, the same digests in both registries.
 MYSQL=mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
 POSTGRES=postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
 MIRROR=public.ecr.aws/docker/library
-MYSQL_TCP=33306
-POSTGRES_TCP=55432
-# Seconds, for each of an image's two downloads and for a server to answer.
+# Below 32768: Linux lends the ports above to outgoing connections.
+MYSQL_TCP=13306
+POSTGRES_TCP=15432
+# Seconds, for each of an image's two downloads, for its container to start and
+# for the server in it to answer.
 LIMIT=60
 
-[ "$#" -ge 2 ] || { echo "usage: test-databases.sh start DIR | run DIR COMMAND..." >&2; exit 2; }
+usage() {
+  echo "usage: test-databases.sh start DIR | run DIR COMMAND..." >&2
+  exit 2
+}
+[ "$#" -ge 2 ] || usage
 MODE=$1
 DIR=$2
 shift 2
@@ -48,17 +56,23 @@ serve() {
   began=$(date +%s)
   if ! ref=$(pull "$image"); then
     echo "::error::$name: its image could not be downloaded, from Docker Hub nor from Amazon's mirror. The agent is not at fault: run the job again."
-  elif ! docker run -d --pull=never --name "test-$name" "$@" "$ref"; then
-    echo "::error::$name: its container could not be started"
+  elif ! timeout -k 5 "$LIMIT" docker run -d --pull=never --name "test-$name" "$@" "$ref"; then
+    echo "::error::$name: its container could not be started, or not within ${LIMIT}s"
   else
     echo "$name: image here after $(($(date +%s) - began))s"
     began=$(date +%s)
     # shellcheck disable=SC2086
     while ! timeout -k 5 10 docker exec "test-$name" $ready > /dev/null 2>&1; do
-      if [ "$(docker inspect -f '{{.State.Running}}' "test-$name" 2>&1)" != true ] \
-        || [ "$(($(date +%s) - began))" -ge "$LIMIT" ]; then
-        echo "::error::$name: the server did not answer within ${LIMIT}s, or stopped. Its log:"
-        docker logs --tail 60 "test-$name" 2>&1
+      # Only a plain "false" is a server that stopped: docker may fail to say.
+      why=
+      if [ "$(timeout -k 5 10 docker inspect -f '{{.State.Running}}' "test-$name" 2>/dev/null)" = false ]; then
+        why=stopped
+      elif [ "$(($(date +%s) - began))" -ge "$LIMIT" ]; then
+        why="did not answer within ${LIMIT}s"
+      fi
+      if [ -n "$why" ]; then
+        echo "::error::$name: the server $why. Its log:"
+        timeout -k 5 10 docker logs --tail 60 "test-$name" 2>&1
         began=
         break
       fi
@@ -102,10 +116,11 @@ SQL
         -e POSTGRES_PASSWORD -p "127.0.0.1:$POSTGRES_TCP:5432") &
     ;;
   run)
-    # Two downloads, a start, and the time each takes to be stopped.
+    [ "$#" -gt 0 ] || usage
+    # Two downloads, a start and an answer, and the time each takes to be stopped.
     waited=0
     while [ ! -s "$DIR/mysql.verdict" ] || [ ! -s "$DIR/postgresql.verdict" ]; do
-      [ "$waited" -lt "$((LIMIT * 3 + 60))" ] || break
+      [ "$waited" -lt "$((LIMIT * 4 + 90))" ] || break
       sleep 1
       waited=$((waited + 1))
     done
@@ -128,7 +143,6 @@ SQL
       "$@"
     ;;
   *)
-    echo "unknown mode: $MODE" >&2
-    exit 2
+    usage
     ;;
 esac
