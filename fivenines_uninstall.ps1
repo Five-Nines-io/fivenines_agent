@@ -415,6 +415,61 @@ function Remove-UpdateHelperDirectory {
     return "removed"
 }
 
+# The lines of a .env but the ones that set API_URL, byte for byte (each
+# character is one byte), without a byte order mark, which would hide the
+# first of them.
+function Get-OtherSettings {
+    param([byte[]]$Bytes)
+
+    if (-not $Bytes) { return "" }
+    $skip = 0
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { $skip = 3 }
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString($Bytes, $skip, $Bytes.Length - $skip)
+    if ($text.IndexOf([char]0) -ge 0) { throw "it is not a UTF-8 text file" }
+    $kept = foreach ($line in [regex]::Split($text, '(?<=\n)|(?<=\r)(?!\n)')) {
+        if ($line -notmatch '^[ \t]*(export[ \t]+)?["'']?API_URL["'']?([ \t\r\n=:]|\z)') { $line }
+    }
+    return (@($kept) -join "")
+}
+
+# An agent installed for a server of your own (fivenines_setup.ps1 -Server):
+# its address goes from the .env the config directory keeps, whose other
+# lines stay, and then its record, so the next install starts from nothing.
+# In this order: while .env names that server, setup must still refuse to
+# install for fivenines.io, whose token the agent would send there. The
+# service is gone, so nothing runs as its account; a link is never followed.
+function Remove-ServerRecord {
+    param([string]$KeyPath, [string]$ConfigDirectory)
+
+    if ($null -eq (Get-ItemProperty -LiteralPath $KeyPath -Name "Server" -ErrorAction SilentlyContinue)) { return }
+    $path = Join-Path $ConfigDirectory ".env"
+    try {
+        $directory = Get-Item -LiteralPath $ConfigDirectory -Force -ErrorAction SilentlyContinue
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($directory -and $file) {
+            if (([int]$directory.Attributes -band 0x400) -ne 0 -or ([int]$file.Attributes -band 0x400) -ne 0 -or $file.PSIsContainer) {
+                throw "it is a link or not a file"
+            }
+            $rest = Get-OtherSettings ([System.IO.File]::ReadAllBytes($path))
+            [System.IO.File]::Delete($path)
+            if ($rest.Trim()) {
+                $stream = New-Object System.IO.FileStream($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+                try {
+                    $data = [System.Text.Encoding]::GetEncoding(28591).GetBytes($rest)
+                    $stream.Write($data, 0, $data.Length)
+                } finally {
+                    $stream.Dispose()
+                }
+            }
+        }
+    } catch {
+        Write-Warning ("{0} still names the server this agent reported to ({1}): remove it by hand, then run this script again." -f $path, $_.Exception.GetBaseException().Message)
+        return
+    }
+    Remove-ItemProperty -LiteralPath $KeyPath -Name "Server"
+    Write-Host "Removed the address of the server this agent reported to."
+}
+
 # The Windows updater's leftovers: its scheduled task and its state directory
 # (kept MSIs, journal, status), which the MSI's own removal takes too
 # (UnregisterUpdaterTask, Return="ignore"), and the local veto, AutoUpdate
@@ -478,6 +533,7 @@ $agentKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
 if (Test-Path -LiteralPath $agentKey) {
     Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate" -ErrorAction SilentlyContinue
     Remove-ItemProperty -LiteralPath $agentKey -Name "UpdateHelper" -ErrorAction SilentlyContinue
+    Remove-ServerRecord -KeyPath $agentKey -ConfigDirectory (Join-Path $env:ProgramData "fivenines_agent")
     $agentKeyItem = Get-Item -LiteralPath $agentKey
     if ($agentKeyItem.ValueCount -eq 0 -and $agentKeyItem.SubKeyCount -eq 0) {
         Remove-Item -LiteralPath $agentKey -ErrorAction SilentlyContinue

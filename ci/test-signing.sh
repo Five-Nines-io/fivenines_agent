@@ -157,8 +157,10 @@ wget_commands() {
 
 # Prints every command on stdin that breaks the rule, nothing when all hold.
 # Deliberately literal, and closed on anything it does not know:
-#   - the only options are -q, -T N and -O NAME, NAME a bare file name (no
-#     `/`, so neither ./NAME nor a path into /tmp). Anything else is reported:
+#   - the only options are -q, -T N, --ca-certificate=/FILE (it adds an
+#     authority; the certificate is checked all the same) and -O NAME, NAME a
+#     bare file name (no `/`, so neither ./NAME nor a path into /tmp).
+#     Anything else is reported, --no-check-certificate first:
 #     -qO and --output-document for being spelled differently, -c because it
 #     keeps an existing file and exits 0, which is #160 all over again;
 #   - every other word before the first separator is the one URL;
@@ -174,7 +176,7 @@ unpinned_wgets() {
       if ($i == "&&" || $i == "||" || $i == ";" || $i == "|") break
       if ($i == "-O") { out = $(i + 1); i++; continue }
       if ($i == "-T") { i++; continue }
-      if ($i == "-q") continue
+      if ($i == "-q" || $i ~ /^--ca-certificate=\/[^ ]+$/) continue
       if (substr($i, 1, 1) == "-") bad = 1; else urls++
     }
     if (i <= NF && $i == "&&") {
@@ -197,6 +199,10 @@ unpinned_wgets() {
 flagged() { printf '%s\n' "$@" | wget_commands - | unpinned_wgets | wc -l | tr -d ' '; }
 check "the wget lint flags the #160 command (no -O)" \
   "$(flagged 'wget -T 3 -q https://example.invalid/fivenines_setup.sh && sudo bash fivenines_setup.sh TOKEN')" "1"
+check "the wget lint flags a certificate left unchecked" \
+  "$(flagged 'wget -T 3 -q --no-check-certificate -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "1"
+check "the wget lint accepts an authority named by its file" \
+  "$(flagged 'wget -T 3 -q --ca-certificate=/etc/ssl/ca.pem -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "0"
 check "the wget lint flags a download with no -O and nothing after it" \
   "$(flagged 'wget -q https://example.invalid/SHA256SUMS')" "1"
 check "the wget lint sees a wget with no options at all" \

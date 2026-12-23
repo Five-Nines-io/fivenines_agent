@@ -309,6 +309,23 @@ swaps it for a per-host token on first sync via `synchronizer._swap_token`.
 Cross-platform enrollment hardening is tracked separately (declined as a
 TODO in the eng review).
 
+### A Fivenines server of your own
+
+`SERVER=HOST[:PORT]` (what `fivenines_setup.ps1 -Server` passes) installs the
+agent for that server: the account step (`CreateServiceAccount.ps1`) records
+its address in the value `Server` of
+`HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, where the updater and the
+update script read where releases come from, then writes `API_URL` as the first
+line of the config directory's `.env`, keeping its other lines, then `TOKEN`:
+the service starts after all three. An IPv6 address goes in parentheses,
+`SERVER=(2001:db8::5):8443`, since Windows Installer reads brackets as the name
+of a property. Without `SERVER` nothing of this is read or written, so an
+upgrade keeps the server a host has. The authority of its certificate goes in
+the machine's trusted roots first. The MSI itself asks that server for nothing;
+`fivenines_setup.ps1` checks it before `msiexec` runs.
+`ci/windows-own-server.ps1` (windows.yml's `smoke-msi-own-server` job) plays an
+install, updates, rollbacks and a removal against such a server.
+
 ### Another install folder
 
 `INSTALLFOLDER` names another folder than `%ProgramFiles%\fivenines-agent`:
@@ -347,7 +364,9 @@ msiexec /x {ProductCode} /qn
 Or via Programs and Features. Uninstall stops + deregisters the service,
 removes the install dir, the config dir, and the logs, and the Windows Update
 helper's task, directory, event source and recorded choice. A folder named in
-`INSTALLFOLDER` stays, empty.
+`INSTALLFOLDER` stays, empty. A recorded `SERVER` stays, with whatever `.env`
+and `TOKEN` the config directory still holds: `fivenines_uninstall.ps1` removes
+the record and the address.
 
 ## What's verified vs what needs Windows-side polish
 

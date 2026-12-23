@@ -78,6 +78,9 @@ OPENRC_DIR=/etc/init.d
 OPENRC_VALUES=/run/openrc/options/fivenines-agent
 R2_URL="https://releases.fivenines.io"
 GITHUB_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/download"
+# Set by read_release_source alone, never by the environment.
+SOURCE_READ=0
+SERVER_REFUSED=0
 SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Health (open question 4): REQUIRED_TICKS completed ticks of the new
 # version, then an acked metrics payload, within max(HEALTH_MIN, 3 intervals)
@@ -1805,9 +1808,10 @@ fetch_url() {
 # $1 (v<X.Y.Z>, or latest), in the order to try them. The server of your own
 # recorded in the updater's configuration alone when there is one, else R2,
 # then GitHub (R2 is the only IPv6 mirror). None when the recorded server
-# cannot be used: never fivenines.io's in its place.
+# cannot be used, or before the record was read (read_release_source): never
+# fivenines.io's in its place. It prints its answer, and nothing else.
 release_urls() {
-    if [ "${SERVER_REFUSED:-0}" = "1" ]; then
+    if [ "$SOURCE_READ" != "1" ] || [ "$SERVER_REFUSED" = "1" ]; then
         return 0
     elif [ -n "${SERVER_URL:-}" ]; then
         echo "${SERVER_URL}/agent/${1}/${2}"
@@ -1821,8 +1825,9 @@ release_urls() {
 }
 
 # File $2 of release $1 into $3, at most $4 bytes, from the first that
-# serves it.
+# serves it. Can be called outside of an update.
 fetch_from_release() {
+    [ "$SOURCE_READ" = "1" ] || read_release_source
     for ffr_url in $(release_urls "$1" "$2"); do
         if fetch_url "$ffr_url" "$3" "$4"; then
             return 0
@@ -1838,6 +1843,7 @@ read_release_source() {
     SERVER_CA_SOURCE=""
     SERVER_BUNDLE=""
     SERVER_REFUSED=0
+    SOURCE_READ=1
     rrs_rc=0
     read_server_record "$UPDATER_CONF" "$OWNER_UID" || rrs_rc=$?
     if [ "$rrs_rc" -eq 0 ] && [ -n "$SERVER_CA_SOURCE" ]; then
@@ -1845,7 +1851,7 @@ read_release_source() {
         make_server_bundle "$SERVER_CA_SOURCE" "$SERVER_BUNDLE" || rrs_rc=2
     fi
     if [ "$rrs_rc" -eq 2 ]; then
-        log "the server recorded in ${UPDATER_CONF} (server=, ca_file=) cannot be used, or another account could have written it: no release is downloaded"
+        log "the server recorded in ${UPDATER_CONF} (server=, ca_file=) cannot be used, or another account could have written it: no release is downloaded" >&2
         SERVER_URL=""
         SERVER_REFUSED=1
     fi

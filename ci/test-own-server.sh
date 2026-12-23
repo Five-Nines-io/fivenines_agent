@@ -1,17 +1,13 @@
 #!/bin/sh
 # The installers and the updaters, with a server of your own (--server) and
 # without one, against a network that logs every request and every lookup
-# (ci/own_server_lab.py). In a throwaway container with no route out:
+# (ci/own_server_lab.py). As root in a throwaway container with no network
+# (job test-own-server of build-release.yml):
 #
-#   gcc -static -O2 -o fake-agent ci/fake-agent.c
-#   docker run -d --name lab -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
-#     --cap-add SYS_PTRACE debian:12 sleep infinity
-#   docker exec lab sh /src/ci/test-own-server.sh tools
-#   docker network disconnect bridge lab
-#   docker exec lab sh /src/ci/test-own-server.sh server /fake-agent
-#   docker exec lab sh /src/ci/test-own-server.sh hosted /fake-agent /src /tmp/new
-#   docker exec lab sh /src/ci/test-own-server.sh hosted /fake-agent /base /tmp/base
-#   docker exec lab sh /src/ci/test-own-server.sh same /tmp/base /tmp/new
+#   sh test-own-server.sh tools                  installs what the rest needs
+#   sh test-own-server.sh server FAKE [PARTS]    FAKE: ci/fake-agent.c, built
+#   sh test-own-server.sh hosted FAKE TREE DIR [PARTS]
+#   sh test-own-server.sh same DIR DIR           anywhere
 #
 # server: install, update (by hand and by the updater), move both ways and
 # uninstall with --server and an authority of its own. Nothing but that
@@ -235,11 +231,15 @@ case "${2:-}" in
     --*) ;;
     *)
         cfg="${CONFIG_DIR:-/etc/fivenines_agent}"
-        {
-            echo "start token=$(cat "$cfg/TOKEN") $(grep -s '^API_URL=' "$cfg/.env")"
-            ca=$(sed -n "s/^API_CA_FILE='\(.*\)'$/\1/p" "$cfg/.env" 2> /dev/null)
-            if [ -n "$ca" ]; then head -c 1 -- "$ca" > /dev/null 2>&1 && echo "ca readable" || echo "ca missing"; fi
-        } >> LABDIR/starts/log
+        # In one write: the lab reads the log as soon as it holds something.
+        said="start token=$(cat "$cfg/TOKEN") $(grep -s '^API_URL=' "$cfg/.env")"
+        ca=$(sed -n "s/^API_CA_FILE='\(.*\)'$/\1/p" "$cfg/.env" 2> /dev/null)
+        if [ -n "$ca" ]; then
+            head -c 1 -- "$ca" > /dev/null 2>&1 && ca="ca readable" || ca="ca missing"
+            said="$said
+$ca"
+        fi
+        printf '%s\n' "$said" >> LABDIR/starts/log
         chmod 666 LABDIR/starts/log 2> /dev/null
         ;;
 esac
@@ -787,7 +787,10 @@ check "--update-now asks your server which release is the latest" "[ $RC -eq 0 ]
 ask_for 1.33.0 1
 step rollback sh "$UPDATER" --once
 check "a release that does not run is rolled back" "only_own 4 && live_is '$SYS' 1.32.0 && starts_right lab-token-0002"
-ask_for 1.28.0 2
+ask_for 1.33.0 2
+step again sh "$UPDATER" --once
+check "asked for once more, it is fetched again from your server, and rolled back again" "only_own 4 && live_is '$SYS' 1.32.0 && starts_right lab-token-0002"
+ask_for 1.28.0 3
 step below sh "$UPDATER" --once
 check "a release another key signed never lands" "only_own 0 && live_is '$SYS' 1.32.0"
 step disable sh "$UPDATER" --disable

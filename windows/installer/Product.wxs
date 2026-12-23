@@ -170,6 +170,12 @@
          again; not given, the setting is left as it is. -->
     <Property Id="AUTOUPDATE" Secure="yes" />
 
+    <!-- SERVER=HOST[:PORT] (fivenines_setup.ps1 -Server): a Fivenines server
+         of your own. The account step names it in the agent's .env and
+         records it for the updater (Server beside AutoUpdate) before it
+         writes TOKEN; not given, both are left as they are. -->
+    <Property Id="SERVER" Secure="yes" />
+
     <!-- UPDATEHELPER=1 installs the Windows Update helper (WIN.3, opt-in,
          founder decision F1): a SYSTEM scheduled task that lists the
          pending updates hourly in %ProgramData%\fivenines_update_helper
@@ -428,7 +434,7 @@
          fails here, before the service is started (the launch condition at
          EXISTINGTOKEN already refuses it). -->
     <SetProperty Id="CreateServiceAccount"
-                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot;"
+                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot; -Server &quot;[SERVER]&quot;"
                  Before="CreateServiceAccount"
                  Sequence="execute" />
     <CustomAction Id="CreateServiceAccount"

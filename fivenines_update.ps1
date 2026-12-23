@@ -15,6 +15,9 @@
 #   iwr https://releases.fivenines.io/latest/fivenines_update.ps1 -OutFile update.ps1
 #   .\update.ps1
 #
+# A host installed for a Fivenines server of your own (fivenines_setup.ps1
+# -Server) is updated from that server alone, with the same command.
+#
 # If the agent is NOT already installed, this script refuses and tells the
 # operator to use fivenines_setup.ps1 instead - update has no way to obtain
 # a TOKEN from thin air.
@@ -737,11 +740,49 @@ function Get-ManifestDigest {
     return $null
 }
 
+# A URL of the server of your own ($ServerUrl), into $OutFile when one is
+# given: straight from it, through no proxy (the agent uses none) and
+# following no redirect, so nothing is asked of another host. The
+# certificate is checked as for every download. HttpWebRequest, as the
+# updater does: Windows PowerShell 5.1's Invoke-WebRequest cannot leave the
+# proxy out.
+function Save-ServerFile {
+    param([string]$Uri, [string]$OutFile)
+
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    $request = [System.Net.HttpWebRequest]::Create($Uri)
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 30000
+    $request.AllowAutoRedirect = $false
+    $request.Proxy = $null
+    $request.UserAgent = "fivenines-agent-installer"
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200) { throw ("{0} answers {1}, not 200" -f $Uri, [int]$response.StatusCode) }
+        if ($OutFile) {
+            $in = $response.GetResponseStream()
+            $out = [System.IO.File]::Create($OutFile)
+            try {
+                $in.CopyTo($out)
+            } finally {
+                $out.Dispose()
+                $in.Dispose()
+            }
+        }
+    } finally {
+        $response.Close()
+    }
+}
+
 # Downloads one file of the release. Without the progress display, in here
 # alone: Windows PowerShell 5.1 redraws it for every block it writes, which
 # took 35 s for the 21 MB MSI where the download itself takes under one.
 function Save-ReleaseFile {
     param([string]$Uri, [string]$OutFile)
+    if ($ServerUrl -and $Uri.StartsWith("$ServerUrl/", [System.StringComparison]::Ordinal)) {
+        Save-ServerFile -Uri $Uri -OutFile $OutFile
+        return
+    }
     $ProgressPreference = "SilentlyContinue"
     Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
 }
@@ -1106,6 +1147,33 @@ function Invoke-AccountPreflight {
     }
 }
 
+# The server of your own this host was installed for (-Server, the MSI's
+# SERVER), as https://host[:port]: the Server value of the agent's registry
+# key, which only administrators can write (the updater's AutoUpdate is
+# beside it). $null when none was recorded: the host uses fivenines.io.
+# Throws on a value that cannot be used, never read as "none", which would
+# send this host to fivenines.io's mirrors.
+function Get-RecordedServer {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $machine.OpenSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+        if (-not $key) { return $null }
+        try {
+            $value = $key.GetValue("Server", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        } finally {
+            $key.Dispose()
+        }
+    } finally {
+        $machine.Dispose()
+    }
+    if ($null -eq $value) { return $null }
+    if ($value -isnot [string] -or $value -cnotmatch '^https://[a-z0-9._:\[\]-]{1,300}\z') {
+        throw 'the server recorded for this host (the value Server of HKLM\SOFTWARE\Five-Nines.io\fivenines-agent) is not an address'
+    }
+    return $value
+}
+
 $passwordArgument = $null
 if ($ServiceAccountPassword) {
     try {
@@ -1131,6 +1199,18 @@ if (-not $installed) {
 }
 
 Write-Host ("Currently installed: {0} {1}" -f $installed.DisplayName, $installed.DisplayVersion)
+
+# A host installed for a server of your own is updated from it alone.
+$ServerUrl = $null
+try {
+    $ServerUrl = Get-RecordedServer
+} catch {
+    Write-Error ("Cannot tell where to update from: {0}. Nothing was changed: run fivenines_uninstall.ps1, then fivenines_setup.ps1 -Token <token> -Server HOST[:PORT]." -f $_.Exception.GetBaseException().Message) -ErrorAction Continue
+    exit 1
+}
+if ($ServerUrl -and -not $PSBoundParameters.ContainsKey("MsiUrl")) {
+    $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
+}
 
 # Make sure the existing TOKEN file is still in place before we kick off
 # the upgrade. The MSI's RemoveFolder cleans it up during the uninstall

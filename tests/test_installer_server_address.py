@@ -2,6 +2,7 @@
 one the agent reads there (parse_address): whatever the shell accepts, the
 agent must accept, and mean the same server."""
 
+import json
 import random
 import shutil
 import subprocess
@@ -13,64 +14,11 @@ from fivenines_agent.server_address import SettingError, parse_address
 
 ROOT = Path(__file__).resolve().parent.parent
 SHELLS = [s for s in ("dash", "bash", "busybox") if shutil.which(s)]
-ACCEPTED = {
-    "mon.corp": "https://mon.corp",
-    "MON.Corp:8443": "https://mon.corp:8443",
-    "https://mon.corp/": "https://mon.corp",
-    "HTTPS://mon.corp:443": "https://mon.corp",
-    "mon.corp.": "https://mon.corp",
-    "a_b.corp": "https://a_b.corp",
-    "xn--caf-dma.example": "https://xn--caf-dma.example",
-    "10.0.0.5:0443": "https://10.0.0.5",
-    "2001:DB8::5": "https://[2001:db8::5]",
-    "[2001:db8::5]:8443": "https://[2001:db8::5]:8443",
-    "https://[::1]": "https://[::1]",
-    "http://[::1]:3000": "http://[::1]:3000",
-    "http://127.0.0.1:3000": "http://127.0.0.1:3000",
-    "localhost": "http://localhost",
-    "localhost:3000": "http://localhost:3000",
-    "https://localhost:8443": "https://localhost:8443",
-}
-REFUSED = [
-    "",
-    "https://",
-    "/",
-    ":443",
-    "http://mon.corp",
-    "ftp://mon.corp",
-    "https://https://mon.corp",
-    "mon.corp/path",
-    "mon.corp//",
-    "user:pass@mon.corp",
-    "mon corp",
-    " mon.corp",
-    "mon.corp\nAPI_CA_FILE=/x",
-    "mon.corp;id",
-    "$(id)",
-    "'mon.corp'",
-    "caf\u00e9.example",
-    "10.1",
-    "010.0.0.5",
-    "10.0.0.256",
-    "host.0x1f",
-    "-a.corp",
-    "a-.corp",
-    "a..corp",
-    "a" * 64 + ".corp",
-    "mon.corp:",
-    "mon.corp:0",
-    "mon.corp:65536",
-    "mon.corp:8a",
-    "[10.0.0.5]",
-    "[mon.corp]",
-    "[::1",
-    "[::1]8443",
-    "1:2:3",
-    "1::2::3",
-    ":::",
-    "fe80::1%eth0",
-    "--ca-file",
-]
+CASES = json.loads((ROOT / "tests/fixtures/server_addresses.json").read_text())
+# "windows": what ConvertTo-ServerUrl answers where it is not what server_url
+# does (https only), which ci/windows-own-server.ps1 checks.
+ACCEPTED = CASES["accepted"]
+REFUSED = CASES["refused"]
 
 
 def _addresses(values, shell="sh"):
@@ -125,3 +73,67 @@ def test_the_agent_refuses_what_is_no_address_too():
     for value in set(REFUSED) - known:
         with pytest.raises(SettingError):
             parse_address(value)
+
+
+# Value: protects=a host with a server of your own from fivenines.io's mirrors, whoever asks for a file of a release, an update or not; fails_when=the updater downloads before it read the record, prints a word beside a download's answer, or takes the server from the environment; why_new=ci/test-own-server.sh runs whole updates only, which read the record first; seam=fetch_url and log, stubbed; no_claim=the download itself
+@pytest.mark.parametrize("shell", [s for s in SHELLS if s != "busybox"])
+@pytest.mark.parametrize(
+    "record, asked",
+    [
+        ("server=https://mon.corp\n", ["https://mon.corp/agent/latest/VERSION"]),
+        ("server=not an address\n", []),
+        (
+            "enabled=1\n",
+            [
+                "https://releases.fivenines.io/latest/VERSION",
+                "https://github.com/Five-Nines-io/fivenines_agent/releases/latest"
+                "/download/VERSION",
+            ],
+        ),
+    ],
+)
+def test_the_updater_reads_the_record_before_any_download(
+    tmp_path, shell, record, asked
+):
+    text = (ROOT / "fivenines_updater.sh").read_text()
+    parts = [
+        line + "\n"
+        for line in text.splitlines()
+        if line.startswith(("R2_URL=", "GITHUB_URL=", "SOURCE_READ=", "SERVER_REFUSED="))
+    ]
+    for name in (
+        "server_url",
+        "make_server_bundle",
+        "read_server_record",
+        "release_urls",
+        "fetch_from_release",
+        "read_release_source",
+    ):
+        start = text.index(f"\n{name}() {{\n") + 1
+        parts.append(text[start : text.index("\n}\n", start) + 3])
+    conf = tmp_path / "updater.conf"
+    conf.write_text(record)
+    conf.chmod(0o644)
+    script = "".join(parts) + (
+        'log() { echo "log: $1"; }\n'
+        'fetch_url() { echo "$1" >> "$ASKED"; return 1; }\n'
+        'UPDATER_CONF="$1"; STATE_DIR="$2"; OWNER_UID=$(id -u)\n'
+        'echo "unread: $(release_urls latest VERSION)"\n'
+        "fetch_from_release latest VERSION out 64 || :\n"
+    )
+    log = tmp_path / "asked"
+    log.write_text("")
+    out = subprocess.run(
+        [shell, "-c", script, "sh", str(conf), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "ASKED": str(log),
+            "SOURCE_READ": "1",
+            "SERVER_URL": "https://elsewhere.example",
+        },
+    )
+    assert out.stdout == "unread: \n"
+    assert log.read_text().splitlines() == asked

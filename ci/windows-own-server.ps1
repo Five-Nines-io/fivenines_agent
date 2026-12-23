@@ -1,0 +1,472 @@
+# The Windows installer, updater and uninstaller with a server of your own
+# (fivenines_setup.ps1 -Server), on a real Windows and Windows PowerShell 5.1
+# (windows.yml's smoke-msi-own-server job). ci/own_server_lab.py answers on
+# loopback, port 443, for that server and for the names of the hosted
+# product, and logs every request; the programs an install runs reach no
+# address outside this machine.
+#
+# -Packages: the updater E2E packages build-msi makes (updater-a/b/c.msi, C
+# with an agent that ends before its first tick, and their throwaway release
+# key). The scripts are copies with that key in place of ours: nothing else
+# in them changes.
+#
+# Every check runs even after another failed; the failures are listed at the
+# end. Run it on a machine that can be thrown away: it changes the hosts
+# file, the firewall and the trusted roots.
+param(
+    [Parameter(Mandatory = $true)][string]$Packages,
+    [Parameter(Mandatory = $true)][string]$Logs
+)
+$ErrorActionPreference = "Stop"
+
+$Repo = (Get-Location).Path
+$Packages = (Resolve-Path -LiteralPath $Packages).Path
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$Logs = (Resolve-Path -LiteralPath $Logs).Path
+$Lab = Join-Path $env:RUNNER_TEMP "own-server"
+$Api = Join-Path $Lab "api"
+New-Item -ItemType Directory -Force -Path $Api | Out-Null
+
+$Own = "monitor.example.test"
+$OwnUrl = "https://$Own"
+$SixUrl = "https://[::1]"
+$Token = "ci-own-server-token"
+$Swapped = "ci-own-server-swapped"
+$Config = Join-Path $env:ProgramData "fivenines_agent"
+$DotEnv = Join-Path $Config ".env"
+$State = Join-Path $env:ProgramData "fivenines_updater"
+$Updater = Join-Path $env:ProgramFiles "fivenines-agent\fivenines_updater.ps1"
+$AgentKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
+$TaskPath = "\Fivenines\"
+$TaskName = "fivenines-agent-updater"
+$MsiName = "fivenines-agent-windows-amd64.msi"
+$RequestLog = Join-Path $Lab "requests"
+$script:Failures = @()
+$script:Mark = 0
+$script:Step = ""
+$script:Run = 0
+
+function Get-Fn([string]$path, [string]$fn) {
+    $m = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $Repo $path)), "(?ms)^function $fn \{.*?^\}")
+    if (-not $m.Success) { throw "$fn not found in $path" }
+    return $m.Value
+}
+
+function Read-Shared([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return "" }
+    $stream = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $reader = New-Object System.IO.StreamReader($stream)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
+function Get-Log { return @((Read-Shared $RequestLog) -split "\r?\n" | Where-Object { $_ }) }
+
+# What was asked since the step began.
+function Get-Asked { return @(Get-Log | Select-Object -Skip $script:Mark) }
+
+# The files and /up asked of the server at $1 since the step began.
+function Get-Gets([string]$name = $Own) {
+    return @(Get-Asked | Where-Object { $_.StartsWith("GET $name ") } | ForEach-Object { $_.Substring("GET $name ".Length) })
+}
+
+function Start-Step([string]$name) {
+    $script:Step = $name
+    $script:Mark = @(Get-Log).Count
+    Write-Host ("== {0:HH:mm:ss} {1}" -f (Get-Date), $name)
+}
+
+function Assert([string]$what, $held) {
+    if ($held) { Write-Host "  ok: $what"; return }
+    Write-Host "  FAILED: $what"
+    Get-Asked | Where-Object { $_ -notlike "POST *" } | ForEach-Object { Write-Host "    asked: $_" }
+    $script:Failures += "$($script:Step): $what"
+}
+
+# Nothing but your server was asked anything, by anybody.
+function Assert-OnlyOwn([string]$name = $Own) {
+    $others = @(Get-Asked | Where-Object { -not ($_.StartsWith("GET $name ") -or $_.StartsWith("POST $name ")) })
+    Assert "nothing is asked but of $name" ($others.Count -eq 0)
+}
+function Assert-Asked([string]$name, [string[]]$paths) {
+    $gets = @(Get-Gets $name)
+    $missing = @($paths | Where-Object { $gets -notcontains $_ })
+    Assert ("{0} is asked for {1}" -f $name, ($paths -join ", ")) ($missing.Count -eq 0)
+}
+
+# A script as an administrator runs it, in a process of its own: its exit
+# code, and what it said in $script:Said.
+function Invoke-Script([string]$path, [string[]]$with = @()) {
+    $ErrorActionPreference = "Continue"
+    $script:Run++
+    $script:Said = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $path @with 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $code = $LASTEXITCODE
+    [System.IO.File]::WriteAllText((Join-Path $Logs ("{0:D2}.txt" -f $script:Run)), "$($script:Step)`r`nexit $code`r`n$($script:Said)")
+    Write-Host ("  exit {0}: {1}" -f $code, (($script:Said -split "\r?\n" | Where-Object { $_ } | Select-Object -Last 6) -join "`n    "))
+    return $code
+}
+# What the script said, whatever the width of the console wrapped it at.
+function Test-Said([string]$text) {
+    return ($script:Said -replace "\s", "").Contains(($text -replace "\s", ""))
+}
+
+function Get-Products {
+    return @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
+}
+function Test-Installed([string]$version) {
+    $products = @(Get-Products)
+    if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $version) { return $false }
+    for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
+    return ((Get-Service -Name "fivenines-agent").Status -eq "Running")
+}
+function Get-Record { return (Get-ItemProperty -LiteralPath $AgentKey -Name Server -ErrorAction SilentlyContinue).Server }
+function Get-DotEnv { if (Test-Path -LiteralPath $DotEnv) { return [System.IO.File]::ReadAllText($DotEnv) } return $null }
+function Test-NothingThere {
+    return (@(Get-Products).Count -eq 0 -and -not (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) -and
+        -not (Get-Record) -and "$(Get-DotEnv)" -notmatch "API_URL")
+}
+
+function Get-Sends {
+    return @((Read-Shared (Join-Path $Api "requests.jsonl")) -split "\r?\n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+}
+function Get-Now { return [double]((Get-Date).ToUniversalTime() - [datetime]"1970-01-01").TotalSeconds }
+# A tick of the agent of that version, received by your server since $since.
+function Wait-Tick([string]$version, [double]$since) {
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-Sends | Where-Object { $_.t -ge $since -and $_.path -eq "/collect" -and -not $_.get_config -and $_.version -eq $version }).Count -gt 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+function Request-Version([string]$version, [string]$retry) {
+    $control = @{ agent_update = @{ version = $version; retry = $retry } } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $Api "control.json"), $control)
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline) {
+        $text = $null
+        try { $text = [System.IO.File]::ReadAllText((Join-Path $Config "update_request")) } catch { }
+        if ($text -and $text -match "(?m)^version=$([regex]::Escape($version))\r?$") { return }
+        Start-Sleep -Seconds 2
+    }
+    throw "the agent did not write an update request for $version"
+}
+function Get-Last {
+    $status = "$(Read-Shared (Join-Path $State 'status'))"
+    return (@("last_version", "last_result", "last_reason") | ForEach-Object { if ($status -match "(?m)^$_=([^\r\n]*)") { $Matches[1] } }) -join " "
+}
+# The updater through its task, as SYSTEM.
+function Invoke-Task {
+    $deadline = (Get-Date).AddMinutes(12)
+    while ((Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName).State -eq "Running") {
+        if ((Get-Date) -gt $deadline) { throw "the updater's task kept running" }
+        Start-Sleep -Seconds 2
+    }
+    $before = (Get-Date).AddSeconds(-2)
+    Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    do {
+        Start-Sleep -Seconds 2
+        if ((Get-Date) -gt $deadline) { throw "the updater's task did not finish" }
+    } while ((Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName).State -eq "Running" -or
+        (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastRunTime -lt $before)
+}
+
+$openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles "Git\usr\bin\openssl.exe" }
+$env:MSYS_NO_PATHCONV = "1"
+$env:MSYS2_ARG_CONV_EXCL = "*"
+function Invoke-OpenSsl {
+    $ErrorActionPreference = "Continue"
+    & $openssl @args 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "openssl $($args -join ' ') failed" }
+}
+
+Start-Step "the address and .env rules, on Windows PowerShell $($PSVersionTable.PSVersion)"
+Invoke-Expression (Get-Fn "fivenines_setup.ps1" "ConvertTo-ServerUrl")
+Invoke-Expression (Get-Fn "fivenines_uninstall.ps1" "Get-OtherSettings")
+$cases = [System.IO.File]::ReadAllText((Join-Path $Repo "tests\fixtures\server_addresses.json")) | ConvertFrom-Json
+$wrong = @()
+$count = 0
+foreach ($case in $cases.accepted.PSObject.Properties) {
+    $want = $case.Value
+    $here = @($cases.windows.PSObject.Properties | Where-Object { $_.Name -ceq $case.Name })
+    if ($here.Count -eq 1) { $want = $here[0].Value }
+    $count++
+    if ((ConvertTo-ServerUrl $case.Name) -cne $want) { $wrong += $case.Name }
+}
+foreach ($address in $cases.refused) {
+    $count++
+    if ($null -ne (ConvertTo-ServerUrl $address)) { $wrong += $address }
+}
+Assert ("{0} addresses read as the Linux installers read them ({1})" -f $count, ($wrong -join " | ")) ($count -gt 30 -and $wrong.Count -eq 0)
+$latin = [System.Text.Encoding]::GetEncoding(28591)
+$bom = -join [char[]](0xEF, 0xBB, 0xBF)
+$settings = @(
+    @("A=1`nAPI_URL=x`nB=2`n", "A=1`nB=2`n"), @("export API_URL = 'x'`r`nB=2", "B=2"), @("api_url:x`rC=3`r", "C=3`r"),
+    @("API_URL_OLD=1`n#API_URL=2`nAPI_URL", "API_URL_OLD=1`n#API_URL=2`n"), @("$($bom)API_URL=q`nLOG_LEVEL=debug`n", "LOG_LEVEL=debug`n"), @("", ""))
+$wrong = @($settings | Where-Object { (Get-OtherSettings $latin.GetBytes($_[0])) -cne $_[1] })
+Assert "the other settings of a .env are kept byte for byte" ($wrong.Count -eq 0)
+
+# The three releases, as a server of your own publishes them.
+Invoke-Expression (Get-Fn "fivenines_setup.ps1" "Get-MsiProperty")
+$versions = @{}
+foreach ($letter in "a", "b", "c") {
+    $msi = Join-Path $Packages "updater-$letter.msi"
+    $versions[$letter] = [string](Get-MsiProperty -MsiPath $msi -Name "ProductVersion")
+    $dir = Join-Path $Lab ("releases\{0}" -f $versions[$letter])
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Copy-Item -LiteralPath $msi -Destination (Join-Path $dir $MsiName)
+    [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$($versions[$letter])`n")
+    $sums = -join ($MsiName, "VERSION" | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash -LiteralPath (Join-Path $dir $_) -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
+    [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums)
+    Invoke-OpenSsl dgst -sha256 -sign (Join-Path $Packages "release.key") -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
+}
+$A, $B, $C = $versions["a"], $versions["b"], $versions["c"]
+Write-Host "A = $A, B = $B, C = $C"
+function Set-Latest([string]$version) { [System.IO.File]::WriteAllText((Join-Path $Lab "latest"), $version) }
+Set-Latest $A
+
+# The scripts, with the packages' release key.
+$pub = [System.IO.File]::ReadAllText((Join-Path $Packages "release.pub")).Trim() -replace "\r", ""
+foreach ($name in "setup", "update", "uninstall") {
+    $text = [System.IO.File]::ReadAllText((Join-Path $Repo "fivenines_$name.ps1"))
+    if ($name -ne "uninstall") {
+        $text = [regex]::Replace($text, "(?ms)(^function Get-ReleaseSigningKey \{\s*return @')\r?\n.*?\r?\n('@)", { param($m) $m.Groups[1].Value + "`n" + $pub + "`n" + $m.Groups[2].Value })
+        if (-not $text.Contains(($pub -split "`n")[1])) { throw "the release key was not replaced in fivenines_$name.ps1" }
+    }
+    [System.IO.File]::WriteAllText((Join-Path $Lab "$name.ps1"), $text, [System.Text.Encoding]::ASCII)
+}
+$Setup, $Update, $Uninstall = "setup", "update", "uninstall" | ForEach-Object { Join-Path $Lab "$_.ps1" }
+
+# Authorities that publish no revocation list, as most private ones: yours,
+# and one for the hosted names, which nothing here trusts.
+foreach ($name in "own", "public") {
+    $names = if ($name -eq "own") { "DNS:$Own,IP:::1" } else { "DNS:releases.fivenines.io,DNS:github.com,DNS:api.fivenines.io,DNS:fivenines.io" }
+    Invoke-OpenSsl req -x509 -newkey rsa:2048 -nodes -keyout "$Lab\$name-ca.key" -out "$Lab\$name-ca.crt" -days 3 -subj "/CN=Example authority $name" -addext "keyUsage=critical,keyCertSign"
+    Invoke-OpenSsl req -newkey rsa:2048 -nodes -keyout "$Lab\$name.key" -out "$Lab\$name.csr" -subj "/CN=$name.example.test"
+    [System.IO.File]::WriteAllText("$Lab\$name.ext", "basicConstraints=CA:FALSE`nextendedKeyUsage=serverAuth`nsubjectAltName=$names`n")
+    Invoke-OpenSsl x509 -req -in "$Lab\$name.csr" -CA "$Lab\$name-ca.crt" -CAkey "$Lab\$name-ca.key" -CAcreateserial -days 3 -out "$Lab\$name.crt" -extfile "$Lab\$name.ext"
+    [System.IO.File]::WriteAllText("$Lab\$name.pem", [System.IO.File]::ReadAllText("$Lab\$name.crt") + [System.IO.File]::ReadAllText("$Lab\$name.key"))
+}
+$thumbprint = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$Lab\own-ca.crt").Thumbprint
+$machineRoot = "Cert:\LocalMachine\Root\$thumbprint"
+$userRoot = "HKCU:\SOFTWARE\Microsoft\SystemCertificates\Root\Certificates\$thumbprint"
+$proxyKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+
+$hosts = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
+$hostsBefore = [System.IO.File]::ReadAllBytes($hosts)
+$profiles = @(Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultInboundAction)
+$processes = @()
+$rule = "fivenines own server E2E"
+
+# What an ordinary request of the account running this gets, in a new
+# process: Windows keeps what a process trusted, and its proxy.
+$ordinary = Join-Path $Lab "ordinary.ps1"
+[System.IO.File]::WriteAllText($ordinary, @'
+param([string]$Url)
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$request = [Net.HttpWebRequest]::Create($Url)
+$request.Timeout = 10000
+try { $answer = $request.GetResponse(); "answered $([int]$answer.StatusCode)"; exit 0 } catch { "$($_.Exception.GetBaseException().Message)"; exit 1 }
+'@)
+
+try {
+    $named = "", "127.0.0.1 $Own other.example.test" + (-join ("releases.fivenines.io", "github.com", "objects.githubusercontent.com", "api.fivenines.io", "ip.fivenines.io", "fivenines.io" | ForEach-Object { " $_" })), ""
+    [System.IO.File]::AppendAllText($hosts, ($named -join "`r`n"))
+    $processes += Start-Process -FilePath python -ArgumentList @("ci/own_server_lab.py", "`"$Lab`"", 443, "--agents", 18768) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "lab.log")
+    $processes += Start-Process -FilePath python -ArgumentList @("ci/windows_mock_api.py", 18768, "`"$Api`"", $Swapped) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "api.log")
+    foreach ($port in 443, 18768) {
+        for ($i = 0; ; $i++) {
+            $client = New-Object System.Net.Sockets.TcpClient
+            try { $client.Connect("127.0.0.1", $port); break } catch { if ($i -eq 30) { throw "nothing listens on port $port" }; Start-Sleep -Seconds 1 } finally { $client.Close() }
+        }
+    }
+
+    Start-Step "no way out of this machine"
+    Assert "before: an address outside answers" ((Invoke-Script $ordinary @("https://1.1.1.1/")) -eq 0)
+    $away = "1.0.0.0-126.255.255.255", "128.0.0.0-223.255.255.255", "2000::/3"
+    Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Allow
+    foreach ($program in "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
+        "$env:SystemRoot\System32\msiexec.exe", "$env:SystemRoot\SysWOW64\msiexec.exe",
+        "$env:ProgramFiles\fivenines-agent\fivenines-agent-windows-amd64.exe") {
+        New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Program $program -RemoteAddress $away | Out-Null
+    }
+    Assert "after: none does" ((Invoke-Script $ordinary @("https://1.1.1.1/")) -ne 0)
+
+    Start-Step "an address that is none"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "$Own/path")) -eq 1)
+    Assert "nothing is asked, nothing changed" (@(Get-Asked).Count -eq 0 -and (Test-NothingThere))
+
+    Start-Step "an authority nothing trusts"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+    Assert "it says where the authority goes" (Test-Said "Cert:\LocalMachine\Root")
+    Assert "nothing is asked, nothing changed" (@(Get-Asked | Where-Object { $_ -notlike "TLS refused by the client: $Own" }).Count -eq 0 -and (Test-NothingThere))
+
+    # Trusted by the administrator alone: the registry entry the certificate
+    # manager would write, whose own way in asks somebody at a screen.
+    Start-Step "an authority only this user trusts"
+    Import-Certificate -FilePath "$Lab\own-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+    $blob = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\$thumbprint").Blob
+    Remove-Item -LiteralPath $machineRoot
+    New-Item -Path $userRoot -Force | Out-Null
+    New-ItemProperty -LiteralPath $userRoot -Name Blob -PropertyType Binary -Value $blob | Out-Null
+    Assert "this user's own requests are answered" ((Invoke-Script $ordinary @("$OwnUrl/up")) -eq 0)
+    Start-Step "an authority only this user trusts, for the installer"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+    Assert "it says where the authority goes" (Test-Said "Cert:\LocalMachine\Root")
+    Assert "nothing is asked, nothing changed" (@(Get-Asked | Where-Object { $_ -notlike "TLS refused by the client: $Own" }).Count -eq 0 -and (Test-NothingThere))
+    Remove-Item -LiteralPath $userRoot -Recurse
+    Import-Certificate -FilePath "$Lab\own-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+
+    Start-Step "another server's certificate"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "other.example.test")) -eq 1)
+    Assert "it says whose certificate it is not" (Test-Said "is not one for other.example.test")
+    Assert "nothing changed" (Test-NothingThere)
+
+    Start-Step "install"
+    $since = Get-Now
+    Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 0 -and (Test-Installed $A))
+    Assert-Asked $Own @("/up", "/agent/latest/$MsiName", "/agent/latest/SHA256SUMS", "/agent/latest/SHA256SUMS.sig", "/agent/latest/VERSION")
+    Assert "it names your server's dashboard" ((Test-Said "the dashboard of $OwnUrl") -and -not (Test-Said "fivenines.io dashboard"))
+    Assert ".env names your server" ((Get-DotEnv) -ceq "API_URL=$OwnUrl`n")
+    Assert "no other account reads or writes .env" ((Get-Acl -LiteralPath $DotEnv).AreAccessRulesProtected)
+    Assert "the updater's record names it" ((Get-Record) -ceq $OwnUrl)
+    Assert "the agent reports to it" (Wait-Tick $A $since)
+    $tokens = @(Get-Sends | ForEach-Object { $_.token })
+    Assert "with the token given, then the one it was sent" ($tokens[0] -ceq $Token -and $tokens[-1] -ceq $Swapped)
+    Assert-OnlyOwn
+
+    # The two ways out a download has: a proxy, and a redirect.
+    Start-Step "a proxy and a redirect"
+    $download = Join-Path $Lab "download.ps1"
+    [System.IO.File]::WriteAllText($download, ('$ErrorActionPreference = "Stop"', (Get-Fn "fivenines_setup.ps1" "Save-ServerFile"), @"
+. '$Updater'
+`$ErrorActionPreference = 'Stop'
+function Assert-DownloadRoom { }
+Save-ServerFile -Uri '$OwnUrl/up'
+Get-Download -Url '$OwnUrl/agent/latest/VERSION' -Path '$Lab\got' -Cap 64
+foreach (`$ask in { Save-ServerFile -Uri '$OwnUrl/moved' }, { Get-Download -Url '$OwnUrl/moved' -Path '$Lab\got' -Cap 64 }) {
+    try { & `$ask; 'followed'; exit 3 } catch { "refused: `$(`$_.Exception.GetBaseException().Message)" }
+}
+exit 0
+"@ -join "`r`n"))
+    $proxyBefore = Get-ItemProperty -LiteralPath $proxyKey
+    try {
+        Set-ItemProperty -LiteralPath $proxyKey -Name ProxyServer -Value "127.0.0.1:9"
+        Set-ItemProperty -LiteralPath $proxyKey -Name ProxyEnable -Value 1
+        Assert "an ordinary request goes to the user's proxy, which is dead" ((Invoke-Script $ordinary @("$OwnUrl/up")) -ne 0)
+        Assert "the installer's and the updater's go straight to your server, and follow no redirect" ((Invoke-Script $download) -eq 0)
+    } finally {
+        Set-ItemProperty -LiteralPath $proxyKey -Name ProxyEnable -Value ([int]$proxyBefore.ProxyEnable)
+        if ($proxyBefore.ProxyServer) { Set-ItemProperty -LiteralPath $proxyKey -Name ProxyServer -Value $proxyBefore.ProxyServer } else { Remove-ItemProperty -LiteralPath $proxyKey -Name ProxyServer }
+    }
+    Assert-OnlyOwn
+
+    Start-Step "run again without -Server, then with another"
+    Assert "without it: refused" ((Invoke-Script $Setup @("-Token", $Token)) -eq 1)
+    Assert "the missing option is named" ((Test-Said "add -Server HOST") -and (Test-Said $OwnUrl))
+    Assert "with another: refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "[::1]")) -eq 1)
+    Assert "nothing was asked for" (@(Get-Gets).Count -eq 0 -and @(Get-Gets "[::1]").Count -eq 0)
+    Assert "the agent is as it was" ((Test-Installed $A) -and (Get-Record) -ceq $OwnUrl)
+
+    # A setting of the operator's, which every later step must keep.
+    [System.IO.File]::AppendAllText($DotEnv, "LOG_LEVEL=info`n")
+    $settings = "API_URL=$OwnUrl`nLOG_LEVEL=info`n"
+
+    Start-Step "updated at the server's request, by the updater's task"
+    Request-Version $B "own-1"
+    $since = Get-Now
+    Invoke-Task
+    Assert "installed ($(Get-Last))" ((Test-Installed $B) -and (Get-Last).Trim() -eq "$B installed")
+    Assert-Asked $Own @("/agent/v$B/SHA256SUMS", "/agent/v$B/SHA256SUMS.sig", "/agent/v$B/VERSION", "/agent/v$B/$MsiName")
+    Assert ".env and the record are as they were" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $OwnUrl)
+    Assert "the new agent reports to your server" (Wait-Tick $B $since)
+    Assert-OnlyOwn
+    Disable-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName | Out-Null
+
+    Start-Step "a release that ends before its first tick"
+    Request-Version $C "own-2"
+    Invoke-Script $Updater @("-Once") | Out-Null
+    Assert "rolled back ($(Get-Last))" ((Test-Installed $B) -and (Get-Last) -eq "$C rolled_back crash_loop")
+    Assert-Asked $Own @("/agent/v$C/$MsiName")
+    Assert-OnlyOwn
+
+    Start-Step "the same release, asked for once more"
+    $since = Get-Now
+    Invoke-Script $Updater @("-UpdateNow", "-Version", $C) | Out-Null
+    Assert "rolled back again ($(Get-Last))" ((Test-Installed $B) -and (Get-Last) -eq "$C rolled_back crash_loop")
+    Assert-Asked $Own @("/agent/v$C/SHA256SUMS", "/agent/v$C/$MsiName")
+    Assert ".env and the record are as they were" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $OwnUrl)
+    Assert "the agent reports to your server" (Wait-Tick $B $since)
+    Assert-OnlyOwn
+
+    Start-Step "-UpdateNow without a version"
+    Set-Latest $B
+    Invoke-Script $Updater @("-UpdateNow") | Out-Null
+    Assert-Asked $Own @("/agent/latest/VERSION")
+    Assert "nothing newer: nothing changes" (Test-Installed $B)
+    Assert-OnlyOwn
+
+    Start-Step "uninstall"
+    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0)
+    Assert "neither the record nor the address is left" (Test-NothingThere)
+    Assert "the other setting is" ((Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+
+    Start-Step "install by an IPv6 address"
+    Set-Latest $A
+    $settings = "API_URL=$SixUrl`nLOG_LEVEL=info`n"
+    $since = Get-Now
+    Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "::1")) -eq 0 -and (Test-Installed $A))
+    Assert ".env and the record name it" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $SixUrl)
+    Assert "the agent reports to it" (Wait-Tick $A $since)
+    Assert-OnlyOwn "[::1]"
+
+    Start-Step "a record that cannot be read"
+    Set-ItemProperty -LiteralPath $AgentKey -Name Server -Value "not an address"
+    Assert "an update stops" ((Invoke-Script $Update) -eq 1)
+    Assert "an install without -Server too" ((Invoke-Script $Setup @("-Token", $Token)) -eq 1)
+    Invoke-Script $Updater @("-UpdateNow", "-Version", $B) | Out-Null
+    Assert "and the updater" (Test-Installed $A)
+    Assert "nobody is asked for anything" (@(Get-Asked | Where-Object { $_ -notlike "POST *" }).Count -eq 0)
+    Set-ItemProperty -LiteralPath $AgentKey -Name Server -Value $SixUrl
+
+    Start-Step "an update your server does not serve"
+    Set-Latest $B
+    [System.IO.File]::WriteAllText((Join-Path $Lab "down"), "[::1]")
+    Assert "fails" ((Invoke-Script $Update) -ne 0)
+    Assert "the agent runs on" (Test-Installed $A)
+    Assert-OnlyOwn "[::1]"
+    Remove-Item -LiteralPath (Join-Path $Lab "down")
+
+    Start-Step "updated by hand"
+    $since = Get-Now
+    Assert "updated, nothing typed" ((Invoke-Script $Update) -eq 0 -and (Test-Installed $B))
+    Assert-Asked "[::1]" @("/agent/latest/$MsiName", "/agent/latest/SHA256SUMS", "/agent/latest/SHA256SUMS.sig", "/agent/latest/VERSION")
+    Assert ".env and the record are as they were" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $SixUrl)
+    Assert "the agent reports to your server" (Wait-Tick $B $since)
+    Assert-OnlyOwn "[::1]"
+    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Test-NothingThere))
+
+    # Without SERVER, the MSI reads and writes nothing of all this.
+    Start-Step "the MSI without SERVER"
+    $code = (Start-Process msiexec -ArgumentList "/i `"$(Join-Path $Packages 'updater-a.msi')`" TOKEN=$Token /qn /norestart /l*v `"$Logs\hosted.log`"" -Wait -PassThru).ExitCode
+    Assert "installed (exit $code)" ($code -eq 0 -and (Test-Installed $A))
+    Assert "no record, and .env as it was" ($null -eq (Get-Record) -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+    Assert "your server hears nothing" (@(Get-Asked | Where-Object { $_ -match "$([regex]::Escape($Own))|\[::1\]" }).Count -eq 0)
+    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+} finally {
+    [System.IO.File]::WriteAllBytes($hosts, $hostsBefore)
+    Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
+    foreach ($was in $profiles) { Set-NetFirewallProfile -Name $was.Name -Enabled $was.Enabled -DefaultInboundAction $was.DefaultInboundAction }
+    foreach ($store in $machineRoot, $userRoot) { Remove-Item -LiteralPath $store -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($p in $processes) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    Copy-Item -LiteralPath $RequestLog -Destination (Join-Path $Logs "requests.txt") -ErrorAction SilentlyContinue
+    Copy-Item -Path (Join-Path $State "*.log") -Destination $Logs -ErrorAction SilentlyContinue
+}
+
+if ($script:Failures.Count -gt 0) {
+    Write-Host "$($script:Failures.Count) check(s) failed:"
+    $script:Failures | ForEach-Object { Write-Host "  $_" }
+    exit 1
+}
+Write-Host "Every check passed."

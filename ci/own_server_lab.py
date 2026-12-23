@@ -1,4 +1,5 @@
-"""The network of ci/test-own-server.sh: every host an installer may ask.
+"""The network of ci/test-own-server.sh and ci/windows-own-server.ps1: every
+host an installer may ask.
 
 One HTTPS server on loopback answers for a server of your own and for the
 hosts of the hosted product, each name with its own certificate, and logs
@@ -6,24 +7,31 @@ every request; a name server on loopback logs every lookup of any other name
 and answers that it does not exist. With no route out of the container, what
 is not in the log was not asked.
 
-usage: own_server_lab.py DIR PORT [DNS_ADDRESS]
+usage: own_server_lab.py DIR PORT [DNS_ADDRESS] [--agents PORT]
 
 DIR/releases/<X.Y.Z>/ holds the releases, DIR/latest the one latest/ serves,
 DIR/down the names that answer 503 (one per line), DIR/requests the log.
 DIR/<own|public>.pem: the certificate and key for a server of your own, and
-for the hosted names.
+for the hosted names. With --agents, what an agent sends to a server of your
+own is passed on to ci/windows_mock_api.py, on that port of loopback.
 """
 
+import argparse
+import http.client
 import http.server
 import pathlib
 import socket
 import ssl
 import struct
-import sys
 import threading
 
-LAB = pathlib.Path(sys.argv[1])
-PORT = int(sys.argv[2])
+parser = argparse.ArgumentParser()
+parser.add_argument("lab", type=pathlib.Path)
+parser.add_argument("port", type=int)
+parser.add_argument("dns", nargs="?")
+parser.add_argument("--agents", type=int)
+ARGS = parser.parse_args()
+LAB = ARGS.lab
 HOSTED = {
     "releases.fivenines.io": ("/latest/", "/v"),
     "github.com": (
@@ -33,6 +41,7 @@ HOSTED = {
 }
 OWN = ("/agent/latest/", "/agent/v")
 LOCK = threading.Lock()
+ASKED = threading.local()
 
 
 def record(line):
@@ -50,8 +59,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def host(self):
+        asked = self.headers.get("Host") or "?"
+        if asked.startswith("["):
+            return asked.partition("]")[0] + "]"
+        return asked.rsplit(":", 1)[0]
+
+    def do_POST(self):
+        """An agent: only a server of your own has anybody to answer it."""
+        host = self.host()
+        record(f"POST {host} {self.path}")
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if host in HOSTED or host.endswith("fivenines.io") or not ARGS.agents:
+            return self.answer(404)
+        api = http.client.HTTPConnection("127.0.0.1", ARGS.agents, timeout=20)
+        names = ("Authorization", "Content-Type", "Content-Encoding")
+        sent = {n: self.headers[n] for n in names if self.headers[n]}
+        try:
+            api.request("POST", self.path, body, sent)
+            reply = api.getresponse()
+            return self.answer(reply.status, reply.read())
+        except OSError:
+            return self.answer(502)
+        finally:
+            api.close()
+
     def do_GET(self):
-        host = (self.headers.get("Host") or "?").rsplit(":", 1)[0]
+        host = self.host()
         if self.path.startswith("/@"):  # LAB_SANDBOX: no names of its own
             host, _, rest = self.path[2:].partition("/")
             self.path = "/" + rest
@@ -63,6 +97,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, b"ok\n")
         if host not in HOSTED and self.path == "/up":
             return self.answer(200, b"ok\n")
+        if host not in HOSTED and self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "https://github.com/moved")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         latest, versioned = HOSTED.get(host, OWN)
         if self.path.startswith(latest):
             version = (LAB / "latest").read_text().strip()
@@ -98,14 +137,19 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def finish_request(self, request, client_address):
+        ASKED.name = None
         try:
             request.settimeout(20)
             wrapped = self.tls.wrap_socket(request, server_side=True)
         except (OSError, ssl.SSLError):
-            record("TLS refused by the client")
+            record(f"TLS refused by the client: {ASKED.name}")
             return
         with wrapped:
             super().finish_request(wrapped, client_address)
+
+
+class SixServer(Server):
+    address_family = socket.AF_INET6
 
 
 def context(name):
@@ -118,11 +162,15 @@ if __name__ == "__main__":
     own, public = context("own"), context("public")
 
     def choose(connection, name, _context):
+        ASKED.name = name
         hosted = name and (name in HOSTED or name.endswith("fivenines.io"))
         connection.context = public if hosted else own
 
     own.sni_callback = choose
-    if len(sys.argv) > 3:
-        threading.Thread(target=dns, args=(sys.argv[3],), daemon=True).start()
+    if ARGS.dns:
+        threading.Thread(target=dns, args=(ARGS.dns,), daemon=True).start()
     Server.tls = own
-    Server(("127.0.0.1", PORT), Handler).serve_forever()
+    if ARGS.agents:
+        six = SixServer(("::1", ARGS.port), Handler)
+        threading.Thread(target=six.serve_forever, daemon=True).start()
+    Server(("127.0.0.1", ARGS.port), Handler).serve_forever()

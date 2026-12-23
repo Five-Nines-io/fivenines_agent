@@ -1409,6 +1409,11 @@ jobs:
             @('Initialize-MsiexecAppData', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-MsiProperty', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-ReleaseSigningKey', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
+            @('ConvertTo-ServerUrl', 'fivenines_setup.ps1', 'windows/installer/CreateServiceAccount.ps1'),
+            @('Get-OtherSettings', 'fivenines_uninstall.ps1', 'windows/installer/CreateServiceAccount.ps1'),
+            @('Get-RecordedServer', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-RecordedServer', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
+            @('Save-ServerFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Test-ReleaseManifestSignature', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-ManifestDigest', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
@@ -4507,6 +4512,57 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The bootstraps, the MSI and the updater with a server of your own
+  # (fivenines_setup.ps1 -Server), against ci/own_server_lab.py, which
+  # answers for that server and for the hosted product's names and logs
+  # every request (ci/windows-own-server.ps1).
+  smoke-msi-own-server:
+    name: E2E smoke (a server of your own)
+    needs: build-msi
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the updater E2E packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-updater-e2e
+          path: updater-e2e
+
+      # As in the smoke-msi job: nothing may look a group up by its English
+      # name.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-LocalGroup -SID "S-1-5-32-558" -NewName "Leistungsueberwachungsbenutzer"
+          Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
+          Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
+
+      - name: Setup Python (the server and the mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # Value: protects=a host installed with -Server: its token, its requests and its releases go to that server alone, by its address in .env before the first start, the updater's record and every update, rollback and retry, behind a certificate the machine itself trusts; fails_when=a script, the MSI or the updater asks anybody else, follows a redirect or a proxy, accepts a certificate only the administrator's own store trusts or refuses one without a revocation list, loses the address or another setting of .env, or an MSI without SERVER writes either; why_new=only Windows answers for its certificate stores, its proxy and msiexec, and no other job has a second server; seam=the packages' throwaway release key; no_claim=a network without IPv6 loopback
+      - name: Install, update, roll back and remove with a server of your own
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-own-server.ps1 -Packages updater-e2e -Logs own-server-logs
+          exit $LASTEXITCODE
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-own-server
+          path: own-server-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Whether the domain controllers run: on request, else when what their E2E
   # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
   # the service it installs), the bootstrap scripts, the DC harness or this
@@ -4685,7 +4741,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Windows checks' ||
       'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
-    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, installer-changed, smoke-msi-domain-controller]
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run, which a newer push or
     # somebody's hand ended: nobody reads a red there.

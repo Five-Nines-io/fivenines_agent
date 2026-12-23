@@ -1550,6 +1550,48 @@ function Get-MsiFilesSize {
     }
 }
 
+# The server of your own this host was installed for (-Server, the MSI's
+# SERVER), as https://host[:port]: the Server value of the agent's registry
+# key, which only administrators can write (the updater's AutoUpdate is
+# beside it). $null when none was recorded: the host uses fivenines.io.
+# Throws on a value that cannot be used, never read as "none", which would
+# send this host to fivenines.io's mirrors.
+function Get-RecordedServer {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $machine.OpenSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+        if (-not $key) { return $null }
+        try {
+            $value = $key.GetValue("Server", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        } finally {
+            $key.Dispose()
+        }
+    } finally {
+        $machine.Dispose()
+    }
+    if ($null -eq $value) { return $null }
+    if ($value -isnot [string] -or $value -cnotmatch '^https://[a-z0-9._:\[\]-]{1,300}\z') {
+        throw 'the server recorded for this host (the value Server of HKLM\SOFTWARE\Five-Nines.io\fivenines-agent) is not an address'
+    }
+    return $value
+}
+
+# Where releases come from, for every read there is: the server of your own
+# recorded for this host, alone, else fivenines.io's mirrors. A record that
+# cannot be used is a failed download, never the mirrors.
+function Get-ReleaseSource {
+    try {
+        $server = Get-RecordedServer
+    } catch {
+        throw (New-UpdaterFailure "failed" "download" $_.Exception.GetBaseException().Message)
+    }
+    if ($server) {
+        return @{ Server = $server; Mirrors = @("$server/agent"); Latest = "$server/agent/latest/VERSION" }
+    }
+    return @{ Server = $null; Mirrors = $ReleaseMirrors; Latest = $LatestVersionUrl }
+}
+
 # ---------------------------------------------------------------------------
 # Downloads: HTTPS only, a byte cap, a timeout, into the run's private work
 # directory. A redirect is followed (GitHub serves release files from its
@@ -1570,10 +1612,17 @@ function Get-Download {
     $request.MaximumAutomaticRedirections = 5
     $request.UserAgent = "fivenines-agent-updater"
     $request.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+    # A server of your own is asked alone: no proxy, no redirect followed.
+    $own = [bool](Get-ReleaseSource).Server
+    if ($own) {
+        $request.AllowAutoRedirect = $false
+        $request.Proxy = $null
+    }
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $response = $request.GetResponse()
     try {
         if (-not $response.ResponseUri.AbsoluteUri.StartsWith("https://")) { throw "redirected off https: $Url" }
+        if ($own -and [int]$response.StatusCode -ne 200) { throw ("{0} answers {1}, not 200" -f $Url, [int]$response.StatusCode) }
         if ($response.ContentLength -gt $Cap) { throw ("{0} is larger than {1} bytes" -f $Url, $Cap) }
         Assert-DownloadRoom -Path $Path -Length $response.ContentLength -Cap $Cap -After $After
         $in = $response.GetResponseStream()
@@ -1615,7 +1664,7 @@ function Get-VerifiedRelease {
     param([string]$Version, [string]$Directory, [switch]$Install)
 
     $errors = @()
-    foreach ($mirror in $ReleaseMirrors) {
+    foreach ($mirror in (Get-ReleaseSource).Mirrors) {
         $base = "{0}/v{1}/" -f $mirror, $Version
         $dir = Join-Path $Directory ([Guid]::NewGuid().ToString("N").Substring(0, 8))
         New-Item -ItemType Directory -Path $dir | Out-Null
@@ -2437,7 +2486,7 @@ function Resolve-InterruptedInstall {
 function Get-LatestReleaseVersion {
     $path = Join-Path $WorkRoot "latest-VERSION"
     Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    Get-Download -Url $LatestVersionUrl -Path $path -Cap 64
+    Get-Download -Url (Get-ReleaseSource).Latest -Path $path -Cap 64
     $text = ([System.IO.File]::ReadAllText($path) -split "`n")[0].TrimEnd("`r")
     Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if (-not (Test-ReleaseVersion $text)) { throw "the latest release's VERSION is not X.Y.Z" }
@@ -2759,6 +2808,8 @@ if ($RegisterTask) {
 
 if ($UnregisterTask) {
     Unregister-UpdaterTask
+    # The server of your own recorded beside it stays, as the agent's TOKEN
+    # and .env do: fivenines_uninstall.ps1 removes them together.
     Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue
     Remove-UpdaterStateDirectory $StateDir | Out-Null
     try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName", $false) } catch { }
