@@ -32,6 +32,7 @@ _PROBE_METHODS = (
     "_can_access_proxmox",
     "_can_list_packages",
     "_has_snmpget",
+    "_can_send_ping",
     "_can_query_psutil_sensors",
     "_can_query_wmi_storage",
     "_can_read_uninstall_registry",
@@ -698,7 +699,8 @@ def test_windows_services_is_not_a_linux_capability():
 
 def test_banner_uses_windows_groups(capsys):
     """On Windows, the banner shows Windows groupings: its Services section holds
-    Windows services only, and there is no Security/Networking section."""
+    Windows services only, its Networking one the ping only, and there is no
+    Security section."""
     import fivenines_agent.permissions as perm
     original_probe = perm._probe
     perm._probe = None  # force fresh singleton inside the Windows mock
@@ -714,5 +716,8 @@ def test_banner_uses_windows_groups(capsys):
     assert "Windows Services" in out  # Windows-only capability
     for linux_service in ("Docker", "Qemu", "Proxmox", "Systemd", "Cgroup"):
         assert linux_service not in out  # Linux services absent
-    assert "Security" not in out and "Networking" not in out
+    assert "Security" not in out
+    assert "Icmp Ping" in out.split("Networking")[1]
+    for linux_tool in ("Snmp", "Wireguard", "Openvpn"):
+        assert linux_tool not in out
     assert "Fail2Ban" not in out  # Linux-only capability absent

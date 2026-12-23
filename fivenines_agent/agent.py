@@ -71,6 +71,7 @@ from fivenines_agent.systemd import (
     systemd_inventory_sync,
 )
 from fivenines_agent.ubuntu_pro import ubuntu_pro_status
+from fivenines_agent.uptime_checks import UptimeChecks
 from fivenines_agent.windows_update import WindowsUpdateWorker
 from fivenines_agent.windows_update import dry_run_payload as windows_update_dry_run
 from fivenines_agent.windows_update import windows_update_requested
@@ -184,6 +185,17 @@ _DRY_RUN_CONFIG = {
     "temperatures": True,
     "fans": True,
     "nvidia_gpu": True,
+    # Shows whether this account can ping: loopback, nothing leaves the host.
+    "uptime_checks": [
+        {
+            "id": "dry-run:ping",
+            "version": "1",
+            "protocol": "icmp",
+            "host": "127.0.0.1",
+            "interval": 60,
+            "timeout": 2,
+        }
+    ],
     "smart_storage_health": True,
     "raid_storage_health": True,
     "ceph": {"clusters": [{"name": "ceph"}]},
@@ -276,6 +288,8 @@ class Agent:
     # under systemd). Class default for partially-constructed instances.
     _watchdog = None
     health_records = None
+    # The ping and TCP checks the server assigns (#494).
+    uptime_checks = None
 
     def __init__(self):
         setup_signals()
@@ -317,6 +331,11 @@ class Agent:
         if self.user_install is not None and not dry_run():
             self.user_updater = UserUpdater(self.user_install, self.update_request.path)
 
+        # The ping and TCP checks the server assigns: their threads start with
+        # the first one. The synchronizer tells its link how each send to
+        # /collect fared, which decides the results that may leave.
+        self.uptime_checks = UptimeChecks()
+
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
             # Skip the synchronizer entirely. The synchronizer is a
@@ -328,7 +347,11 @@ class Agent:
             self.synchronizer = None
         else:
             self.synchronizer = Synchronizer(
-                self.token, self.queue, self.static_data, health=self.health_records
+                self.token,
+                self.queue,
+                self.static_data,
+                health=self.health_records,
+                link=self.uptime_checks.link,
             )
             self.synchronizer.start()
 
@@ -459,6 +482,8 @@ class Agent:
                         # host is off, or it keeps reading and posting.
                         if self.apt_state_worker is not None:
                             self.apt_state_worker.update({}, False)
+                        if self.uptime_checks is not None:
+                            self.uptime_checks.forget()
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -487,6 +512,9 @@ class Agent:
                 start = time.monotonic()
                 self._telemetry = {}
 
+                # Handed to their own threads before the collectors run, and
+                # read once everything else is done.
+                self._begin_uptime_checks(data, start)
                 self._collect_metrics(data, start)
                 self._handle_image_inventory(data)
                 self._handle_apt_state(data)
@@ -503,6 +531,7 @@ class Agent:
                 if wd is not None:
                     wd.notify()
                 self._systemd_inventory_sync_with_telemetry()
+                self._finish_uptime_checks(data, start)
                 data["_telemetry"] = self._telemetry
 
                 # Running time and enqueue
@@ -542,7 +571,10 @@ class Agent:
                         # it (#246) makes an age read older than it is,
                         # not fresher (QUEUED_MS_HEADER names what it
                         # cannot measure).
-                        self.queue.put(QueuedPayload(blob, start))
+                        settled = None
+                        if data.get("uptime_checks"):
+                            settled = self.uptime_checks.link.carry()
+                        self.queue.put(QueuedPayload(blob, start, settled))
                         # Only a tick whose payload was queued counts: a
                         # release whose payload never serializes is not
                         # healthy, however many collections it runs.
@@ -575,6 +607,52 @@ class Agent:
                     log(log_safe(line), "error")
         finally:
             self._cleanup(exit_code)
+
+    def _begin_uptime_checks(self, data, tick_started):
+        """Start the ping and TCP checks that are due (#494). They run on
+        threads of their own while the collectors do; the tick's results are
+        read by _finish_uptime_checks.
+
+        data["uptime_checks"] exists only while the config carries the list:
+        null here, and still null in the payload if either half fails.
+        """
+        if self.uptime_checks is None:
+            return
+        entries = self.config.get("uptime_checks")
+        if not isinstance(entries, list):
+            self.uptime_checks.forget()
+            return
+        # Any answer but False lets a check try: an agent that cannot tell
+        # must not say "this agent cannot ping".
+        can_ping = self.permissions.get("icmp_ping", None) is not False
+        data["uptime_checks"] = None
+        began = self._collect(
+            "uptime_checks_begin",
+            self._run_uptime_checks,
+            entries,
+            tick_started,
+            can_ping,
+        )
+        if began:
+            data["uptime_checks"] = []
+
+    def _run_uptime_checks(self, entries, tick_started, can_ping):
+        self.uptime_checks.begin(entries, tick_started, can_ping)
+        return True
+
+    def _finish_uptime_checks(self, data, tick_started):
+        """The results of the checks that ended since the last payload. Waits
+        for the ones still running until 10s after the tick's start at most
+        (half the interval if shorter), or until the agent is stopped."""
+        if data.get("uptime_checks") is None:
+            return
+        data["uptime_checks"] = self._collect(
+            "uptime_checks",
+            self.uptime_checks.results,
+            tick_started,
+            self._collection_interval(self.config),
+            exit_event.is_set,
+        )
 
     def _collect_metrics(self, data, tick_started=None):
         # Core metrics (always enabled). load_average is Linux-only - psutil's
@@ -969,6 +1047,16 @@ class Agent:
         # this OS is not pending).
         if config.get("snmp_targets") and "snmp" in caps and not caps["snmp"]:
             pending.append("snmp")
+        # The ping checks the server assigns, outside COLLECTORS too: re-probed
+        # so a host given the right to ping recovers within minutes.
+        checks = config.get("uptime_checks")
+        if (
+            "icmp_ping" in caps
+            and not caps["icmp_ping"]
+            and isinstance(checks, list)
+            and any(isinstance(c, dict) and c.get("protocol") == "icmp" for c in checks)
+        ):
+            pending.append("icmp_ping")
         # packages.scan (nested dict, mirroring packages_sync's guard) reads a
         # package manager on Linux (the 'packages' cap) and the Uninstall
         # registry on Windows (the 'software_inventory' cap); surface whichever

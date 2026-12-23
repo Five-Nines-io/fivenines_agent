@@ -734,6 +734,8 @@ jobs:
             fivenines_common.sh \
             ci/test-distro.sh \
             ci/test-distro-images.sh \
+            ci/test-ping.sh \
+            ci/test-ping-images.sh \
             ci/test-selinux-vm.sh \
             ci/test-signing.sh \
             ci/test-32bit-userland.sh \
