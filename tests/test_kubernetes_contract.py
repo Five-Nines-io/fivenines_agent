@@ -24,6 +24,7 @@ import pytest
 
 from tests import kubernetes_stub
 from tests.kubernetes_stub import (
+    ANSWER_LOST,
     ANSWERS,
     EXAMPLES,
     MAX_BODY_BYTES,
@@ -692,6 +693,21 @@ def test_a_network_error_on_demand(stub):
         send(stub, "collect", push(), "s" * 43)
     assert stub.requests[-1]["http_status"] is None
     assert send(stub, "collect", push(), "s" * 43)[0] == 200
+
+
+def test_an_answer_lost_on_demand(stub):
+    """The server did its part: that secret works, until another is given."""
+    stub.answer("enroll", ANSWER_LOST, times=1)
+    with pytest.raises(ConnectionError):
+        enroll(stub)
+    (lost,) = stub.secrets()
+    assert send(stub, "collect", push(), lost)[0] == 200
+    _status, given = enroll(stub)
+    assert stub.secrets() == [given] != [lost]
+    stub.answer("collect", ANSWER_LOST, times=1)
+    with pytest.raises(ConnectionError):
+        send(stub, "collect", push(), given)
+    assert send(stub, "collect", push(), given)[2]["status"] == "already_stored"
 
 
 def test_an_answer_the_call_never_gets_is_refused(stub):

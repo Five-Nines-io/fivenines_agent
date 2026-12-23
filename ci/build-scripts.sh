@@ -45,7 +45,7 @@ verification_preflight verify_from_manifest verify_agent_tarball"
 # have no business installing a service at all. The --with-sudoers helpers
 # are system-only for the same reason: they write a root-read sudoers file.
 SYSTEM_FUNCTIONS="install_verified_release_file claim_install_dir linked_dir_target install_agent_tree remove_previous_agent_tree remove_as_owner root_only_path root_only_chain sudo_secure_path sudo_is_sudo_rs \
-sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules install_updater_files restore_updater_files active_updater_version restore_legacy_launcher start_updater_units"
+sudoers_tool_path write_sudoers_rules warn_unpinned_sudoers_rules install_updater_files restore_updater_files active_updater_version warn_below_min_version restore_legacy_launcher start_updater_units"
 
 ALL_SCRIPTS="$SCRIPT_DIR/fivenines_setup.sh \
 $SCRIPT_DIR/fivenines_update.sh \
@@ -120,6 +120,22 @@ check_function_in write_pve_ceph_conf $SYSTEM_SCRIPTS "$SCRIPT_DIR/fivenines_upd
 # follows a link at /opt/fivenines (#399) only by the installers' rule.
 for func in remove_as_owner root_only_path root_only_chain linked_dir_target; do
     check_function_in "$func" "$SCRIPT_DIR/fivenines_uninstall.sh"
+done
+
+# A server of your own (--server, #502): what an address is, how a
+# certificate file is read, how that server is asked, and where its record
+# is. The updates only read the record, and so does the updater, which gets
+# its own certificate file; the setups write it too.
+for func in server_url make_server_bundle server_get read_server_record; do
+    # shellcheck disable=SC2086
+    check_function_in "$func" $ALL_SCRIPTS "$SCRIPT_DIR/fivenines_updater.sh"
+done
+for func in copy_ca_file download_from_server use_server; do
+    # shellcheck disable=SC2086
+    check_function_in "$func" $ALL_SCRIPTS
+done
+for func in check_server write_server_record other_settings server_env env_server choose_server; do
+    check_function_in "$func" "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_setup_user.sh"
 done
 
 # Functions the verification chain DEPENDS on but which cannot be canonical:

@@ -336,7 +336,7 @@ Check "the veto and the status file" {
     Assert-Equal $journalAgent.Count 0 "the agent's rules on the journal"
     Clear-Journal
     $keys = @(((Read-StateText "status") -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "=")[0] })
-    Assert-Equal ($keys -join ",") "updater,updater_version,enabled,last_run,high_water,on_disk,last_version,last_from,last_result,last_reason,last_at" "keys"
+    Assert-Equal ($keys -join ",") "updater,updater_version,enabled,last_run,high_water,min_version,on_disk,last_version,last_from,last_result,last_reason,last_at" "keys"
     Set-UpdaterEnabled $true
     Assert-True (Test-UpdaterEnabled) "AutoUpdate=1 read as disabled"
 }
@@ -684,7 +684,10 @@ function Publish-TestRelease {
     param(
         [string]$Mirror, [string]$Version, [string]$MsiVersion = $Version, [string]$SignedVersion = $Version,
         [switch]$NoUnattended, [switch]$NoVersionListed, [string]$SignWith = $releaseKey, [string]$ServedVersion,
-        [string]$CopyMsiFrom, [scriptblock]$BeforeSigning, [hashtable]$FileSizes
+        [string]$CopyMsiFrom, [scriptblock]$BeforeSigning, [hashtable]$FileSizes,
+        # Its MIN_VERSION ("": a release from before it, which lists none),
+        # what is served in its place, or nothing though the manifest lists it.
+        [string]$MinVersion, [string]$ServedMinVersion, [switch]$MinVersionNotServed
     )
 
     $dir = Join-Path $MirrorRoot ("{0}\releases\v{1}" -f $Mirror, $Version)
@@ -703,10 +706,17 @@ function Publish-TestRelease {
     [System.IO.File]::WriteAllText($versionFile, "$SignedVersion`n", [System.Text.Encoding]::ASCII)
     $lines = @(("{0}  {1}" -f (Get-Sha256 $msi), $MsiName))
     if (-not $NoVersionListed) { $lines += ("{0}  VERSION" -f (Get-Sha256 $versionFile)) }
+    $minVersionFile = Join-Path $dir "MIN_VERSION"
+    if ($MinVersion) {
+        [System.IO.File]::WriteAllText($minVersionFile, "$MinVersion`n", [System.Text.Encoding]::ASCII)
+        $lines += ("{0}  MIN_VERSION" -f (Get-Sha256 $minVersionFile))
+    }
     $sums = Join-Path $dir "SHA256SUMS"
     [System.IO.File]::WriteAllText($sums, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
     Invoke-OpenSsl dgst -sha256 -sign $SignWith -out (Join-Path $dir "SHA256SUMS.sig") $sums
     if ($ServedVersion) { [System.IO.File]::WriteAllText($versionFile, "$ServedVersion`n", [System.Text.Encoding]::ASCII) }
+    if ($ServedMinVersion) { [System.IO.File]::WriteAllText($minVersionFile, "$ServedMinVersion`n", [System.Text.Encoding]::ASCII) }
+    if ($MinVersionNotServed) { Remove-Item -LiteralPath $minVersionFile -Force }
     return $dir
 }
 
@@ -714,6 +724,13 @@ Check "the real Get-Download refuses a plain http URL" {
     $refusal = $null
     try { Get-Download -Url "http://mirror-one.test/x" -Path (Join-Path $root "x") -Cap 10 } catch { $refusal = $_.Exception.Message }
     Assert-True ($refusal -match "not an https URL") "an http URL was fetched: $refusal"
+}
+# Value: protects=the daily read's time limit holding for each of its downloads; fails_when=Get-Download starts a request once the limit has passed; why_new=new limit; seam=none (refused before any connection); no_claim=a server that answers slowly
+Check "the real Get-Download starts nothing past the daily read's time limit" {
+    $script:DownloadsEnd = (Get-Date).AddSeconds(-1)
+    $refusal = $null
+    try { Get-Download -Url "https://mirror-one.test/x" -Path (Join-Path $root "x") -Cap 10 } catch { $refusal = $_.Exception.Message } finally { $script:DownloadsEnd = $null }
+    Assert-True ($refusal -match "no time left") "a request was made: $refusal"
 }
 $script:Downloads = New-Object System.Collections.ArrayList
 # The local mirrors' Get-Download: the file's length stands for the
@@ -1922,6 +1939,381 @@ Check "the agent's directory is the service's" {
         Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
         $ServiceName = $savedService
     }
+}
+
+# --- The oldest version the updaters accept (MIN_VERSION, #497). ------------
+
+$minContract = [System.IO.File]::ReadAllText((Join-Path $repo "tests\fixtures\min_version_contract.json")) | ConvertFrom-Json
+function Assert-MinVersion {
+    param([string]$Expected, [string]$What)
+
+    Assert-Equal (Read-StateText "min_version") "version=$Expected`n" $What
+}
+function Publish-Latest {
+    param([string]$Version)
+
+    $dir = Join-Path $MirrorRoot "mirror-one.test\releases\latest"
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$Version`n", [System.Text.Encoding]::ASCII)
+}
+
+# Value: protects=the file other programs read: its name, content, owner and rights, there from the first run; fails_when=it is not written while the floor is 0.0.0, ends in CR LF, is owned by the user who ran the updater, or grants the agent's account anything; why_new=new contract; seam=none; no_claim=the path under the real %ProgramData%, which the E2E reads
+Check "the first run records 0.0.0 as the contract says" {
+    Reset-Machine
+    # A package without the file: the repository, beside the script here,
+    # holds the one the next release states.
+    $AgentInstallDir = New-Scratch
+    Update-MinVersionFromPackage
+    Assert-Equal (Read-StateText "min_version") $minContract.first_content "content"
+    Assert-True ((Read-StateText "min_version") -cmatch ("^" + $minContract.content_pattern + "\z")) "the content is outside the contract's pattern"
+    Assert-Equal (Split-Path -Leaf $minContract.windows.path) "min_version" "the contract's name"
+    $acl = Get-Acl -LiteralPath (Join-Path $StateDir "min_version")
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    Assert-True ($acl.GetOwner($sidType).Value -in $minContract.windows.sids) "owner $($acl.GetOwner($sidType).Value)"
+    $granted = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    Assert-Equal ($granted -join ",") ((@($minContract.windows.sids) | Sort-Object) -join ",") "granted"
+    Assert-True (Get-Acl -LiteralPath $StateDir).AreAccessRulesProtected "the directory's DACL is not protected"
+    # Replaced, it keeps its owner and rights.
+    Set-MinVersion "1.0.0"
+    $acl = Get-Acl -LiteralPath (Join-Path $StateDir "min_version")
+    Assert-True ($acl.GetOwner($sidType).Value -in $minContract.windows.sids) "owner once replaced: $($acl.GetOwner($sidType).Value)"
+    $granted = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    Assert-Equal ($granted -join ",") ((@($minContract.windows.sids) | Sort-Object) -join ",") "granted once replaced"
+}
+Check "the recorded version goes up, as numbers, and never down" {
+    Reset-Machine
+    Assert-Equal (Get-MinVersion) "" "nothing recorded"
+    Assert-True (-not (Test-BelowMinVersion "0.0.1")) "refused with nothing recorded"
+    foreach ($case in @(@("1.9.0", "1.9.0"), @("1.10.0", "1.10.0"), @("1.9.9", "1.10.0"), @("0.0.0", "1.10.0"), @("1.10.0", "1.10.0"))) {
+        Set-MinVersion $case[0]
+        Assert-MinVersion $case[1] "after $($case[0])"
+    }
+    Assert-True (Test-BelowMinVersion "1.9.9") "1.9.9 accepted"
+    Assert-True (-not (Test-BelowMinVersion "1.10.0")) "the version itself refused"
+    # A damaged record starts again, and says so.
+    Write-StateText "min_version" "version=1.x`n"
+    $script:StateReady = $true
+    Set-MinVersion "1.3.0"
+    Assert-MinVersion "1.3.0" "after a damaged record"
+    Assert-True ([System.IO.File]::ReadAllText((Join-Path $StateDir "updater.log")) -like "*cannot be read: it starts again at 1.3.0*") "the damaged record was not said"
+}
+# Value: protects=the floor recorded as soon as the manifest is checked, so a run that ends there has it; fails_when=it is recorded after the MSI is fetched or checked; why_new=new rule; seam=local mirrors; no_claim=a killed process (the failure of the MSI's check stands for it)
+Check "a release's MIN_VERSION is recorded before its MSI is fetched" {
+    Reset-Machine
+    $dir = Publish-TestRelease "mirror-one.test" "2.0.0" -MinVersion "1.2.2"
+    [System.IO.File]::WriteAllText((Join-Path $dir $MsiName), "another file")
+    Assert-Failure { Get-VerifiedRelease -Version "2.0.0" -Directory (New-Scratch) } "refused" "hash"
+    Assert-MinVersion "1.2.2" "recorded"
+    $names = @($script:Downloads | ForEach-Object { ($_ -split '/')[-1] })
+    Assert-Equal ($names -join ",") "SHA256SUMS,SHA256SUMS.sig,VERSION,MIN_VERSION,$MsiName" "downloads"
+}
+Check "a release without MIN_VERSION leaves the recorded one" {
+    Reset-Machine
+    Set-MinVersion "1.2.1"
+    Get-VerifiedRelease -Version "1.2.4" -Directory (New-Scratch) | Out-Null
+    Assert-MinVersion "1.2.1" "recorded"
+    Assert-True (-not ($script:Downloads | Where-Object { $_ -like "*/MIN_VERSION" })) "MIN_VERSION was asked for"
+}
+# Value: protects=a signed MIN_VERSION that is no version, is above the release's own, does not match the manifest or is not served stopping the update with the floor unchanged; fails_when=any of them is taken, recorded, or passed over; why_new=new file; seam=local mirrors; no_claim=none
+Check "a MIN_VERSION that cannot be taken stops the update and records nothing" {
+    foreach ($case in @(
+        @{ Label = "no version"; Publish = @{ MinVersion = "1.2" }; Result = "refused"; Reason = "version_mismatch" },
+        @{ Label = "a leading zero"; Publish = @{ MinVersion = "1.02.3" }; Result = "refused"; Reason = "version_mismatch" },
+        @{ Label = "two lines"; Publish = @{ MinVersion = "1.2.3`n1.2.3" }; Result = "refused"; Reason = "version_mismatch" },
+        @{ Label = "over 64 bytes"; Publish = @{ MinVersion = ("1.2.3" + (" " * 80)) }; Result = "refused"; Reason = "version_mismatch" },
+        @{ Label = "above the release"; Publish = @{ MinVersion = "2.0.2" }; Result = "refused"; Reason = "version_mismatch" },
+        @{ Label = "another file served"; Publish = @{ MinVersion = "1.2.2"; ServedMinVersion = "1.2.3" }; Result = "refused"; Reason = "hash" },
+        @{ Label = "not served"; Publish = @{ MinVersion = "1.2.2"; MinVersionNotServed = $true }; Result = "failed"; Reason = "download" }
+    )) {
+        Reset-Machine
+        Set-MinVersion "1.0.0"
+        $publish = $case.Publish
+        Publish-TestRelease "mirror-one.test" "2.0.1" @publish | Out-Null
+        Publish-TestRelease "mirror-two.test" "2.0.1" | Out-Null
+        Request-Version "2.0.1"
+        Assert-Last "2.0.1" $case.Result $case.Reason
+        Assert-MinVersion "1.0.0" $case.Label
+        Assert-Equal $script:Installs.Count 0 "$($case.Label): msiexec ran"
+        Assert-True (-not (Get-FailedSet).ContainsKey("2.0.1")) "$($case.Label): held against the release"
+        Assert-True (-not ($script:Downloads | Where-Object { $_ -like "https://mirror-two.test/*/v2.0.1/*" })) "$($case.Label): the second mirror was asked"
+    }
+}
+# Value: protects=a version below the floor refused whoever asks and whatever was committed here, with nothing downloaded; fails_when=a committed release's kept MSI is installed, the refusal enters the failed set, or the status still offers it; why_new=new rule; seam=msiexec and health scripted; no_claim=none
+Check "a version below the recorded one is refused, committed here or not" {
+    Reset-Machine
+    Publish-TestRelease "mirror-one.test" "2.0.2" -MinVersion "2.0.2" | Out-Null
+    Request-Version "2.0.2"
+    Assert-Last "2.0.2" "installed" ""
+    Assert-MinVersion "2.0.2" "recorded"
+    Assert-True ((Get-KeptMsis)["1.2.3"].Committed) "1.2.3 is not kept as committed"
+    $script:Downloads.Clear()
+    foreach ($version in @("1.2.3", "1.2.4")) {
+        Request-Version $version "n1"
+        Assert-Last $version "refused" "below_min_version"
+        Assert-True (-not (Get-FailedSet).ContainsKey($version)) "$version is in the failed set"
+        Assert-True (-not (Get-Backoffs).ContainsKey($version)) "$version is backed off"
+        Clear-Content -LiteralPath (Join-Path $StateDir "last")
+        Invoke-UpdaterRun -Now $true -NowVersion $version
+        Assert-Last $version "refused" "below_min_version"
+    }
+    Assert-Equal ($script:Installs -join ",") "2.0.2" "installs"
+    Assert-Equal $script:Downloads.Count 0 "something was downloaded"
+    Write-UpdaterStatus
+    $status = ConvertFrom-KeyValue (Read-StateText "status")
+    Assert-Equal $status["min_version"] "2.0.2" "status min_version"
+    Assert-Equal $status["on_disk"] "2.0.2" "status on_disk"
+    Assert-Equal $status["last_reason"] "below_min_version" "status last_reason"
+}
+# Value: protects=the reason the server sees for a version that failed here and has since gone below the floor; fails_when=the rollback kept on record (#512), or the failed set, hides below_min_version, or a new nonce retries the version; why_new=two rules on the same record; seam=msiexec and health scripted; no_claim=none
+Check "a failed version that goes below the recorded one is refused for that, over its rollback" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    Request-Version "1.2.5" "n1"
+    Assert-Last "1.2.5" "rolled_back" "api_error"
+    Set-MinVersion "1.2.5"
+    Request-Version "1.2.5" "n1"
+    Assert-Last "1.2.5" "rolled_back" "api_error"
+    Set-MinVersion "1.2.6"
+    foreach ($nonce in @("n1", "n2")) {
+        Request-Version "1.2.5" $nonce
+        Assert-Last "1.2.5" "refused" "below_min_version"
+        Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
+    }
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs"
+}
+# Value: protects=a floor the update itself raises (the installed release's manifest, read to keep its MSI) holding for that very update; fails_when=an older committed release is installed below it, or the refusal backs the version off; why_new=the first check ran before that read; seam=msiexec scripted; no_claim=none
+Check "a version the installed release's own MIN_VERSION refuses is not installed" {
+    Reset-Machine -Installed "1.4.1"
+    $older = Join-Path (Publish-TestRelease "mirror-one.test" "1.4.0") $MsiName
+    Publish-TestRelease "mirror-one.test" "1.4.1" -MinVersion "1.4.1" | Out-Null
+    Add-KeptMsi -Version "1.4.0" -Source $older -Sha (Get-Sha256 $older) -Code (Get-TestCode "1.4.0") -Signed $false -Committed $true
+    Request-Version "1.4.0"
+    Assert-Last "1.4.0" "refused" "below_min_version"
+    Assert-MinVersion "1.4.1" "recorded"
+    Assert-Equal $script:Installs.Count 0 "installs"
+    Assert-True ($null -eq (Get-Journal)) "a journal is open"
+    Assert-True (-not (Get-Backoffs).ContainsKey("1.4.0")) "backed off"
+    Assert-True (-not (Get-FailedSet).ContainsKey("1.4.0")) "in the failed set"
+}
+# Value: protects=a host whose new release does not work getting its previous one back, below the floor or not, and staying usable after; fails_when=the rollback reads the floor, the status lists or breaks on the running release, or a request at the floor or above is refused there; why_new=the one exception to the new rule; seam=msiexec and health scripted; no_claim=a real rollback, which the E2E makes
+Check "a rollback goes below the recorded version, and the host goes on" {
+    Reset-Machine
+    Publish-TestRelease "mirror-one.test" "2.0.3" -MinVersion "2.0.3" | Out-Null
+    $script:Verdicts["2.0.3"] = "crash_loop"
+    Request-Version "2.0.3" "n1"
+    Assert-Equal ($script:Installs -join ",") "2.0.3,1.2.3<" "installs"
+    Assert-Last "2.0.3" "rolled_back" "crash_loop"
+    Assert-Equal $script:Installed.Version "1.2.3" "installed"
+    Assert-MinVersion "2.0.3" "recorded"
+    Write-UpdaterStatus
+    $status = ConvertFrom-KeyValue (Read-StateText "status")
+    Assert-Equal "$($status['min_version'])|$($status['on_disk'])" "2.0.3|" "status min_version and on_disk"
+    # Its own version asked for: nothing to do, not a refusal.
+    Request-Version "1.2.3"
+    Assert-Last "2.0.3" "rolled_back" "crash_loop"
+    Request-Version "1.2.9"
+    Assert-Last "1.2.9" "refused" "below_min_version"
+    Publish-TestRelease "mirror-one.test" "2.0.4" -MinVersion "2.0.3" | Out-Null
+    Request-Version "2.0.4"
+    Assert-Last "2.0.4" "installed" ""
+    Assert-Equal $script:Installed.Version "2.0.4" "installed after the update"
+}
+# Value: protects=a manual install, which shows the updater no manifest, raising the floor through the package's file, and nothing else than a file only administrators can change doing so; fails_when=the file is not read, lowers the floor, is taken from an open directory or through a link, stops the run, or is logged at every run; why_new=new file; seam=a directory under %ProgramFiles% stands for the agent's; no_claim=the MSI placing it, which the E2E checks
+Check "the package's MIN_VERSION raises the recorded one" {
+    $safeDir = Join-Path $env:ProgramFiles ("fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $safeDir | Out-Null
+    try {
+        Set-FileOwner $safeDir "S-1-5-32-544"
+        $AgentInstallDir = $safeDir
+        $file = Join-Path $safeDir "MIN_VERSION"
+        Reset-Machine
+        Update-MinVersionFromPackage
+        Assert-MinVersion "0.0.0" "no file in the package"
+        foreach ($case in @(@("1.2.0`n", "1.2.0"), @("1.1.0`n", "1.2.0"), @("1.2.1`r`n", "1.2.1"))) {
+            [System.IO.File]::WriteAllText($file, $case[0], [System.Text.Encoding]::ASCII)
+            Set-FileOwner $file "S-1-5-32-544"
+            Update-MinVersionFromPackage
+            Assert-MinVersion $case[1] "after the package's $($case[0].Trim())"
+        }
+        Assert-True ($null -eq (Read-StateText "min_version_ignored")) "a file it took was recorded as ignored"
+
+        $log = Join-Path $StateDir "updater.log"
+        $script:StateReady = $true
+        function Get-IgnoredLines { return @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -like "*MIN_VERSION is ignored*" }).Count }
+        [System.IO.File]::WriteAllText($file, "9.9`n", [System.Text.Encoding]::ASCII)
+        Set-FileOwner $file "S-1-5-32-544"
+        $before = Get-IgnoredLines
+        foreach ($run in 1..3) { Update-MinVersionFromPackage }
+        Assert-MinVersion "1.2.1" "after a file that holds no version"
+        Assert-Equal ((Get-IgnoredLines) - $before) 1 "lines about the unusable file"
+
+        # A file Users may change.
+        [System.IO.File]::WriteAllText($file, "1.2.2`n", [System.Text.Encoding]::ASCII)
+        $acl = Get-Acl -LiteralPath $file
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "Modify", "Allow")))
+        Set-Acl -LiteralPath $file -AclObject $acl
+        Update-MinVersionFromPackage
+        Assert-MinVersion "1.2.1" "after a file Users may change"
+        Remove-Item -LiteralPath $file -Force
+        $target = Join-Path $safeDir "elsewhere"
+        [System.IO.File]::WriteAllText($target, "1.2.2`n", [System.Text.Encoding]::ASCII)
+        Set-FileOwner $target "S-1-5-32-544"
+        New-Item -ItemType SymbolicLink -Path $file -Target $target | Out-Null
+        Update-MinVersionFromPackage
+        Assert-MinVersion "1.2.1" "after a link"
+        (Get-Item -LiteralPath $file -Force).Delete()
+        New-Item -ItemType Directory -Path $file | Out-Null
+        Update-MinVersionFromPackage
+        Assert-MinVersion "1.2.1" "after a directory"
+        Remove-Item -LiteralPath $file -Force
+        Update-MinVersionFromPackage
+        Assert-True ($null -eq (Read-StateText "min_version_ignored")) "the record of an ignored file stayed"
+    } finally {
+        Remove-Item -LiteralPath $safeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+# Value: protects=no new request leaving a host that did not ask for the daily read, and one small one a day when it did and nothing is new; fails_when=it is on by default, reads more than latest/VERSION for a release already read, runs twice in a day, installs something, or stops under the local veto; why_new=new read; seam=local mirrors, the state files' times moved back; no_claim=the scheduled task's own runs
+Check "the daily read: off by default, small, and it installs nothing" {
+    Reset-Machine
+    Publish-TestRelease "mirror-one.test" "2.0.5" -MinVersion "1.2.1" | Out-Null
+    Publish-Latest "2.0.5"
+    Set-UpdaterEnabled $false
+    Invoke-MinVersionRead
+    Assert-Equal $script:Downloads.Count 0 "requests while it is off"
+    Set-MinVersionRefresh $true
+    $before = Get-Epoch
+    Invoke-MinVersionRead
+    $names = @($script:Downloads | ForEach-Object { ($_ -split '/releases/')[-1] })
+    Assert-Equal ($names -join ",") "latest/VERSION,v2.0.5/SHA256SUMS,v2.0.5/SHA256SUMS.sig,v2.0.5/VERSION,v2.0.5/MIN_VERSION" "the first read"
+    Assert-MinVersion "1.2.1" "recorded under the veto"
+    Assert-True ((Read-StateText "min_version_checked") -cmatch '^at=[0-9]+\n\z') "min_version_checked: $(Read-StateText 'min_version_checked')"
+    Assert-True ([long](Get-StateValues "min_version_checked")["at"] -ge $before) "the time of the read"
+    Assert-True ((Get-Acl -LiteralPath (Join-Path $StateDir "min_version_checked")).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -in $minContract.windows.sids) "min_version_checked's owner"
+    Assert-Equal $script:Installs.Count 0 "msiexec ran"
+    Assert-Equal $script:Installed.Version "1.2.3" "installed"
+    Assert-True ($null -eq (Get-Journal) -and -not (Get-Last)["version"]) "the read left an outcome"
+    Assert-True ($null -eq $script:DownloadsEnd) "the read's time limit stayed"
+    Invoke-MinVersionRead
+    Assert-Equal $script:Downloads.Count 5 "requests within the same day"
+    $yesterday = (Get-Epoch) - $MinVersionPeriod - 1
+    Write-StateText "min_version_checked" "at=$yesterday`n"
+    Write-StateText "min_version_tried" "at=$yesterday`nversion=2.0.5`n"
+    $script:Downloads.Clear()
+    Invoke-MinVersionRead
+    Assert-Equal ($script:Downloads -join ",") "https://mirror-one.test/releases/latest/VERSION" "requests when nothing is new"
+    Assert-True ([long](Get-StateValues "min_version_checked")["at"] -ge $before) "a read with nothing new does not count"
+    Set-MinVersionRefresh $false
+    Write-StateText "min_version_checked" "at=$yesterday`n"
+    Write-StateText "min_version_tried" "at=$yesterday`nversion=2.0.5`n"
+    Invoke-MinVersionRead
+    Assert-Equal $script:Downloads.Count 1 "requests once turned off"
+}
+Check "a daily read that fails is tried again later, not at once" {
+    Reset-Machine
+    Set-MinVersionRefresh $true
+    Publish-TestRelease "mirror-one.test" "2.0.6" -MinVersion "1.2.2" -SignWith $otherKey | Out-Null
+    Publish-Latest "2.0.6"
+    $refusal = $null
+    try { Invoke-MinVersionRead } catch { $refusal = $_.Exception.Message }
+    Assert-True $refusal "a manifest another key signed was taken"
+    Assert-Equal (Get-MinVersion) "" "recorded"
+    Assert-True ($null -eq (Read-StateText "min_version_checked")) "a failed read counts as one"
+    Assert-True ($null -eq $script:DownloadsEnd) "the read's time limit stayed"
+    $count = $script:Downloads.Count
+    Invoke-MinVersionRead
+    Assert-Equal $script:Downloads.Count $count "tried again at once"
+    Write-StateText "min_version_tried" ("at={0}`nversion=`n" -f ((Get-Epoch) - $MinVersionRetry - 1))
+    Publish-TestRelease "mirror-one.test" "2.0.6" -MinVersion "1.2.2" | Out-Null
+    Invoke-MinVersionRead
+    Assert-MinVersion "1.2.2" "recorded at the next try"
+    # An older release named as the latest is no read, and nothing goes down.
+    Write-StateText "min_version_tried" ("at={0}`nversion=2.0.6`n" -f ((Get-Epoch) - $MinVersionPeriod - 1))
+    Write-StateText "min_version_checked" ("at={0}`n" -f ((Get-Epoch) - $MinVersionPeriod - 1))
+    $checked = Read-StateText "min_version_checked"
+    Publish-Latest "2.0.5"
+    $refusal = $null
+    try { Invoke-MinVersionRead } catch { $refusal = $_.Exception.Message }
+    Assert-True ($refusal -match "2\.0\.5") "an older latest release was read: $refusal"
+    Assert-Equal (Read-StateText "min_version_checked") $checked "an older latest release counts as a read"
+    Assert-MinVersion "1.2.2" "recorded"
+}
+# Value: protects=a host installed for a server of its own never asking fivenines.io or GitHub for the daily read; fails_when=the read picks an address itself, falls back to the mirrors when the record cannot be used or that server does not answer, or does so while an earlier update stays open; why_new=the read and the recorded server came apart; seam=the registry value is scripted, local mirrors, msiexec and health scripted; no_claim=the registry read and the real downloads, which ci/windows-own-server.ps1 plays
+Check "the daily read asks the recorded server alone, whatever happens" {
+    $script:Recorded = $null
+    function Get-RecordedServer {
+        if ($script:Recorded -eq "unusable") { throw "the server recorded for this host is not an address" }
+        return $script:Recorded
+    }
+    function Set-ReadDue {
+        $script:Downloads.Clear()
+        Write-StateText "min_version_checked" "at=1000`n"
+        Write-StateText "min_version_tried" "at=1000`nversion=`n"
+    }
+    $files = @("latest/VERSION") + @("SHA256SUMS", "SHA256SUMS.sig", "VERSION", "MIN_VERSION" | ForEach-Object { "v2.0.6/$_" })
+    $wholeRead = ($files | ForEach-Object { "https://monitor.test/agent/$_" }) -join ","
+    $agent = Join-Path $MirrorRoot "monitor.test\agent"
+    New-Item -ItemType Directory -Path (Join-Path $agent "latest") -Force | Out-Null
+    $released = Publish-TestRelease "monitor.test" "2.0.6" -MinVersion "1.2.1"
+    Copy-Item -LiteralPath $released -Destination $agent -Recurse
+    $latest = Join-Path $agent "latest\VERSION"
+    [System.IO.File]::WriteAllText($latest, "2.0.6`n", [System.Text.Encoding]::ASCII)
+    # fivenines.io's mirrors serve another one, which must not be seen.
+    Publish-TestRelease "mirror-one.test" "2.0.7" -MinVersion "1.2.2" | Out-Null
+    Publish-Latest "2.0.7"
+
+    # An update that stays open: its rollback's msiexec fails at every run.
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    Request-Version "1.2.5" "n1"
+    Set-MinVersionRefresh $true
+    foreach ($open in @($true, $false)) {
+        $what = if ($open) { "an update open" } else { "no update open" }
+        if ($open) {
+            $script:Recorded = "unusable"
+            Invoke-UpdaterRun -Now $false -NowVersion ""
+            Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+        } else {
+            Reset-Machine
+            Set-MinVersionRefresh $true
+        }
+        $before = Get-MinVersion
+        $script:Recorded = "unusable"
+        Set-ReadDue
+        Assert-Failure { Invoke-MinVersionRead } "failed" "download"
+        Assert-Equal $script:Downloads.Count 0 "requests with a record that cannot be used ($what)"
+        Assert-Equal (Read-StateText "min_version_checked") "at=1000`n" "a failed read counts as one ($what)"
+        Assert-Equal (Get-MinVersion) $before "recorded by a failed read ($what)"
+        Invoke-MinVersionRead
+        Assert-Equal $script:Downloads.Count 0 "tried again at once ($what)"
+
+        $script:Recorded = "https://monitor.test"
+        Set-ReadDue
+        Invoke-MinVersionRead
+        Assert-Equal ($script:Downloads -join ",") $wholeRead "requests with a recorded server ($what)"
+        Assert-MinVersion "1.2.1" "recorded from it ($what)"
+        Assert-True ([long](Get-StateValues "min_version_checked")["at"] -gt 1000) "the read does not count ($what)"
+    }
+    # It does not answer: no other is tried.
+    Remove-Item -LiteralPath $latest -Force
+    Set-ReadDue
+    $refusal = $null
+    try { Invoke-MinVersionRead } catch { $refusal = $_.Exception.Message }
+    Assert-True $refusal "a read nobody answered passed"
+    Assert-Equal ($script:Downloads -join ",") "https://monitor.test/agent/latest/VERSION" "requests when it does not answer"
+}
+# Value: protects=a program telling this updater from an earlier one without changing the host; fails_when=-Features prints anything else, fails, or makes the state directory; why_new=new switch; seam=none (a process of its own, on the real %ProgramData%); no_claim=an account that is no administrator
+Check "-Features prints what the updater keeps and touches nothing" {
+    $copyDir = New-Scratch
+    Copy-Item -LiteralPath $updater -Destination $copyDir
+    $real = Join-Path $env:ProgramData "fivenines_updater"
+    $existed = Test-Path -LiteralPath $real
+    $said = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $copyDir "fivenines_updater.ps1") -Features
+    Assert-Equal $LASTEXITCODE 0 "exit code"
+    Assert-Equal (@($said) -join "|") $minContract.feature_line "output"
+    Assert-Equal (Test-Path -LiteralPath $real) $existed "the state directory's presence"
+    Assert-Equal @(Get-ChildItem -LiteralPath $copyDir -Force).Count 1 "files beside the script"
 }
 
 # --- The scheduled task. -----------------------------------------------------

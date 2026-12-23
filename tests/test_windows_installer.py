@@ -115,6 +115,7 @@ def _constant(path, name):
         ("Get-ManifestDigest", SETUP, UPDATE),
         ("Save-ReleaseFile", SETUP, UPDATE),
         ("Confirm-ReleaseMsi", SETUP, UPDATE),
+        ("Write-MinVersionWarning", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
@@ -2173,13 +2174,13 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
             unchecked.append(line.strip())
     assert unchecked == [
         "if (@(Get-Products).Count -gt 0) "
-        '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
+        '{ Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }'
     ]
     assert checked == 10
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
-    """The E2E's five jobs share no machine: each renames the built-in groups
+    """The E2E's six jobs share no machine: each renames the built-in groups
     before its first install, or its installs would find them by their English
     names, and none waits for another."""
     workflow = _read(WINDOWS_WORKFLOW)
@@ -2189,6 +2190,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-updater": "- name: The updater installs, switches back",
         "smoke-msi-helper": "- name: An install without UPDATEHELPER installs",
         "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
+        "smoke-msi-own-server": "- name: Install, update, roll back and remove with",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -2202,6 +2204,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "msi-logs",
         "msi-logs-folder-${{ matrix.part }}",
         "msi-logs-helper",
+        "msi-logs-own-server",
         "msi-logs-updater",
         "msi-logs-upgrade",
     ]

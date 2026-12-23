@@ -626,6 +626,391 @@ verify_agent_tarball() {
     AGENT_RELEASE_VERSION="$RELEASE_VERSION"
 }
 
+# ---------------------------------------------------------------------------
+# A server of your own (--server, --ca-file): an agent that reports to a
+# Fivenines on the customer's own machine. Everything then comes from that
+# server and nothing from fivenines.io nor GitHub. Without --server, and on a
+# host none was ever recorded for, SERVER_URL is empty and none of this runs.
+
+# The address $1 as https://host[:port] (http:// for this machine only), or 1
+# when it is not one. What it accepts is a strict part of what the agent
+# reads in API_URL (parse_address in server_address.py; a test compares the
+# two), so no installer writes an address the agent refuses: a name, an IPv4
+# address, an IPv6 one (in brackets before a port), a port. An international
+# name goes in its xn-- form.
+server_url() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        function fail() { failed = 1; exit 1 }
+        function ipv4(h,    part, n, i) {
+            n = split(h, part, ".")
+            if (n != 4) return 0
+            for (i = 1; i <= 4; i++)
+                if (part[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || part[i] + 0 > 255) return 0
+            return 1
+        }
+        function groups(s,    part, n, i) {
+            if (s == "") return 0
+            n = split(s, part, ":")
+            for (i = 1; i <= n; i++)
+                if (part[i] !~ /^[0-9a-f][0-9a-f]?[0-9a-f]?[0-9a-f]?$/) return 99
+            return n
+        }
+        function ipv6(h,    i) {
+            i = index(h, "::")
+            if (i == 0) return groups(h) == 8
+            return groups(substr(h, 1, i - 1)) + groups(substr(h, i + 2)) <= 7
+        }
+        function name(h,    part, n, i) {
+            if (h == "" || length(h) > 253) return 0
+            n = split(h, part, ".")
+            for (i = 1; i <= n; i++)
+                if (length(part[i]) > 63 || part[i] !~ /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/) return 0
+            return part[n] !~ /^([0-9]+|0x[0-9a-f]*)$/
+        }
+        NR > 1 { fail() }
+        {
+            rest = tolower($0)
+            if (length(rest) > 300) fail()
+            scheme = ""
+            if (index(rest, "https://") == 1) { scheme = "https"; rest = substr(rest, 9) }
+            else if (index(rest, "http://") == 1) { scheme = "http"; rest = substr(rest, 8) }
+            sub(/\/$/, "", rest)
+            port = ""; has_port = 0; six = 0
+            if (substr(rest, 1, 1) == "[") {
+                i = index(rest, "]")
+                if (i == 0) fail()
+                host = substr(rest, 2, i - 2)
+                rest = substr(rest, i + 1)
+                if (rest != "") {
+                    if (substr(rest, 1, 1) != ":") fail()
+                    port = substr(rest, 2); has_port = 1
+                }
+                six = 1
+            } else {
+                host = rest
+                i = index(rest, ":")
+                if (i > 0 && index(substr(rest, i + 1), ":") > 0) six = 1
+                else if (i > 0) { host = substr(rest, 1, i - 1); port = substr(rest, i + 1); has_port = 1 }
+            }
+            loopback = 0
+            if (six) {
+                if (!ipv6(host)) fail()
+                loopback = (host == "::1")
+            } else if (ipv4(host)) loopback = (host ~ /^127\./)
+            else {
+                sub(/\.$/, "", host)
+                if (!name(host)) fail()
+                loopback = (host == "localhost")
+            }
+            if (scheme == "") scheme = (host == "localhost") ? "http" : "https"
+            if (scheme == "http" && !loopback) fail()
+            if (has_port) {
+                if (port !~ /^[0-9][0-9]?[0-9]?[0-9]?[0-9]?$/ || port + 0 < 1 || port + 0 > 65535) fail()
+                port += 0
+            }
+            if (six) host = "[" host "]"
+            if (has_port && port != (scheme == "https" ? 443 : 80)) host = host ":" port
+            answer = scheme "://" host
+        }
+        END { if (failed || answer == "") exit 1; print answer }'
+}
+
+# The certificates of the file $1, alone, as PEM in $2: the installers keep
+# their own copy, which holds nothing else the file may (a private key).
+# Refused when a certificate in it is cut or damaged, never used in part.
+copy_ca_file() {
+    if ! command -v openssl > /dev/null 2>&1; then
+        print_error "--ca-file needs openssl, to read the certificate file: install it and re-run."
+        return 1
+    fi
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+        print_error "The certificate file (--ca-file) is not a file that can be read."
+        return 1
+    fi
+    ccf_raw="${2}.raw"
+    ccf_one="${2}.one"
+    rm -f "$2" "$ccf_raw" "$ccf_one"
+    # One byte past the limit is read at most (the agent's own limit).
+    if ! head -c 4194305 "$1" > "$ccf_raw" || [ "$(wc -c < "$ccf_raw")" -gt 4194304 ]; then
+        print_error "The certificate file (--ca-file) is too large or cannot be read."
+        rm -f "$ccf_raw"
+        return 1
+    fi
+    ccf_ok=1
+    ccf_begin=$(LC_ALL=C grep -c 'BEGIN CERTIFICATE' "$ccf_raw") || true
+    ccf_end=$(LC_ALL=C grep -c 'END CERTIFICATE' "$ccf_raw") || true
+    if [ "$ccf_begin" = "0" ] && [ "$ccf_end" = "0" ]; then
+        openssl x509 -inform DER -in "$ccf_raw" -outform PEM > "$2" 2> /dev/null || ccf_ok=0
+    elif [ "$ccf_begin" != "$ccf_end" ]; then
+        ccf_ok=0
+    else
+        true > "$2" || ccf_ok=0
+        ccf_n=0
+        while [ "$ccf_n" -lt "$ccf_begin" ] && [ "$ccf_ok" = "1" ]; do
+            ccf_n=$((ccf_n + 1))
+            LC_ALL=C awk -v want="$ccf_n" '
+                { sub(/\r$/, "") }
+                /BEGIN CERTIFICATE/ { n++; on = 1 }
+                on && n == want { print }
+                /END CERTIFICATE/ { on = 0 }' "$ccf_raw" > "$ccf_one"
+            openssl x509 -in "$ccf_one" -outform PEM >> "$2" 2> /dev/null || ccf_ok=0
+        done
+    fi
+    rm -f "$ccf_raw" "$ccf_one"
+    if [ "$ccf_ok" != "1" ] || [ ! -s "$2" ]; then
+        rm -f "$2"
+        print_error "The certificate file (--ca-file) is not a certificate, or holds one that is cut or damaged (PEM or DER is expected)."
+        return 1
+    fi
+}
+
+# What the downloads check the server's certificate against with a
+# certificate file ($1): the system's list and that file, in $2. curl
+# replaces the system's list by the file it is given, so it gets both.
+make_server_bundle() {
+    # Not ": >": where that write fails, dash ends the whole script.
+    true > "$2" || return 1
+    for msb_list in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+        /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
+        if [ -f "$msb_list" ] && [ -r "$msb_list" ]; then
+            cat "$msb_list" >> "$2" && echo "" >> "$2" || return 1
+            break
+        fi
+    done
+    cat "$1" >> "$2"
+}
+
+# What the server answers to a GET of $1, on stdout, checked against
+# SERVER_BUNDLE when a certificate file was given. Straight to it: no proxy
+# (the agent uses none), and a redirect is a failure, never the file. One
+# exception: BusyBox's wget (Alpine with neither GNU wget nor curl) follows a
+# redirect wherever it leads and has no option against it; what it brings back
+# is checked against the release's signature all the same. There is no way to
+# ask for less than a checked certificate: BusyBox's wget is used only with
+# its helper that checks one (ssl_client, Alpine's).
+# SERVER_GET_SECONDS, when set, bounds the whole request.
+server_get() {
+    # GNU Wget 1 alone: Wget2 (Fedora's wget) ends a refused redirect with
+    # success and nothing on stdout.
+    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
+        set -- --check-certificate --no-proxy --max-redirect=0 -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --ca-certificate="$SERVER_BUNDLE" "$@"
+        fi
+        set -- wget -nv -T 15 -t 2 "$@"
+    elif command -v curl > /dev/null 2>&1; then
+        # -q first: no ~/.curlrc, which could hold "insecure". -L with no
+        # redirect allowed: without it, curl gives the page of a redirect as
+        # if it were the file, and succeeds.
+        set -- --noproxy '*' "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --cacert "$SERVER_BUNDLE" "$@"
+        fi
+        set -- curl -q -fsS -L --max-redirs 0 --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
+    elif command -v wget > /dev/null 2>&1 && command -v ssl_client > /dev/null 2>&1; then
+        set -- wget -q -T 15 -Y off -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- env SSL_CERT_FILE="$SERVER_BUNDLE" "$@"
+        fi
+    else
+        echo "neither GNU wget (1.x) nor curl is installed here" >&2
+        return 1
+    fi
+    if [ -n "${SERVER_GET_SECONDS:-}" ]; then
+        set -- timeout "$SERVER_GET_SECONDS" "$@"
+    fi
+    "$@"
+}
+
+# The URL $1 of that server into the file $2, saying why when it fails.
+download_from_server() {
+    if server_get "$1" > "$2" 2> "${2}.err"; then
+        rm -f "${2}.err"
+        return 0
+    fi
+    print_warning "$1: $(tail -n 1 "${2}.err" | LC_ALL=C tr -c ' -~\n' '?' | cut -c 1-300)"
+    rm -f "$2" "${2}.err"
+    return 1
+}
+
+# Use the server at SERVER_URL for the whole run, with the certificate file
+# SERVER_CA_SOURCE when there is one: its copy, checked, in the private
+# directory $1 (SERVER_CA_COPY).
+use_server() {
+    if [ -n "${FIVENINES_AGENT_URL:-}" ]; then
+        print_error "FIVENINES_AGENT_URL is set, and this installation takes its releases from ${SERVER_URL} alone: unset it and re-run."
+        return 1
+    fi
+    R2_BASE_URL="${SERVER_URL}/agent/latest"
+    GITHUB_RELEASES_URL=""
+    SERVER_CA_COPY=""
+    SERVER_BUNDLE=""
+    if [ -n "${SERVER_CA_SOURCE:-}" ]; then
+        copy_ca_file "$SERVER_CA_SOURCE" "$1/server_ca.crt" || return 1
+        if ! make_server_bundle "$1/server_ca.crt" "$1/server_bundle.crt"; then
+            print_error "Could not write in $1."
+            return 1
+        fi
+        SERVER_CA_COPY="$1/server_ca.crt"
+        SERVER_BUNDLE="$1/server_bundle.crt"
+    fi
+}
+
+# One request to the server, in place of the pings to fivenines.io's hosts.
+# $1: a private directory.
+check_server() {
+    if server_get "${SERVER_URL}/up" > /dev/null 2> "$1/server_up.err"; then
+        print_success "${SERVER_URL} answers"
+        return 0
+    fi
+    print_error "${SERVER_URL}/up does not answer as a Fivenines server does:"
+    tail -n 3 "$1/server_up.err" | LC_ALL=C tr -c ' -~\n' '?' | sed 's/^/      /'
+    if [ -z "${SERVER_BUNDLE:-}" ]; then
+        print_error "If its certificate comes from an authority of your own, name that authority's file with --ca-file."
+    fi
+    return 1
+}
+
+# The server recorded in the updater's configuration $1, for the runs that
+# get no --server (an update, a move, the updater): sets SERVER_URL and
+# SERVER_CA_SOURCE. 1: none is, this host uses fivenines.io. 2: one is that
+# cannot be used, or nothing tells (the file is there and cannot be read), and
+# the run must stop: never fivenines.io's mirrors in its place. $2: the only account that may have written the file (0 for a system
+# installation), or any for UNRAID's flash drive, which has no owners.
+read_server_record() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 1
+    fi
+    [ -f "$1" ] && [ -r "$1" ] || return 2
+    rsr_rc=0
+    grep -q '^server=' "$1" 2> /dev/null || rsr_rc=$?
+    case "$rsr_rc" in
+        0) ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
+    if [ "$2" != "any" ]; then
+        # stat, not find: some minimal images have no findutils. A link
+        # reads as mode 777.
+        case "$(stat -c '%u %a' "$1" 2> /dev/null)" in
+            "$2 "*[2367]? | "$2 "*[2367]) return 2 ;;
+            "$2 "*) ;;
+            *) return 2 ;;
+        esac
+    fi
+    rsr_url=$(sed -n 's/^server=//p' "$1" | head -n 1)
+    rsr_ca=$(sed -n 's/^ca_file=//p' "$1" | head -n 1)
+    [ -n "$rsr_url" ] && [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
+    case "$rsr_ca" in
+        "") ;;
+        /*) [ -f "$rsr_ca" ] && [ -r "$rsr_ca" ] || return 2 ;;
+        *) return 2 ;;
+    esac
+    SERVER_URL="$rsr_url"
+    SERVER_CA_SOURCE="$rsr_ca"
+}
+
+# Record SERVER_URL, and the certificate file $2 (or none), in the updater's
+# configuration $1, whose other lines are kept. $3: enabled= of a new one.
+# (UNRAID's flash drive has no modes: a chmod may fail there.)
+write_server_record() {
+    wsr_new="${1}.fivenines-new"
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+        print_error "$1 is not a regular file: remove it and re-run."
+        return 1
+    fi
+    rm -f "$wsr_new"
+    if ! {
+        if [ -f "$1" ]; then
+            # awk ends the last line even where the file does not.
+            LC_ALL=C awk '!/^(server|ca_file)=/ { print }' "$1"
+        else
+            printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$3"
+        fi && printf 'server=%s\n' "$SERVER_URL" && { [ -z "$2" ] || printf 'ca_file=%s\n' "$2"; }
+    } > "$wsr_new" || { ! chmod 644 "$wsr_new" 2> /dev/null && [ ! -r "$wsr_new" ]; } \
+        || ! mv -f "$wsr_new" "$1"; then
+        rm -f "$wsr_new"
+        print_error "Could not write $1."
+        return 1
+    fi
+}
+
+# The lines of the .env $1 but the ones that name a server, on stdout. Never
+# grep: it answers 1 both for "nothing left" and for an output it could not
+# open.
+other_settings() {
+    LC_ALL=C awk '
+        NR == 1 { sub(/^\357\273\277/, "") }
+        /^[ \t]*(export[ \t]+)?["\047]?(API_URL|API_CA_FILE)["\047]?([ \t\r=:]|$)/ { next }
+        { print }' "$1"
+}
+
+# The agent's .env that names SERVER_URL and the certificate file $2 (or
+# none), on stdout: its two lines first, where no quote left open further
+# down can hide them, then the other lines of the .env there is ($1). Fails
+# when any of it could not be written: without them, the agent would report
+# to fivenines.io.
+server_env() {
+    printf 'API_URL=%s\n' "$SERVER_URL" || return 1
+    if [ -n "$2" ]; then
+        printf "API_CA_FILE='%s'\n" "$2" || return 1
+    fi
+    if [ -f "$1" ]; then
+        other_settings "$1"
+    fi
+}
+
+# The server of your own the .env on stdin names, as server_url writes it: 1
+# when it names none (no address, or fivenines.io's), "unreadable" when it
+# does in a way not read here. Only told apart from the one that was typed,
+# never used.
+env_server() {
+    es_line=$(LC_ALL=C awk '
+        NR == 1 { sub(/^\357\273\277/, "") }
+        /^[ \t]*(export[ \t]+)?["\047]?API_URL["\047]?([ \t\r=:]|$)/ { line = $0; found = 1 }
+        END { if (found) print line; exit !found }') || return 1
+    es_value=$(printf '%s\n' "$es_line" | sed -e 's/^[^=]*=[[:space:]]*//' -e 's/[[:space:]]*$//' \
+        -e 's/^"\([^"]*\)"$/\1/' -e "s/^'\\([^']*\\)'\$/\\1/")
+    if [ -z "$es_value" ]; then
+        return 1
+    fi
+    es_value=$(server_url "$es_value") || es_value=unreadable
+    case "$es_value" in
+        https://fivenines.io | https://*.fivenines.io) return 1 ;;
+    esac
+    echo "$es_value"
+}
+
+# The server of this run: the one typed, whose recorded certificate file
+# stands when none was typed. An installation recorded for a server of its
+# own is never re-installed towards fivenines.io by leaving --server out.
+# SERVER_RECORD, SERVER_RECORD_OWNER, SERVER_UNINSTALLER: the caller's.
+choose_server() {
+    cs_url="$SERVER_URL"
+    cs_ca="$SERVER_CA_SOURCE"
+    SERVER_URL=""
+    SERVER_CA_SOURCE=""
+    cs_rc=0
+    read_server_record "$SERVER_RECORD" "$SERVER_RECORD_OWNER" || cs_rc=$?
+    if [ -z "$cs_url" ]; then
+        if [ "$cs_rc" -eq 1 ]; then
+            return 0
+        fi
+        cs_was="${SERVER_URL:-a server of your own ($SERVER_RECORD)}"
+        SERVER_URL=""
+        print_error "This installation reports to ${cs_was}, and no --server was given. Nothing was changed."
+        print_error "To install for that server again, add: --server HOST[:PORT] (and --ca-file FILE for an authority of your own)."
+        print_error "To report to fivenines.io instead, first remove this installation with ${SERVER_UNINSTALLER}."
+        exit 1
+    fi
+    if [ -z "$cs_ca" ] && [ "$cs_rc" -eq 0 ] && [ "$SERVER_URL" = "$cs_url" ]; then
+        cs_ca="$SERVER_CA_SOURCE"
+    fi
+    SERVER_URL="$cs_url"
+    SERVER_CA_SOURCE="$cs_ca"
+}
+# End of the shared functions of a server of your own.
+
 # Download one of the release's startup definitions - the systemd unit, the
 # OpenRC init script, the UNRAID boot script - and put it in place ONLY if it
 # verifies against the signed manifest.
@@ -1534,7 +1919,12 @@ warn_unpinned_sudoers_rules() {
         return 0
     fi
     printf '    %s\n' "To narrow ${unpinned_it}, remove ${unpinned_it} and let the installer write the rules the agent needs:"
-    printf '      %s\n' "wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers"
+    if [ -n "${SERVER_URL:-}" ]; then
+        # This host's own server, and no other.
+        printf '      %s\n' "wget ${SERVER_CA_SOURCE:+--ca-certificate=${SERVER_CA_PATH} }-T 3 -q -O fivenines_update.sh ${SERVER_URL}/agent/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers"
+    else
+        printf '      %s\n' "wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenines_update.sh && sudo bash fivenines_update.sh --with-sudoers"
+    fi
     printf '    %s\n' "or replace ${unpinned_it} by hand with the rules of ${readme_rules}."
     return 0
 }
@@ -1607,6 +1997,11 @@ install_updater_files() {
     # updater does not install leaves the active updater as it was
     # (restore_updater_files).
     set -- "fivenines_updater.sh ${iuf_dir}/fivenines_updater.sh 755"
+    # The oldest version the updaters still accept, beside the updater, which
+    # records it at its next run. A release from before it carries none.
+    if [ -f "${iuf_src}/MIN_VERSION" ]; then
+        set -- "$@" "MIN_VERSION ${iuf_dir}/MIN_VERSION 644"
+    fi
     if [ -d /run/systemd/system ]; then
         set -- "$@" "fivenines-agent-updater.service /etc/systemd/system/fivenines-agent-updater.service 644" \
             "fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.path 644" \
@@ -1619,13 +2014,19 @@ install_updater_files() {
     # release keeps it, and so does a manual install of one. The release's
     # version is the tarball's (AGENT_RELEASE_VERSION, known only when it
     # verified against the signed manifest); unknown versions (a pinned
-    # digest, a custom URL, no record) replace it as before.
+    # digest, a custom URL, no record) replace it as before, but for a script
+    # from before MIN_VERSION: it would no longer hold automatic updates to
+    # the oldest version recorded on this host.
     iuf_active=$(active_updater_version)
     IUF_ACTIVE="$iuf_active"
     if [ -f "${iuf_dir}/fivenines_updater.sh" ] && is_release_version "$iuf_active" \
         && is_release_version "${AGENT_RELEASE_VERSION:-}" \
         && release_version_older "$AGENT_RELEASE_VERSION" "$iuf_active"; then
         print_warning "The active updater (${iuf_active}) is newer than this release's (${AGENT_RELEASE_VERSION}): kept."
+        set --
+    elif grep -qF 'min_version=1' "${iuf_dir}/fivenines_updater.sh" 2> /dev/null \
+        && ! grep -qF 'min_version=1' "${iuf_src}/fivenines_updater.sh" 2> /dev/null; then
+        print_warning "This release's updater is from before MIN_VERSION: the active one is kept, with the oldest version it accepts."
         set --
     fi
     iuf_saved="${WORK_DIR}/updater-previous"
@@ -1685,7 +2086,15 @@ install_updater_files() {
     fi
     if [ -n "$iuf_enabled" ]; then
         rm -f "${iuf_conf}.fivenines-new"
-        if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuf_enabled" > "${iuf_conf}.fivenines-new" \
+        # Where releases come from stays as it is (read_server_record): a file
+        # that cannot be read (2) is never replaced by one without it.
+        iuf_server=""
+        if [ -e "$iuf_conf" ] && ! iuf_server=$(grep -E '^(server|ca_file)=' "$iuf_conf" || [ "$?" -eq 1 ]); then
+            print_error "Could not read ${iuf_conf}."
+            restore_updater_files
+            return 1
+        fi
+        if ! { printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuf_enabled" && { [ -z "$iuf_server" ] || printf '%s\n' "$iuf_server"; }; } > "${iuf_conf}.fivenines-new" \
             || ! chown 0:0 "${iuf_conf}.fivenines-new" || ! chmod 644 "${iuf_conf}.fivenines-new" \
             || ! mv -f "${iuf_conf}.fivenines-new" "$iuf_conf"; then
             rm -f "${iuf_conf}.fivenines-new"
@@ -1761,6 +2170,28 @@ active_updater_version() {
         sed -n 's/^version=//p' "$auv_record" 2> /dev/null | head -n 1
     fi
 }
+
+# An install without the updater (install_updater_files' status 2), said when
+# it is older than the oldest version automatic updates accept on this host,
+# as the updater recorded it (root's): root's choice, and that limit stays.
+# The updater says it itself for the tarballs it installs.
+warn_below_min_version() {
+    wbm_record=/var/lib/fivenines-updater/min_version
+    wbm_floor=""
+    if [ -f "$wbm_record" ] && [ ! -L "$wbm_record" ] \
+        && [ "$(stat -c %u "$wbm_record" 2> /dev/null)" = "0" ]; then
+        wbm_floor=$(sed -n 's/^version=//p' "$wbm_record" 2> /dev/null | head -n 1)
+    fi
+    if ! is_release_version "$wbm_floor" || [ "$wbm_floor" = "0.0.0" ]; then
+        return 0
+    fi
+    if ! is_release_version "${AGENT_RELEASE_VERSION:-}"; then
+        print_warning "Automatic updates accept no version older than ${wbm_floor} on this host; this build's version is not known. That limit stays."
+    elif release_version_older "$AGENT_RELEASE_VERSION" "$wbm_floor"; then
+        print_warning "Release ${AGENT_RELEASE_VERSION} is older than ${wbm_floor}, the oldest version automatic updates accept on this host: installed as asked, and that limit stays."
+    fi
+}
+
 # Put the single-binary launcher install_updater_files moved aside back, when
 # the updater installed nothing in its place.
 restore_legacy_launcher() {

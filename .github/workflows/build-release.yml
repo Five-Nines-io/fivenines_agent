@@ -89,8 +89,9 @@ jobs:
 
   # The Python tests, on the system the agent mostly runs on, with the 100%
   # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
-  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
-  # process, on purpose: some tests time threads and signals.
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. The
+  # agent's own tests stay in one process, on purpose: some time threads and
+  # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -766,7 +767,20 @@ jobs:
           persist-credentials: false
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          # Seconds as a rule. When the machine's first server has not sent it in
+          # a minute, the others get one. The install then has them all again,
+          # without a limit: a slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          download() {
+            sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
+          }
+          if ! download; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            download || true
+            sudo mv "$servers.all" "$servers" || true
+          fi
+          sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
         run: |
@@ -790,6 +804,7 @@ jobs:
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/check-glibc-floor.sh \
+            ci/check-min-version.sh \
             ci/requirements/compile.sh \
             fivenines_updater.sh \
             fivenines-agent-updater.openrc \
@@ -797,6 +812,7 @@ jobs:
             ci/fake_agent.sh \
             ci/test-updater.sh \
             ci/test-updater-user.sh \
+            ci/test-own-server.sh \
             ci/test-updater-real.sh \
             ci/openrc-container-init.sh
 
@@ -807,6 +823,28 @@ jobs:
       # drifted copy of those in one installer is a security regression.
       - name: Verify shared functions are in sync
         run: sh ci/build-scripts.sh --check
+
+      # Other programs tell an updater that keeps an oldest accepted version
+      # (#497) from an earlier one by --features: v1.24.12's, the last release
+      # without it, must answer with an error, and this one with its line.
+      # Copies in directories of their own, no start.sh beside them (a system
+      # installation's), run as root as the installed one is.
+      - name: Verify what the updaters answer to --features
+        run: |
+          git fetch --no-tags --depth 1 origin tag v1.24.12
+          old="$(mktemp -d)"; new="$(mktemp -d)"
+          git show v1.24.12:fivenines_updater.sh > "$old/fivenines_updater.sh"
+          cp fivenines_updater.sh "$new/"
+          status=0; said="$(sudo sh "$old/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "v1.24.12: exit $status: $said"
+          case "$status $said" in
+            *min_version*) echo "v1.24.12 names min_version"; exit 1 ;;
+            "1 "*"Unknown option."*) ;;
+            *) echo "expected exit 1 and 'Unknown option.'"; exit 1 ;;
+          esac
+          status=0; said="$(sudo sh "$new/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "this one: exit $status: $said"
+          [ "$status $said" = "0 min_version=1" ] || exit 1
 
       # The copy of a Proxmox VE node's Ceph client settings the system
       # installers write for the agent (fivenines_server#3011): the real
@@ -890,6 +928,8 @@ jobs:
   # as root in a throwaway container per userland (GNU, BusyBox, RHEL):
   # forged and mixed manifests, older releases, hostile requests, a crash at
   # each journal phase, rollbacks. Signed with a key made for the run.
+  # Each half of the sections on its own runner: the "half" lines of the script
+  # say which section runs in which.
   test-updater:
     if: *whole
     runs-on: ubuntu-latest
@@ -897,6 +937,7 @@ jobs:
       fail-fast: false
       matrix:
         image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+        half: [1, 2]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -910,9 +951,10 @@ jobs:
         timeout-minutes: 25
         env:
           IMAGE: ${{ matrix.image }}
+          HALF: ${{ matrix.half }}
         run: |
           docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
-            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent
+            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent "$HALF"
 
   # The updater in user mode with the user installers, as a user without any
   # privilege (the script makes one, then runs itself as that user), per
@@ -942,6 +984,65 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
             "$IMAGE" sh /src/ci/test-updater-user.sh /fake-agent
+
+  # The installers and the updaters with a server of your own (--server), in
+  # containers with no network at all: ci/own_server_lab.py answers for that
+  # server and for the hosted product's names, and logs every request and
+  # lookup. One image per way to download: GNU wget, curl alone, BusyBox,
+  # and Fedora, whose wget is Wget2, where curl is used.
+  test-own-server:
+    if: *whole
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04", "fedora:latest"]
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      # Two commits: a pull request's own commit joins the branch it goes
+      # into, its first parent, to its head.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Build the fake agent and the image
+        run: |
+          gcc -static -O2 -Wall -o "$RUNNER_TEMP/fake-agent" ci/fake-agent.c
+          docker run --name tools -v "$PWD:/src:ro" "$IMAGE" sh /src/ci/test-own-server.sh tools
+          docker commit tools own-server-lab > /dev/null
+          docker rm tools > /dev/null
+
+      - name: Install, update, move and uninstall with a server of your own
+        timeout-minutes: 15
+        run: |
+          docker run --rm --network none --cap-add SYS_PTRACE -v "$PWD:/src:ro" \
+            -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" own-server-lab sh /src/ci/test-own-server.sh server /fake-agent
+
+      # A pull request that says, by this label, that it changes nothing for
+      # a host without --server: the same steps with the scripts of the
+      # branch it goes into and with its own must ask the same requests,
+      # print the same lines, exit the same way and leave the same files.
+      - name: Compare a host without --server with the base branch's
+        if: contains(github.event.pull_request.labels.*.name, 'hosted-installers-unchanged')
+        timeout-minutes: 20
+        run: |
+          mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/did"
+          git archive HEAD^1 | tar -x -C "$RUNNER_TEMP/base"
+          play() {
+            docker run --rm --network none --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$2:/tree:ro" \
+              -v "$RUNNER_TEMP/did:/did" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" own-server-lab \
+              sh /src/ci/test-own-server.sh hosted /fake-agent /tree "/did/$1"
+          }
+          play base "$RUNNER_TEMP/base" > "$RUNNER_TEMP/base.log" 2>&1 & base=$!
+          play new "$PWD" > "$RUNNER_TEMP/new.log" 2>&1 & new=$!
+          failed=0
+          wait "$base" || failed=1
+          wait "$new" || failed=1
+          [ "$failed" -eq 0 ] || { tail -n 60 "$RUNNER_TEMP/base.log" "$RUNNER_TEMP/new.log"; exit 1; }
+          sh ci/test-own-server.sh same "$RUNNER_TEMP/did/base" "$RUNNER_TEMP/did/new"
 
   # Distro regression testing: each binary in every image it supports, several
   # images side by side on a runner. A job per binary, so that none waits for a
@@ -1039,7 +1140,17 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          download timeout 60 || download timeout 60 || download env
+          # The second try leaves out the first server of the machine's list: it
+          # was as slow again (3 minutes lost once). The last one has them all: a
+          # slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          if ! download timeout 60; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            others=0
+            download timeout 60 || others=$?
+            sudo mv "$servers.all" "$servers" || true
+            [ "$others" -eq 0 ] || download env
+          fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 
@@ -1161,7 +1272,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Linux checks' ||
       'Linux checks (no pull request)') || 'Linux checks (tests only)'
       }}
-    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-own-server, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run: the pull request made ready
     # before its tests ended would keep that red beside the whole run's check.
@@ -1204,7 +1315,7 @@ jobs:
 
   # Pre-release for feature and release branches
   pre-release:
-    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater, test-updater-user, test-own-server, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'push' &&
@@ -1445,7 +1556,7 @@ jobs:
     # every installer): a release must not publish scripts that failed them.
     # windows-e2e is the MSI's end-to-end test (above). The updater's own
     # tests too: every tarball carries the root updater the hosts install.
-    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, shellcheck-scripts, test-sudo-mail, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, shellcheck-scripts, test-sudo-mail, windows-e2e, test-updater, test-updater-user, test-own-server, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # RELEASE_SIGNING_KEY and the R2 credentials are secrets of this GitHub
@@ -1487,6 +1598,12 @@ jobs:
             echo "::error::${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main. Tag a commit that has been merged to main."
             exit 1
           fi
+
+      # MIN_VERSION, the oldest version the updaters still accept: one
+      # version, not above this release's, not below what an earlier release
+      # stated (the script reads every earlier tag, hence fetch-depth: 0).
+      - name: Refuse a MIN_VERSION that does not hold
+        run: sh ci/check-min-version.sh "${GITHUB_REF#refs/tags/v}"
 
       # A published version is never rewritten: a re-run of this tag, or a
       # workflow_dispatch on it, stops here rather than replacing assets
@@ -1554,6 +1671,9 @@ jobs:
           # refuse a manifest without it, and a release older than the one
           # installed (an older release's manifest is genuinely signed too).
           printf '%s\n' "${GITHUB_REF#refs/tags/v}" > release/VERSION
+          # The oldest version the updaters still accept, checked above. The
+          # same file is in every tarball's updater/ and in the MSI.
+          cp MIN_VERSION release/
           ls -la release/
 
       - name: Extract version from tag

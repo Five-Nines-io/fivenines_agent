@@ -23,6 +23,7 @@ with a warning, and none of the rest runs.
 """
 
 import codecs
+import getpass
 import io
 import ipaddress
 import os
@@ -464,18 +465,45 @@ def is_yes(value):
     return value.strip().lower() in ("", "1", "true", "on", "yes")
 
 
+def _stop_without_env(path):
+    """End the process: a `.env` this account may not read can name the
+    server the agent reports to, and going on would send the token to
+    fivenines.io."""
+    try:
+        account = getpass.getuser()
+    except Exception:
+        # Python 3.13 raises OSError, earlier ones what they met.
+        account = "unknown"
+    log(
+        f"The agent cannot read {path}: the account it runs as, "
+        f"{log_safe(account)}, has no right to. It stops, because that file can "
+        "name the server it reports to. Give this account the right to read it.",
+        "critical",
+    )
+    raise SystemExit(1)
+
+
 def _read_env_file(path):
-    """The text of `.env` as load_dotenv() reads it, or None."""
-    if not os.path.isfile(path):
-        try:
-            if not stat.S_ISFIFO(os.stat(path).st_mode):
+    """The text of `.env` as load_dotenv() reads it, or None. Ends the process
+    when the account may not read it."""
+    try:
+        if not os.path.isfile(path):
+            try:
+                if not stat.S_ISFIFO(os.stat(path).st_mode):
+                    return None
+            except PermissionError:
+                raise
+            except OSError:
+                if os.path.islink(path):
+                    log(
+                        f"The agent's .env links to a file it cannot see: {path}",
+                        "error",
+                    )
                 return None
-        except OSError:
-            if os.path.islink(path):
-                log(f"The agent's .env links to a file it cannot see: {path}", "error")
-            return None
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except PermissionError:
+        _stop_without_env(path)
 
 
 def _named(text, lines, known):

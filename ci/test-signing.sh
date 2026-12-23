@@ -157,8 +157,10 @@ wget_commands() {
 
 # Prints every command on stdin that breaks the rule, nothing when all hold.
 # Deliberately literal, and closed on anything it does not know:
-#   - the only options are -q, -T N and -O NAME, NAME a bare file name (no
-#     `/`, so neither ./NAME nor a path into /tmp). Anything else is reported:
+#   - the only options are -q, -T N, --ca-certificate=/FILE (it adds an
+#     authority; the certificate is checked all the same) and -O NAME, NAME a
+#     bare file name (no `/`, so neither ./NAME nor a path into /tmp).
+#     Anything else is reported, --no-check-certificate first:
 #     -qO and --output-document for being spelled differently, -c because it
 #     keeps an existing file and exits 0, which is #160 all over again;
 #   - every other word before the first separator is the one URL;
@@ -174,7 +176,7 @@ unpinned_wgets() {
       if ($i == "&&" || $i == "||" || $i == ";" || $i == "|") break
       if ($i == "-O") { out = $(i + 1); i++; continue }
       if ($i == "-T") { i++; continue }
-      if ($i == "-q") continue
+      if ($i == "-q" || $i ~ /^--ca-certificate=\/[^ ]+$/) continue
       if (substr($i, 1, 1) == "-") bad = 1; else urls++
     }
     if (i <= NF && $i == "&&") {
@@ -197,6 +199,10 @@ unpinned_wgets() {
 flagged() { printf '%s\n' "$@" | wget_commands - | unpinned_wgets | wc -l | tr -d ' '; }
 check "the wget lint flags the #160 command (no -O)" \
   "$(flagged 'wget -T 3 -q https://example.invalid/fivenines_setup.sh && sudo bash fivenines_setup.sh TOKEN')" "1"
+check "the wget lint flags a certificate left unchecked" \
+  "$(flagged 'wget -T 3 -q --no-check-certificate -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "1"
+check "the wget lint accepts an authority named by its file" \
+  "$(flagged 'wget -T 3 -q --ca-certificate=/etc/ssl/ca.pem -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "0"
 check "the wget lint flags a download with no -O and nothing after it" \
   "$(flagged 'wget -q https://example.invalid/SHA256SUMS')" "1"
 check "the wget lint sees a wget with no options at all" \
@@ -2689,7 +2695,7 @@ system_uninstall() {
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
        s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
-       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
+       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/etc/fivenines_server_ca.crt|$MOVE/u-ca|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
        s|/etc/fivenines_setup.lock|$MOVE/u-lock|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # MOVE_OPT_ACCEPT: the link taken as linked_dir_target would take one of
@@ -4875,13 +4881,17 @@ for _f in fivenines_updater.sh fivenines-agent-updater.service fivenines-agent-u
   fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
   printf 'new %s\n' "$_f" > "$UPD/src/fivenines-agent-linux-amd64/updater/$_f"
 done
+( cd "$UPD/src" && tar -czf "$UPD/agent-before-min.tar.gz" fivenines-agent-linux-amd64 )
+printf '1.20.0\n' > "$UPD/src/fivenines-agent-linux-amd64/updater/MIN_VERSION"
+printf 'echo "min_version=1"\n' >> "$UPD/src/fivenines-agent-linux-amd64/updater/fivenines_updater.sh"
 ( cd "$UPD/src" && tar -czf "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 )
-sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^active_updater_version()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
+sed -n '/^warn_below_min_version()/,/^}/p;/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^active_updater_version()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
   | sed "s|/usr/local/libexec/fivenines|$UPD/libexec|g;s|/etc/fivenines_updater.conf|$UPD/conf|g
          s|/var/lib/fivenines-updater|$UPD/state|g
          s|/etc/systemd/system|$UPD/units|g;s|/run/systemd/system|$UPD/run-systemd|g" > "$UPD/fns.sh"
 # Runs it in a fresh scratch: $1 the setting (0, 1, keep), $2 what was there
-# (none, or old: an updater, a unit and enabled=1), $3 the launcher (link or
+# (none, or old: an updater, a unit and enabled=1; floor: the same, the
+# updater keeping an oldest accepted version, with its MIN_VERSION), $3 the launcher (link or
 # file, or dir); then $4 restore: the restore helpers run, as an installer
 # does when the updater installed nothing (rolledback: after the updater's
 # rollback left the launcher a link to the moved binary); $5 the active
@@ -4915,11 +4925,21 @@ upd_run() {
       mkdir -p "$UPD/libexec"
       ln -s /dev/null "$UPD/libexec/fivenines_updater.sh"
     fi
-    if [ "$2" = old ]; then
+    if [ "$2" = old ] || [ "$2" = floor ]; then
       mkdir -p "$UPD/libexec"
       printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
+      if [ "$2" = floor ]; then
+        printf 'echo "min_version=1"\n' >> "$UPD/libexec/fivenines_updater.sh"
+        printf '1.19.0\n' > "$UPD/libexec/MIN_VERSION"
+      fi
       printf 'old timer\n' > "$UPD/units/fivenines-agent-updater.timer"
       printf 'enabled=1\n' > "$UPD/conf"
+    fi
+    if [ "$2" = dangling ]; then
+      ln -s "$UPD/nowhere" "$UPD/conf"
+    fi
+    if [ "$2" = server ]; then
+      printf 'enabled=1\nserver=https://mon.example\n' > "$UPD/conf"
     fi
     if [ "$3" = file ]; then
       printf 'single binary\n' > "$UPD/opt/fivenines_agent"
@@ -4934,7 +4954,7 @@ upd_run() {
     # shellcheck source=/dev/null
     . "$UPD/fns.sh"
     rc=0
-    install_updater_files "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 "$1" || rc=$?
+    install_updater_files "${UPD_TARBALL:-$UPD/agent.tar.gz}" fivenines-agent-linux-amd64 "$1" || rc=$?
     if [ "${4:-}" = rolledback ]; then
       ln -s "$UPD/opt/fivenines_agent.legacy" "$UPD/opt/fivenines_agent"
     fi
@@ -4965,6 +4985,10 @@ check "--no-auto-update writes enabled=0 on a new host" \
 check "--no-auto-update turns an enabled host off" \
   "$(upd_run 0 old link)" "0|enabled=0|new fivenines_updater.sh|new fivenines-agent-updater.path|link"
 check "keep leaves an existing setting as it is" "$(upd_run keep old link | cut -d'|' -f2)" "enabled=1"
+check "a configuration that is a dangling link: rc 2, the link left, nothing written" \
+  "$(upd_run 0 dangling link)|$(readlink "$UPD/conf")|$(ls "$UPD/nowhere" 2>/dev/null)" "2||||link|$UPD/nowhere|"
+check "--no-auto-update keeps the server the configuration names" \
+  "$(upd_run 0 server link | cut -d'|' -f1,2)|$(sed -n 's/^server=//p' "$UPD/conf")" "0|enabled=0|https://mon.example"
 check "a new host is on by default" "$(upd_run keep none link | cut -d'|' -f2)" "enabled=1"
 check "a single-binary launcher is moved aside, not removed" \
   "$(upd_run keep none file | cut -d'|' -f5)" "none:single binary"
@@ -4985,6 +5009,70 @@ check "the release compared with the active updater is the tarball's, never a ma
   "$(RELEASE_VERSION=1.30.0 upd_run keep old link "" 1.31.0 "" | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "a newer release replaces the active updater" \
   "$(upd_run keep old link "" 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
+# The oldest version the updaters accept (#497), beside the updater script.
+upd_min() {
+  upd_run "$@" > /dev/null
+  cat "$UPD/libexec/MIN_VERSION" 2>/dev/null || echo none
+}
+check "the release's MIN_VERSION stands beside its updater" "$(upd_min keep none link)" "1.20.0"
+check "a release from before MIN_VERSION installs its updater without one" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep none link | cut -d'|' -f1,3)|$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_min keep none link)" \
+  "0|new fivenines_updater.sh|none"
+check "a release the updater did not install takes its MIN_VERSION back" "$(upd_min keep old link restore)" "none"
+check "an older release than the active updater's leaves no MIN_VERSION of its own" \
+  "$(upd_min keep old link "" 1.31.0 1.30.0)" "none"
+# A pinned digest or a custom URL: the release's version is not known, and its
+# updater replaces the active one, unless it is from before MIN_VERSION and
+# the active one is not.
+check "a release of unknown version from before MIN_VERSION leaves the active updater that keeps one" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep floor link "" 1.31.0 "")|$(cat "$UPD/libexec/MIN_VERSION")|$(head -n 1 "$UPD/units/fivenines-agent-updater.timer")" \
+  "0|enabled=1|old updater||link|1.19.0|old timer"
+check "... and one that keeps it too replaces it" \
+  "$(upd_run keep floor link "" 1.31.0 "" | cut -d'|' -f3)|$(cat "$UPD/libexec/MIN_VERSION")" "new fivenines_updater.sh|1.20.0"
+check "... as one from before it replaces an updater from before it" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep old link "" 1.31.0 "" | cut -d'|' -f3)" "new fivenines_updater.sh"
+check "the installers know this repository's updater as one that keeps the oldest accepted version" \
+  "$(grep -cF 'min_version=1' "$ROOT/fivenines_updater.sh" | sed 's/^[1-9][0-9]*$/yes/')" "yes"
+# warn_below_min_version: $1 the recorded file's content (none: no file, link:
+# a link to one), $2 the release's version. Prints its status and what it said.
+wbm_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { echo "$1"; }
+    # shellcheck disable=SC2317,SC2329
+    stat() { echo "${WBM_OWNER:-0}"; }
+    rm -rf "${UPD:?}/state"
+    mkdir -p "$UPD/state"
+    case "$1" in
+      none) ;;
+      link)
+        printf 'version=1.30.0\n' > "$UPD/state/elsewhere"
+        ln -s "$UPD/state/elsewhere" "$UPD/state/min_version"
+        ;;
+      *) printf '%s\n' "$1" > "$UPD/state/min_version" ;;
+    esac
+    AGENT_RELEASE_VERSION="$2"
+    # shellcheck source=/dev/null
+    . "$UPD/fns.sh"
+    rc=0
+    said=$(warn_below_min_version) || rc=$?
+    case "$said" in
+      "") said=nothing ;;
+      *"version is not known. That limit stays.") said=unknown ;;
+      "Release $2 is older than 1.30.0, "*"that limit stays.") said=older ;;
+    esac
+    printf '%s|%s' "$rc" "$said"
+  )
+}
+check "a release below the recorded oldest version is said, and installed" "$(wbm_run version=1.30.0 1.29.9)" "0|older"
+check "the versions compare as numbers" "$(wbm_run version=1.30.0 1.4.0)" "0|older"
+check "one at it is not" "$(wbm_run version=1.30.0 1.30.0)" "0|nothing"
+check "a build whose version is not known is said as such" "$(wbm_run version=1.30.0 "")" "0|unknown"
+check "0.0.0 and no record say nothing" "$(wbm_run version=0.0.0 "")$(wbm_run none 1.0.0)$(wbm_run version=junk 1.0.0)" "0|nothing0|nothing0|nothing"
+check "a record that is a link, or not root's, is not read" "$(wbm_run link 1.0.0)$(WBM_OWNER=1000 wbm_run version=1.30.0 1.0.0)" "0|nothing0|nothing"
+check "each installer says it before it unpacks a release the updater does not install" \
+  "$(in_order "$ROOT/fivenines_setup.sh" '      warn_below_min_version' '      print_warning "Extracting agent')|$(in_order "$ROOT/fivenines_update.sh" 'exec sh /usr/local/libexec/fivenines/fivenines_updater.sh' 'warn_below_min_version' 'print_warning "Extracting agent')" \
+  "yes|yes"
 check "a directory at the launcher's name: installed without the updater, the directory left" \
   "$(upd_run keep none dir | cut -d'|' -f1,3,4,5)" "2|||dir"
 check "--no-auto-update still turns the installed updater off when the release installs without it" \
@@ -5103,6 +5191,12 @@ check "a tarball without the updater: rc 2, nothing but the veto written" \
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "a veto that is a link: rc 2, the link left" \
   "$(iuu_run 'ln -s /dev/null "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(readlink "$IUU/inst/updater.conf")" "2||||/dev/null"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a veto that is a dangling link: rc 2, the link left, nothing written" \
+  "$(iuu_run 'ln -s "$IUU/nowhere" "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(readlink "$IUU/inst/updater.conf")|$(ls "$IUU/nowhere" 2>/dev/null)" "2||||$IUU/nowhere|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "--no-auto-update keeps the server the veto's file names" \
+  "$(iuu_run 'printf "enabled=1\nserver=https://mon.example\n" > "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(sed -n 's/^server=//p' "$IUU/inst/updater.conf")" "0|0|# the release updater||https://mon.example"
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "a directory at current: rc 2, nothing installed" \
   "$(iuu_run 'mkdir "$INSTALL_DIR/current"' "$IUU/with.tar.gz" 1)" "2|1||"

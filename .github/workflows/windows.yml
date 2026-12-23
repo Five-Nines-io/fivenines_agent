@@ -412,7 +412,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content windows/installer/CreateServiceAccount.ps1 -Raw
-          foreach ($fn in 'Initialize-AgentDirectoryType', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory', 'Write-AgentToken') {
+          foreach ($fn in 'Initialize-AgentDirectoryType', 'Format-AgentDirectoryRefusal', 'Grant-AgentDirectory', 'Write-AgentToken', 'Get-OtherSettings', 'Update-KeptEnv') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in CreateServiceAccount.ps1" }
             Invoke-Expression $m.Value
@@ -514,7 +514,7 @@ jobs:
           Assert-VictimsUntouched
           $skipped = $o.FilesSkipped -join "; "
           Write-Host "Skipped: $skipped"
-          foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)")) {
+          foreach ($want in @("planted-hard (2 names: a hard link)", "planted-symlink (a link)", "protected.txt (permissions of its own)")) {
             if ($o.FilesSkipped -notcontains $want) { throw "not reported as skipped: $want ($skipped)" }
           }
           $firstSds = @{}
@@ -605,6 +605,68 @@ jobs:
           if ($o.Refusal) { throw "a .env in a protected directory was refused: $($o.Refusal)" }
           if (($o.FilesTakenBack -join "; ") -ne ".env (S-1-5-20)" -or (Get-Sd $protectedEnv) -notmatch "^O:BA") { throw "the .env was not taken back: $($o.FilesTakenBack -join '; ') $(Get-Sd $protectedEnv)" }
           Write-Host "A .env of another owner in a protected directory is taken back."
+
+          # Value: protects=a .env the installer wrote for an account since deleted or replaced is written again for the service's, same bytes, so the agent starts on it, while one an administrator protected is left and said, and every protected file left is named; fails_when=the shape test lets another protected .env through (rights an administrator chose are lost) or misses the installer's own (the agent ends at each start); why_new=the file is owned by Administrators, so no case above takes it back; seam=LOCAL SERVICE stands for the account, and an identifier nobody has for the deleted one
+          $keptDir = Join-Path $root "kept-env"
+          Get-Outcome $keptDir $root | Out-Null
+          $keptEnv = Join-Path $keptDir ".env"
+          $gone = "S-1-5-21-1111111111-2222222222-3333333333-1009"
+          $keptBytes = [System.Text.Encoding]::ASCII.GetBytes("LOG_LEVEL=info`nA=b`r`n")
+          function Get-KeptSaid { return @(Update-KeptEnv -Directory $keptDir -Root $root -Sid $sid -AccountName "the-account" 6>&1 | ForEach-Object { "$_" }) -join "`n" }
+          function Assert-KeptBytes {
+            if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($keptEnv)) -cne [Convert]::ToBase64String($keptBytes)) { throw "the .env does not hold what it held" }
+          }
+          if (Get-KeptSaid) { throw "something was said of a .env that does not exist" }
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $o = Get-Outcome $keptDir $root
+          if ($o.FilesSkipped -notcontains ".env (permissions of its own)") { throw "the protected .env was left without being named: $($o.FilesSkipped -join '; ')" }
+          if ((Get-Sd $keptEnv) -notmatch ";;;$gone\)") { throw "the test's .env does not name the other account: $(Get-Sd $keptEnv)" }
+          $said = Get-KeptSaid
+          if ($said -notmatch "written again for 'the-account'" -or $said -match "Warning|API_URL") { throw "said: $said" }
+          Assert-KeptBytes
+          $keptSd = Get-Sd $keptEnv
+          $who = @((Get-Acl -LiteralPath $keptEnv).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+          if ($keptSd -notmatch "^O:BA" -or -not (Get-Acl -LiteralPath $keptEnv).AreAccessRulesProtected -or ($who -join ",") -ne "S-1-5-18,S-1-5-19,S-1-5-32-544") { throw "written again with the wrong rights: $keptSd" }
+          if (Get-KeptSaid) { throw "a second run said something" }
+          if ((Get-Sd $keptEnv) -ne $keptSd) { throw "a second run changed the .env" }
+          foreach ($rights in @(
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;$gone)",
+              "D:P(A;;FA;;;BA)(A;;FA;;;$gone)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)",
+              "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$gone)(A;;FA;;;BU)",
+              "D:P(D;;FA;;;BG)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$gone)")) {
+            Remove-Item -LiteralPath $keptEnv -Force
+            [System.IO.File]::WriteAllBytes($keptEnv, $keptBytes)
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $acl.SetSecurityDescriptorSddlForm($rights, [System.Security.AccessControl.AccessControlSections]::Access)
+            [System.IO.File]::SetAccessControl($keptEnv, $acl)
+            $keptSd = Get-Sd $keptEnv
+            $said = Get-KeptSaid
+            if ($said -notmatch "Warning: the .env in .* do not name 'the-account'") { throw "$keptSd, said: $said" }
+            if ((Get-Sd $keptEnv) -ne $keptSd) { throw "the rights an administrator chose were changed: $keptSd, then $(Get-Sd $keptEnv)" }
+            Assert-KeptBytes
+          }
+          Remove-Item -LiteralPath $keptEnv -Force
+          $keptBytes = [System.Text.Encoding]::ASCII.GetBytes("LOG_LEVEL=info`nAPI_URL=https://monitor.example.test`n")
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $said = Get-KeptSaid
+          if ($said -notmatch "written again" -or $said -notmatch "sets API_URL: the agent reports to the server it names" -or $said -match "monitor") { throw "said: $said" }
+          Assert-KeptBytes
+          # One that cannot be replaced: the install must fail, or it would
+          # leave an agent that ends at each start.
+          [FiveninesAgentDirectory]::WriteNamed($keptDir, $root, $gone, ".env", $keptBytes)
+          $held = New-Object System.IO.FileStream($keptEnv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+          $raised = $null
+          try { Get-KeptSaid | Out-Null } catch { $raised = $_.Exception.Message } finally { $held.Dispose() }
+          if ($raised -notmatch "could not be written again for 'the-account'") { throw "a .env that could not be replaced did not fail: $raised" }
+          Assert-KeptBytes
+          Remove-Item -LiteralPath $keptEnv -Force
+          New-Link "/H" $keptEnv $victimFile
+          Get-KeptSaid | Out-Null
+          Assert-VictimsUntouched
+          Remove-Item -LiteralPath $keptEnv -Force
+          Write-Host "A .env written for another account is written again for this one; any other is left."
 
           # Value: protects=a directory an administrator created by hand (owned by a direct member of Administrators, not the group) is accepted; fails_when=the Administrators membership check breaks (the group looked up by an English name, a wrong offset in the member list) and such a directory is refused; why_new=an elevated runner token makes the group the owner, so no other test reaches that branch; seam=none; no_claim=nested group membership
           $admin = "fn-ci-admin"
@@ -1389,6 +1451,7 @@ jobs:
             @('Get-ManifestDigest', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Save-ReleaseFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Confirm-ReleaseMsi', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Write-MinVersionWarning', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-PreflightVerdict', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Invoke-AccountPreflight', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('New-PrivateWorkDirectory', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1409,6 +1472,14 @@ jobs:
             @('Initialize-MsiexecAppData', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-MsiProperty', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-ReleaseSigningKey', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
+            @('ConvertTo-ServerUrl', 'fivenines_setup.ps1', 'windows/installer/CreateServiceAccount.ps1'),
+            @('Get-OtherSettings', 'fivenines_uninstall.ps1', 'windows/installer/CreateServiceAccount.ps1'),
+            @('Get-RecordedServer', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-RecordedServer', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
+            @('Save-ServerFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('ConvertTo-ServerUrl', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-DotEnvSetting', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-AddressRefusal', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Test-ReleaseManifestSignature', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Get-ManifestDigest', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
@@ -1750,6 +1821,27 @@ jobs:
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ci\test-windows-updater.ps1
           if ($LASTEXITCODE -ne 0) { throw "the updater tests failed (exit $LASTEXITCODE)" }
           if (-not (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP "updater-tests-done"))) { throw "the updater tests ended before their last check" }
+
+      # Other programs tell an updater that keeps an oldest accepted version
+      # (#497) from an earlier one by -Features (this one's answer is checked
+      # by the tests above): v1.24.12's, the last release without it, must
+      # answer with an error.
+      - name: v1.24.12's updater answers -Features with an error
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          git fetch --no-tags --depth 1 origin tag v1.24.12
+          if ($LASTEXITCODE -ne 0) { throw "fetching v1.24.12 failed" }
+          $dir = Join-Path $env:RUNNER_TEMP "updater-v1.24.12"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $old = Join-Path $dir "fivenines_updater.ps1"
+          cmd /c "git show v1.24.12:fivenines_updater.ps1 > `"$old`""
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $old).Length -lt 10000) { throw "v1.24.12's updater was not read" }
+          $said = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $old -Features 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          Write-Host "exit ${code}: $said"
+          if ($code -eq 0 -or $said -match "min_version") { throw "v1.24.12's updater did not answer with an error" }
+          exit 0
 
       - name: Upload Windows coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -3623,8 +3715,12 @@ jobs:
       # server's request, back to A (a committed release's kept MSI), then
       # B again with the API refusing its sends (rolled back to A, then
       # held), then C, whose agent ends before its first tick (rolled back
-      # to A after three ends, not at the end of the window), served by a local HTTPS mirror signed with the throwaway key
-      # the test packages embed.
+      # to A after three ends, not at the end of the window), served by a
+      # local HTTPS mirror signed with the throwaway key the test packages
+      # embed. C states B as the oldest version the updaters accept
+      # (MIN_VERSION, #497): the rollback goes below it, A keeps running, and
+      # once B is installed again a request for A is refused. Under the veto,
+      # the daily read of the latest release's MIN_VERSION, turned on.
       - name: The updater installs, switches back and rolls back through its task
         shell: powershell
         timeout-minutes: 45
@@ -3661,15 +3757,23 @@ jobs:
 
           # The mirror: v<A>/, v<B>/ and v<C>/, each one signed manifest.
           $mirror = Join-Path $env:RUNNER_TEMP "updater-mirror"
-          foreach ($release in @(@($va, $msiA), @($vb, $msiB), @($vc, $msiC))) {
+          # A and C state a MIN_VERSION, B none (a release from before it).
+          foreach ($release in @(@($va, $msiA, "0.0.0"), @($vb, $msiB, ""), @($vc, $msiC, $vb))) {
             $dir = Join-Path $mirror ("releases\v{0}" -f $release[0])
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Copy-Item -LiteralPath $release[1] -Destination (Join-Path $dir "fivenines-agent-windows-amd64.msi")
             [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$($release[0])`n", [System.Text.Encoding]::ASCII)
             $sums = "{0}  fivenines-agent-windows-amd64.msi`n{1}  VERSION`n" -f (Get-Sha256 (Join-Path $dir "fivenines-agent-windows-amd64.msi")), (Get-Sha256 (Join-Path $dir "VERSION"))
+            if ($release[2]) {
+              [System.IO.File]::WriteAllText((Join-Path $dir "MIN_VERSION"), "$($release[2])`n", [System.Text.Encoding]::ASCII)
+              $sums += "{0}  MIN_VERSION`n" -f (Get-Sha256 (Join-Path $dir "MIN_VERSION"))
+            }
             [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums, [System.Text.Encoding]::ASCII)
             Invoke-OpenSsl dgst -sha256 -sign "updater-e2e\release.key" -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
           }
+          $latest = Join-Path $mirror "releases\latest"
+          New-Item -ItemType Directory -Path $latest -Force | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $latest "VERSION"), "$va`n", [System.Text.Encoding]::ASCII)
           $tlsKey = Join-Path $env:RUNNER_TEMP "mirror-tls.key"
           $tlsCrt = Join-Path $env:RUNNER_TEMP "mirror-tls.crt"
           Invoke-OpenSsl req -x509 -newkey rsa:2048 -nodes -keyout $tlsKey -out $tlsCrt -days 2 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1"
@@ -3767,6 +3871,28 @@ jobs:
             $got = "{0} {1} {2}" -f (Get-StatusValue "last_version"), (Get-StatusValue "last_result"), (Get-StatusValue "last_reason")
             if ($got -ne "$Version $Result $Reason") { throw "status: $got, expected $Version $Result $Reason" }
           }
+          # The recorded oldest version, as other programs read it.
+          $contract = (Get-Content tests/fixtures/min_version_contract.json -Raw | ConvertFrom-Json)
+          function Assert-MinVersion($Version) {
+            $path = [Environment]::ExpandEnvironmentVariables($contract.windows.path)
+            $text = [System.IO.File]::ReadAllText($path)
+            if ($text -cne "version=$Version`n") { throw "min_version holds '$text', expected $Version" }
+            $sidType = [System.Security.Principal.SecurityIdentifier]
+            $acl = Get-Acl -LiteralPath $path
+            $granted = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique) -join ","
+            Write-Host "min_version: $Version, owner $($acl.GetOwner($sidType).Value), open to $granted"
+            if ($acl.GetOwner($sidType).Value -notin $contract.windows.sids) { throw "min_version's owner is outside the contract" }
+            if ($granted -ne ((@($contract.windows.sids) | Sort-Object) -join ",")) { throw "min_version is open to $granted" }
+            if ((Get-StatusValue "min_version") -ne $Version) { throw "the status says min_version=$(Get-StatusValue 'min_version')" }
+          }
+          function Wait-ReportedMinVersion($Version) {
+            $deadline = (Get-Date).AddMinutes(4)
+            while ((Get-Date) -lt $deadline) {
+              if (@(Get-Requests | Where-Object { $_.agent_update -and $_.agent_update.min_version -eq $Version }).Count -gt 0) { return }
+              Start-Sleep -Seconds 3
+            }
+            throw "the agent did not report min_version $Version"
+          }
 
           try {
             # A, with AUTOUPDATE=0.
@@ -3782,6 +3908,13 @@ jobs:
             Restart-Service -Name $service
             Wait-Metrics $va $since
             $script:sid = Get-AccountSid
+            $minFile = Join-Path (Split-Path -Parent $installed) "MIN_VERSION"
+            $repoMin = [System.IO.File]::ReadAllText((Resolve-Path "MIN_VERSION").Path).Trim()
+            if ([System.IO.File]::ReadAllText($minFile).Trim() -ne $repoMin) { throw "the MSI's MIN_VERSION is not the repository's" }
+            $features = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -Features)
+            if ($LASTEXITCODE -ne 0 -or ($features -join "|") -cne $contract.feature_line) { throw "-Features: exit $LASTEXITCODE, $($features -join '|')" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -MinVersionRefresh on
+            if ($LASTEXITCODE -ne 0) { throw "-MinVersionRefresh on failed" }
 
             # The veto: the request is left alone.
             Set-Control @{ agent_update = @{ version = $vb; retry = "e2e-1" } }
@@ -3789,6 +3922,10 @@ jobs:
             Invoke-UpdaterTask "vetoed"
             Assert-Installed $va
             if ((Get-StatusValue "enabled") -ne "0") { throw "the status does not say disabled" }
+            Assert-MinVersion $repoMin
+            if (-not (Test-Path -LiteralPath (Join-Path $stateDir "min_version_checked"))) { throw "the latest release's MIN_VERSION was not read under the veto" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -MinVersionRefresh off
+            if ($LASTEXITCODE -ne 0) { throw "-MinVersionRefresh off failed" }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -Enable
             if ($LASTEXITCODE -ne 0) { throw "-Enable failed" }
 
@@ -3843,11 +3980,39 @@ jobs:
             $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
             Wait-Metrics $va $since
 
+            # C's manifest stated B: recorded, A running below it.
+            Assert-MinVersion $vb
+            if ((Get-StatusValue "on_disk") -ne $vb) { throw "on_disk: $(Get-StatusValue 'on_disk'), expected $vb alone" }
+            Wait-ReportedMinVersion $vb
+
+            # B again, at that version, by an administrator (it was rolled
+            # back above: a request would wait for a new nonce's hour). One
+            # run at a time: the task's own may hold the lock.
+            Set-Control @{ agent_update = @{ version = $va; retry = "e2e-5" } }
+            for ($i = 0; $i -lt 5 -and @(Get-Products)[0].DisplayVersion -ne $vb; $i++) {
+              if ($i -gt 0) { Start-Sleep -Seconds 60 }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $vb
+              if ($LASTEXITCODE -ne 0) { throw "-UpdateNow -Version $vb exited $LASTEXITCODE" }
+            }
+            Assert-Installed $vb
+
+            # Then A, committed here and its MSI kept: refused, by the
+            # server's request and by an administrator's.
+            Wait-Request $va
+            Invoke-UpdaterTask "B to A, older than the oldest accepted version"
+            Assert-Installed $vb
+            Assert-Last $va "refused" "below_min_version"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $va
+            Assert-Installed $vb
+            Assert-Last $va "refused" "below_min_version"
+            Assert-MinVersion $vb
+
             # A full uninstall takes the task, the state and the veto.
-            $code = (Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn /l*v `"$logs\uninstall-a.log`"" -Wait -PassThru).ExitCode
+            $code = (Start-Process msiexec -ArgumentList "/x `"$msiB`" /qn /l*v `"$logs\uninstall-b.log`"" -Wait -PassThru).ExitCode
             if ($code -ne 0) { throw "uninstalling failed: $code" }
             if (Get-ScheduledTask -TaskPath $taskPath -TaskName $taskName -ErrorAction SilentlyContinue) { throw "the uninstall left the task" }
             if (Test-Path -LiteralPath $stateDir) { throw "the uninstall left $stateDir" }
+            if (Test-Path -LiteralPath $minFile) { throw "the uninstall left $minFile" }
             if ($null -ne (Get-ItemProperty "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name AutoUpdate -ErrorAction SilentlyContinue)) { throw "the uninstall left the AutoUpdate value" }
             Write-Host "The updater installed, switched back and rolled back through its task."
           } finally {
@@ -3855,7 +4020,9 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $state "requests.jsonl") -Destination $logs -ErrorAction SilentlyContinue
             foreach ($p in @($mock, $mirrorProcess)) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
             Remove-Item -LiteralPath ("Cert:\LocalMachine\Root\" + $trusted.Thumbprint) -ErrorAction SilentlyContinue
-            if (@(Get-Products).Count -gt 0) { Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }
+            foreach ($msi in @($msiA, $msiB)) {
+              if (@(Get-Products).Count -gt 0) { Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }
+            }
           }
 
       - name: Cleanup service account
@@ -4514,6 +4681,57 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The bootstraps, the MSI and the updater with a server of your own
+  # (fivenines_setup.ps1 -Server), against ci/own_server_lab.py, which
+  # answers for that server and for the hosted product's names and logs
+  # every request (ci/windows-own-server.ps1).
+  smoke-msi-own-server:
+    name: E2E smoke (a server of your own)
+    needs: build-msi
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the updater E2E packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-updater-e2e
+          path: updater-e2e
+
+      # As in the smoke-msi job: nothing may look a group up by its English
+      # name.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-LocalGroup -SID "S-1-5-32-558" -NewName "Leistungsueberwachungsbenutzer"
+          Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
+          Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
+
+      - name: Setup Python (the server and the mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # Value: protects=a host installed with -Server: its token, its requests and its releases go to that server alone, by its address in .env before the first start, the updater's record and every update, rollback and retry, behind a certificate the machine itself trusts; fails_when=a script, the MSI or the updater asks anybody else, follows a redirect or a proxy, accepts a certificate only the administrator's own store trusts or refuses one without a revocation list, loses the address or another setting of .env, or an MSI without SERVER writes either; why_new=only Windows answers for its certificate stores, its proxy and msiexec, and no other job has a second server; seam=the packages' throwaway release key; no_claim=a network without IPv6 loopback
+      - name: Install, update, roll back and remove with a server of your own
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-own-server.ps1 -Packages updater-e2e -Logs own-server-logs
+          exit $LASTEXITCODE
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-own-server
+          path: own-server-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Whether the domain controllers run: on request, else when what their E2E
   # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
   # the service it installs), the bootstrap scripts, the DC harness or this
@@ -4692,7 +4910,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Windows checks' ||
       'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
-    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, installer-changed, smoke-msi-domain-controller]
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run, which a newer push or
     # somebody's hand ended: nobody reads a red there.

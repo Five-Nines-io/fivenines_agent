@@ -7,6 +7,7 @@ it with the built binary).
 """
 
 import datetime
+import errno
 import http.server
 import ipaddress
 import os
@@ -15,6 +16,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import traceback
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -298,20 +300,27 @@ def tls_server(authority):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             hosts.append(self.headers["Host"])
+            # An unread body can reset the connection when it closes, and the
+            # client then loses the answer (#528: suspected, not proved).
+            self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(204)
             self.end_headers()
 
-        def log_message(self, *args):
+        def log_request(self, *args):
             pass
 
     class Server(http.server.HTTPServer):
-        def handle_error(self, *args):
-            pass  # a client that refuses the certificate
-
         def get_request(self):
             sock, address = super().get_request()
             sock.settimeout(5)
-            return context.wrap_socket(sock, server_side=True), address
+            try:
+                return context.wrap_socket(sock, server_side=True), address
+            except OSError:
+                # socketserver drops it without a word. A client that refuses
+                # the certificate is expected; pytest shows this only when the
+                # test fails.
+                traceback.print_exc()
+                raise
 
     server = Server(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1103,6 +1112,41 @@ def test_an_env_file_that_is_a_pipe_or_a_dead_link(own_environ, capsys, tmp_path
     link.symlink_to(tmp_path / "gone")
     load_env_file(link)
     assert "[ERROR]" in capsys.readouterr().out
+
+
+# Value: protects=an agent that may not read its .env stops and says which file and which account, so a host of a customer's own server never reports to fivenines.io instead; fails_when=the unreadable file (or a link or directory the account cannot look through) is taken for an absent one, the line loses the path or the account, or the exit code reads as a clean stop; why_new=only an unreadable .env's traceback was known, and a link to one went on; seam=os.stat/open refuse as Windows and POSIX do for a missing right, since CI can run as root; no_claim=the rights themselves
+@pytest.mark.parametrize("refused", ["open", "stat"])
+@pytest.mark.parametrize("known", [True, False])
+def test_an_env_file_the_account_may_not_read_stops_the_agent(
+    own_environ, monkeypatch, capsys, tmp_path, refused, known
+):
+    path = tmp_path / ".env"
+    path.write_text("API_URL=mon.corp\n")
+
+    def refuse(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    def user():
+        if known:
+            return "fivenines-agent"
+        raise OSError("no username set in the environment")
+
+    with monkeypatch.context() as patched:
+        if refused == "open":
+            patched.setattr(server_address, "open", refuse, raising=False)
+        else:
+            # os.path.isfile() reads a refused stat as "no such file".
+            patched.setattr(server_address.os.path, "isfile", lambda p: False)
+            patched.setattr(server_address.os, "stat", refuse)
+        patched.setattr(server_address.getpass, "getuser", user)
+        with pytest.raises(SystemExit) as stopped:
+            load_env_file(str(path))
+    assert stopped.value.code == 1
+    out = capsys.readouterr().out
+    assert out.startswith("[CRITICAL]") and out.count("\n") == 1
+    assert str(path) in out
+    assert ("fivenines-agent" if known else "unknown") in out
+    assert "API_URL" not in os.environ
 
 
 @pytest.mark.parametrize(

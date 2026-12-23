@@ -212,7 +212,8 @@ user's own `stop.sh` runs during the move, and is stopped after a minute).
 Only the user's own processes that run the installation's agent binary count
 as their agent. A `.env` is not carried
 into the system installation, whose agent runs with more access than the user
-has (an `API_URL` there would send it to another server): it stays where it
+has (an `API_URL` there would send it to another server; for a server of your
+own, root names it with [`--server`](#reporting-to-your-own-fivenines-server)): it stays where it
 is, and the script says so. If the move fails, or is interrupted, the script
 takes back what it created of the system installation (the service, the
 `fivenines` account, its directories, the sudoers rules it wrote) and restarts
@@ -240,7 +241,9 @@ write to, then by you into your private work directory, never through sudo's
 output, which
 sudo's I/O log (`Defaults log_output`) would keep. Its `.env` is copied as
 `.env.system`, which the agent does not read: `/etc/fivenines_agent` belongs to
-the `fivenines` account, so review it, and rename it to `.env` if you need it.
+the `fivenines` account, so review it, and rename it to `.env` if you need it
+(with a [server of your own](#reporting-to-your-own-fivenines-server) there is a
+`.env` already: copy the lines you need to its end instead).
 If the system agent's token is still there afterwards, or the move is
 interrupted before the uninstaller removed it, the move is undone and the
 system agent put back as it was: started again if it ran, enabled again if it
@@ -724,8 +727,103 @@ For Synology NAS devices running DSM 7 and higher, the agent is distributed as a
 
 ### Reporting to your own Fivenines server
 
-An agent reports to fivenines.io unless `API_URL` names another server, for a
-Fivenines installed on your own machine. Two lines of the agent's `.env`
+For a Fivenines installed on your own machine, name it when you install the
+agent: `--server HOST[:PORT]`. Everything then comes from that server alone:
+the agent reports to it from its first start, and its installer, its updates,
+the updater's downloads and a rollback's never ask fivenines.io nor GitHub for
+anything, nor go through a proxy or a redirect. What it serves is checked
+against the same release signature as ever, by the key in the scripts. (One
+exception: BusyBox's `wget`, on Alpine, follows a redirect and has no option
+against it. Leave none in front of `/agent/` and `/up`; a file it brings from
+elsewhere still has to carry our signature.)
+
+```bash
+# As root, a system installation (Linux, Alpine, UNRAID)
+wget -T 3 -q -O fivenines_setup.sh https://monitoring.example.internal/agent/latest/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN --server monitoring.example.internal
+# As a user, without sudo
+wget -T 3 -q -O fivenines_setup_user.sh https://monitoring.example.internal/agent/latest/fivenines_setup_user.sh && sh fivenines_setup_user.sh TOKEN --server monitoring.example.internal
+```
+
+```powershell
+# Windows, from an elevated PowerShell session
+iwr -UseBasicParsing https://monitoring.example.internal/agent/latest/fivenines_setup.ps1 -OutFile $env:TEMP\fivenines_setup.ps1
+& $env:TEMP\fivenines_setup.ps1 -Token TOKEN -Server monitoring.example.internal
+```
+
+When its certificate comes from an authority of your own that the machine does
+not know:
+
+- **Linux:** name the authority's file (PEM or DER) to both the download and
+  the installer:
+
+  ```bash
+  wget -T 3 -q --ca-certificate=/etc/ssl/ca.pem -O fivenines_setup.sh https://monitoring.example.internal/agent/latest/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN --server monitoring.example.internal --ca-file /etc/ssl/ca.pem
+  ```
+
+  The installer keeps a copy, `/etc/fivenines_server_ca.crt` (in the agent's
+  config directory for a user-level installation). To replace it, install
+  again with the new file. BusyBox's `wget` (Alpine) has no
+  `--ca-certificate`: add the authority to the system's list first
+  (`update-ca-certificates`), and leave `--ca-file` out.
+- **Windows:** add the authority to the **machine's** trusted root certificates
+  first, from an elevated session: `Import-Certificate -FilePath ca.crt
+  -CertStoreLocation Cert:\LocalMachine\Root`. PowerShell, the updater and the
+  agent all read it there; one that only your own account trusts is refused.
+  There is no `-CaFile`.
+
+Before anything changes, the installer asks that server once for `/up`; a
+server that does not answer, or whose certificate the machine does not trust,
+stops it. The certificate is always checked: no option turns that off.
+
+Your server publishes each release as we do: every file its `SHA256SUMS` lists,
+under `/agent/v<version>/`, the newest one under `/agent/latest/` too. That
+includes `MIN_VERSION`, the [oldest version the updaters
+accept](#automatic-updates-linux-system-installation): an update to a release
+that lists it and does not serve it fails, and is tried again later.
+The updater's daily read of that file, when it is turned on, asks your server
+alone too; while the newest release there is older than the last one this host
+read, that read counts as failed and is tried again every hour, with one small
+request.
+
+What comes after needs no option:
+
+- **Update**: the usual script, downloaded from your server
+  (`https://monitoring.example.internal/agent/latest/fivenines_update.sh`,
+  `fivenines_update_user.sh` or `fivenines_update.ps1`), and
+  [automatic updates](#automatic-updates-linux-system-installation), go by the
+  address recorded at the install: the `server=` and `ca_file=` lines of
+  `/etc/fivenines_updater.conf` (`updater.conf` in the install directory of a
+  user-level installation), which only root, or that user, can write; on
+  Windows, the value `Server` of
+  `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`. A record that cannot be used
+  stops an update; it never falls back to fivenines.io. Neither does one whose
+  agent would report elsewhere: on Windows, the install and update scripts stop
+  when `.env` no longer names the recorded server, and say which line to write.
+- **An agent from another address** (`FIVENINES_AGENT_URL` on Linux, `-MsiUrl`
+  on Windows) does not go with a server of your own: the scripts refuse the two
+  together, before they ask for anything.
+- **Install again** without `--server`: refused, so that leaving the option out
+  never sends the host to fivenines.io. To change servers, uninstall first on
+  Windows; on Linux, install again with the new `--server` and a token of that
+  server. If that run stops half way, run it again.
+- **Move** a [system installation to a user](#switching-between-user-level-and-system-installation):
+  `--from-system` takes the address and the authority along. The other way,
+  root names them again: `--from-user --server HOST[:PORT]` (and `--ca-file`),
+  since the user's `.env` is a file the user controls. Without them the move is
+  refused, with nothing changed.
+- **UNRAID**: the address and the authority are kept on the flash drive, and
+  the boot script puts both back before it starts the agent.
+- **Uninstall**: takes the record and the address away with the rest. On
+  Windows, `fivenines_uninstall.ps1` does; removing the MSI alone leaves both.
+
+There is no Synology package from your own server: DSM installs a package by
+its own means, which take no address, so the package always starts for
+fivenines.io. Write its `.env`, below, before you give it a token.
+
+#### By hand: `.env`
+
+An agent reports to fivenines.io unless `API_URL` names another server. The
+installers write it; these are the two lines of the agent's `.env`
 (`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
 installation, `%ProgramData%\fivenines_agent\.env` on Windows,
 `/var/packages/fivenines-agent/etc/.env` on Synology):
@@ -751,29 +849,19 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   (`API_CA_FILE=C:\ProgramData\fivenines_agent\ca.crt`): between double quotes a
   backslash starts an escape. Never keep it in the folder the agent is installed
   in: one named in `INSTALLFOLDER` must hold the agent's own files only, or the
-  next install over it is refused.
+  next install over it is refused. The installer never writes this line on
+  Windows: it goes by the machine's trusted roots.
 - The certificate is always checked; there is no setting to turn that off.
-- On a new machine, write the two lines before you install the agent: the
-  installers start it, and until it reads `API_URL` it reports to fivenines.io
-  with the token you gave it. The same goes for a
-  [move between the two kinds of installation](#switching-between-user-level-and-system-installation),
-  which leaves `.env` and the certificate file behind: put both in the new
-  place first, with the file's new path in `API_CA_FILE`.
-- UNRAID rebuilds `/etc` at every boot, and the agent's boot script puts back
-  only its token and machine identity: without `.env` the agent reports to
-  fivenines.io again after a reboot. Keep `.env` and the certificate file on the
-  flash drive, and add these lines to `/boot/config/go`, above the one that
-  starts `fivenines_boot` (run them once yourself too, before you install the
-  agent):
-
-  ```bash
-  install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env
-  install -D -m 0644 /boot/config/custom/fivenines_agent/ca.crt /etc/fivenines_agent/ca.crt
-  ```
+- Written by hand on a host installed without `--server`, they change where the
+  agent reports and nothing else: its updates still come from fivenines.io, and
+  UNRAID, which rebuilds `/etc` at every boot, forgets them. A move
+  (`--from-system`, `--from-user`) stops on such a host and asks for `--server`,
+  rather than take that server's token to fivenines.io.
 
 Restart the agent after a change of either line, of the file, or of the system's
-list. With a value it cannot use, the agent sends nothing, writes one line that
-starts with `[CRITICAL]` in its log and exits; its service starts it again a few
+list. With a value it cannot use, or a `.env` its account may not read, the
+agent sends nothing, writes one line that starts with `[CRITICAL]` in its log
+and exits; its service starts it again a few
 seconds later (up to a minute on Windows). Nothing does on UNRAID, on Synology
 or for a user-level agent: start it yourself. `.env` is a UTF-8 file: the
 UTF-16 one that `>` writes in Windows PowerShell stops the agent with a Python
@@ -856,7 +944,9 @@ failed check leaves the currently installed unit exactly as it was.
 
 Each release builds **one** manifest, signs it once, and publishes that same
 signed file, with the same files, on both mirrors. It also lists `VERSION`, the
-release's version. The install and update scripts read the manifest once per
+release's version, and `MIN_VERSION`, the oldest version the updaters still
+accept (see [Automatic updates](#automatic-updates-linux-system-installation)).
+The install and update scripts read the manifest once per
 run and check every file of the run against it (the tarball, the startup
 definition, VERSION), so the files of one install always come from one
 release. They refuse a manifest that lists no `VERSION`, and a release older
@@ -1115,7 +1205,8 @@ server asks this host to run another release, the agent writes that version
 to `/etc/fivenines_agent/update_request`, and the updater does the rest:
 
 1. It downloads the release from releases.fivenines.io (GitHub as a
-   fallback) and checks it against the release's signed `SHA256SUMS`, the
+   fallback), or from [your own server](#reporting-to-your-own-fivenines-server)
+   alone when the agent was installed for one, and checks it against the release's signed `SHA256SUMS`, the
    same check as the installer. A release older than one this host already
    ran is refused, as is a release that failed here before.
 2. It unpacks the release in its own directory under
@@ -1157,6 +1248,29 @@ works with automatic updates off, and also retries a release that failed
 before. `fivenines_update.sh` installs through the updater too, so a
 manual update gets the same checks and the same rollback.
 
+**The oldest version the updater accepts.** Each release states, in its
+signed `MIN_VERSION` file, the oldest version the updaters still accept. The
+updater keeps the highest one it has read, in
+`/var/lib/fivenines-updater/min_version` (`version=X.Y.Z`), and never lowers
+it. It refuses to install an older version (`refused` / `below_min_version`
+in the status), whether the server or `--update-now` asks for it and even if
+this host ran that version before. One exception: when a new release does
+not work, the updater still puts the previous one back, whatever its version.
+`fivenines_update.sh` can still install an older release (see
+[its variables](#installing-a-custom-or-pre-release-build));
+the recorded version stays.
+
+The updater reads this file when it installs a release. To have it also read
+the latest release's once a day, without installing anything, as root:
+
+```bash
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --min-version-refresh on   # or off (the default)
+```
+
+It then asks releases.fivenines.io once a day for the latest version number,
+and for four small files more when that release is new. This read works with
+automatic updates off.
+
 UNRAID and Synology are not updated automatically yet. Windows has
 its own updater, below.
 
@@ -1185,8 +1299,9 @@ sh ~/.local/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
 ```
 
 `--disable` writes `enabled=0` to `~/.local/fivenines/updater.conf`.
-`fivenines_update_user.sh` installs through the updater too. An installation
-made before the updater is moved to this layout by its next
+`fivenines_update_user.sh` installs through the updater too. The oldest
+version the updater accepts works as above (`updater/min_version`), without
+the daily read. An installation made before the updater is moved to this layout by its next
 `fivenines_update_user.sh` run.
 
 ### User-Level Update (no sudo/root)
@@ -1215,7 +1330,8 @@ runs an update: it writes the version the fivenines server asks for to
 rest:
 
 1. It downloads the release from releases.fivenines.io (GitHub as a
-   fallback) and checks the MSI against the release's signed `SHA256SUMS`
+   fallback), or from [your own server](#reporting-to-your-own-fivenines-server)
+   alone when the agent was installed for one, and checks the MSI against the release's signed `SHA256SUMS`
    and its signed `VERSION`. An MSI that carries an Authenticode signature
    must have a valid one, and once the installed release's MSI was signed,
    an unsigned one is refused. A release older than one this host already
@@ -1264,6 +1380,21 @@ $updater = "$env:ProgramFiles\fivenines-agent\fivenines_updater.ps1"
 `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, the local veto: no request
 from the server overrides it. `-UpdateNow` works with automatic updates off,
 and also retries a release that failed before.
+
+As on Linux, the updater keeps the oldest version it still accepts, as the
+releases state it, in `%ProgramData%\fivenines_updater\min_version`, and
+refuses an older one, except to put the previous release back when a new one
+does not work. An older MSI can still be installed by hand
+(`ALLOWDOWNGRADE=1`); the recorded version stays. An MSI from before
+`MIN_VERSION`, installed over a folder named in `INSTALLFOLDER`, refuses the
+`MIN_VERSION` file it finds there: leave `INSTALLFOLDER` out, or remove that
+file first. To read the latest
+release's `MIN_VERSION` once a day, without installing anything (off by
+default, and independent of `-Disable`):
+
+```powershell
+& $updater -MinVersionRefresh on   # or off
+```
 
 ## Remove
 

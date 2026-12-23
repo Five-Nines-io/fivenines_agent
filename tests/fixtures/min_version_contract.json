@@ -1,0 +1,41 @@
+{
+  "description": "What an updater that keeps an oldest accepted version (issue #497) leaves on the host for other programs to read: the file, its path, owner, mode and content, and the feature line that tells such an updater from an older one. The updaters are the source of truth: ci/test-updater.sh and ci/test-windows-updater.ps1 read this file and check what each updater writes against it, tests/test_min_version.py checks the scripts' constants. Change it only together with every reader.",
+  "agent_min_version": "1.24.13",
+  "_agent_min_version_note": "1.24.13 is the first release that carries MIN_VERSION. An older updater answers the feature command with an error and an exit status other than 0, and writes no such file.",
+  "content": "One line, ASCII: version=X.Y.Z and a newline (LF on Windows too), nothing else. The three parts compare as numbers. The value only goes up. The updater writes the file on its first run, 0.0.0 included, and replaces it by a rename in the same directory.",
+  "content_pattern": "version=(0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}\\n",
+  "first_content": "version=0.0.0\n",
+  "linux": {
+    "path": "/var/lib/fivenines-updater/min_version",
+    "owner": "root:root",
+    "mode": "600",
+    "directory": "/var/lib/fivenines-updater",
+    "directory_owner": "root:fivenines",
+    "directory_mode": "750",
+    "feature_command": [
+      "sh",
+      "/usr/local/libexec/fivenines/fivenines_updater.sh",
+      "--features"
+    ]
+  },
+  "windows": {
+    "path": "%ProgramData%\\fivenines_updater\\min_version",
+    "directory": "%ProgramData%\\fivenines_updater",
+    "rights": "SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544), FullControl, and no other account; the owner is one of the two. The directory's DACL is protected.",
+    "sids": [
+      "S-1-5-18",
+      "S-1-5-32-544"
+    ],
+    "feature_command": [
+      "powershell.exe",
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "%ProgramFiles%\\fivenines-agent\\fivenines_updater.ps1",
+      "-Features"
+    ]
+  },
+  "features": "One feature per line, name=value; a reader ignores a line it does not know. The command exits 0, takes no lock, writes nothing and downloads nothing.",
+  "feature_line": "min_version=1"
+}

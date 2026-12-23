@@ -73,10 +73,17 @@ use_centos7_vault() {
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-  dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+  timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+    || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+    || {
+      echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+      return 1
+    }
+  dnf install -y -q "$@"
 }
 
 # Debian 11's LTS ended in 2026-08: its security suite's packages left
@@ -96,6 +103,13 @@ use_debian11_security_archive() {
   grep -rh debian-security /etc/apt/sources.list /etc/apt/sources.list.d 2> /dev/null || true
 }
 
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+  timeout -k 10 60 apt-get "$@" || apt-get "$@"
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
@@ -113,7 +127,8 @@ install_test_deps() {
     # still signature-checked, nothing from these repos reaches the agent under
     # test). The option is repeated inline rather than held in a variable so
     # that the lint job sees no unquoted word splitting.
-    apt-get -o Acquire::Check-Valid-Until=false update -qq \
+    patient_apt -o Acquire::Check-Valid-Until=false update -qq \
+      && patient_apt -o Acquire::Check-Valid-Until=false install -y -qq --download-only python3 wget openssl sudo ca-certificates \
       && apt-get -o Acquire::Check-Valid-Until=false install -y -qq python3 wget openssl sudo ca-certificates
   else
     echo "no supported package manager found"
@@ -1237,24 +1252,40 @@ else
   # does at a terminal; and without a tty, which CentOS 7 requires by default.
   printf 'testuser ALL=(ALL) NOPASSWD: ALL\nDefaults:testuser !requiretty\n' >> /etc/sudoers
   printf '{"sha256:ci":true}' > "$SYSTEM_CONFIG_DIR/image_inventory_done"
-  printf 'API_URL=api.example.invalid\n' > "$SYSTEM_CONFIG_DIR/.env"
   # In test mode the release's uninstaller is taken from here, like the tarball.
   cp "${SCRIPTS_DIR}/fivenines_uninstall.sh" /tmp/fivenines_uninstall.sh
   chmod 644 /tmp/fivenines_uninstall.sh
   make_tarball
   chmod 644 "$TARBALL_PATH" 2>/dev/null || true
-  if timeout 120 su -s /bin/sh testuser -c "
-    export FIVENINES_TEST_MODE=1
-    export FIVENINES_AGENT_SHA256='${FIVENINES_AGENT_SHA256}'
-    export FIVENINES_INSTALL_DIR='${USER_INSTALL_DIR}'
-    export FIVENINES_CONFIG_DIR='${USER_CONFIG_DIR}'
-    sh '${SCRIPTS_DIR}/fivenines_setup_user.sh' --from-system
-  " > "${OUTPUT_DIR}/move_to_user_output" 2>&1 \
+  move_to_user() {
+    timeout 120 su -s /bin/sh testuser -c "
+      export FIVENINES_TEST_MODE=1
+      export FIVENINES_AGENT_SHA256='${FIVENINES_AGENT_SHA256}'
+      export FIVENINES_INSTALL_DIR='${USER_INSTALL_DIR}'
+      export FIVENINES_CONFIG_DIR='${USER_CONFIG_DIR}'
+      sh '${SCRIPTS_DIR}/fivenines_setup_user.sh' --from-system
+    " > "${OUTPUT_DIR}/$1" 2>&1
+  }
+  # Another server, named by hand: the move does not guess, and never takes
+  # its token to fivenines.io. Then our own, which is no other server.
+  printf 'API_URL=api.example.invalid\n' > "$SYSTEM_CONFIG_DIR/.env"
+  if ! move_to_user move_refused_output \
+    && grep -q 'name it, with --server' "${OUTPUT_DIR}/move_refused_output" \
+    && [ "$(cat "$SYSTEM_CONFIG_DIR/TOKEN" 2>/dev/null)" = "$MOVE_TOKEN" ] \
+    && [ ! -e "$USER_CONFIG_DIR" ] && [ ! -e "$USER_INSTALL_DIR" ]; then
+    record_result "system-to-user-other-server" "PASS" "refused, nothing changed"
+  else
+    record_result "system-to-user-other-server" "FAIL" "see the output below"
+    cat "${OUTPUT_DIR}/move_refused_output" 2>/dev/null || true
+    ls -la "$SYSTEM_CONFIG_DIR" "$USER_CONFIG_DIR" "$USER_INSTALL_DIR" 2>&1 || true
+  fi
+  printf 'API_URL=api.fivenines.io\n' > "$SYSTEM_CONFIG_DIR/.env"
+  if move_to_user move_to_user_output \
     && [ "$(cat "$USER_CONFIG_DIR/TOKEN" 2>/dev/null)" = "$MOVE_TOKEN" ] \
     && [ "$(cat "$USER_CONFIG_DIR/MACHINE_ID" 2>/dev/null)" = "$MOVE_MACHINE_ID" ] \
     && [ "$(cat "$USER_CONFIG_DIR/journal_units.allow" 2>/dev/null)" = "nginx" ] \
     && [ ! -e "$USER_CONFIG_DIR/image_inventory_done" ] && [ ! -e "$USER_CONFIG_DIR/.env" ] \
-    && [ "$(cat "$USER_CONFIG_DIR/.env.system" 2>/dev/null)" = "API_URL=api.example.invalid" ] \
+    && [ "$(cat "$USER_CONFIG_DIR/.env.system" 2>/dev/null)" = "API_URL=api.fivenines.io" ] \
     && [ "$(stat -c '%U %a' "$USER_CONFIG_DIR/TOKEN" 2>/dev/null)" = "testuser 600" ] \
     && [ -x "$USER_INSTALL_DIR/start.sh" ] \
     && [ ! -e "$SYSTEM_CONFIG_DIR" ] && ! id fivenines > /dev/null 2>&1 \

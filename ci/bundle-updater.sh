@@ -26,11 +26,11 @@ fi
 mkdir -p "${TREE}/updater"
 for f in fivenines_updater.sh fivenines-agent.service fivenines-agent.openrc \
     fivenines-agent-updater.service fivenines-agent-updater.path \
-    fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
+    fivenines-agent-updater.timer fivenines-agent-updater.openrc MIN_VERSION; do
     cp "${ROOT}/${f}" "${TREE}/updater/${f}"
 done
 chmod 755 "${TREE}/updater/fivenines_updater.sh"
-chmod 644 "${TREE}/updater/fivenines-agent.service" \
+chmod 644 "${TREE}/updater/fivenines-agent.service" "${TREE}/updater/MIN_VERSION" \
     "${TREE}/updater/fivenines-agent-updater.service" \
     "${TREE}/updater/fivenines-agent-updater.path" \
     "${TREE}/updater/fivenines-agent-updater.timer"

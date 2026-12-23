@@ -54,10 +54,13 @@ person, in English: it carries no credential, no value of the request and no fig
 
 ### 1.2 Rules for the agent
 
-- **One call a minute at most**, whatever the answers. The only exceptions are the first push, sent right after a successful
-  enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that
-  starts the same slow round, never a loop.
-- **No queue.** A push that did not get through is dropped; the next one says the state of then.
+- **One call a turn, and turns start a minute apart**, whatever the answers. A turn reads the cluster, then calls: two calls are
+  less than a minute apart when the first one's reading took longer than the second's. The only exceptions are the first push,
+  sent right after a successful enroll (or one whose secret found another in its place, 1.3), and a `config.interval_seconds`
+  under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that starts the same slow round, never a loop.
+- **No queue.** A push that did not get through is dropped; the next one says the state of then. One the agent gave up on can
+  still arrive late: the server stores nothing of it once a later `seq` is stored. A machine suspended between
+  the reading and the push sends that reading once with the `sent_at` of its return; the next minute corrects it.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.
 - `config.interval_seconds` missing or outside 30 to 3600 reads as 60. A key of an answer the agent does not know is ignored. A
@@ -75,13 +78,22 @@ mounted as a file. That Secret is created with the field present and empty: with
   that cannot be changed. Refused, it logs why and does not enroll.
 - **The answer to a write** is the whole object. When it holds a secret the agent does not have yet (the file is late),
   the agent uses it and does not enroll. The secret it has already, as a copy has the original's after a 409, stops nothing. It
-  takes nothing else from that answer, and never logs it.
+  takes nothing else from that answer, and never logs it. An answer without the secret's field does not say that it is empty: the
+  agent does not enroll.
 - **A lost answer** to `enroll` is a 200 or a 202 (but `verifying`) whose body cannot be read or lacks the secret, or no answer
   at all: the same enroll again next minute. Any other status keeps its own rule and delay, its body readable or not. Asking
   again is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
   3 minutes have passed, then the same cluster with a new secret, and the former secret stops working. A copy that asks again
   gets its own row back, with a new secret. A restart in between, so another `run_id`, changes nothing to it.
-- **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute.
+- **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute,
+  also when the server refuses that secret meanwhile, since it can take it again.
+- **A write never takes the place of a secret somebody put there meanwhile.** It names the `resourceVersion` the last answer
+  showed, so Kubernetes refuses it (409) when anything changed since. The agent then writes under its own key, whose answer shows
+  what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version. Another
+  agent of the same cluster can have put it there, and the server have replaced it since. So the agent asks with it at once, as
+  after an enroll (at the next minute when a later write found it), whatever delay it was given: should the server refuse it
+  (401 `unauthorized`) before any answer of 1.1 that knows it, the agent goes back to the one it was given, writes it at once
+  and asks with it next minute.
 - **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
   updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not
@@ -94,7 +106,7 @@ mounted as a file. That Secret is created with the field present and empty: with
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
   never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
   Secret and restarts the agent. Meanwhile the agent also reads the file every minute, and uses another secret at once when it
-  finds one.
+  finds one. That shortens this hour alone: any other answer since keeps its own delay.
 - **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
   does not read the key's file.
 
@@ -223,8 +235,19 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 `usage.source` is `kubelet`, `metrics_api` or null (neither could be read: every figure is null). From `metrics_api` the four disk
 figures are null. `error`, a word of 3.2, says why the kubelet was not used; null when it was.
 
-The agent checks a kubelet's certificate against the cluster's CA before it sends its token, and never sends it when that fails,
-unless whoever installed it asked for that. `metrics_api` is then used, if the cluster has it.
+An answer of a kubelet over 4 MB, which some 450 pods on one node make, is not read, and `error` is `bad_json`. That node then has
+the processor and memory figures of `metrics_api`, or none in a cluster without it, and never those of its disks; its volumes have
+no `usage`, and `usage_missing` is `kubelet_unread`. The agent's own log names the node and gives the size as the reason.
+
+`metrics_api` gives all the pods of a cluster in one answer, which has the same limit: past some 9,000 pods, those whose node's
+kubelet is not read have no `usage`. It knows a pod by its name alone, so a figure from before the pod was created, that of the
+pod it replaced, is not taken. When a pod is replaced under the same name during a read, one push can give the old pod the figure
+of the new one; the next push corrects it.
+
+The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
+and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
+`KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token then goes to whatever answers at a node's address. With it, one can read
+all that section 6 lists, and read or change the Secret that keeps the cluster's secret.
 
 ### 4.2 `deployments`, `statefulsets`, `daemonsets`
 
@@ -276,7 +299,7 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 | `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null: it is no workload's copy, nor a pod of its own. An `ownerReference` can hold anything: an owner whose uid is not a UUID is read as no owner |
 | `restarts` | summed over its containers, init containers included |
 | `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none |
-| `usage` | `{cpu_millis, memory_bytes}`, or null when it was not read |
+| `usage` | `{cpu_millis, memory_bytes}`, the sum of its containers as `kubectl top pod` shows it, or null when it was not read |
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
 
@@ -326,7 +349,7 @@ One row per PersistentVolumeClaim.
 | `requested_bytes` | what the claim asks for |
 | `node` | a node it is mounted on; null when there is none, or when it is not known |
 | `usage` | `{used_bytes, capacity_bytes, space}`, or null |
-| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read) or `not_reported` (it was, and says nothing of this volume) |
+| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read, or the pods were not: nothing tells then which nodes mount it) or `not_reported` (it was, and says nothing of this volume) |
 
 A pod that still waits for its volume does not mount it: `node` is null and `usage_missing` is `not_mounted`.
 

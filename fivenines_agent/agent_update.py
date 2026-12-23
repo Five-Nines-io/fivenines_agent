@@ -117,7 +117,9 @@ RESULTS = (
 # below_high_water, ...): shipped when it has that shape, never free text.
 REASON_RE = re.compile(r"[a-z][a-z_]{0,31}")
 # At most this many versions in on_disk (the updater keeps the current one
-# and two previous; room for a staged one and a margin).
+# and two previous; room for a staged one and a margin). It names only what
+# the updater would accept: a running release below its min_version is not in
+# it.
 MAX_ON_DISK = 8
 
 SEND_OK = "ok"
@@ -551,6 +553,7 @@ def _error_block(error):
         "enabled": False,
         "last_run_age_s": None,
         "high_water": None,
+        "min_version": None,
         "on_disk": [],
         "last": None,
         "error": error,
@@ -608,6 +611,7 @@ def updater_status(path=None, now=None, directory=None, install=None):
         "enabled": values["enabled"] == "1",
         "last_run_age_s": _age(values.get("last_run"), now),
         "high_water": _version_or_none(values.get("high_water")),
+        "min_version": _version_or_none(values.get("min_version")),
         "on_disk": on_disk,
         "last": last,
         "error": None,

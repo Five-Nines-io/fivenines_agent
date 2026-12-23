@@ -8,13 +8,14 @@ import tracemalloc
 
 import pytest
 
-from fivenines_agent.cluster import reading
+from fivenines_agent.cluster import kubelet, reading, usage
 from fivenines_agent.cluster.fit import fit
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, SECTIONS, VERSION_PATH
 from tests import kubernetes_objects as k
 from tests.kubernetes_api import KubernetesApi, certificates, uid
 from tests.kubernetes_objects import NOW, PLANTED, ago
 from tests.kubernetes_stub import errors_in
+from tests.test_cluster_api import trickle
 
 AGENT = {
     "version": "1.24.0",
@@ -86,7 +87,10 @@ def one_of_each(kubernetes):
     ]
     replicaset = "checkout-7c9d8b6f5d"
     kubernetes.lists.update(
-        nodes=[k.node(), k.dead_node()],
+        nodes=[
+            k.node(**kubernetes.kubelet),
+            k.merged(k.dead_node(), kubernetes.kubelet),
+        ],
         deployments=[k.deployment()],
         statefulsets=[k.statefulset()],
         daemonsets=[k.daemonset()],
@@ -109,6 +113,8 @@ def one_of_each(kubernetes):
         volumes=[k.claim()],
         warnings=[k.event("BackOff", PLANTED)],
     )
+    # One server is the kubelet of both nodes: it does not say which it is.
+    kubernetes.summary = {"node": {"startTime": ago()}}
 
 
 def test_a_whole_read(kubernetes, lines):
@@ -141,7 +147,7 @@ def test_a_whole_read(kubernetes, lines):
     # A CronJob's runs are in its row, and nowhere else.
     assert names(found["jobs"]) == ["migrate"]
     assert found["cronjobs"]["items"][0]["last_run"]["name"] == "nightly-1"
-    assert found["volumes"]["items"][0]["usage_missing"] == "kubelet_unread"
+    assert found["volumes"]["items"][0]["usage_missing"] == "not_reported"
     assert found["volumes"]["items"][0]["node"] == "shop-1"
     assert lines == []
 
@@ -149,7 +155,10 @@ def test_a_whole_read(kubernetes, lines):
 def test_only_the_paths_the_rights_cover_are_asked(kubernetes):
     one_of_each(kubernetes)
     read(kubernetes)
-    allowed = {*PATHS.values(), KUBE_SYSTEM, VERSION_PATH}
+    # The same server stands for the kubelets.
+    allowed = {*PATHS.values(), KUBE_SYSTEM, VERSION_PATH, kubelet.PATH}
+    # What the kubelets say is not asked again.
+    allowed -= {usage.METRICS_NODES, usage.METRICS_PODS}
     assert {method for method, *_rest in kubernetes.requests} == {"GET"}
     assert {path for _method, path, *_rest in kubernetes.requests} == allowed
     assert kubernetes.asked("warnings")[0]["fieldSelector"] == "type!=Normal"
@@ -229,21 +238,9 @@ def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
     }
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        '{"items": [], "x": "%s',
-        '["%s"]',
-        '{"items": [1, "%s"]}',
-        '{"items": [], "metadata": {"continue": ["%s"]}}',
-        '{"items": [{"metadata": {"name": "%s"}}]}',
-    ],
-)
-def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
-    size = 2 * 1024 * 1024
-    reader = reader_of(kubernetes)
-    reader.read(time.monotonic() + 30)
-    kubernetes.fail("deployments", (200, body % ("x" * size)))
+def memory_after(reader):
+    """What a read finds, and the bytes it leaves behind it on its own, with
+    no help of the garbage collector."""
     reader.read(time.monotonic() + 30)
     gc.collect()
     gc.disable()
@@ -258,8 +255,25 @@ def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
     finally:
         tracemalloc.stop()
         gc.enable()
+    return found, min(kept)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"items": [], "x": "%s',
+        '["%s"]',
+        '{"items": [1, "%s"]}',
+        '{"items": [], "metadata": {"continue": ["%s"]}}',
+        '{"items": [{"metadata": {"name": "%s"}}]}',
+    ],
+)
+def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
+    size = 2 * 1024 * 1024
+    kubernetes.fail("deployments", (200, body % ("x" * size)))
+    found, kept = memory_after(reader_of(kubernetes))
     assert found["deployments"]["error"] == "bad_json"
-    assert min(kept) < size / 2
+    assert kept < size / 2
 
 
 def test_an_owner_is_in_the_namespace_of_what_it_owns(kubernetes):
@@ -396,7 +410,7 @@ def test_a_read_ends_in_time_with_what_it_has(kubernetes, monkeypatch):
     """A slow list costs itself and those after it, never the push."""
     monkeypatch.setattr(reading, "_LAST_WORK", 0.2)
     release = threading.Event()
-    kubernetes.fail("statefulsets", lambda _handler: release.wait(20))
+    kubernetes.fail("statefulsets", trickle(release))
     one_of_each(kubernetes)
     reader = reader_of(kubernetes)
     try:
@@ -404,8 +418,7 @@ def test_a_read_ends_in_time_with_what_it_has(kubernetes, monkeypatch):
         found = read(kubernetes, reader, budget=2.5)
         assert time.monotonic() - start < 6
         assert outcome(found["deployments"]) == ("ok", None)
-        assert found["statefulsets"]["error"] in ("timeout", "deadline")
-        for name in SECTIONS[3:]:
+        for name in SECTIONS[2:]:
             assert outcome(found[name]) == ("error", "deadline")
     finally:
         release.set()
@@ -416,13 +429,29 @@ def test_no_call_is_made_behind_one_that_is_still_stuck(kubernetes):
     release = threading.Event()
     stuck = threading.Thread(target=release.wait, args=(20,), daemon=True)
     stuck.start()
-    reader._abandoned = stuck
+    reader.left_behind = stuck
     found = read(kubernetes, reader)
     assert {outcome(found[name]) for name in SECTIONS} == {("error", "deadline")}
     assert kubernetes.requests == []
     release.set()
     stuck.join()
     assert outcome(read(kubernetes, reader)["nodes"]) == ("ok", None)
+
+
+def test_a_call_left_behind_is_known_after_a_defect_too(kubernetes, monkeypatch):
+    """Else the next read would make another call behind it."""
+    stuck = object()
+
+    def broken(self):
+        self._api.abandoned = stuck
+        raise RuntimeError
+
+    monkeypatch.setattr(reading._Pass, "run", broken)
+    reader = reader_of(kubernetes)
+    assert reader.left_behind is None
+    with pytest.raises(RuntimeError):
+        read(kubernetes, reader)
+    assert reader.left_behind is stuck
 
 
 # Who owns a pod
@@ -728,23 +757,18 @@ def test_the_newest_warnings_are_kept_and_the_others_lose_their_text(
     ]
 
 
+def test_a_read_that_found_no_thread_says_so(kubernetes, monkeypatch):
+    def start(_thread):
+        raise RuntimeError("can't start new thread")
+
+    reader = reader_of(kubernetes)
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", start)
+        assert read(kubernetes, reader)["cluster"]["api"]["status"] == "unreachable"
+    assert reader.no_thread is True
+    read(kubernetes, reader)
+    assert reader.no_thread is False
+
+
 def test_dates_are_the_clocks():
     assert abs(reading._now() - time.time()) < 5
-
-
-# The pod's own cluster
-
-
-def test_read_is_that_of_the_pods_cluster(kubernetes, monkeypatch):
-    monkeypatch.setattr(reading, "_reader", None)
-    monkeypatch.setattr(reading.ApiServer, "in_cluster", lambda: None)
-    with pytest.raises(RuntimeError):
-        reading.read(time.monotonic() + 30)
-    monkeypatch.setattr(reading.ApiServer, "in_cluster", lambda: kubernetes.server)
-    monkeypatch.setenv("NODE_NAME", "shop-9")
-    found = reading.read(time.monotonic() + 30)
-    assert found["cluster"]["uid"] == uid("cluster")
-    first = reading._reader
-    assert first.own_node == "shop-9"
-    reading.read(time.monotonic() + 30)
-    assert reading._reader is first

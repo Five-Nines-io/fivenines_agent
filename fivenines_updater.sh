@@ -18,6 +18,11 @@
 #     accepted once verified; one at or below it only when it was committed
 #     healthy here and is still on disk; a version that failed here is refused
 #     until the server sends a new retry nonce, honoured at most once an hour;
+#   - a release states the oldest version the updaters still accept
+#     (MIN_VERSION, under the same signature); the highest one read here is
+#     kept in the state directory (min_version) and never goes down. A request
+#     below it is refused, whatever was committed here; only the rollback of
+#     a transaction in progress goes below it;
 #   - root never writes, renames or deletes by name in a directory the agent
 #     account can write: releases live in /opt/fivenines/releases (root's),
 #     the state in /var/lib/fivenines-updater (root:fivenines 0750).
@@ -34,6 +39,10 @@
 #   fivenines_updater.sh --enable | --disable
 #                                         turn automatic updates on or off (the local veto)
 #   fivenines_updater.sh --status         print the status the agent reports
+#   fivenines_updater.sh --features       what this updater keeps, one name=value per line
+#   fivenines_updater.sh --min-version-refresh on | off
+#                                         read the latest release's MIN_VERSION once a day
+#                                         (off by default), whatever the local veto says
 #   fivenines_updater.sh --install-tarball FILE [--version X] [--no-service] [--lock-held]
 #                                         install a tarball an installer verified
 #
@@ -78,6 +87,9 @@ OPENRC_DIR=/etc/init.d
 OPENRC_VALUES=/run/openrc/options/fivenines-agent
 R2_URL="https://releases.fivenines.io"
 GITHUB_URL="https://github.com/Five-Nines-io/fivenines_agent/releases/download"
+# Set by read_release_source alone, never by the environment.
+SOURCE_READ=0
+SERVER_REFUSED=0
 SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Health (open question 4): REQUIRED_TICKS completed ticks of the new
 # version, then an acked metrics payload, within max(HEALTH_MIN, 3 intervals)
@@ -114,6 +126,12 @@ RETRY_INTERVAL=3600
 REFUSAL_BACKOFF=3600
 DOWNLOAD_BACKOFF_MIN=300
 DOWNLOAD_BACKOFF_MAX=21600
+# The daily read of the latest release's MIN_VERSION (--min-version-refresh
+# on): once a day, a failed one tried again after an hour, each of its two
+# steps (the latest version, then that release's manifest) cut at a minute.
+MIN_VERSION_PERIOD=86400
+MIN_VERSION_RETRY=3600
+MIN_VERSION_DEADLINE=60
 LOOP_SLEEP=60
 LOOP_PERIOD=3600
 SMOKE_TIMEOUT=120
@@ -339,6 +357,194 @@ release_version_older() {
     done
     return 1
 }
+
+# ---------------------------------------------------------------------------
+# A server of your own (--server, --ca-file): an agent that reports to a
+# Fivenines on the customer's own machine. Everything then comes from that
+# server and nothing from fivenines.io nor GitHub. Without --server, and on a
+# host none was ever recorded for, SERVER_URL is empty and none of this runs.
+
+# The address $1 as https://host[:port] (http:// for this machine only), or 1
+# when it is not one. What it accepts is a strict part of what the agent
+# reads in API_URL (parse_address in server_address.py; a test compares the
+# two), so no installer writes an address the agent refuses: a name, an IPv4
+# address, an IPv6 one (in brackets before a port), a port. An international
+# name goes in its xn-- form.
+server_url() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        function fail() { failed = 1; exit 1 }
+        function ipv4(h,    part, n, i) {
+            n = split(h, part, ".")
+            if (n != 4) return 0
+            for (i = 1; i <= 4; i++)
+                if (part[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || part[i] + 0 > 255) return 0
+            return 1
+        }
+        function groups(s,    part, n, i) {
+            if (s == "") return 0
+            n = split(s, part, ":")
+            for (i = 1; i <= n; i++)
+                if (part[i] !~ /^[0-9a-f][0-9a-f]?[0-9a-f]?[0-9a-f]?$/) return 99
+            return n
+        }
+        function ipv6(h,    i) {
+            i = index(h, "::")
+            if (i == 0) return groups(h) == 8
+            return groups(substr(h, 1, i - 1)) + groups(substr(h, i + 2)) <= 7
+        }
+        function name(h,    part, n, i) {
+            if (h == "" || length(h) > 253) return 0
+            n = split(h, part, ".")
+            for (i = 1; i <= n; i++)
+                if (length(part[i]) > 63 || part[i] !~ /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/) return 0
+            return part[n] !~ /^([0-9]+|0x[0-9a-f]*)$/
+        }
+        NR > 1 { fail() }
+        {
+            rest = tolower($0)
+            if (length(rest) > 300) fail()
+            scheme = ""
+            if (index(rest, "https://") == 1) { scheme = "https"; rest = substr(rest, 9) }
+            else if (index(rest, "http://") == 1) { scheme = "http"; rest = substr(rest, 8) }
+            sub(/\/$/, "", rest)
+            port = ""; has_port = 0; six = 0
+            if (substr(rest, 1, 1) == "[") {
+                i = index(rest, "]")
+                if (i == 0) fail()
+                host = substr(rest, 2, i - 2)
+                rest = substr(rest, i + 1)
+                if (rest != "") {
+                    if (substr(rest, 1, 1) != ":") fail()
+                    port = substr(rest, 2); has_port = 1
+                }
+                six = 1
+            } else {
+                host = rest
+                i = index(rest, ":")
+                if (i > 0 && index(substr(rest, i + 1), ":") > 0) six = 1
+                else if (i > 0) { host = substr(rest, 1, i - 1); port = substr(rest, i + 1); has_port = 1 }
+            }
+            loopback = 0
+            if (six) {
+                if (!ipv6(host)) fail()
+                loopback = (host == "::1")
+            } else if (ipv4(host)) loopback = (host ~ /^127\./)
+            else {
+                sub(/\.$/, "", host)
+                if (!name(host)) fail()
+                loopback = (host == "localhost")
+            }
+            if (scheme == "") scheme = (host == "localhost") ? "http" : "https"
+            if (scheme == "http" && !loopback) fail()
+            if (has_port) {
+                if (port !~ /^[0-9][0-9]?[0-9]?[0-9]?[0-9]?$/ || port + 0 < 1 || port + 0 > 65535) fail()
+                port += 0
+            }
+            if (six) host = "[" host "]"
+            if (has_port && port != (scheme == "https" ? 443 : 80)) host = host ":" port
+            answer = scheme "://" host
+        }
+        END { if (failed || answer == "") exit 1; print answer }'
+}
+
+# What the downloads check the server's certificate against with a
+# certificate file ($1): the system's list and that file, in $2. curl
+# replaces the system's list by the file it is given, so it gets both.
+make_server_bundle() {
+    # Not ": >": where that write fails, dash ends the whole script.
+    true > "$2" || return 1
+    for msb_list in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+        /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
+        if [ -f "$msb_list" ] && [ -r "$msb_list" ]; then
+            cat "$msb_list" >> "$2" && echo "" >> "$2" || return 1
+            break
+        fi
+    done
+    cat "$1" >> "$2"
+}
+
+# What the server answers to a GET of $1, on stdout, checked against
+# SERVER_BUNDLE when a certificate file was given. Straight to it: no proxy
+# (the agent uses none), and a redirect is a failure, never the file. One
+# exception: BusyBox's wget (Alpine with neither GNU wget nor curl) follows a
+# redirect wherever it leads and has no option against it; what it brings back
+# is checked against the release's signature all the same. There is no way to
+# ask for less than a checked certificate: BusyBox's wget is used only with
+# its helper that checks one (ssl_client, Alpine's).
+# SERVER_GET_SECONDS, when set, bounds the whole request.
+server_get() {
+    # GNU Wget 1 alone: Wget2 (Fedora's wget) ends a refused redirect with
+    # success and nothing on stdout.
+    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
+        set -- --check-certificate --no-proxy --max-redirect=0 -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --ca-certificate="$SERVER_BUNDLE" "$@"
+        fi
+        set -- wget -nv -T 15 -t 2 "$@"
+    elif command -v curl > /dev/null 2>&1; then
+        # -q first: no ~/.curlrc, which could hold "insecure". -L with no
+        # redirect allowed: without it, curl gives the page of a redirect as
+        # if it were the file, and succeeds.
+        set -- --noproxy '*' "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- --cacert "$SERVER_BUNDLE" "$@"
+        fi
+        set -- curl -q -fsS -L --max-redirs 0 --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
+    elif command -v wget > /dev/null 2>&1 && command -v ssl_client > /dev/null 2>&1; then
+        set -- wget -q -T 15 -Y off -O - "$1"
+        if [ -n "${SERVER_BUNDLE:-}" ]; then
+            set -- env SSL_CERT_FILE="$SERVER_BUNDLE" "$@"
+        fi
+    else
+        echo "neither GNU wget (1.x) nor curl is installed here" >&2
+        return 1
+    fi
+    if [ -n "${SERVER_GET_SECONDS:-}" ]; then
+        set -- timeout "$SERVER_GET_SECONDS" "$@"
+    fi
+    "$@"
+}
+
+# The server recorded in the updater's configuration $1, for the runs that
+# get no --server (an update, a move, the updater): sets SERVER_URL and
+# SERVER_CA_SOURCE. 1: none is, this host uses fivenines.io. 2: one is that
+# cannot be used, or nothing tells (the file is there and cannot be read), and
+# the run must stop: never fivenines.io's mirrors in its place. $2: the only account that may have written the file (0 for a system
+# installation), or any for UNRAID's flash drive, which has no owners.
+read_server_record() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 1
+    fi
+    [ -f "$1" ] && [ -r "$1" ] || return 2
+    rsr_rc=0
+    grep -q '^server=' "$1" 2> /dev/null || rsr_rc=$?
+    case "$rsr_rc" in
+        0) ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
+    if [ "$2" != "any" ]; then
+        # stat, not find: some minimal images have no findutils. A link
+        # reads as mode 777.
+        case "$(stat -c '%u %a' "$1" 2> /dev/null)" in
+            "$2 "*[2367]? | "$2 "*[2367]) return 2 ;;
+            "$2 "*) ;;
+            *) return 2 ;;
+        esac
+    fi
+    rsr_url=$(sed -n 's/^server=//p' "$1" | head -n 1)
+    rsr_ca=$(sed -n 's/^ca_file=//p' "$1" | head -n 1)
+    [ -n "$rsr_url" ] && [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
+    case "$rsr_ca" in
+        "") ;;
+        /*) [ -f "$rsr_ca" ] && [ -r "$rsr_ca" ] || return 2 ;;
+        *) return 2 ;;
+    esac
+    SERVER_URL="$rsr_url"
+    SERVER_CA_SOURCE="$rsr_ca"
+}
+
+# End of the shared functions of a server of your own.
 
 root_only_path() {
     [ -n "$(find "$1" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ]
@@ -767,6 +973,91 @@ raise_high_water() {
     if [ -z "$rhw_now" ] || version_newer "$1" "$rhw_now"; then
         state_write high_water 600 "version=${1}
 "
+    fi
+}
+
+# The oldest version the updaters still accept, as the releases read here
+# stated it: the highest value seen, empty when none was recorded yet. Other
+# programs read the file: its path, owner, mode and content are a contract
+# (tests/fixtures/min_version_contract.json).
+min_version() {
+    mv_now=$(kv "${STATE_DIR}/min_version" version)
+    if valid_version "$mv_now"; then
+        printf '%s' "$mv_now"
+    fi
+}
+
+raise_min_version() {
+    rmv_now=$(min_version)
+    if [ -z "$rmv_now" ] && [ -s "${STATE_DIR}/min_version" ]; then
+        log "the record of the oldest accepted version cannot be read: it starts again at ${1}"
+    fi
+    if [ -z "$rmv_now" ] || version_newer "$1" "$rmv_now"; then
+        state_write min_version 600 "version=${1}
+"
+    fi
+}
+
+below_min_version() {
+    bmv_floor=$(min_version)
+    [ -n "$bmv_floor" ] && version_newer "$bmv_floor" "$1"
+}
+
+# Raise the recorded floor to what the packages installed here state: the
+# MIN_VERSION beside the active updater (the installers and finish_commit put
+# it there), and the live release's own (an updater from before MIN_VERSION
+# that installed this release placed the script alone; a user installation
+# has only this one). Writes the file on the first run, 0.0.0 included. One
+# that cannot be used changes nothing, and is said once, not at every run.
+seed_min_version() {
+    raise_min_version 0.0.0 || return 1
+    smv_ignored=""
+    smv_dir=$(release_dir_of "$(live_target)")
+    if [ -n "$smv_dir" ]; then
+        seed_min_version_from "${RELEASES_DIR}/${smv_dir}/${BINARY_NAME}/updater/MIN_VERSION" || return 1
+    fi
+    if [ "$USER_MODE" != "1" ]; then
+        seed_min_version_from "${ACTIVE_DIR}/MIN_VERSION" || return 1
+    fi
+    if [ "$smv_ignored" = "$(cat "${STATE_DIR}/min_version_ignored" 2> /dev/null)" ]; then
+        return 0
+    fi
+    if [ -z "$smv_ignored" ]; then
+        rm -f "${STATE_DIR}/min_version_ignored"
+        return 0
+    fi
+    log "ignored, not a MIN_VERSION file of this installation's (path, inode, time, size): ${smv_ignored}"
+    state_write min_version_ignored 600 "$smv_ignored"
+}
+
+# Raise the floor to MIN_VERSION file $1's value, when there is one: a
+# regular file, root's alone (the user's in user mode), holding one version.
+seed_min_version_from() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 0
+    fi
+    smf_value=""
+    if [ ! -L "$1" ] && [ -f "$1" ]; then
+        if [ "$USER_MODE" = "1" ]; then
+            owner_only_path "$1" && smf_value=$(read_min_version_file "$1")
+        else
+            root_only_chain "$1" && smf_value=$(read_min_version_file "$1")
+        fi
+    fi
+    if valid_version "$smf_value"; then
+        raise_min_version "$smf_value"
+        return
+    fi
+    smv_ignored="${smv_ignored:+$smv_ignored, }${1} $(LC_ALL=C stat -c '%i %Y %s' "$1" 2> /dev/null)"
+}
+
+# The content of a MIN_VERSION file of at most 64 bytes: one version and
+# nothing else (a second line stays in the value, which valid_version then
+# refuses). A larger one reads empty.
+read_min_version_file() {
+    rmf_size=$(wc -c < "$1" 2> /dev/null | tr -d ' ')
+    if valid_uint "$rmf_size" && [ "$rmf_size" -le 64 ]; then
+        tr -d '\r' < "$1" 2> /dev/null
     fi
 }
 
@@ -1599,7 +1890,18 @@ fetch_url() {
     rm -f "${2}.rc"
     # The fetcher's own status, past the pipe: a cut transfer is a failed
     # download, not a file that fails its hash.
-    if command -v wget > /dev/null 2>&1; then
+    if [ -n "${SERVER_URL:-}" ]; then
+        SERVER_GET_SECONDS="$fu_left"
+        {
+            server_get "$1" 2> "${2}.err"
+            echo "$?" > "${2}.rc"
+        } | head -c "$(($3 + 1))" > "$2"
+        if [ "$(cat "${2}.rc" 2> /dev/null)" != "0" ]; then
+            # On stderr: latest_version_hint's stdout is its answer.
+            log "$1: $(tail -n 1 "${2}.err" | LC_ALL=C tr -c ' -~\n' '?' | cut -c 1-300)" >&2
+        fi
+        rm -f "${2}.err"
+    elif command -v wget > /dev/null 2>&1; then
         {
             timeout "$fu_left" wget -q -T 15 -O - "$1" 2> /dev/null
             echo "$?" > "${2}.rc"
@@ -1618,13 +1920,62 @@ fetch_url() {
     [ "$fu_rc" = "0" ] && valid_uint "$fu_size" && [ "$fu_size" -gt 0 ] && [ "$fu_size" -le "$3" ]
 }
 
-# A file of release $TARGET: the R2 versioned prefix, then GitHub's
-# (R2 is the only IPv6 mirror). Never latest/.
-fetch_release_file() {
-    if fetch_url "${R2_URL}/v${TARGET}/${1}" "$2" "$3"; then
+# Where releases come from, for every read: the URLs of file $2 of release
+# $1 (v<X.Y.Z>, or latest), in the order to try them. The server of your own
+# recorded in the updater's configuration alone when there is one, else R2,
+# then GitHub (R2 is the only IPv6 mirror). None when the recorded server
+# cannot be used, or before the record was read (read_release_source): never
+# fivenines.io's in its place. It prints its answer, and nothing else.
+release_urls() {
+    if [ "$SOURCE_READ" != "1" ] || [ "$SERVER_REFUSED" = "1" ]; then
         return 0
+    elif [ -n "${SERVER_URL:-}" ]; then
+        echo "${SERVER_URL}/agent/${1}/${2}"
+    elif [ "$1" = "latest" ]; then
+        echo "${R2_URL}/latest/${2}"
+        echo "https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download/${2}"
+    else
+        echo "${R2_URL}/${1}/${2}"
+        echo "${GITHUB_URL}/${1}/${2}"
     fi
-    fetch_url "${GITHUB_URL}/v${TARGET}/${1}" "$2" "$3"
+}
+
+# File $2 of release $1 into $3, at most $4 bytes, from the first that
+# serves it. Can be called outside of an update.
+fetch_from_release() {
+    [ "$SOURCE_READ" = "1" ] || read_release_source
+    for ffr_url in $(release_urls "$1" "$2"); do
+        if fetch_url "$ffr_url" "$3" "$4"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The server recorded in the updater's configuration, if any (release_urls),
+# read under the lock, before anything is fetched (fetch_from_release).
+read_release_source() {
+    SERVER_URL=""
+    SERVER_CA_SOURCE=""
+    SERVER_BUNDLE=""
+    SERVER_REFUSED=0
+    SOURCE_READ=1
+    rrs_rc=0
+    read_server_record "$UPDATER_CONF" "$OWNER_UID" || rrs_rc=$?
+    if [ "$rrs_rc" -eq 0 ] && [ -n "$SERVER_CA_SOURCE" ]; then
+        SERVER_BUNDLE="${STATE_DIR}/server_bundle.crt"
+        make_server_bundle "$SERVER_CA_SOURCE" "$SERVER_BUNDLE" || rrs_rc=2
+    fi
+    if [ "$rrs_rc" -eq 2 ]; then
+        log "the server recorded in ${UPDATER_CONF} (server=, ca_file=) cannot be used, or another account could have written it: no release is downloaded" >&2
+        SERVER_URL=""
+        SERVER_REFUSED=1
+    fi
+}
+
+# A file of release $TARGET. Never latest/.
+fetch_release_file() {
+    fetch_from_release "v${TARGET}" "$1" "$2" "$3"
 }
 
 # The transaction's one manifest: SHA256SUMS, its signature checked with the
@@ -1667,7 +2018,29 @@ load_manifest() {
         FAIL_REASON=version_mismatch
         return 1
     fi
-    return 0
+    read_signed_min_version
+}
+
+# The release's MIN_VERSION, under the manifest load_manifest has just
+# checked: recorded here, before anything else of the release is fetched. A
+# release from before MIN_VERSION lists none and leaves the floor as it is.
+read_signed_min_version() {
+    if [ -z "$(sha256_from_sums "$MANIFEST" MIN_VERSION || true)" ]; then
+        return 0
+    fi
+    check_artifact MIN_VERSION "${WORK}/MIN_VERSION" "$SMALL_CAP" || return 1
+    rsm_value=$(read_min_version_file "${WORK}/MIN_VERSION")
+    if ! valid_version "$rsm_value" || version_newer "$rsm_value" "$TARGET"; then
+        log "the signed MIN_VERSION is no version, or is above ${TARGET}"
+        FAIL_RESULT=refused
+        FAIL_REASON=version_mismatch
+        return 1
+    fi
+    if ! raise_min_version "$rsm_value"; then
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
 }
 
 # Fetch artifact $1 into $2 and check it against the transaction's manifest.
@@ -2470,10 +2843,15 @@ finish_commit() {
     if [ -f "${fc_rel}/fivenines_updater.sh" ] \
         && { ! valid_version "$fc_active" || ! version_newer "$fc_active" "$J_TARGET"; }; then
         place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
+        if [ "$USER_MODE" != "1" ] && [ -f "${fc_rel}/MIN_VERSION" ]; then
+            place_file "${fc_rel}/MIN_VERSION" "${ACTIVE_DIR}/MIN_VERSION" 644 || return 1
+        fi
         state_write updater_version 600 "version=${J_TARGET}
 " || return 1
         install_updater_units "$fc_rel" || return 1
     fi
+    # A tarball an installer handed over: no manifest was read here.
+    seed_min_version || return 1
     write_release_record \
         || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
     # An installer's switch (--no-service) leaves the previous agent running
@@ -2989,6 +3367,12 @@ handle_request() {
     if [ "$TARGET" = "$hr_live" ] && [ -n "$(release_dir_of "$(live_target)")" ]; then
         return 0
     fi
+    # Below the oldest version the updaters accept: refused before anything
+    # else, committed here or not, asked by the server or by root.
+    if below_min_version "$TARGET"; then
+        refuse "$TARGET" "$hr_live" below_min_version
+        return 1
+    fi
     if is_failed "$TARGET" && [ "$MODE" = "update-now" ]; then
         # The operator asks for it: the failed mark goes.
         clear_failed "$TARGET"
@@ -3041,6 +3425,9 @@ at=$(now)
     fi
     FAIL_RESULT=""
     FAIL_REASON=""
+    # An earlier request of this run's (updater_main) may have set them.
+    FAIL_BINARY=0
+    FAIL_NO_VERSION=0
     last_record "$TARGET" "$hr_live" in_progress ""
     write_status
     if ! fetch_and_stage; then
@@ -3101,6 +3488,10 @@ write_status() {
     for ws_dir in $(committed_dirs); do
         if [ -d "${RELEASES_DIR}/${ws_dir}" ]; then
             ws_v=$(version_of_dir "$ws_dir")
+            if below_min_version "$ws_v"; then
+                # Never accepted again: not offered.
+                continue
+            fi
             case " $ws_on_disk " in
                 *" $ws_v "*) ;;
                 *) ws_on_disk="${ws_on_disk:+$ws_on_disk }$ws_v" ;;
@@ -3115,6 +3506,7 @@ updater_version=${ws_uv}
 enabled=${ws_enabled}
 last_run=$(now)
 high_water=$(high_water)
+min_version=$(min_version)
 on_disk=${ws_on_disk}
 last_version=$(kv "$lf" version)
 last_from=$(kv "$lf" from)
@@ -3150,7 +3542,14 @@ set_enabled() {
     fi
     se_tmp="${UPDATER_CONF}.fivenines-new"
     rm -f "$se_tmp"
-    if ! printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" > "$se_tmp" \
+    # Where releases come from stays as it is (read_server_record): a file
+    # that cannot be read (2) is never replaced by one without it.
+    se_server=""
+    if [ -e "$UPDATER_CONF" ] && ! se_server=$(grep -E '^(server|ca_file)=' "$UPDATER_CONF" || [ "$?" -eq 1 ]); then
+        print_error "Could not read ${UPDATER_CONF}."
+        return 1
+    fi
+    if ! { printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$1" && { [ -z "$se_server" ] || printf '%s\n' "$se_server"; }; } > "$se_tmp" \
         || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$se_tmp"; } \
         || ! chmod 644 "$se_tmp" || ! mv -f "$se_tmp" "$UPDATER_CONF"; then
         rm -f "$se_tmp"
@@ -3526,8 +3925,7 @@ release_lock() {
 latest_version_hint() {
     TXN_END=$(($(now) + 60))
     lvh=$(mktemp) || return 1
-    if fetch_url "${R2_URL}/latest/VERSION" "$lvh" 64 \
-        || fetch_url "https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download/VERSION" "$lvh" 64; then
+    if fetch_from_release latest VERSION "$lvh" 64; then
         lvh_v=$(head -n 1 "$lvh" | tr -d '\r')
         rm -f "$lvh"
         if valid_version "$lvh_v"; then
@@ -3546,6 +3944,9 @@ run_once() {
         write_status
         return 1
     fi
+    # After the reconcile, which downloads nothing: whatever is wrong with the
+    # record, an update cut short is closed and the agent runs again.
+    read_release_source
     if ! updater_enabled && [ "$MODE" = "auto" ]; then
         write_status
         return 0
@@ -3582,6 +3983,86 @@ run_once() {
     handle_request || hr_rc=$?
     write_status
     return "$hr_rc"
+}
+
+# ---------------------------------------------------------------------------
+# The daily read of the latest release's MIN_VERSION: off unless root turned
+# it on (--min-version-refresh on). Nothing is installed, and the local veto
+# does not stop it. Its files in STATE_DIR: min_version_refresh (enabled=,
+# written by the option alone), min_version_tried (at= the last try, version=
+# the last release read) and min_version_checked (at= the last read that
+# succeeded).
+
+set_min_version_refresh() {
+    state_write min_version_refresh 600 "enabled=${1}
+"
+}
+
+# Is the time $1 less than $2 seconds ago? (One in the future is not: a
+# clock that went back never holds the read off.)
+within() {
+    valid_uint "$1" || return 1
+    wi_age=$(($(now) - $1))
+    [ "$wi_age" -ge 0 ] && [ "$wi_age" -lt "$2" ]
+}
+
+min_version_read_due() {
+    [ "$(kv "${STATE_DIR}/min_version_refresh" enabled)" = "1" ] || return 1
+    ! within "$(kv "${STATE_DIR}/min_version_checked" at)" "$MIN_VERSION_PERIOD" \
+        && ! within "$(kv "${STATE_DIR}/min_version_tried" at)" "$MIN_VERSION_RETRY"
+}
+
+# One read, when it is due (min_version_read_due): at the end of an automatic
+# run, whose request is dealt with by then. One small request
+# (latest/VERSION); only a release not read yet costs its manifest,
+# signature, VERSION and MIN_VERSION, checked as an update checks them.
+refresh_min_version() {
+    rfm_seen=$(kv "${STATE_DIR}/min_version_tried" version)
+    valid_version "$rfm_seen" || rfm_seen=""
+    # Before the read: one cut short is a try too.
+    state_write min_version_tried 600 "at=$(now)
+version=${rfm_seen}
+" || return 1
+    if ! TARGET=$(latest_version_hint); then
+        log "could not read the latest release's version: tried again later"
+        return 1
+    fi
+    if [ -n "$rfm_seen" ] && version_newer "$rfm_seen" "$TARGET"; then
+        log "the latest release reads ${TARGET}, after ${rfm_seen}: tried again later"
+        return 1
+    fi
+    if [ "$TARGET" != "$rfm_seen" ]; then
+        drop_work_dir
+        WORK=$(make_work_dir) || return 1
+        TXN_END=$(($(now) + MIN_VERSION_DEADLINE))
+        FAIL_RESULT=""
+        FAIL_REASON=""
+        rfm_ok=1
+        load_manifest || rfm_ok=0
+        drop_work_dir
+        if [ "$rfm_ok" = "0" ]; then
+            log "could not read release ${TARGET}'s MIN_VERSION: ${FAIL_RESULT} (${FAIL_REASON}), tried again later"
+            return 1
+        fi
+        state_write min_version_tried 600 "at=$(now)
+version=${TARGET}
+" || return 1
+    fi
+    state_write min_version_checked 600 "at=$(now)
+" || return 1
+    write_status
+}
+
+drop_work_dir() {
+    if [ -n "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+    WORK=""
+}
+
+# What tells one request of the agent's from the next, unread.
+request_stat() {
+    LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none
 }
 
 install_tarball() {
@@ -3633,6 +4114,10 @@ install_tarball() {
         return 1
     fi
     TARGET="$STAGED_VERSION"
+    if below_min_version "$TARGET"; then
+        # Root's own choice; automatic updates keep their floor.
+        print_warning "Release ${TARGET} is older than $(min_version), the oldest version automatic updates accept on this host: installed as asked, and that limit stays."
+    fi
     if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
         # This very build is live: a re-run puts the release's own startup
         # definition back (the installers repair a damaged one: they put
@@ -3780,7 +4265,7 @@ updater_main() {
             fi
             trap 'if [ -n "$lp_child" ]; then kill -TERM "-$lp_child" 2> /dev/null || kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
             while :; do
-                lp_sig=$(LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none)
+                lp_sig=$(request_stat)
                 if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
                     # shellcheck disable=SC2086 # setsid, or nothing
                     $lp_setsid sh "$ACTIVE_UPDATER" --once &
@@ -3800,6 +4285,37 @@ updater_main() {
             ;;
         --status)
             cat "${STATE_DIR}/status" 2> /dev/null
+            return 0
+            ;;
+        --features)
+            # What other programs may rely on here. No lock, no state, no
+            # download. An updater from before this option prints "Unknown
+            # option." and returns 1.
+            echo "min_version=1"
+            return 0
+            ;;
+        --min-version-refresh)
+            if [ "$USER_MODE" = "1" ]; then
+                print_error "--min-version-refresh is for system installations: nothing runs a user installation's updater every day."
+                return 1
+            fi
+            case "${2:-}" in
+                on) MV_REFRESH=1 ;;
+                off) MV_REFRESH=0 ;;
+                *)
+                    print_error "Use --min-version-refresh on or --min-version-refresh off."
+                    return 1
+                    ;;
+            esac
+            # prepare makes the state directory on a host where nothing ran
+            # yet. No lock: a run never writes this file.
+            prepare || return 1
+            set_min_version_refresh "$MV_REFRESH" || return 1
+            if [ "$MV_REFRESH" = "1" ]; then
+                print_success "The latest release's MIN_VERSION is read once a day."
+            else
+                print_success "The latest release's MIN_VERSION is no longer read daily."
+            fi
             return 0
             ;;
         --enable | --disable)
@@ -3876,10 +4392,23 @@ updater_main() {
     trap release_lock EXIT
     trap 'exit 1' INT TERM HUP
     mr=0
+    seed_min_version || log "could not record the oldest accepted version in ${STATE_DIR}"
     if [ "$MODE" = "install" ]; then
         install_tarball || mr=$?
     else
         run_once || mr=$?
+    fi
+    if [ "$MODE" = "auto" ] && min_version_read_due; then
+        # After the request, and its outcome is its own, never the run's. A
+        # request the agent wrote meanwhile is dealt with now: the systemd
+        # path unit does not see a change made while the service runs.
+        mr_seen=$(request_stat)
+        drop_work_dir
+        refresh_min_version || true
+        if [ "$(request_stat)" != "$mr_seen" ]; then
+            mr=0
+            run_once || mr=$?
+        fi
     fi
     return "$mr"
 }

@@ -22,7 +22,7 @@
 # veto, the installation's lock, a crash at each journal phase reconciled by
 # the next run, stop.sh never stopping the updater, the move of an existing
 # user installation to the releases layout, a release without the updater,
-# and the uninstaller.
+# the oldest accepted version (#497), and the uninstaller.
 set -u
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -31,10 +31,24 @@ TEST_USER=fivenines-test
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-    dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+    timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+        || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+        || {
+            echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+            return 1
+        }
+    dnf install -y -q "$@"
+}
+
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+    timeout -k 10 60 apt-get "$@" || apt-get "$@"
 }
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -42,7 +56,9 @@ if [ "$(id -u)" -eq 0 ]; then
         apk add --no-cache openssl python3 procps > /dev/null
     elif command -v apt-get > /dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+        patient_apt update -qq > /dev/null \
+            && patient_apt install -y -qq --download-only openssl python3 wget procps > /dev/null \
+            && apt-get install -y -qq openssl python3 wget procps > /dev/null
     elif command -v dnf > /dev/null 2>&1; then
         dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
     else
@@ -224,7 +240,9 @@ sha() {
 }
 
 # make_release VERSION BEHAVIOR [checkfail|noupdater] [printed-version]: a
-# signed release on both mirrors.
+# signed release on both mirrors, stating $STATED_MIN as its MIN_VERSION when
+# that is set.
+STATED_MIN=""
 make_release() {
     mr_dir="$MIRROR/r2/v$1"
     rm -rf "$mr_dir" "$MIRROR/gh/v$1"
@@ -245,6 +263,10 @@ make_release() {
     else
         cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     fi
+    if [ -n "$STATED_MIN" ]; then
+        printf '%s\n' "$STATED_MIN" > "$mr_tree/$BIN/updater/MIN_VERSION"
+        cp "$mr_tree/$BIN/updater/MIN_VERSION" "$mr_dir/MIN_VERSION"
+    fi
     (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
@@ -256,7 +278,7 @@ make_release() {
 sign_release() {
     sr_dir="$MIRROR/r2/v$1"
     : > "$sr_dir/SHA256SUMS"
-    for sr_f in "$BIN.tar.gz" VERSION; do
+    for sr_f in "$BIN.tar.gz" VERSION MIN_VERSION; do
         if [ -f "$sr_dir/$sr_f" ]; then
             printf '%s  %s\n' "$(sha "$sr_dir/$sr_f")" "$sr_f" >> "$sr_dir/SHA256SUMS"
         fi
@@ -711,6 +733,56 @@ check "an older signed release is refused by the installer, nothing changed" "[ 
 publish_latest 1.46.0
 run_installer fivenines_update_user.sh --no-auto-update
 check "--no-auto-update turns the updater off" "grep -qx 'enabled=0' '$INST/updater.conf' && live_is 1.46.0"
+
+echo "=== the oldest accepted version (MIN_VERSION, #497) ==="
+# The same floor as a system installation's, in the user's own updater/.
+floor_is() {
+    printf 'version=%s\n' "$1" | cmp -s - "$INST/updater/min_version"
+}
+last_is() {
+    [ "$(status_of last_version)" = "$1" ] && [ "$(status_of last_result)" = "$2" ] && [ "$(status_of last_reason)" = "${3:-}" ]
+}
+for spec in "1.48.0 healthy 1.10.0" "1.49.0 healthy 1.48.1" "1.49.1 healthy 1.49" "1.49.2 healthy 1.49.3" \
+    "1.50.0 answer 1.50.0" "1.51.0 healthy 1.50.0"; do
+    STATED_MIN=${spec##* }
+    # shellcheck disable=SC2086 # two words
+    make_release ${spec% *}
+done
+STATED_MIN=""
+sh "$INST/fivenines_updater.sh" --enable > /dev/null 2>&1
+check "--features names the floor" "[ \"\$(sh '$INST/fivenines_updater.sh' --features)\" = min_version=1 ]"
+check "the first runs wrote it, 0.0.0, the user's 0600" "floor_is 0.0.0 && [ \"\$(stat -c '%u %a' '$INST/updater/min_version')\" = \"\$(id -u) 600\" ]"
+request 1.48.0
+run_updater
+check "a release raises it" "live_is 1.48.0 && floor_is 1.10.0 && [ \"\$(status_of min_version)\" = 1.10.0 ]"
+request 1.49.0
+run_updater
+check "the next one too; the committed 1.48.0 is no longer offered" "live_is 1.49.0 && floor_is 1.48.1 && [ \"\$(status_of on_disk)\" = 1.49.0 ]"
+check "no MIN_VERSION among the user's own files" "[ ! -e '$INST/MIN_VERSION' ]"
+request 1.48.0
+run_updater
+check "the committed 1.48.0 is refused, not held as failed" "live_is 1.49.0 && last_is 1.48.0 refused below_min_version && ! grep -q '^1.48.0 ' '$INST/updater/failed'"
+for spec in 1.49.1 1.49.2; do
+    request "$spec"
+    run_updater
+    check "a MIN_VERSION malformed or above VERSION ($spec): refused, the floor stays" "live_is 1.49.0 && last_is $spec refused version_mismatch && floor_is 1.48.1"
+done
+request 1.50.0
+run_updater
+check "a release that states itself and fails: rolled back below the floor, one agent" "live_is 1.49.0 && last_is 1.50.0 rolled_back api_error && floor_is 1.50.0 && [ -z \"\$(status_of on_disk)\" ]"
+request 1.51.0
+run_updater
+check "an update above the floor follows" "live_is 1.51.0 && last_is 1.51.0 installed"
+rm -f "$CFG/update_request"
+run_updater --min-version-refresh on
+rc=$?
+check "the daily read is a system installation's" "[ $rc -ne 0 ] && [ ! -e '$INST/updater/min_version_refresh' ]"
+publish_latest 1.49.0
+export FIVENINES_ALLOW_DOWNGRADE=1
+run_installer fivenines_update_user.sh
+rc=$?
+unset FIVENINES_ALLOW_DOWNGRADE
+check "the user's own downgrade below it: installed with a warning, the floor stays" "[ $rc -eq 0 ] && live_is 1.49.0 && grep -q 'older than 1.50.0' '$SBX/last.log' && floor_is 1.50.0"
 
 echo "=== the uninstaller ==="
 # An updater run by hand from the install directory (its command line
