@@ -89,8 +89,9 @@ jobs:
 
   # The Python tests, on the system the agent mostly runs on, with the 100%
   # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
-  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
-  # process, on purpose: some tests time threads and signals.
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. The
+  # agent's own tests stay in one process, on purpose: some time threads and
+  # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -766,7 +767,20 @@ jobs:
           persist-credentials: false
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          # Seconds as a rule. When the machine's first server has not sent it in
+          # a minute, the others get one. The install then has them all again,
+          # without a limit: a slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          download() {
+            sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
+          }
+          if ! download; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            download || true
+            sudo mv "$servers.all" "$servers" || true
+          fi
+          sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
         run: |
@@ -1039,7 +1053,17 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          download timeout 60 || download timeout 60 || download env
+          # The second try leaves out the first server of the machine's list: it
+          # was as slow again (3 minutes lost once). The last one has them all: a
+          # slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          if ! download timeout 60; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            others=0
+            download timeout 60 || others=$?
+            sudo mv "$servers.all" "$servers" || true
+            [ "$others" -eq 0 ] || download env
+          fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 

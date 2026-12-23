@@ -182,12 +182,12 @@ def test_an_image_that_hangs_in_the_sudo_mail_test_fails_alone(tmp_path):
     )
     assert done.returncode == 1, done.stdout + done.stderr
     assert re.search(
-        r"== debian:trixie .*\n(?:Killed\n)?  Stopped after 2s\n  FAIL debian:trixie \(exit (?:137|124)\)",
+        r"== debian:trixie .*\n  \d+s docker pull\n(?:Killed\n)?  Stopped after 2s\n  FAIL debian:trixie \(exit (?:137|124)\)",
         done.stdout,
     )
     others = re.findall(r"(?m)^  ok   (\S+)$", done.stdout)
     assert len(others) == 4 and done.stdout.count("  FAIL ") == 1
-    old = r"== rockylinux:9 .*\n  \(docker pull failed: .*\n  ok   rockylinux:9"
+    old = r"== rockylinux:9 .*\n  \(docker pull failed: .*\n  \d+s docker pull\n  ok   rockylinux:9"
     assert re.search(old, done.stdout) and done.stdout.count("pull failed") == 1
     ran = calls.read_text().splitlines()
     assert len([c for c in ran if c.startswith("pull ")]) == 5

@@ -860,7 +860,14 @@ IMAGE="debian:bookworm-slim"
 # The $ in the inline script is meant for the container's shell.
 # shellcheck disable=SC2016
 OUT=$(docker run --rm -v "$WORK/w:/w:ro" "$IMAGE" sh -c '
-  apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends ceph-common > /dev/null 2>&1 || { echo "apt failed"; exit 1; }
+  # A slow mirror gets a minute, then a second try at its own pace. What apt
+  # says goes to the log, never into the answers read below.
+  patient_apt() {
+    timeout -k 10 60 apt-get "$@" || apt-get "$@"
+  }
+  { patient_apt update -qq \
+    && patient_apt install -y -qq --no-install-recommends --download-only ceph-common \
+    && apt-get install -y -qq --no-install-recommends ceph-common; } > /dev/null || { echo "apt failed"; exit 1; }
   echo "version=$(ceph --version | cut -d" " -f3)"
   # The copy is read as the agent passes it: --cluster ceph -c pve_ceph.conf.
   for f in pve8 pve5; do
