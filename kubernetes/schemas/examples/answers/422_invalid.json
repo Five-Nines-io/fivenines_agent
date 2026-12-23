@@ -1,0 +1,16 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 422,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "invalid",
+    "message": "The body does not follow the contract: /agent/run_id.",
+    "fields": [
+      "/agent/run_id"
+    ]
+  }
+}

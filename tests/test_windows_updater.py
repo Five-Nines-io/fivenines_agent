@@ -272,6 +272,8 @@ def test_request_rules():
     assert at == sorted(at), order
     assert "$RetryInterval" in body
     assert '"refused" "failed_before"' in body
+    # A record of how that version failed is never replaced by it (#512).
+    assert '$last["reason"] -notin "download", "locked", "disk_space"' in body
     assert '"refused" "below_high_water"' in body
     assert "$kept.Committed" in body
     # The floor is the higher of the mark and the installed release.

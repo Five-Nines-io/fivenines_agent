@@ -127,9 +127,11 @@ UPDATER="$SBX/updater.sh"
 
 # The updater with its constants pointed at the sandbox, and a crash hook:
 # journal_save kills the run once the file crash_at_<phase> exists. With an
-# argument, the health window lasts that many seconds. Two more hooks: a kill
-# right after the manifest check (crash_after_manifest), and a request the
-# agent writes while the latest version is read (request_during_read).
+# argument, the health window lasts that many seconds; with a second one, a
+# process that ends without a report is a crash under that many (default 4).
+# Two more hooks: a kill right after the manifest check
+# (crash_after_manifest), and a request the agent writes while the latest
+# version is read (request_during_read).
 make_updater() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -164,7 +166,7 @@ make_updater() {
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
         -e "s|^HEALTH_MIN=.*|HEALTH_MIN=${1:-8}|" \
         -e "s|^HEALTH_MAX=.*|HEALTH_MAX=${1:-20}|" \
-        -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=4|" \
+        -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=${2:-4}|" \
         -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
@@ -429,6 +431,7 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
     "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly" \
     "1.45.5 crash" "1.45.6 crashtwice" "1.45.7 slowstart" "1.45.8 slowstart" "1.45.9 longcrash" "1.45.10 crash" \
+    "1.45.11 slow" "1.45.12 crashtick" \
     "1.46.0 healthy" "1.46.1 answer" "1.46.2 healthy" "1.46.3 healthy" "1.46.4 healthy" "1.46.5 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
@@ -490,19 +493,28 @@ run_updater
 check "1.30.2 rolled back: api_error" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
 check "the previous unit is back" "! grep -q '# release 1.30.2' '$SBX/etc/systemd/system/fivenines-agent.service'"
 check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$STATE/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
+# The rollback stays the last record, its time included, for the agent to
+# report (#512).
+sed -i 's/^at=.*/at=1700000000/' "$STATE/last"
 run_updater
-check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = failed_before ]"
+check "a failed version is refused again, its rollback still on record" "live_is 1.30.1 && grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason) \$(status_of last_at)\" = '1.30.2 rolled_back api_error 1700000000' ]"
 request 1.30.2 nonce-1
 run_updater
 check "a new retry nonce retries it" "grep -q 'retrying 1.30.2' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && live_is 1.30.1"
 request 1.30.2 nonce-2
 run_updater
-check "another nonce within the hour is refused" "[ \"\$(status_of last_reason)\" = failed_before ]"
+check "another nonce within the hour is refused" "grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ]"
 
 echo "=== health timeout: the new agent never reports ==="
 request 1.30.3
 run_updater
 check "1.30.3 rolled back: health_timeout" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = health_timeout ]"
+request 1.30.2
+run_updater
+check "a failed version asked for after another one: failed_before is the record" "live_is 1.30.1 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
+rm -f "$STATE/last"
+run_updater
+check "a failed version with no last record: failed_before is the record" "[ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
 
 echo "=== refusals ==="
 for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
@@ -512,6 +524,13 @@ for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "
     request "$1"
     run_updater
     check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+    case "$1" in
+        1.30.4 | 1.30.10 | 1.30.8)
+            # In the failed set: refused again, the reason still on record (#512).
+            run_updater
+            check "$1 refused again: $2 still on record" "grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
+            ;;
+    esac
 done
 check "no staging directory is left behind" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
 check "no refused release is on disk" "! ls '$INSTALL/releases' | grep -q '^1.30.[4-9]-\|^1.30.10-\|^1.31.1-'"
@@ -643,6 +662,16 @@ check "crash at rolling_back: the run died there" "grep -q '^phase=rolling_back'
 rm -f "$CFG/update_request"
 run_updater
 check "crash at rolling_back: the rollback finished" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = rolled_back ] && grep -q '^1.44.3 ' '$STATE/failed'"
+# An installer tries that version again and is cut short: its record says
+# nothing of why the version is refused, so the refusal replaces it (#512).
+cp "$MIRROR/r2/v1.44.3/$BIN.tar.gz" "$SBX/d.tar.gz"
+: > "$SBX/crash_at_switching"
+run_updater --install-tarball "$SBX/d.tar.gz" --version 1.44.3
+run_updater
+check "an installer's try of a failed version, cut short: failed (interrupted), still held" "live_is 1.44.2 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.44.3 failed interrupted' ] && grep -q '^1.44.3 ' '$STATE/failed'"
+request 1.44.3
+run_updater
+check "that version asked for again: failed_before is the record" "live_is 1.44.2 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.44.3 refused failed_before' ]"
 : > "$SBX/crash_at_rolled_back"
 request 1.44.4
 run_updater
@@ -691,9 +720,16 @@ run_updater
 check "the tree is replaced by the one checked, never run" "live_is 1.45.0 && [ ! -e '$SBX/pwned' ] && [ -z \"\$(find '$pl' ! -user 0 -print | head -n 1)\" ]"
 
 echo "=== a crash loop ==="
+# A wider window, and a service started again 1.5 s after it ended: a look
+# every second then meets each end.
+make_updater 40
+echo 1.5 > "$SBX/restart_delay"
 request 1.45.1
 run_updater
-check "1.45.1 exits after each tick: rolled back, crash_loop" "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed'"
+check "1.45.1 exits after each tick: rolled back, crash_loop, at the third end" \
+    "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed' && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
+make_updater
+rm -f "$SBX/restart_delay"
 check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
 
 echo "=== a longer interval widens the window ==="
@@ -737,7 +773,7 @@ rmdir "$INSTALL/release_version"
 echo "=== a release whose processes end before their first report (#499) ==="
 # A window of a minute, and a service started again 1.5 s after it ended: a
 # release that crashes at every start is rolled back within a few restarts,
-# never at the end of the window; a slow start, two crashes and an operator's
+# never at the end of the window; two crashes, a slow start and an operator's
 # restarts are waited for.
 make_updater 60
 echo 1.5 > "$SBX/restart_delay"
@@ -752,9 +788,42 @@ request 1.45.6
 run_updater
 check "two processes that die, then one that works: installed" \
     "live_is 1.45.6 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(cat '$CFG/fake_crashes')\" = 2 ]"
+# Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
+# agent.lock) are no crash loop: the window runs to its end. It holds three
+# of them (5 s each, and 1.5 s between two), a process being a crash under 2 s.
+make_updater 24 2
+request 1.45.9
+run_updater
+check "processes that end after a long wait: the window runs to its end" \
+    "live_is 1.45.6 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
+# Only the run that made the switch counts them: one that resumes it judges
+# the records alone, until the window ends (time for five of them).
+make_updater 14
+: > "$SBX/crash_at_restarted"
+request 1.45.10
+run_updater
+check "crash at restarted, a release that crashes at every start: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
+# The request is still there: the same run refuses it after the rollback, which
+# stays on record (#512).
+run_updater
+check "the run that resumes it waits for the window's end" \
+    "live_is 1.45.6 && grep -q 'refusing 1.45.10: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+# The end of a process that reported counts in a run that resumes the switch.
+make_updater 40
+: > "$SBX/crash_at_restarted"
+request 1.45.12
+run_updater
+check "crash at restarted, a release that exits after each tick: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.12 ]"
+run_updater
+check "the run that resumes it rolls it back, crash_loop" \
+    "live_is 1.45.6 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
+# The slow starts last: a rollback to one would wait for its first report.
+make_updater 60
 request 1.45.7
 run_updater
-check "a first report after 12 s: installed" "live_is 1.45.7 && [ \"\$(status_of last_result)\" = installed ]"
+check "a first report after 8 s: installed" "live_is 1.45.7 && [ \"\$(status_of last_result)\" = installed ]"
 request 1.45.8
 run_updater &
 early_run=$!
@@ -770,27 +839,29 @@ done
 wait "$early_run"
 check "restarted three times by an operator before its first report: installed" \
     "live_is 1.45.8 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
-# Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
-# agent.lock) are no crash loop: the window runs to its end.
-make_updater 35
-request 1.45.9
-run_updater
-check "processes that end after a long wait: the window runs to its end" \
-    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
-# Only the run that made the switch counts them: one that resumes it judges
-# the records alone, until the window ends.
-make_updater 20
-: > "$SBX/crash_at_restarted"
-request 1.45.10
-run_updater
-check "crash at restarted, a release that crashes at every start: the run died there" \
-    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
-# Left there, the request would be refused after the rollback, by the same
-# run, over the status read below.
-rm -f "$CFG/update_request"
-run_updater
-check "the run that resumes it waits for the window's end" \
-    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+# An operator's restarts never count, whatever the processes reported (#517):
+# three of the release's, each restarted once the updater saw its record, then
+# a fourth left alone (a tick every 10 s, two needed).
+request 1.45.11
+run_updater &
+early_run=$!
+early_pid=""
+early_restarts=0
+early_i=0
+while [ "$early_restarts" -lt 3 ] && [ "$early_i" -lt 120 ]; do
+    early_new=$(sed -n 's/^pid=//p' "$CFG/progress" 2> /dev/null)
+    if grep -qx 'version=1.45.11' "$CFG/progress" 2> /dev/null && [ "$early_new" != "$early_pid" ]; then
+        early_pid=$early_new
+        sleep 2.5
+        "$SBX/bin/systemctl" restart fivenines-agent.service
+        early_restarts=$((early_restarts + 1))
+    fi
+    sleep 0.5
+    early_i=$((early_i + 1))
+done
+wait "$early_run"
+check "restarted three times by an operator, each process having reported: installed" \
+    "[ $early_restarts -eq 3 ] && live_is 1.45.11 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'agent process [0-9]* ended' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while
@@ -1076,6 +1147,19 @@ check "the host below its floor goes on: a run works, its status reads, on_disk 
 request 1.54.0
 run_updater
 check "a request for the very release it runs is no refusal" "live_is 1.54.0 && last_is 1.55.0 rolled_back api_error"
+# 1.55.0 failed here, and its rollback is still the last record (#512): once
+# the floor goes above it, the floor is why it is refused, and is said.
+request 1.55.0
+run_updater
+check "a failed version at the floor keeps its rollback on record" "last_is 1.55.0 rolled_back api_error && grep -q 'refusing 1.55.0: failed_before' '$SBX/last.log'"
+printf '1.55.1\n' > "$SBX/libexec/MIN_VERSION"
+mirror_mark
+run_updater
+check "a failed version now below the floor: below_min_version is the record, over its rollback" \
+    "live_is 1.54.0 && floor_is 1.55.1 && last_is 1.55.0 refused below_min_version && grep -q '^1.55.0 ' '$STATE/failed' && [ -z \"\$(asked)\" ]"
+request 1.55.0 nonce-floor-2
+run_updater
+check "a new retry nonce does not retry it" "live_is 1.54.0 && last_is 1.55.0 refused below_min_version && ! grep -q 'retrying 1.55.0' '$SBX/last.log'"
 request 1.56.0
 run_updater
 check "a request above the floor goes through" "live_is 1.56.0 && last_is 1.56.0 installed && [ \"\$(status_of on_disk)\" = 1.56.0 ]"

@@ -6,8 +6,8 @@
 # reaches the API; idle: the server switched it off; crash: exits at once;
 # crashtick: one tick, then exits; hourly: one tick and its send, then the
 # next an hour on; slow: every send acked, a tick every 10 s; hang: never reports; slowstart: healthy,
-# its first report after 12 s; crashtwice: exits at once twice, then healthy;
-# longcrash: exits after 7 s without a report) and FAKE_CHECK_FAIL
+# its first report after 8 s; crashtwice: exits at once twice, then healthy;
+# longcrash: exits after 5 s without a report) and FAKE_CHECK_FAIL
 # (--check-imports fails).
 parent="$1"
 shift
@@ -36,7 +36,7 @@ case "$behavior" in
         exit 1
         ;;
     longcrash)
-        sleep 7
+        sleep 5
         exit 1
         ;;
     crashtwice)
@@ -47,7 +47,7 @@ case "$behavior" in
             exit 1
         fi
         ;;
-    slowstart) sleep 12 ;;
+    slowstart) sleep 8 ;;
     hang) exec sleep 100000 ;;
 esac
 interval="$tick"

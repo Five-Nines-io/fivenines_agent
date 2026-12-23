@@ -3878,17 +3878,14 @@ jobs:
             Wait-Metrics $va $since
             Invoke-UpdaterTask "the same request again"
             Assert-Installed $va
-            Assert-Last $vb "refused" "failed_before"
+            Assert-Last $vb "rolled_back" "api_error"
 
             # C, whose agent ends before its first tick: rolled back to A.
             Set-Control @{ agent_update = @{ version = $vc; retry = "e2e-4" } }
             Wait-Request $vc
             Invoke-UpdaterTask "A to C, which ends before its first tick"
             Assert-Installed $va
-            # The task's own 5-minute run may have made the update before the
-            # one above, whose record is then the refusal to try C again: the
-            # log says how C ended.
-            if ((Get-StatusValue "last_version") -ne $vc) { throw "C was not tried" }
+            Assert-Last $vc "rolled_back" "crash_loop"
             $lines = @(Get-Content -LiteralPath (Join-Path $stateDir "updater.log"))
             $at = @{}
             foreach ($line in $lines) {

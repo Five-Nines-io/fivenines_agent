@@ -1,0 +1,27 @@
+{
+  "contract": 1,
+  "sent_at": "2026-12-23T10:00:04Z",
+  "reason": "copy",
+  "agent": {
+    "version": "1.25.0",
+    "chart_version": "1.0.0",
+    "run_id": "f72be6ae-76d0-52ba-b996-1b7d0c97db60",
+    "node": "vps-1"
+  },
+  "cluster": {
+    "uid": "61b64b99-5093-5775-bab3-04a9b8870b8f",
+    "name": "vps-1",
+    "git_version": "v1.37.4+k3s1"
+  },
+  "nodes_total": 1,
+  "nodes": [
+    {
+      "uid": "e8a3a25d-ac22-55a0-a010-9d4c892c738f",
+      "name": "vps-1",
+      "ready": "true",
+      "internal_ip": "198.51.100.87",
+      "machine_digest": "b66e7c52768e96c4524bfd3dde765e87741e7b6c51a8f0709eacc196273de5fc",
+      "boot_digest": "857d24abe1128714050cb71bd002437e8ebad24c328724bd66b9d21b32122edf"
+    }
+  ]
+}

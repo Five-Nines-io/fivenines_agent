@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 400,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "bad_json",
+    "message": "The body is not JSON."
+  }
+}

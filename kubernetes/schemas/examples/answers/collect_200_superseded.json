@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "collect"
+  ],
+  "http_status": 200,
+  "headers": {},
+  "body": {
+    "status": "superseded",
+    "config": {
+      "interval_seconds": 60
+    }
+  }
+}
