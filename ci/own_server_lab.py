@@ -22,6 +22,7 @@ one more port that answers the same, and logs every connection.
 import argparse
 import http.client
 import http.server
+import ipaddress
 import pathlib
 import socket
 import ssl
@@ -79,7 +80,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def host(self):
         asked = self.headers.get("Host") or "?"
         if asked.startswith("["):
-            return asked.partition("]")[0] + "]"
+            # .NET Framework writes the eight groups out: one spelling for all.
+            try:
+                return f"[{ipaddress.IPv6Address(asked[1:].partition(']')[0])}]"
+            except ValueError:
+                return asked
         return asked.rsplit(":", 1)[0]
 
     def do_POST(self):
