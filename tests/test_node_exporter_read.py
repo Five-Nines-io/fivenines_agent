@@ -254,6 +254,14 @@ def test_a_page_shorter_than_it_said_is_cut():
         (ok(b"go_goroutines 7\n"), "not_node_exporter"),
         (ok(b""), "not_node_exporter"),
         (ok(b"<html>Hello</html>\n"), "not_node_exporter"),
+        # A web page need not end its last line; a page of an exporter does.
+        (ok(b"<html>Hello</html>"), "not_node_exporter"),
+        (b"HTTP/1.0 200 OK\r\n\r\n<html>Hello</html>", "not_node_exporter"),
+        (ok(b"go_goroutines 7\nnode_load1 1\nnode_load5 0."), "http_error"),
+        (b"HTTP/1.0 200 OK\r\n\r\nnode_load1 1\nnode_loa", "http_error"),
+        (ok(b"node_load1 1"), "http_error"),
+        # Shorter than it said: nobody knows what the rest was.
+        (ok(b"<html>Hello</html>")[:-3], "http_error"),
         (ok(b"node_exporter is temporarily unavailable\n"), "not_node_exporter"),
         (b"SSH-2.0-OpenSSH_9.6\r\n", "not_node_exporter"),
         # Closed without a byte.
@@ -537,6 +545,11 @@ def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
         "64:ff9b::169.254.169.254",
         "64:ff9b::e000:1",
         "2002:a9fe:a9fe::1",
+        # A loopback carried to another machine, not this one's own.
+        "64:ff9b::7f00:1",
+        "64:ff9b::127.8.9.10",
+        "2002:7f00:1::1",
+        "::ffff:127.0.0.1",
         "fe80::1",
         "224.0.0.1",
         "240.0.0.1",

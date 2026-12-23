@@ -158,8 +158,11 @@ def refusal(value):
             return "a link-local, metadata or reserved address"
         for network, after in _EMBEDDED:
             if address in network:
-                inside = int(address) >> after & 0xFFFFFFFF
-                return refusal(str(ipaddress.IPv4Address(inside)))
+                inside = ipaddress.IPv4Address(int(address) >> after & 0xFFFFFFFF)
+                if inside.is_loopback:
+                    # Whose machine that is, the translator decides.
+                    return "a loopback address inside an IPv6 one"
+                return refusal(str(inside))
     return refused
 
 
@@ -476,19 +479,24 @@ def _get(sock, target):
         raise _Failed(TIMEOUT) from None
     finally:
         response.close()
-    if page.cut:
+    if page.short:
         raise _Failed(HTTP_ERROR)
+    # Before its last line is judged: a web page need not end that one.
     if found is None:
         raise _Failed(NOT_NODE_EXPORTER)
+    if page.unfinished:
+        raise _Failed(HTTP_ERROR)
     return found
 
 
 class _Page:
-    """A response as iter_capped_body reads one. `cut`, once it is read: it
-    stopped before its Content-Length (http.client says nothing of that), or
-    in the middle of a line, which every exporter ends. A chunked page that
-    stops early raises. What cannot be told: a page with neither, cut exactly
-    between two lines."""
+    """A response as iter_capped_body reads one. Once it is read, two signs of
+    a cut: `short`, it stopped before its Content-Length (http.client says
+    nothing of that), and `unfinished`, in the middle of a line, which every
+    exporter ends. A chunked page that stops early raises. What cannot be told,
+    of a page with neither a length nor chunks: one cut exactly between two
+    lines, and one cut before its first node_ line, which reads as no
+    exporter's."""
 
     def __init__(self, response):
         self._response = response
@@ -508,8 +516,12 @@ class _Page:
             raise _Failed(HTTP_ERROR) from None
 
     @property
-    def cut(self):
-        return bool(self._response.length) or self._last != b"\n"
+    def short(self):
+        return bool(self._response.length)
+
+    @property
+    def unfinished(self):
+        return self._last != b"\n"
 
 
 def parse(chunks, asked):
