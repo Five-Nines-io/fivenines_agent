@@ -29,6 +29,30 @@ This directory builds the Windows MSI installer for the fivenines agent.
 - `DelegateWmiStorageNamespace.ps1` - deferred custom action: grants the
   service account read access to `root\Microsoft\Windows\Storage` so the
   disk-health collector can query `MSFT_PhysicalDisk` without admin.
+- `UpdateHelper.ps1` - the optional Windows Update helper (WIN.3), off unless
+  asked: `UPDATEHELPER=1` installs it (`InstallUpdateHelper`, after
+  `StartAgentService`, `Return="check"`: the operator asked, so a refusal
+  fails a first install, while on an upgrade `InstallUpdateHelperOnUpgrade`,
+  `Return="ignore"`, only logs it; `RegisterUpdaterTask` runs after the
+  helper's actions, since a rollback removes no scheduled task), an install without the property re-applies the choice
+  recorded under `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`
+  (`UpdateHelper`; `KeepUpdateHelper`, `Return="ignore"`), `0` removes it, and
+  a full uninstall removes it (`RemoveUpdateHelper`, before RemoveFiles, never
+  under `UPGRADINGPRODUCTCODE`). It registers the SYSTEM task
+  `\Fivenines\fivenines-agent-update-helper` (hourly,
+  `fivenines-agent-windows-amd64.exe --windows-update-snapshot`, IgnoreNew,
+  30 minutes, the install folder as working directory) only for an executable
+  no account but SYSTEM, Administrators and TrustedInstaller can change, and
+  makes `%ProgramData%\fivenines_update_helper` through handles:
+  `O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OI;0x1200a9;;;<agent SID>)`,
+  created with that descriptor in the call; a directory already there is
+  used only when it passes the reader's own trust check
+  (`windows_update_common.trust_refusal`: no reparse point, owner SYSTEM or
+  Administrators, no write right for anyone else, no ACE the check does not
+  know), then given that descriptor; the C# check compiles in a private
+  directory under `%SystemRoot%\Temp`. Also `-Enable`, `-Disable`, `-Status`
+  for an installed agent. Tests: `tests/test_windows_update_helper_installer.py`
+  (static), windows.yml's `smoke-msi-helper` job.
 
 ## Rules the custom actions keep
 
@@ -291,7 +315,8 @@ msiexec /x {ProductCode} /qn
 ```
 
 Or via Programs and Features. Uninstall stops + deregisters the service,
-removes the install dir, the config dir, and the logs.
+removes the install dir, the config dir, and the logs, and the Windows Update
+helper's task, directory, event source and recorded choice.
 
 ## What's verified vs what needs Windows-side polish
 

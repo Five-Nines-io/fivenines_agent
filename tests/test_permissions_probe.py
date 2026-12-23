@@ -1,7 +1,7 @@
 """Tests for PermissionProbe initial-probe and flip logging."""
 
 from contextlib import ExitStack
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -659,8 +659,18 @@ def test_can_read_windows_update_delegates_to_the_reader_probe():
     with patch(
         "fivenines_agent.permissions.probe_windows_update_access",
         return_value=(True, None),
-    ):
+    ) as reader_probe:
         assert probe._can_read_windows_update() is True
+        # N4: the COM read only while the config enables the reader.
+        probe.set_enabled_capabilities(["windows_update"])
+        assert probe._can_read_windows_update() is True
+        probe.set_enabled_capabilities(["cpu"])
+        probe._can_read_windows_update()
+    assert reader_probe.call_args_list == [
+        call(com=False),
+        call(com=True),
+        call(com=False),
+    ]
 
 
 def test_can_read_windows_update_records_the_reason():

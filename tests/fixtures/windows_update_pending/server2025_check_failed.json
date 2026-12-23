@@ -1,0 +1,51 @@
+{
+  "about": "Server 2025 pointed at a WSUS that is down: the cached search answers (nothing pending), the online check fails 0x80240438 (WU_E_PT_ENDPOINT_UNREACHABLE) against the WSUS, whose key both the snapshot and the check name.",
+  "base": "tests/fixtures/windows_update/server2025_wsus_dead.json",
+  "runs": [
+    {
+      "recording": "server2025",
+      "pending": "cached_dead_wsus_pending",
+      "hidden": "after_online_hidden",
+      "online": "online_dead_wsus",
+      "at_s": -600
+    }
+  ],
+  "run_ids": [
+    "00000000000000000000000000005001",
+    "00000000000000000000000000005002",
+    "00000000000000000000000000005003",
+    "00000000000000000000000000005004",
+    "00000000000000000000000000005005",
+    "00000000000000000000000000005006"
+  ],
+  "snapshot": [
+    "data",
+    {
+      "format": 1,
+      "run_id": "00000000000000000000000000005003",
+      "written_at": 1797619463.9965224,
+      "source_key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532",
+      "search": {
+        "outcome": "ok",
+        "duration_s": 0.25,
+        "updates": [],
+        "hidden": [],
+        "truncated": {
+          "updates": false,
+          "hidden": false
+        }
+      },
+      "check": {
+        "run_id": "00000000000000000000000000005002",
+        "checked_at": 1797619463.9965224,
+        "outcome": "error",
+        "hresult": "0x80240438",
+        "found": null,
+        "duration_s": 0.25,
+        "service_id": null,
+        "server_selection": null,
+        "source_key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532"
+      }
+    }
+  ]
+}

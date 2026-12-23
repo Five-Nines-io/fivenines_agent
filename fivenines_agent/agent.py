@@ -237,6 +237,9 @@ _DRY_RUN_CONFIG = {
     # The Windows Update state (WIN.1): on Windows, the windows_update reader
     # in place of the apt, dnf and yum readers, printed under the same key.
     "windows_update": True,
+    # (WIN.3) and the helper's sections: its snapshot when one is there,
+    # `helper.status` absent otherwise (the dry run never runs the helper).
+    "windows_update_pending": True,
 }
 
 
@@ -744,7 +747,9 @@ class Agent:
             self.apt_state_worker.update(self.config, journal_readable)
         elif is_windows():
             if windows_update_requested(self.config):
-                data["apt_state"] = self._collect("apt_state", windows_update_dry_run)
+                data["apt_state"] = self._collect(
+                    "apt_state", windows_update_dry_run, self.config
+                )
         elif package_state_requested(self.config):
             data["apt_state"] = self._collect(
                 "apt_state", dry_run_payload, journal_readable, self.config
@@ -828,8 +833,13 @@ class Agent:
             docker_cfg.get("socket_url") if isinstance(docker_cfg, dict) else None
         )
         # Also before any (re)probe: a refused sudo probe is retried on time
-        # alone only for an enabled feature (PermissionProbe._can_run_sudo).
-        self.permissions.set_enabled_capabilities(self._enabled_capability_keys(config))
+        # alone only for an enabled feature (PermissionProbe._can_run_sudo),
+        # and the windows_update probe makes its COM read only while the
+        # reader is on (N4; a top-level key, not a COLLECTORS entry).
+        enabled = self._enabled_capability_keys(config)
+        if windows_update_requested(config):
+            enabled.append("windows_update")
+        self.permissions.set_enabled_capabilities(enabled)
         if self._recheck_token_changed(config.get("permissions_recheck_token")):
             self.permissions.force_refresh()
             pending = self._pending_capabilities(config)

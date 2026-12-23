@@ -34,7 +34,7 @@ def check_imports(optional):
     module of the package is left out), then each optional module the build
     says it bundles. An ImportError propagates, so the frozen binary exits
     non-zero."""
-    lazy = ("fivenines_agent.snmp",)
+    lazy = ("fivenines_agent.snmp", "fivenines_agent.windows_update_helper")
     for name in lazy + tuple(optional):
         importlib.import_module(name)
 
@@ -49,6 +49,20 @@ def start():
     # binary's --version time (~210ms -> ~60ms measured). The import stays in
     # this function so nothing can drag the graph back in at module import.
     args = parse_args()
+
+    if args.windows_update_snapshot:
+        # The Windows Update helper, run as SYSTEM by its scheduled task
+        # (WIN.3). Before the agent is imported: the agent loads
+        # <config_dir>/.env and reads what its own account writes, which a
+        # SYSTEM process must not (eng review E2). Given alone, exactly:
+        # anything else beside it (another option, an abbreviation argparse
+        # would accept) runs nothing.
+        if sys.argv[1:] != ["--windows-update-snapshot"]:
+            sys.stderr.write("--windows-update-snapshot takes no other argument\n")
+            sys.exit(2)
+        from fivenines_agent import windows_update_helper
+
+        sys.exit(windows_update_helper.main())
 
     from fivenines_agent.agent import Agent
 

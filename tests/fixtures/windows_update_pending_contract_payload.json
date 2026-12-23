@@ -1,0 +1,2015 @@
+{
+  "description": "Shared windows_update pending contract fixture between fivenines-agent and fivenines-server (WIN.3, issue fivenines_server#3247, epic #3245, design docs/designs/package-updates-windows.md in the server repo: the helper tier and the `helper`, `pending` and `check` rows). It extends windows_update_contract_payload.json (WIN.1), whose payloads and rules stand unchanged: only the three sections below are added, and only under the gate. Source of truth: fivenines-agent tests/fixtures/windows_update_pending_contract_payload.json, asserted by tests/test_windows_update_pending_contract.py: each scenario's inputs (tests/fixtures/windows_update_pending/<scenario>.json: a WIN.1 recording of the reader's answers, plus the snapshot the reader's backend serves, written by the helper's own runs over the searches recorded as SYSTEM in tests/fixtures/windows_update_helper/, or SYNTHETIC where its `about` says so) are replayed through the real reader, which must produce scenario['payload'] exactly; the helper runs are replayed too and must write the committed snapshot; each message under 'messages' is recomputed. The server copies this file byte for byte (WIN.4); the two copies change only in lockstep.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "Unreleased: the first agent release carrying WIN.3 sets it. An agent before it never reads the `windows_update_pending` key and sends none of the three sections: treat their absence as an agent that predates them, never as a host without the helper.",
+  "endpoint": "POST /apt_state, as WIN.1 (windows_update_contract_payload.json, endpoint): the same worker, the same messages, the three sections inside the full payload.",
+  "config_contract": "The agent reads the TOP-LEVEL `windows_update_pending` key of /collect's config, never nested, never splatted, and only beside `windows_update` (alone it turns nothing on). Truthy: every read also opens the helper's snapshot and the payload carries `helper`, `check` and `pending`. Absent or false: the payload and its reads are WIN.1's byte for byte (no snapshot opened, none of the three keys, the same hash; scenario gate_off). The key appearing wakes the worker for a read at once. The server sends it LAST and ALONE, once it reads the three sections (WIN.4) and after it cleared the stored `apt_state_hash` and `apt_upgrade_hash` for the host, so the first gated read is a full payload (ship review S-A21). The helper itself (a SYSTEM scheduled task, installed only when the operator opts in at install, F1) runs whatever the key says: it only writes its own file.",
+  "messages": {
+    "full": "A WIN.1 payload with `helper` and `check` after `reboot` and `pending` after `installed_kbs` (the design's size order): {hash, status, manager, os, source, scans, reboot, helper, check, installed_kbs, pending, truncated}. The server replaces what it stored for the host, the pending rows included (pruning what is gone), except a list named true in `pending.truncated`: write its rows, prune nothing; and except `pending: null`, which is a gap: keep the rows stored, as unknown freshness.",
+    "unchanged": "WIN.1's {hash, unchanged: true, manager} form, sent only when the read's hash equals config['apt_state_hash'] AND its pending section is the one stored: config['apt_upgrade_hash'] equals `pending.hash`, or there is no such key, or `pending` is null. The payload hash covers the pending section by its hash alone (field_contract hash), so a pending section stored under another hash is always sent.",
+    "pending_unchanged": {
+      "example": {
+        "hash": "9c5dde9962b3888bc4111e80e9988da9d6cfd70761af511337cbbc361ebbc8f1",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000001004",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000001002",
+          "age_s": 4200,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 1,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": {
+          "hash": "6dd064ea1430fff887acbc4ff164e7864c74e898919743b25b768e95cc7dedd4",
+          "unchanged": true
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      },
+      "rule": "A full payload whose `pending` is {hash, unchanged: true}: sent when `pending.hash` equals config['apt_upgrade_hash'] (the hash of the pending section the server stored, returned in /collect's config as the top-level key the neutral layer already carries) and the payload as a whole is not the stored one. Keep the pending rows stored; their deadline ages are as old as the payload that carried them. The example is server2025_pending's payload with its section stored."
+    }
+  },
+  "field_contract": {
+    "helper": "Always an object under the gate, never null: {status, reason, hresult, age_s, run_id, source_key}. status 'ok' (a fresh snapshot whose cached search answered: pending is its lists), 'absent' (no helper directory or no snapshot in it: the operator did not opt in, or the task has not run yet), 'untrusted' (the directory or the file fails the reader's handle checks: a reparse point, an owner other than SYSTEM or Administrators, a write grant to another account, a null DACL, an ACE the reader does not know, a file with more than one name, a directory or a file of the wrong kind, a final path not its own, a security descriptor that does not parse; nothing is read), 'stale' (reason 'old': written more than 10,800 s before the read; 'ahead': dated more than 300 s after the reader's clock), 'error' (reason 'unreadable', 'too_large' (over 8 MiB) or 'malformed' (not the helper's format), each with nothing read; or 'search_failed' (hresult the HRESULT, '0x%08X') and 'timeout' (the helper ended its cached search after 120 s, hresult null) from a fresh snapshot whose cached search failed). reason is null for 'ok' and 'absent', the refusal's word for 'untrusted' (reparse_point, owner, write_grant, null_dacl, unknown_ace, hard_link, not_a_directory, not_a_file, path, security). age_s (whole seconds since the snapshot was written, null when nothing was read and for 'ahead'), run_id (the snapshot's own id, 32 hex digits) and source_key (the source the helper read when it wrote it) are null when nothing was read, set for 'stale' and 'error' from a snapshot.",
+    "helper.source_key": "The update source the snapshot is for, by the server's own rule (state_fields.rb): 'microsoft' unless the WUServer policy is set (non-blank) and UseWUServer is 1; then source.wu_server_key, or 'wsus' when that key cannot be computed. Compare it with the source the same payload reports: a snapshot written before a source change lists what the previous source offered.",
+    "check": "The helper's own online search, its latest: {run_id, age_s, outcome, hresult, found, duration_s, service_id, server_selection, source_key}, or null when nothing was read, the snapshot is stale, or it carries no check yet. A daily run (its own run_id, distinct from the snapshot's) at a per-host offset after UTC midnight, and at once on a host with none yet; the hourly runs between two checks carry it unchanged, so its age grows past the snapshot's. outcome 'ok' (found: how many updates the service offered, an integer, hresult null) or 'error' (hresult '0x%08X', never null; found null). duration_s (seconds, a number), service_id (lowercase GUID, null when Windows names none: Windows' default selection reports the zero GUID, which the helper sends as null), server_selection (0 default, 1 managed server, 2 Windows Update, 3 others; null when unread), source_key (as helper.source_key, the source this search went to). A check that outlived 600 s is outcome 'error' with hresult 0x800705B4 (ERROR_TIMEOUT).",
+    "pending": "Object or null: null when helper.status is not 'ok' (a gap: keep the rows stored, never prune on it). {hash, updates, hidden, truncated: {updates, hidden}}, or {hash, unchanged: true} (messages.pending_unchanged). updates: the cached search 'IsInstalled=0 and IsHidden=0'; hidden: 'IsInstalled=0 and IsHidden=1' (an administrator hid them, as an apt hold); each [] when the search found none (nothing pending is a fact only with truncated false). Order as Windows listed them. Each row: update_id (lowercase GUID), revision (integer), kb (each 'KB' and its digits, at most 16, [] when the update names none), title (scrubbed, at most 256, null when unread), categories ({id, name, type}, at most 8: field_contract pending.categories), cut (true when kb or categories was capped: the row is incomplete, never counted as security by its labels alone, S-A15), msrc_severity (Windows' word, at most 64, null when none), type ('software', 'driver', null), reboot_behavior ('never_reboots', 'always_requires_reboot', 'can_request_reboot', null), downloaded, mandatory, browse_only, auto_select (booleans, null when unread), deadline_age_s (whole seconds since the update's deadline, SIGNED: negative for a deadline ahead, null for none), max_download_bytes (integer, null when unread). An identity the helper could not read leaves the row out and sets the list's truncated flag. truncated.updates / truncated.hidden: the list was cut (the helper's caps 1,000 and 500, its 8 MiB file, an unreadable row, or the agent's body budget): write its rows, prune nothing.",
+    "pending.categories": "Each {id, name, type}. id: Windows' ICategory.CategoryID, a lowercase GUID, null when unread or not a GUID (a null id leaves `cut` as it is). It is what tells a category: classify by id, never by name. A row with no category of type 'UpdateClassification', or whose classification has a null id or one the server does not know, is of unknown classification: never read it as 'not security'. name: as Windows gives it, at most 64, null when unread, for display only: Microsoft documents ICategory.Name as localized (the session's UserLocale, else the UI language), and the helper sets no UserLocale. type: Windows' word ('UpdateClassification', 'Product', ...), at most 64, null when unread. Ids measured (`recording`): Security Updates 0fa1201d-4330-4fa8-8ae9-b877473b6441, Definition Updates e0789628-ce08-4437-be74-2495b842f43b, Updates cd5ffd1e-e932-4e3a-bf74-18bf0b1bbd83, Drivers ebfc1fc5-71a4-4f7b-9aca-3b9a503104a0, Upgrades 3689bdc8-b205-4af4-8d4a-a63924c5e9d5.",
+    "pending.hash": "sha256 (hex) of the section's content with each deadline_age_s replaced by the deadline it is measured from (as the snapshot dates it): a later read of the same lists keeps it, a new deadline, revision, row or cut changes it. Neither run_id is in it. Store it and return it as config['apt_upgrade_hash'].",
+    "hash": "WIN.1's payload hash (windows_update_contract_payload.json field_contract hash), computed with the pending section replaced by {hash: pending.hash}, plus two more identities: the snapshot's run_id and the check's run_id. A new helper run or a new check changes it even when every list is the same; an age that only grew keeps it. Without the gate it is WIN.1's, unchanged.",
+    "truncated": "WIN.1's three flags only (installed_kbs, scan_services, scan_records); the pending lists carry their own under pending.truncated."
+  },
+  "body_budget": "Over 6,000,000 bytes the agent cuts, from the end of the size order: pending.hidden, then pending.updates, then installed_kbs, each from its end, halving, with the list's truncated flag true; pending.hash is computed on what ships.",
+  "recording": "The helper's searches were recorded as SYSTEM (a scheduled task) on GitHub's windows-2022 and windows-2025 runners by run 51112613262 of a scratch workflow on the probe branch probe/win3-search (deleted once its output was committed), through the helper's own late-bound pythoncom calls: every property of every update each search returned, or the COM error it raised (fixtures/windows_update_helper/, trimmed to the searches). Measured there: a fresh Server 2022's cached search fails 0x80248014 (WU_E_DS_UNKNOWNSERVICE: the data store knows no service yet) until its first online scan; the online search took 21.4 s (2022, nothing found) and 36.8 s (2025, the Defender platform update found); against a WSUS that is down it fails 0x80240438 after about 10 s; the searcher's ServiceID reads the zero GUID under the default selection. The reader's answers are WIN.1's recordings (its `recording`). Each scenario puts the two together: the helper's runs are replayed at the times its inputs give, relative to the WIN.1 recording's clock; their duration_s are the replay clock's (a quarter second per clock reading), the runner's own durations being in the helper fixtures. The categories' ids, names and types were checked by run 51215532604 of a second scratch workflow (probe/win3-categories, deleted), as SYSTEM on the same two images, over the pending and the installed updates, cached and online: every category of the helper fixtures has the same id, name and type there. Security Updates, Definition Updates and Updates are on updates it saw; the OS cumulative update carries Security Updates alone. The Drivers and Upgrades ids come from ISearchResult.RootCategories, the search result's category tree, on no update seen. The same searches with the session's UserLocale at 1031 (German), on these English images: the category names stayed English while the titles came back in German. A German Windows install was not measured.",
+  "scenarios": {
+    "gate_off": {
+      "about": "No `windows_update_pending` key: the payload is WIN.1's server2025_baseline payload byte for byte, and no snapshot is opened (a snapshot is there to be read).",
+      "config": {
+        "windows_update": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_pending.json",
+      "payload": {
+        "hash": "44308e2581a36c15aed509ab811188380b9abda8e2b1f031f0d38ce28e812579",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_absent": {
+      "about": "The key, no helper.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_absent.json",
+      "payload": {
+        "hash": "582bb97d10e02dc072728f3646c570fbdbd11ea1929f95b47c6b7a66572a14f3",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "absent",
+          "reason": null,
+          "hresult": null,
+          "age_s": null,
+          "run_id": null,
+          "source_key": null
+        },
+        "check": null,
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": null,
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_pending": {
+      "about": "The key, a fresh snapshot listing one pending update, and the first run's check.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_pending.json",
+      "payload": {
+        "hash": "9c5dde9962b3888bc4111e80e9988da9d6cfd70761af511337cbbc361ebbc8f1",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000001004",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000001002",
+          "age_s": 4200,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 1,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": {
+          "hash": "6dd064ea1430fff887acbc4ff164e7864c74e898919743b25b768e95cc7dedd4",
+          "updates": [
+            {
+              "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
+              "revision": 200,
+              "kb": [
+                "KB4052623"
+              ],
+              "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
+              "categories": [
+                {
+                  "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                  "name": "Definition Updates",
+                  "type": "UpdateClassification"
+                },
+                {
+                  "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
+                  "name": "Microsoft Defender Antivirus",
+                  "type": "Product"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": null,
+              "type": "software",
+              "reboot_behavior": "never_reboots",
+              "downloaded": false,
+              "mandatory": false,
+              "browse_only": false,
+              "auto_select": true,
+              "deadline_age_s": null,
+              "max_download_bytes": 32236168
+            }
+          ],
+          "hidden": [],
+          "truncated": {
+            "updates": false,
+            "hidden": false
+          }
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_hidden": {
+      "about": "The update hidden by an administrator: under hidden.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_hidden.json",
+      "payload": {
+        "hash": "dcb9f6dea8b5ae2e0d31a15e4280539d6f6a6bcaa40f6441a25fdd174872d5ad",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000002005",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000002002",
+          "age_s": 7800,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 1,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": {
+          "hash": "2d2719545dbadaecf802446f235746220c4ed8567d2a39bf052d2c75eccdf3f9",
+          "updates": [],
+          "hidden": [
+            {
+              "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
+              "revision": 200,
+              "kb": [
+                "KB4052623"
+              ],
+              "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
+              "categories": [
+                {
+                  "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                  "name": "Definition Updates",
+                  "type": "UpdateClassification"
+                },
+                {
+                  "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
+                  "name": "Microsoft Defender Antivirus",
+                  "type": "Product"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": null,
+              "type": "software",
+              "reboot_behavior": "never_reboots",
+              "downloaded": false,
+              "mandatory": false,
+              "browse_only": false,
+              "auto_select": true,
+              "deadline_age_s": null,
+              "max_download_bytes": 32236168
+            }
+          ],
+          "truncated": {
+            "updates": false,
+            "hidden": false
+          }
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_deadlines_and_cuts": {
+      "about": "SYNTHETIC rows: a deadline passed and one ahead (signed ages), a cut update, a hidden preview, the pending list truncated.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_deadlines_and_cuts.json",
+      "payload": {
+        "hash": "ad5c6f9dcdf58e0bc9570d25cd6a2c7ae065e9a3ca6e0fe586a1903ddc643838",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000001004",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000001002",
+          "age_s": 4200,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 1,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": {
+          "hash": "82c50f85ab5549835652fb6a0776f3a676c30327b1abb5118f13ba2a2182bb37",
+          "updates": [
+            {
+              "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
+              "revision": 200,
+              "kb": [
+                "KB4052623"
+              ],
+              "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
+              "categories": [
+                {
+                  "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                  "name": "Definition Updates",
+                  "type": "UpdateClassification"
+                },
+                {
+                  "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
+                  "name": "Microsoft Defender Antivirus",
+                  "type": "Product"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": null,
+              "type": "software",
+              "reboot_behavior": "never_reboots",
+              "downloaded": false,
+              "mandatory": false,
+              "browse_only": false,
+              "auto_select": true,
+              "deadline_age_s": null,
+              "max_download_bytes": 32236168
+            },
+            {
+              "update_id": "6f1c0a9e-2b7d-4c3e-9a51-0d8e7f6a5b4c",
+              "revision": 1,
+              "kb": [
+                "KB5068861"
+              ],
+              "title": "2026-12 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5068861)",
+              "categories": [
+                {
+                  "id": "0fa1201d-4330-4fa8-8ae9-b877473b6441",
+                  "name": "Security Updates",
+                  "type": "UpdateClassification"
+                },
+                {
+                  "id": "b256987d-4693-4c87-955d-dbb9341205eb",
+                  "name": "Microsoft Server Operating System-24H2",
+                  "type": "Product"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": "Critical",
+              "type": "software",
+              "reboot_behavior": "can_request_reboot",
+              "downloaded": false,
+              "mandatory": false,
+              "browse_only": false,
+              "auto_select": true,
+              "deadline_age_s": 87000,
+              "max_download_bytes": 741343232
+            },
+            {
+              "update_id": "2a9b8c7d-6e5f-4a3b-8c1d-0e9f8a7b6c5d",
+              "revision": 3,
+              "kb": [
+                "KB5070001"
+              ],
+              "title": "2026-12 Servicing Stack Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5070001)",
+              "categories": [
+                {
+                  "id": "cd5ffd1e-e932-4e3a-bf74-18bf0b1bbd83",
+                  "name": "Updates",
+                  "type": "UpdateClassification"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": null,
+              "type": "software",
+              "reboot_behavior": "never_reboots",
+              "downloaded": false,
+              "mandatory": true,
+              "browse_only": false,
+              "auto_select": true,
+              "deadline_age_s": -604200,
+              "max_download_bytes": null
+            },
+            {
+              "update_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+              "revision": 2,
+              "kb": [
+                "KB5071000",
+                "KB5071001",
+                "KB5071002",
+                "KB5071003",
+                "KB5071004",
+                "KB5071005",
+                "KB5071006",
+                "KB5071007",
+                "KB5071008",
+                "KB5071009",
+                "KB5071010",
+                "KB5071011",
+                "KB5071012",
+                "KB5071013",
+                "KB5071014",
+                "KB5071015"
+              ],
+              "title": "Driver update with more KB numbers than the helper keeps",
+              "categories": [
+                {
+                  "id": "ebfc1fc5-71a4-4f7b-9aca-3b9a503104a0",
+                  "name": "Drivers",
+                  "type": "UpdateClassification"
+                }
+              ],
+              "cut": true,
+              "msrc_severity": null,
+              "type": "driver",
+              "reboot_behavior": "always_requires_reboot",
+              "downloaded": null,
+              "mandatory": false,
+              "browse_only": true,
+              "auto_select": false,
+              "deadline_age_s": null,
+              "max_download_bytes": 32236168
+            }
+          ],
+          "hidden": [
+            {
+              "update_id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
+              "revision": 1,
+              "kb": [
+                "KB5069999"
+              ],
+              "title": "2026-11 Preview of Cumulative Update (KB5069999)",
+              "categories": [
+                {
+                  "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                  "name": "Definition Updates",
+                  "type": "UpdateClassification"
+                },
+                {
+                  "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
+                  "name": "Microsoft Defender Antivirus",
+                  "type": "Product"
+                }
+              ],
+              "cut": false,
+              "msrc_severity": null,
+              "type": "software",
+              "reboot_behavior": "never_reboots",
+              "downloaded": false,
+              "mandatory": false,
+              "browse_only": true,
+              "auto_select": false,
+              "deadline_age_s": null,
+              "max_download_bytes": 32236168
+            }
+          ],
+          "truncated": {
+            "updates": true,
+            "hidden": false
+          }
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2022_first_scan": {
+      "about": "A fresh Server 2022 after its first online scan: nothing pending, a check that found nothing.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2022_first_scan.json",
+      "payload": {
+        "hash": "9d4e90fbcd00abae3f89874d70ec741deb5197763224a648132c7909ced41054",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "20348",
+          "ubr": 6019,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "21H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 423136,
+            "last_installation_success_age_s": 402381
+          },
+          "events": {
+            "records": 33,
+            "oldest_age_s": 423347,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 407513,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 14,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 21,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000003004",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000003002",
+          "age_s": 600,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 0,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5011048",
+            "description": "Update",
+            "installed_on": "2026-12-13"
+          },
+          {
+            "id": "KB5127687",
+            "description": "Update",
+            "installed_on": "2026-10-25"
+          },
+          {
+            "id": "KB5134643",
+            "description": "Security Update",
+            "installed_on": "2026-12-14"
+          },
+          {
+            "id": "KB5137284",
+            "description": "Update",
+            "installed_on": "2026-12-14"
+          },
+          {
+            "id": "KB5143584",
+            "description": "Security Update",
+            "installed_on": "2026-12-14"
+          }
+        ],
+        "pending": {
+          "hash": "52a11b9a48a39e63f49c568622d42c279ff0785bc022ce1997aa10f8bf4d773a",
+          "updates": [],
+          "hidden": [],
+          "truncated": {
+            "updates": false,
+            "hidden": false
+          }
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2022_search_failed": {
+      "about": "The cached search failed: helper error search_failed with its HRESULT, the check shipped, pending null.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2022_search_failed.json",
+      "payload": {
+        "hash": "0cdb0e73b88e89be83cb609fdd09882531598781d3e78e1c9cb7fc7d5d294155",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "20348",
+          "ubr": 6019,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "21H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 423136,
+            "last_installation_success_age_s": 402381
+          },
+          "events": {
+            "records": 33,
+            "oldest_age_s": 423347,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 407513,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 14,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 21,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "error",
+          "reason": "search_failed",
+          "hresult": "0x80248014",
+          "age_s": 600,
+          "run_id": "00000000000000000000000000004004",
+          "source_key": "microsoft"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000004002",
+          "age_s": 600,
+          "outcome": "ok",
+          "hresult": null,
+          "found": 0,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": 0,
+          "source_key": "microsoft"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5011048",
+            "description": "Update",
+            "installed_on": "2026-12-13"
+          },
+          {
+            "id": "KB5127687",
+            "description": "Update",
+            "installed_on": "2026-10-25"
+          },
+          {
+            "id": "KB5134643",
+            "description": "Security Update",
+            "installed_on": "2026-12-14"
+          },
+          {
+            "id": "KB5137284",
+            "description": "Update",
+            "installed_on": "2026-12-14"
+          },
+          {
+            "id": "KB5143584",
+            "description": "Security Update",
+            "installed_on": "2026-12-14"
+          }
+        ],
+        "pending": null,
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_check_failed": {
+      "about": "The online check failed against a WSUS that is down: check outcome error with its HRESULT, pending read.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_check_failed.json",
+      "payload": {
+        "hash": "3eca5c6de1c6c6c70d8e5d6ab369256d6313b134cce2f81003c2d1915bbf62eb",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": true,
+          "wu_server": "localhost:8530",
+          "wu_server_key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532",
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": 1,
+          "defer_quality_updates_days": 7,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": 1,
+          "no_auto_update": null,
+          "au_options": null,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 404403,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 59,
+            "oldest_age_s": 424293,
+            "services": [
+              {
+                "service_id": "3da21691-e39d-4da6-8a4b-b43877bcb1b7",
+                "last_success": {
+                  "age_s": 39,
+                  "found": 0
+                },
+                "last_failure": {
+                  "age_s": 1,
+                  "hresult": "0x80240438"
+                },
+                "failure_streak_age_s": 1,
+                "successes_24h": 1,
+                "failures_24h": 1
+              },
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 19,
+                  "found": 1
+                },
+                "last_failure": {
+                  "age_s": 440,
+                  "hresult": "0x80240438"
+                },
+                "failure_streak_age_s": null,
+                "successes_24h": 4,
+                "failures_24h": 1
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 404423,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 19,
+                  "found": 0
+                },
+                "last_failure": {
+                  "age_s": 440,
+                  "hresult": "0x80240438"
+                },
+                "failure_streak_age_s": null,
+                "successes_24h": 4,
+                "failures_24h": 1
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421843,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "ok",
+          "reason": null,
+          "hresult": null,
+          "age_s": 600,
+          "run_id": "00000000000000000000000000005003",
+          "source_key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532"
+        },
+        "check": {
+          "run_id": "00000000000000000000000000005002",
+          "age_s": 600,
+          "outcome": "error",
+          "hresult": "0x80240438",
+          "found": null,
+          "duration_s": 0.25,
+          "service_id": null,
+          "server_selection": null,
+          "source_key": "7b9d1dc5cf9db06d43a47bd0c2c4d5847159dfcfae9522af21a82680e297b532"
+        },
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": {
+          "hash": "52a11b9a48a39e63f49c568622d42c279ff0785bc022ce1997aa10f8bf4d773a",
+          "updates": [],
+          "hidden": [],
+          "truncated": {
+            "updates": false,
+            "hidden": false
+          }
+        },
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_stale": {
+      "about": "The last run 3 h 10 min old: stale, old.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_stale.json",
+      "payload": {
+        "hash": "b59fa76f52cc13e6b587073aa0941565a74c3fe8422c66a3a1cbaeb023e0ebae",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "stale",
+          "reason": "old",
+          "hresult": null,
+          "age_s": 11400,
+          "run_id": "00000000000000000000000000006004",
+          "source_key": "microsoft"
+        },
+        "check": null,
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": null,
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_ahead": {
+      "about": "A snapshot dated ahead of the reader's clock: stale, ahead.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_ahead.json",
+      "payload": {
+        "hash": "ae838625cb58f24c17dbea0cad36419c180213b110e0f4bf969a8205598038fa",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "stale",
+          "reason": "ahead",
+          "hresult": null,
+          "age_s": null,
+          "run_id": "00000000000000000000000000007004",
+          "source_key": "microsoft"
+        },
+        "check": null,
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": null,
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    },
+    "server2025_untrusted": {
+      "about": "SYNTHETIC backend answer: the directory refused by the reader's checks.",
+      "config": {
+        "windows_update": true,
+        "windows_update_pending": true
+      },
+      "inputs": "tests/fixtures/windows_update_pending/server2025_untrusted.json",
+      "payload": {
+        "hash": "37ac2f08085847f03b5f8abc1ba7a0fef9ea9f1c0f8a104616e8299422811a25",
+        "status": "ok",
+        "manager": "windows_update",
+        "os": {
+          "build": "26100",
+          "ubr": 34034,
+          "edition_id": "ServerDatacenter",
+          "installation_type": "Server",
+          "display_version": "24H2",
+          "product_type": 3,
+          "hotpatch": null
+        },
+        "source": {
+          "wu_server_set": false,
+          "wu_server": null,
+          "wu_server_key": null,
+          "disable_windows_update_access": null,
+          "do_not_connect_to_internet_locations": null,
+          "defer_quality_updates": null,
+          "defer_quality_updates_days": null,
+          "defer_feature_updates": null,
+          "defer_feature_updates_days": null,
+          "target_release_version": null,
+          "target_release_version_info": null,
+          "use_wu_server": null,
+          "no_auto_update": 0,
+          "au_options": 4,
+          "paused_quality_status": 0,
+          "paused_feature_status": 0,
+          "wuauserv_start": "manual"
+        },
+        "scans": {
+          "automatic": {
+            "last_search_success_age_s": 403943,
+            "last_installation_success_age_s": null
+          },
+          "events": {
+            "records": 48,
+            "oldest_age_s": 423832,
+            "services": [
+              {
+                "service_id": "7971f918-a847-4430-9279-4a52d1efe18d",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 1
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "855e8a7c-ecb4-4ca3-b045-1dfa50104289",
+                "last_success": {
+                  "age_s": 403962,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
+                "last_success": {
+                  "age_s": 23,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 1,
+                "failures_24h": 0
+              },
+              {
+                "service_id": "9482f4b4-e343-43b6-b170-9a65bc822c77",
+                "last_success": {
+                  "age_s": 421382,
+                  "found": 0
+                },
+                "last_failure": null,
+                "failure_streak_age_s": null,
+                "successes_24h": 0,
+                "failures_24h": 0
+              }
+            ]
+          }
+        },
+        "reboot": {
+          "system_info": false,
+          "wu_reboot_required": false,
+          "wu_reboot_required_age_s": null,
+          "cbs_reboot_pending": false,
+          "cbs_reboot_pending_age_s": null,
+          "pending_file_renames": 0,
+          "computer_rename_pending": false
+        },
+        "helper": {
+          "status": "untrusted",
+          "reason": "owner",
+          "hresult": null,
+          "age_s": null,
+          "run_id": null,
+          "source_key": null
+        },
+        "check": null,
+        "installed_kbs": [
+          {
+            "id": "KB5134634",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5137282",
+            "description": "Update",
+            "installed_on": "2026-12-09"
+          },
+          {
+            "id": "KB5143580",
+            "description": "Security Update",
+            "installed_on": "2026-12-09"
+          }
+        ],
+        "pending": null,
+        "truncated": {
+          "installed_kbs": false,
+          "scan_services": false,
+          "scan_records": false
+        }
+      }
+    }
+  }
+}

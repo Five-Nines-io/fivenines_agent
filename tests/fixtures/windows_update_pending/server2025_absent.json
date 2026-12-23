@@ -1,0 +1,8 @@
+{
+  "about": "G3 on a host where the operator did not opt in: no helper directory, helper status absent, check and pending null.",
+  "base": "tests/fixtures/windows_update/server2025_baseline.json",
+  "snapshot": [
+    "absent",
+    null
+  ]
+}

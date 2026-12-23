@@ -1303,9 +1303,14 @@ class PermissionProbe:
 
         Delegates to windows_update.probe_access, which makes the reader's own
         registry open and COM read, so the probe and the reader cannot
-        disagree on what "available" means.
+        disagree on what "available" means. The COM read only while the
+        config enables the reader (N4: it may demand-start wuauserv); the
+        next probe after the key appears (at most the full re-probe's
+        5 minutes) reads it.
         """
-        available, reason = probe_windows_update_access()
+        available, reason = probe_windows_update_access(
+            com="windows_update" in self._enabled_capabilities
+        )
         if not available:
             self._set_reason(reason)
         return available
