@@ -1,6 +1,8 @@
 import { h } from './dom.js'
 
-const MAX_TYPED = 1024 * 1024 // bytes
+// Bytes. A longer paste is refused whole: the machine takes no more while its program does not
+// read, and what waits in the page for a minute ends the shell.
+const MAX_TYPED = 1024 * 1024
 const START_WITHIN = 10_000 // milliseconds
 const isBytes = (value) => value instanceof Uint8Array && value.length > 0 && value.length <= MAX_TYPED
 const whole = (value, least, most) => Number.isInteger(value) && value >= least && value <= most

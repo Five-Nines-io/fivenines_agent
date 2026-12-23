@@ -134,14 +134,18 @@ for (const engine of ENGINES) {
         document.querySelector('textarea').dispatchEvent(paste)
       })
       await is('\x1b[200~one[201~two\x1b[201~', '')
-      // More than the page takes at one time: it comes in parts, and whole.
-      await frame.evaluate(() => {
+      // Whole up to a megabyte, its marks included, and not at all beyond: half a paste would be
+      // a command cut anywhere.
+      const paste = (size) => frame.evaluate((size) => {
         const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
-        Object.defineProperty(paste, 'clipboardData', { value: { getData: () => '0123456789abcdef'.repeat(150_000) } })
+        Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'x'.repeat(size) } })
         document.querySelector('textarea').dispatchEvent(paste)
-      })
-      await page.waitForFunction(() => heard.typed === `\x1b[200~${'0123456789abcdef'.repeat(150_000)}\x1b[201~`)
-      await said()
+      }, size)
+      await paste(1024 * 1024 - 11)
+      await paste(1024 * 1024 - 12)
+      await page.waitForFunction(() => heard.typed)
+      await page.waitForTimeout(100)
+      assert.equal((await said())[0].length, 1024 * 1024)
       // A program that follows the mouse: moving over it is nobody's work, a click and the wheel are.
       await print(page, frame, '\x1b[?1003h\x1b[?1006h')
       await page.mouse.move(200, 200)
@@ -187,6 +191,27 @@ for (const engine of ENGINES) {
       await page.keyboard.press('Control+Shift+F')
       await page.waitForFunction(() => heard.left === 1)
       assert.equal(await page.evaluate(() => heard.typed.replace('\x1b', '')), '\x03')
+      await page.context().close()
+    })
+
+    test('bytes that are not UTF-8 are shown as the recording has them, and each piece is said drawn', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const show = (...bytes) => print(page, frame, Buffer.concat(bytes.map((part) => typeof part === 'string' ? Buffer.from(part) : Buffer.of(part))))
+      const row = async (at) => (await page.frameLocator('iframe').locator('.xterm-rows > div').nth(at).textContent()).trimEnd()
+      // The byte ends the sequence, so what follows is text, and hides or shows nothing.
+      await show('\x1b', 0xff, '[8mshown')
+      assert.match(await row(0), /\[8mshown$/)
+      await show('\r\n\x1b[8mbefore\x1b', 0xff, '[0mafter')
+      assert.equal(await row(1), '')
+      await show('\x1b[0m\r\n', 0xff, 'x', 0xc3, 'y\ufeffz')
+      assert.match(await row(2), /^\ufffdx\ufffdy\ufeff?z$/)
+      // A character cut between two frames, one byte at a time: `print` waits until each is said drawn.
+      await show('\r\n')
+      for (const byte of Buffer.from('\u20ac')) await show(byte)
+      await show('!')
+      assert.equal(await row(3), '\u20ac!')
+      assert.equal(await page.evaluate(() => heard.drawn), Buffer.byteLength('\x1b_[8mshown\r\n\x1b[8mbefore\x1b_[0mafter\x1b[0m\r\n_x_y\ufeffz\r\n\u20ac!'))
       await page.context().close()
     })
 

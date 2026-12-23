@@ -33,6 +33,7 @@ export class Machine {
   }
 
   reset() {
+    this.page = null // what the page of the session before still says is not for this one
     this.session = uuid()
     this.heard = [] // { kind, body }, from the page, opened
     this.acks = [] // { number, at }
@@ -62,6 +63,7 @@ export class Machine {
     this.connections++
     this.resuming = ticket === this.ticket('resume')
     page.on('message', (data) => {
+      if (this.page !== page) return
       try { this.#read(data) } catch (error) { this.fault ??= error; page.close(1008) }
     })
     page.on('close', (code) => { if (this.page === page) { this.closed = code; this.page = null } })

@@ -226,7 +226,7 @@ export class Session {
     const { again, frames: next } = this.#outgoing.acknowledged(read.acknowledged)
     for (const frame of again) frame.left = this.#send(frame.message) || frame.left
     await this.#seal(next)
-    if (back) {
+    if (back && !this.#over) {
       this.#wait = 0
       this.#heard.back()
     }

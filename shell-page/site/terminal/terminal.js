@@ -17,7 +17,6 @@ const THEME = {
 }
 
 const MOST = 1000 // columns or rows, as the page takes them
-const MOST_SAID = 65536 // bytes at a time: a paste may be any size, the page takes no more than 1 MB
 const SCROLLBAR = 14 // drawn by xterm.js over its right edge
 
 // xterm.js does not say why it sends something. The event being handled does: it sends a key,
@@ -88,12 +87,8 @@ const start = async (port) => {
     said = `${cols}x${rows}`
   }
   fit()
-  const say = (hand, bytes) => {
-    for (let at = 0; at < bytes.length; at += MOST_SAID) {
-      const part = bytes.slice(at, at + MOST_SAID)
-      port.postMessage(hand ? { typed: part } : { answered: part })
-    }
-  }
+  // In one piece, however long: the page takes a paste whole or not at all.
+  const say = (hand, bytes) => port.postMessage(hand ? { typed: bytes } : { answered: bytes })
   terminal.onData((text) => say(byHand(text), new TextEncoder().encode(unescaped(text))))
   // The oldest way to say where the mouse is: one byte for each character.
   terminal.onBinary((text) => say(byHand(text), Uint8Array.from(text, (character) => character.charCodeAt(0))))
@@ -121,7 +116,13 @@ const start = async (port) => {
     if (isIn() && !terminal.textarea.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault()
   }, true)
 
-  port.onmessage = ({ data }) => { terminal.write(data.write, () => port.postMessage({ drawn: data.write.length })) }
+  // xterm.js drops a byte that is not UTF-8 without a word, where the recording writes U+FFFD:
+  // the same bytes could hide a text here and show it there. So it gets text, decoded as the
+  // machine does. What is said drawn is counted in bytes, even for a piece of a character.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  port.onmessage = ({ data }) => {
+    terminal.write(decoder.decode(data.write, { stream: true }), () => port.postMessage({ drawn: data.write.length }))
+  }
 }
 
 // From our page, at the top of its tab: a frame made inside this one gets no terminal.

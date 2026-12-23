@@ -86,6 +86,8 @@ that is sandboxed without an origin, so that a fault in it gives nothing else:
   loads a second document is closed, and it cannot move the tab through its history;
 - the page and the frame share one message port, handed over once. The page takes five
   facts from it, checks the shape of each, and listens to no other message;
+- the library is given text, not bytes: it drops what is not UTF-8, which the recording keeps as
+  U+FFFD, so the same bytes could hide on the screen what the recording shows;
 - the first key in the frame gives the keyboard to the library: WebKit lets a frame focus its
   content only once a person did something in it;
 - a link, a title or a clipboard order printed by the machine does nothing.

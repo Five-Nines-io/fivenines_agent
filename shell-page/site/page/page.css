@@ -36,7 +36,7 @@ html {
 }
 html:is(:lang(de), :lang(fr)) { hyphens: auto; }
 /* A hyphen that is not in a value would be read as a part of it. */
-code, dd { hyphens: none; }
+code, dd, .button { hyphens: none; }
 
 body, h1, p { margin: 0; }
 h1:focus { outline: none; }
