@@ -12,6 +12,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "ci/test-distro-images.sh"
+SUDO_MAIL = REPO_ROOT / "ci/test-sudo-mail.sh"
 WORKFLOW = REPO_ROOT / ".github/workflows/distro-tests.yml"
 
 posix_sh = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
@@ -154,3 +155,40 @@ def test_the_workflow_only_reads_and_hands_every_image_over():
         'sh ci/test-distro-images.sh "$BINARY" agent test-output $IMAGES\n' in text
         and "IMAGES: ${{ inputs.images }}\n" in text
     )
+
+
+@posix_sh
+def test_an_image_that_hangs_in_the_sudo_mail_test_fails_alone(tmp_path):
+    text = SUDO_MAIL.read_text(encoding="utf-8")
+    assert text.count("\nCASE_TIMEOUT=600\n") == 1
+    script = tmp_path / "ci" / SUDO_MAIL.name
+    script.parent.mkdir()
+    script.write_text(text.replace("\nCASE_TIMEOUT=600\n", "\nCASE_TIMEOUT=2\n"))
+    calls, fake = tmp_path / "calls", tmp_path / "docker"
+    # Like the real client, it does not end on a TERM.
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$CALLS"\n'
+        "trap '' TERM\n"
+        'case "$*" in run*debian:trixie*) exec sleep 20 ;; esac\n'
+    )
+    fake.chmod(0o755)
+    done = subprocess.run(
+        ["sh", str(script), "2/2"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={"PATH": "%s:%s" % (tmp_path, os.environ["PATH"]), "CALLS": str(calls)},
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert re.search(
+        r"== debian:trixie .*\n(?:Killed\n)?  Stopped after 2s\n  FAIL debian:trixie \(exit 137\)",
+        done.stdout,
+    )
+    others = re.findall(r"(?m)^  ok   (\S+)$", done.stdout)
+    assert len(others) == 4 and done.stdout.count("  FAIL ") == 1
+    ran = calls.read_text().splitlines()
+    assert len([c for c in ran if c.startswith("pull ")]) == 5
+    stuck = [c for c in ran if c.startswith("run ") and "debian:trixie" in c][0]
+    name = re.search(r"--name (\S+)", stuck).group(1)
+    assert [c for c in ran if c.startswith("kill ")] == ["kill " + name]

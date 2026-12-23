@@ -55,7 +55,7 @@ run_image() {
     "$2" sh /scripts/ci/test-distro.sh > "$dir/log" 2>&1 < /dev/null
   rc=$?
   seconds=$(($(date +%s) - start))
-  if [ "$seconds" -ge "$IMAGE_TIMEOUT" ]; then
+  if [ "$rc" -eq 137 ] && [ "$seconds" -ge "$IMAGE_TIMEOUT" ]; then
     # Only the client ended: the container is stopped by its name. Bounded,
     # since a daemon that no longer answers must not hide the other images.
     if timeout -s KILL "$KILL_TIMEOUT" docker kill "$name" > /dev/null 2>&1; then

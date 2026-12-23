@@ -554,7 +554,7 @@ CASES=$(printf '%s\n' "$CASES" | awk -v n="${PART%/*}" -v m="${PART#*/}" 'NR % m
 # not make a late mail land in the next check.
 PARALLEL=6
 
-# Seconds an image may take, its pull included (1 to 2 minutes): one that hangs
+# Seconds an image may take (1 to 2 minutes, the pull included): one that hangs
 # fails alone, and the others of its batch are still printed. KILL for the
 # client, which passes a TERM on to a shell that ignores it; the container is
 # then stopped by its name.
@@ -562,6 +562,8 @@ CASE_TIMEOUT=600
 
 # $1 index, $2 image, $3 sudo flavor
 run_case() {
+  # The newest build of the tag; `run` pulls again what a registry error left out.
+  timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1
   timeout -s KILL "$CASE_TIMEOUT" docker run --rm --name "sudo-mail-$$-$1" \
     -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
     > "$WORK/log.$1" 2>&1

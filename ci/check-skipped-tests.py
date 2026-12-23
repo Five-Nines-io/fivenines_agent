@@ -11,22 +11,50 @@ passed, which also catches tests that are no longer collected.
 import sys
 from xml.etree import ElementTree
 
-# Test file: how many of its tests may skip, and the start of their reason.
+# Each test that may skip: how many times (its parameters), and its reason's start.
+_NO_MYSQL, _NO_PG = "set RUN_MYSQL_INTEGRATION", "set RUN_PG_INTEGRATION"
 ALLOWED = {
     # A real server, which CI has not.
-    "tests.test_mysql_integration": (5, ("set RUN_MYSQL_INTEGRATION", "set MYSQL_")),
-    "tests.test_postgresql_integration": (3, ("set RUN_PG_INTEGRATION", "set PG_")),
+    "tests.test_mysql_integration": {
+        "test_real_server_over_tcp_is_reachable_with_metrics": (1, _NO_MYSQL),
+        "test_real_server_twice_in_a_row": (1, _NO_MYSQL),
+        "test_real_server_wrong_password_is_auth_failed": (1, _NO_MYSQL),
+        "test_real_server_over_its_unix_socket": (1, "set MYSQL_SOCKET"),
+        "test_real_server_non_ascii_password": (1, "set MYSQL_UTF8_USER"),
+    },
+    "tests.test_postgresql_integration": {
+        "test_real_postgres_is_reachable_with_metrics": (1, _NO_PG),
+        "test_real_postgres_unreachable_on_closed_port": (1, _NO_PG),
+        "test_real_postgres_scram_without_password_is_auth_failed": (
+            1,
+            "set PG_PASSWORD",
+        ),
+    },
     # Python 3.12 or later; the agent's builds and CI run 3.11.
-    "tests.test_os_info": (12, ("tables added in 3.12",)),
+    "tests.test_os_info": {
+        "test_tables_match_this_pythons_platform_module": (12, "tables added in 3.12"),
+    },
     # Scenarios of another VPN: there is nothing to check in them.
-    "tests.test_vpn_contract": (3, ("no wireguard half in this scenario",)),
+    "tests.test_vpn_contract": {
+        "test_no_secret_reaches_the_payload": (3, "no wireguard half in this scenario"),
+    },
     # Windows only: windows.yml runs them.
-    "tests.test_state_file": (1, ("Windows ACLs",)),
-    "tests.test_windows_services": (1, ("the Service Control Manager is",)),
-    "tests.test_windows_update_files": (1, ("real NTFS rename",)),
+    "tests.test_state_file": {
+        "test_a_replaced_token_keeps_its_protected_acl_on_windows": (1, "Windows ACLs"),
+    },
+    "tests.test_windows_services": {
+        "test_real_service_control_manager": (1, "the Service Control Manager is"),
+    },
+    "tests.test_windows_update_files": {
+        "test_replace_goes_through_a_reader_holding_the_old_file": (
+            1,
+            "real NTFS rename",
+        ),
+    },
 }
-# A little under what passed when this was written (8,797).
-MIN_PASSED = 8600
+# A little under what passed when this was written (8,797), and by less than the
+# 97 tests of the job's second process.
+MIN_PASSED = 8750
 
 
 def check(paths):
@@ -36,15 +64,15 @@ def check(paths):
     for case in cases:
         skip = case.find("skipped")
         if skip is not None:
-            skips.setdefault(case.get("classname") or "", []).append(
-                (case.get("name"), skip.get("message") or "")
-            )
+            name = case.get("name") or ""
+            test = (case.get("classname") or "", name.partition("[")[0])
+            skips.setdefault(test, []).append((name, skip.get("message") or ""))
         elif case.find("failure") is None and case.find("error") is None:
             passed += 1
     wrong = []
-    for module, skipped in sorted(skips.items()):
-        count, reasons = ALLOWED.get(module, (0, ()))
-        unknown = [s for s in skipped if not s[1].startswith(reasons)]
+    for (module, test), skipped in sorted(skips.items()):
+        count, reason = ALLOWED.get(module, {}).get(test, (0, ""))
+        unknown = [s for s in skipped if not s[1].startswith(reason)]
         if not unknown and len(skipped) > count:
             unknown = skipped
         wrong += ["%s::%s did not run: %s" % (module, *s) for s in unknown]
@@ -64,7 +92,7 @@ def check(paths):
 
 
 def _allowed():
-    return sum(count for count, _ in ALLOWED.values())
+    return sum(count for tests in ALLOWED.values() for count, _ in tests.values())
 
 
 if __name__ == "__main__":
