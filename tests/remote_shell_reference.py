@@ -498,19 +498,23 @@ class Transport:
 
     def __init__(self) -> None:
         self.held = self.sent = self.acknowledged = 0
+        self.left = 0  # the last one that really left, on any connection
         self.first = False
 
     def step(self, action: str, number: int = 0) -> str:
         if action == "send":
             self.sent += 1
-            return f"{'keeps' if self.first else 'sends'} {self.sent}"
+            if self.first:
+                return f"keeps {self.sent}"
+            self.left = self.sent
+            return f"sends {self.sent}"
         if action == "resume":
             self.first = True
             return f"sends ack {self.held}"
         if action == "ack":
-            if not self.acknowledged <= number <= self.sent:
-                return "over"  # never sent, or already said to be held
-            self.acknowledged = number
+            if not self.acknowledged <= number <= self.left:
+                return "over"  # it never left, or already said to be held
+            self.acknowledged, self.left = number, self.sent
             again, self.first = self.first, False
             rest = range(number + 1, self.sent + 1)
             return (
@@ -583,8 +587,8 @@ class Window:
     LIMIT = 180  # the machine's: how long a sealed frame waits for its ack
     EXIT = 1
 
-    def __init__(self, who: str) -> None:
-        self.who, self.sent, self.over = who, 0, False
+    def __init__(self, who: str, acknowledged: int = 0) -> None:
+        self.who, self.sent, self.over = who, acknowledged, False
         self.held: dict[int, tuple[int, int]] = {}  # number: sealed at, size
         self.waiting: list[tuple[int, str, int]] = []
 
@@ -614,7 +618,8 @@ class Window:
     def step(self, at: int, event: str, n: int = 0) -> str:
         """`n` is the size of the body of a frame, the number of an ack, or why
         the machine closes."""
-        size = 9 + len(plaintext(0, bytes(1 if event == "close" else n))) + 16
+        body = {"ack": 0, "time": 0, "close": 1}.get(event, n)
+        size = 9 + len(plaintext(0, bytes(body))) + 16
         left = []
         exited = event == "close" and self.who == "machine" and n == self.EXIT
         if self.too_late(at) or event == "close" and not exited:
@@ -669,7 +674,7 @@ class Start:
         if self.there >= {"alive", "stored"}:
             return "goes on"
         if at >= self.LIMIT:
-            return "over"
+            return f"over, close {5 if 'stored' in self.there else 9}"
         self.there.add(event)
         return "starts" if self.there >= {"alive", "stored"} else "waits"
 
@@ -1294,7 +1299,7 @@ def hello_cases() -> tuple[list[Any], list[Any]]:
         ("too short", "size", good[:66]),
         ("longer than 8,192 bytes", "size", with_(later="x" * 8000)),
         ("another first byte", "size", b"\2" + good[1:]),
-        ("no JSON", "form", good[:-1]),
+        ("no JSON", "form", text(HELLO_TEXT[:-1])),
         ("a byte order mark", "form", text(b"\xef\xbb\xbf" + HELLO_TEXT)),
         (
             "not UTF-8",
@@ -1460,6 +1465,7 @@ def transport_cases() -> list[Any]:
             ("resume", 0),
             ("send", 0),
             ("ack", 0),
+            ("ack", 2),
             ("send", 0),
         ],
         "the first frame is not 1": [("frame", 2)],
@@ -1473,6 +1479,12 @@ def transport_cases() -> list[Any]:
             ("ack", 1),
         ],
         "a frame never sent is acknowledged": [("send", 0), ("ack", 2)],
+        "a frame that was only kept is acknowledged": [
+            ("send", 0),
+            ("resume", 0),
+            ("send", 0),
+            ("ack", 2),
+        ],
         "a drop: each side says what it holds, then the rest again": [
             ("send", 0),
             ("send", 0),
@@ -1668,13 +1680,23 @@ def window_cases() -> list[Any]:
             [(0, "typed", 32_765), (1, "typed", 32_765), (2, "close", 0)],
         ),
     ]
+    scripts.append(
+        (
+            "after four billion frames",
+            "machine",
+            [(0, "output", 32_765)] * 7
+            + [(1, "output", 32_765), (2, "ack", 2**32), (3, "ack", 2**32 + 7)],
+        )
+    )
     cases = []
     for name, who, steps in scripts:
-        window = Window(who)
+        before = 2**32 - 1 if name == "after four billion frames" else 0
+        window = Window(who, before)
         cases.append(
             {
                 "name": name,
                 "from": who,
+                "acknowledged": before,
                 "steps": [
                     {"at": at, "event": e, "n": n, "then": window.step(at, e, n)}
                     for at, e, n in steps
@@ -1760,6 +1782,7 @@ def start_cases() -> list[Any]:
         ("typing is no answer", [(1, "stored"), (2, "typed"), (3, "alive")]),
         ("no server in 60 seconds", [(1, "alive"), (2, "typed"), (60, "stored")]),
         ("no answer in 60 seconds", [(1, "stored"), (60, "alive")]),
+        ("neither in 60 seconds", [(1, "typed"), (60, "time")]),
     ]
     cases = []
     for name, steps in scripts:
@@ -2026,6 +2049,14 @@ def long_line_cases() -> list[Any]:
 SHORT_SIGNATURE = b'[1,"s","' + b"A" * 84 + b'"]\n'
 
 
+def as_text(data: bytes) -> dict[str, str]:
+    """In hexadecimal when it is cut inside a character."""
+    try:
+        return {"text": data.decode()}
+    except UnicodeDecodeError:
+        return {"text_hex": data.hex()}
+
+
 def sealed_cases() -> dict[str, Any]:
     """The recording above, sealed; and what a reader must say of each file."""
     text = recording_whole()
@@ -2068,6 +2099,7 @@ def sealed_cases() -> dict[str, Any]:
         ("cut inside its head", head[:100]),
         ("nothing after its head", head),
         ("cut between two chunks", head + b"".join(good[:3])),
+        ("cut inside a character", head + b"".join(good[:2])),
         ("cut inside a chunk", head + b"".join(good)[:-1]),
         ("cut after one byte of a size", head + first + good[1][:1]),
         ("the largest chunk, then cut", head + b"".join(big)),
@@ -2160,7 +2192,7 @@ def sealed_cases() -> dict[str, Any]:
                 "machine": b64u(machine) if machine else None,
                 "file": data.hex(),
                 "verdict": verdict,
-                "text": read.decode(),
+                **as_text(read),
                 "proven_bytes": proven,
             }
         )

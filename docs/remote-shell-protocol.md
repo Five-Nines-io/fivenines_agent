@@ -26,12 +26,13 @@ reason named.
   character, and stray bits in the last character.
 - **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses any other form, and a
   point that is not on the curve.
-- **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an
-  integer as one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1`
-  and `true` are not integers, and a member named twice, at any depth, is a fault. The page reads with the
-  browser's `JSON.parse`, which takes `60.0` for an integer and the last of two members; what it reads, the
-  hello, was signed by the machine. It decodes the bytes so that a wrong one, or a byte order mark, is refused
-  (`new TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`).
+- **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an integer as
+  one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1` and `true` are not
+  integers, and a member named twice, at any depth, is a fault. The page reads with the browser's `JSON.parse`, which
+  takes `60.0` for an integer and the last of two members; what it reads, the hello, was signed by the machine, which
+  writes neither. So a page may take or refuse these two in a hello. That is for the hello only: in a request, the
+  machine refuses both. The page decodes the bytes so that a wrong one, or a byte order mark, is refused (`new
+  TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`).
 - **The labels.** Everything signed or hashed starts with one, so that a signature made for one use never
   passes for another. Each ends with a zero byte, and none is the beginning of another:
 
@@ -244,12 +245,12 @@ the zeros and their number.
 | `83` | close | machine | 1 byte, why (below) |
 
 - **The start**, in this order. The machine accepts the request and sends a keepalive, its first frame. The page
-  sends nothing, and takes no typing, before it has opened it. Then it sends a resize, its first frame, and the
-  `alive` that answers the keepalive, then what it likes. The machine starts the terminal, at that size, when two
-  things are there: that `alive`, which proves that the page has the keys, and the first `stored` of the recording
-  (section 10), 0 included. Typing that it reads before is kept, and given to the terminal in order. **At 60 seconds
-  after it accepted the request** and no terminal, the machine ends the session: `close` 9 without a `stored`, else
-  5. It looks at the time before it uses what arrives.
+  sends no frame, and takes no typing, before it has opened it; an `ack` (section 8) is no frame. Then it sends a
+  resize, its first frame, and the `alive` that answers the keepalive, then what it likes. The machine starts the
+  terminal, at that size, when two things are there: that `alive`, which proves that the page has the keys, and the
+  first `stored` of the recording (section 10), 0 included. Typing that it reads before, even before that `alive`, is
+  kept, and given to the terminal in order. **At 60 seconds after it accepted the request** and no terminal, the
+  machine ends the session: `close` 9 without a `stored`, else 5. It looks at the time before it uses what arrives.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
@@ -294,7 +295,8 @@ It brings the frames across a connection that drops. It knows nothing of what is
 
 - Each direction numbers its frames from 1. `ack` N says "I hold all of yours up to N"; 0 is none.
 - A frame is kept until it is acknowledged. The next number is taken; one already held is ignored; any
-  other, 0 included, ends the session. So does an `ack` of a frame never sent, or lower than the last one.
+  other, 0 included, ends the session. So does an `ack` lower than the last one, or of a frame that never
+  left, on this connection or an earlier one: a frame that is only kept has not left.
 - **After a drop**, the first message of each side is its `ack`. Each reads the other's, forgets up to
   there, and sends the rest again, the same bytes under the same numbers. A frame made before the other's `ack` is
   read is kept, and leaves with the rest. Anything read before that `ack` ends the session. It is the same when the
@@ -311,7 +313,8 @@ It brings the frames across a connection that drops. It knows nothing of what is
   here too.
 - An `ack` should leave within 50 ms of a frame, and at once when half of the other's window is held. This is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
-  the other side wait, and never ends a session before those 180 seconds.
+  the other side wait. The page's never ends a session before those 180 seconds; the machine's can, when a frame of
+  the page has waited its 60.
 - **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
   seconds or more after that output, drawn or not.
 
@@ -359,10 +362,11 @@ The first line is good when it is an object with `version` 3; `term`, with `cols
 1,000, and `type`, a text; `timestamp`, an integer; and `fivenines`, with `v` 1, `session`, the one asked for, `name`
 and `user`, texts, and `machine`, a point, whose fingerprint is the one given. More members are ignored.
 
-Any other line is good when it is **exactly a list of three**: a number from 0 to 1,000,000,000, one of the four
-codes, and a text. For an `s`, the text is a good signature. An empty line, an unknown code or a fourth value is
-`changed`, and so is anything after the last signature, even part of a line. Elsewhere, a last line without its line feed is a line cut
-short, and is not read. No input makes a reader fail: it always answers one of these words.
+Any other line is good when it is **exactly a list of three**: a number from 0 to 1,000,000,000 (compared once read
+as a 64-bit float), one of the four codes, and a text. For an `s`, the text is a good signature. An empty line, an
+unknown code or a fourth value is `changed`, and so is anything after the last signature, even part of a line.
+Elsewhere, a last line without its line feed is a line cut short, and is not read. No input makes a reader fail: it
+always answers one of these words.
 
 **What is proven** is the file up to its last good signature, that line included, whatever the answer. Only the time
 written in that last line is covered by no signature. Without the fingerprint nothing is proven.
@@ -399,7 +403,10 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 
 - **The text is not compressed.** The size of compressed text tells whether it repeats something shown before,
   to somebody who sees the sizes and can put words on the screen.
-- A chunk leaves at the latest 5 seconds after the first of its text. What a crash loses is that much.
+- A chunk leaves at the latest 5 seconds after the first of its text.
+- **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
+  which is 180 seconds at most, and 1,048,576 bytes and one chunk at most (below). When only the root-side program is
+  killed, the same is lost, less the bytes already on their way, which can still be stored.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

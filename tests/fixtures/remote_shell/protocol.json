@@ -246,7 +246,7 @@
    {
     "name": "no JSON",
     "why": "form",
-    "message": "010eb477077729ca66b887c228e470ad5ca9aeff5c93e75ac08d87823648bb29de6eb868838b797d818ae60d430ed3f0629d80f0257ac1d8e1a5cefd222295fe747b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226964656e74697479223a22424e754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b222c226f6e63655f6b6579223a22424a6c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c226e616d65223a227765622d31222c226163636f756e7473223a5b7b226b6579223a227a3343465876614630737056335142544d7079333859523543696476735242673746616d766b694e786f38222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73657d2c7b226b6579223a2243664249704a34483343694f584c594e6e645a785558567a4e6d59636861746a50386872344c6a49652d49222c2275736572223a227368656c6c2d616461222c227375646f223a747275657d5d2c226d61785f6d696e75746573223a36302c2269646c655f6d696e75746573223a3135"
+    "message": "01453af4191038a8bc1a87905224ea39ae67f8286d1ebf31d02d955a8faa96daea47447365d00d32083863d58810435cc75feea03a8ebbb42bf6097ba0a94591787b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226964656e74697479223a22424e754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b222c226f6e63655f6b6579223a22424a6c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c226e616d65223a227765622d31222c226163636f756e7473223a5b7b226b6579223a227a3343465876614630737056335142544d7079333859523543696476735242673746616d766b694e786f38222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73657d2c7b226b6579223a2243664249704a34483343694f584c594e6e645a785558567a4e6d59636861746a50386872344c6a49652d49222c2275736572223a227368656c6c2d616461222c227375646f223a747275657d5d2c226d61785f6d696e75746573223a36302c2269646c655f6d696e75746573223a3135"
    },
    {
     "name": "a byte order mark",
@@ -1543,6 +1543,11 @@
      "then": "sends again 1,2"
     },
     {
+     "event": "ack",
+     "n": 2,
+     "then": "forgets up to 2"
+    },
+    {
      "event": "send",
      "then": "sends 3"
     }
@@ -1630,6 +1635,28 @@
     {
      "event": "send",
      "then": "sends 1"
+    },
+    {
+     "event": "ack",
+     "n": 2,
+     "then": "over"
+    }
+   ]
+  },
+  {
+   "name": "a frame that was only kept is acknowledged",
+   "steps": [
+    {
+     "event": "send",
+     "then": "sends 1"
+    },
+    {
+     "event": "resume",
+     "then": "sends ack 0"
+    },
+    {
+     "event": "send",
+     "then": "keeps 2"
     },
     {
      "event": "ack",
@@ -1753,6 +1780,7 @@
   {
    "name": "an acknowledged frame makes room",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -1795,6 +1823,7 @@
   {
    "name": "the page, to the last byte: 128 messages, 65,536 bytes",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -2575,6 +2604,7 @@
   {
    "name": "the machine, to the last byte: 128 messages, 262,144 bytes",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3355,6 +3385,7 @@
   {
    "name": "what waits goes in order, before what comes after",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3397,6 +3428,7 @@
   {
    "name": "59 seconds, then the ack",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3427,6 +3459,7 @@
   {
    "name": "60 seconds",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3463,6 +3496,7 @@
   {
    "name": "an ack after 60 seconds is too late",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3487,6 +3521,7 @@
   {
    "name": "nothing waits: an hour changes nothing",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3505,6 +3540,7 @@
   {
    "name": "the machine's window: output waits, a keepalive does not",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3589,6 +3625,7 @@
   {
    "name": "an ack after 179 seconds",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3661,6 +3698,7 @@
   {
    "name": "an ack after 180 seconds is too late",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3727,6 +3765,7 @@
   {
    "name": "every frame has its own 180 seconds",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3775,6 +3814,7 @@
   {
    "name": "the shell exited: what waits leaves first, then the close",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3859,6 +3899,7 @@
   {
    "name": "the shell exited, and no ack comes",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3925,6 +3966,7 @@
   {
    "name": "the shell exited, and nothing waits",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -3943,6 +3985,7 @@
   {
    "name": "the shell exited: a full window does not hold the close",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -4003,6 +4046,7 @@
   {
    "name": "the time limit: the close passes what waits",
    "from": "machine",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -4063,6 +4107,7 @@
   {
    "name": "the person closes: what waits is thrown away",
    "from": "page",
+   "acknowledged": 0,
    "steps": [
     {
      "at": 0,
@@ -4081,6 +4126,73 @@
      "event": "close",
      "n": 0,
      "then": "sends 2, over"
+    }
+   ]
+  },
+  {
+   "name": "after four billion frames",
+   "from": "machine",
+   "acknowledged": 4294967295,
+   "steps": [
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967296"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967297"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967298"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967299"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967300"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967301"
+    },
+    {
+     "at": 0,
+     "event": "output",
+     "n": 32765,
+     "then": "sends 4294967302"
+    },
+    {
+     "at": 1,
+     "event": "output",
+     "n": 32765,
+     "then": "waits"
+    },
+    {
+     "at": 2,
+     "event": "ack",
+     "n": 4294967296,
+     "then": "sends 4294967303"
+    },
+    {
+     "at": 3,
+     "event": "ack",
+     "n": 4294967303,
+     "then": "sends -"
     }
    ]
   }
@@ -4559,7 +4671,7 @@
     {
      "at": 60,
      "event": "stored",
-     "then": "over"
+     "then": "over, close 9"
     }
    ]
   },
@@ -4574,7 +4686,22 @@
     {
      "at": 60,
      "event": "alive",
-     "then": "over"
+     "then": "over, close 5"
+    }
+   ]
+  },
+  {
+   "name": "neither in 60 seconds",
+   "steps": [
+    {
+     "at": 1,
+     "event": "typed",
+     "then": "waits"
+    },
+    {
+     "at": 60,
+     "event": "time",
+     "then": "over, close 9"
     }
    ]
   }
@@ -5553,6 +5680,15 @@
     "verdict": "cut",
     "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1.100,\"o\",\"ls\\r\\n\\u001b[34mcaf\"]\n[0.001,\"o\",\"\u00e9\\u001b[0m \\\"\\\\ \u2028\"]\n[0.099,\"o\",\"\ufffd\"]\n[0.600,\"r\",\"120x40\"]\n[298.000,\"s\",\"q8VPnJGy8pZvYvVaz0p_e8OvEfyis6YdIecKxX5AlbfLdy6ZWWFbvwEUMLghEN5wg1-29lMce2u6TCOmNXKLPg\"]\n",
     "proven_bytes": 521
+   },
+   {
+    "name": "cut inside a character",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "file": "464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d360469a8b84c0adfff09fc708019b71d557605869c6f5d3560de7ef4401b3fe94a4bfcdd750dab913bae2876cb0e357447d4a95fe2ded3f565b72cf13b27da1d2155753c94e297aa711655a49a0cf5c3dad795c61a1861022759394dd3f1320eccb09bf59588f88637fe86cd7f55ec5c30fc01908749efcecca9aa77ded3ec278d4c4a80fd6809b6bea020df2d3cbbf63dc530642b400427a62984e7af0df55d45112dddb06dbe04104f5951d60681ba4da63c611e558c12c7d9428130029921a369b455761c7434dd9c2a7e11398b421f004c96911cef51f232bdcc42f3e48f3ed6687cfe3015f4155b43d167033f905e8912fa06d269d5036a982699246d87807888ec1e2f776bdfad73b01e9edd019a4b5a3c1a25c0fec5218e28842ae1c55d1ffe185c8d354a2b05d3dc139465db6b3f2908b14aaa961748f025756cd2664e5bb9a4dd21504728e373051dc9fa141029d8f00cf129b47ea7a54a0897f2974991ebc0cda81455dbfcf82f94cf66f63f7427fc57cdeebb28af357c846c0b681c88ce32d5777480686db29141bffe71ee18104940cb18ea252a6c53e2a675ea6b88af850c643396b6778cfa3672192a2ce864907b78e657c6989c064ebb3a11cf392d57ee72fd93c8c76d5cccb8708e22d85222b035a5d693f9db45e58b6fec21607cbea2e1bb85e0c1d9c72e6a4570710a9ed068ce83bcbd426355eeeac18f72c01eb90090ef232c7589a66c384465346b43292e1a213182f472b15fd10d547d133850ce55ff671158888c91ffa3dfce22062d0e2c3af064cacee1bb9cf0576a94cff1f7a631f0c6fbd868607397035fddb625df59fe55151712405daa99739c01bdefeb7041c6ae4efef7da70cb22940ecf83ca0db2de0f34786b79ef566c73dd74e046fc7e5c6a09d2a5bc5dde59cb51d16041e2",
+    "verdict": "cut",
+    "text_hex": "7b2276657273696f6e223a332c227465726d223a7b22636f6c73223a38302c22726f7773223a32342c2274797065223a22787465726d2d323536636f6c6f72227d2c2274696d657374616d70223a313739383030303030302c22666976656e696e6573223a7b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e616d65223a227765622d31222c2275736572223a227368656c6c2d736562222c226d616368696e65223a22424e754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b227d7d0a5b302e3230302c226f222c222420225d0a5b312e3130302c226f222c226c735c725c6e5c75303031625b33346d636166225d0a5b302e3030312c226f222c22c3",
+    "proven_bytes": 0
    },
    {
     "name": "cut inside a chunk",

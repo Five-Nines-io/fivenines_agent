@@ -122,7 +122,7 @@ def test_the_messages():
 
 def test_the_windows():
     for case in VECTORS["window"]:
-        window = reference.Window(case["from"])
+        window = reference.Window(case["from"], case["acknowledged"])
         for step in case["steps"]:
             then = window.step(step["at"], step["event"], step["n"])
             assert then == step["then"], case["name"]
@@ -146,7 +146,7 @@ def test_the_start_of_the_terminal():
 def test_nothing_happens_after_the_end():
     for section in ("window", "kept", "start"):
         for case in VECTORS[section]:
-            ends = [step["then"].endswith("over") for step in case["steps"]]
+            ends = ["over" in step["then"] for step in case["steps"]]
             assert True not in ends[:-1], case["name"]
 
 
@@ -225,11 +225,8 @@ def test_sealed_recordings(case):
     verdict, text, proven = reference.sealed_verdict(
         bytes.fromhex(case["file"]), reference.RECIPIENT, *given(case)
     )
-    assert (verdict, text.decode(), proven) == (
-        case["verdict"],
-        case["text"],
-        case["proven_bytes"],
-    )
+    assert (verdict, proven) == (case["verdict"], case["proven_bytes"])
+    assert reference.as_text(text).items() <= case.items()
 
 
 def test_nothing_is_proven_without_the_machines_key():
