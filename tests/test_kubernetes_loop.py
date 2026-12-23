@@ -34,10 +34,9 @@ from fivenines_agent import shutdown
 from fivenines_agent.bounded import WorkerTimeout
 from fivenines_agent.cluster import __main__ as entry
 from fivenines_agent.cluster import door, loop, reading, settings, vault
-from fivenines_agent.cluster.api import ApiServer
 from tests import kubernetes_api
 from tests import kubernetes_objects as k
-from tests.kubernetes_stub import KubernetesStub, load
+from tests.kubernetes_stub import ANSWERS, KubernetesStub, load
 from tests.test_cluster_reading import one_of_each
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +46,7 @@ OLD = "an-older-secret-planted-0123456789abcdef"
 OTHER = "another-secret-planted-0123456789abcdef"
 UID = "bd460f79-2c89-52a5-bd2c-7a2e19412317"
 START = 1_798_020_000  # the wall clock at monotonic 0
+WHEN = "2026-12-23T10:16:40Z"
 MINUTE, QUARTER, HOUR, DAY = 60, 900, 3600, 86400
 
 
@@ -88,7 +88,10 @@ class Api:
         self.raw = None  # answered as it is
         self.location = None  # where its answers point
         self.webhook = {}  # what it writes instead, None for nothing
+        self.version = 1
+        self.before = lambda: None  # called before a write is looked at
         self.patches = []
+        self.submitted = []  # each write asked for, decoded
         self.requests = []
         api = self
 
@@ -118,23 +121,35 @@ class Api:
 
     def patch(self, path, headers, body):
         self.requests.append((path, dict(headers)))
+        self.submitted.append(
+            {name: base64.b64decode(it).decode() for name, it in body["data"].items()}
+        )
+        self.before()
         if self.status != 200 or self.only_tries and "tried_at" not in body["data"]:
             said = json.dumps({"message": self.held() or ""}).encode()
             return (503 if self.only_tries else self.status), said
-        assert set(body) == {"data"}
+        assert set(body) <= {"data", "metadata"}
+        if body.get("metadata", {"resourceVersion": str(self.version)}) != {
+            "resourceVersion": str(self.version)
+        }:
+            return 409, json.dumps({"message": self.held()}).encode()
         for name, value in {**body["data"], **self.webhook}.items():
             if name in body["data"] and value is not None:
                 self.data[name] = value
+        self.version += 1
         self.patches.append(sorted(body["data"]))
         if self.raw is not None:
             return 200, self.raw
-        return 200, json.dumps({"kind": "Secret", "data": self.data}).encode()
+        metadata = {"name": "fivenines-agent", "resourceVersion": str(self.version)}
+        secret = {"kind": "Secret", "metadata": metadata, "data": self.data}
+        return 200, json.dumps(secret).encode()
 
     def held(self):
         return base64.b64decode(self.data["secret"]).decode()
 
     def put(self, secret):
         self.data["secret"] = base64.b64encode(secret.encode()).decode()
+        self.version += 1
 
     def sync(self):
         self.mounted.mkdir(exist_ok=True)
@@ -152,7 +167,8 @@ class World:
         self.alive = tmp_path / "alive"
         account = tmp_path / "account"
         account.mkdir()
-        (account / "token").write_text(TOKEN)
+        self.token = TOKEN
+        (account / "token").write_text(self.token)
         self.settings = settings.Settings(
             url=stub.url,
             tls=None,
@@ -165,6 +181,7 @@ class World:
             namespace="fivenines",
             kubernetes_url=f"http://127.0.0.1:{self.api.server.server_address[1]}",
             service_account=str(account),
+            verify_kubelets=True,
             liveness_file=str(self.alive),
         )
         example = load("examples/push/healthy.json")
@@ -191,9 +208,11 @@ class World:
         monkeypatch.setattr(door, "post", post)
         self.start()
 
-    def start(self, **options):
+    def start(self, read=None, **options):
         """A new process of the agent."""
-        self.loop = loop.Loop(self.settings, self.read, clock=self.clock, **options)
+        self.loop = loop.Loop(
+            self.settings, read or self.read, clock=self.clock, **options
+        )
 
     def read(self, deadline):
         self.reads.append((self.clock.now, deadline))
@@ -249,12 +268,23 @@ def world(tmp_path, monkeypatch, capfd):
         assert advice not in everything
     bodies = "".join(json.dumps(request["body"]) for request in stub.requests)
     # Lists, since pytest takes minutes to explain a `not in` on the bodies.
+    world.credentials.add(world.token)
     encoded = {base64.b64encode(it.encode()).decode() for it in world.credentials}
     for credential in world.credentials | encoded:
         found = [credential in everything, credential in bodies]
         assert (credential, found) == (credential, [False, False])
     for _path, headers in world.api.requests:
-        assert headers["Authorization"] == f"Bearer {TOKEN}"
+        assert headers["Authorization"] == f"Bearer {world.token}"
+    # What it writes in the Secret, each thing in its own field.
+    secrets = world.credentials - {KEY, world.token, kubernetes_api.TOKEN}
+    for fields in world.api.submitted:
+        if set(fields) == {"tried_at"}:
+            assert re.fullmatch("[0-9TZ:-]{20} [0-9a-f-]{36}", fields["tried_at"])
+        else:
+            assert set(fields) == {"cluster_uid", "secret"}
+            assert vault._UID.fullmatch(fields["cluster_uid"])
+            right = fields["secret"] in secrets
+            assert right, "another credential in the field `secret`"
 
 
 def texts(world, level=None):
@@ -285,8 +315,8 @@ def test_it_enrolls_then_pushes_each_minute(world):
     assert pushed[0]["pods"] == world.reading["pods"]
     # Said once, not each minute.
     assert texts(world) == [
-        "Enrolled",
         "The cluster's secret is kept in its Secret",
+        "Enrolled",
         "The server stores what the agent reads",
     ]
 
@@ -377,7 +407,16 @@ def test_no_enrollment_when_the_kubernetes_api_does_not_answer(world):
     assert "no answer: ConnectionError, NewConnectionError" in texts(world)[0]
 
 
-@pytest.mark.parametrize("raw", [b"not json", b"[]", b'{"data": 3}'])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json",
+        b"[]",
+        b'{"data": 3}',
+        b'{"data": {"secret": ""}}',
+        b'{"data": {"secret": ""}, "metadata": {}}',
+    ],
+)
 def test_no_enrollment_when_the_answer_to_the_write_cannot_be_read(world, raw):
     world.api.raw = raw
     assert world.run(1) == []
@@ -432,19 +471,24 @@ def test_no_enrollment_without_the_nodes_or_the_uid(world, change, why):
 def test_an_answer_lost_on_the_way_is_asked_for_again(world):
     """The server took the enrollment and we never heard: it holds us for 3
     minutes, then gives another secret."""
-    world.stub.answer("enroll", "network_error", times=1)
+    world.stub.answer("enroll", "answer_lost", times=1)
+    world.run(1)
+    (lost,) = world.stub.secrets()
+    world.credentials.add(lost)
+    assert world.api.held() == ""
+    world.clock.now += 59
     world.stub.answer("enroll", "202_verifying", times=2)
-    assert world.run(181)[:5] == [
+    assert world.run(121) == [
         (0, "enroll"),
         (60, "enroll"),
         (120, "enroll"),
-        (180, "enroll"),
-        (180, "collect"),
+        (120, "collect"),
     ]
     assert {credential for _, call, credential in world.calls if call == "enroll"} == {
         KEY
     }
     assert world.stub.requests[-1]["answer"] == "collect_200_stored"
+    assert world.stub.secrets() == [world.api.held()] != [lost]
 
 
 def test_an_enrollment_that_times_out_is_asked_for_again(world, monkeypatch):
@@ -516,8 +560,8 @@ def test_a_secret_changed_on_its_way_is_not_a_kept_one(world, webhook, named):
         (60, "collect"),
         (120, "collect"),
     ]
-    written = ["cluster_uid", "secret"]
-    assert world.api.patches == [["tried_at"], written, written, written]
+    # After a write that failed, a look at what is there comes first.
+    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]] * 3
     assert f"did not keep {named} as sent" in texts(world, "error")[0]
     assert "The cluster's secret is kept in its Secret" not in texts(world)
     world.api.webhook = {}
@@ -530,14 +574,380 @@ def test_a_secret_is_written_each_minute_whatever_the_wait(world):
     world.api.only_tries = True
     calls = world.run(601)
     assert calls == [(0, "enroll"), (0, "collect")]
-    # The try, the write right after the enroll, then one each minute.
-    assert len(world.api.requests) == 2 + 10
+    # The try, the write right after the enroll, then both each minute.
+    assert len(world.api.requests) == 2 + 2 * 10
     world.api.only_tries = False
     begin, world.clock.until = world.clock.now, world.clock.now + 61
     with pytest.raises(Done):
         world.loop._wait(begin, begin + DAY)
     assert world.api.held() == world.calls[-1][2]
-    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
+    assert world.api.patches[-2:] == [["tried_at"], ["cluster_uid", "secret"]]
+
+
+def test_a_late_write_never_takes_the_place_of_a_secret_installed_since(world):
+    """What the agent holds could not be written at first."""
+    world.api.only_tries = True
+    world.run(1)
+    given = world.calls[-1][2]
+    world.api.only_tries = False
+    world.api.put(OTHER)
+    world.stub.add_cluster(OTHER)
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2] == OTHER != given
+    assert texts(world)[-1] == "The Secret holds another secret: using it"
+
+
+def test_a_write_given_up_too_early_takes_the_place_of_nothing(world):
+    """It found another secret, and nobody waited for its answer any more."""
+    world.api.only_tries = True
+    world.run(1)
+    world.api.only_tries = False
+    world.api.put(OTHER)
+    world.stub.add_cluster(OTHER)
+    bounded, given_up = world.loop._call_bounded, []
+
+    def hasty(call, seconds, what):
+        found = bounded(call, seconds, what)
+        if "write" in what and not given_up:
+            given_up.append(found)
+            raise WorkerTimeout(threading.Thread(), seconds)
+        return found
+
+    world.loop._call_bounded = hasty
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert given_up == [OTHER]
+    assert world.api.held() == world.calls[-1][2] == OTHER
+
+
+def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkeypatch):
+    """Two pods of one copy, during an update: the server gives each a secret,
+    and the last one it gave is the only one that works."""
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=2)
+    first, second = world.loop, loop.Loop(world.settings, world.read, clock=world.clock)
+    for agent in (first, second):
+        agent._turn(world.clock.now)
+    post = door.post
+
+    def at_once(url, call, *rest):
+        # The first one enrolls and keeps its secret while the second one,
+        # which saw none, enrolls.
+        monkeypatch.setattr(door, "post", post)
+        first._turn(world.clock.now)
+        return post(url, call, *rest)
+
+    monkeypatch.setattr(door, "post", at_once)
+    # The second one asks with what it found at once: refused, it goes back to
+    # its own and writes it, before a restart can lose it.
+    assert second._turn(world.clock.now) == world.clock.now + MINUTE
+    assert [credential for *_, credential in world.calls[2:]] == [
+        OLD,
+        OLD,
+        first._secret,
+    ]
+    assert world.answers()[-1] == "401_unauthorized"
+    assert "going back to the one the server gave" in texts(world, "warn")[-1]
+    assert world.api.held() == second._secret != first._secret
+    world.clock.now += MINUTE
+    second._turn(world.clock.now)
+    assert world.answers()[-1] == "collect_202_pending"
+    assert world.api.held() == world.calls[-1][2] == second._secret
+    # The first one finds it there.
+    first._turn(world.clock.now)
+    assert world.answers()[-1] == "401_unauthorized"
+    world.api.sync()
+    first._turn(world.clock.now)
+    assert world.answers()[-1] == "collect_202_pending"
+
+
+@pytest.mark.parametrize(
+    "answer, known",
+    [
+        ("202_pending", True),
+        ("202_verifying", True),
+        ("402_subscription_inactive", True),
+        ("403_disabled", True),
+        ("410_ignored", True),
+        ("429_rate_limited", False),
+        ("503_unavailable", False),
+        ({"http_status": 200, "body": {}}, False),
+        ({"http_status": 503, "body": {"status": "pending"}}, False),
+    ],
+)
+def test_a_secret_the_server_knows_is_not_given_up_at_its_next_401(
+    world, answer, known
+):
+    """A 401 can be a passing one: only what never was known is given up."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    world.stub.answer("collect", answer, times=1)
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.loop._turn(world.clock.now)
+    assert world.answers()[-1] == "401_unauthorized"
+    assert world.calls[-1][2] == OTHER
+    assert (world.api.held() == world.loop._secret == OTHER) is known
+
+
+def test_what_each_answer_of_the_contract_says_of_a_secret():
+    """A new answer to a push has to be given its place here."""
+    said = {None: set(), True: set(), False: set()}
+    for name, answer in ANSWERS.items():
+        if "collect" in answer["calls"]:
+            answer = door.Answer(answer["http_status"], answer["body"], 0)
+            said[door.knows_secret(answer)].add(name)
+    assert said == {
+        True: {
+            "collect_200_stored",
+            "collect_200_already_stored",
+            "collect_200_superseded",
+            "collect_202_pending",
+            "202_verifying",
+            "402_subscription_inactive",
+            "403_disabled",
+            "collect_403_no_room",
+            "collect_409_copy",
+            "410_ignored",
+        },
+        False: {"401_unauthorized"},
+        None: {
+            "400_bad_json",
+            "413_too_large",
+            "422_invalid",
+            "429_rate_limited",
+            "503_unavailable",
+        },
+    }
+
+
+@pytest.mark.parametrize("http_status", [200, 202, 401, 402, 403, 409, 410, 503])
+def test_an_answer_that_is_not_the_servers_says_nothing_of_a_secret(http_status):
+    """What stands before the server answers with the same statuses."""
+    for body in (
+        {},
+        {"status": "ok"},
+        {"status": ["stored"], "error": ["unauthorized"]},
+        {"status": "error", "error": "forbidden"},
+        # Words of the contract, with another status than theirs.
+        {"status": "unauthorized", "error": "stored"},
+    ):
+        answer = door.Answer(http_status, body, 0)
+        assert door.knows_secret(answer) is None
+
+
+@pytest.mark.parametrize("refusal", [{}, {"error": "forbidden"}])
+def test_a_401_that_is_not_the_servers_writes_over_nothing(world, refusal):
+    """A person installed the secret that works. Only the server's own word
+    gives it up for the one it gave before, and its word can come later."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    world.stub.answer("collect", {"http_status": 401, "body": refusal}, times=1)
+    assert world.run(HOUR) == [(0, "enroll"), (0, "collect")]
+    given = world.loop._set_aside
+    assert world.api.held() == world.loop._secret == OTHER
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    assert world.run(MINUTE + 1) == [(0, "collect"), (MINUTE, "collect")]
+    assert [credential for *_, credential in world.calls[1:]] == [OTHER, OTHER, given]
+    assert world.answers()[-2:] == ["401_unauthorized", "collect_200_stored"]
+    assert world.api.held() == given
+
+
+def test_a_secret_found_long_after_an_enroll_is_tried_at_once(world):
+    """The write failed at first, and a copy is asked about each 15 minutes."""
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.add_cluster(OTHER)
+    world.api.only_tries, begin = True, world.clock.now
+
+    def install():
+        if world.api.only_tries and world.clock.now >= begin + 2 * MINUTE:
+            world.api.only_tries = False
+            world.api.put(OTHER)
+
+    world.api.before = install
+    calls = world.run(181)
+    assert calls[:2] == [(0, "collect"), (60, "enroll")]
+    assert calls[2] == (120, "collect")
+    assert world.calls[2][2] == world.api.held() == OTHER
+
+
+def test_a_secret_that_worked_is_not_given_up_for_the_one_before(world):
+    """A person installed it: revoked later, it stays the one that is asked."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    world.stub.revoke()
+    calls = world.run(HOUR + 61)
+    assert calls[:2] == [(0, "collect"), (HOUR, "collect")]
+    assert {credential for *_, credential in world.calls[1:]} == {OTHER}
+    assert world.api.held() == OTHER
+
+
+def test_a_secret_installed_right_before_a_write_is_kept(world):
+    """Between the look and the write."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
+    assert world.api.held() == world.calls[-1][2] == OTHER
+    assert texts(world, "error") == []
+
+
+def test_a_secret_changed_right_before_a_write_is_written_at_once(world):
+    """By what does not touch the secret: it is in this process alone until
+    then."""
+
+    def label():
+        if len(world.api.requests) == 2:
+            world.api.version += 1
+
+    world.api.before = label
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+    assert world.api.patches == [["tried_at"]] * 2 + [["cluster_uid", "secret"]]
+    assert texts(world, "error") == []
+
+
+def test_a_secret_that_keeps_changing_is_written_later(world):
+    def label():
+        if "tried_at" not in world.api.submitted[-1]:
+            world.api.version += 1
+
+    world.api.before = label
+    world.run(1)
+    # Twice, not for ever: the try, a write, a look, a write.
+    assert len(world.api.requests) == 4 and world.api.held() == ""
+    assert "something else keeps changing it" in texts(world, "error")[0]
+    world.api.before = lambda: None
+    world.run(1)
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_the_writes_of_a_secret_share_their_time(world, monkeypatch):
+    """The loop waits for all of them together."""
+    kept = vault.Vault(world.settings)
+    clock = types.SimpleNamespace(monotonic=iter([0, 0, 6]).__next__)
+    monkeypatch.setattr(vault, "time", clock)
+    with pytest.raises(vault.VaultError, match="takes too long"):
+        kept.save(OLD, UID, set(), WHEN, 10)
+    assert world.api.patches == [["tried_at"]]
+
+
+def test_a_refused_secret_is_written_all_the_same(world):
+    """The server can take it again: only the Secret outlives this process."""
+    world.api.only_tries = True
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.run(121)
+    given = world.calls[-1][2]
+    assert world.answers()[-1] == "401_unauthorized"
+    assert world.api.held() == ""
+    world.api.only_tries = False
+    assert world.run(1) == [(0, "collect")]
+    assert world.answers()[-1] == "collect_200_stored"
+    assert world.api.held() == given
+
+
+def test_a_secret_found_while_writing_a_refused_one_is_used_at_once(world):
+    """The API shows it a minute before the mounted file does."""
+    world.api.only_tries = True
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.stub.add_cluster(OTHER)
+    sleep = world.clock.sleep
+
+    def install(seconds):
+        sleep(seconds)
+        if world.clock.now >= begin + 1000 and world.api.held() == "":
+            world.api.put(OTHER)
+
+    begin, world.clock.sleep = world.clock.now, install
+    calls = world.run(HOUR)
+    assert calls[:2] == [(0, "enroll"), (0, "collect")]
+    assert 1000 < calls[2][0] <= 1080 and world.calls[2][2] == OTHER
+    assert world.api.held() == OTHER
+
+
+def test_a_refused_secret_is_not_taken_back_for_another_refused_one(world):
+    world.api.only_tries = True
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.run(1)
+    world.api.only_tries = False
+    world.api.put(OTHER)
+    assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
+    assert {credential for *_, credential in world.calls[2:]} == {OTHER}
+    assert world.api.held() == OTHER
+
+
+def test_two_tries_never_write_the_same_thing(world):
+    """A clock that goes back, or that stopped: a patch that changes nothing
+    passes on a Secret that is immutable."""
+    kept = vault.Vault(world.settings)
+    for _ in range(3):
+        kept.try_write(WHEN, 10)
+    assert len({fields["tried_at"] for fields in world.api.submitted}) == 3
+
+
+def test_a_secret_without_its_field_is_not_an_empty_one(world):
+    """The mounted file still shows it empty."""
+    del world.api.data["secret"]
+    assert world.run(61) == []
+    assert len(texts(world)) == 1
+    assert "has no field `secret`: not enrolling" in texts(world)[0]
+    world.api.put("")
+    assert world.run(1)[0] == (0, "enroll")
+
+
+def test_nothing_is_said_between_an_enrollment_and_its_write(world, monkeypatch):
+    """A stdout that nobody reads would hold the answer there."""
+    order = []
+    monkeypatch.setattr(loop, "log", lambda *_: order.append("log"))
+    world.api.before = lambda: order.append("write")
+    world.run(1)
+    assert order[:3] == ["write", "write", "log"]
+
+
+def test_nothing_is_said_before_the_push_that_settles_two_secrets(world, monkeypatch):
+    """The one the server gave is in this process alone until then."""
+    order, post = [], door.post
+
+    def install():
+        order.append("write")
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    def ask(url, call, *rest):
+        order.append(call)
+        return post(url, call, *rest)
+
+    world.api.before = install
+    monkeypatch.setattr(door, "post", ask)
+    monkeypatch.setattr(loop, "log", lambda text, *_: order.append(text))
+    world.run(1)
+    calls, (found, enrolled, kept, back) = order[:-4], order[-4:]
+    assert set(calls) == {"write", "enroll", "collect"} and calls[-1] == "write"
+    assert found == "The Secret holds another secret: using it"
+    assert "nroll" in enrolled
+    assert kept == "The cluster's secret is kept in its Secret"
+    assert back.startswith("The secret found in the Secret is refused: going back")
+    assert world.api.held() == world.loop._secret != OTHER
 
 
 def test_a_write_that_cannot_even_start_ends_nothing(world):
@@ -826,8 +1236,8 @@ def test_a_redirect_of_the_secrets_write_is_never_followed(world, http_status):
     with somewhere_else() as (url, reached):
         world.api.status, world.api.location = http_status, f"{url}/planted"
         for write in (
-            lambda kept: kept.try_write("now", 10),
-            lambda kept: kept.save(OTHER, UID, 10),
+            lambda kept: kept.try_write(WHEN, 10),
+            lambda kept: kept.save(OTHER, UID, set(), WHEN, 10),
         ):
             with pytest.raises(vault.VaultError, match=f": HTTP {http_status}$"):
                 write(vault.Vault(world.settings))
@@ -936,13 +1346,55 @@ def test_a_secret_replaced_in_the_middle_of_the_hour(world):
     assert calls[:3] == [(0, "collect"), (1020, "collect"), (1080, "collect")]
 
 
+def test_a_secret_replaced_right_before_the_next_try(world):
+    """During the last sleep of the hour."""
+    world.hold()
+    world.stub.revoke()
+    world.stub.add_cluster(OTHER)
+    sleep = world.clock.sleep
+
+    def replace(seconds):
+        sleep(seconds)
+        if world.clock.now == begin + HOUR and world.api.held() == OLD:
+            world.api.put(OTHER)
+            world.api.sync()
+
+    begin, world.clock.sleep = world.clock.now, replace
+    assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
+    assert world.calls[-1][2] == OTHER
+
+
+@pytest.mark.parametrize(
+    "answer, wait",
+    [
+        ({"http_status": 429, "headers": {"Retry-After": "600"}}, 600),
+        ("410_ignored", DAY),
+        ({"http_status": 200, "body": {"config": {"interval_seconds": 900}}}, 900),
+    ],
+)
+def test_another_secret_shortens_only_the_wait_of_a_401(world, answer, wait):
+    world.hold()
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.stub.answer("collect", answer, times=1)
+    world.stub.add_cluster(OTHER)
+    world.run(HOUR + 1)
+    world.api.put(OTHER)
+    world.api.sync()
+    asked = world.calls[-1][0]
+    world.clock.until = asked + wait + 1
+    with pytest.raises(Done):
+        world.loop._turn(world.loop._wait(asked, asked + wait))
+        world.clock.sleep(2)
+    assert world.calls[-1][0] == asked + wait
+
+
 def test_a_secret_put_back_after_its_own_401_is_not_used(world):
     world.hold()
     world.stub.revoke()
     world.run(1)
     world.api.put(OTHER)
     world.api.sync()
-    assert world.run(61)[-1] == (60, "collect")
+    assert world.run(61) == [(0, "collect")]
     assert world.calls[-1][2] == OTHER
     world.api.put(OLD)
     world.api.sync()
@@ -983,7 +1435,7 @@ def test_a_copy_whose_secret_is_refused_enrolls_no_more(world):
     world.api.sync()
     world.stub.add_cluster(OTHER)
     assert world.run(61) == [(0, "collect"), (60, "collect")]
-    assert [credential for *_, credential in world.calls[-2:]] == [OLD, OTHER]
+    assert [credential for *_, credential in world.calls[-2:]] == [OTHER, OTHER]
 
 
 def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
@@ -1004,16 +1456,13 @@ def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
 
 
 def test_a_copy_enrolls_with_its_own_secret_whatever_its_secret_still_holds(world):
-    """The original's, since its own was never written: one it had already."""
+    """The original's, which somebody put back: one it had already."""
     world.hold()
-    world.api.only_tries = True
-    for answer in ("409_copy", "401_unauthorized", "409_copy"):
+    for answer in ("409_copy", "409_copy"):
         world.stub.answer("collect", answer, times=1)
-    calls = world.run(60 + QUARTER + HOUR + 61)
-    assert calls[-2:] == [
-        (60 + QUARTER + HOUR, "collect"),
-        (60 + QUARTER + HOUR + 60, "enroll"),
-    ]
+    assert world.run(61) == [(0, "collect"), (60, "enroll")]
+    world.api.put(OLD)
+    assert world.run(61) == [(0, "collect"), (60, "enroll")]
     assert OLD not in [credential for *_, credential in world.calls[2:]]
 
 
@@ -1051,11 +1500,14 @@ def test_the_pointers_of_a_422(world):
 
 
 def test_a_server_that_echoes_the_credential(world):
-    """The fixture looks for it in the log."""
-    world.hold()
+    """The fixture looks for it in the log. This one has the shape of a name in
+    a pointer."""
+    held = "0123456789abcdef" * 2
+    world.credentials.add(held)
+    world.hold(held)
     for status in (200, 202, 400, 401, 402, 403, 409, 410, 413, 422, 429, 500):
-        echo = {"status": OLD, "error": OLD, "message": OLD, "fields": [f"/{OLD}"]}
-        answer = {"http_status": status, "headers": {"X-Echo": OLD}, "body": echo}
+        echo = {"status": held, "error": held, "message": held, "fields": [f"/{held}"]}
+        answer = {"http_status": status, "headers": {"X-Echo": held}, "body": echo}
         world.stub.answer("collect", answer, times=1)
         world.start()
         world.run(1)
@@ -1150,6 +1602,72 @@ def test_a_reading_that_outlives_its_time(world):
     world.run(61)
     assert world.alive.exists()
     assert world.last_body()["cluster"]["api"]["status"] == "ok"
+
+
+def test_a_pod_where_no_thread_can_start(world):
+    """Its limit of processes: nothing is read, nothing is stuck either."""
+    world.hold()
+    world.run(1)
+    bounded, full = world.loop._call_bounded, [True]
+
+    def starved(call, seconds, what):
+        if full[0]:
+            raise RuntimeError("can't start new thread")
+        return bounded(call, seconds, what)
+
+    world.loop._call_bounded = starved
+    world.run(181)
+    assert world.alive.exists()
+    world.alive.unlink()
+    world.run(61)
+    assert not world.alive.exists()
+    assert sum("No thread can start" in text for text in texts(world)) == 1
+    full[0] = False
+    world.run(61)
+    assert world.alive.exists()
+
+
+def test_a_pod_where_only_the_reading_finds_a_thread(world):
+    """It comes back at once with an API that it could not ask."""
+    world.hold()
+    full = [True]
+    world.start(no_thread=lambda: full[0])
+    world.run(241)
+    assert world.alive.exists()
+    world.alive.unlink()
+    world.run(61)
+    assert not world.alive.exists()
+    assert sum("No thread can start" in text for text in texts(world)) == 1
+    full[0] = False
+    world.run(61)
+    assert world.alive.exists()
+    # Once, before a long wait, says nothing of the time since.
+    full[0] = True
+    world.run(1)
+    world.alive.unlink()
+    world.clock.now += DAY
+    world.loop._touch()
+    assert world.alive.exists()
+
+
+def test_a_call_left_behind_after_the_reading_gave_up(world):
+    """Known only once the loop waits, for a day here."""
+    world.hold()
+    world.stub.answer("collect", "410_ignored", times=1)
+    ended, left = threading.Event(), []
+    world.start(left_behind=lambda: left[0] if left else None)
+    world.run(1)
+    left.append(Worker(ended))
+    begin, world.clock.until = world.clock.now, world.clock.now + 181
+    with pytest.raises(Done):
+        world.loop._wait(begin, begin + DAY)
+    assert world.alive.exists()
+    world.alive.unlink()
+    world.clock.until = world.clock.now + 61
+    with pytest.raises(Done):
+        world.loop._wait(begin, begin + DAY)
+    assert not world.alive.exists()
+    ended.set()
 
 
 def test_without_a_uid_nothing_says_which_cluster_this_is(world):
@@ -1484,14 +2002,14 @@ def test_the_pods_token_goes_only_to_the_api_of_the_cluster(world, monkeypatch):
     _over_tls(world.api.server, account)
     url = world.settings.kubernetes_url.replace("http:", "https:")
     kept = vault.Vault(world.settings._replace(kubernetes_url=url))
-    kept.save(OLD, "a-uid", 10)
+    assert kept.save(OLD, UID, set(), WHEN, 10) is None
     assert world.api.held() == OLD
     world.api.requests.clear()
     _certificate(account)  # another one: that API is not the cluster's
     monkeypatch.setenv("API_URL", "fivenines.example.test")
     # Nothing about API_CA_FILE: that is for our server.
     with pytest.raises(vault.VaultError, match="SSLCertVerificationError$"):
-        kept.save(OTHER, "a-uid", 10)
+        kept.save(OTHER, UID, set(), WHEN, 10)
     assert world.api.requests == []
 
 
@@ -1527,6 +2045,7 @@ SETTINGS = (
     "SECRET_NAME",
     "LIVENESS_FILE",
     "SERVICE_ACCOUNT_DIR",
+    settings.SKIP_VERIFY,
     "KUBERNETES_SERVICE_HOST",
     "KUBERNETES_SERVICE_PORT",
 )
@@ -1564,6 +2083,7 @@ def test_the_settings_by_default(environ, tmp_path, monkeypatch):
         namespace="fivenines",
         kubernetes_url="https://192.0.2.1:443",
         service_account=str(tmp_path),
+        verify_kubelets=True,
         liveness_file="/run/fivenines/alive",
     )
 
@@ -1581,6 +2101,44 @@ def test_the_settings_given(environ):
     assert found.cluster_name == "shop " + "x" * 250
     assert found.chart_version == "1.0.0"
     assert found.kubernetes_url == "https://[2001:db8::1]:6443"
+
+
+@pytest.mark.parametrize(
+    "host, port, url",
+    [
+        ("192.0.2.1", None, "https://192.0.2.1:443"),
+        ("2001:db8::1", "6443", "https://[2001:db8::1]:6443"),
+        ("[2001:db8::1]", None, "https://[2001:db8::1]:443"),
+        ("kubernetes.default.svc", "6443", "https://kubernetes.default.svc:6443"),
+    ],
+)
+def test_the_api_server_of_the_cluster(environ, tmp_path, host, port, url):
+    """The same for what reads the cluster and for what keeps the secret."""
+    environ["KUBERNETES_SERVICE_HOST"] = host
+    # Not this one, which stays when somebody changes the two above.
+    environ["KUBERNETES_SERVICE_PORT_HTTPS"] = "443"
+    if port:
+        environ["KUBERNETES_SERVICE_PORT"] = port
+    found = settings.from_env()
+    assert found.kubernetes_url == url
+    reader = reading.Reader.of(found)
+    assert (reader.server.url, reader.own_node) == (url, "shop-1")
+    assert reader.server.token_file == str(tmp_path / "token")
+    assert reader.server.ca_file == str(tmp_path / "ca.crt")
+
+
+@pytest.mark.parametrize(
+    "value, verify", [(None, True), ("false", True), ("1", True), ("True ", False)]
+)
+def test_the_setting_that_takes_any_kubelet(environ, monkeypatch, value, verify):
+    logged = []
+    monkeypatch.setattr(reading, "log", keep_in(logged))
+    if value is not None:
+        environ[settings.SKIP_VERIFY] = value
+    assert reading.Reader.of(settings.from_env()).verify_kubelets is verify
+    assert [level for level, _ in logged] == ([] if verify else ["warn"])
+    # What that token opens is not only reading.
+    assert all("changes the Secret" in text for _, text in logged)
 
 
 @pytest.mark.parametrize(
@@ -1710,15 +2268,26 @@ def _is_the_cluster(body):
     assert k.PLANTED not in json.dumps(body)
 
 
+@pytest.mark.parametrize("length", [4097, 60_000])
+def test_a_long_token_of_the_service_account(world, cluster, length):
+    """What reads the cluster takes it: what keeps the secret does too."""
+    world.token = "t" * length
+    account = Path(world.settings.service_account)
+    (account / "token").write_text(world.token)
+    (account / "ca.crt").write_bytes((cluster.directory / "ca.crt").read_bytes())
+    reader = reading.Reader.of(world.settings._replace(kubernetes_url=cluster.url))
+    world.start(lambda _deadline: reader.read(time.monotonic() + 30))
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    _is_the_cluster(world.last_body())
+    sent = {headers["Authorization"] for *_, headers in cluster.requests}
+    assert sent == {f"Bearer {world.token}"}
+
+
 def test_what_is_read_enrolls_and_is_pushed(world, cluster):
     """The stub holds each body to its schema, and refuses the others."""
     reader = reading.Reader(cluster.server, "shop-1")
     # The loop's clock is false, and the reading's is not.
-    world.loop = loop.Loop(
-        world.settings,
-        lambda _deadline: reader.read(time.monotonic() + 30),
-        clock=world.clock,
-    )
+    world.start(lambda _deadline: reader.read(time.monotonic() + 30))
     assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
     enrolled = world.last_body("enroll")
     assert enrolled["cluster"]["name"] == "shop-1"
@@ -1726,16 +2295,75 @@ def test_what_is_read_enrolls_and_is_pushed(world, cluster):
     _is_the_cluster(world.last_body())
 
 
-@pytest.mark.parametrize("host", ["192.0.2.1", "2001:db8::1", "example.test"])
-@pytest.mark.parametrize("port", [None, "6443"])
-def test_both_halves_find_the_same_api_server(environ, host, port):
-    environ["KUBERNETES_SERVICE_HOST"] = host
-    environ.pop("KUBERNETES_SERVICE_PORT", None)
-    if port:
-        environ["KUBERNETES_SERVICE_PORT"] = port
-    ours, server = settings.from_env(), ApiServer.in_cluster(environ)
-    assert server.url == ours.kubernetes_url
-    assert server.token_file == f"{ours.service_account}/token"
+def _half_an_answer(over):
+    """An answer whose headers come a byte at a time: no timeout ends it."""
+
+    def answer(handler):
+        handler.close_connection = True
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nX-A: ")
+        while not over.wait(0.02):
+            handler.wfile.write(b"a")
+            handler.wfile.flush()
+
+    return answer
+
+
+def test_a_call_to_the_cluster_that_never_ends(world, cluster, monkeypatch):
+    """The reading comes back in time, each time, with nothing: only the file
+    of the liveness probe has the pod restarted."""
+    monkeypatch.setattr(reading, "_LAST_WORK", 0)
+    over = threading.Event()
+    cluster.fail("nodes", _half_an_answer(over))
+    reader = reading.Reader(cluster.server, "shop-1")
+    seconds = [1]
+    world.hold()
+    world.start(
+        lambda _deadline: reader.read(time.monotonic() + seconds[0]),
+        left_behind=lambda: reader.left_behind,
+    )
+    try:
+        world.run(181)
+        asked = len(cluster.requests)
+        stuck = reader.left_behind
+        assert stuck.is_alive() and world.alive.exists()
+        world.alive.unlink()
+        world.run(61)
+        assert not world.alive.exists()
+        assert sum("API is stuck" in text for text in texts(world)) == 1
+        # Nothing was asked behind it.
+        assert len(cluster.requests) == asked
+        assert world.last_body()["nodes"]["error"] == "deadline"
+    finally:
+        over.set()
+    stuck.join(30)
+    del cluster.answers[reading.PATHS["nodes"]]
+    seconds[0] = 30
+    world.run(61)
+    assert world.alive.exists()
+    _is_the_cluster(world.last_body())
+
+
+def test_a_reading_cut_by_the_loops_own_deadline(world, cluster, monkeypatch):
+    """What it has is pushed, not nine sections that say nothing was read."""
+    monkeypatch.setattr(reading, "_LAST_WORK", 0.2)
+    monkeypatch.setattr(loop, "READING_SECONDS", 3)
+    over = threading.Event()
+    cluster.fail("statefulsets", _half_an_answer(over))
+    world.hold()
+    reader = reading.Reader(cluster.server, "shop-1")
+    try:
+        # The two halves share the clock of the machine.
+        world.loop = loop.Loop(world.settings, reader.read, lambda: reader.left_behind)
+        world.loop._turn(time.monotonic())
+    finally:
+        over.set()
+    body = world.last_body()
+    assert body["cluster"]["uid"] == kubernetes_api.uid("cluster")
+    found = {
+        name: (body[name]["status"], body[name].get("error")) for name in loop.SECTIONS
+    }
+    assert found["nodes"] == found["deployments"] == ("ok", None)
+    assert found["statefulsets"] == ("error", "deadline")
 
 
 # The entry point
@@ -1746,6 +2374,15 @@ def process(monkeypatch):
     """main() without touching this process's signals."""
     handlers = {}
     monkeypatch.setattr(entry.signal, "signal", handlers.__setitem__)
+    # The thread that waits for a signal would outlive the test.
+    monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
+    # None of these is there on Windows.
+    for name, instead in (
+        ("pthread_sigmask", lambda *_: None),
+        ("sigwait", None),
+        ("SIG_BLOCK", 0),
+    ):
+        monkeypatch.setattr(entry.signal, name, instead, raising=False)
     logged = []
     monkeypatch.setattr(entry, "log", keep_in(logged))
     return handlers, logged
@@ -1757,7 +2394,7 @@ def test_a_pod_not_set_up_ends_with_the_reason(process, environ, monkeypatch):
     given = {}
     stdout = types.SimpleNamespace(reconfigure=lambda **options: given.update(options))
     monkeypatch.setattr(sys, "stdout", stdout)
-    assert entry.main(None) == 1
+    assert entry.main() == 1
     assert logged[0][0] == "critical" and "NODE_NAME" in logged[0][1]
     assert handlers[signal.SIGTERM] is handlers[signal.SIGINT] is entry._stop
     assert given == {"line_buffering": True}
@@ -1768,7 +2405,7 @@ def test_a_loop_that_ends_ends_the_process(process, environ, monkeypatch):
         raise RuntimeError(OLD)
 
     monkeypatch.setattr(entry.Loop, "run", run)
-    assert entry.main(None) == 1
+    assert entry.main() == 1
     _handlers, logged = process
     assert "on node shop-1, for " in logged[0][1]
     assert "RuntimeError" in logged[-1][1] and OLD not in logged[-1][1]
@@ -1779,17 +2416,29 @@ def test_a_signal_ends_the_process_at_once(monkeypatch):
     monkeypatch.setattr(entry.os, "_exit", codes.append)
     entry._stop(signal.SIGTERM, None)
     assert codes == [0]
+    awaited = []
+    monkeypatch.setattr(entry.signal, "sigwait", awaited.append, raising=False)
+    entry._stop_on_a_signal()
+    assert codes == [0, 0] and signal.SIGTERM in awaited[0]
 
 
 AGENT = """
-import json, os, sys, time
+import json, os, signal, sys, time, types
 from fivenines_agent.cluster import __main__ as entry
+def deaf(self):
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM, signal.SIGINT])
+    print("reading", flush=True)
+    time.sleep(60)
+if os.environ.get("DEAF"):
+    entry.Loop.run = deaf
 def read(deadline):
     print("reading", flush=True)
     if os.environ.get("BLOCK"):
         time.sleep(60)
     return json.load(open(os.environ["READING"]))
-sys.exit(entry.main(read))
+reader = types.SimpleNamespace(read=read, left_behind=None, no_thread=False)
+entry.Reader = types.SimpleNamespace(of=lambda _settings: reader)
+sys.exit(entry.main())
 """
 
 
@@ -1797,7 +2446,7 @@ def _agent(world, tmp_path, url, how=("-c", AGENT), **environ):
     world.hold()
     (Path(world.settings.service_account) / "namespace").write_text("fivenines")
     (tmp_path / "reading.json").write_text(json.dumps(world.reading))
-    return subprocess.Popen(
+    agent = subprocess.Popen(
         [sys.executable, *how],
         cwd=ROOT,
         env={
@@ -1816,27 +2465,37 @@ def _agent(world, tmp_path, url, how=("-c", AGENT), **environ):
         stderr=subprocess.STDOUT,
         text=True,
     )
+    # A line that never comes would hold the test for ever.
+    agent.limit = threading.Timer(60, agent.kill)
+    agent.limit.daemon = True
+    agent.limit.start()
+    return agent
 
 
-def _stopped(agent):
+def _stopped(agent, by=signal.SIGTERM):
     """How it ends once asked to: (code, seconds, what it wrote)."""
     begin = time.monotonic()
-    agent.send_signal(signal.SIGTERM)
+    agent.send_signal(by)
     try:
         out, _ = agent.communicate(timeout=20)
     finally:
+        agent.limit.cancel()
         agent.kill()
     return agent.returncode, time.monotonic() - begin, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
-def test_sigterm_in_the_middle_of_a_reading(world, tmp_path):
-    agent = _agent(world, tmp_path, world.stub.url, BLOCK="1")
+@pytest.mark.parametrize("by", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("how", ["BLOCK", "DEAF"])
+def test_a_signal_in_the_middle_of_a_reading(world, tmp_path, how, by):
+    """DEAF: the main thread hears no signal while it waits, which is what
+    happens when one comes right before the wait begins."""
+    agent = _agent(world, tmp_path, world.stub.url, **{how: "1"})
     assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
     assert "Kubernetes agent" in agent.stdout.readline()
-    while "reading" not in agent.stdout.readline():
-        assert agent.poll() is None
-    code, seconds, out = _stopped(agent)
+    while "reading" not in (line := agent.stdout.readline()):
+        assert line
+    code, seconds, out = _stopped(agent, by)
     assert code == 0 and seconds < 3 and "Traceback" not in out
 
 
@@ -1897,7 +2556,6 @@ def test_what_python_m_runs(process, monkeypatch):
     monkeypatch.delitem(sys.modules, entry.__name__)
     with pytest.raises(SystemExit, match="1"):
         runpy.run_module("fivenines_agent.cluster", run_name="__main__")
-    assert entry.read is reading.read
 
 
 # The host agent

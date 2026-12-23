@@ -56,9 +56,11 @@ person, in English: it carries no credential, no value of the request and no fig
 
 - **One call a turn, and turns start a minute apart**, whatever the answers. A turn reads the cluster, then calls: two calls are
   less than a minute apart when the first one's reading took longer than the second's. The only exceptions are the first push,
-  sent right after a successful enroll, and a `config.interval_seconds` under 60. So after a 409 the copy enrolls at the next
-  minute, and a 409 after that starts the same slow round, never a loop.
-- **No queue.** A push that did not get through is dropped; the next one says the state of then.
+  sent right after a successful enroll (or one whose secret found another in its place, 1.3), and a `config.interval_seconds`
+  under 60. So after a 409 the copy enrolls at the next minute, and a 409 after that starts the same slow round, never a loop.
+- **No queue.** A push that did not get through is dropped; the next one says the state of then. One the agent gave up on can
+  still arrive late: the server stores nothing of it once a later `seq` is stored. A machine suspended between
+  the reading and the push sends that reading once with the `sent_at` of its return; the next minute corrects it.
 - A network error, or any HTTP status outside the table, is handled as a 503. A redirect is never followed.
 - `Retry-After` is read in seconds, never less than the next minute, never more than 1 hour; anything else in it is ignored.
 - `config.interval_seconds` missing or outside 30 to 3600 reads as 60. A key of an answer the agent does not know is ignored. A
@@ -76,13 +78,22 @@ mounted as a file. That Secret is created with the field present and empty: with
   that cannot be changed. Refused, it logs why and does not enroll.
 - **The answer to a write** is the whole object. When it holds a secret the agent does not have yet (the file is late),
   the agent uses it and does not enroll. The secret it has already, as a copy has the original's after a 409, stops nothing. It
-  takes nothing else from that answer, and never logs it.
+  takes nothing else from that answer, and never logs it. An answer without the secret's field does not say that it is empty: the
+  agent does not enroll.
 - **A lost answer** to `enroll` is a 200 or a 202 (but `verifying`) whose body cannot be read or lacks the secret, or no answer
   at all: the same enroll again next minute. Any other status keeps its own rule and delay, its body readable or not. Asking
   again is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
   3 minutes have passed, then the same cluster with a new secret, and the former secret stops working. A copy that asks again
   gets its own row back, with a new secret. A restart in between, so another `run_id`, changes nothing to it.
-- **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute.
+- **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute,
+  also when the server refuses that secret meanwhile, since it can take it again.
+- **A write never takes the place of a secret somebody put there meanwhile.** It names the `resourceVersion` the last answer
+  showed, so Kubernetes refuses it (409) when anything changed since. The agent then writes under its own key, whose answer shows
+  what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version. Another
+  agent of the same cluster can have put it there, and the server have replaced it since. So the agent asks with it at once, as
+  after an enroll (at the next minute when a later write found it), whatever delay it was given: should the server refuse it
+  (401 `unauthorized`) before any answer of 1.1 that knows it, the agent goes back to the one it was given, writes it at once
+  and asks with it next minute.
 - **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
   updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not
@@ -95,7 +106,7 @@ mounted as a file. That Secret is created with the field present and empty: with
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
   never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
   Secret and restarts the agent. Meanwhile the agent also reads the file every minute, and uses another secret at once when it
-  finds one.
+  finds one. That shortens this hour alone: any other answer since keeps its own delay.
 - **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
   does not read the key's file.
 

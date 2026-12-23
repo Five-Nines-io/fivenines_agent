@@ -13,6 +13,9 @@ from fivenines_agent.server_address import (
     parse_address,
 )
 
+# The one setting that weakens a check, off by default.
+SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
+
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 TEXT_MAX = 255
 
@@ -31,6 +34,7 @@ class Settings(NamedTuple):
     namespace: str
     kubernetes_url: str
     service_account: str  # where the pod's token and the cluster's CA are
+    verify_kubelets: bool  # whether a kubelet's certificate is checked
     liveness_file: str
 
 
@@ -64,6 +68,7 @@ def from_env():
         namespace=namespace,
         kubernetes_url=_kubernetes_url(environ),
         service_account=account,
+        verify_kubelets=environ.get(SKIP_VERIFY, "").strip().lower() != "true",
         liveness_file=environ.get("LIVENESS_FILE") or "/run/fivenines/alive",
     )
 
@@ -82,6 +87,6 @@ def _kubernetes_url(environ):
     host = environ.get("KUBERNETES_SERVICE_HOST")
     if not host:
         raise ValueError("KUBERNETES_SERVICE_HOST is not set: not in a pod")
-    if ":" in host:
+    if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"https://{host}:{environ.get('KUBERNETES_SERVICE_PORT') or 443}"

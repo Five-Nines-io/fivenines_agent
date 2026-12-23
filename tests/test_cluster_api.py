@@ -359,8 +359,19 @@ def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(threading.Thread, "start", start)
-        found = failure(kubernetes.server)
-    assert found[:2] == ("unreachable", "no thread")
+        with client(kubernetes.server) as reader:
+            with pytest.raises(ReadError) as raised:
+                reader.get(PODS)
+            assert reader.no_thread is True
+            patched.undo()
+            reader.get(PODS)
+            assert reader.no_thread is False
+            # One call without a thread is not a pod without one.
+            patched.setattr(threading.Thread, "start", start)
+            with pytest.raises(ReadError):
+                reader.get(PODS)
+            assert reader.no_thread is False
+    assert (raised.value.error, raised.value.cause) == ("unreachable", "no thread")
 
 
 class Watched(dict):
@@ -419,29 +430,6 @@ def test_an_answer_that_is_not_a_list(kubernetes, body):
         with pytest.raises(ReadError) as raised:
             list(reader.objects(PODS))
     assert raised.value.error == "bad_json"
-
-
-def test_the_server_of_the_cluster_this_pod_runs_in():
-    server = ApiServer.in_cluster(
-        {
-            "KUBERNETES_SERVICE_HOST": "192.0.2.1",
-            "KUBERNETES_SERVICE_PORT": "6443",
-            # Not this one, which stays when somebody changes the two above.
-            "KUBERNETES_SERVICE_PORT_HTTPS": "443",
-            "SERVICE_ACCOUNT_DIR": "/example",
-        }
-    )
-    assert (server.url, server.token_file, server.ca_file) == (
-        "https://192.0.2.1:6443",
-        "/example/token",
-        "/example/ca.crt",
-    )
-    for host, url in (
-        ("2001:db8::1", "https://[2001:db8::1]:443"),
-        ("kubernetes.default.svc", "https://kubernetes.default.svc:443"),
-    ):
-        assert ApiServer.in_cluster({"KUBERNETES_SERVICE_HOST": host}).url == url
-    assert ApiServer.in_cluster({}) is None
 
 
 def test_the_token_never_travels_in_clear():

@@ -13,7 +13,6 @@
   contract (3.2) and its cause: a status or an exception's type.
 """
 
-import ipaddress
 import json
 import os
 import re
@@ -27,8 +26,6 @@ import urllib3
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.http_body import BodyOverBudget, read_capped_body
-
-SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 # How many objects a page holds. Never with a resourceVersion: "0" makes the
 # API server ignore the limit and answer everything at once.
@@ -97,6 +94,16 @@ def _error_of(exception):
     return "unreachable"
 
 
+def read_token(path):
+    """The service account's token, read each time: Kubernetes renews it.
+    OSError, or ValueError when the file holds no token."""
+    with open(path, "rb") as f:
+        raw = f.read(TOKEN_MAX + 1).strip()
+    if len(raw) > TOKEN_MAX or not _TOKEN_RE.fullmatch(raw):
+        raise ValueError("not a token")
+    return raw.decode("ascii")
+
+
 class ApiServer:
     """Where the API server is, and what to say to it and how to check it."""
 
@@ -107,33 +114,13 @@ class ApiServer:
         self.token_file = token_file
         self.ca_file = ca_file
 
-    @classmethod
-    def in_cluster(cls, environ=os.environ):
-        """The API server of the cluster this pod runs in, None elsewhere: the
-        one of settings.py, from the same variables."""
-        host = environ.get("KUBERNETES_SERVICE_HOST")
-        if not host:
-            return None
-        port = environ.get("KUBERNETES_SERVICE_PORT") or "443"
-        directory = environ.get("SERVICE_ACCOUNT_DIR") or SERVICE_ACCOUNT
-        try:
-            if ipaddress.ip_address(host).version == 6:
-                host = f"[{host}]"
-        except ValueError:
-            pass  # a name
-        return cls(
-            f"https://{host}:{port}", f"{directory}/token", f"{directory}/ca.crt"
-        )
-
     def token(self):
         try:
-            with open(self.token_file, "rb") as f:
-                raw = f.read(TOKEN_MAX + 1).strip()
+            return read_token(self.token_file)
         except OSError as e:
             raise ReadError("forbidden", f"token file: {type(e).__name__}") from None
-        if len(raw) > TOKEN_MAX or not _TOKEN_RE.fullmatch(raw):
-            raise ReadError("forbidden", "token file: not a token")
-        return raw.decode("ascii")
+        except ValueError:
+            raise ReadError("forbidden", "token file: not a token") from None
 
 
 class _Session(requests.Session):
@@ -162,6 +149,8 @@ class ApiClient:
         self.silent = True
         # The call the budget cut, when it still runs.
         self.abandoned = None
+        # Whether each call found a thread to be made in.
+        self._threads = set()
         # The end of the API server's certificate, in seconds since 1970.
         self.certificate_end = None
 
@@ -185,6 +174,11 @@ class ApiClient:
             return {"status": "refused", "error": "forbidden"}
         return {"status": "unreachable", "error": self._first_error or "deadline"}
 
+    @property
+    def no_thread(self):
+        """No call found a thread to be made in: the pod may not start one."""
+        return self._threads == {False}
+
     def get(self, path, params=None, accept=JSON):
         """The JSON object at `path`. ReadError when there is none."""
         left = self.left()
@@ -197,11 +191,14 @@ class ApiClient:
             found, error = call_bounded(
                 lambda: self._answer(path, params, accept, left), left, "kubernetes-api"
             )
+            self._threads.add(True)
         except WorkerTimeout as e:
+            self._threads.add(True)
             self.abandoned = e.worker
             error = ReadError("deadline", "cut")
         except RuntimeError:
             # The pod may not start another thread.
+            self._threads.add(False)
             error = ReadError("unreachable", "no thread")
         if error is None:
             return found

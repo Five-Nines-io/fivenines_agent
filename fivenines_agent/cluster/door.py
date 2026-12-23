@@ -267,6 +267,30 @@ _REFUSALS = {
 }
 
 
+# The answers of the contract's 1.1 to a push whose secret the server knows.
+_KNOWN = (
+    (200, "stored"),
+    (200, "already_stored"),
+    (200, "superseded"),
+    (202, "pending"),
+    (202, "verifying"),
+    (402, "subscription_inactive"),
+    (403, "disabled"),
+    (403, "no_room"),
+    (409, "copy"),
+    (410, "ignored"),
+)
+
+
+def knows_secret(answer):
+    """What an Answer to a push says of its secret: True, the server knows it;
+    False, it refuses it; None, nothing. By its status and its word together:
+    whatever stands before the server can give either."""
+    word = answer.body.get("status" if answer.http_status < 400 else "error")
+    said = (answer.http_status, word)
+    return True if said in _KNOWN else False if said == (401, "unauthorized") else None
+
+
 def order(call, answer, credential):
     """The Order of an Answer to `call`, made with `credential`."""
     status, body = answer.http_status, answer.body

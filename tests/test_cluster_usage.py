@@ -965,25 +965,6 @@ def test_a_defect_costs_the_figures_alone(kubernetes, lines, monkeypatch):  # no
     assert "the usage not read" in line
 
 
-@pytest.mark.parametrize(
-    "value, verify", [(None, True), ("false", True), ("1", True), ("True ", False)]
-)
-def test_the_setting_that_takes_any_kubelet(
-    kubernetes, lines, monkeypatch, value, verify  # noqa: F811
-):
-    monkeypatch.setattr(reading, "_reader", None)
-    monkeypatch.setattr(reading.ApiServer, "in_cluster", lambda: kubernetes.server)
-    if value is not None:
-        monkeypatch.setenv(reading.SKIP_VERIFY, value)
-    for _ in range(2):
-        reading.read(time.monotonic() + 30)
-    assert reading._reader.verify_kubelets is verify
-    warned = [line for level, line in lines if level == "warn"]
-    assert len(warned) == (0 if verify else 1)
-    # What that token opens is not only reading.
-    assert all("changes the Secret" in line for line in warned)
-
-
 def test_the_document_names_every_right_a_read_needs():
     text = (ROOT / "docs" / "kubernetes-contract.md").read_text(encoding="utf-8")
     granted = set()

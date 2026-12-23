@@ -22,6 +22,7 @@ import re
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
@@ -45,6 +46,7 @@ SECTIONS = (
 NODE_FIELDS = ("uid", "name", "ready", "internal_ip", "machine_digest", "boot_digest")
 MAX_NODES = 500
 KUBE_SYSTEM = "the namespace kube-system"
+API_CALL = "A call to the cluster's API"
 
 # The whole reading, and how long past it read() may take to hand it over.
 READING_SECONDS = 45
@@ -134,11 +136,25 @@ def _described(git_version, nodes_total):
 class Loop:
     """`read(deadline)` gives {"cluster": {uid, uid_error, git_version,
     api_cert_not_after, api}} and the sections, before `deadline` on the
-    monotonic clock. `clock` is what the time module is."""
+    monotonic clock. A call that read() gave up on and that still runs is what
+    `left_behind()` gives, a thread or None: read() comes back in time all the
+    same, so nothing else says that it is stuck. Nor does it say more than
+    "unreachable" when it found no thread to ask in, which `no_thread()` tells
+    of the last one. `clock` is what the time module is."""
 
-    def __init__(self, settings, read, clock=time, bounded=call_bounded):
+    def __init__(
+        self,
+        settings,
+        read,
+        left_behind=lambda: None,
+        no_thread=lambda: False,
+        clock=time,
+        bounded=call_bounded,
+    ):
         self.settings = settings
         self._reader = read
+        self._left_behind = left_behind
+        self._no_thread = no_thread
         self._clock = clock
         self._call_bounded = bounded
         self._vault = Vault(settings)
@@ -148,13 +164,22 @@ class Loop:
         # does not serve again in this process.
         self._secret = None
         self._unsaved = False  # it is not in the Secret yet
+        self._refused = False  # the last answer to it was a 401
         self._copy = False  # the next call enrolls as a copy
-        # The secrets that got a 401 or gave way to another one. The mounted file
-        # can still hold one of them, which nobody put there since.
+        # The secrets that got a 401, and no answer that knows them since, or
+        # gave way to another one. The mounted file can still hold one of them, which nobody put
+        # there since.
         self._spent = set()
+        # The secret the server gave last, when another one found in the Secret
+        # serves instead: another agent can have put it there, already replaced.
+        self._set_aside = None
         self._uid = None
         self._workers = {}  # what -> (worker left running, since when)
+        self._no_worker_since = None  # since when none can start
+        # (the first, the last) of the readings in a row that found no thread
+        self._starved = None
         self._said = {}  # subject -> (text, when)
+        self._later = None  # the lines _logged_after() holds
 
     def run(self):
         """For ever: a signal ends the process."""
@@ -187,39 +212,52 @@ class Loop:
         write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
-            if self._replaced():
+            # Only what a 401 has it wait is cut short: another answer since
+            # keeps its own delay.
+            refused = self._refused
+            if refused and self._replaced():
                 due = max(started + MINUTE, self._clock.monotonic())
             elif self._unsaved and self._clock.monotonic() >= write:
                 write = self._clock.monotonic() + MINUTE
-                self._save()
+                if self._save():  # which of the two works is asked at once
+                    due = max(started + MINUTE, self._clock.monotonic())
             else:
                 self._clock.sleep(min(left, SLICE))
         return due
 
     def _replaced(self):
         """After a 401, take the secret a person put in the Secret since."""
-        if self._secret not in self._spent:
-            return False
         try:
             secret = self._vault.read()
         except VaultError:
             return False  # the refused one stays, and is asked about each hour
         if secret is None or secret in self._spent:
             return False
+        self._take_other(secret)
+        return True
+
+    def _take_other(self, secret):
         self._say("secret", "The Secret holds another secret: using it", "info")
         self._take(secret)
-        return True
 
     def _take(self, secret):
         """Go on with `secret`: the one before it does not serve again."""
         self._spent.add(self._secret)
         self._spent.discard(secret)
         self._secret, self._copy = secret, False
+        self._unsaved = self._refused = False
 
     def _touch(self):
         """The liveness probe looks at the age of this file: it says that the
         loop turns, never that a push got through."""
         now = self._clock.monotonic()
+        # Each time: a reading that outlives its own time leaves it later.
+        self._watch_left_behind()
+        since = now if self._no_worker_since is None else self._no_worker_since
+        first, last = self._starved or (0, 0)
+        if max(now - since, last - first) > STUCK_SECONDS:
+            self._say("liveness", "No thread can start: waiting to be restarted")
+            return
         for what, (worker, since) in self._workers.items():
             if worker.is_alive() and now - since > STUCK_SECONDS:
                 self._say("liveness", f"{what} is stuck: waiting to be restarted")
@@ -239,7 +277,21 @@ class Loop:
         last, when = self._said.get(subject, (None, 0))
         if message != last or now - when >= REPEAT_SECONDS:
             self._said[subject] = (message, now)
-            log(message, level)
+            if self._later is None:
+                log(message, level)
+            else:
+                self._later.append((message, level))
+
+    @contextmanager
+    def _logged_after(self):
+        """What is said inside is logged at the end."""
+        self._later = []
+        try:
+            yield
+        finally:
+            later, self._later = self._later, None
+            for message, level in later:
+                log(message, level)
 
     def _fine(self, subject):
         """The trouble is over: the next one is logged at once."""
@@ -251,10 +303,23 @@ class Loop:
             if self._workers[what][0].is_alive():
                 raise _Stuck(f"{what} of an earlier turn still runs")
             del self._workers[what]
+        began = []
+
+        def begin():
+            began.append(True)
+            return call()
+
         try:
-            return self._call_bounded(call, seconds, what)
+            return self._call_bounded(begin, seconds, what)
         except WorkerTimeout as e:
+            began.append(True)
             self._workers[what] = (e.worker, self._clock.monotonic())
+        finally:
+            # The pod's limit of processes, reached for good.
+            if began:
+                self._no_worker_since = None
+            elif self._no_worker_since is None:
+                self._no_worker_since = self._clock.monotonic()
         raise _Stuck(f"{what} took more than {seconds:.0f} seconds")
 
     # One turn
@@ -270,6 +335,8 @@ class Loop:
                 self._say("secret", str(e))
                 return started + MINUTE
             self._fine("secret")
+        elif self._secret in self._spent:
+            self._replaced()
         self._save()
         reading = self._read()
         if reading is None:
@@ -309,7 +376,17 @@ class Loop:
             self._say("defect", failure("The reading failed: nothing is pushed", e))
             return None
         self._fine("reading")
+        now = self._clock.monotonic()
+        first, _last = self._starved or (now, now)
+        self._starved = (first, now) if self._no_thread() else None
         return reading
+
+    def _watch_left_behind(self):
+        """Count what read() left behind among the workers, from now on."""
+        worker = self._left_behind()
+        watched, _since = self._workers.get(API_CALL, (None, None))
+        if worker is not None and worker is not watched:
+            self._workers[API_CALL] = (worker, self._clock.monotonic())
 
     def _agent(self):
         return {
@@ -328,7 +405,10 @@ class Loop:
         # body stops in the middle and the worker outlives its time.
         arrived = []
         lost = None
+        self._refused = False
         try:
+            # One that outlives its time can still be sent later: its `seq` is
+            # then behind what the server has, which stores nothing of it.
             answer = self._bounded(
                 "The call to Fivenines",
                 lambda: door.post(
@@ -348,9 +428,31 @@ class Loop:
             if with_secret:
                 self._copy = False
                 self._spent.add(credential)
-                self._unsaved = False
-        self._say("server", order.text, order.level)
+                self._refused = True
+            # Which of two secrets serves is the server's own word, both ways.
+            known = door.knows_secret(answer)
+            if known:
+                self._spent.discard(credential)
+                self._set_aside = None
+            elif known is False and self._set_aside is not None:
+                order = self._take_back()
+        if order.secret is None:
+            self._say("server", order.text, order.level)
         return order
+
+    def _take_back(self):
+        """The secret found in the Secret is refused: the one the server gave
+        is written over it at once, since it is in this process alone, and
+        tried again, once."""
+        self._take(self._set_aside)
+        self._set_aside, self._unsaved = None, True
+        self._save()
+        return door.Order(
+            MINUTE,
+            "The secret found in the Secret is refused: going back to the one "
+            "the server gave this agent",
+            "warn",
+        )
 
     def _due(self, started, order):
         now = self._clock.monotonic()
@@ -372,6 +474,9 @@ class Loop:
         cluster = reading["cluster"]
         body = {
             "contract": 1,
+            # A machine suspended since the reading sends it once, dated of its
+            # return: the clock of the waits stopped with it. The next minute
+            # corrects it.
             "sent_at": _utc(self._clock.time()),
             "agent": {**self._agent(), "seq": self._seq},
             "cluster": {
@@ -413,9 +518,16 @@ class Loop:
         order = self._ask(started, "enroll", key or self._secret, body)
         if order.secret is None:
             return self._due(started, order)
-        self._take(order.secret)
-        self._unsaved = True
-        self._save()
+        # A stdout that nobody reads would block here, and the answer be lost.
+        with self._logged_after():
+            self._take(order.secret)
+            self._set_aside, self._unsaved = None, True
+            found = self._save()
+            self._say("server", order.text, order.level)
+            # Another secret was found: until the server says which one works,
+            # the one it gave is in this process alone.
+            if found:
+                return self._push(started, reading)
         return self._push(started, reading) if order.push else self._due(started, order)
 
     def _introduction(self, reading):
@@ -470,13 +582,24 @@ class Loop:
 
     def _save(self):
         """Write the secret the server gave, again each turn until it is kept:
-        the agent goes on with the one in memory meanwhile."""
+        the agent goes on with the one in memory meanwhile, refused or not. True
+        when the Secret held another one, which is used instead."""
         if not self._unsaved:
-            return
-        secret, uid = self._secret, self._uid
-        if self._patch(lambda: self._vault.save(secret, uid, PATCH_SECONDS)) is None:
-            self._unsaved = False
-            self._say("secret", "The cluster's secret is kept in its Secret", "info")
+            return False
+        secret, uid, spent = self._secret, self._uid, frozenset(self._spent)
+        now = _utc(self._clock.time())
+        held = self._patch(
+            lambda: self._vault.save(secret, uid, spent, now, PATCH_SECONDS)
+        )
+        if held is _FAILED:
+            return False
+        if held is not None:
+            self._take_other(held)
+            self._set_aside = None if secret in spent else secret
+            return True
+        self._unsaved = False
+        self._say("secret", "The cluster's secret is kept in its Secret", "info")
+        return False
 
 
 # What _patch returns for a write that failed: None is a success.
