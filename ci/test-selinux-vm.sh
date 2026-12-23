@@ -280,6 +280,8 @@ if expected 2; then
 # Step 8: Run the setup script
 # ---------------------------------------------------------------
 begin_test 2 "Run setup script"
+require_audit
+SETUP_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 
 # Instead of running the full setup script (which tries to download service files
 # and ping external hosts -- both hang without internet), we replicate the key
@@ -380,19 +382,18 @@ FCONTEXT_CHECK=$(vm_sudo "semanage fcontext -l 2>/dev/null | grep fivenines_agen
 echo "  Registered file contexts:"
 echo "  $FCONTEXT_CHECK"
 
-if echo "$FCONTEXT_CHECK" | grep -q "fivenines_agent_exec_t"; then
-  echo "  [PASS] fivenines_agent_exec_t context registered in policy"
-else
-  echo "  [FAIL] fivenines_agent_exec_t not registered"
-  CONTEXTS_OK=false
-fi
-
-if echo "$FCONTEXT_CHECK" | grep -q "fivenines_agent_config_t"; then
-  echo "  [PASS] fivenines_agent_config_t context registered in policy"
-else
-  echo "  [FAIL] fivenines_agent_config_t not registered"
-  CONTEXTS_OK=false
-fi
+# Path and type together: other paths of the policy carry the same two types.
+while read -r fc_path fc_type; do
+  if echo "$FCONTEXT_CHECK" | grep -F "$fc_path " | grep -q ":$fc_type:"; then
+    echo "  [PASS] $fc_type context registered in policy for $fc_path"
+  else
+    echo "  [FAIL] $fc_type not registered for $fc_path"
+    CONTEXTS_OK=false
+  fi
+done << 'CONTEXTS'
+/opt/fivenines(/.*)? fivenines_agent_exec_t
+/etc/fivenines_agent(/.*)? fivenines_agent_config_t
+CONTEXTS
 
 # Check a regular file inside /opt/fivenines has the exec_t label
 AGENT_BIN_LABEL=$(vm_sudo "ls -Z /opt/fivenines/fivenines_agent 2>/dev/null" || echo "unknown")
@@ -407,6 +408,7 @@ if [ "$CONTEXTS_OK" = true ]; then
   echo "[PASS] All file contexts correct"
 else
   echo "[FAIL] Some file contexts incorrect"
+  exit 1
 fi
 
 fi
@@ -512,15 +514,16 @@ scp $SCP_OPTS "$WORK_DIR/avc_search.sh" testuser@127.0.0.1:/tmp/avc_search.sh
 if expected 4; then
 begin_test 4 "Check for AVC denials"
 
-if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines recent"); then
+if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh . $SETUP_TS"); then
   echo "[FAIL] The audit log could not be searched"
   exit 1
 fi
 if [ -z "$AVC_DENIALS" ]; then
-  echo "[PASS] No AVC denials for fivenines"
+  echo "[PASS] No AVC denial since the setup started"
 else
-  echo "[WARN] AVC denials found:"
+  echo "[FAIL] AVC denials found:"
   echo "$AVC_DENIALS"
+  exit 1
 fi
 
 # ---------------------------------------------------------------
@@ -721,38 +724,65 @@ begin_test 6 "Uninstall SELinux cleanup"
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$SCRIPTS_DIR/fivenines_uninstall.sh" testuser@127.0.0.1:/tmp/fivenines_uninstall.sh
 
-echo "Modules before uninstall:"
-vm_sudo "semodule -l 2>/dev/null | grep fivenines" || true
+# agent_modules: the agent's policy modules loaded in the VM, one "PRIORITY
+# NAME" a line, at whatever priority (nothing: none). A listing that fails is
+# no empty one.
+agent_modules() {
+  am_all=$(vm_sudo "semodule --list-modules=full") || return 1
+  [ -n "$am_all" ] || return 1
+  printf '%s\n' "$am_all" | awk '$2 ~ /^fivenines_agent/ { print $1, $2 }'
+}
 
-UNINSTALL_OUTPUT=$(vm_sudo "sh /tmp/fivenines_uninstall.sh 2>&1" || true)
-echo "$UNINSTALL_OUTPUT"
-
-# Wait for semodule policy store rebuild to complete
-sleep 5
-
-echo "Modules after uninstall:"
-vm_sudo "semodule -l 2>/dev/null | grep fivenines" || true
-
-# Also check with --all to see priorities
-echo "Module details (with priority):"
-vm_sudo "semodule --list-modules=full 2>/dev/null | grep fivenines" || echo "(none)"
-
-# Use exact match to avoid false positives from unrelated modules
-MODULE_AFTER=$(vm_sudo "semodule -l 2>/dev/null | grep '^fivenines_agent'" || true)
-if [ -z "$MODULE_AFTER" ]; then
-  echo "[PASS] SELinux module removed after uninstall"
-else
-  echo "[WARN] SELinux module may still be listed (could be stale cache): $MODULE_AFTER"
-  # Try one more removal
-  vm_sudo "semodule -r fivenines_agent 2>/dev/null" || true
-  sleep 3
-  MODULE_RETRY=$(vm_sudo "semodule -l 2>/dev/null | grep '^fivenines_agent'" || true)
-  if [ -z "$MODULE_RETRY" ]; then
-    echo "[PASS] SELinux module removed after retry"
-  else
-    echo "[FAIL] SELinux module persists: $MODULE_RETRY"
-  fi
+if ! MODULES_BEFORE=$(agent_modules); then
+  echo "[FAIL] The SELinux modules could not be listed before the uninstall"
+  exit 1
 fi
+echo "Modules before uninstall:"
+echo "$MODULES_BEFORE"
+# An optional module needs the main one, so the order of their removal
+# matters (#481): the uninstall proves it only while both are loaded.
+for m in 'fivenines_agent' 'fivenines_agent_.*'; do
+  if ! echo "$MODULES_BEFORE" | grep -q "^[0-9]* $m\$"; then
+    echo "[FAIL] The setup left no module $m loaded: the uninstall would prove nothing"
+    exit 1
+  fi
+done
+
+require_audit
+UNINSTALL_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
+UNINSTALL_STATUS=0
+UNINSTALL_OUTPUT=$(vm_sudo "sh /tmp/fivenines_uninstall.sh 2>&1") || UNINSTALL_STATUS=$?
+echo "$UNINSTALL_OUTPUT"
+# Before the verdicts below: a denial says why one of them failed.
+if ! AVC_UNINSTALL=$(vm_sudo "sh /tmp/avc_search.sh . $UNINSTALL_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+fi
+if [ -n "$AVC_UNINSTALL" ]; then
+  echo "[FAIL] AVC denials during the uninstall:"
+  echo "$AVC_UNINSTALL"
+  exit 1
+fi
+echo "[PASS] No AVC denial during the uninstall"
+if [ "$UNINSTALL_STATUS" != 0 ]; then
+  echo "[FAIL] The uninstaller exited $UNINSTALL_STATUS"
+  exit 1
+fi
+if echo "$UNINSTALL_OUTPUT" | grep -q "^WARNING: the SELinux module"; then
+  echo "[FAIL] The uninstaller could not remove a SELinux module"
+  exit 1
+fi
+
+if ! MODULES_AFTER=$(agent_modules); then
+  echo "[FAIL] The SELinux modules could not be listed after the uninstall"
+  exit 1
+fi
+if [ -n "$MODULES_AFTER" ]; then
+  echo "[FAIL] SELinux modules left after the uninstall:"
+  echo "$MODULES_AFTER"
+  exit 1
+fi
+echo "[PASS] SELinux modules removed by the uninstall: $(echo "$MODULES_BEFORE" | tr '\n' ' ')"
 
 fi
 

@@ -20,6 +20,13 @@ from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failu
 from fivenines_agent.env import api_url, config_dir
 from fivenines_agent.logs import redact_tracked
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
+from fivenines_agent.server_address import (
+    add_authorities,
+    certificate_hint,
+    custom_server,
+    known_addresses,
+    parse_address,
+)
 from fivenines_agent.state_file import replace_file
 
 # gzip level for every POST body. The library default (9) is the slowest
@@ -174,6 +181,8 @@ def _get_ssl_context():
             # Python 3.10+ already defaults to TLS 1.2; pinned here so the floor
             # does not depend on the interpreter and OpenSSL a build bundles.
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            # The customer's own (API_URL, API_CA_FILE); nothing without them.
+            add_authorities(ctx)
             _ssl_context = ctx
         return _ssl_context
 
@@ -856,12 +865,15 @@ class Synchronizer(Thread):
         return self._post("/apt_state", apt_state)
 
     def get_conn(self):
-        url = api_url()
-        if not url.startswith("localhost"):
-            hostname = url.split(":")[0]
-            port = 443
-            if ":" in url:
-                port = int(url.split(":")[1])
+        server = parse_address(api_url())
+        if server.tls:
+            hostname, port = server.host, server.port
+            # Without API_URL (None) every address comes from DNS.
+            known, dns_timeout = known_addresses(server)
+            dns_options = {} if dns_timeout is None else {"timeout": dns_timeout}
+            # Why a connection failed is said for a customer's own server:
+            # its certificate or its firewall is theirs to put right.
+            failure_level = "error" if custom_server() else "debug"
 
             resolver = DNSResolver(hostname)
             ssl_context = _get_ssl_context()
@@ -876,11 +888,15 @@ class Synchronizer(Thread):
                 sock = None
                 api_ip = None
                 try:
-                    answers = resolver.resolve(record_type)
-                    if not answers:
-                        continue
-
-                    api_ip = answers[0].address
+                    if known is not None:
+                        api_ip = known.get(af)
+                        if api_ip is None:
+                            continue
+                    else:
+                        answers = resolver.resolve(record_type, **dns_options)
+                        if not answers:
+                            continue
+                        api_ip = answers[0].address
                     log(f"Trying {record_type} ({api_ip}) for {hostname}", "debug")
 
                     sock = socket.socket(af, socket.SOCK_STREAM)
@@ -889,7 +905,14 @@ class Synchronizer(Thread):
                     sock = ssl_context.wrap_socket(sock, server_hostname=hostname)
 
                     conn = http.client.HTTPSConnection(
-                        hostname, timeout=self.config["request_options"]["timeout"]
+                        hostname,
+                        port,
+                        timeout=self.config["request_options"]["timeout"],
+                        # Not used (the socket is connected). Without it
+                        # http.client builds a default context, which on
+                        # Windows loads every store whole: one bad entry there
+                        # would fail this connection, already checked.
+                        context=ssl_context,
                     )
                     conn.sock = sock
                     # The connection is cached and reused across requests now.
@@ -909,7 +932,7 @@ class Synchronizer(Thread):
                         forget_after_connect_failure(hostname, failed)
                     return conn
                 except Exception as e:
-                    if api_ip is not None:
+                    if api_ip is not None and known is None:
                         failed_resolvers.append(resolver.used)
                     # Close the half-open socket rather than leaving the fd to
                     # the GC: a failed connect/wrap per attempt per retry adds
@@ -919,7 +942,11 @@ class Synchronizer(Thread):
                             sock.close()
                         except Exception:
                             pass  # nosec B110  # best-effort close; the connect failure is logged just below
-                    log(f"Failed to connect via {record_type}: {e}", "debug")
+                    log(
+                        f"Failed to connect via {record_type}: {e}"
+                        f"{certificate_hint(e)}",
+                        failure_level,
+                    )
                     continue
 
             for failed in failed_resolvers:
@@ -931,7 +958,8 @@ class Synchronizer(Thread):
             return None
         else:
             conn = http.client.HTTPConnection(
-                url,
+                server.host,
+                server.port,
                 timeout=self.config["request_options"]["timeout"],
             )
             return conn

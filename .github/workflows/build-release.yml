@@ -7,7 +7,6 @@ on:
       - master
       - 'release/**'
       - 'feature/**'
-      - 'fix/**'
     tags:
       - 'v*'
   # Weekly cold build of main: the builder images rebuilt without cache, the
@@ -16,15 +15,22 @@ on:
   schedule:
     - cron: '37 3 * * 3'
   workflow_dispatch:
+  # A pull request that is ready runs everything; a draft, one from a fork and
+  # one of Dependabot's run the three quick jobs (`whole` below). Never
+  # pull_request_target: that would run a stranger's code with our token.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # A newer push supersedes a branch run. A v* tag run is never cancelled: it may
 # be part-way through writing R2 latest/, and a half-written latest/ -- one
 # release's SHA256SUMS next to another's binaries -- stops every install.
 # Keyed on the full ref, since ref_name cannot tell a branch from a tag. The
 # weekly cold build gets a group of its own, so a merge to main cannot cancel
-# it (a cancelled run alerts nobody) and it cannot cancel main's build.
+# it (a cancelled run alerts nobody) and it cannot cancel main's build. So does
+# a draft: made ready before its tests end, it lets them end beside the whole
+# run, since a cancelled check would stay on the commit and read as a failure.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'cold-build' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'cold-build' || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Read-only unless a job asks for more, whatever the repository (or a fork)
@@ -140,6 +146,18 @@ jobs:
         run: python3 ci/check-skipped-tests.py test-results.xml test-results-scripts.xml
 
   build-amd64:
+    # What a pull request runs, in one place: every job without `needs` says
+    # `if: *whole`, but the three quick ones, and the jobs behind them are then
+    # skipped. The builds push their image, so nobody's unread code gets here:
+    # no fork, and one of Dependabot's only once a person marked it ready.
+    if: &whole >-
+      ${{
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login != 'dependabot[bot]' ||
+      github.event.action == 'ready_for_review'))
+      }}
     runs-on: ubuntu-latest
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -238,6 +256,7 @@ jobs:
           retention-days: 7
 
   build-arm64:
+    if: *whole
     runs-on: ubuntu-24.04-arm  # Native ARM64 runner - much faster than QEMU
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -336,6 +355,7 @@ jobs:
           retention-days: 7
 
   build-alpine-amd64:
+    if: *whole
     runs-on: ubuntu-latest
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -419,6 +439,7 @@ jobs:
           retention-days: 7
 
   build-alpine-arm64:
+    if: *whole
     runs-on: ubuntu-24.04-arm  # Native ARM64 runner
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -503,10 +524,11 @@ jobs:
 
   # Windows AMD64 - PyInstaller frozen binary + WiX MSI installer.
   # The Windows smoke test (E2E install -> service -> uninstall) lives in
-  # .github/workflows/windows.yml and runs on the same branches as this
-  # workflow, and on a v* tag through windows-e2e below. This job is the
+  # .github/workflows/windows.yml, which runs on main, release/** and pull
+  # requests, and on a v* tag through windows-e2e below. This job is the
   # release-asset producer - same recipe, same pins, same sources.
   build-windows-amd64:
+    if: *whole
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -821,6 +843,7 @@ jobs:
   # every refused sudo mails root, and the probes repeated them every few
   # minutes. The script splits its own list of images between the two jobs.
   test-sudo-mail:
+    if: *whole
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -843,6 +866,7 @@ jobs:
   # forged and mixed manifests, older releases, hostile requests, a crash at
   # each journal phase, rollbacks. Signed with a key made for the run.
   test-updater:
+    if: *whole
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -871,6 +895,7 @@ jobs:
   # crash at each journal phase with exactly one agent left running, the
   # move of an existing user installation to the releases layout.
   test-updater-user:
+    if: *whole
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1092,6 +1117,65 @@ jobs:
 
       - name: Run the updater on OpenRC
         run: docker exec openrc sh /src/ci/test-updater-real.sh /artifacts/fivenines-agent-alpine-amd64.tar.gz
+
+  # The one check to require on a pull request. A name of its own for every
+  # other run: a pull request that leaves draft keeps its commit, so with one
+  # name the draft's green check, or that of a push to its feature/** branch
+  # (tested alone, not joined to main), would pass for the whole run until it
+  # ends.
+  linux-checks:
+    name: >-
+      ${{
+      (
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login != 'dependabot[bot]' ||
+      github.event.action == 'ready_for_review'))
+      )
+      && (github.event_name == 'pull_request' && 'Linux checks' ||
+      'Linux checks (no pull request)') || 'Linux checks (tests only)'
+      }}
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc]
+    # Also when a job failed or the run was cancelled: a skipped check counts
+    # as passed. All but a draft's cancelled run: the pull request made ready
+    # before its tests ended would keep that red beside the whole run's check.
+    if: >-
+      ${{
+      !cancelled() ||
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login != 'dependabot[bot]' ||
+      github.event.action == 'ready_for_review'))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job must have passed
+        env:
+          WHOLE: *whole
+          NEEDS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os, sys
+
+          # Anything but a clear "false" is held to the whole run's rule.
+          draft = os.environ["WHOLE"] == "false"
+          wrong = False
+          for name, job in json.loads(os.environ["NEEDS"]).items():
+              quick = name in ("lint", "shellcheck-scripts", "test-linux")
+              want = "skipped" if draft and not quick else "success"
+              if job["result"] != want:
+                  wrong = True
+                  print("::error::%s: %s" % (name, job["result"] or "no result"))
+          if wrong:
+              sys.exit(1)
+          said = "draft: tests only" if draft else "Every job this run needed passed"
+          print(said)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(said, file=summary)
 
   # Pre-release for feature and release branches
   pre-release:
