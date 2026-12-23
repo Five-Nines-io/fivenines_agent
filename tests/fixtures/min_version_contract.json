@@ -1,7 +1,7 @@
 {
   "description": "What an updater that keeps an oldest accepted version (issue #497) leaves on the host for other programs to read: the file, its path, owner, mode and content, and the feature line that tells such an updater from an older one. The updaters are the source of truth: ci/test-updater.sh and ci/test-windows-updater.ps1 read this file and check what each updater writes against it, tests/test_min_version.py checks the scripts' constants. Change it only together with every reader.",
-  "agent_min_version": null,
-  "_agent_min_version_note": "null until a release ships it: the first release that carries MIN_VERSION. An older updater answers the feature command with an error and an exit status other than 0, and writes no such file.",
+  "agent_min_version": "1.24.13",
+  "_agent_min_version_note": "1.24.13 is the first release that carries MIN_VERSION. An older updater answers the feature command with an error and an exit status other than 0, and writes no such file.",
   "content": "One line, ASCII: version=X.Y.Z and a newline (LF on Windows too), nothing else. The three parts compare as numbers. The value only goes up. The updater writes the file on its first run, 0.0.0 included, and replaces it by a rename in the same directory.",
   "content_pattern": "version=(0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}\\n",
   "first_content": "version=0.0.0\n",
