@@ -116,11 +116,60 @@ function Get-Products {
     return @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
             Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
 }
+# What tells why the service is not seen running: what each look saw, what
+# Windows and the wrapper wrote about it, the agent's log and the updater's.
+# Printed, and kept with the logs. They hold no token but this test's own,
+# which is made up and masked all the same.
+function Save-ServiceState([string[]]$looks) {
+    $ErrorActionPreference = "SilentlyContinue"
+    $since = (Get-Date).AddMinutes(-10)
+    $said = @("looks at the service:") + $looks
+    $said += "", "its configuration:"
+    $said += & sc.exe qc fivenines-agent
+    $said += & sc.exe qfailure fivenines-agent
+    $said += & sc.exe qfailureflag fivenines-agent
+    $said += "", "processes:"
+    $said += Get-CimInstance Win32_Process -Filter "Name LIKE 'fivenines%' OR Name = 'msiexec.exe'" |
+        ForEach-Object { "{0} parent {1} {2:HH:mm:ss} {3}" -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, $_.Name }
+    # The install folder: who runs or has loaded something from it, and what
+    # of it cannot be opened alone.
+    $folder = Join-Path $env:ProgramFiles "fivenines-agent"
+    $said += "", "using $($folder):"
+    $said += Get-Process | Where-Object { @($_.Modules | Where-Object { $_.FileName -like "$folder\*" }).Count -gt 0 } |
+        ForEach-Object { "{0} {1}" -f $_.Id, $_.ProcessName }
+    foreach ($file in Get-ChildItem -LiteralPath $folder -File) {
+        try { [System.IO.File]::Open($file.FullName, "Open", "Read", "None").Dispose() } catch { $said += "held: $($file.Name) ($($_.Exception.GetBaseException().Message))" }
+    }
+    foreach ($log in "System", "Application", "Microsoft-Windows-User Profile Service/Operational") {
+        $said += "", "$log log:"
+        $said += Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -MaxEvents 400 |
+            Where-Object { $log -like "*Profile*" -or $_.ProviderName -match "^(Service Control Manager|fivenines|\.NET Runtime|Application Error|Windows Error Reporting|Microsoft-Windows-User Profiles? Service|Microsoft-Windows-DistributedCOM)" } |
+            Select-Object -First 80 | Sort-Object TimeCreated |
+            ForEach-Object { "{0:HH:mm:ss.fff} {1} {2} {3}" -f $_.TimeCreated, $_.ProviderName, $_.Id, ("$($_.Message)" -replace "\s+", " ") }
+    }
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $Config "logs") -File) + @(Get-ChildItem -LiteralPath $State -File -Filter "*.log")) {
+        $said += "", "$($file.FullName) ($($file.Length) bytes, $($file.LastWriteTime.ToString('HH:mm:ss'))), its last lines:"
+        $said += @((Read-Shared $file.FullName) -split "\r?\n") | Select-Object -Last 80
+    }
+    $text = ($said -join "`r`n").Replace($Token, "[token]").Replace($Swapped, "[token]")
+    [System.IO.File]::WriteAllText((Join-Path $Logs ("service-{0:HHmmss}.txt" -f (Get-Date))), "$($script:Step)`r`n$text")
+    Write-Host "::group::The service is not running: what it and Windows wrote"
+    Write-Host $text
+    Write-Host "::endgroup::"
+}
+
 function Test-Installed([string]$version) {
     $products = @(Get-Products)
     if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $version) { return $false }
-    for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
-    return ((Get-Service -Name "fivenines-agent").Status -eq "Running")
+    $looks = @()
+    for ($i = 0; $i -lt 30; $i++) {
+        $status = (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue).Status
+        if ($status -eq "Running") { return $true }
+        $looks += "{0:HH:mm:ss} {1} {2}" -f (Get-Date), $status, (((& sc.exe queryex fivenines-agent) -join " ") -replace "\s+", " ")
+        Start-Sleep -Seconds 2
+    }
+    try { Save-ServiceState $looks } catch { Write-Host "  its state could not be read: $_" }
+    return $false
 }
 function Get-Record { return (Get-ItemProperty -LiteralPath $AgentKey -Name Server -ErrorAction SilentlyContinue).Server }
 function Get-DotEnv { if (Test-Path -LiteralPath $DotEnv) { return [System.IO.File]::ReadAllText($DotEnv) } return $null }
