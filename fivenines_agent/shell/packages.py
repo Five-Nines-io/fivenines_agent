@@ -7,7 +7,7 @@ chooses: to write to the file of the lock takes root.
 
 import os
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
 from fivenines_agent.shell.processes import below
 from fivenines_agent.shell.settings import Machine
