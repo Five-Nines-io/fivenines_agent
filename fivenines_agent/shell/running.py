@@ -59,6 +59,10 @@ WORDS = {
 }
 
 
+class Stopped(Exception):
+    """A TERM came before the shell ran anything."""
+
+
 class Running:
     def __init__(
         self,
@@ -215,6 +219,9 @@ class Running:
             self._terminal = start_shell(
                 self._machine, user, session.size, self._network, self._note_audit
             )
+        except Stopped:
+            self._say("told to stop before the shell ran anything")
+            return  # the loop looks at once why
         except (OSError, KeyError) as error:
             self._say(f"no terminal could be opened: {error}")
             session.end(now, ERROR)
@@ -224,10 +231,13 @@ class Running:
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
     def _note_audit(self, pid: int) -> None:
-        """Written in the place, for the one that looks after a kill (`places_of`)."""
+        """Written in the place, for the one that looks after a kill (`places_of`).
+        The last thing before the shell may run."""
         number = audit_session(pid)
         if number is not None and number != audit_session("self"):
             self._place.add(audit=number)
+        if self._wake.is_told:
+            raise Stopped
 
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session

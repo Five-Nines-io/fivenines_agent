@@ -41,25 +41,26 @@ def started_at(pid: int) -> int | None:
     return None if _is_dead(fields) else int(fields[19])
 
 
-def _table(dead: bool = True) -> tuple[dict[int, tuple[int, int]], bool]:
+def _numbers() -> set[int]:
+    return {int(name) for name in os.listdir("/proc") if name.isdigit()}
+
+
+def _table() -> tuple[dict[int, tuple[int, int]], bool]:
     """Each process: its parent, and its group. And whether all could be read."""
     table, whole = {}, True
     try:
-        names = os.listdir("/proc")
+        pids = _numbers()
     except OSError:
         return {}, False
-    for name in names:
-        if not name.isdigit():
-            continue
+    for pid in pids:
         try:
-            fields = _fields(name)
+            fields = _fields(pid)
         except GONE:
             continue  # it ended meanwhile
         except OSError:
             whole = False
             continue
-        if dead or not _is_dead(fields):
-            table[int(name)] = int(fields[1]), int(fields[2])
+        table[pid] = int(fields[1]), int(fields[2])
     return table, whole
 
 
@@ -160,13 +161,17 @@ def _catch(spare: Collection[int]) -> None:
         os.close(fd)
 
 
+def _session_of(pid: int | str) -> int:
+    with open(f"/proc/{pid}/sessionid") as f:
+        return int(f.read())
+
+
 def audit_session(pid: int | str) -> int | None:
     """The number that the kernel's audit gave when the shell took its account. Only
     root changes it, and every program that the shell starts has it, under sudo or
     in another unit too. None: this kernel gives none."""
     try:
-        with open(f"/proc/{pid}/sessionid") as f:
-            number = int(f.read())
+        number = _session_of(pid)
     except GONE:
         return None
     return None if number == NO_AUDIT else number
@@ -174,40 +179,47 @@ def audit_session(pid: int | str) -> int | None:
 
 def accounts_of(pid: int) -> list[int]:
     """The four numbers of its account: who started it, whom it acts as, the one kept
-    aside, and the one for files. Empty when it ended."""
-    try:
-        with open(f"/proc/{pid}/status", "rb") as f:
-            rows = [line.split() for line in f if line.startswith(b"Uid:")]
-    except GONE:
-        return []
+    aside, and the one for files. One that ended raises an error of `GONE`."""
+    with open(f"/proc/{pid}/status", "rb") as f:
+        rows = [line.split() for line in f if line.startswith(b"Uid:")]
     return [int(number) for row in rows for number in row[1:]]
 
 
 def end_audit_session(number: int, limit: float = 5.0) -> tuple[int, bool]:
     """For a session whose program was killed: nothing is below it any more."""
-    return end_those(lambda pid: audit_session(pid) == number, limit)
+    return end_those(lambda pid: _session_of(pid) == number, limit)
 
 
 def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     """Those that are not below us: how many were found, and whether none is left.
 
-    One look that finds nobody proves nothing, since one that starts another and
-    ends can have been between the two, nor does a look that fails. A program that does
-    only that, and left our unit, could stay unseen: a limit, and no more than what an
-    account can leave behind with cron. A dead one is not left: only its parent, who
-    may be anybody, can take it away."""
+    `is_one` raises an OSError for one that it cannot ask. One that only starts another
+    and ends, again and again, has often ended when it is asked, but the kernel lists
+    one of such a chain each time. So a look counts only when all that are new since
+    the look before could be asked: those are few, and asked at once. More than one
+    look, because the numbers start again from 1 one day. On a machine where no look
+    counts it is not known, and that is said. A dead one is not left: only its parent,
+    who may be anybody, can take it away."""
     seen: set[int] = set()
+    others: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
     while quiet < QUIET_LOOKS and time.monotonic() < until:
-        table, whole = _table(dead=False)
-        quiet = quiet + 1 if whole else 0
-        for pid in table:
+        quiet += 1
+        there = _numbers() - {os.getpid()}  # never this program itself
+        others &= there
+        for pid in sorted(there, key=others.__contains__):  # the new ones first
+            new = pid not in others
             try:
-                if pid == os.getpid() or not is_one(pid):
-                    continue
-                quiet = 0  # even when it ends by itself before the signal
-                if signal_one(pid, signal.SIGKILL, is_one):
+                found = is_one(pid)
+                ended = found and started_at(pid) is None
+                if found and (new or not ended):
+                    quiet = 0  # what it started can be newer than this look
+                if not found or ended:
+                    others.add(pid)
+                elif signal_one(pid, signal.SIGKILL, is_one):
                     seen.add(pid)
+            except GONE:
+                quiet = 0 if new else quiet
             except OSError:
                 quiet = 0  # the others are looked at all the same
         time.sleep(0.01)

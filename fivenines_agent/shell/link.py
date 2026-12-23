@@ -49,6 +49,11 @@ class Wake:
     def fileno(self) -> int:
         return self._ours.fileno()
 
+    @property
+    def is_told(self) -> bool:
+        """The same as `told_to_stop`, which will still say it."""
+        return self._stops != self._told
+
     def told_to_stop(self) -> bool:
         """Whether a TERM came since the last time we asked."""
         try:

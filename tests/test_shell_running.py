@@ -867,6 +867,29 @@ def test_the_place_says_the_number_of_the_audit(fake, agent, monkeypatch):
     assert noted == [f"audit {number}", ""]
 
 
+def test_a_term_while_the_shell_gets_ready(fake, agent, monkeypatch, tmp_path):
+    """The new process is there and waits for our word: it never gets it."""
+    ran, real = tmp_path / "ran", running.audit_session
+
+    def looks(pid):
+        if pid != "self":
+            agent.program.wake.stop()
+        return real(pid)
+
+    monkeypatch.setattr(running, "audit_session", looks)
+    # In the new process, right after the word.
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert not ran.exists() and agent.page.closed == 11
+    assert not any("the shell of" in line for line in agent.lines)
+    assert "ended: machine_stopping" in agent.lines[-2]
+    assert "nothing was recorded" in agent.lines[-1]
+    assert agent.store.file == b"" and agent.store.ended == 11
+    nothing_is_left(fake)
+
+
 def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     """The look takes time on a busy machine, and the limits count that time."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)

@@ -502,7 +502,7 @@ def test_a_process_that_cannot_be_read_is_not_nobody(monkeypatch):
     real = processes._fields
 
     def fails(pid):
-        if pid == "1":
+        if int(pid) == 1:
             raise OSError(24, "Too many open files")
         return real(pid)
 
