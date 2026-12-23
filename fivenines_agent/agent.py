@@ -598,7 +598,9 @@ class Agent:
                             self.health_records.tick_completed(
                                 self._collection_interval(self.config)
                             )
-                    self._wait_interval(running_time)
+                    # From the tick's start, the packing above included:
+                    # running_time was taken before it.
+                    self._wait_interval(time.monotonic() - start)
             exit_code = 0
 
         except BaseException as e:
@@ -1142,7 +1144,8 @@ class Agent:
         return list(dict.fromkeys(pending))
 
     def _wait_interval(self, running_time):
-        """Sleep the rest of the interval, or until shutdown.
+        """Sleep the rest of the interval, or until shutdown: `running_time`
+        seconds of it have passed since the tick's start.
 
         In slices of at most WATCHDOG_FEED_PERIOD, feeding the systemd
         watchdog before each (#392): the unit's WatchdogSec=90 killed an agent
