@@ -13,6 +13,14 @@ updates:
       interval: weekly
     open-pull-requests-limit: 0
 
+  # The shell page's one served dependency and its one test tool. SECURITY updates only,
+  # for the reason above: a change of version there is read before it is served.
+  - package-ecosystem: npm
+    directory: /shell-page
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
   # Bandit and its dependencies, hash-pinned for the security-lint job.
   - package-ecosystem: pip
     directory: /.github

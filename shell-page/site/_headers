@@ -1,0 +1,23 @@
+# The headers of every answer, read by the host. Two rules that match one address
+# are JOINED, not replaced: a rule below that changes a header removes it first ("! Name").
+
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src wss://relay.fivenines.io; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'
+  Cross-Origin-Opener-Policy: same-origin
+  Origin-Agent-Cluster: ?1
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  Strict-Transport-Security: max-age=63072000
+  Cache-Control: no-cache, no-transform
+  ! Access-Control-Allow-Origin
+
+# The terminal's frame: our page alone may hold it, it connects to nothing, and it has
+# no origin of its own (sandbox), even opened by itself in a tab.
+/terminal
+  ! Origin-Agent-Cluster
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'
+
+# A font is always asked for with an origin, and the frame has none to show.
+/fonts/*
+  Access-Control-Allow-Origin: *
