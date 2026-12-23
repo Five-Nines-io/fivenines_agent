@@ -632,7 +632,12 @@ def test_label_escapes_are_undone_in_the_model_name():
         'vllm:num_requests_running{model_name="b"}',
         'vllm:num_requests_running{model_name="b"} abc',
         "vllm:num_requests_running{model_name=b} 5",
-        'vllm:num_requests_running{model_name="b"' + " " * 65536 + "} 5",
+        # An id of its own: pytest puts it in an environment variable, which
+        # Windows caps at 32767 characters.
+        pytest.param(
+            'vllm:num_requests_running{model_name="b"' + " " * 65536 + "} 5",
+            id="line over the size limit",
+        ),
     ],
 )
 def test_unreadable_line_is_no_reading_and_is_flagged(line):
