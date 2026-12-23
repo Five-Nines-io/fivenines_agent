@@ -4,6 +4,8 @@
     kubernetes_image.py check ARCHIVE ARCH
         what an image's OCI archive holds and how it starts; exits 1 with each
         thing that should not be there, or is missing
+    kubernetes_image.py components FILE
+        that its list of components (SPDX JSON) names those that matter
     kubernetes_image.py publish NAME VERSION ARCHIVE ARCHIVE
         puts one archive per architecture under NAME:VERSION, with skopeo
 
@@ -181,7 +183,7 @@ def _faults_of_files(archive):
         if (in_bin or program) and path != PYTHON:
             faults.append(f"{path} is a program")
         if path.startswith(SITE):
-            name = path[len(SITE) :]
+            name = path.removeprefix(SITE)
             top = name.partition("/")[0]
             if not top.endswith(".dist-info"):
                 packages.add(top)
@@ -227,6 +229,31 @@ def check(path, arch):
     if not faults:
         print(f"{arch}: {archive.size() / 1e6:.1f} MB to download")
     return 1 if faults else 0
+
+
+# Of the base images, of pip and of ours: where a hole is looked for.
+LISTED = {
+    "certifi",
+    "fivenines_agent",
+    "idna",
+    "libc6",
+    "libssl3t64",
+    "python",
+    "requests",
+    "urllib3",
+}
+
+
+def components(path):
+    listed = json.loads(Path(path).read_text(encoding="utf-8"))["packages"]
+    # The same name is spelled with either.
+    names = {each["name"].replace("-", "_") for each in listed}
+    missing = sorted(LISTED - names)
+    if missing:
+        print(f"::error::{path} does not list {', '.join(missing)}: {sorted(names)}")
+        return 1
+    print(f"{len(listed)} components")
+    return 0
 
 
 # Publishing
@@ -330,6 +357,8 @@ def publish(name, wanted, *paths):
 def main(what, *args):
     if what == "check":
         return check(*args)
+    if what == "components":
+        return components(*args)
     try:
         digests = publish(*args)
     except Refused as e:
