@@ -189,7 +189,10 @@ async def _connect(settings, path, family, address, budget):
         max_size=MAX_MESSAGE,
         logger=_silent,
     )
-    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:  # a kernel without IPv6, or no descriptor left
+        raise DialFailed("tcp") from None
     try:
         sock.setblocking(False)
         try:
@@ -428,7 +431,7 @@ class Worker:
             settings = self.wanted()
             if settings is None:
                 self._line_is("off" if self.shell.settings is None else "down")
-                await self.until(self.wanted)
+                await self._changed.wait()  # whatever it is: the word may change
                 continue
             if self.shell.line.state != "down":  # new, or moved: not a failure
                 self._line_is("down")
@@ -437,6 +440,9 @@ class Worker:
                 error, wait = await self._one_line(settings, pace)
             except DialFailed as e:
                 error, wait = e.error, pace.next(e.retry_after)
+            except Exception:  # _forever's: it must not find the line `up`
+                self._line_is("down")
+                raise
             if self._elsewhere(settings):
                 pace.restart()
                 continue
@@ -471,10 +477,13 @@ class Worker:
                 task.cancel()
             link.transport.abort()
         code = link.close_code
-        if self.loop.time() - since >= STEADY:
+        steady = self.loop.time() - since >= STEADY
+        if steady:
             pace.restart()
         if spread is not None:
             wait = _random.uniform(0, min(spread, LONGEST_WAIT))
+            if not steady:  # a relay that says 0 again and again
+                wait = max(wait, pace.next())
         elif code == 4009:
             wait = REPLACED_WAIT
         else:

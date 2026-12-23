@@ -34,6 +34,8 @@ READY = fakes.RAILS["collect"]["report_ready"]["remote_shell"]
 VECTORS = {v["name"]: v for v in fakes.ENVELOPES["accepted"]}
 BYE = bytes.fromhex(VECTORS["bye, come back within 30 s"]["hex"])
 OPEN = bytes.fromhex(VECTORS["open"]["hex"])
+SID = fakes.RAILS["collect"]["config_ringing"]["remote_shell"]["open"][0]
+WATCHED = relay_module.WATCHED  # before `machine` puts its own paths there
 
 
 class Dice:
@@ -140,6 +142,8 @@ class Line:
         return self
 
     async def __aexit__(self, *_exc):
+        if self.task.done():
+            self.task.result()  # what ended it is the test's failure
         self.task.cancel()
         await asyncio.wait([self.task])
 
@@ -177,17 +181,57 @@ def test_the_line_says_who_it_is_and_nothing_else(certificate, trusted, lines, d
     with_relay(certificate, scenario)
 
 
-def test_a_bye_spreads_the_return_over_what_it_says(certificate, trusted, dice):
-    async def bye(link):
-        await link.send(BYE)
+@pytest.mark.parametrize(
+    "bye, lasted, asked",
+    [
+        (BYE, True, [30]),
+        (b"\x31\x00\x00", True, [0]),
+        (b"\x31\xff\xff", True, [600]),
+        (BYE, False, [30, 5]),
+        (b"\x31\x00\x00", False, [0, 5]),  # never faster than the pace
+    ],
+)
+def test_a_bye_spreads_the_return_over_what_it_says(
+    certificate, trusted, dice, monkeypatch, bye, lasted, asked
+):
+    monkeypatch.setattr(relay_module, "STEADY", 0 if lasted else 3600)
+
+    async def say_bye(link):
+        await link.send(bye)
         await link.close(4001, "restart")
 
     async def scenario(relay):
-        relay.scripts = [bye, fakes.hold]
+        relay.scripts = [say_bye, fakes.hold]
         async with Line(relay) as line:
             await eventually(lambda: len(relay.links) == 2)
             await eventually(lambda: line.shell.line.state == "up")
-        assert dice.asked == [30]
+        assert dice.asked == asked
+
+    with_relay(certificate, scenario)
+
+
+def test_a_bye_of_zero_again_and_again_keeps_the_pace(
+    certificate, trusted, monkeypatch
+):
+    monkeypatch.setattr(
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: high)
+    )
+    waits = []
+
+    async def pause(_worker, seconds, unless):
+        waits.append(seconds)
+
+    monkeypatch.setattr(Worker, "pause", pause)
+
+    async def say_bye(link):
+        await link.send(b"\x31\x00\x00")
+        await link.close(4001, "restart")
+
+    async def scenario(relay):
+        relay.scripts = [say_bye, say_bye, say_bye, fakes.hold]
+        async with Line(relay):
+            await eventually(lambda: len(relay.links) == 4)
+        assert waits == [5, 10, 20]
 
     with_relay(certificate, scenario)
 
@@ -198,14 +242,14 @@ def test_what_the_line_does_not_know_is_ignored(certificate, trusted, dice):
     async def chatty(link):
         for message in (b"\x7fnew", "text", b"", BYE + b"x", b"\x31", OPEN):
             await link.send(message)
-        await link.wait_closed()
+        await link.close(1001)
 
     async def scenario(relay):
-        relay.scripts = [chatty]
+        relay.scripts = [chatty, fakes.hold]
         async with Line(relay) as line:
+            await eventually(lambda: len(relay.links) == 2)
             await eventually(lambda: line.shell.line.state == "up")
-            await asyncio.sleep(0.1)
-            assert line.shell.line.state == "up" and len(relay.links) == 1
+        assert dice.asked == [5]  # none of them was a bye
 
     with_relay(certificate, scenario)
 
@@ -229,7 +273,7 @@ def test_any_other_drop_comes_back_with_the_newest_token(
     with_relay(certificate, scenario)
 
 
-def test_the_drop_is_in_the_report(certificate, trusted, monkeypatch):
+def test_the_drop_is_in_the_report(certificate, trusted, dice, monkeypatch):
     async def scenario(relay):
         monkeypatch.setattr(relay_module, "REPLACED_WAIT", 30)
         relay.scripts = [lambda link: link.close(4009, "replaced")]
@@ -238,6 +282,79 @@ def test_the_drop_is_in_the_report(certificate, trusted, monkeypatch):
             assert line.shell.line.state == "down"
             await asyncio.sleep(0.05)
             assert len(relay.links) == 1  # replaced: it waits, whatever the pace
+            assert dice.asked == []
+
+    with_relay(certificate, scenario)
+
+
+def test_a_wait_ends_when_the_line_is_turned_off_or_moved(
+    certificate, trusted, dice, monkeypatch
+):
+    """Not after the minutes a relay asked for."""
+
+    async def scenario(relay):
+        monkeypatch.setattr(relay_module, "REPLACED_WAIT", 30)
+        relay.scripts = [lambda link: link.close(4009, "replaced"), fakes.hold]
+        async with Line(relay) as line:
+            settings = line.shell.settings
+            await eventually(lambda: line.shell.line.error == "closed_4009")
+            line.configure(None)
+            await eventually(lambda: line.shell.line.state == "off")
+            line.configure(settings)
+            await eventually(lambda: line.shell.line.state == "up")
+
+    with_relay(certificate, scenario)
+
+
+def test_without_a_configuration_the_line_is_off_whatever_the_root_side_does(
+    certificate, trusted, dice
+):
+    async def scenario(relay):
+        async with Line(relay) as line:
+            await eventually(lambda: line.shell.line.state == "up")
+            line.worker.ready = False
+            line.worker.wake()
+            await eventually(lambda: line.shell.line.state == "down")
+            line.configure(None)
+            await eventually(lambda: line.shell.line.state == "off")
+
+    with_relay(certificate, scenario)
+
+
+def test_the_time_in_a_state_counts_from_its_change(certificate, trusted, dice):
+    async def scenario(relay):
+        relay.statuses = [(500, {}), (503, {})]
+        async with Line(relay) as line:
+            seen = {}
+
+            def note():
+                now = line.shell.line
+                seen.setdefault((now.state, now.error), now.since)
+                return now.state == "up"
+
+            line.shell.line = LineState("off", 1.0)
+            await eventually(note)
+        assert seen["down", "http_500"] == seen["down", "http_503"] > 1.0
+        assert seen["up", None] > seen["down", "http_503"]
+
+    with_relay(certificate, scenario)
+
+
+def test_an_error_nobody_foresaw_does_not_leave_the_line_up(
+    certificate, trusted, dice, monkeypatch, lines
+):
+    async def scenario(relay):
+        relay.scripts = [lambda link: link.send(b"\x7f")]
+        line = Line(relay)
+
+        async def broken(link):
+            raise ValueError("broken")
+
+        monkeypatch.setattr(relay_module.Link, "recv", broken)
+        with pytest.raises(ValueError):
+            await line.worker.hold_line()
+        assert line.shell.line.state == "down"
+        assert ("info", "Remote shell: line up") in lines
 
     with_relay(certificate, scenario)
 
@@ -294,16 +411,17 @@ def test_the_line_closes_when_the_root_side_is_not_ready(certificate, trusted, d
     with_relay(certificate, scenario)
 
 
-def test_another_address_moves_the_line(certificate, trusted, dice):
+def test_another_address_moves_the_line(certificate, trusted, dice, lines):
     async def scenario(relay):
         async with fakes.FakeRelay(certificate).serve() as other:
             async with Line(relay) as line:
                 await eventually(lambda: line.shell.line.state == "up")
                 line.configure(Settings("localhost", other.port, TOKEN))
-                await eventually(lambda: line.shell.line.state == "down")
-                assert line.shell.line.error is None  # moved, not dropped
+                await eventually(lambda: len(other.links) == 1)
                 await eventually(lambda: line.shell.line.state == "up")
-                assert len(other.links) == 1 and relay.links[0].close_code == 1000
+                assert relay.links[0].close_code == 1000
+        words = [message.split("line ")[1] for _, message in lines]
+        assert words == ["down", "up", "down", "up"]  # moved: no error said
 
     with_relay(certificate, scenario)
 
@@ -399,13 +517,15 @@ def test_the_line_is_pinged_and_a_silent_relay_dropped(
     async def scenario(relay):
         async def deaf_later(link):
             await asyncio.sleep(0.5)  # several pings, all answered
-            assert line.shell.line.state == "up"
+            states.append(line.shell.line.state)
             link.transport.pause_reading()
             await link.wait_closed()
 
+        states = []
         relay.scripts = [deaf_later, fakes.hold]
         async with Line(relay) as line:
             await eventually(lambda: len(relay.links) == 2)
+            assert states == ["up"]
             assert dice.asked == [5]
             await asyncio.sleep(0.5)
             assert len(relay.links) == 2
@@ -519,7 +639,7 @@ def test_a_relay_that_closes_and_stays_is_left(certificate, trusted, dice, monke
             for data in link.protocol.data_to_send():
                 link.transport.write(data)
             link.transport.pause_reading()
-            await asyncio.sleep(1)
+            await asyncio.sleep(2)
 
         relay.scripts = [half_close, fakes.hold]
         async with Line(relay) as line:
@@ -584,6 +704,31 @@ def test_an_address_that_fails_is_forgotten_and_the_other_family_tried(
     assert [r.used for r in forgotten] == ["A", "AAAA"]
 
 
+def test_a_kernel_without_ipv6_keeps_the_first_error(trusted, monkeypatch):
+    found = {"A": ("127.0.0.1", None), "AAAA": ("::1", None)}
+    monkeypatch.setattr(relay_module, "lookup", lambda _host, record: found[record])
+    port, made, real = closed_port(), [], socket.socket
+
+    def without_ipv6(family, kind):
+        made.append(family)
+        if family == socket.AF_INET6:
+            raise OSError(97, "Address family not supported by protocol")
+        return real(family, kind)
+
+    monkeypatch.setattr(
+        relay_module,
+        "socket",
+        SimpleNamespace(
+            socket=without_ipv6,
+            AF_INET=socket.AF_INET,
+            AF_INET6=socket.AF_INET6,
+            SOCK_STREAM=socket.SOCK_STREAM,
+        ),
+    )
+    assert dial(Settings("relay.fivenines.io", port, TOKEN)) == "tcp"
+    assert made == [socket.AF_INET, socket.AF_INET6]
+
+
 def test_the_certificate_is_checked(certificate, lines):
     """With the agent's own settings: our authority is not certifi's."""
 
@@ -614,6 +759,8 @@ def test_a_relay_without_our_protocol(certificate, trusted):
         with pytest.raises(DialFailed) as failure:
             await relay_module.dial(Settings("localhost", relay.port, TOKEN), "/line")
         assert failure.value.error == "closed_1002"
+        # Nor does the refused connection stay open: one for each try.
+        await asyncio.wait_for(relay.links[0].wait_closed(), 2)
 
     async def body():
         relay = fakes.FakeRelay(certificate)
@@ -741,18 +888,18 @@ def test_an_unknown_local_message_is_ignored(machine):
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "answer, why",
     [
-        b"",
-        b"\x82\x00",
-        b"\x82\x00\x00\x00\x09short",
-        b"\x82\x00\x01\x00\x00" + b" " * 65536,
-        b"\x82\xff\xff\xff\xff",
-        fakes.message(0x82, b"not json"),
-        None,
+        (b"", "Refused: no answer"),
+        (b"\x82\x00", "Refused: no answer"),
+        (b"\x82\x00\x00\x00\x09short", "Refused: no answer"),
+        (b"\x82\x00\x01\x00\x00" + b" " * 65536, "Refused: a message too long"),
+        (b"\x82\xff\xff\xff\xff", "Refused: a message too long"),
+        (fakes.message(0x82, b"not json"), "Refused: "),
+        (None, "TimeoutError: "),
     ],
 )
-def test_no_whole_answer_is_unknown(machine, monkeypatch, answer):
+def test_no_whole_answer_is_unknown(machine, monkeypatch, answer, why):
     monkeypatch.setattr(relay_module, "ASK_TIMEOUT", 0.2)
 
     async def serve(reader, writer):
@@ -765,7 +912,7 @@ def test_no_whole_answer_is_unknown(machine, monkeypatch, answer):
     async def scenario():
         async with fakes.root_side(machine.socket, serve):
             state, problem = await relay_module.read_root_side()
-            assert state is None and problem
+            assert state is None and problem.startswith(why)
 
     run(scenario())
 
@@ -814,6 +961,38 @@ def test_the_root_side_is_asked_again_as_soon_as_a_file_changes(machine, monkeyp
             Path(remote_shell.KEYS_PATH).write_text("p256:CCCC ann\n")
             await eventually(lambda: len(asked) >= 5)  # and at its own pace
             watch.cancel()
+
+    run(scenario())
+
+
+def test_what_is_watched():
+    assert {path.removeprefix("/etc/fivenines_shell") for path in WATCHED} == {
+        "",
+        "/authorized_keys",
+        "/off",
+        "/config",
+        "/machine_key",
+        "/accounts",
+        "/run/fivenines-shell/shell.sock",
+    }
+
+
+def test_a_change_during_the_question_asks_again(machine, monkeypatch):
+    monkeypatch.setattr(relay_module, "LOOK_EVERY", 0.01)
+    asked = []
+
+    async def read():
+        asked.append(1)
+        if len(asked) == 1:
+            Path(remote_shell.KEYS_PATH).write_text("p256:BBBB ann\n")
+        return _root_answer(), None
+
+    monkeypatch.setattr(relay_module, "read_root_side", read)
+
+    async def scenario():
+        watch = asyncio.create_task(Worker(shell_for(None)).watch_root_side())
+        await eventually(lambda: len(asked) == 2)
+        watch.cancel()
 
     run(scenario())
 
@@ -914,7 +1093,9 @@ def test_from_the_configuration_to_the_line_and_the_report(
 
     async def scenario(relay):
         async with fakes.root_side(machine.socket, slow):
-            shell = RemoteShell({"groups": ["fivenines"]})
+            os.mkdir(remote_shell.SESSIONS_PATH)
+            Path(remote_shell.SESSIONS_PATH, f"{SID}.sock").touch()
+            shell = RemoteShell({"groups": ["fivenines", "docker"]})
             await eventually(asked.is_set)
             section = {
                 "relay": f"wss://localhost:{relay.port}",
@@ -928,10 +1109,12 @@ def test_from_the_configuration_to_the_line_and_the_report(
             # gstack-timing-ok: 200 calls that wait for nothing
             assert time.monotonic() - started < 1
             go_on.set()
-            await eventually(lambda: shell.line.state == "up")
+            await eventually(lambda: shell.line.state == "up" and shell.sessions)
             report = shell.report()
             assert report == {
                 **READY,
+                "agent_is_root": True,
+                "sessions": 1,
                 "line": {"state": "up", "for_s": 0, "error": None},
             }
             assert json.dumps(report)

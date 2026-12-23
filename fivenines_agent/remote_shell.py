@@ -223,11 +223,14 @@ def unsupported_reason(user_install):
 
 
 def open_sessions():
-    """How many sessions the root side holds: one socket for each."""
+    """How many sessions the root side holds: one socket for each. None when
+    that cannot be told."""
     try:
         names = os.listdir(SESSIONS_PATH)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return 0
+    except OSError:
+        return None
     return sum(
         1
         for name in names
@@ -309,6 +312,8 @@ class RemoteShell:
             return {"state": "unsupported", "reason": self.unsupported}
         self.start()
         if self._thread is None:
+            if os.path.exists(CONFIG_PATH):
+                return None  # set up, and no room for the thread that asks
             return {"state": "off", "reason": "no_key"}
         answer = self.answer
         if answer is None or answer["state"] != "ready":

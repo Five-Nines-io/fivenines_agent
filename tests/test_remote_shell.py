@@ -325,9 +325,19 @@ def test_a_thread_that_cannot_start_is_tried_again(machine, monkeypatch):
 
     monkeypatch.setattr(threading.Thread, "start", start)
     shell = RemoteShell(ACCOUNT)
-    assert shell.report() is None
-    shell.report()
-    assert len(starts) == 2
+    assert starts == [1]
+    assert shell.report() is None and len(starts) == 2
+
+
+def test_without_room_for_a_thread_the_state_is_unknown(machine, monkeypatch):
+    """Not `no_key`: there may be one."""
+    machine.shell_set_up()
+
+    def start(_thread):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    assert RemoteShell(ACCOUNT).report() is None
 
 
 def test_the_ready_report_has_the_shape_of_the_contract(machine, no_thread):
@@ -386,6 +396,14 @@ def test_the_open_sessions_are_counted(machine):
     for name in (f"{SID}.sock", "x.sock", SID, f".{SID}.sock"):
         (sessions / name).write_text("")
     assert remote_shell.open_sessions() == 1
+
+
+def test_sessions_that_cannot_be_listed_are_not_none(machine, monkeypatch):
+    def refused(_path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(remote_shell.os, "listdir", refused)
+    assert remote_shell.open_sessions() is None
 
 
 # --- the monitoring is never harmed

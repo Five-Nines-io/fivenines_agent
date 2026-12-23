@@ -106,6 +106,15 @@ def _windows_user_context(cfg_dir):
     }
 
 
+def _group_name(gid):
+    """The group's name, or its number: one without a name must not hide the
+    names of the others."""
+    try:
+        return grp.getgrgid(gid).gr_name  # type: ignore[union-attr]
+    except Exception:
+        return str(gid)
+
+
 def get_user_context(cfg_dir):
     """Get information about the user running the agent."""
     from fivenines_agent.debug import log
@@ -128,10 +137,7 @@ def get_user_context(cfg_dir):
         except KeyError:
             groupname = str(gid)
 
-        try:
-            groups = [grp.getgrgid(g).gr_name for g in os.getgroups()]  # type: ignore[union-attr]
-        except Exception:
-            groups = [str(g) for g in os.getgroups()]
+        groups = [_group_name(g) for g in os.getgroups()]
 
         is_user_install = cfg_dir.startswith(os.path.expanduser("~"))
 
