@@ -1803,7 +1803,7 @@ fi
 #   fails_when=--from-system stops taking the lock, takes it as the user, or leaves it behind;
 #   why_new=the lock was fivenines_setup.sh's alone; seam=sudo is the stub (it runs as this user), paths rewritten;
 #   no_claim=that sudo runs it as root
-sed -n '/^exit_with_error()/,/^}/p;/^as_root()/,/^}/p;/^cleanup_on_exit()/,/^}/p;/^setup_lock_script()/,/^}/p;/^acquire_setup_lock()/,/^}/p' \
+sed -n '/^exit_with_error()/,/^}/p;/^as_root()/,/^}/p;/^cleanup_on_exit()/,/^}/p;/^setup_lock_script()/,/^}/p;/^acquire_setup_lock()/,/^}/p;/^release_user_lock()/,/^}/p' \
   "$ROOT/fivenines_setup_user.sh" \
   | sed "s|/run|$MOVE/lockrun|g;s|/etc/fivenines_setup.lock|$MOVE/locketc/fivenines_setup.lock|g" > "$MOVE/lock_user.sh"
 lock_user_run() {
@@ -1820,7 +1820,7 @@ lock_user_run() {
     PATH="$MOVE_BIN:$PATH"
     acquire_setup_lock > "$MOVE/out" 2>&1
     readlink "$MOVE_LOCK" > "$MOVE/lockheld"
-  )
+  ) 2> "$MOVE/lock_user.err"
   # The $1 is the release command's own text.
   # shellcheck disable=SC2016
   printf '%s|%s|%s|%s' "$?" "$([ -s "$MOVE/lockheld" ] && echo held)" \
@@ -1828,6 +1828,9 @@ lock_user_run() {
 }
 rm -f "$MOVE_LOCK" "$MOVE/lockheld"
 check "fivenines_setup_user.sh takes the setup lock through sudo, and releases it through sudo on exit" "$(lock_user_run)" "0|held||1"
+# The run's exit calls release_user_lock too: a function the extraction leaves
+# out only wrote "command not found" in the log, and every check passed.
+check "fivenines_setup_user.sh exits without a word once the setup lock is released" "$(cat "$MOVE/lock_user.err")" ""
 ln -s "$$" "$MOVE_LOCK"
 check "fivenines_setup_user.sh refuses while another run holds the setup lock, and leaves it" \
   "$(lock_user_run)|$(grep -c 'Another fivenines installer holds' "$MOVE/out")" "1||$$|0|1"
@@ -4396,7 +4399,7 @@ publish_mirror
 # (write_system_token).
 # Value: protects=root never follows a link the agent account left at the launcher's name, the agent tree's name or the TOKEN, the new tree is made root's before it is reachable, a previous tree the account owns is deleted as that account, and a failed unpack leaves the previous tree in place;
 #   fails_when=install_agent_tree writes through a link to a directory at the launcher's name (ln -sf), keeps an old tree, reports success without an executable, unpacks into the install directory itself or keeping the archive's owners, deletes an account-owned tree as root, or removes the previous tree before the new one is ready; write_system_token writes through a TOKEN link or leaves the directory root's;
-#   why_new=test-distro runs both installers as root in a container, but only on a fix/**, feature/** or release/** push; seam=chown and stat are shell functions (not root; stat names the owner a test gives), su and setsid are scripts on PATH recording the account they run as, /etc/fivenines_agent is rewritten to the scratch directory;
+#   why_new=test-distro runs both installers as root in a container, but not on a draft pull request; seam=chown and stat are shell functions (not root; stat names the owner a test gives), su and setsid are scripts on PATH recording the account they run as, /etc/fivenines_agent is rewritten to the scratch directory;
 #   no_claim=that chown -R or chmod -R themselves never follow a link (coreutils and BusyBox behaviour), or that the real su runs rm as the account
 ROOTDIRS="$WORK/rootdirs"
 rm -rf "$ROOTDIRS"
@@ -5301,7 +5304,10 @@ check "a record that cannot be read is no whole record" \
 _short=$(groups_short "$WORK/groups")
 [ -z "$_short" ] || printf '%s\n' "$_short"
 case "${CI:+CI }$_short" in
-  *MISCOUNTED:*) check "check_groups has each group's number of checks" "wrong" "right" ;;
+  *MISCOUNTED:*)
+    echo "Checks were added to a group (GROUP=...) or removed from one, by this branch or by main: change its number in check_groups, at the top of this script."
+    check "check_groups has each group's number of checks" "wrong" "right"
+    ;;
   "CI "?*) check "every check runs in CI" "some left out" "none left out" ;;
 esac
 echo ""
