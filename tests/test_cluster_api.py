@@ -1,0 +1,295 @@
+"""fivenines_agent/cluster/api.py against a real HTTPS server."""
+
+import json
+import threading
+import time
+
+import pytest
+import requests
+import urllib3
+
+from fivenines_agent.cluster import api
+from fivenines_agent.cluster.api import ApiClient, ApiServer, ReadError
+from tests.kubernetes_api import CERTIFICATE_END, TOKEN, KubernetesApi, certificates
+
+PODS = "/api/v1/pods"
+
+
+@pytest.fixture(scope="module")
+def directory(tmp_path_factory):
+    path = tmp_path_factory.mktemp("api")
+    certificates(path)
+    return path
+
+
+@pytest.fixture
+def kubernetes(directory):
+    with KubernetesApi(directory) as running:
+        yield running
+
+
+def client(server, budget=10):
+    return ApiClient(server, time.monotonic() + budget)
+
+
+def failure(server, path=PODS, budget=10):
+    with client(server, budget) as reader:
+        with pytest.raises(ReadError) as raised:
+            reader.get(path)
+        return raised.value.error, raised.value.cause, reader.state
+
+
+def test_a_get_says_who_asks_and_reads_json(kubernetes):
+    with client(kubernetes.server) as reader:
+        assert reader.get("/version") == {"gitVersion": "v1.37.4+k3s1"}
+        assert reader.state == {"status": "ok", "error": None}
+        assert reader.certificate_end == int(CERTIFICATE_END.timestamp())
+        assert not reader.silent
+        reader.get("/version")
+    method, path, query, headers = kubernetes.requests[0]
+    assert (method, path, query) == ("GET", "/version", {})
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    assert headers["Accept"] == "application/json"
+    assert headers["User-Agent"].startswith("fivenines-kubernetes-agent/")
+
+
+def test_the_token_is_read_again_at_each_call(directory, tmp_path):
+    for name in ("ca.crt", "server.pem", "token"):
+        (tmp_path / name).write_bytes((directory / name).read_bytes())
+    with KubernetesApi(tmp_path) as kubernetes, client(kubernetes.server) as reader:
+        reader.get("/version")
+        (tmp_path / "token").write_text("the.next.one", encoding="ascii")
+        reader.get("/version")
+        sent = [headers["Authorization"] for *_rest, headers in kubernetes.requests]
+    assert sent == [f"Bearer {TOKEN}", "Bearer the.next.one"]
+
+
+@pytest.mark.parametrize("content", [b"", b"two words", b"x\r\nHost: y", b"a" * 65537])
+def test_a_file_that_holds_no_token_sends_nothing(kubernetes, tmp_path, content):
+    (tmp_path / "token").write_bytes(content)
+    server = kubernetes.server
+    server.token_file = str(tmp_path / "token")
+    assert failure(server) == (
+        "forbidden",
+        "token file: not a token",
+        {"status": "refused", "error": "forbidden"},
+    )
+    assert kubernetes.requests == []
+
+
+def test_a_missing_token_sends_nothing(kubernetes, tmp_path):
+    server = kubernetes.server
+    server.token_file = str(tmp_path / "none")
+    assert failure(server)[:2] == ("forbidden", "token file: FileNotFoundError")
+    assert kubernetes.requests == []
+
+
+OK = {"status": "ok", "error": None}
+
+
+@pytest.mark.parametrize(
+    "status, error, state",
+    [
+        (401, "forbidden", {"status": "refused", "error": "forbidden"}),
+        (403, "forbidden", OK),
+        (404, "not_found", OK),
+        (408, "timeout", OK),
+        (410, "expired", OK),
+        (418, "http_error", OK),
+        (429, "throttled", OK),
+        (500, "http_error", {"status": "unreachable", "error": "http_error"}),
+        (504, "timeout", {"status": "unreachable", "error": "timeout"}),
+    ],
+)
+def test_each_status_has_its_word(kubernetes, status, error, state):
+    kubernetes.fail(PODS, (status, {"message": "planted"}))
+    assert failure(kubernetes.server) == (error, f"HTTP {status}", state)
+
+
+def test_a_redirect_is_never_followed(kubernetes):
+    kubernetes.fail(PODS, (302, "", {"Location": kubernetes.url + "/elsewhere"}))
+    assert failure(kubernetes.server)[:2] == ("http_error", "HTTP 302")
+    assert [path for _m, path, _q, _h in kubernetes.requests] == [PODS]
+
+
+@pytest.mark.parametrize(
+    "body", [b"{", b"[]", b"\xff", b"[" * 200_000, b'"planted"'], ids=repr
+)
+def test_an_answer_that_is_not_a_json_object(kubernetes, body):
+    kubernetes.fail(PODS, (200, body))
+    error, cause, state = failure(kubernetes.server)
+    assert (error, state) == ("bad_json", OK)
+    assert "planted" not in cause
+
+
+def test_an_answer_that_cannot_be_inflated(kubernetes):
+    kubernetes.fail(PODS, (200, b"not gzip", {"Content-Encoding": "gzip"}))
+    assert failure(kubernetes.server)[0] == "bad_json"
+
+
+def test_an_answer_past_the_cap(kubernetes, monkeypatch):
+    monkeypatch.setattr(api, "BODY_MAX", 100)
+    kubernetes.fail(PODS, (200, json.dumps({"items": ["x" * 200]})))
+    assert failure(kubernetes.server)[:2] == ("bad_json", "too large")
+
+
+def test_the_certificate_is_checked_against_the_clusters_ca(kubernetes, tmp_path):
+    certificates(tmp_path)
+    server = kubernetes.server
+    server.ca_file = str(tmp_path / "ca.crt")
+    unreachable = {"status": "unreachable", "error": "tls_error"}
+    assert failure(server) == ("tls_error", "SSLError", unreachable)
+    assert kubernetes.requests == []
+
+
+def test_without_the_clusters_ca_nothing_is_sent(kubernetes, tmp_path):
+    server = kubernetes.server
+    server.ca_file = str(tmp_path / "none.crt")
+    assert failure(server)[0] == "tls_error"
+    assert kubernetes.requests == []
+
+
+def test_the_environment_changes_nothing(kubernetes, monkeypatch):
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/nowhere")
+    with client(kubernetes.server) as reader:
+        assert reader.get("/version")
+
+
+def test_nobody_listens(directory):
+    server = ApiServer(
+        "https://127.0.0.1:1", str(directory / "token"), str(directory / "ca.crt")
+    )
+    error, _cause, state = failure(server)
+    assert (error, state) == (
+        "unreachable",
+        {"status": "unreachable", "error": "unreachable"},
+    )
+
+
+def test_no_answer_in_time(kubernetes, monkeypatch):
+    monkeypatch.setattr(api, "READ_TIMEOUT", 0.1)
+    released = threading.Event()
+    kubernetes.fail(PODS, lambda _handler: released.wait(10))
+    try:
+        assert failure(kubernetes.server)[:2] == ("timeout", "ReadTimeout")
+    finally:
+        released.set()
+
+
+def test_an_answer_that_stops_in_the_middle_is_a_timeout():
+    cut = requests.exceptions.ConnectionError(
+        urllib3.exceptions.ReadTimeoutError(None, "/", "Read timed out.")
+    )
+    assert api._error_of(cut) == "timeout"
+
+
+def trickle(released):
+    def answer(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Length", "100000")
+        handler.end_headers()
+        while not released.wait(0.05):
+            handler.wfile.write(b" ")
+            handler.wfile.flush()
+
+    return answer
+
+
+def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
+    """No timeout of requests ends this one: each byte starts it again."""
+    released = threading.Event()
+    kubernetes.fail(PODS, trickle(released))
+    try:
+        with client(kubernetes.server, budget=0.4) as reader:
+            started = time.monotonic()
+            with pytest.raises(ReadError) as raised:
+                reader.get(PODS)
+            assert time.monotonic() - started < 5
+            assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
+            assert reader.abandoned.is_alive()
+            with pytest.raises(ReadError) as raised:
+                reader.get("/version")
+            assert (raised.value.error, raised.value.cause) == ("deadline", "not asked")
+            abandoned = reader.abandoned
+    finally:
+        released.set()
+    abandoned.join(10)
+    assert not abandoned.is_alive()
+
+
+def test_the_budget_ends_while_the_body_is_read(kubernetes, monkeypatch):
+    def late(_response, _cap, _left):
+        reader._deadline = 0
+        raise api.BodyOverBudget("late")
+
+    monkeypatch.setattr(api, "read_capped_body", late)
+    with client(kubernetes.server) as reader:
+        with pytest.raises(ReadError) as raised:
+            reader.get("/version")
+    assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
+
+
+def test_nothing_is_asked_once_the_budget_is_spent(kubernetes):
+    unreachable = {"status": "unreachable", "error": "deadline"}
+    assert failure(kubernetes.server, budget=0) == (
+        "deadline",
+        "not asked",
+        unreachable,
+    )
+    assert kubernetes.requests == []
+
+
+def test_a_list_is_read_page_by_page(kubernetes, monkeypatch):
+    monkeypatch.setattr(api, "PAGE_LIMIT", 2)
+    kubernetes.lists["pods"] = [{"n": n} for n in range(5)]
+    with client(kubernetes.server) as reader:
+        pages = list(reader.pages(PODS, {"fieldSelector": "a=b"}, "application/x"))
+    assert pages == [[{"n": 0}, {"n": 1}], [{"n": 2}, {"n": 3}], [{"n": 4}]]
+    assert kubernetes.asked("pods") == [
+        {"fieldSelector": "a=b", "limit": "2"},
+        {"fieldSelector": "a=b", "limit": "2", "continue": "2"},
+        {"fieldSelector": "a=b", "limit": "2", "continue": "4"},
+    ]
+    assert {h["Accept"] for *_rest, h in kubernetes.requests} == {"application/x"}
+
+
+def test_an_empty_list_is_one_empty_page(kubernetes):
+    with client(kubernetes.server) as reader:
+        assert list(reader.pages(PODS)) == [[]]
+
+
+@pytest.mark.parametrize("body", [{}, {"items": {}}, {"items": [1]}], ids=repr)
+def test_an_answer_that_is_not_a_list(kubernetes, body):
+    kubernetes.fail(PODS, (200, body))
+    with client(kubernetes.server) as reader:
+        with pytest.raises(ReadError) as raised:
+            list(reader.pages(PODS))
+    assert raised.value.error == "bad_json"
+
+
+def test_the_server_of_the_cluster_this_pod_runs_in():
+    server = ApiServer.in_cluster(
+        {
+            "KUBERNETES_SERVICE_HOST": "192.0.2.1",
+            "KUBERNETES_SERVICE_PORT_HTTPS": "6443",
+        },
+        "/example",
+    )
+    assert (server.url, server.token_file, server.ca_file) == (
+        "https://192.0.2.1:6443",
+        "/example/token",
+        "/example/ca.crt",
+    )
+    for host, url in (
+        ("2001:db8::1", "https://[2001:db8::1]:443"),
+        ("kubernetes.default.svc", "https://kubernetes.default.svc:443"),
+    ):
+        assert ApiServer.in_cluster({"KUBERNETES_SERVICE_HOST": host}).url == url
+    assert ApiServer.in_cluster({}) is None
+
+
+def test_the_token_never_travels_in_clear():
+    with pytest.raises(ValueError):
+        ApiServer("http://192.0.2.1", "token", "ca.crt")

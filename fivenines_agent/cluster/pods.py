@@ -177,11 +177,11 @@ def _ends(status):
 
 def _last_oom(status):
     kills = [
-        (at, name)
+        (at, container)
         for name, end in _ends(status)
         if end.get("reason") == "OOMKilled"
         and (at := values.seconds(end.get("finishedAt"))) is not None
-        and (name := values.string(name)) is not None
+        and (container := values.string(name)) is not None
     ]
     if not kills:
         return None

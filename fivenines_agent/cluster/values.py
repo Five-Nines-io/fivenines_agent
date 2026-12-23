@@ -17,7 +17,7 @@ BYTES_MAX = 2**63 - 1
 EXIT_CODE_MIN = -(2**31)
 
 # C0, DEL and C1 control characters, each to a blank.
-_CONTROLS = {c: " " for c in (*range(0x20), *range(0x7F, 0xA0))}
+_CONTROLS: dict[int, str] = {c: " " for c in (*range(0x20), *range(0x7F, 0xA0))}
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _TIME_RE = re.compile(
@@ -30,7 +30,7 @@ _QUANTITY_MAX = 64
 _QUANTITY_RE = re.compile(
     r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)([numkMGTPE]|[KMGTPE]i|[eE][+-]?[0-9]{1,2})?"
 )
-_SCALES = {
+_SCALES: dict[str | None, Fraction] = {
     None: Fraction(1),
     "n": Fraction(1, 10**9),
     "u": Fraction(1, 10**6),

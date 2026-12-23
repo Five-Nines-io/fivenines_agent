@@ -219,21 +219,27 @@ def deployment(item):
     return _workload(item, desired, ready, available, updated, paused, rollout)
 
 
+def _rolled_out(updated, wanted, strategy):
+    """The rollout of what has no condition for it. With OnDelete a copy
+    changes when a person deletes it: nothing progresses by itself."""
+    if None in (updated, wanted):
+        return None
+    if updated >= wanted:
+        return "complete"
+    return None if strategy.get("type") == "OnDelete" else "progressing"
+
+
 def statefulset(item):
-    spec, status = obj(item.get("spec")), obj(item.get("status"))
+    spec = obj(item.get("spec"))
     strategy = obj(spec.get("updateStrategy"))
     desired = values.count(spec.get("replicas"))
     ready, available, updated = _counters(
         item, "readyReplicas", "availableReplicas", "updatedReplicas"
     )
     partition = values.counter(obj(strategy.get("rollingUpdate")).get("partition"))
-    if status.get("currentRevision") == status.get("updateRevision"):
-        rollout = "complete"
-    elif strategy.get("type") == "OnDelete" or None in (desired, updated, partition):
-        # OnDelete: the copies change when a person deletes them.
-        rollout = None
-    else:
-        rollout = "complete" if updated >= desired - partition else "progressing"
+    rollout = _rolled_out(
+        updated, None if None in (desired, partition) else desired - partition, strategy
+    )
     return _workload(item, desired, ready, available, updated, False, rollout)
 
 
@@ -246,12 +252,7 @@ def daemonset(item):
         "numberAvailable",
         "updatedNumberScheduled",
     )
-    if None in (desired, updated):
-        rollout = None
-    elif updated >= desired:
-        rollout = "complete"
-    else:
-        rollout = None if strategy.get("type") == "OnDelete" else "progressing"
+    rollout = _rolled_out(updated, desired, strategy)
     return _workload(item, desired, ready, available, updated, False, rollout)
 
 
