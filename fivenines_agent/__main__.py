@@ -58,7 +58,7 @@ def check_imports(optional):
     lazy = ["fivenines_agent.snmp", "fivenines_agent.windows_update_helper"]
     if sys.platform != "win32":
         # The remote shell, with websockets, which no Windows build bundles.
-        lazy.append("fivenines_agent.remote_shell_relay")
+        lazy.append("fivenines_agent.remote_shell_session")
     if sys.platform == "linux":
         # The remote shell's root side: the program imports all the others.
         lazy.append("fivenines_agent.shell.program")

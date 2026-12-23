@@ -41,7 +41,11 @@ from fivenines_agent import cli, remote_shell
 from fivenines_agent.cache import TTLCache
 
 # Windows has no remote shell, nor the library this file needs.
-collect_ignore = ["test_remote_shell_relay.py"] if sys.platform == "win32" else []
+collect_ignore = (
+    ["test_remote_shell_relay.py", "test_remote_shell_session.py"]
+    if sys.platform == "win32"
+    else []
+)
 
 
 @pytest.fixture(autouse=True)
