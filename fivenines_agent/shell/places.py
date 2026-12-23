@@ -5,8 +5,8 @@ has it. It is how `remove` finds a session that is still being opened.
 change: the directory, a number as a name, the lock (flock), and `pid`, `key`,
 `user`, `audit`, one a line, a line that is not known being ignored. A place
 whose lock is free is nobody's, whatever it says. One that says something then
-is that of a session that was killed: whoever finds it ends what it left,
-before the place is another's.
+is that of a session that was killed, or that something of still runs: whoever
+finds it ends what it left, before the place is another's.
 """
 
 import fcntl
@@ -38,8 +38,11 @@ class Place:
         text = "".join(f"{name} {value}\n" for name, value in said.items())
         os.write(self._fd, text.encode("ascii"))
 
-    def leave(self) -> None:
-        os.ftruncate(self._fd, 0)
+    def leave(self, clean: bool = True) -> None:
+        """Not `clean`: something of it still runs, and what the place says stays for
+        the next that looks (`sweep`), as after a kill."""
+        if clean:
+            os.ftruncate(self._fd, 0)
         os.close(self._fd)
 
 

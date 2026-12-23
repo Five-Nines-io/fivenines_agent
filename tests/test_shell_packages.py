@@ -174,6 +174,33 @@ def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
         open(lock + ".go", "w").close()
 
 
+def test_a_lock_that_cannot_be_looked_at_is_not_another_system(fake, lock, monkeypatch):
+    def fails(path, *arguments, real=os.stat):
+        if path == lock:
+            raise OSError(5, "Input/output error")
+        return real(path, *arguments)
+
+    with worker(lock) as child:
+        monkeypatch.setattr(packages.os, "stat", fails)
+        for sure in (True, False):
+            with pytest.raises(OSError):
+                packages.holder(fake.machine, sure)
+        monkeypatch.undo()
+        assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        open(lock + ".go", "w").close()
+
+
+def test_the_files_tell_when_the_table_cannot_be_read(fake, lock):
+    object.__setattr__(fake.machine, "locks", fake.path("etc/absent"))
+    with worker(lock) as child:
+        assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        with pytest.raises(OSError):
+            packages.holder(fake.machine)
+        open(lock + ".go", "w").close()
+    with pytest.raises(OSError):
+        packages.holder(fake.machine, sure=True)
+
+
 def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
     """On two disks: each is looked at, whichever comes last."""
     one = os.stat(lock)
@@ -303,7 +330,7 @@ def test_what_a_killed_session_left_is_ended(fake, monkeypatch):
     finally:
         os.chdir(before)
     assert child.wait(20) == -signal.SIGKILL
-    assert lines == ["a session was killed: 1 of its processes were left, and ended"]
+    assert lines == ["a session left 1 of its processes: ended"]
     assert os.listdir(fake.path("run/sessions")) == [alive._name]
     assert os.stat(fake.path("run/places/1")).st_size > 0  # it is still open
     assert os.stat(fake.path("run/places/2")).st_size == 0

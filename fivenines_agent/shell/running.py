@@ -59,6 +59,18 @@ WORDS = {
 }
 
 
+def _still_runs(held: Holder) -> bool:
+    return held[2] is not None and started_at(held[0]) == held[2]
+
+
+def _may_run(held: Holder) -> bool:
+    """No only when it is sure."""
+    try:
+        return _still_runs(held)
+    except OSError:
+        return True
+
+
 class Stopped(Exception):
     """A TERM came before the shell ran anything."""
 
@@ -281,10 +293,8 @@ class Running:
             self._seal(now)
         if left and now < self._clean_until:
             return
-        if left:
-            self._say(f"{left} of its processes do not end")
         self._clean, self._clean_at = True, NEVER
-        self._place.leave()
+        self._leave_place(left)
 
     def _seal(self, now: float) -> None:
         """What was shown until the last program ended is in the recording."""
@@ -307,10 +317,10 @@ class Running:
     def _holder(self, now: float, sure: bool = False) -> Holder | None:
         """Who of the session holds the package manager's lock, or had it and still
         runs when the session is over. One that is waited for still is when it cannot
-        be read."""
+        be read, unless it ended."""
         last = self._last if sure and now < self._last_until else None
         try:
-            if last and last[2] is not None and started_at(last[0]) == last[2]:
+            if last and _still_runs(last):
                 return last
             found = holder(self._machine, sure)
             held = (*found, started_at(found[0])) if found else None
@@ -318,7 +328,7 @@ class Running:
             if not self._holds and not self._unsure:
                 self._say(f"the package manager's lock cannot be read: {error}")
             self._unsure = True
-            return self._holds
+            return self._holds if self._holds and _may_run(self._holds) else None
         self._unsure = False
         return held
 
@@ -364,9 +374,14 @@ class Running:
             now = self._clock()
         self._close_terminal()
         until = now + END_LIMIT
-        while end_all(self._spare) and self._clock() < until:
+        while (left := end_all(self._spare)) and self._clock() < until:
             wait(END_EVERY, {})
-        self._place.leave()
+        self._leave_place(left)
+
+    def _leave_place(self, left: int) -> None:
+        if left:
+            self._say(f"{left} of its processes do not end")
+        self._place.leave(clean=not left)
 
     def _say_what_is_kept(self) -> None:
         stored, whole = self._session.recording_sizes

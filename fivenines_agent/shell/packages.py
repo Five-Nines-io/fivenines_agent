@@ -109,21 +109,28 @@ def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
     for path in machine.package_locks:
         try:
             files.append((path, os.stat(path)))
-        except OSError:
-            continue  # another kind of system
-    if not files:
-        return None
+        except FileNotFoundError:
+            pass  # another kind of system
+        except OSError as error:
+            failed.append(error)
     numbers = {found.st_ino for _, found in files}
     for _ in range(SURE if sure else 1):
-        with open(machine.locks) as f:  # a busy machine can have very many
-            rows = (HELD.fullmatch(line.rstrip("\n")) for line in f)
-            held = {int(row[1]) for row in rows if row and int(row[2]) in numbers}
+        if not files:
+            break
+        held = set()
+        try:
+            with open(machine.locks) as f:  # a busy machine can have very many
+                rows = (HELD.fullmatch(line.rstrip("\n")) for line in f)
+                held = {int(row[1]) for row in rows if row and int(row[2]) in numbers}
+        except OSError as error:
+            failed.append(error)  # the files of each process can still tell
         if held:
             ours = held & _below(failed)
             if found := _first(ours, files, machine.root, False, failed):
                 return found
-    if sure and (found := _first(_below(failed), files, machine.root, True, failed)):
-        return found
+    if files and sure:
+        if found := _first(_below(failed), files, machine.root, True, failed):
+            return found
     if failed:
         raise failed[0]
     return None

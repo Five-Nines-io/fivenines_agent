@@ -576,6 +576,11 @@ def test_orphans_never_hold_the_loop(tmp_path, agent, monkeypatch):
 
 
 def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
+    """Its place is not another's yet, and says how to find it."""
+    number, there = 4_000_000_001, [True]
+    monkeypatch.setattr(
+        running, "audit_session", lambda pid: 7 if pid == "self" else number
+    )
     monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
     monkeypatch.setattr(running, "END_LIMIT", 0.3)
     monkeypatch.setattr(running, "end_all", lambda spare: 2)
@@ -587,6 +592,12 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     assert agent.store.verdict()[0] == "whole"  # it does not wait for them
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
+    asked = []
+    ends = lambda audit: asked.append(audit) or not there  # noqa: E731
+    every = Places(fake.machine.run, fake.top, os.getuid(), ends)
+    assert not every.has_room(1) and not every.has_room(1)
+    there.clear()
+    assert every.has_room(1) and set(asked) == {number}
 
 
 # --- an end that does not break a package --------------------------------------------------------------
@@ -835,6 +846,37 @@ def test_a_table_that_cannot_be_read_when_the_end_comes(fake, agent, lock, monke
     assert sum("lock cannot be read" in line for line in agent.lines) == 1
     assert os.path.exists(lock + ".done")
     nothing_is_left(fake)
+
+
+def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
+    """Nor for ten minutes when nothing can be read any more after it."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.7)
+    pid, late = works(agent, lock), []
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+
+    def fails(machine, sure):
+        late.append(is_alive(pid))
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(running, "holder", fails)
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert late[-1] is False
+    assert any(f"process {pid} is waited for no more" in x for x in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_whether_one_may_still_run(monkeypatch):
+    began = processes.started_at(os.getpid())
+    assert running._may_run((os.getpid(), "lock", began))
+    assert not running._may_run((os.getpid(), "lock", began + 1))
+
+    def fails(pid):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(running, "started_at", fails)
+    assert running._may_run((os.getpid(), "lock", began))
 
 
 def test_a_table_that_cannot_be_read(fake, agent, lock, monkeypatch):

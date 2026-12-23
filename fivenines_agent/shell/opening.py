@@ -98,7 +98,7 @@ def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
     def ends(audit: int) -> bool:
         many, clean = end_audit_session(audit)
         how = "ended" if clean else "not all of them end"
-        say(f"a session was killed: {many} of its processes were left, and {how}")
+        say(f"a session left {many} of its processes: {how}")
         return clean
 
     return Places(machine.run, machine.top, machine.root, ends)
