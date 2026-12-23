@@ -377,13 +377,15 @@ for (const engine of ENGINES) {
       await print(page, frame, 'line\r\n'.repeat(100))
       const straight = await page.evaluate(() => heard.sizes.at(-1).cols)
       for (const width of [48, 56, 64, 900]) {
-        const cols = []
-        for (const next of [width, 1903]) {
+        const sized = async (next, least, most) => {
           await page.evaluate((next) => { box.style.width = `${next}px` }, next)
-          await page.waitForTimeout(150)
-          cols.push(await page.evaluate(() => heard.sizes.at(-1).cols))
+          await page.waitForFunction(([least, most]) => heard.sizes.at(-1).cols >= least && heard.sizes.at(-1).cols <= most, [least, most])
         }
-        assert.ok(Math.abs(cols[1] - straight) <= 1, `${cols[1]} columns after ${width}px, ${straight} at first`)
+        await sized(width, 2, straight / 2)
+        await sized(1903, straight - 1, straight + 1)
+        await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+        const { cols } = await page.evaluate(() => heard.sizes.at(-1))
+        assert.ok(Math.abs(cols - straight) <= 1, `${cols} columns after ${width}px, ${straight} at first`)
         const [text, bar, edge] = await frame.evaluate(() => [document.querySelector('.xterm-screen').getBoundingClientRect().right, document.querySelector('.xterm .scrollbar.vertical').getBoundingClientRect().left, innerWidth])
         assert.ok(text <= bar && bar < edge, `the text ends at ${text}, the scrollbar starts at ${bar}, in ${edge}`)
       }

@@ -184,9 +184,9 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .who h1 { font-size: 17px; line-height: 22px; letter-spacing: -0.01em; }
 .who span { font-size: 13px; line-height: 18px; white-space: nowrap; color: var(--ink-muted); }
 .state { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; margin-left: auto; }
-.left { font-size: 13px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink-2); }
-.left:empty { display: none; }
-.left.warn { font-weight: 600; color: var(--warn-ink); }
+.left, .refused { font-size: 13px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink-2); }
+.left:empty, .refused:empty { display: none; }
+.left.warn, .refused { font-weight: 600; color: var(--warn-ink); }
 .leave { font-size: 12px; line-height: 16px; color: var(--ink-muted); visibility: hidden; }
 .leave.on { visibility: visible; }
 .narrow { display: none; width: 100%; font-size: 12px; line-height: 16px; color: var(--ink-muted); }

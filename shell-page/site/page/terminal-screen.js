@@ -24,7 +24,7 @@ export const showTerminal = (t, { hello, session, user }) => {
   const heading = h('h1', {}, name)
   const left = h('span', { class: 'left' })
   const late = h('span', { class: 'late left warn' })
-  const refused = h('span', { class: 'left warn', 'aria-hidden': 'true' })
+  const refused = h('span', { class: 'refused', 'aria-hidden': 'true' })
   const leave = h('span', { class: 'leave', id: 'leave' }, words.leave)
   const end = h('button', { class: 'button small', type: 'button' }, words.end)
   const said = h('div', { class: 'notice' })
