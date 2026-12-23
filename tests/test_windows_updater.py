@@ -681,12 +681,23 @@ def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
         "if ($WithoutHelper) { function Initialize-MsiexecAppData { return $null } }"
         in body
     )
-    # Somebody else's folder (#506) starts parts 1 and 2 again, three times at
-    # most; a failure without it is a real one.
-    again = body.split("        } catch {\n            if (-not", 1)[1]
-    assert again.startswith(" (Test-Path -LiteralPath $folder)) { throw }\n")
-    stop = again.index("if ($try -eq 3) { throw ")
-    assert stop < again.index("Remove-Item -LiteralPath $folder -Recurse -Force")
-    assert body.index("for ($try = 1; ; $try++) {") < without
+    # Parts 1 and 2 (#506): a failure with the folder there starts them again,
+    # three tries in all; one without it is a real one.
+    tries = body.split("for ($try = 1; ; $try++) {\n")[1].split('updater-with"')[0]
+    at = -1
+    for step in (
+        '$tried = Join-Path $work ("try{0}" -f $try)\n',
+        'Invoke-UpdaterPreflight "updater-without" -WithoutHelper',
+        'Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper',
+        "Assert-That (-not (Test-Path -LiteralPath $folder))",
+        "            break\n        } catch {\n"
+        "            if (-not (Test-Path -LiteralPath $folder)) { throw }\n",
+        "if ($try -eq 3) { throw ",
+        "Invoke-Again $removeFolder\n",
+    ):
+        assert tries.count(step) == 1 and tries.index(step) > at, step
+        at = tries.index(step)
+    assert tries.count("break") == 1
+    assert body.count("Join-Path $tried $Name") == 2
     assert 'Rename-Item -LiteralPath $hidden -NewName "Microsoft"' in body
     assert body.index("Say $verdict") > body.index("} finally {")

@@ -52,14 +52,24 @@ if (-not $Out) {
 }
 
 $lines = New-Object System.Collections.ArrayList
+# Only the verdict may start a line with PASS or FAIL: a message's other lines
+# are indented.
 function Say([string]$Text) {
-    [void]$lines.Add($Text)
+    [void]$lines.Add(($Text -replace "\r?\n", "`r`n    "))
     [System.IO.File]::WriteAllLines($Out, [string[]]$lines)
 }
 function Assert-That($Value, [string]$What) {
     if (-not $Value) { throw $What }
     Say ("ok   {0}" -f $What)
 }
+# For five seconds: another process may hold or make the folder meanwhile.
+function Invoke-Again([scriptblock]$Action) {
+    for ($n = 1; ; $n++) {
+        try { & $Action; return } catch { if ($n -eq 10) { throw } }
+        Start-Sleep -Milliseconds 500
+    }
+}
+$removeFolder = { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
 # Who made the folder, as far as it tells. Never a failure of the run.
 function Show-Folder {
     try {
@@ -146,7 +156,8 @@ try {
             # 2. The pre-flights without the helper.
             $failure = Invoke-UpdaterPreflight "updater-without" -WithoutHelper
             Say ("  updater: {0}" -f $failure)
-            Assert-That ($failure -and $failure.Data["UpdaterResult"] -eq "failed" -and $failure.Data["UpdaterReason"] -eq "msiexec") ("without the helper, the updater's pre-flight fails as failed/msiexec ({0}/{1})" -f $failure.Data["UpdaterResult"], $failure.Data["UpdaterReason"])
+            Assert-That $failure "without the helper, the updater's pre-flight fails"
+            Assert-That ($failure.Data["UpdaterResult"] -eq "failed" -and $failure.Data["UpdaterReason"] -eq "msiexec") ("without the helper, it fails as failed/msiexec ({0}/{1})" -f $failure.Data["UpdaterResult"], $failure.Data["UpdaterReason"])
             $warnings = Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper
             $warnings | ForEach-Object { Say ("  bootstrap warning: {0}" -f $_) }
             Assert-That (@($warnings | Where-Object { $_ -like "Could not check the service account*exit 1603*" }).Count -eq 1) "without the helper, the bootstrap skips its account check (msiexec /a exit 1603)"
@@ -157,7 +168,7 @@ try {
             Say ("  try {0} failed with the folder there: {1}" -f $try, $_)
             Show-Folder
             if ($try -eq 3) { throw "the folder came back in each of 3 tries" }
-            Remove-Item -LiteralPath $folder -Recurse -Force
+            Invoke-Again $removeFolder
         }
     }
 
@@ -167,7 +178,7 @@ try {
     Assert-That (-not $failure) "with the helper, the updater's pre-flight passes"
     Assert-That (Test-Path -LiteralPath $folder -PathType Container) "with the helper, $folder is there"
     Show-Folder
-    Remove-Item -LiteralPath $folder -Recurse -Force
+    Invoke-Again $removeFolder
     $warnings = Invoke-BootstrapPreflight "bootstrap-with"
     $warnings | ForEach-Object { Say ("  bootstrap warning: {0}" -f $_) }
     Assert-That (@($warnings | Where-Object { $_ -like "Could not check the service account*" }).Count -eq 0) "with the helper, the bootstrap runs its account check"
@@ -180,8 +191,10 @@ try {
 } finally {
     try {
         if ($moved) {
-            if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
-            Rename-Item -LiteralPath $hidden -NewName "Microsoft"
+            Invoke-Again {
+                & $removeFolder
+                Rename-Item -LiteralPath $hidden -NewName "Microsoft"
+            }
         }
     } catch {
         $verdict = "FAIL could not put {0} back: {1}" -f $folder, $_
