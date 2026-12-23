@@ -17,7 +17,8 @@ token, and a bad file never falls back to a connection checked by less than
 what was asked for.
 
 Without API_URL the agent talks to fivenines.io, found through DNS and
-checked against the bundled certifi list alone, and none of the rest runs.
+checked against the bundled certifi list, plus API_CA_FILE should it be set:
+with neither, none of the rest runs.
 """
 
 import ipaddress
@@ -143,7 +144,8 @@ def parse_address(value):
         loopback = address.is_loopback
     if scheme == "http" and not loopback:
         _refuse(value, "asks for plain http, allowed for this machine only")
-    # A loopback address without a scheme has always meant plain http.
+    # Without a scheme, this machine means plain http: `localhost` always did,
+    # and no public authority certifies a loopback address.
     tls = scheme == "https" or not loopback
     port = 443 if tls else 80
     if port_text is not None:

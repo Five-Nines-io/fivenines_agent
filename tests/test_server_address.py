@@ -386,10 +386,8 @@ def test_without_api_url_the_trust_and_the_lookup_are_the_bundled_ones(
         assert _connect() is None
     lookup.assert_not_called()
     dns.assert_called_once_with("api.fivenines.io")
-    assert [c.args for c in dns.return_value.resolve.call_args_list] == [
-        ("A",),
-        ("AAAA",),
-    ]
+    # No timeout of ours: dnspython's own 5 s a family.
+    assert dns.return_value.resolve.call_args_list == [call("A"), call("AAAA")]
     import certifi
 
     ((kwargs, context),) = built
@@ -400,7 +398,7 @@ def test_without_api_url_the_trust_and_the_lookup_are_the_bundled_ones(
     assert not any("Corp Root" in str(c["subject"]) for c in context.get_ca_certs())
 
 
-def test_without_api_url_a_failed_connection_stays_at_debug(capsys):
+def test_without_api_url_a_failed_connection_stays_at_debug(monkeypatch, capsys):
     dns = MagicMock()
     dns.return_value.resolve.return_value = [MagicMock(address="192.0.2.1")]
     refused = MagicMock()
@@ -409,7 +407,29 @@ def test_without_api_url_a_failed_connection_stays_at_debug(capsys):
         "fivenines_agent.synchronizer.socket.socket", refused
     ):
         assert _connect() is None
-    assert "Failed to connect via" not in capsys.readouterr().out
+        assert "Failed to connect via" not in capsys.readouterr().out
+        monkeypatch.setenv("LOG_LEVEL", "debug")
+        assert _connect() is None
+    assert "Failed to connect via A: refused" in capsys.readouterr().out
+
+
+def test_without_api_url_the_request_names_the_bare_host():
+    """Port 443, and no port in the Host header, which a customer's server on
+    another port gets."""
+    dns = MagicMock()
+    dns.return_value.resolve.return_value = [MagicMock(address="192.0.2.1")]
+    with patch("fivenines_agent.synchronizer.DNSResolver", dns), patch(
+        "fivenines_agent.synchronizer.socket.socket"
+    ) as sockets, patch("fivenines_agent.synchronizer._get_ssl_context") as context:
+        conn = _connect()
+    sockets.return_value.connect.assert_called_once_with(("192.0.2.1", 443))
+    wrap = context.return_value.wrap_socket
+    wrap.assert_called_once_with(
+        sockets.return_value, server_hostname="api.fivenines.io"
+    )
+    conn.request("POST", "/collect", b"{}")
+    sent = b"".join(c.args[0] for c in wrap.return_value.sendall.call_args_list)
+    assert b"\r\nHost: api.fivenines.io\r\n" in sent
 
 
 # --- The lookup ---------------------------------------------------------------
@@ -627,7 +647,12 @@ def agent_class(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name, value", [("API_URL", "http://mon.corp"), ("API_CA_FILE", "/no/such.pem")]
+    "name, value",
+    [
+        ("API_URL", "http://mon.corp"),
+        ("API_URL", ""),
+        ("API_CA_FILE", "/no/such.pem"),
+    ],
 )
 def test_the_agent_does_not_start_on_a_bad_setting(
     monkeypatch, capsys, agent_class, name, value
