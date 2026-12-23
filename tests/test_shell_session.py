@@ -362,6 +362,24 @@ def test_the_recording_has_all_that_the_page_got_and_can_have_more(reason):
     assert recorded == shown + "h" * 32_768 and shown.endswith("g")
 
 
+def test_a_character_that_the_close_cuts_is_whole_in_the_recording():
+    both = Both().start()
+    both.acks = False
+    for _ in range(7):
+        both.session.output(1.0, b"x" * 32_767 + b"\xc3")
+        both.carry(1.0)
+    last = b"\xa9" + b"y" * 32_767  # waits for the window
+    both.session.output(1.0, last)
+    both.session.end(2.0, 7)
+    both.acks = True
+    both.carry(2.0)
+    got = bytes(both.page.shown)
+    verdict, text, _ = both.store.verdict()
+    assert (verdict, both.page.closed, len(got)) == ("whole", 7, 7 * 32_768)
+    assert got.decode("utf-8", "replace").endswith("x\ufffd")
+    assert outputs(text) == (got + last).decode("utf-8", "replace")
+
+
 @pytest.mark.parametrize(
     "socket, most", [("to_page", 262_144), ("to_store", 1_048_576)]
 )
@@ -462,6 +480,56 @@ def test_the_recording_is_almost_full_then_full(monkeypatch):
     verdict, text, _ = both.store.verdict()
     assert verdict == "whole" and marks(text) == ["near_limit"]
     assert outputs(text).encode() == both.page.shown
+
+
+WARNING = module.NEAR_LIMIT.decode()
+
+
+def warned_at(monkeypatch, reads):
+    """What the page showed, when the warning is due after the first read."""
+    monkeypatch.setattr(module, "SHOWN_WARN", len(reads[0]))
+    both = Both().start()
+    for at, data in enumerate(reads, 1):
+        both.session.output(at, data)
+        both.session.tick(at + 0.5)  # what else looks at the size
+        both.carry(at + 0.5)
+    both.session.end(100.0, 7)
+    both.carry(100.0)
+    verdict, text, _ = both.store.verdict()
+    shown = both.page.shown.decode("utf-8", "replace")
+    assert verdict == "whole" and outputs(text) == shown
+    assert len(marks(text)) == shown.count(WARNING)
+    return shown
+
+
+@pytest.mark.parametrize(
+    "character, cut",
+    [(c, cut) for c in "\u00e9\u20ac\U0001f600" for cut in range(1, len(c.encode()))],
+)
+def test_the_warning_waits_for_the_end_of_a_character(monkeypatch, character, cut):
+    data = character.encode()
+    first, rest = b"caf" + data[:cut], data[cut:]
+    whole = "caf" + character + WARNING
+    assert warned_at(monkeypatch, [first, rest]) == whole
+    assert warned_at(monkeypatch, [first, rest + b" ok"]) == whole + " ok"
+    one_by_one = [bytes([byte]) for byte in rest + b" ok"]
+    assert warned_at(monkeypatch, [first, *one_by_one]) == whole + " ok"
+    # The end never comes: the terminal is silent, then shows something else.
+    late = warned_at(monkeypatch, [first, b"plain"])
+    assert late == "caf\ufffdp" + WARNING + "lain"
+    # Or the session ends there: no warning.
+    assert warned_at(monkeypatch, [first]) == "caf\ufffd"
+
+
+@pytest.mark.parametrize("reads", [[b"\xc3" * 9], [b"\xc3"] * 9])
+def test_the_warning_waits_for_three_bytes_at_most(monkeypatch, reads):
+    shown = warned_at(monkeypatch, [b"\xc3", *reads])
+    assert shown == "\ufffd" * 4 + WARNING + "\ufffd" * 6
+
+
+def test_a_recording_that_is_full_while_the_warning_waits(monkeypatch):
+    monkeypatch.setattr(module, "SHOWN_MAX", 5)
+    assert warned_at(monkeypatch, [b"caf\xf0", b"\x9f\x98\x80"]) == "caf\ufffd"
 
 
 def test_the_sealed_file_has_a_limit_of_its_own(monkeypatch):

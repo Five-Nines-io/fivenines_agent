@@ -56,6 +56,7 @@ TYPING_MOST = TYPING_WAITS + 65_536
 # What was displayed, and the sealed file: the first of the two that is reached.
 SHOWN_WARN, SHOWN_MAX = 400_000_000, 500_000_000
 FILE_WARN, FILE_MAX = 1_500_000_000, 1_900_000_000
+CHARACTER_MAX = 4  # bytes, in UTF-8
 NEAR_LIMIT = (
     b"\r\n[fivenines] The recording of this session is almost full. "
     b"The session ends when it is.\r\n"
@@ -104,6 +105,8 @@ class Session:
         self._idle_held: float | None = None  # since when it stands still
         self._shown = 0
         self._warned = False
+        self._warning_is_due = False  # and waits for the end of a character
+        self._may_wait = CHARACTER_MAX - 1  # bytes of output
         self._ack_at = NEVER
         self._unacknowledged = 0
         self._closed_at = NEVER
@@ -205,7 +208,10 @@ class Session:
         if self._shown >= SHOWN_MAX or size >= FILE_MAX:
             self._close(now, RECORDING_FULL)
         elif not self._warned and (self._shown >= SHOWN_WARN or size >= FILE_WARN):
-            self._warned = True
+            if self._may_wait and self._text.is_inside_a_character:
+                self._warning_is_due = True
+                return
+            self._warned, self._warning_is_due = True, False
             self._text.mark(now, "near_limit")
             self._show(now, NEAR_LIMIT)
 
@@ -300,8 +306,14 @@ class Session:
         if self.reason is not None or self._text is None:
             return
         self._say_size(now)
-        self._show(now, data)
-        self._look_at_size(now)
+        while data and self.reason is None:
+            size = len(data)
+            if self._warning_is_due:  # one by one, to the end of the character
+                self._may_wait -= 1
+                size = 1
+            self._show(now, data[:size])
+            data = data[size:]
+            self._look_at_size(now)
 
     def _show(self, now: float, data: bytes) -> None:
         assert self._text is not None  # nosec B101  # for the type checker
