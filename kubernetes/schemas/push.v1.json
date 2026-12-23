@@ -69,7 +69,11 @@
       },
       "if": { "properties": { "status": { "const": "ok" } } },
       "then": { "properties": { "error": { "type": "null" } } },
-      "else": { "properties": { "error": { "type": "string" } } }
+      "else": {
+        "properties": { "error": { "type": "string" } },
+        "if": { "properties": { "status": { "const": "refused" } } },
+        "then": { "properties": { "error": { "const": "forbidden" } } }
+      }
     },
     "section": {
       "type": "object",
