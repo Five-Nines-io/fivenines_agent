@@ -47,7 +47,11 @@ globalThis.WebSocket = class extends EventTarget {
     machine.alive()
   }
 
-  close(code) { this.readyState = this.theirs.readyState = 3; setImmediate(() => this.theirs.emit('close', code)) }
+  // As a real one: what was sent before still arrives.
+  close(code) {
+    this.readyState = 3
+    setImmediate(() => { this.theirs.readyState = 3; this.theirs.emit('close', code) })
+  }
 }
 
 const later = (seconds) => { Date.now = () => day() + seconds * 1000 }
@@ -193,4 +197,14 @@ test('a session that ended while it was sealing says nothing after its end', asy
   await new Promise((done) => setTimeout(done, 50))
   SubtleCrypto.prototype.encrypt = encrypt
   assert.deepEqual(said, ['dropped', 'error'])
+})
+
+test("the page's last word is that it holds the machine's close, which the machine waits for", async () => {
+  const { said, until } = await begin()
+  // The output before it is not drawn yet: it is said held all the same.
+  machine.output('the end')
+  machine.close(1)
+  await until('exit')
+  await machine.until(() => machine.closed !== null)
+  assert.deepEqual([said, machine.closed, machine.unacknowledged, machine.fault], [['exit'], 1000, 0, null])
 })
