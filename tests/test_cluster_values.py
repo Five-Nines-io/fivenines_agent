@@ -331,6 +331,13 @@ def test_a_password_goes_however_the_text_says_it_again(text, left):
     assert message(text) == left
 
 
+@pytest.mark.parametrize("mark", ["?", "#"])
+def test_a_password_that_reads_as_a_query_hides_no_query(mark):
+    address = f"https://bob:{quote(mark)}sig@h.example/a{mark}sig=planted"
+    assert message(address) == "https://h.example/a[REDACTED]"
+    assert "planted" not in message(f'cannot get "{address} two" now')
+
+
 @pytest.mark.parametrize("mark", ["@", "&"])
 def test_a_password_goes_as_it_was_and_as_an_address_writes_it(mark):
     """Go keeps "&" as it is in an address, and not "/"."""
@@ -417,6 +424,8 @@ def test_what_is_quoted_after_a_label_goes_a_key_and_its_value(label, said):
         'credentials={"token":"a","userKey":"planted"} x',
         'credentials: {"user": "a", "key": "planted"} x',
         "secret=map[a:b key:planted] x",
+        'invalid credentials: "--password", "planted" x',
+        """token='login --password' 'planted two' x""",
     ],
 )
 def test_all_that_is_left_goes_when_nothing_tells_which_quote_opens(text):

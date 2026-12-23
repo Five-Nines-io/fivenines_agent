@@ -65,10 +65,11 @@ _MARK_RE = re.compile(r"""\\*["']""")
 _STRUCTURE_RE = re.compile(r"&?\w*[{\[]")
 _UNTIL_BLANK_RE = re.compile(r"\S*")
 # The quote that ends a value does not end it when this follows: a key has its
-# value there. Nor when this comes before it: it opens the value of that label.
+# value there. Nor when this comes before it: it opens the value of that label,
+# or the value of that flag is the next word ("--password", "value").
 _GOES_ON_RE = re.compile(r"\s*:\s*\\*\"|\w")
 _LABEL_LAST_RE = re.compile(
-    rf"{_LABELLED}(?:\s*[=:]\s*|\s+(?:-v\s+)?)\Z", re.IGNORECASE
+    rf"{_LABELLED}(?:\s*[=:]\s*|\s+(?:-v\s+)?)\Z|(?=-){_LABELLED}\Z", re.IGNORECASE
 )
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
@@ -309,12 +310,18 @@ def message(value):
         return _REDACTED
     whole, names = named
     if whole:
-        value = whole.sub(_REDACTED, value)
+        value = whole.sub(_without_name, value)
     value = _QUOTED_RE.sub(_quoted, value)
     value = _WORD_RE.sub(lambda word: _bare(word[0]), value)
     if names:
         value = names.sub(_REDACTED, value)
     return clean(_redact(value), MESSAGE_MAX)
+
+
+def _without_name(match):
+    """What begins a query stays: without it, what follows would read as a part
+    of the address."""
+    return _REDACTED + "".join(re.findall(r"[?#]", match[0]))
 
 
 def _without_repeated(match):
