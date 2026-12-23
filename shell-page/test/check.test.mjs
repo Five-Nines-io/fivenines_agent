@@ -20,7 +20,7 @@ before(async () => {
 })
 after(() => { server.closeAllConnections(); server.close() })
 
-const faultsWhen = (changed, plain, more) => { change = changed; return check(site, plain, more) }
+const faultsWhen = (changed, plain, gone) => { change = changed; return check(site, plain, gone) }
 
 test('a host that serves this folder has no fault, whatever it says of itself', async () => {
   assert.deepEqual(await faultsWhen((path, { headers }) => Object.assign(headers, { server: 'x', 'cf-ray': '1', etag: '"1"' })), [])
@@ -51,6 +51,7 @@ test('it finds a file taken away that is still served, when it is named', async 
   assert.deepEqual(await faultsWhen(old), [])
   assert.match((await faultsWhen(old, null, ['/page/old.js']))[0], /^\/page\/old\.js {2}status: 200, not 404$/)
   assert.deepEqual(await faultsWhen(() => {}, null, ['/page/old.js']), [])
+  assert.deepEqual(await faultsWhen(() => {}, null, ['/page/main.js']), ['/page/main.js  is still in this folder'])
 })
 
 test('it finds a site that answers without TLS, and one that does not answer', async () => {

@@ -106,8 +106,9 @@ def test_it_publishes_what_was_tested_and_runs_no_install_script():
     assert len(installs) == 3
     for install in installs:
         assert "npm ci --ignore-scripts" in install
-    steps = _steps(_jobs()["publish"])
-    assert "git ls-remote" in steps[-2]
+    uses = re.findall(r"(?m)^    uses: (.*)$", _jobs()["test"])
+    assert uses == ["./.github/workflows/shell-page.yml"]
+    assert "git ls-remote" in _steps(_jobs()["publish"])[-2]
 
 
 @_RUNS_BASH

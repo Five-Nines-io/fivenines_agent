@@ -38,7 +38,7 @@ const faultsOf = (expected, answer) => {
 }
 
 // The faults, one line each. `plain`, when there is one, is the same site without TLS.
-export const check = async (site, plain, more = []) => {
+export const check = async (site, plain, gone = []) => {
   const faults = []
   const about = async (name, look) => {
     try {
@@ -47,7 +47,8 @@ export const check = async (site, plain, more = []) => {
       faults.push(`${name}  no answer: ${error.cause?.code ?? error.name}`)
     }
   }
-  for (const path of [...addresses(), ...more]) await about(path, async () => faultsOf(answerTo(path), await ask(site + path)))
+  for (const path of gone.filter((path) => answerTo(path).status !== 404)) faults.push(`${path}  is still in this folder`)
+  for (const path of [...addresses(), ...gone]) await about(path, async () => faultsOf(answerTo(path), await ask(site + path)))
   if (plain) {
     await about(plain, async () => {
       const { status, headers } = await ask(`${plain}/`)
