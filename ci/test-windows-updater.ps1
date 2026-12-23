@@ -1773,8 +1773,8 @@ Check "a rollback reinstalls under the journal's account, whatever the service r
     # After the rollback the service is on yet another account: not started, the transaction closed.
     Reset-Machine
     $script:Verdicts["1.2.6"] = "answer"
-    $started = New-Object System.Collections.ArrayList
-    function Wait-AgentService { [void]$started.Add(1); return $true }
+    $serviceWaits = New-Object System.Collections.ArrayList
+    function Wait-AgentService { [void]$serviceWaits.Add(1); return $true }
     function Invoke-AgentInstall {
         param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
 
@@ -1786,7 +1786,7 @@ Check "a rollback reinstalls under the journal's account, whatever the service r
     Request-Version "1.2.6"
     $script:AgentSid = $saved
     Assert-Equal ($script:Installs -join ",") "1.2.6,1.2.3<" "installs"
-    Assert-Equal $started.Count 1 "the service was started on another account after the rollback"
+    Assert-Equal $serviceWaits.Count 1 "the service was started on another account after the rollback"
     Assert-Last "1.2.6" "rolled_back" "api_error"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
