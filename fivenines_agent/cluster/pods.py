@@ -71,7 +71,10 @@ def claims(item):
     """The names of the claims a running pod mounts, and its node."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     node = values.string(spec.get("nodeName"))
-    if node is None or status.get("phase") in ("Succeeded", "Failed"):
+    phase = status.get("phase")
+    if node is None or phase in ("Succeeded", "Failed"):
+        return []
+    if phase == "Pending" and not _has_volumes(status):
         return []
     pod = obj(item.get("metadata")).get("name")
     found = []
@@ -84,6 +87,19 @@ def claims(item):
         if name is not None:
             found.append((name, node))
     return found
+
+
+def _has_volumes(status):
+    """Whether a pod that is Pending has its volumes: the kubelet mounts them
+    all before it does anything for a container, its image included."""
+    for container in _statuses(status):
+        state = obj(container.get("state"))
+        reason = obj(state.get("waiting")).get("reason")
+        if state.get("running") or state.get("terminated"):
+            return True
+        if reason not in (None, "ContainerCreating", "PodInitializing"):
+            return True
+    return False
 
 
 def pod(item, now, loops):

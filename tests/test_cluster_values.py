@@ -1,5 +1,7 @@
 """How Kubernetes' values and texts become the contract's."""
 
+import time
+
 import pytest
 
 from fivenines_agent.cluster import texts, values
@@ -167,7 +169,8 @@ def test_only_objects_come_out_of_a_list():
         ("https://a:pla/nted@example.com/x", "https://[REDACTED]"),
         ("https://a:pla?nted@example.com/x", "https://[REDACTED]"),
         ("https://planted:x", "https://[REDACTED]"),
-        ("planted@https://x@example.com", "https://[REDACTED]"),
+        ("planted@https://x@example.com", "[REDACTED]"),
+        ("image:https://a:planted@example.com/x", "[REDACTED]"),
         ('image "a:planted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
         ("token=planted-value-7f3a end", "token=[REDACTED] end"),
         # Without a scheme, or with a quote or another URL in the query.
@@ -183,6 +186,38 @@ def test_only_objects_come_out_of_a_list():
         ('image "reg/x?sig=pla nted" bad', 'image "reg/x" bad'),
         ('image "a:pla nted@reg/x:1', 'image "[REDACTED]@reg/x:1'),
         ('said "no such host" twice', 'said "no such host" twice'),
+        # Said again without the rest of the address.
+        (
+            'Failed to apply default image tag "app:v1?sig=planted": bad',
+            'Failed to apply default image tag "app:v1": bad',
+        ),
+        (
+            "couldn't parse: repository name (app?a=b planted) must be lowercase",
+            "couldn't parse: repository name ([REDACTED]) must be lowercase",
+        ),
+        (
+            'image "a:b/Planted:x@reg/x": repository name (Planted) must be canonical',
+            'image "[REDACTED]@reg/x": repository name ([REDACTED]) must be canonical',
+        ),
+        (
+            'parse "https://bob:planted#x@h.example": invalid port ":planted" after',
+            'parse "https://[REDACTED]": invalid port "[REDACTED]" after',
+        ),
+        (
+            r"parse \"https://bob:x%zz@h\": invalid URL escape \"%zz\"",
+            r"parse \"[REDACTED]@h\": invalid URL escape \"[REDACTED]\"",
+        ),
+        (
+            'Get "https://planted:1234#x@h.example/v2/": dial tcp: lookup planted: no',
+            'Get "https://[REDACTED]": dial tcp: lookup [REDACTED]: no',
+        ),
+        (
+            'format of disk "/dev/b" failed: options:("rw,user=a%planted") '
+            "errcode:(exit status 1) output:(mke2fs)",
+            'format of disk "/dev/b" failed: options:([REDACTED]) '
+            "errcode:(exit status 1) output:(mke2fs)",
+        ),
+        ('failed: options:("rw,planted', "failed: options:([REDACTED])"),
         ("a\nb", "a b"),
         ("a" * 64 + " " + "y z " * 100, ("[REDACTED_BLOB] " + "y z " * 100)[:300]),
         ("", None),
@@ -198,6 +233,20 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
     assert len(text) > texts._READ_MAX
     assert message(text) == text[:300].strip()
     assert message("p" * 3000) is None
+    # Nor what stands before a cut inside quotes: its "@" went with the rest.
+    text = 'pull "a:planted ' + "x " * 1000 + '@reg.example/x"'
+    assert message(text) == "pull"
+
+
+def test_a_long_text_takes_no_time():
+    begun = time.monotonic()
+    for piece in ("/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'):
+        text = piece * (1_000_000 // len(piece))
+        message(text)
+        assert image_name(text) == "[REDACTED]"
+        message(text[:1999])
+        image_name(text[:1999])
+    assert time.monotonic() - begun < 10
 
 
 MOUNT = 'MountVolume.SetUp failed for volume "media" : '
@@ -248,8 +297,14 @@ def test_a_failed_mount_loses_its_command(text, left):
         # A quote inside the value, and a value inside quotes.
         (r'password="a\"b planted" x', "password=[REDACTED] x"),
         (r"failed: \"password=\"a planted\"\" x", r'failed: \"password=[REDACTED]" x'),
-        ('options:("user=a,pass=b planted") x', 'options:("user=a,pass=[REDACTED]") x'),
-        ('options:("pass=b planted', 'options:("pass=[REDACTED]'),
+        ('run ("user=a,pass=b planted") x', 'run ("user=a,pass=[REDACTED]") x'),
+        ('run ("pass=b planted', 'run ("pass=[REDACTED]'),
+        (r'run ("a,pass=b\"planted") x', 'run ("a,pass=[REDACTED]") x'),
+        (r'run ("a,pass=\"planted") x', 'run ("a,pass=[REDACTED]") x'),
+        ("run ('user=a,pass=b planted') x", "run ('user=a,pass=[REDACTED]') x"),
+        (r"\"a,pass=b planted\" x", r"\"a,pass=[REDACTED]\" x"),
+        ("couldn't use pass=planted now", "couldn't use pass=[REDACTED] now"),
+        ('"a" and pass=planted "b"', '"a" and pass=[REDACTED] "b"'),
     ],
 )
 def test_what_is_assigned_to_a_password_goes(text, left):
@@ -309,6 +364,12 @@ def test_any_other_config_text_stays(text):
         # A commit's id is no token; any other long run may be one.
         (f"reg.example/x:main-{COMMIT}",) * 2,
         ("reg.example/x:" + "aB3" * 20, "reg.example/x:[REDACTED_BLOB]"),
+        (f"reg.example/{COMMIT}:1", "reg.[REDACTED_BLOB]:1"),
+        (f"reg.example:5000/{COMMIT}/x:1", "reg.example:[REDACTED_BLOB]:1"),
+        (f"{COMMIT}/x:{COMMIT}", "[REDACTED_BLOB]:[REDACTED_BLOB]"),
+        # A password can hold what ends a scheme.
+        ("shop:planted://x@reg.example/x", "[REDACTED]"),
+        ("app?sig=planted", "app"),
         ("a/" * 200, "[REDACTED_BLOB]"),
         ("", None),
         (None, None),

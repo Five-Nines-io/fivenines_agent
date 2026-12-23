@@ -273,6 +273,53 @@ def test_an_empty_list_has_no_object(kubernetes):
         assert list(reader.objects(PODS)) == []
 
 
+def test_a_page_past_the_cap_is_asked_for_with_fewer_objects(kubernetes, monkeypatch):
+    monkeypatch.setattr(api, "PAGE_LIMIT", 8)
+    monkeypatch.setattr(api, "BODY_MAX", 300)
+    sizes = [1, 1, 200, 200, 1, 1, 1, 1, 1, 1, 1, 1]
+    kubernetes.lists["pods"] = [{"n": n, "x": "x" * s} for n, s in enumerate(sizes)]
+    with client(kubernetes.server) as reader:
+        found = [item["n"] for item in reader.objects(PODS)]
+    assert found == list(range(12))
+    asked = [(q.get("continue"), q["limit"]) for q in kubernetes.asked("pods")]
+    # Down to what fits, at the same place, then up again.
+    assert asked == [
+        (None, "8"),
+        (None, "4"),
+        (None, "2"),
+        ("2", "3"),
+        ("2", "1"),
+        ("3", "2"),
+        ("5", "3"),
+        ("8", "4"),
+    ]
+
+
+def test_the_cap_fits_the_memory_of_the_pod():
+    """256 MB, for an answer that weighs up to 16 times its text once parsed."""
+    assert api.BODY_MAX * 16 <= 64 * 1024 * 1024
+
+
+def test_one_object_past_the_cap(kubernetes, monkeypatch):
+    monkeypatch.setattr(api, "BODY_MAX", 300)
+    kubernetes.lists["pods"] = [{"x": "x" * 400}]
+    with client(kubernetes.server) as reader:
+        with pytest.raises(ReadError) as raised:
+            list(reader.objects(PODS))
+    assert (raised.value.error, raised.value.cause) == ("bad_json", "too large")
+    assert kubernetes.asked("pods")[-1]["limit"] == "1"
+
+
+def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):
+    def start(_thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", start)
+        found = failure(kubernetes.server)
+    assert found[:2] == ("unreachable", "no thread")
+
+
 class Watched(dict):
     """A dict that a WeakSet can hold."""
 
@@ -318,6 +365,8 @@ def test_the_budget_ends_between_two_objects(kubernetes):
         {"items": [1]},
         {"items": [{}], "metadata": {"continue": False}},
         {"items": [{}], "metadata": {"continue": 0}},
+        {"items": [{}], "metadata": ["x"]},
+        {"items": [{}]},
     ],
     ids=repr,
 )

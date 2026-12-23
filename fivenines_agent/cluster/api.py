@@ -25,7 +25,6 @@ import urllib3
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
-from fivenines_agent.cluster.values import obj
 from fivenines_agent.http_body import BodyOverBudget, read_capped_body
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -37,8 +36,10 @@ PAGE_LIMIT = 250
 JSON = "application/json"
 METADATA_ONLY = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 
-# One answer, inflated. 250 objects are 1 to 4 MB in an ordinary cluster.
-BODY_MAX = 16 * 1024 * 1024
+# One answer, inflated: 250 objects are 1 to 4 MB in an ordinary cluster. Many
+# tiny values weigh some 16 times their text once parsed, and the pod that runs
+# this has 256 MB: a heavier page is asked for again with fewer objects.
+BODY_MAX = 4 * 1024 * 1024
 TOKEN_MAX = 64 * 1024
 
 CONNECT_TIMEOUT = 5
@@ -64,6 +65,11 @@ class ReadError(Exception):
         super().__init__(f"{error} ({cause})")
         self.error = error
         self.cause = cause
+
+
+class _TooLarge(ReadError):
+    def __init__(self):
+        super().__init__("bad_json", "too large")
 
 
 def _error_of(exception):
@@ -180,6 +186,9 @@ class ApiClient:
             error = ReadError("deadline", "cut")
         except ReadError as e:
             error = e
+        except RuntimeError:
+            # The pod may not start another thread.
+            error = ReadError("unreachable", "no thread")
         if error.error == "forbidden" and not self._answered:
             self._refused = True
         self._first_error = self._first_error or error.error
@@ -190,7 +199,15 @@ class ApiClient:
         once the one before it is used up and forgotten."""
         params = {**(params or {}), "limit": PAGE_LIMIT}
         while True:
-            page = self.get(path, params, accept)
+            try:
+                page = self.get(path, params, accept)
+            except _TooLarge:
+                if params["limit"] == 1:
+                    raise
+                # The same place in the list, fewer objects.
+                params["limit"] //= 2
+                continue
+            params["limit"] = min(PAGE_LIMIT, params["limit"] * 5 // 4 + 1)
             # Go writes an empty list as null.
             items = page.get("items") if "items" in page else False
             items = [] if items is None else items
@@ -198,7 +215,8 @@ class ApiClient:
                 isinstance(item, dict) for item in items
             ):
                 raise ReadError("bad_json", "not a list")
-            following = obj(page.get("metadata")).get("continue")
+            about = page.get("metadata")
+            following = about.get("continue") if isinstance(about, dict) else False
             if not isinstance(following, (str, type(None))):
                 # Not to be taken for the end of the list.
                 raise ReadError("bad_json", "not a list")
@@ -234,7 +252,7 @@ class ApiClient:
         except BodyOverBudget:
             if self.left() <= 0:
                 raise ReadError("deadline", "cut") from None
-            raise ReadError("bad_json", "too large") from None
+            raise _TooLarge() from None
         except requests.exceptions.RequestException as e:
             raise ReadError(_error_of(e), type(e).__name__) from None
         except (ValueError, RecursionError) as e:

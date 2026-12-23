@@ -227,6 +227,31 @@ def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
     }
 
 
+def test_an_owner_is_in_the_namespace_of_what_it_owns(kubernetes):
+    owned = k.owned_by("ReplicaSet", "checkout-9")
+    run = k.owned_by("CronJob", "nightly", "batch/v1")
+    kubernetes.lists.update(
+        replicasets=[k.replicaset("checkout-9", "checkout")],
+        cronjobs=[k.cronjob()],
+        pods=[
+            k.pod(metadata={"ownerReferences": owned}),
+            k.pod("other", metadata={"ownerReferences": owned, "namespace": "z"}),
+        ],
+        jobs=[
+            k.finished_job(
+                "other",
+                ago(1),
+                failed=True,
+                metadata={"ownerReferences": run, "namespace": "z"},
+            )
+        ],
+    )
+    found = read(kubernetes)
+    owners = {row["name"]: row["owner"]["name"] for row in found["pods"]["items"]}
+    assert owners == {"checkout-1": "checkout", "other": None}
+    assert found["cronjobs"]["items"][0]["last_run"] is None
+
+
 def test_a_job_whose_cronjob_cannot_be_told_is_listed(kubernetes):
     (owner,) = k.owned_by("CronJob", "nightly", "batch/v1")
     owner["uid"] = "nightly"
@@ -568,6 +593,37 @@ def test_a_loop_seen_while_its_container_runs_is_the_same(kubernetes):
         problem = read(kubernetes, reader)["pods"]["items"][0]["problem"]
         found.append(problem and problem["since"])
     assert found == [ago(30), None, ago(30), None, ago(1)]
+
+
+def test_a_list_read_again_keeps_no_loop_of_the_first_time(kubernetes, monkeypatch):
+    clock = [NOW]
+    monkeypatch.setattr(reading, "_now", lambda: clock[0])
+
+    def crashed(at, ready):
+        state = None if ready else k.waiting("CrashLoopBackOff")
+        last = k.status_of(ready=ready, restarts=9, state=state, last=k.ended(at))
+        conditions = [k.condition("Ready")] if ready else k.unready(at)
+        return k.pod(status={"conditions": conditions, "containerStatuses": [last]})
+
+    def since(*listed):
+        kubernetes.lists["pods"] = list(listed)
+        problem = read(kubernetes, reader)["pods"]["items"][0]["problem"]
+        return problem and problem["since"]
+
+    def expired(handler):
+        clock[0] += 5
+        handler.send_response(410)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    reader = reader_of(kubernetes)
+    assert since(crashed(ago(30), False)) == ago(30)
+    # Within ten minutes of the last crash, then no longer.
+    healthy = crashed(ago(seconds=598), True)
+    page = {"metadata": {"continue": "1"}, "items": [healthy]}
+    kubernetes.fail("pods", (200, page), expired, forever=False)
+    assert since(healthy) is None
+    assert since(crashed(ago(1), False)) == ago(1)
 
 
 # Warnings

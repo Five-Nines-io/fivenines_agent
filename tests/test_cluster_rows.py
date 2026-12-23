@@ -271,6 +271,25 @@ def test_a_statefulset_without_a_version_on_its_way_is_rolled_out():
 
 
 @pytest.mark.parametrize(
+    "strategy, ready, rollout",
+    [
+        ({}, 2, "progressing"),
+        ({}, 3, "complete"),
+        # Kubernetes never makes these two revisions one.
+        ({"type": "OnDelete"}, 2, "complete"),
+        ({"rollingUpdate": {"partition": 1}}, 2, "complete"),
+    ],
+)
+def test_a_statefulset_whose_last_copy_does_not_start(strategy, ready, rollout):
+    revisions = {"updateRevision": "b", "currentRevision": "a"}
+    item = k.statefulset(
+        spec={"updateStrategy": strategy},
+        status={"updatedReplicas": 3, "readyReplicas": ready, **revisions},
+    )
+    assert made("statefulset", item)["rollout"] == rollout
+
+
+@pytest.mark.parametrize(
     "strategy, updated, rollout",
     [
         ("RollingUpdate", 3, "complete"),
@@ -326,7 +345,7 @@ def test_the_states_of_a_job():
 def test_cronjob():
     run = rows.last_run(rows.job(k.finished_job("nightly-1", ago(1), failed=True)))
     item = k.cronjob(spec={"timeZone": "Europe/Paris"}, status={"active": [{}, {}]})
-    row = checked("cronjob", rows.cronjob(item, {uid("shop/nightly"): run}))
+    row = checked("cronjob", rows.cronjob(item, {("shop", uid("shop/nightly")): run}))
     assert row == {
         "uid": uid("shop/nightly"),
         "namespace": "shop",
