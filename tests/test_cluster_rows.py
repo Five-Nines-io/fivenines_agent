@@ -352,7 +352,7 @@ def test_cronjob():
 
 
 def test_volume():
-    mounts = {("shop", "data-postgres-0"): "shop-3"}
+    mounts = {("shop", "data-postgres-0"): ("shop-3", "shop-1")}
     assert checked("volume", rows.volume(k.claim(), mounts)) == {
         "uid": uid("shop/data-postgres-0"),
         "namespace": "shop",

@@ -110,6 +110,8 @@ def one_of_each(kubernetes):
         volumes=[k.claim()],
         warnings=[k.event("BackOff", PLANTED)],
     )
+    # One server is the kubelet of both nodes: it does not say which it is.
+    kubernetes.summary = {"node": {"startTime": ago()}}
 
 
 def test_a_whole_read(kubernetes, lines):

@@ -192,7 +192,7 @@ class _Pass:
         self._sections = {}
         # {name of a node: (address, port) of its kubelet}
         self._kubelets = {}
-        # {(namespace, claim): node}; None while the pods are not read.
+        # {(namespace, claim): {node: True}}; None while the pods are not read.
         self._mounts = None
         # The ReplicaSets and Jobs that own a listed pod, and what owns them:
         # {uid: a pod's owner}
@@ -303,7 +303,7 @@ class _Pass:
                 usage.fill_pod(row, read, metrics)
             seen = usage.claims_seen(read)
             for row in self._sections["volumes"]["items"] or ():
-                usage.fill_volume(row, read, seen)
+                usage.fill_volume(row, read, seen, self._mounts)
         except Exception as e:
             # It costs the figures, not the push.
             self._reader.note("the usage", defect(e))
@@ -319,17 +319,22 @@ class _Pass:
             reader.first_kubelet,
             time.monotonic() + self._api.left() - usage.METRICS_TIME,
         )
-        reader.note("the kubelets", *usage.describe(unread) if unread else ())
+        if self._kubelets:
+            reader.note("the kubelets", *usage.describe(unread) if unread else ())
         return read, unread
 
     def _ask_metrics(self):
-        try:
-            metrics = usage.ask_metrics(self._api)
-        except ReadError as e:
-            self._reader.note("metrics.k8s.io", e)
-            return usage.NOTHING
-        self._reader.note("metrics.k8s.io")
-        return metrics
+        """One of the two lists may be there without the other."""
+        found = []
+        for what, ask in (("nodes", usage.node_metrics), ("pods", usage.pod_metrics)):
+            failure = None
+            try:
+                found.append(ask(self._api))
+            except ReadError as e:
+                failure = e
+                found.append({})
+            self._reader.note(f"the {what} of metrics.k8s.io", failure)
+        return usage.Metrics(*found)
 
     def _nodes(self, items, kept):
         self._kubelets.clear()
@@ -354,7 +359,7 @@ class _Pass:
                     self._between[row["uid"]] = since
             namespace = values.string(obj(item.get("metadata")).get("namespace"))
             for claim, node in pods.claims(item):
-                mounts.setdefault((namespace, claim), node)
+                mounts.setdefault((namespace, claim), {})[node] = True
         self._mounts = mounts
 
     def _finish_pods(self):
@@ -451,8 +456,9 @@ def read(deadline):
         if not verify:
             log(
                 f"kubernetes: {SKIP_VERIFY} is on: the certificate of a kubelet is"
-                " not checked, and the agent's token, which only reads, is sent to"
-                " whatever answers at a node's address",
+                " not checked, and the agent's token is sent to whatever answers at"
+                " a node's address: with it, one reads what the agent reads and,"
+                " in its namespace, reads and changes the Secret it keeps",
                 "warn",
             )
         _reader = Reader(server, os.environ.get("NODE_NAME"), verify)

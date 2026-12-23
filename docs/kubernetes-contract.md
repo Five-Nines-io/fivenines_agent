@@ -225,8 +225,8 @@ figures are null. `error`, a word of 3.2, says why the kubelet was not used; nul
 
 The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
 and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
-`KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token, which may only read what section 6 lists, then goes to whatever answers
-at a node's address.
+`KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token then goes to whatever answers at a node's address. With it, one can read
+all that section 6 lists, and read or change the Secret that keeps the cluster's secret.
 
 ### 4.2 `deployments`, `statefulsets`, `daemonsets`
 

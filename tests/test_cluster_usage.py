@@ -11,7 +11,7 @@ import pytest
 
 from fivenines_agent.cluster import kubelet, reading, usage
 from fivenines_agent.cluster.api import ApiServer, ReadError
-from fivenines_agent.cluster.kubelet import KubeletClient, Volume
+from fivenines_agent.cluster.kubelet import KubeletClient, KubeletError, Volume
 from fivenines_agent.cluster.reading import PATHS
 from tests import kubernetes_objects as k
 from tests.kubernetes_api import TOKEN, KubernetesApi, certificates, uid
@@ -25,19 +25,24 @@ from tests.test_cluster_reading import (  # noqa: F401 (fixtures)
 )
 
 GIB = 2**30
+CERTIFICATE_END = "2099-09-14T08:12:29Z"
 ROOT = pathlib.Path(__file__).parent.parent
 
 
 def ask(server, port, verify=True, budget=5, address="127.0.0.1"):
     client = KubeletClient(server, verify)
-    return client.summary(address, port, time.monotonic() + budget)
+    return client.summary("shop-1", address, port, time.monotonic() + budget)
 
 
-def failure(*args, **kwargs):
+def failed(*args, **kwargs):
     with pytest.raises(ReadError) as raised:
         ask(*args, **kwargs)
     assert TOKEN not in str(raised.value)
-    return raised.value.error
+    return raised.value
+
+
+def failure(*args, **kwargs):
+    return failed(*args, **kwargs).error
 
 
 # One kubelet
@@ -64,7 +69,7 @@ def test_a_verified_kubelet(kubernetes):  # noqa: F811
     # The containers' sum, as kubectl top shows it, not the pod's own figure.
     assert found.pods == {uid("shop/postgres-0"): (150, GIB + 7)}
     assert found.volumes == {("shop", "data-postgres-0"): Volume(GIB, 21 * GIB, False)}
-    assert found.certificate_end == "2099-09-14T08:12:29Z"
+    assert found.certificate_end == CERTIFICATE_END
     ((method, path, query, headers),) = kubernetes.requests
     assert (method, path, query) == ("GET", "/stats/summary", {})
     assert headers["Authorization"] == f"Bearer {TOKEN}"
@@ -121,10 +126,10 @@ def test_a_ca_that_cannot_be_read(directory, tmp_path):  # noqa: F811
         (tmp_path / "empty").write_text("")
         server = ApiServer("https://h", str(directory / "token"), str(tmp_path / ca))
         assert failure(server, 1) == "tls_error"
-        found, failed, _next = usage.ask_kubelets(
+        found, unread, _next = usage.ask_kubelets(
             server, True, {"a": ("127.0.0.1", 1)}, "", time.monotonic() + 5
         )
-        assert (found, failed["a"].error) == ({}, "tls_error")
+        assert (found, unread["a"].error) == ({}, "tls_error")
 
 
 @pytest.mark.parametrize(
@@ -144,18 +149,97 @@ def test_a_ca_that_cannot_be_read(directory, tmp_path):  # noqa: F811
 )
 def test_an_answer_that_is_no_summary(kubernetes, answer, error):  # noqa: F811
     kubernetes.fail(kubelet.PATH, answer)
-    assert failure(kubernetes.server, kubernetes.port) == error
+    raised = failed(kubernetes.server, kubernetes.port)
+    # The certificate was verified, whatever came after.
+    assert (raised.error, raised.certificate_end) == (error, CERTIFICATE_END)
     assert len(kubernetes.requests) == 1
 
 
-def test_an_answer_too_large(kubernetes, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(kubelet, "BODY_MAX", 10)
-    assert failure(kubernetes.server, kubernetes.port) == "bad_json"
+def pour(send, start, piece):
+    """Send without end, for as long as somebody listens."""
+    until = time.monotonic() + 5
+    try:
+        send(start)
+        while time.monotonic() < until:
+            send(piece)
+    except OSError:
+        pass
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n",
+        # http.client reads that size as "to the end".
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n",
+    ],
+    ids=["endless", "a length", "a chunk of -1"],
+)
+def test_no_more_is_taken_than_an_answer_can_be(kubernetes, start):  # noqa: F811
+    kubernetes.fail(
+        kubelet.PATH, lambda handler: pour(handler.wfile.write, start, b"x" * 65536)
+    )
+    assert str(failed(kubernetes.server, kubernetes.port)) == "bad_json (too large)"
+
+
+def test_a_handshake_that_never_ends(kubernetes):  # noqa: F811
+    """Records of empty messages, which OpenSSL drops without a word."""
+    record = b"\x16\x03\x03\x40\x00" + b"\0" * 16384
+    port = listening(lambda connection: pour(connection.sendall, b"", record * 16))
+    assert str(failed(kubernetes.server, port)) == "bad_json (too large)"
+
+
+def test_a_failure_does_not_keep_the_answer(kubernetes):  # noqa: F811
+    kubernetes.fail(kubelet.PATH, (200, {"pods": ["x" * 1000]}))
+    _found, unread, _next = usage.ask_kubelets(
+        kubernetes.server,
+        True,
+        {"shop-1": ("127.0.0.1", kubernetes.port)},
+        "",
+        time.monotonic() + 5,
+    )
+    error = unread["shop-1"]
+    assert str(error) == "bad_json (not a summary)"
+    assert (error.__traceback__, error.__context__) == (None, None)
+
+
+def test_the_kubelet_of_another_node(kubernetes):  # noqa: F811
+    """An address given to a new machine while the old node is still listed."""
+    kubernetes.summary = k.summary()
+    kubernetes.summary["node"]["nodeName"] = "shop-2"
+    raised = failed(kubernetes.server, kubernetes.port)
+    # Nor is that certificate the one of the node asked for.
+    assert (raised.error, raised.certificate_end) == ("unreachable", None)
+    del kubernetes.summary["node"]["nodeName"]
+    assert ask(kubernetes.server, kubernetes.port).usage["cpu_millis"] == 412
+
+
+def test_nobody_waits_for_another_answer_past_its_time(kubernetes):  # noqa: F811
+    client = KubeletClient(kubernetes.server)
+    start = time.monotonic()
+    with client._parsing, pytest.raises(KubeletError) as raised:
+        client.summary("shop-1", "127.0.0.1", kubernetes.port, start + 0.5)
+    assert raised.value.error == "timeout"
+    assert time.monotonic() - start < 1.5
 
 
 def test_a_kubelet_that_hangs_up(kubernetes):  # noqa: F811
     kubernetes.fail(kubelet.PATH, lambda handler: handler.wfile.write(b"nonsense\n"))
     assert failure(kubernetes.server, kubernetes.port) == "unreachable"
+
+
+@pytest.mark.parametrize("politely", [True, False])
+def test_an_answer_cut_short(kubernetes, politely):  # noqa: F811
+    """With TLS' own goodbye, or the connection lost."""
+
+    def answer(handler):
+        handler.wfile.write(head(999) + b'\r\n{"node"')
+        if politely:
+            handler.connection.unwrap()
+
+    kubernetes.fail(kubelet.PATH, answer)
+    assert failure(kubernetes.server, kubernetes.port) == "bad_json"
 
 
 def listening(serve):
@@ -214,10 +298,11 @@ def test_a_slow_kubelet_never_holds_a_call_past_its_time(
 
 
 def test_a_handshake_never_holds_a_call_past_its_time(kubernetes):  # noqa: F811
-    for start in ([], [b"\x16\x03\x03\x40\x00", b"\x02"]):
-        port = listening(lambda c, start=start: trickle(c.sendall, *start))
-        if not start:
-            port = listening(lambda c: time.sleep(3))
+    for serve in (
+        lambda c: time.sleep(3),
+        lambda c: trickle(c.sendall, b"\x16\x03\x03\x40\x00", b"\x02"),
+    ):
+        port = listening(serve)
         began = time.monotonic()
         assert failure(kubernetes.server, port, budget=0.5) == "timeout"
         assert time.monotonic() - began < 1.5
@@ -232,7 +317,7 @@ def test_no_call_begins_past_its_time(kubernetes):  # noqa: F811
 
 
 def reduced(*found, **node):
-    return kubelet._reduced(k.summary(*found, **node), None)
+    return kubelet._reduced(k.summary(*found, **node), "shop-1", None)
 
 
 def test_a_figure_left_out_is_unknown_and_never_0():
@@ -294,7 +379,7 @@ def scripted(monkeypatch, directory):  # noqa: F811
         monkeypatch.setattr(
             KubeletClient,
             "summary",
-            lambda _self, _address, port, deadline: summary(port, deadline),
+            lambda _self, _name, _address, port, deadline: summary(port, deadline),
         )
         server = ApiServer("https://h", "", str(directory / "ca.crt"))
         return usage.ask_kubelets(
@@ -337,7 +422,7 @@ def test_the_next_read_begins_where_the_time_ran_out(scripted, monkeypatch):
         asked.append(port - 1000)
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         if time.monotonic() >= deadline:
-            raise ReadError("timeout", "x")
+            raise KubeletError("timeout", "x")
         return port
 
     endpoints, first = servers_and_endpoints(5), ""
@@ -354,9 +439,21 @@ def test_the_next_read_begins_where_the_time_ran_out(scripted, monkeypatch):
     assert asked[0] == 3
 
 
+def test_the_nodes_that_were_cut_come_first_too(scripted):
+    """Every node is asked, and the last ones never have the time to answer."""
+
+    def summary(port, _deadline):
+        if port < 1003:
+            return port
+        raise KubeletError("timeout", "x")
+
+    found, _failed, following = scripted(summary, servers_and_endpoints(5), budget=2)
+    assert (set(found), following) == ({"shop-0", "shop-1", "shop-2"}, "shop-3")
+
+
 def test_a_slow_kubelet_is_a_timeout_and_a_cut_one_a_deadline(scripted, monkeypatch):
     def summary(_port, _deadline):
-        raise ReadError("timeout", "x")
+        raise KubeletError("timeout", "x")
 
     one = servers_and_endpoints(1)
     assert scripted(summary, one)[1]["shop-0"].error == "timeout"
@@ -434,7 +531,7 @@ def test_what_the_kubelets_say_is_in_the_rows(kubernetes, lines):  # noqa: F811
     node, used, claims = figures(read(kubernetes))
     assert (node["usage"]["source"], node["usage"]["error"]) == ("kubelet", None)
     assert node["usage"]["disk_used_bytes"] == 20 * GIB
-    assert node["kubelet_cert_not_after"] == "2099-09-14T08:12:29Z"
+    assert node["kubelet_cert_not_after"] == CERTIFICATE_END
     assert used == {
         "postgres-0": {"cpu_millis": 1, "memory_bytes": 2},
         "etcd-shop-1": {"cpu_millis": 3, "memory_bytes": 4},
@@ -467,7 +564,7 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
         "cpu_millis": 124,
         "memory_bytes": 1024 * 1024,
     }
-    assert node["kubelet_cert_not_after"] is None
+    assert node["kubelet_cert_not_after"] == CERTIFICATE_END
     assert used == {
         "postgres-0": {"cpu_millis": 3, "memory_bytes": 1025 * 1024},
         "etcd-shop-1": None,
@@ -482,13 +579,31 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
 def test_neither_kubelet_nor_metrics(kubernetes, lines, answer):  # noqa: F811
     cluster(kubernetes)
     kubernetes.fail(kubelet.PATH, (500, ""))
+    kubernetes.fail("node_metrics", answer)
     kubernetes.fail("pod_metrics", answer)
     found = read(kubernetes)
     node, used, _claims = figures(found)
     assert node["usage"] == dict.fromkeys(node["usage"]) | {"error": "http_error"}
     assert set(used.values()) == {None}
     assert found["cluster"]["api"]["status"] == "ok"
-    assert "metrics.k8s.io not read" in lines[1][1]
+    assert "the nodes of metrics.k8s.io not read" in lines[1][1]
+    assert "the pods of metrics.k8s.io not read" in lines[2][1]
+
+
+@pytest.mark.parametrize("lost", ["node_metrics", "pod_metrics"])
+def test_one_list_of_metrics_without_the_other(kubernetes, lost):  # noqa: F811
+    cluster(kubernetes)
+    kubernetes.fail(kubelet.PATH, (500, ""))
+    kubernetes.fail(lost, (503, ""))
+    node, used, _claims = figures(read(kubernetes))
+    there = (node["usage"]["source"], used["postgres-0"] is not None)
+    assert (
+        there
+        == {
+            "node_metrics": (None, True),
+            "pod_metrics": ("metrics_api", False),
+        }[lost]
+    )
 
 
 def test_a_node_metrics_do_not_know(kubernetes):  # noqa: F811
@@ -500,12 +615,18 @@ def test_a_node_metrics_do_not_know(kubernetes):  # noqa: F811
     assert used["postgres-0"] is not None
 
 
-def test_without_the_nodes_no_kubelet_is_asked(kubernetes):  # noqa: F811
+def test_without_the_nodes_no_kubelet_is_asked(kubernetes, lines):  # noqa: F811
     cluster(kubernetes)
+    kubernetes.fail(kubelet.PATH, (403, ""))
+    reader = reader_of(kubernetes)
+    read(kubernetes, reader)
+    kubernetes.requests.clear()
     kubernetes.fail("nodes", (403, ""))
-    found = read(kubernetes)
+    found = read(kubernetes, reader)
     assert found["pods"]["items"][0]["usage"]["cpu_millis"] == 3
     assert kubelet.PATH not in [path for _m, path, *_rest in kubernetes.requests]
+    # Nor said to answer again.
+    assert not [line for _level, line in lines if "again" in line]
 
 
 def test_a_volume_is_found_without_the_pods(kubernetes):  # noqa: F811
@@ -539,14 +660,35 @@ def test_whose_space_it_is(kubernetes, requested, capacity, space):  # noqa: F81
     assert row["usage"]["space"] == space
 
 
-def test_a_volume_mounted_on_two_nodes():
-    seen = {("shop", "a"): {n: Volume(1, 2, False) for n in ("shop-3", "shop-2")}}
-    row = {"namespace": "shop", "name": "a", "requested_bytes": 2, "node": "shop-3"}
-    usage.fill_volume(row, {}, seen)
-    assert row["node"] == "shop-3"
-    row["node"] = "shop-9"
-    usage.fill_volume(row, {}, seen)
-    assert row["node"] == "shop-2"
+@pytest.mark.parametrize(
+    "mounts, expected",
+    [
+        (("shop-3", "shop-2"), "shop-3"),
+        # That one's kubelet says nothing: another of its nodes.
+        (("shop-9", "shop-3", "shop-2"), "shop-2"),
+        # Nobody who mounts it says anything, whatever the others say.
+        (("shop-9",), None),
+        ((), None),
+        # The pods were not read.
+        (None, "shop-2"),
+    ],
+)
+def test_the_node_that_speaks_for_a_volume(mounts, expected):
+    claim = ("shop", "a")
+    seen = {claim: {n: Volume(1, 2, False) for n in ("shop-3", "shop-2")}}
+    row = {
+        "namespace": "shop",
+        "name": "a",
+        "requested_bytes": 2,
+        "node": mounts[0] if mounts else None,
+        "usage": None,
+    }
+    before = dict(row)
+    usage.fill_volume(row, {}, seen, None if mounts is None else {claim: mounts})
+    if expected is None:
+        assert row == before
+    else:
+        assert (row["node"], row["usage"]["used_bytes"]) == (expected, 1)
 
 
 def test_a_defect_costs_the_figures_alone(kubernetes, lines, monkeypatch):  # noqa: F811
@@ -578,6 +720,8 @@ def test_the_setting_that_takes_any_kubelet(
     assert reading._reader.verify_kubelets is verify
     warned = [line for level, line in lines if level == "warn"]
     assert len(warned) == (0 if verify else 1)
+    # What that token opens is not only reading.
+    assert all("changes the Secret" in line for line in warned)
 
 
 def test_the_document_names_every_right_a_read_needs():

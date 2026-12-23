@@ -352,7 +352,7 @@ def cronjob(item, runs):
 
 
 def volume(item, mounts):
-    """`mounts`: {(namespace, claim): node} of the claims a pod mounts, or None
+    """`mounts`: {(namespace, claim): its nodes} of the claims a pod mounts, or None
     when the pods could not be read."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     keys = identity(item)
@@ -364,7 +364,7 @@ def volume(item, mounts):
         "phase": phase if phase in ("Bound", "Lost") else "Pending",
         "storage_class": values.string(spec.get("storageClassName")),
         "requested_bytes": values.bytes_of(asked.get("storage")),
-        "node": (mounts or {}).get(claim),
+        "node": next(iter((mounts or {}).get(claim, ())), None),
         # Until usage.py fills it.
         "usage": None,
         "usage_missing": (

@@ -7,8 +7,9 @@ one connection of its own:
   during the handshake. The service account's token is read and sent after it,
   on the same connection: it never reaches who could not be verified, unless
   whoever installed the agent asked for that.
-- Every wait on the network is given what is left of the call's time and no
-  more. A thread that makes a call is back by then, whatever the kubelet does.
+- Every wait is given what is left of the call's time and no more, and what is
+  received is counted. Whatever the kubelet does, a thread that makes a call is
+  back by then, or as soon as it has read the answer it is at.
 - No redirect is followed: it is an answer like any other, and not a good one.
 """
 
@@ -28,8 +29,10 @@ from fivenines_agent.cluster.values import obj, objects
 
 PATH = "/stats/summary"
 
-# A pod takes 2 to 6 KB of it, and a node seldom has more than 250.
-BODY_MAX = 8 * 1024 * 1024
+# All that is taken from one connection. A pod takes 2 to 6 KB of an answer,
+# and a node seldom has more than 250.
+RECEIVED_MAX = 4 * 1024 * 1024
+_PIECE = 64 * 1024
 
 
 class Usage(NamedTuple):
@@ -51,12 +54,19 @@ class Summary(NamedTuple):
     certificate_end: str | None  # None as well when it was not verified
 
 
+class KubeletError(ReadError):
+    """No figures, but perhaps the end of a certificate that was verified."""
+
+    def __init__(self, error, cause, certificate_end=None):
+        super().__init__(error, cause)
+        self.certificate_end = certificate_end
+
+
 class KubeletClient:
     """Asks the kubelets of a cluster, from several threads."""
 
     def __init__(self, server, verify=True):
         self._server = server
-        self._verify = verify
         # One answer at a time becomes objects, which take far more memory.
         self._parsing = threading.Lock()
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -69,41 +79,31 @@ class KubeletClient:
             self._context.check_hostname = False
             self._context.verify_mode = ssl.CERT_NONE
 
-    def summary(self, address, port, deadline):
-        """The Summary of the node at `address`, by `deadline` on
-        time.monotonic(); ReadError when there is none."""
+    def summary(self, name, address, port, deadline):
+        """The Summary of the node `name`, whose kubelet is at `address`, by
+        `deadline` on time.monotonic(); KubeletError when there is none."""
+        end = None
         try:
             with _connect(address, port, deadline) as sock:
-                with self._handshake(sock, address, deadline) as tls:
-                    end = (tls.getpeercert() or {}).get("notAfter")
-                    body = self._ask(tls, address, port, deadline)
+                tls = _Tls(self._context, sock, address, deadline)
+                end = tls.certificate_end
+                body = self._ask(tls, address, port)
+            return self._parsed(body, name, end, deadline)
+        except _AnotherNode:
+            failure = KubeletError("unreachable", "another node answers there")
+        except ReadError as e:
+            failure = KubeletError(e.error, e.cause, end)
         except TimeoutError:
-            raise ReadError("timeout", "no answer in time") from None
+            failure = KubeletError("timeout", "no answer in time", end)
         except (OSError, http.client.HTTPException) as e:
-            raise ReadError("unreachable", type(e).__name__) from None
-        with self._parsing:
-            try:
-                answer = json.loads(body)
-            except (ValueError, RecursionError) as e:
-                raise ReadError("bad_json", type(e).__name__) from None
-            return _reduced(
-                answer, values.moment(end and int(ssl.cert_time_to_seconds(end)))
-            )
+            failure = KubeletError("unreachable", type(e).__name__, end)
+        # Out here, it does not hold the exception it comes from, nor the
+        # answer with it.
+        raise failure
 
-    def _handshake(self, sock, address, deadline):
-        try:
-            # One wait for the whole handshake, however it trickles in.
-            sock.settimeout(_left(deadline))
-            return self._context.wrap_socket(sock, server_hostname=address)
-        except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
-            raise  # hung up on us
-        except ssl.SSLError as e:
-            raise ReadError("tls_error", type(e).__name__) from None
-
-    def _ask(self, tls, address, port, deadline):
+    def _ask(self, tls, address, port):
         host = f"[{address}]" if ":" in address else address
-        tls.settimeout(_left(deadline))
-        tls.sendall(
+        tls.send(
             (
                 f"GET {PATH} HTTP/1.1\r\nHost: {host}:{port}\r\n"
                 f"Authorization: Bearer {self._server.token()}\r\n"
@@ -111,18 +111,25 @@ class KubeletClient:
                 "Accept: application/json\r\nConnection: close\r\n\r\n"
             ).encode("ascii")
         )
-        response = http.client.HTTPResponse(_Incoming(tls, deadline), method="GET")
-        with response:
+        with http.client.HTTPResponse(tls, method="GET") as response:
             response.begin()
             if response.status != 200:
                 raise ReadError(
                     ERROR_OF_STATUS.get(response.status, "http_error"),
                     f"HTTP {response.status}",
                 )
-            body = response.read(BODY_MAX + 1)
-        if len(body) > BODY_MAX:
-            raise ReadError("bad_json", "too large")
-        return body
+            # Never read(): it makes room for the length the answer claims.
+            return response.read(RECEIVED_MAX)
+
+    def _parsed(self, body, name, certificate_end, deadline):
+        if not self._parsing.acquire(timeout=_left(deadline)):
+            raise TimeoutError
+        try:
+            return _reduced(json.loads(body), name, certificate_end)
+        except (ValueError, RecursionError) as e:
+            raise ReadError("bad_json", type(e).__name__) from None
+        finally:
+            self._parsing.release()
 
 
 def _left(deadline):
@@ -137,32 +144,92 @@ def _connect(address, port, deadline):
     return socket.create_connection((address, port), timeout=_left(deadline))
 
 
-class _Incoming(io.RawIOBase):
-    """A socket as http.client reads one, each wait given what is left."""
+class _HungUp(ConnectionError):
+    pass
 
-    def __init__(self, sock, deadline):
+
+class _Tls(io.RawIOBase):
+    """TLS over a connected socket, as http.client reads one.
+
+    OpenSSL is handed what the socket gave, a piece at a time, and never the
+    socket: left alone with it, it goes on for as long as a peer sends records
+    that hold nothing, and no timeout ends that. Here the time and the bytes
+    are counted at each piece, the handshake's included.
+    """
+
+    def __init__(self, context, sock, address, deadline):
+        """TimeoutError, OSError, or ReadError when it cannot be verified."""
         super().__init__()
         self._sock = sock
         self._deadline = deadline
+        self._received = 0
+        self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self._tls = context.wrap_bio(
+            self._incoming, self._outgoing, server_hostname=address
+        )
+        try:
+            self._do(self._tls.do_handshake)
+        except ssl.SSLError as e:
+            raise ReadError("tls_error", type(e).__name__) from None
+        end = (self._tls.getpeercert() or {}).get("notAfter")
+        self.certificate_end = values.moment(end and int(ssl.cert_time_to_seconds(end)))
+
+    def _do(self, step, *args):
+        while True:
+            try:
+                done = step(*args)
+            except ssl.SSLWantReadError:
+                self._flush()
+                self._receive()
+            else:
+                self._flush()
+                return done
+
+    def _flush(self):
+        if self._outgoing.pending:
+            self._sock.settimeout(_left(self._deadline))
+            self._sock.sendall(self._outgoing.read())
+
+    def _receive(self):
+        self._sock.settimeout(_left(self._deadline))
+        piece = self._sock.recv(_PIECE)
+        if not piece:
+            raise _HungUp
+        self._received += len(piece)
+        if self._received > RECEIVED_MAX:
+            raise ReadError("bad_json", "too large")
+        self._incoming.write(piece)
+
+    def send(self, data):
+        self._do(self._tls.write, data)
 
     def makefile(self, _mode):
-        return io.BufferedReader(self, 64 * 1024)
+        return io.BufferedReader(self, _PIECE)
 
     def readable(self):
         return True
 
     def readinto(self, buffer):
-        self._sock.settimeout(_left(self._deadline))
-        return self._sock.recv_into(buffer)
+        try:
+            return self._do(self._tls.read, len(buffer), buffer)
+        except _HungUp:
+            return 0
 
 
 # The answer
 
 
-def _reduced(answer, certificate_end):
+class _AnotherNode(Exception):
+    pass
+
+
+def _reduced(answer, name, certificate_end):
     node = obj(obj(answer).get("node"))
     if not node:
         raise ReadError("bad_json", "not a summary")
+    if node.get("nodeName") not in (None, name):
+        # Its address went from one machine to another.
+        raise _AnotherNode
     disk, runtime = obj(node.get("fs")), obj(node.get("runtime"))
     image_disk = obj(runtime.get("imageFs"))
     own_disks = {
