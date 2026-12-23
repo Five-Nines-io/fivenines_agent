@@ -9,6 +9,7 @@ import signal
 from collections.abc import Collection
 
 STOP_ROUNDS = 20
+CATCH_ROUNDS = 200
 TAKE_MOST = 256  # dead children, each time the loop looks
 
 
@@ -93,6 +94,30 @@ def _take_away(pids: Collection[int]) -> None:
             pass  # another one's
 
 
+def _catch(spare: Collection[int]) -> None:
+    """Kills our own children, again and again, faster than a look at every process.
+
+    One that starts another and ends, each time in a group of its own, is gone when
+    it is found in the whole table. But the one that it started is our child at that
+    moment, and the kernel lists those alone in some microseconds."""
+    me = os.getpid()
+    try:
+        fd = os.open(f"/proc/self/task/{me}/children", os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return  # a kernel without this list: `end_all` looks at all of them
+    try:
+        for _ in range(CATCH_ROUNDS):
+            ours = {int(pid) for pid in os.pread(fd, 65_536, 0).split()[:TAKE_MOST]}
+            ours.difference_update(spare)
+            if not ours:
+                break
+            for pid in ours:
+                _signal(pid, signal.SIGKILL)
+            _take_away(ours)
+    finally:
+        os.close(fd)
+
+
 def end_all(spare: Collection[int]) -> int:
     """One round: how many there were, dead ones too. 0: nothing is left.
 
@@ -107,6 +132,7 @@ def end_all(spare: Collection[int]) -> int:
 
     It waits for nothing, so the caller comes back until nothing is left.
     """
+    _catch(spare)
     seen: set[int] = set()
     below: set[int] = set()
     first = 0

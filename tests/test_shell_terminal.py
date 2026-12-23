@@ -299,7 +299,6 @@ def test_only_ours_and_not_those_that_were_there():
     dead = subprocess.Popen(["true"])
     wait_for(lambda: not is_alive(dead.pid))
     try:
-        assert processes.end_all(spare) == 2  # the dead one too
         wait_for(lambda: processes.end_all(spare) == 0)
         assert not is_alive(mine.pid) and is_alive(before.pid)
         assert processes.has_ended(dead.pid)  # taken away already
@@ -372,6 +371,32 @@ def test_a_program_that_starts_another_and_ends_again_and_again(more, tmp_path):
     size = proof.stat().st_size
     time.sleep(0.2)
     assert proof.stat().st_size == size
+
+
+def test_our_own_children_are_caught_at_once(monkeypatch):
+    """Without the look at every process, which comes too late for the one above."""
+    child = subprocess.Popen(["sleep", "60"])
+    spare = subprocess.Popen(["sleep", "60"])
+    child.returncode = 0
+    signals, real = [], processes._signal
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    processes._catch({spare.pid})  # one that the kernel holds is not waited for
+    assert signals == [(child.pid, signal.SIGKILL)] * processes.CATCH_ROUNDS
+    monkeypatch.setattr(processes, "_signal", real)
+    wait_for(lambda: processes.end_all({spare.pid}) == 0)
+    assert not is_alive(child.pid) and is_alive(spare.pid)
+    spare.kill()
+    spare.wait()
+
+
+def test_a_kernel_that_does_not_list_the_children(monkeypatch):
+    child = subprocess.Popen(["sleep", "60"])
+    child.returncode = 0
+    with monkeypatch.context() as here:
+        here.setattr(processes.os, "getpid", lambda: 2**22 + 1)
+        processes._catch(())
+    assert is_alive(child.pid)
+    wait_for(lambda: processes.end_all(()) == 0)
 
 
 def test_a_program_whose_first_thread_ended():
