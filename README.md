@@ -761,7 +761,9 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
 Restart the agent after a change of either line, of the file, or of the system's
 list. With a value it cannot use, the agent sends nothing, writes one line that
 starts with `[CRITICAL]` in its log and exits; its service starts it again a few
-seconds later (a user-level agent waits for `start.sh`). A server it cannot reach
+seconds later. Nothing does on UNRAID, on Synology or for a user-level agent:
+start it yourself. `.env` is a UTF-8 file: the UTF-16 one that `>` writes in
+Windows PowerShell stops the agent with a Python error instead. A server it cannot reach
 or whose certificate it refuses is an `[ERROR]` line with the reason.
 
 ### Cloning VMs or building golden images

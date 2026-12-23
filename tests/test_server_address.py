@@ -36,6 +36,8 @@ from fivenines_agent.server_address import (
 )
 from fivenines_agent.synchronizer import Synchronizer
 
+HINDI = ("xn--j2bd4cyah0f.example", 443, True)
+
 # --- API_URL ------------------------------------------------------------------
 
 
@@ -55,6 +57,7 @@ from fivenines_agent.synchronizer import Synchronizer
         ("monitoring", ("monitoring", 443, True)),
         ("mon_1.corp", ("mon_1.corp", 443, True)),
         ("m\u00fcnchen.example", ("xn--mnchen-3ya.example", 443, True)),
+        ("\u0939\u093f\u0928\u094d\u0926\u0940.example", HINDI),
         ("m\u00fcnchen.EXAMPLE", ("xn--mnchen-3ya.example", 443, True)),
         ("3com.example", ("3com.example", 443, True)),
         ("10.0.0.5", ("10.0.0.5", 443, True)),
@@ -103,6 +106,9 @@ def test_an_address_is_read(value, expected):
         ("\u00fc" * 80, "host name that cannot be read"),
         # The codec would read it as strasse.example, another name.
         ("stra\u00dfe.example", "xn-- form"),
+        # Curly quotes, pasted from a document.
+        ("\u201cmon.corp\u201d", "cannot be read"),
+        ("mon\u2013corp.example", "cannot be read"),
         (".".join(["a" * 60] * 4 + ["a" * 12]), "host name that cannot be read"),
         ("a." * 200, "is too long"),
         ("https://mon.corp/api", "must not hold a path"),
@@ -614,6 +620,7 @@ def test_a_file_that_is_not_one_is_refused(monkeypatch, authority, tmp_path):
             b"\xef\xbb\xbf-----BEGIN CERTIFIC\n" + good,
             "is cut or damaged",
         ),
+        "utf16_appended": (good + good.decode().encode("utf-16"), "is cut or damaged"),
         "second_on_a_line": (good + b"x -----BEGIN CERTIFICATE-----", "is cut"),
         "no_dash": (good + good[1:], "is cut or damaged"),
         "damaged": (damaged, "is not a certificate file"),
@@ -890,6 +897,15 @@ def load(own_environ, tmp_path):
         "\ufeffAPI_URL: mon.corp",
         # The open quote of another key hides the line from python-dotenv.
         'LOG_LEVEL="info\nAPI_URL=mon.corp\nAPI_CA_FILE="/etc/ca.crt"',
+        # Even when the quote closes later: python-dotenv reads one value.
+        'API_CA_FILE="/etc/ca.crt\nAPI_URL=mon.corp"',
+        'LOG_LEVEL="info\nAPI_URL=mon.corp\nNAME="',
+        # The whole line in quotes is a name without a value.
+        "'API_URL=mon.corp'",
+        "export 'API_URL=mon.corp'",
+        "'API_URL: mon.corp'",
+        '"API_URL=mon.corp"',
+        "API_URL=mon.corp\n'API_CA_FILE=/x'",
         "API_URL=mon.corp\r\nAPI_CA_FILE: /x\r\n",
         # The last line that names it is the one python-dotenv keeps.
         "API_URL=old.corp\nAPI_URL: mon.corp",
@@ -909,7 +925,8 @@ def test_a_setting_without_a_value_is_refused(load, content):
         "API_URL_OLD: old.corp",
         "\ufeffAPI_URL.bak=old.corp",
         "#API_URL: old.corp",
-        'NOTE="a\nAPI_URL=old.corp\nb"',
+        "'API_URL:backup'=old.corp",
+        '"API_URL:backup"=old.corp',
         "LOG_LEVEL: info\nDRY_RUN",
     ],
 )
@@ -984,6 +1001,24 @@ def test_windows_reads_the_names_in_any_case(monkeypatch, load):
     del os.environ["API_URL"]
     load("api_url: mon.corp\n")
     with pytest.raises(SettingError, match="API_URL without a value"):
+        check_settings()
+
+
+@pytest.mark.parametrize("value", ["1", "True", "t", "YES", "y", "0", "", "on"])
+def test_python_dotenv_s_own_switch_still_leaves_the_file_alone(
+    monkeypatch, own_environ, tmp_path, value
+):
+    """With it, python-dotenv never opened a file the account cannot read."""
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", value)
+    path = tmp_path / ".env"
+    path.write_text("A=1\n")
+    load_dotenv(dotenv_path=path)
+    read = os.environ.pop("A", None)
+    load_env_file(path)
+    assert os.environ.get("A") == read
+    path.write_bytes(b"API_URL: caf\xe9\n")
+    if read is None:
+        load_env_file(path)
         check_settings()
 
 

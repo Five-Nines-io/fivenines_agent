@@ -32,6 +32,7 @@ import ssl
 import stat
 import threading
 import time
+import unicodedata
 from typing import NamedTuple
 
 from dotenv import load_dotenv
@@ -65,6 +66,7 @@ EXPECTED = "expected host, host:port or https://host:port"
 # A DNS name, or one of /etc/hosts: labels of letters, digits, `-` and `_`
 # (no DNS host name has one, but Windows and /etc/hosts do).
 _LABEL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
+_NAME_CATEGORIES = ("Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Nd")
 _PORT = re.compile(r"[0-9]{1,5}")
 _SCHEME = re.compile(r"(?i)([a-z][a-z0-9+.-]*)://")
 # A last label that makes the system resolver read an address (inet_aton).
@@ -109,6 +111,13 @@ def _check_name(value, host):
     """*host*, a name, as DNS spells it (an international one in ASCII)."""
     host = host.removesuffix(".")
     if not host.isascii():
+        # Letters (with their marks) and digits: not the curly quotes of a
+        # value pasted from a document.
+        if not all(
+            char.isascii() or unicodedata.category(char) in _NAME_CATEGORIES
+            for char in host
+        ):
+            _refuse(value, "has a host name that cannot be read")
         try:
             host = host.lower()
             encoded = host.encode("idna")
@@ -250,7 +259,10 @@ def add_ca_file(context, path):
     them could be loaded: a file cut short is refused, not half used."""
     data = _read_ca_file(path)
     blocks = _PEM_BLOCK.findall(data)
-    if _damaged(_PEM_BLOCK.sub(b"", data)):
+    rest = _PEM_BLOCK.sub(b"", data)
+    # A NUL beside PEM is a certificate in another encoding: DER, or the UTF-16
+    # Windows PowerShell 5.1 appends.
+    if _damaged(rest) or (blocks and b"\0" in rest):
         raise SettingError(
             f"API_CA_FILE '{log_safe(path)}' has a certificate that is cut or damaged"
         )
@@ -394,12 +406,17 @@ def known_addresses(server):
 # --- At start -----------------------------------------------------------------
 
 _SETTINGS = ("API_URL", "API_CA_FILE")
-# One of them at the start of a line: a statement python-dotenv could not read
-# runs to the next line it can, so another key's open quote can hide it.
+# One of them at the start of a line, whatever python-dotenv made of the line:
+# it can be hidden by an open quote of the key before it, or be in quotes
+# whole. Not a longer name in quotes (`'API_URL:old'=x`), which is another one.
 _ENV_LINE = re.compile(
-    r"^[^\S\n]*(?:export[^\S\n]+)?['\"]?(API_URL|API_CA_FILE)['\"]?(?=[\s=:]|\Z)",
-    re.MULTILINE | re.IGNORECASE,
+    r"""^[^\S\n]*(?:export[^\S\n]+)?
+    (?!(['"])(?!(?:API_URL|API_CA_FILE)\1)[^'"\n]*\1[^\S\n]*=)
+    ['"]?(API_URL|API_CA_FILE)['"]?(?=[\s=:]|\Z)""",
+    re.MULTILINE | re.IGNORECASE | re.VERBOSE,
 )
+# The values of PYTHON_DOTENV_DISABLED for which python-dotenv reads no file.
+_DISABLED = ("1", "true", "t", "yes", "y")
 _BOM = "\ufeff"
 
 # Set by load_env_file() for check_settings(): the settings `.env` names
@@ -433,17 +450,11 @@ def _settings_named(text):
     a value}."""
     named = {}
     for statement in parse_stream(io.StringIO(text)):
-        if statement.error:
-            for name in _ENV_LINE.findall(statement.original.string):
-                if _setting(name):
-                    named[_setting(name)] = False
-            continue
-        # python-dotenv reads `API_URL: x?a=b` as the key `API_URL: x?a`, and
-        # keeps double quotes around a name in it.
-        key = statement.key or ""
-        setting = _setting(key.partition(":")[0].strip("'\""))
-        if setting:
-            named[setting] = _setting(key) is not None and statement.value is not None
+        for line in _ENV_LINE.finditer(statement.original.string):
+            if _setting(line.group(2)):
+                named[_setting(line.group(2))] = False
+        if _setting(statement.key or ""):
+            named[_setting(statement.key)] = statement.value is not None
     return named
 
 
@@ -457,6 +468,8 @@ def load_env_file(path):
     A line that names one of the two and gives no value is kept for
     check_settings(): the agent would report to fivenines.io with the
     customer's token."""
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in _DISABLED:
+        return
     text = _read_env_file(path)
     if text is None:
         return
