@@ -767,8 +767,10 @@ jobs:
 
       - name: Install shellcheck
         run: |
-          # A slow mirror gets a minute, then a second try at its own pace.
-          sudo timeout -k 10 60 apt-get install -y --download-only shellcheck || true
+          # Seconds as a rule. A server that has not sent it in a minute is left
+          # for the next one of the machine's list, which otherwise stays as is.
+          sudo timeout -k 10 60 apt-get install -y --download-only shellcheck \
+            || sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt || true
           sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
@@ -1042,7 +1044,13 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          download timeout 60 || download timeout 60 || download env
+          # The second try takes the next server of the machine's list: the
+          # same one was as slow again (3 minutes lost once). The list stays as
+          # it is when the first try is good.
+          other_server() {
+            sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt || true
+          }
+          download timeout 60 || { other_server; download timeout 60; } || download env
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 
