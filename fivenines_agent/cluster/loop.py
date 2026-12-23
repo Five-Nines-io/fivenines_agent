@@ -394,7 +394,7 @@ class Loop:
         held = self._patch(lambda: self._vault.try_write(now, PATCH_SECONDS))
         if held is _FAILED:
             return started + MINUTE
-        if held and held != self._secret:
+        if held and held != self._secret and held not in self._spent:
             self._say(
                 "secret", "The Secret already holds a secret: not enrolling", "info"
             )
@@ -457,6 +457,9 @@ class Loop:
             )
         except (VaultError, _Stuck) as e:
             self._say("write", str(e))
+            return _FAILED
+        except Exception as e:  # out of threads: the secret in memory must live
+            self._say("write", failure("The write of the Secret failed", e))
             return _FAILED
         self._fine("write")
         return result

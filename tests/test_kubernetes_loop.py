@@ -485,6 +485,26 @@ def test_a_secret_is_written_each_minute_whatever_the_wait(world):
     assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
 
 
+def test_a_write_that_cannot_even_start_ends_nothing(world):
+    """Out of threads, in the middle of a long wait."""
+    world.stub.answer("collect", "410_ignored", times=1)
+    world.api.only_tries = True
+    world.run(1)
+    bounded = world.loop._call_bounded
+
+    def starved(call, seconds, what):
+        raise RuntimeError(world.calls[-1][2])
+
+    world.loop._call_bounded = starved
+    world.clock.until = world.clock.now + 121
+    with pytest.raises(Done):
+        world.loop._wait(world.clock.now, world.clock.now + DAY)
+    assert "RuntimeError" in texts(world, "error")[-1]
+    world.loop._call_bounded, world.api.only_tries = bounded, False
+    assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
 def test_a_secret_is_written_when_nothing_can_be_read(world):
     world.api.only_tries = True
     world.run(1)
@@ -825,6 +845,20 @@ def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
     ]
     assert OLD not in [credential for *_, credential in world.calls[2:]]
     assert world.api.held() == OLD
+
+
+def test_a_copy_enrolls_with_its_own_secret_whatever_its_secret_still_holds(world):
+    """The original's, since its own was never written: one it had already."""
+    world.hold()
+    world.api.only_tries = True
+    for answer in ("409_copy", "401_unauthorized", "409_copy"):
+        world.stub.answer("collect", answer, times=1)
+    calls = world.run(60 + QUARTER + HOUR + 61)
+    assert calls[-2:] == [
+        (60 + QUARTER + HOUR, "collect"),
+        (60 + QUARTER + HOUR + 60, "enroll"),
+    ]
+    assert OLD not in [credential for *_, credential in world.calls[2:]]
 
 
 def test_a_copy_that_restarts_before_its_file_follows(world):
