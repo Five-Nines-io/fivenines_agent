@@ -5,9 +5,9 @@
 #
 # Usage: AGENT_TARBALL=/path/to/fivenines-agent-linux-amd64.tar.gz \
 #        SCRIPTS_DIR=/path/to/repo \
-#        bash ci/test-selinux-vm.sh [all|policy|updater-system|updater-user]
+#        bash ci/test-selinux-vm.sh [all|policy|updater-system|updater-user|shell]
 #
-# The CI runs the three parts side by side, each in a VM of its own; "all",
+# The CI runs the four parts side by side, each in a VM of its own; "all",
 # the default, runs them one after the other in one VM. Test 1 (Enforcing) is
 # in every part. The run fails when a test of its part did not run
 # (tests/test_release_workflow.py checks that the CI's parts hold every test).
@@ -20,15 +20,17 @@
 #   VM_MEMORY      - VM memory in MB (default: 2048)
 #   VM_TIMEOUT     - Max seconds to wait for VM boot (default: 300)
 #   CONSOLE_LOG    - Where to keep the VM's console log (default: not kept)
+#   PYTHON_PACKAGES - site-packages of a Python 3.11 with cryptography (Test 9)
 
 set -eu
 
 PART="${1:-all}"
 case "$PART" in
-  all) TESTS_EXPECTED="1 2 3 4 5 6 7 8" ;;
+  all) TESTS_EXPECTED="1 2 3 4 5 6 7 8 9" ;;
   policy) TESTS_EXPECTED="1 2 3 4 5 6" ;;
   updater-system) TESTS_EXPECTED="1 7" ;;
   updater-user) TESTS_EXPECTED="1 8" ;;
+  shell) TESTS_EXPECTED="1 2 3 9" ;;
   *)
     echo "FAIL: unknown part: $PART"
     exit 2
@@ -102,6 +104,10 @@ METADATA
 # cloud-init's own packages list, to leave a mirror under 50 kB/s (4 minutes
 # for these packages once); without the limit should that leave none.
 VM_PACKAGES="policycoreutils-python-utils selinux-policy-devel wget"
+if expected 9; then
+  VM_PACKAGES="$VM_PACKAGES python3.11"
+  PYTHON_PACKAGES="${PYTHON_PACKAGES:?PYTHON_PACKAGES must be set for Test 9}"
+fi
 
 cat > "$WORK_DIR/user-data" << USERDATA
 #cloud-config
@@ -275,6 +281,23 @@ scp $SCP_OPTS "$AGENT_TARBALL" testuser@127.0.0.1:/tmp/agent.tar.gz
 # shellcheck disable=SC2086
 scp $SCP_OPTS "$SCRIPTS_DIR/fivenines_setup.sh" testuser@127.0.0.1:/tmp/fivenines_setup.sh
 
+# The setup's own steps, without its downloads (Test 2).
+put_agent_in_vm() {
+  # 1. Create fivenines user
+  vm_sudo useradd --system --user-group fivenines --shell /bin/false 2>/dev/null || true
+
+  # 2. Create config dir with TOKEN
+  vm_sudo "sh -c 'mkdir -p /etc/fivenines_agent && echo -n test-token > /etc/fivenines_agent/TOKEN && chmod 600 /etc/fivenines_agent/TOKEN && chown fivenines:fivenines /etc/fivenines_agent/TOKEN'"
+
+  # 3. Extract agent tarball
+  vm_sudo mkdir -p /opt/fivenines
+  vm_sudo tar -xzf /tmp/agent.tar.gz -C /opt/fivenines/
+
+  # 4. Set permissions and create symlink (like the setup script does)
+  AGENT_SUBDIR=$(vm_sudo "ls /opt/fivenines/ | head -1")
+  vm_sudo "sh -c 'ln -sf /opt/fivenines/$AGENT_SUBDIR/$AGENT_SUBDIR /opt/fivenines/fivenines_agent && chown -R 0:0 /opt/fivenines && chmod -R 755 /opt/fivenines/$AGENT_SUBDIR'"
+}
+
 if expected 2; then
 # ---------------------------------------------------------------
 # Step 8: Run the setup script
@@ -287,19 +310,7 @@ SETUP_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 # and ping external hosts -- both hang without internet), we replicate the key
 # steps manually and then source/call setup_selinux_contexts directly.
 
-# 1. Create fivenines user
-vm_sudo useradd --system --user-group fivenines --shell /bin/false 2>/dev/null || true
-
-# 2. Create config dir with TOKEN
-vm_sudo "sh -c 'mkdir -p /etc/fivenines_agent && echo -n test-token > /etc/fivenines_agent/TOKEN && chmod 600 /etc/fivenines_agent/TOKEN && chown fivenines:fivenines /etc/fivenines_agent/TOKEN'"
-
-# 3. Extract agent tarball
-vm_sudo mkdir -p /opt/fivenines
-vm_sudo tar -xzf /tmp/agent.tar.gz -C /opt/fivenines/
-
-# 4. Set permissions and create symlink (like the setup script does)
-AGENT_SUBDIR=$(vm_sudo "ls /opt/fivenines/ | head -1")
-vm_sudo "sh -c 'ln -sf /opt/fivenines/$AGENT_SUBDIR/$AGENT_SUBDIR /opt/fivenines/fivenines_agent && chown -R 0:0 /opt/fivenines && chmod -R 755 /opt/fivenines/$AGENT_SUBDIR'"
+put_agent_in_vm
 
 # 4b. A directory under the name the policy module used to be built in, made
 # beforehand by another account, holding a module of its own whose m4 runs a
@@ -834,6 +845,51 @@ fi
 if expected 8; then
   begin_test 8 "The user installation's updater under SELinux Enforcing"
   run_updater_steps user "The user installation's updater"
+fi
+
+# ---------------------------------------------------------------
+# Step 14: A session of the remote shell under SELinux Enforcing
+# ---------------------------------------------------------------
+# With the agent's policy module loaded: the socket starts, the person's
+# programs run in the domain of a service of root's, not in the agent's, and
+# nothing is denied.
+if expected 9; then
+  begin_test 9 "A session of the remote shell under SELinux Enforcing"
+  if ! vm_sudo "test -x /opt/fivenines/fivenines_agent"; then
+    # "all": the tests before removed it.
+    put_agent_in_vm
+    vm_sudo "sh /tmp/run_selinux_setup.sh /opt/fivenines/$AGENT_SUBDIR" 2>&1
+  fi
+  if ! vm_sudo "semodule -l" | grep -qx fivenines_agent; then
+    echo "[FAIL] The agent's policy module is not loaded"
+    exit 1
+  fi
+  tar -czf "$WORK_DIR/shell-src.tar.gz" --exclude=__pycache__ \
+    -C "$SCRIPTS_DIR" ci fivenines_agent systemd tests \
+    -C "$PYTHON_PACKAGES" cryptography "$(cd "$PYTHON_PACKAGES" && ls -d _cffi_backend*.so)"
+  # shellcheck disable=SC2086
+  scp $SCP_OPTS "$WORK_DIR/shell-src.tar.gz" testuser@127.0.0.1:/tmp/shell-src.tar.gz
+  vm_sudo "sh -c 'mkdir -p /root/shell-src && tar -xzof /tmp/shell-src.tar.gz -C /root/shell-src'"
+
+  require_audit
+  SHELL_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
+  SHELL_STATUS=0
+  vm_sudo "sh -c 'cd /root/shell-src && python3.11 -m ci.remote_shell_selinux'" || SHELL_STATUS=$?
+  # Before the verdict: a denial says why a check failed.
+  if ! AVC_SHELL=$(vm_sudo "sh /tmp/avc_search.sh . $SHELL_TS"); then
+    echo "[FAIL] The audit log could not be searched"
+    exit 1
+  elif [ -n "$AVC_SHELL" ]; then
+    echo "[FAIL] AVC denials during the session:"
+    echo "$AVC_SHELL"
+    exit 1
+  fi
+  echo "[PASS] No AVC denial during the session"
+  if [ "$SHELL_STATUS" != 0 ]; then
+    echo "[FAIL] The session under SELinux Enforcing"
+    exit 1
+  fi
+  echo "[PASS] A session under SELinux Enforcing"
 fi
 
 # ---------------------------------------------------------------
