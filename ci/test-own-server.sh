@@ -38,8 +38,8 @@ FAIL=0
 
 if [ "$MODE" = "tools" ]; then
     # Four ways to download, one per family: BusyBox's wget on Alpine, GNU
-    # wget on Debian and Ubuntu, curl alone on Rocky, curl beside Wget2 (its
-    # wget) on Fedora.
+    # wget on Debian and Ubuntu, curl alone on Rocky (no_wget), curl beside
+    # Wget2 (its wget) on Fedora.
     if command -v apk > /dev/null 2>&1; then
         apk add --no-cache openrc openssl python3 sudo > /dev/null
         # A container has no network service: the runlevel gets a "net".
@@ -52,8 +52,8 @@ if [ "$MODE" = "tools" ]; then
         apt-get update -qq > /dev/null \
             && apt-get install -y -qq openssl python3 wget procps ca-certificates sudo > /dev/null
     else
-        dnf install -y -q openssl python3 procps-ng findutils util-linux diffutils sudo ca-certificates > /dev/null
-        [ ! -f /etc/fedora-release ] || dnf install -y -q wget curl > /dev/null
+        dnf install -y -q openssl python3 procps-ng findutils util-linux diffutils sudo ca-certificates wget > /dev/null
+        [ ! -f /etc/fedora-release ] || dnf install -y -q curl > /dev/null
     fi
     exit
 fi
@@ -62,7 +62,7 @@ fi
 same_words() {
     # And the digest of its own boot script: what that holds is compared below.
     sw_script=$(sha256sum < "$(dirname "$1")/fivenines_script.sh" | cut -d' ' -f1)
-    sed -E -e "s/fivenines_script\.sh \(sha256 $sw_script\)/fivenines_script.sh (THE RELEASE'S)/" -e 's/20[0-9-]{8}[T ][0-9:]{8}(Z|)/TIME/g' -e 's/PID:? [0-9]+/PID N/g' \
+    sed -E -e "s/fivenines_script\.sh \(sha256 $sw_script\)/fivenines_script.sh (THE RELEASE'S)/" -e 's/20[0-9-]{8}[T ][0-9:]{8}(Z|)/TIME/g' -e 's/(PID:?|agent process) [0-9]+/\1 N/g' \
         -e 's/tmp\.[A-Za-z0-9]+/tmp.X/g' -e 's/-[0-9a-f]{12}(\/|$)/-SHA\1/g' \
         -e 's/(gz|uninstall\.sh) \(sha256 [0-9a-f]{64}/\1 (sha256 DIGEST/' \
         -e 's/fivenines-state\.[A-Za-z0-9]+/fivenines-state.X/g' "$1" 2> /dev/null \
@@ -99,6 +99,20 @@ if [ "$MODE" = "same" ]; then
     rm -f "$less"
     for rc in "${2:?}"/*.rc; do
         name=$(basename "$rc" .rc)
+        # Two plays that fail alike say nothing: each step ends as it should.
+        case "$name" in
+            setup-no-token | setup-user-no-token | update-no-mirror | *-rollback) code=1 ;;
+            *) code=0 ;;
+        esac
+        case "$name" in setup | setup-user | update | to-user | to-system | unraid-setup) starts=1 ;; *) starts=0 ;; esac
+        if [ "$(cat "$rc")" = "$code" ] && { [ "$starts" = 0 ] || grep -q 'start token=lab-token' "$2/$name.starts"; }; then
+            PASS=$((PASS + 1))
+            echo "PASS: $name: it ends as it should (exit $code)"
+        else
+            FAIL=$((FAIL + 1))
+            echo "FAIL: $name: exit $(cat "$rc") where $code was expected, or no agent started"
+            tail -n 20 "$2/$name.out" | sed 's/^/    | /'
+        fi
         for what in rc req out files starts; do
             one=$(same_words "$2/$name.$what")
             two=$(same_words "${3:?}/$name.$what")
@@ -124,7 +138,7 @@ if [ "$MODE" = "same" ]; then
     done
     rm -f "${TMPDIR:-/tmp}/own-server.$$"
     echo "passed: $PASS, failed: $FAIL"
-    [ "$FAIL" -eq 0 ] && [ "$PASS" -ge "${4:-121}" ]
+    [ "$FAIL" -eq 0 ] && [ "$PASS" -ge "${4:-145}" ]
     exit
 fi
 
@@ -205,6 +219,12 @@ stop_all() {
         "$LAB/bin/systemctl" stop fivenines-agent.service
     fi
     "$LAB/bin/lab-stop" "$USER_HOME/.local/fivenines"
+}
+# Rocky's image has curl alone, which a server of your own and the user
+# scripts take. The other system scripts need wget: the image gets it, and
+# loses it for what is played without. (Fedora's package has another name.)
+no_wget() {
+    if [ -z "$R" ] && rpm -q wget > /dev/null 2>&1; then rpm -e wget; fi
 }
 # The agent's service runs.
 service_runs() {
@@ -632,6 +652,7 @@ wait_start() {
 
 UPDATER="$R/usr/local/libexec/fivenines/fivenines_updater.sh"
 STATUS="$R/var/lib/fivenines-updater/status"
+[ "$MODE" != server ] || no_wget
 if [ -z "${LAB_NO_WGET:-}" ] && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
     DOWNLOADER=wget
 elif command -v curl > /dev/null 2>&1; then
@@ -773,6 +794,7 @@ hosted_updater() {
 }
 hosted_user() {
     clean_host
+    no_wget
     user_step setup-user-no-token "$(script fivenines_setup_user.sh)"; note
     user_step setup-user "$(script fivenines_setup_user.sh)" lab-token-0001; note
     echo 1.30.0 > "$LAB/latest"
@@ -796,7 +818,7 @@ hosted_unraid() {
 
 TREE="$LAB/scripts"
 if [ "$MODE" = "hosted" ]; then
-    PARTS="${5:-system move updater user unraid}"
+    PARTS="${5:-system move updater unraid user}"
     prepare_tree "${3:?the checkout}" "$TREE"
     play_hosted
     mkdir -p "${4:?where to keep what they did}"

@@ -11,9 +11,10 @@
 # in them changes. The packages' updater reads 127.0.0.1:18443 in place of
 # fivenines.io's mirrors: the lab listens there too, and logs whoever comes.
 #
-# Every check runs even after another failed; the failures are listed at the
-# end. Run it on a machine that can be thrown away: it changes the hosts
-# file, the firewall and the trusted roots.
+# Every check runs even after another failed, or after a step that broke off
+# (once this machine has no way out); the failures are listed at the end. Run
+# it on a machine that can be thrown away: it changes the hosts file, the
+# firewall and the trusted roots.
 param(
     [Parameter(Mandatory = $true)][string]$Packages,
     [Parameter(Mandatory = $true)][string]$Logs
@@ -46,6 +47,7 @@ $script:Failures = @()
 $script:Mark = 0
 $script:Step = ""
 $script:Run = 0
+$script:Closed = $false
 
 function Get-Fn([string]$path, [string]$fn) {
     $m = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $Repo $path)), "(?ms)^function $fn \{.*?^\}")
@@ -344,6 +346,13 @@ function Add-UserRoot([string]$file) {
 }
 
 try {
+    # A statement that throws is a failure like the others, and the next one
+    # runs; but nothing is played on a machine whose ways out are open.
+    trap {
+        if (-not $script:Closed) { break }
+        Assert "line $($_.InvocationInfo.ScriptLineNumber) runs ($($_.Exception.Message))" $false
+        continue
+    }
     $named = "", "127.0.0.1 $Own other.example.test" + (-join ("releases.fivenines.io", "github.com", "objects.githubusercontent.com", "api.fivenines.io", "ip.fivenines.io", "fivenines.io" | ForEach-Object { " $_" })), ""
     [System.IO.File]::AppendAllText($hosts, ($named -join "`r`n"))
     $processes += Start-Process -FilePath python -ArgumentList @("ci/own_server_lab.py", "`"$Lab`"", 443, "--agents", 18768, "--also", 18443) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "lab.log")
@@ -364,7 +373,9 @@ try {
         "$env:ProgramFiles\fivenines-agent\fivenines-agent-windows-amd64.exe") {
         New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Program $program -RemoteAddress $away | Out-Null
     }
-    Assert "after: none does" ((Invoke-Script $ordinary @("https://1.1.1.1/")) -ne 0)
+    $script:Closed = ((Invoke-Script $ordinary @("https://1.1.1.1/")) -ne 0)
+    if (-not $script:Closed) { throw "an address outside still answers" }
+    Assert "after: none does" $true
 
     Start-Step "an address that is none"
     Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "$Own/path")) -eq 1)
@@ -418,9 +429,12 @@ try {
     # reads it.
     Start-Step "a release too old for a server of your own"
     $old = Join-Path $Lab "releases\old"
+    # [string]: a COM call made through InvokeMember refuses what Join-Path
+    # gives as it is (DISP_E_TYPEMISMATCH).
+    $oldMsi = [string](Join-Path $old $MsiName)
     Copy-Item -LiteralPath (Join-Path $Lab "releases\$A") -Destination $old -Recurse
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @((Join-Path $old $MsiName), 1))
+    $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($oldMsi, 1))
     $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("DELETE FROM Property WHERE Property = 'SERVERPROPERTY'"))
     [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
     [void]$view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
