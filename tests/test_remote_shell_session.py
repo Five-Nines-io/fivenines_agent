@@ -1103,6 +1103,7 @@ def test_a_connection_lost_in_the_middle_of_a_flood(
     and the cut comes then: neither side has to be faster than the other."""
     broken, links, pieces, ends = [], [], [], []
     made = relay_module.Link.connection_made
+    give = relay_module.Link._give
     recv_into = relay_module.Socket.recv_into
 
     def seen(link, transport):
@@ -1116,8 +1117,11 @@ def test_a_connection_lost_in_the_middle_of_a_flood(
         return size
 
     def turn(now):
-        pieces.append(now)
-        return now if len(pieces) <= 3 else now + 3600
+        return now if len(pieces) < 3 else now + 3600
+
+    def given(link, data):
+        pieces.append(len(data))
+        give(link, data)
 
     monkeypatch.setattr(relay_module.Link, "connection_made", seen)
     monkeypatch.setattr(relay_module.Socket, "recv_into", read)
@@ -1131,6 +1135,7 @@ def test_a_connection_lost_in_the_middle_of_a_flood(
         link, agent = await world.link(), links[0]
         held = relay_module.Reading()
         held.turn = turn
+        monkeypatch.setattr(relay_module.Link, "_give", given)
         monkeypatch.setattr(relay_module, "_reading", held)
         await in_a_hurry(link, acks(1000))  # three pieces hold 558 at most
         got = [await root.read()]
@@ -1138,7 +1143,8 @@ def test_a_connection_lost_in_the_middle_of_a_flood(
         assert agent._unread
         await in_a_hurry(link, acks(1000, 1000))  # behind it, not read at all
 
-        monkeypatch.setattr(relay_module, "_reading", relay_module.Reading())
+        whole = sum(pieces) // (2 + len(ACK))  # the acks read before the cut
+        held.turn = lambda now: now  # for the next connection, and for "closed"
         if cut == "dialled again":
             root.write(DIAL, MACHINE)
         elif cut == "reset":
@@ -1155,7 +1161,12 @@ def test_a_connection_lost_in_the_middle_of_a_flood(
             got.append(message)
         assert message[0] == (CONNECTED if cut == "dialled again" else LOST)
         assert got == [(ack[0], ack[1:]) for ack in acks(len(got))]
-        assert len(got) < 2000
+        if cut == "closed":  # what it read before it learnt of it arrived too
+            assert whole <= len(got) < 2000
+        elif cut == "reset":
+            assert len(got) == whole
+        else:  # and what was on its way to the root side is lost too
+            assert len(got) <= whole
 
         await eventually(lambda: agent.state.name == "CLOSED")
         assert not agent._unread  # nothing of it is kept
