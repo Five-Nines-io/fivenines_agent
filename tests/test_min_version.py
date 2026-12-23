@@ -206,6 +206,8 @@ def test_the_updaters_follow_the_contract():
     assert pattern.fullmatch(CONTRACT["first_content"])
     assert not pattern.fullmatch("version=1.2.3\r\n")
     assert not pattern.fullmatch("version=1.2.3\nversion=1.2.3\n")
+    assert CONTRACT["agent_min_version"] == "1.24.13"
+    assert CONTRACT["_agent_min_version_note"].startswith("1.24.13 is the first")
 
     shell = _read("fivenines_updater.sh")
     linux = CONTRACT["linux"]
