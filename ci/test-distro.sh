@@ -263,9 +263,13 @@ if [ "$SKIP_LDD" = "1" ]; then
   record_result "ldd" "SKIP" "Alpine (no reliable ldd)"
 else
   if command -v ldd > /dev/null 2>&1; then
-    LDD_OUTPUT=$(ldd "$AGENT_EXECUTABLE" 2>&1 || true)
+    LDD_STATUS=0
+    LDD_OUTPUT=$(ldd "$AGENT_EXECUTABLE" 2>&1) || LDD_STATUS=$?
     NOT_FOUND=$(echo "$LDD_OUTPUT" | grep "not found" || true)
-    if [ -z "$NOT_FOUND" ]; then
+    if [ "$LDD_STATUS" != 0 ]; then
+      echo "$LDD_OUTPUT"
+      record_result "ldd" "FAIL" "ldd exited $LDD_STATUS"
+    elif [ -z "$NOT_FOUND" ]; then
       record_result "ldd" "PASS" "all libraries resolved"
     else
       echo "$NOT_FOUND"
@@ -919,9 +923,9 @@ if ! command -v wget > /dev/null 2>&1 && ! command -v curl > /dev/null 2>&1; the
   # fivenines_setup_user.sh needs a downloader (it fetches the agent tarball and
   # talks to the API), so on an image that ships neither -- and where the
   # best-effort prerequisite install above could not add one -- the script's
-  # refusal is CORRECT production behaviour, not a regression. Record the unmet
-  # precondition instead of a failure; every other exit code still FAILs, and
-  # the reason why the install failed is in test_deps.log above.
+  # refusal is CORRECT production behaviour. The test did not run all the same,
+  # which record_result counts as a failure; why the image has neither is in
+  # test_deps.log above.
   record_result "user-install" "SKIP" "no wget/curl in image"
 elif [ "$(id -u)" = "0" ] && id testuser > /dev/null 2>&1; then
   # Ensure testuser can access the scripts and tarball

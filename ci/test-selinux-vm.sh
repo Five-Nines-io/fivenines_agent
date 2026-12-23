@@ -280,6 +280,8 @@ if expected 2; then
 # Step 8: Run the setup script
 # ---------------------------------------------------------------
 begin_test 2 "Run setup script"
+require_audit
+SETUP_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 
 # Instead of running the full setup script (which tries to download service files
 # and ping external hosts -- both hang without internet), we replicate the key
@@ -407,6 +409,7 @@ if [ "$CONTEXTS_OK" = true ]; then
   echo "[PASS] All file contexts correct"
 else
   echo "[FAIL] Some file contexts incorrect"
+  exit 1
 fi
 
 fi
@@ -512,12 +515,12 @@ scp $SCP_OPTS "$WORK_DIR/avc_search.sh" testuser@127.0.0.1:/tmp/avc_search.sh
 if expected 4; then
 begin_test 4 "Check for AVC denials"
 
-if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines recent"); then
+if ! AVC_DENIALS=$(vm_sudo "sh /tmp/avc_search.sh fivenines $SETUP_TS"); then
   echo "[FAIL] The audit log could not be searched"
   exit 1
 fi
 if [ -z "$AVC_DENIALS" ]; then
-  echo "[PASS] No AVC denials for fivenines"
+  echo "[PASS] No AVC denials for fivenines since the setup started"
 else
   echo "[FAIL] AVC denials found:"
   echo "$AVC_DENIALS"
@@ -734,6 +737,7 @@ for m in 'fivenines_agent' 'fivenines_agent_.*'; do
   fi
 done
 
+UNINSTALL_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
 UNINSTALL_STATUS=0
 UNINSTALL_OUTPUT=$(vm_sudo "sh /tmp/fivenines_uninstall.sh 2>&1") || UNINSTALL_STATUS=$?
 echo "$UNINSTALL_OUTPUT"
@@ -756,6 +760,17 @@ if [ -n "$MODULES_AFTER" ]; then
   exit 1
 fi
 echo "[PASS] SELinux modules removed by the uninstall: $(echo "$MODULES_BEFORE" | tr '\n' ' ')"
+
+if ! AVC_UNINSTALL=$(vm_sudo "sh /tmp/avc_search.sh fivenines $UNINSTALL_TS"); then
+  echo "[FAIL] The audit log could not be searched"
+  exit 1
+fi
+if [ -n "$AVC_UNINSTALL" ]; then
+  echo "[FAIL] AVC denials during the uninstall:"
+  echo "$AVC_UNINSTALL"
+  exit 1
+fi
+echo "[PASS] No AVC denials for fivenines during the uninstall"
 
 fi
 
