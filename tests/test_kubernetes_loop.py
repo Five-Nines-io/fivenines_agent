@@ -79,6 +79,7 @@ class Api:
         self.mounted = mounted
         self.data = {"secret": ""}
         self.status = 200
+        self.only_tries = False  # any other write is refused
         self.raw = None  # answered as it is
         self.patches = []
         self.requests = []
@@ -108,8 +109,9 @@ class Api:
 
     def patch(self, path, headers, body):
         self.requests.append((path, dict(headers)))
-        if self.status != 200:
-            return self.status, json.dumps({"message": self.held() or ""}).encode()
+        if self.status != 200 or self.only_tries and "tried_at" not in body["data"]:
+            said = json.dumps({"message": self.held() or ""}).encode()
+            return (503 if self.only_tries else self.status), said
         assert set(body) == {"data"}
         self.data.update(body["data"])
         self.patches.append(sorted(body["data"]))
@@ -460,17 +462,35 @@ def test_an_answer_to_enroll_without_its_secret_is_a_lost_one(world, http_status
 
 def test_a_secret_that_cannot_be_kept_is_used_and_kept_later(world):
     """The write worked before the enrollment and no longer does."""
-    patch, world.api.patch = world.api.patch, None
-
-    def refuse_after_the_try(path, headers, body):
-        world.api.status = 200 if "tried_at" in body["data"] else 503
-        return patch(path, headers, body)
-
-    world.api.patch = refuse_after_the_try
+    world.api.only_tries = True
     assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
     assert world.api.held() == ""
-    world.api.patch, world.api.status = patch, 200
+    world.api.only_tries = False
     assert world.run(1) == [(0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_a_secret_is_written_each_minute_whatever_the_wait(world):
+    world.stub.answer("collect", "410_ignored", times=1)
+    world.api.only_tries = True
+    calls = world.run(601)
+    assert calls == [(0, "enroll"), (0, "collect")]
+    # The try, the write right after the enroll, then one each minute.
+    assert len(world.api.requests) == 2 + 10
+    world.api.only_tries = False
+    begin, world.clock.until = world.clock.now, world.clock.now + 61
+    with pytest.raises(Done):
+        world.loop._wait(begin, begin + DAY)
+    assert world.api.held() == world.calls[-1][2]
+    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
+
+
+def test_a_secret_is_written_when_nothing_can_be_read(world):
+    world.api.only_tries = True
+    world.run(1)
+    world.api.only_tries = False
+    world.loop._reader = lambda deadline: {}["a defect of ours"]
+    assert world.run(1) == []
     assert world.api.held() == world.calls[-1][2]
 
 
@@ -511,7 +531,7 @@ def test_a_secret_nobody_can_read_is_not_overwritten(world, held):
     assert "holds something that is not a cluster's secret" in texts(world)[0]
 
 
-@pytest.mark.parametrize("held", ["%%%", 3])
+@pytest.mark.parametrize("held", ["%%%", "\u00e9", 3])
 def test_a_secret_that_is_not_base64_is_not_overwritten(world, held):
     world.api.raw = json.dumps({"data": {"secret": held}}).encode()
     assert world.run(1) == []
@@ -528,7 +548,7 @@ def test_a_blank_secret_is_an_empty_one(world):
     ("spoil", "why"),
     [
         (lambda path: path.unlink(), "FileNotFoundError"),
-        (lambda path: (path.unlink(), path.mkdir()), "IsADirectoryError"),
+        (lambda path: (path.unlink(), path.mkdir()), "Cannot read"),
         (lambda path: path.write_bytes(b"\xff\xfe"), "UnicodeDecodeError"),
         (lambda path: path.write_bytes(b"a" * 5000), "ValueError"),
         (lambda path: path.write_text("not a secret"), "not a cluster's secret"),
@@ -790,6 +810,23 @@ def test_a_copy_whose_secret_is_refused_enrolls_no_more(world):
     assert [credential for *_, credential in world.calls[-2:]] == [OLD, OTHER]
 
 
+def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
+    """Its own was never written: the file still holds the original's."""
+    world.hold()
+    world.api.only_tries = True
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.answer("collect", "401_unauthorized")
+    calls = world.run(2 * HOUR)
+    assert calls == [
+        (0, "collect"),
+        (60, "enroll"),
+        (60 + QUARTER, "collect"),
+        (60 + QUARTER + HOUR, "collect"),
+    ]
+    assert OLD not in [credential for *_, credential in world.calls[2:]]
+    assert world.api.held() == OLD
+
+
 def test_a_copy_that_restarts_before_its_file_follows(world):
     """Its file still holds the original's secret, the Secret its own."""
     world.hold()
@@ -803,7 +840,7 @@ def test_a_copy_that_restarts_before_its_file_follows(world):
 def test_a_copy_does_not_enroll_while_its_former_secret_is_not_kept(world):
     world.hold()
     world.stub.answer("collect", "409_copy", times=1)
-    world.loop._unsaved, world.api.status = True, 503
+    world.loop._uid, world.loop._unsaved, world.api.status = UID, True, 503
     assert world.run(121) == [(0, "collect")]
     world.api.status = 200
     assert world.run(1) == [(0, "enroll")]
@@ -1469,12 +1506,14 @@ def test_the_program_itself_starts_turns_and_stops(world, tmp_path):
 
 
 def test_the_program_itself_says_why_it_cannot_start():
+    # Not an empty one: Windows needs SYSTEMROOT.
+    environ = {name: at for name, at in os.environ.items() if name != "NODE_NAME"}
     result = subprocess.run(
         [sys.executable, "-m", "fivenines_agent.cluster"],
         capture_output=True,
         text=True,
         cwd=ROOT,
-        env={"PATH": os.environ["PATH"]},
+        env=environ,
     )
     assert result.returncode == 1
     assert "NODE_NAME" in result.stdout and result.stderr == ""

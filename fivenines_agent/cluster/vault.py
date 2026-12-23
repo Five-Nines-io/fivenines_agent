@@ -6,7 +6,6 @@ answer is never logged, and neither is the text of any exception met here.
 """
 
 import base64
-import binascii
 import json
 import os
 import re
@@ -79,7 +78,7 @@ class Vault:
         try:
             secret = base64.b64decode(held, validate=True).decode("ascii").strip()
             usable = not secret or SECRET.fullmatch(secret)
-        except (TypeError, binascii.Error, UnicodeDecodeError):
+        except (TypeError, ValueError):
             usable = False
         if not usable:
             raise VaultError(

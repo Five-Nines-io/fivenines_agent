@@ -149,7 +149,9 @@ class Loop:
         self._secret = None
         self._unsaved = False  # it is not in the Secret yet
         self._copy = False  # the next call enrolls as a copy
-        self._refused = set()  # the secrets that got a 401
+        # The secrets that got a 401 or gave way to another one. The mounted file
+        # can still hold one of them, which nobody put there since.
+        self._spent = set()
         self._uid = None
         self._workers = {}  # what -> (worker left running, since when)
         self._said = {}  # subject -> (text, when)
@@ -180,28 +182,39 @@ class Loop:
 
     def _wait(self, started, due):
         """Until `due`, or sooner with another secret: one turn a minute at
-        most all the same. When it was."""
+        most all the same. When it was. A turn can be a day away, and the
+        secret is written again each minute until it is kept."""
+        write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
             if self._replaced():
                 due = max(started + MINUTE, self._clock.monotonic())
-                continue
-            self._clock.sleep(min(left, SLICE))
+            elif self._unsaved and self._clock.monotonic() >= write:
+                write = self._clock.monotonic() + MINUTE
+                self._save()
+            else:
+                self._clock.sleep(min(left, SLICE))
         return due
 
     def _replaced(self):
         """After a 401, take the secret a person put in the Secret since."""
-        if self._secret not in self._refused:
+        if self._secret not in self._spent:
             return False
         try:
             secret = self._vault.read()
         except VaultError:
             return False  # the refused one stays, and is asked about each hour
-        if secret is None or secret in self._refused:
+        if secret is None or secret in self._spent:
             return False
         self._say("secret", "The Secret holds another secret: using it", "info")
-        self._secret = secret
+        self._take(secret)
         return True
+
+    def _take(self, secret):
+        """Go on with `secret`: the one before it does not serve again."""
+        self._spent.add(self._secret)
+        self._spent.discard(secret)
+        self._secret, self._copy = secret, False
 
     def _touch(self):
         """The liveness probe looks at the age of this file: it says that the
@@ -257,11 +270,11 @@ class Loop:
                 self._say("secret", str(e))
                 return started + MINUTE
             self._fine("secret")
+        self._save()
         reading = self._read()
         if reading is None:
             return started + MINUTE
         self._uid = reading["cluster"]["uid"] or self._uid or self._vault.uid()
-        self._save()
         if key or self._copy:
             return self._enroll(started, reading, key)
         return self._push(started, reading)
@@ -326,7 +339,7 @@ class Loop:
             order = door.order("collect" if with_secret else call, answer, credential)
             if with_secret:
                 self._copy = False
-                self._refused.add(credential)
+                self._spent.add(credential)
                 self._unsaved = False
         self._say("server", order.text, order.level)
         return order
@@ -385,14 +398,15 @@ class Loop:
             self._say(
                 "secret", "The Secret already holds a secret: not enrolling", "info"
             )
-            self._secret, self._copy = held, False
+            self._take(held)
             return self._push(started, reading)
         if key is None:
             body["reason"] = "copy"
         order = self._ask(started, "enroll", key or self._secret, body)
         if order.secret is None:
             return self._due(started, order)
-        self._secret, self._copy, self._unsaved = order.secret, False, True
+        self._take(order.secret)
+        self._unsaved = True
         self._save()
         return (
             self._push(started, reading) if order.push else self._due(started, order)
