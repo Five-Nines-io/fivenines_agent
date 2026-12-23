@@ -237,6 +237,22 @@ def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
     }
 
 
+def memory_after(reader):
+    """What a read finds, and the bytes it leaves behind it on its own, with
+    no help of the garbage collector."""
+    reader.read(time.monotonic() + 30)
+    gc.collect()
+    gc.disable()
+    tracemalloc.start()
+    try:
+        found = reader.read(time.monotonic() + 30)
+        kept, _peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        gc.enable()
+    return found, kept
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -249,19 +265,8 @@ def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
 )
 def test_an_answer_of_no_use_does_not_stay_in_memory(kubernetes, body):
     size = 2 * 1024 * 1024
-    reader = reader_of(kubernetes)
-    reader.read(time.monotonic() + 30)
     kubernetes.fail("deployments", (200, body % ("x" * size)))
-    reader.read(time.monotonic() + 30)
-    gc.collect()
-    gc.disable()
-    tracemalloc.start()
-    try:
-        found = reader.read(time.monotonic() + 30)
-        kept, _peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-        gc.enable()
+    found, kept = memory_after(reader_of(kubernetes))
     assert found["deployments"]["error"] == "bad_json"
     assert kept < size / 2
 

@@ -19,6 +19,7 @@ from tests.test_cluster_reading import (  # noqa: F401 (fixtures)
     directory,
     kubernetes,
     lines,
+    memory_after,
     outcome,
     read,
     reader_of,
@@ -771,3 +772,25 @@ def test_the_document_names_every_right_a_read_needs():
         group = "" if group == "api" else group
         assert (group, resource) in granted, path
     assert "resources: [nodes/stats], verbs: [get]}" in text
+
+
+@pytest.mark.parametrize("name", ["node_metrics", "pod_metrics"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"items": [], "x": "%s',
+        '["%s"]',
+        '{"items": [1, "%s"]}',
+        '{"items": [], "metadata": {"continue": ["%s"]}}',
+    ],
+)
+def test_metrics_of_no_use_do_not_stay_in_memory(kubernetes, name, body):  # noqa: F811
+    size = 2 * 1024 * 1024
+    cluster(kubernetes)
+    # No kubelet to ask: the figures are asked there.
+    kubernetes.lists["nodes"] = [k.node()]
+    kubernetes.fail(name, (200, body % ("x" * size)))
+    asked = len(kubernetes.requests)
+    _found, kept = memory_after(reader_of(kubernetes))
+    assert any(PATHS[name] in str(request) for request in kubernetes.requests[asked:])
+    assert kept < size / 2

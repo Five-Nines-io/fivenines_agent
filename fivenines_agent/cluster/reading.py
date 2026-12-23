@@ -330,7 +330,8 @@ class _Pass:
             try:
                 found.append(ask(self._api))
             except ReadError as e:
-                failure = e
+                # Without the frames of its traceback, which hold the page.
+                failure = e.with_traceback(None)
                 found.append({})
             self._reader.note(f"the {what} of metrics.k8s.io", failure)
         return usage.Metrics(*found)
