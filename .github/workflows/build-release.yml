@@ -100,6 +100,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # They start while the packages below are installed.
+      - name: Start MySQL and PostgreSQL for the tests that need a real server
+        run: sh ci/test-databases.sh start "$RUNNER_TEMP/databases"
+
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -115,35 +119,50 @@ jobs:
         run: poetry install --no-interaction --only main,test
 
       # -rs names each skipped test and why in the log. The tests of the CI and
-      # installer scripts mostly wait: they run beside the agent's.
+      # installer scripts mostly wait: they run beside the agent's, and so do
+      # those of the two servers.
       - name: Run tests with coverage (100% required)
         env:
           SCRIPT_TESTS: >-
             tests/test_distro_images.py tests/test_pve_ceph_conf_installer.py
             tests/test_release_workflow.py tests/test_windows_dc_download.py
+          DATABASE_TESTS: >-
+            tests/test_mysql_integration.py tests/test_postgresql_integration.py
         run: |
           # Without it bash starts the first pytest with INT and QUIT ignored,
           # and so every script its tests run.
           set -m
           read -ra scripts <<< "$SCRIPT_TESTS"
+          read -ra databases <<< "$DATABASE_TESTS"
           poetry run pytest "${scripts[@]}" -rs --no-cov \
             --junitxml=test-results-scripts.xml > scripts.log 2>&1 &
           beside=$!
+          sh ci/test-databases.sh run "$RUNNER_TEMP/databases" \
+            poetry run pytest "${databases[@]}" -rs --no-cov \
+            --junitxml=test-results-databases.xml > databases.log 2>&1 &
+          servers=$!
           status=0
-          poetry run pytest tests/ "${scripts[@]/#/--ignore=}" -rs \
+          poetry run pytest tests/ "${scripts[@]/#/--ignore=}" \
+            "${databases[@]/#/--ignore=}" -rs \
             --cov=fivenines_agent \
             --cov-report=term-missing:skip-covered \
             --cov-fail-under=100 \
             --junitxml=test-results.xml || status=$?
           wait "$beside" || status=1
+          wait "$servers" || status=1
           echo "::group::The tests of the scripts"
           cat scripts.log
+          echo "::endgroup::"
+          echo "::group::The tests of the MySQL and PostgreSQL servers"
+          cat databases.log
           echo "::endgroup::"
           exit "$status"
 
       # A skip leaves pytest green: only the ones named in the script may.
       - name: Verify that no other test skipped
-        run: python3 ci/check-skipped-tests.py test-results.xml test-results-scripts.xml
+        run: >-
+          python3 ci/check-skipped-tests.py
+          test-results.xml test-results-scripts.xml test-results-databases.xml
 
   build-amd64:
     # What a pull request runs, in one place: every job without `needs` says
@@ -760,6 +779,7 @@ jobs:
             ci/test-signing.sh \
             ci/test-32bit-userland.sh \
             ci/test-sudo-mail.sh \
+            ci/test-databases.sh \
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/check-glibc-floor.sh \

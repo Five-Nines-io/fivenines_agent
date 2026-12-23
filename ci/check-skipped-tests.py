@@ -11,22 +11,8 @@ passed, which also catches tests that are no longer collected.
 import sys
 from xml.etree import ElementTree
 
-_NO_MYSQL, _NO_PG = "set RUN_MYSQL_INTEGRATION", "set RUN_PG_INTEGRATION"
 # Each test that may skip, its parameters included, and its reason's start.
 ALLOWED = {
-    # A real server, which CI has not.
-    "tests.test_mysql_integration": {
-        "test_real_server_over_tcp_is_reachable_with_metrics": _NO_MYSQL,
-        "test_real_server_twice_in_a_row": _NO_MYSQL,
-        "test_real_server_wrong_password_is_auth_failed": _NO_MYSQL,
-        "test_real_server_over_its_unix_socket": "set MYSQL_SOCKET",
-        "test_real_server_non_ascii_password": "set MYSQL_UTF8_USER",
-    },
-    "tests.test_postgresql_integration": {
-        "test_real_postgres_is_reachable_with_metrics": _NO_PG,
-        "test_real_postgres_unreachable_on_closed_port": _NO_PG,
-        "test_real_postgres_scram_without_password_is_auth_failed": "set PG_PASSWORD",
-    },
     # Python 3.12 or later; the agent's builds and CI run 3.11.
     "tests.test_os_info": {
         "test_tables_match_this_pythons_platform_module[%s-%s]"
