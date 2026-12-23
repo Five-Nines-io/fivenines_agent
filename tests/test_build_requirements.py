@@ -3,10 +3,9 @@
 py2exe_alpine.sh installs the virtualization group's pure-Python packages
 from ci/requirements/alpine-virtualization.txt (its `poetry install` skips
 that optional group) and fails the build when a pin is not the version
-poetry.lock locks. That check only runs in the Alpine build job, which a pull
-request (a Dependabot bump of poetry.lock included) does not trigger, so the
-same rule is checked here, where a drift fails the PR instead of main's
-Alpine build.
+poetry.lock locks. That check only runs in the Alpine build job, which a draft
+pull request, a fork's and one of Dependabot's (a bump of poetry.lock) do not
+run, so the same rule is checked here, where a drift fails their quick tests.
 """
 
 import re

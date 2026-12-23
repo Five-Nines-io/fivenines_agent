@@ -751,12 +751,16 @@ def test_dry_run_never_takes_the_lock(monkeypatch):
 
 
 def test_check_imports_never_takes_the_lock(monkeypatch, capsys):
+    """Nor judges API_URL: the updaters run it on a new release, which a bad
+    setting of the host would then get refused."""
+    monkeypatch.setenv("API_URL", "http://mon.corp")
     _argv(monkeypatch, "--check-imports")
     monkeypatch.setattr("fivenines_agent.agent.Agent", MagicMock())
     acquire = MagicMock()
     monkeypatch.setattr("fivenines_agent.agent_update.acquire_agent_lock", acquire)
     main_module.start()
     acquire.assert_not_called()
+    assert "imported agent" in capsys.readouterr().out
 
 
 def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):

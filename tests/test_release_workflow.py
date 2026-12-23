@@ -992,6 +992,205 @@ def test_the_sudo_mail_parts_deal_every_image_out_once():
         assert sorted(dealt) == sorted(cases), parts
 
 
+_QUICK = {"lint", "shellcheck-scripts", "test-linux"}
+_PUBLISHING = {"pre-release", "release", "windows-e2e", "sync-to-r2"}
+
+
+def _jobs():
+    return re.findall(r"(?m)^  ([\w-]+):$", _workflow().split("\njobs:\n")[1])
+
+
+def _whole():
+    """The rule that says whether a run does everything, as one line."""
+    text = re.findall(r"(?m)^    if: &whole >-\n((?: {6}.*\n)+)", _workflow())
+    assert len(text) == 1
+    rule = re.fullmatch(r"\$\{\{ (.*) \}\}", " ".join(text[0].split()))
+    return rule.group(1)
+
+
+def _value(rule, said):
+    """What a workflow expression gives, its contexts read from `said`."""
+    rule = re.sub(
+        r"github[\w.]+|cancelled\(\)", lambda name: repr(said.get(name[0])), rule
+    )
+    rule = re.sub(r"!(?!=)", " not ", rule).replace("startsWith(", "str.startswith(")
+    return eval(rule.replace("&&", "and").replace("||", "or"))
+
+
+def test_a_pull_request_runs_everything_only_when_ready_and_read():
+    # The builds push their image: a fork's code, or Dependabot's before a
+    # person marked it ready, must not reach them, and a draft needs no build.
+    assert _whole() == (
+        "github.event_name != 'pull_request' || "
+        "(!github.event.pull_request.draft && "
+        "github.event.pull_request.head.repo.full_name == github.repository && "
+        "(github.event.pull_request.user.login != 'dependabot[bot]' || "
+        "github.event.action == 'ready_for_review'))"
+    )
+    head = _code(_workflow().split("\njobs:\n")[0])
+    assert (
+        "  pull_request:\n"
+        "    types: [opened, synchronize, reopened, ready_for_review]\n" in head
+    )
+    assert "pull_request_target" not in _code(_workflow())
+
+
+@pytest.mark.parametrize(
+    "event, ref, draft, group, cancels",
+    [
+        ("pull_request", "refs/pull/1/merge", True, "refs/pull/1/merge-draft", True),
+        ("pull_request", "refs/pull/1/merge", False, "refs/pull/1/merge", True),
+        ("push", "refs/heads/main", None, "refs/heads/main", True),
+        ("schedule", "refs/heads/main", None, "cold-build", True),
+        ("workflow_dispatch", "refs/heads/ci-x", None, "refs/heads/ci-x", True),
+        ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
+    ],
+)
+def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
+    # A draft made ready keeps its short run and its green check; a tag's run
+    # is never cancelled, whatever comes after it.
+    said = {
+        "github.workflow": "Build and Release",
+        "github.event_name": event,
+        "github.ref": ref,
+        "github.event.pull_request.draft": draft,
+    }
+    block = _workflow().split("\nconcurrency:\n")[1].split("\n\n")[0]
+    lines = dict(line.strip().split(": ", 1) for line in block.splitlines())
+    assert set(lines) == {"group", "cancel-in-progress"}
+    name = re.sub(
+        r"\$\{\{ (.*?) \}\}", lambda rule: _value(rule[1], said), lines["group"]
+    )
+    assert name == "Build and Release-" + group
+    assert _value(lines["cancel-in-progress"][4:-3], said) is cancels
+
+
+def test_every_job_that_waits_for_none_says_when_it_runs():
+    # One added without the rule would run on a draft, unseen. The jobs behind
+    # them are skipped with them, unless a status function says otherwise.
+    for name in _jobs():
+        head = _code(_job(name)).split("\n    steps:")[0]
+        if name == "linux-checks" or name in _PUBLISHING:
+            continue
+        rule = re.findall(r"(?m)^    if: (.*)$", head)
+        if name in _QUICK or "\n    needs:" in head:
+            assert rule == [], name
+        else:
+            assert rule in (["*whole"], ["&whole >-"]), name
+    for name in _PUBLISHING:
+        rule = _code(_job(name)).split("\n    if: ")[1].split("\n    steps:")[0]
+        assert "refs/tags/v" in rule or "github.event_name == 'push' &&" in rule
+        assert not re.search(r"always\(|cancelled\(|failure\(|\|\| true", rule)
+
+
+def test_the_last_check_waits_for_every_job_and_names_the_run():
+    job = _code(_job("linux-checks"))
+    assert set(_needs(job)) == set(_jobs()) - _PUBLISHING - {"linux-checks"}
+    assert "\n    permissions: {}\n" in job
+    assert "          WHOLE: *whole\n" in job
+    # The same rule chooses the name: only a pull request's whole run has the
+    # required one. A draft's or a branch's green check stays on the commit.
+    name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
+    name = " ".join(name.split())
+    assert "( %s ) && " % _whole() in name
+    for event, draft, said in (
+        ("pull_request", False, "Linux checks"),
+        ("pull_request", True, "Linux checks (tests only)"),
+        ("push", None, "Linux checks (no pull request)"),
+        ("workflow_dispatch", None, "Linux checks (no pull request)"),
+        ("schedule", None, "Linux checks (no pull request)"),
+    ):
+        run = {"github.event_name": event, "github.event.pull_request.draft": draft}
+        assert _value(name.strip("${} "), run) == said
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize(
+    "event, whole",
+    [
+        ({"event_name": "push"}, True),
+        ({"event_name": "schedule"}, True),
+        ({"event_name": "workflow_dispatch"}, True),
+        ({}, True),
+        ({"draft": True}, False),
+        ({"draft": True, "login": "dependabot[bot]"}, False),
+        ({"head": "someone/fork"}, False),
+        ({"login": "dependabot[bot]"}, False),
+        ({"login": "dependabot[bot]", "action": "ready_for_review"}, True),
+    ],
+)
+def test_the_last_check_is_never_skipped_on_a_whole_run(event, whole, cancelled):
+    # GitHub counts a skipped required check as passed. `if` reads no job's
+    # result, and a status function keeps GitHub from adding success() to it:
+    # whatever the jobs did, a whole run's check starts.
+    text = re.findall(r"(?m)^    if: >-\n((?: {6}.*\n)+)", _code(_job("linux-checks")))
+    assert len(text) == 1
+    rule = " ".join(text[0].split())
+    assert rule == "${{ !cancelled() || %s }}" % _whole()
+
+    said = {
+        "github.event_name": event.get("event_name", "pull_request"),
+        "github.event.action": event.get("action", "synchronize"),
+        "github.event.pull_request.draft": event.get("draft", False),
+        "github.event.pull_request.head.repo.full_name": event.get("head", "us/agent"),
+        "github.event.pull_request.user.login": event.get("login", "someone"),
+        "github.repository": "us/agent",
+        "cancelled()": cancelled,
+    }
+    assert _value(_whole(), said) is whole
+    assert _value(rule.strip("${} "), said) is (whole or not cancelled)
+
+
+@pytest.mark.parametrize(
+    "whole, others, change, passed",
+    [
+        ("true", "success", {}, True),
+        ("true", "success", {"build-amd64": "failure"}, False),
+        ("true", "success", {"test-selinux-vm": "cancelled"}, False),
+        ("true", "success", {"test-updater": "skipped"}, False),
+        ("true", "success", {"lint": ""}, False),
+        ("", "skipped", {}, False),
+        ("false", "skipped", {}, True),
+        ("false", "skipped", {"lint": "failure"}, False),
+        ("false", "skipped", {"test-linux": "skipped"}, False),
+        ("false", "skipped", {"build-amd64": "failure"}, False),
+        ("false", "skipped", {"build-amd64": "success"}, False),
+        ("true", None, {}, False),
+    ],
+)
+def test_the_last_check_is_red_unless_every_job_passed(
+    tmp_path, whole, others, change, passed
+):
+    job = _job("linux-checks")
+    needs = {n: {"result": "success" if n in _QUICK else others} for n in _needs(job)}
+    needs.update({n: {"result": result} for n, result in change.items()})
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _step_script(_step(job, "Every job must have passed")),
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "WHOLE": whole,
+            "NEEDS": json.dumps(needs) if others else "",
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+    )
+    assert (done.returncode == 0) is passed, done.stdout + done.stderr
+    if passed:
+        said = {
+            "true": "Every job this run needed passed\n",
+            "false": "draft: tests only\n",
+        }[whole]
+        assert done.stdout == said == (tmp_path / "summary").read_text()
+    elif others:
+        for name, result in change.items():
+            assert "::error::%s: %s\n" % (name, result or "no result") in done.stdout
+
+
 def test_no_build_waits_for_lint_and_both_releases_do():
     # The builds start at once; what they no longer wait for must still stop
     # a release.
@@ -1018,7 +1217,7 @@ def test_the_python_tests_on_linux_ask_for_full_coverage():
     for command in (beside, main):
         assert not re.search(r"\s-(?:n|k|m)\b|--deselect", command)
     # Either process failing fails the step.
-    assert '--junitxml=test-results.xml || status=$?\n' in job
+    assert "--junitxml=test-results.xml || status=$?\n" in job
     assert 'wait "$beside" || status=1\n' in job and 'exit "$status"\n' in job
     assert "continue-on-error" not in job
     # A skip leaves pytest green: every one must be known.

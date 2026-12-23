@@ -451,15 +451,17 @@ def test_both_warnings_ride_together_sorted():
 # --- bounded body read -----------------------------------------------------
 
 
-def test_oversized_body_is_truncated_and_publishes_nothing():
+def test_oversized_body_is_truncated_and_publishes_nothing(capsys):
     # Half an exposition parses cleanly into a SHORT models list; a server that
     # prunes what is missing would vanish every model past the cut. Ship none.
-    big = b"x" * (inference_metrics._MAX_RESPONSE_BYTES + 1)
+    read = _series("vllm:num_requests_running", "1.0").encode()
+    big = b"x" * inference_metrics._MAX_RESPONSE_BYTES
     with patch(
         "fivenines_agent.inference_metrics.requests.get",
-        return_value=_resp(200, chunks=[big]),
+        return_value=_resp(200, chunks=[read, big]),
     ):
         out = vllm_metrics(metrics_url="http://x/metrics")
+    assert "body exceeded" in capsys.readouterr().out
     assert out == {
         "reachable": True,
         "models": [],
@@ -471,7 +473,7 @@ def test_body_read_deadline_truncates():
     body = _series("vllm:num_requests_running", "1.0").encode()
     ticks = iter([0.0, 1e9, 1e9])  # start, then far past the deadline
     with patch(
-        "fivenines_agent.inference_metrics.time.monotonic",
+        "fivenines_agent.http_body.time.monotonic",
         side_effect=lambda: next(ticks),
     ):
         with patch(
@@ -616,39 +618,72 @@ def test_negative_series_does_not_shrink_a_sum():
     assert _only_model(body)["requests_running"] == 5
 
 
-# --- exposition parser units -----------------------------------------------
+# --- reading the exposition ------------------------------------------------
 
 
-def test_parse_metric_line_variants():
-    # comment, blank, lone token, unclosed brace -> all None
-    assert inference_metrics._parse_metric_line("# HELP foo bar") is None
-    assert inference_metrics._parse_metric_line("   ") is None
-    assert inference_metrics._parse_metric_line("loneword") is None
-    assert inference_metrics._parse_metric_line("weird{unclosed 5") is None
-    # value-less metric (empty rest after labels) -> value None
-    assert inference_metrics._parse_metric_line('foo{a="b"}') == (
-        "foo",
-        {"a": "b"},
-        None,
+def test_label_escapes_are_undone_in_the_model_name():
+    body = 'vllm:num_requests_running{model_name="C:\\\\models\\\\a\\"}b"} 5\n'
+    assert _only_model(body) == {"name": 'C:\\models\\a"}b', "requests_running": 5}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'vllm:num_requests_running{model_name="b"}',
+        'vllm:num_requests_running{model_name="b"} abc',
+        "vllm:num_requests_running{model_name=b} 5",
+        # An id of its own: pytest puts it in an environment variable, which
+        # Windows caps at 32767 characters.
+        pytest.param(
+            'vllm:num_requests_running{model_name="b"' + " " * 65536 + "} 5",
+            id="line over the size limit",
+        ),
+    ],
+)
+def test_unreadable_line_is_no_reading_and_is_flagged(line):
+    # Model b is gone from the list: a server that prunes must know it is short.
+    body = _series("vllm:num_requests_running", "1.0", model="a") + line + "\n"
+    assert _collect(body) == {
+        "reachable": True,
+        "models": [{"name": "a", "requests_running": 1}],
+        "read_warnings": ["invalid_values"],
+    }
+
+
+def test_unreadable_line_of_any_other_name_does_not_warn():
+    assert _collect("go_goroutines\nother{a=b} 1\n") == {
+        "reachable": True,
+        "models": [],
+    }
+
+
+def test_foreign_label_name_cannot_forge_a_log_line(capsys):
+    body = (
+        'vllm:num_requests_running{model_name="m",pod="p",'
+        '"a\\n[ERROR] forged\x1b[2J"="1"} 5\n'
     )
-    # unlabelled metric
-    assert inference_metrics._parse_metric_line("foo 5") == ("foo", {}, 5.0)
+    assert _collect(body)["read_warnings"] == ["foreign_labels"]
+    out = capsys.readouterr().out
+    assert "(a [ERROR] forged [2J, pod)" in out
+    assert "\x1b" not in out
 
 
-def test_parse_value_edges():
-    # trailing timestamp is ignored; scientific notation parses; NaN/Inf -> None
-    assert inference_metrics._parse_value("42 1620000000000") == 42.0
-    assert inference_metrics._parse_value("1.23456789e+08") == 123456789.0
-    assert inference_metrics._parse_value("notanumber") is None
-    assert inference_metrics._parse_value("NaN") is None
-    assert inference_metrics._parse_value("+Inf") is None
-    assert inference_metrics._parse_value("") is None
+def test_reset_after_samples_were_read_is_still_unreachable():
+    # The body is parsed while it is read: what came before the reset is not
+    # shipped, and the reset does not read as a parse bug.
+    def chunks(chunk_size):
+        yield _series("vllm:num_requests_running", "1.0").encode()
+        raise requests.exceptions.ConnectionError("reset")
 
-
-def test_parse_labels_honours_escaped_quotes():
-    labels = inference_metrics._parse_labels(r'model_name="a\"b",engine="0"')
-    assert labels["engine"] == "0"
-    assert labels["model_name"] == r"a\"b"
+    resp = _resp(200, "")
+    resp.iter_content = chunks
+    with patch("fivenines_agent.inference_metrics.requests.get", return_value=resp):
+        out = vllm_metrics(metrics_url="http://x/metrics")
+    assert out == {
+        "reachable": False,
+        "error_type": "connection_refused",
+        "error_message": "reset",
+    }
 
 
 def test_summed_returns_none_when_absent():

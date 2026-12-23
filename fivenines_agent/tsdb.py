@@ -38,12 +38,12 @@ key as no-data) -- we never fabricate a ``0``.
 
 import json
 import math
-import re
 
 import requests
 
 from fivenines_agent.debug import debug, log
-from fivenines_agent.http_body import read_capped_body
+from fivenines_agent.exposition import iter_samples
+from fivenines_agent.http_body import iter_capped_body, read_capped_body
 
 # Shared transport timeout (seconds), matching caddy.py / apache.py. A wedged
 # TSDB must never hang the whole collect tick.
@@ -110,9 +110,10 @@ _NAMES_OF_INTEREST = frozenset(
 
 
 def _read_capped(response):
-    """Stream a response body under _MAX_RESPONSE_BYTES and a _TIMEOUT
-    wall-clock deadline (read_capped_body); raise when exceeded.
+    """Read a response body under _MAX_RESPONSE_BYTES and a
+    _BODY_READ_DEADLINE_S deadline (read_capped_body); raise when exceeded.
 
+    /metrics is parsed as it is read (iter_capped_body), under the same bounds.
     Raising (rather than truncating) routes an oversized/stalled body through
     the caller's existing failure handling: /metrics degrades to a bare
     reachable payload, /api/v1/targets to omitted target keys. The connection
@@ -121,12 +122,6 @@ def _read_capped(response):
     return read_capped_body(
         response, _MAX_RESPONSE_BYTES, _BODY_READ_DEADLINE_S
     ).decode("utf-8", "replace")
-
-
-# Prometheus label matcher: name="value" pairs, honouring backslash escapes in
-# the value so a stray quote does not truncate the scan. We only ever read the
-# version / short_version / type labels, none of which carry escapes in practice.
-_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
 
 
 @debug("tsdb_metrics")
@@ -177,7 +172,7 @@ def tsdb_metrics(
             # Streamed with redirects refused (the inference_metrics/haproxy
             # posture): a misconfigured or hostile url cannot bounce the agent
             # to an internal address (SSRF), and the body is read under a byte
-            # cap by _read_capped rather than buffered unbounded.
+            # cap (http_body) rather than buffered unbounded.
             return requests.get(
                 base + path,
                 headers=headers,
@@ -214,10 +209,13 @@ def tsdb_metrics(
     # matter what parsing or the targets probe do below (the sharp edge). A
     # parse bug degrades to a bare reachable payload, it never pages the customer.
     try:
-        return _build_payload(_read_capped(response), get)
+        body = iter_capped_body(response, _MAX_RESPONSE_BYTES, _BODY_READ_DEADLINE_S)
+        return _build_payload(body, get)
     except Exception as e:
         log(f"TSDB parse error (staying reachable): {e}", "error")
         return {"reachable": True, "flavor": None, "version": None}
+    finally:
+        response.close()
 
 
 def _unreachable(exc):
@@ -247,9 +245,9 @@ def _classify_error(exc):
     return "connection_refused"
 
 
-def _build_payload(text, get):
+def _build_payload(chunks, get):
     """Parse a 2xx /metrics body into the reachable health payload."""
-    samples, has_vm, has_prometheus = _parse_exposition(text)
+    samples, has_vm, has_prometheus = _parse_exposition(chunks)
     if has_vm:
         flavor = "victoriametrics"
     elif has_prometheus:
@@ -281,76 +279,43 @@ def _build_payload(text, get):
 # --- text exposition parsing ----------------------------------------------
 
 
-def _parse_exposition(text):
-    """Scan a Prometheus text-exposition body.
+def _parse_exposition(chunks):
+    """Scan a Prometheus text-exposition body, given as byte chunks.
 
     Returns ``(samples, has_vm, has_prometheus)`` where ``samples`` maps each
     name-of-interest to its list of ``(labels, value)`` series (so a caller can
     sum across labels or filter by one), and the two flags record whether any
-    ``vm_*`` / ``prometheus_*`` metric was seen (the flavor sniff).
+    ``vm_*`` / ``prometheus_*`` metric was seen (the flavor sniff). ``value`` is
+    None for NaN / +Inf / -Inf, which a sum skips. A name one of whose lines
+    cannot be read is left out: the sum of the others would be a wrong total.
     """
     samples = {}
-    has_vm = False
-    has_prometheus = False
-    for line in text.splitlines():
-        parsed = _parse_metric_line(line)
-        if parsed is None:
+    unreadable = set()
+    seen = {"vm_": False, "prometheus_": False}
+
+    def wanted(name):
+        # Any readable sample of a namespace tells the flavor, so its names are
+        # wanted until one was read; after that only the names of interest are.
+        return name in _NAMES_OF_INTEREST or any(
+            name.startswith(prefix) for prefix, found in seen.items() if not found
+        )
+
+    for name, labels, value in iter_samples(chunks, wanted):
+        if labels is None:
+            # Only these can be in samples; a page can hold any number of others.
+            if name in _NAMES_OF_INTEREST:
+                unreadable.add(name)
             continue
-        name, labels, value = parsed
-        if name.startswith("vm_"):
-            has_vm = True
-        elif name.startswith("prometheus_"):
-            has_prometheus = True
+        for prefix in seen:
+            if name.startswith(prefix):
+                seen[prefix] = True
         if name in _NAMES_OF_INTEREST:
-            samples.setdefault(name, []).append((labels, value))
-    return samples, has_vm, has_prometheus
-
-
-def _parse_metric_line(line):
-    """Parse one exposition line into ``(name, labels, value)`` or ``None``.
-
-    ``value`` is a float, or ``None`` for NaN / +Inf / -Inf (which a sum skips).
-    ``# HELP`` / ``# TYPE`` comments, blanks and unparseable lines return None.
-    """
-    line = line.strip()
-    if not line or line[0] == "#":
-        return None
-    brace = line.find("{")
-    if brace != -1:
-        name = line[:brace]
-        close = line.find("}", brace)
-        if close == -1:
-            return None
-        labels = _parse_labels(line[brace + 1 : close])
-        rest = line[close + 1 :]
-    else:
-        parts = line.split()
-        if len(parts) < 2:
-            return None
-        name = parts[0]
-        rest = parts[1]
-        labels = {}
-    return name, labels, _parse_value(rest)
-
-
-def _parse_labels(label_str):
-    """Extract the ``name="value"`` label pairs from inside the braces."""
-    return {m.group(1): m.group(2) for m in _LABEL_RE.finditer(label_str)}
-
-
-def _parse_value(rest):
-    """Read the numeric sample value, ignoring any trailing timestamp."""
-    rest = rest.strip()
-    if not rest:
-        return None
-    token = rest.split()[0]
-    try:
-        value = float(token)
-    except ValueError:
-        return None
-    if math.isnan(value) or math.isinf(value):
-        return None
-    return value
+            samples.setdefault(name, []).append(
+                (labels, value if math.isfinite(value) else None)
+            )
+    for name in unreadable:
+        samples.pop(name, None)
+    return samples, seen["vm_"], seen["prometheus_"]
 
 
 # --- flavor-specific payload builders --------------------------------------
