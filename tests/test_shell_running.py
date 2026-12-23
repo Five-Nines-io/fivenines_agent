@@ -884,9 +884,9 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     real, looks = running.holders, []
 
-    def fails(machine, sure):
+    def fails(machine, sure, unplaced):
         looks.append(sure)
-        return FAILED if len(looks) == 1 else real(machine, sure)
+        return FAILED if len(looks) == 1 else real(machine, sure, unplaced)
 
     monkeypatch.setattr(running, "holders", fails)
     open(lock + ".go", "w").close()
@@ -901,10 +901,10 @@ def test_a_table_that_cannot_be_read_when_the_end_comes(fake, agent, lock, monke
     pid = works(agent, lock)
     real, fails = running.holders, [1, 1]
 
-    def holds(machine, sure):
+    def holds(machine, sure, unplaced):
         if sure and fails and fails.pop():
             return FAILED
-        return real(machine, sure)
+        return real(machine, sure, unplaced)
 
     monkeypatch.setattr(running, "holders", holds)
     agent.type("close")
@@ -924,7 +924,7 @@ def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
 
-    def fails(machine, sure):
+    def fails(machine, sure, unplaced):
         late.append(is_alive(pid))
         return FAILED
 
@@ -943,7 +943,7 @@ def test_one_that_ends_beside_one_that_cannot_be_read(fake, agent, monkeypatch):
     ends = packages.Look({(2**22 + 1, 1): "a lock"}, FAILED.missed)
     looks = []
 
-    def fails(machine, sure):
+    def fails(machine, sure, unplaced):
         looks.append(program.now())
         return FAILED if len(looks) > 1 else ends
 

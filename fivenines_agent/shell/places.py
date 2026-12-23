@@ -9,6 +9,7 @@ is that of a session that was killed, or that something of still runs: whoever
 finds it ends what it left, before the place is another's.
 """
 
+import errno
 import fcntl
 import os
 import re
@@ -22,8 +23,9 @@ WAIT_TRIES, WAIT_EACH = 100, 0.01
 # For all that killed sessions left. A person waits for the first; `reap` has the
 # second, less than TimeoutStopSec (20 s).
 OPEN_LIMIT, REAP_LIMIT = 2.0, 10.0
-AUDIT = re.compile(rb"^audit ([0-9]{1,10})$", re.MULTILINE)
-PID = re.compile(rb"^pid ([0-9]{1,10})$", re.MULTILINE)
+# A line without its end was not written whole: its number can be another's.
+AUDIT = re.compile(rb"^audit ([0-9]{1,10})\n", re.MULTILINE)
+PID = re.compile(rb"^pid ([0-9]{1,10})\n", re.MULTILINE)
 
 
 def _lock(fd: int, how: int = fcntl.LOCK_EX) -> bool:
@@ -62,7 +64,8 @@ class Place:
     def add(self, **said: str | int) -> None:
         """Lines `name value`, in one write."""
         text = "".join(f"{name} {value}\n" for name, value in said.items())
-        os.write(self._fd, text.encode("ascii"))
+        if os.write(self._fd, text.encode("ascii")) != len(text):
+            raise OSError(errno.ENOSPC, "the place could not be written whole")
 
     def leave(self, clean: bool = True) -> None:
         """Not `clean`: something of it still runs, and what the place says stays for

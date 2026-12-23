@@ -29,6 +29,7 @@ LOCKS = {"/lib/lock-frontend": 11, "/lib/lock": 12}
 FRONT, LOCK = LOCKS
 LIMIT = 1.0
 ONCE, ALWAYS = 1, 1 << 30
+LOOK = 3  # as often as one look asks, in the test that has it
 
 
 class One:
@@ -213,7 +214,7 @@ def session(world):
     here._opened = types.SimpleNamespace(session="x")
     here._relayed = types.SimpleNamespace(all_at_once=False)
     here._clock = lambda: 0.0
-    here._holds, here._seen = {}, {}
+    here._holds, here._seen, here._unplaced = {}, {}, {}
     here._unsure = here._finished = False
     here._unsure_until = here._finish_until = running.NEVER
     here._clean_at = running.NEVER
@@ -348,6 +349,79 @@ def test_two_events_that_belong_together(monkeypatch, held, first, then):
         if broken:
             found.append((held, events, broken))
     assert not found, said(found)
+
+
+@pytest.mark.parametrize(
+    "held, first, then",
+    [
+        ("one", ("fail", "the list", LOOK), ("let_go", APT)),
+        ("the one below", ("fail", "the list", LOOK), ("let_go", DPKG)),
+        ("one", ("fail", SUDO, LOOK), ("let_go", APT)),
+        ("one", ("fail", "the list", LOOK), ("give", APT, ME)),
+        ("one that is not ours", ("fail", "the list", LOOK), ("let_go", OTHER)),
+        ("one that is not ours", ("fail", "the list", LOOK), ("give", OTHER, ME)),
+        ("one that is not ours", ("fail", "the list", ALWAYS), ("let_go", OTHER)),
+    ],
+)
+def test_one_that_nobody_can_place(monkeypatch, held, first, then):
+    """The table named it, and for a whole look nobody can say whose it is. The next
+    look can, and it has let go of the lock by then: ours is waited for, and another
+    account's is not, whether it can be told or not."""
+    monkeypatch.setattr(packages, "TABLES_MOST", 3)
+    looks = places(monkeypatch, HELD[held])
+    found = []
+    for one, two in itertools.combinations_with_replacement(range(looks), 2):
+        events = {one: [first]}
+        events.setdefault(max(two, 1), []).append(then)
+        broken = wrong(monkeypatch, held, events)
+        if broken:
+            found.append((held, events, broken))
+    assert not found, said(found)
+
+
+def test_one_that_was_named_is_placed_by_the_next_look(monkeypatch):
+    """Whichever the two looks are."""
+    for who, sure in itertools.product((APT, OTHER), (False, True)):
+        world = World({who: FRONT}, {})
+        world.fails["the list"] = ALWAYS
+        one, unplaced = world.all[who], {}
+        put(monkeypatch, world)
+        machine = session(world)._machine
+        held, missed = packages.holders(machine, sure, unplaced)
+        assert not held and missed and unplaced.keys() == {who}
+        world.let_go(who)
+        assert not packages.holders(machine, not sure, unplaced).held
+        assert unplaced.keys() == {who}  # still nobody can say
+        world.fails.clear()
+        held, missed = packages.holders(machine, not sure, unplaced)
+        assert held == ({(APT, one.began): FRONT} if who == APT else {})
+        assert not missed and not unplaced
+
+
+@pytest.mark.parametrize("after, waits", [(59.0, True), (61.0, False)])
+def test_a_look_while_the_session_is_open_hands_it_on(monkeypatch, after, waits):
+    """To the look at the end, for as long as one that was seen with a lock."""
+    world, later = World({APT: FRONT}, {}), [0.0]
+    put(monkeypatch, world)
+    monkeypatch.setattr(running, "ticks", lambda: packages.ticks() + later[0])
+    here = session(world)
+    here._terminal, here._locks_at = object(), 0.0
+    here._session = types.SimpleNamespace(reason=None, hold_idle=lambda *_: None)
+    world.fails["the list"] = ALWAYS
+    assert here._look_for_locks() and here._unplaced.keys() == {APT}
+    world.let_go(APT)
+    later[0], here._locks_at = after * packages.TICKS, 0.0
+    assert here._look_for_locks() and bool(here._unplaced) == waits
+    world.fails.clear()
+    assert here._lets_finish(0.0) == waits
+
+
+def test_a_number_that_is_another_s_since(monkeypatch):
+    world = World({}, {})
+    put(monkeypatch, world)
+    unplaced = {APT: (FRONT, world.all[APT].began - 1.0)}
+    look = packages.holders(session(world)._machine, True, unplaced)
+    assert look == ({}, None) and not unplaced
 
 
 def test_two_events(monkeypatch):

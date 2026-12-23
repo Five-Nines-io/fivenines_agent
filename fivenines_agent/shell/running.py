@@ -12,7 +12,7 @@ from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.opening import Accepted, why_stopped
-from fivenines_agent.shell.packages import Process, holders
+from fivenines_agent.shell.packages import TICKS, Named, Process, holders, ticks
 from fivenines_agent.shell.processes import (
     audit_session,
     children,
@@ -112,6 +112,7 @@ class Running:
         self._holds: dict[Process, str] = {}  # who is waited for, and its lock
         # All that were seen with a lock, and until when each counts without it.
         self._seen: dict[Process, tuple[str, float]] = {}
+        self._unplaced: Named = {}  # had it, and can be of this session
         self._unsure = False  # the last look for it failed
         self._unsure_until = NEVER
         self._finish_until = NEVER
@@ -156,6 +157,10 @@ class Running:
         if over or now < self._locks_at:
             return False
         self._locks_at = now + LOCKS_EVERY
+        since = ticks() - AFTER_LOCK * TICKS
+        self._unplaced = {
+            pid: named for pid, named in self._unplaced.items() if named[1] > since
+        }
         held = self._holders(now)
         self._seen = {one: said for one, said in self._seen.items() if now < said[1]}
         for one, path in held.items():
@@ -355,7 +360,7 @@ class Running:
         for one, (path, until) in self._seen.items() if sure else ():
             if now < until and _may_run(one):
                 found[one] = path
-        held, missed = holders(self._machine, sure)
+        held, missed = holders(self._machine, sure, self._unplaced)
         if missed and not self._unsure:
             self._say(f"the package manager's lock cannot be read: {missed}")
         self._unsure = missed is not None  # whoever was found

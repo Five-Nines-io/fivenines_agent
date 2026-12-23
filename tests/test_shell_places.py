@@ -233,6 +233,30 @@ def test_an_open_session_is_not_waited_for(run, nobody, monkeypatch, pid):
     os.close(held)
 
 
+def test_a_line_that_was_not_written_whole(run, nobody, monkeypatch):
+    """What is there of it can be the number of somebody else's session."""
+    ended = []
+    every = Places(run, run, os.getuid(), lambda audit, _: not ended.append(audit))
+    place, real = every.take(3, nobody, KEY), os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:-3]))
+    with pytest.raises(OSError, match="could not be written whole"):
+        place.add(audit=12345)
+    assert text(run, 1).endswith("\naudit 123")
+    os.close(place._fd)  # killed
+    every.sweep(5.0)
+    assert not ended and every.has_room(1)
+
+    # The same for the process: nobody waits for a place whose owner is not known.
+    with open(f"{run}/places/1", "w", encoding="ascii") as f:
+        f.write(f"audit 7\npid {nobody}")
+    held = os.open(f"{run}/places/1", os.O_RDWR)
+    module.fcntl.flock(held, module.fcntl.LOCK_EX)
+    looks = os.open(f"{run}/places/1", os.O_RDWR)
+    assert not module._is_passing(looks)
+    os.close(looks)
+    os.close(held)
+
+
 def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
     """Neither waits longer than one alone, whatever the number of places."""
     monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)

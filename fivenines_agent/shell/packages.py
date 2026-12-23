@@ -37,6 +37,9 @@ TICKS = os.sysconf("SC_CLK_TCK")  # a second, where /proc says when one began
 
 Process = tuple[int, int]  # its number, and when it began
 Files = list[tuple[str, os.stat_result]]
+# By its number: the lock, and when the table named it (in ticks since the boot). Who
+# began before that is the one that was named; who began later has its number since.
+Named = dict[int, tuple[str, float]]
 
 
 class Look(NamedTuple):
@@ -140,7 +143,14 @@ def _is_for(pid: int, machine: Machine, failed: list[OSError]) -> bool:
         return True
 
 
-def holders(machine: Machine, sure: bool = False) -> Look:
+def ticks() -> float:
+    """Now, as /proc says when a process began."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) * TICKS
+
+
+def holders(
+    machine: Machine, sure: bool = False, unplaced: Named | None = None
+) -> Look:
     """The processes of this session that had one, at any moment of this look.
 
     All of it takes time, and they go on meanwhile. So the kernel's table is read
@@ -158,7 +168,14 @@ def holders(machine: Machine, sure: bool = False) -> Look:
     the files of each process of root are looked at, which misses none.
 
     The limits of the session and a TERM wait meanwhile, so there is an end to it,
-    whatever others do: those in the table come first, and the rest was missed."""
+    whatever others do: those in the table come first, and the rest was missed.
+
+    One that the table named while not every process could be read can be of this
+    session or not. It is written in `unplaced`, which the caller gives to each look:
+    the first one that can tell counts it, even when it has let go since, or drops
+    it. It counts for nothing until then, and that look is not whole: it can be of
+    another account, and nobody knows for how long it cannot be told."""
+    unplaced = {} if unplaced is None else unplaced
     until = time.monotonic() + (SURE_LIMIT if sure else LOOK_LIMIT)
     failed: list[OSError] = []
     held: dict[Process, str] = {}
@@ -166,11 +183,11 @@ def holders(machine: Machine, sure: bool = False) -> Look:
     known: dict[int, float] = {}  # who was looked at, and the same
     for tables in range(TABLES_MOST):
         for _ in range(SURE if sure else 1):
-            now = time.clock_gettime(time.CLOCK_BOOTTIME) * TICKS
+            now = ticks()
             rows.update(dict.fromkeys(_in_table(machine, failed), now))
         files, unknown = _files(machine, failed)
         paths = {found.st_ino: path for path, found in files}
-        seen = {
+        seen = unplaced | {
             pid: (path, then)
             for (pid, number), then in rows.items()
             if (path := paths.get(number, unknown))
@@ -182,13 +199,18 @@ def holders(machine: Machine, sure: bool = False) -> Look:
         ours, whole = below()
         if not whole:
             failed.append(OSError(errno.EIO, "not every process can be read"))
-        for pid in seen.keys() - ours.keys() if whole else ():
-            known[pid] = now  # not ours, or it ended
+        for pid in seen.keys() - ours.keys():
+            if whole:
+                known[pid] = now  # not ours, or it ended
+                unplaced.pop(pid, None)
+            else:
+                unplaced[pid] = seen[pid]
         first = ours.keys() & seen.keys()
         for pid in [*first, *(ours.keys() - first if every else ())]:
             if pid not in first and _late(until, failed):
                 break
             path, then = seen.get(pid, (None, now))
+            unplaced.pop(pid, None)
             if ours[pid] > then:
                 path = None  # not the one of the table: the next one says more
             elif path:
