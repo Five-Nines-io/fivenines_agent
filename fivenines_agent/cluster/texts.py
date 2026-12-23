@@ -30,8 +30,20 @@ _REPEATED_RE = re.compile(
     r"|(invalid (?:port|URL escape|character) \\*\").*?(\\*\"))",
     re.DOTALL,
 )
+_LABEL = r"(?:pass|pwd|secret|token|credential|api[_-]?key)"
+# Between two words of a command, quoted or not.
+_NEXT = r"""(?:\\*["'],?\s*|\s+)"""
+# What comes before a password: "password=", "--password ", the setting of an
+# iSCSI session ("...password -v "), and a key of a JSON text whose value is
+# quoted too, those of a registry's credentials included: 'secret "x-token":
+# not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    r"(?:pass|pwd|secret|token|credential|api[_-]?key)\w*\s*=\s*", re.IGNORECASE
+    rf"{_LABEL}\w*\s*=\s*"
+    rf"|(?<![\w.-])-[\w.-]*{_LABEL}[\w.-]*{_NEXT}"
+    rf"""|{_LABEL}[\w.-]*{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
+    rf"|(?:{_LABEL}[\w.-]*|\"(?:auth|identitytoken|registrytoken))"
+    r"\\*\"\s*:\s*(?=\\*\")",
+    re.IGNORECASE,
 )
 # Not an apostrophe.
 _OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
@@ -139,7 +151,7 @@ def _closing(quote, text, start):
 
 
 def _without_assigned(text):
-    """`text` without what follows "password=" or the like, "," included: it
+    """`text` without what follows _ASSIGNED_RE, "," included: it
     can be part of it. A quoted one goes whole, and one inside a longer quoted
     text goes with the rest of that text."""
     kept, at = [], 0

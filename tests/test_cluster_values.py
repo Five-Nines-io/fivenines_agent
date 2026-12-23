@@ -284,6 +284,63 @@ def test_a_failed_mount_loses_its_command(text, left):
 
 
 @pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("mkvol --password planted --size 3", "mkvol --password [REDACTED] --size 3"),
+        ("mkvol -db-secret-key planted", "mkvol -db-secret-key [REDACTED]"),
+        (
+            'exec ["mkvol" "--token" "planted planted" "--size"] failed',
+            'exec ["mkvol" "--token" [REDACTED] "--size"] failed',
+        ),
+        ("exec ['--token','planted'] failed", "exec ['--token',[REDACTED]] failed"),
+        (
+            'run "mkvol --password planted planted": no',
+            'run "mkvol --password [REDACTED]": no',
+        ),
+        (
+            "-o update -n node.session.auth.password -v planted failed",
+            "-o update -n node.session.auth.password -v [REDACTED] failed",
+        ),
+        (
+            '["-n" "node.session.auth.password_in" "--value" "planted"]',
+            '["-n" "node.session.auth.password_in" "--value" [REDACTED]]',
+        ),
+        (
+            "node.session.auth.password --value=planted",
+            "node.session.auth.password --value=[REDACTED]",
+        ),
+    ],
+)
+def test_a_password_after_a_flag_goes(text, expected):
+    assert message(text) == expected
+
+
+@pytest.mark.parametrize("key", ["password", "auth", "identitytoken", "registrytoken"])
+@pytest.mark.parametrize("quote", ['"', '\\"', '\\\\"', '\\\\\\"'])
+def test_a_password_in_a_json_text_goes(key, quote):
+    text = "body {'user': 'shop', '%s': 'a, planted planted`', 'size': 3} refused" % key
+    # What is quoted in the value is behind one more backslash, and doubles its own.
+    inner = "\\" * (2 * quote.count("\\") + 1) + '"'
+    found = message(text.replace("'", quote).replace("`", inner + "planted"))
+    assert "planted" not in found
+    assert found.startswith("body {") and found.endswith("size%s: 3} refused" % quote)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'MountVolume.SetUp failed for volume "db-secret" : secret "db-secret" not found',
+        "couldn't find key token in Secret shop/api-token",
+        "volume my-secret is not there",
+        'reading "db-password": permission denied',
+        'the "auth" file is not there, authorization failed: no basic auth credentials',
+    ],
+)
+def test_a_text_that_only_names_a_secret_stays_whole(text):
+    assert message(text) == text
+
+
+@pytest.mark.parametrize(
     "text, left",
     [
         ("vers=3,password=planted,planted x", "vers=3,password=[REDACTED] x"),
