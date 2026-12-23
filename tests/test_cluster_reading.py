@@ -219,6 +219,28 @@ def test_a_list_that_expires_twice_is_given_up(kubernetes):
     assert len(kubernetes.asked("nodes")) == 2
 
 
+def test_a_list_read_again_keeps_no_owner_of_the_first_time(kubernetes):
+    kubernetes.lists["pods"] = [
+        k.pod(metadata={"ownerReferences": k.owned_by("ReplicaSet", "checkout-9")})
+    ]
+    page = {"metadata": {"continue": "1"}, "items": [k.replicaset("checkout-9", "c")]}
+    kubernetes.fail("replicasets", (200, page), (410, ""), forever=False)
+    (pod,) = read(kubernetes)["pods"]["items"]
+    assert pod["owner"] == {
+        "kind": "ReplicaSet",
+        "name": None,
+        "uid": uid("shop/checkout-9"),
+    }
+
+
+def test_a_job_whose_cronjob_cannot_be_told_is_listed(kubernetes):
+    (owner,) = k.owned_by("CronJob", "nightly", "batch/v1")
+    owner["uid"] = "nightly"
+    kubernetes.lists["jobs"] = [k.job(metadata={"ownerReferences": [owner]})]
+    section = read(kubernetes)["jobs"]
+    assert [row["name"] for row in section["items"]] == ["migrate"]
+
+
 def test_pods_without_their_owners_are_unread(kubernetes):
     one_of_each(kubernetes)
     kubernetes.fail("replicasets", (403, ""))
@@ -520,6 +542,40 @@ def test_a_loop_begins_once(kubernetes):
     assert since() == ago(1)
 
 
+def test_a_loop_seen_while_its_container_runs_is_the_same(kubernetes):
+    """Without a readiness probe the pod is ready until the next crash."""
+
+    def crashing(at, ready):
+        return k.pod(
+            status={
+                "conditions": [k.condition("Ready")] if ready else k.unready(at),
+                "containerStatuses": [
+                    k.status_of(
+                        ready=ready,
+                        restarts=9,
+                        state=None if ready else k.waiting("CrashLoopBackOff"),
+                        last=k.ended(at),
+                    )
+                ],
+            }
+        )
+
+    reader = reader_of(kubernetes)
+    found = []
+    for at, ready in (
+        (ago(30), False),
+        (ago(1), True),
+        (ago(1), False),
+        # Up for long enough: the next one is another loop.
+        (ago(11), True),
+        (ago(1), False),
+    ):
+        kubernetes.lists["pods"] = [crashing(at, ready)]
+        problem = read(kubernetes, reader)["pods"]["items"][0]["problem"]
+        found.append(problem and problem["since"])
+    assert found == [ago(30), None, ago(30), None, ago(1)]
+
+
 # Warnings
 
 
@@ -543,6 +599,20 @@ def test_warnings_are_one_row_per_object_and_reason(kubernetes):
     ]
 
 
+def test_the_newest_of_two_events_in_one_second_gives_the_text(kubernetes):
+    kubernetes.lists["warnings"] = [
+        k.event("FailedScheduling", text, number=n, lastTimestamp=None, eventTime=at)
+        for n, (text, at) in enumerate(
+            {
+                "new": "2026-12-23T10:00:00.900000Z",
+                "old": "2026-12-23T10:00:00.1Z",
+            }.items()
+        )
+    ]
+    (row,) = read(kubernetes)["warnings"]["items"]
+    assert (row["message"], row["last_at"]) == ("new", "2026-12-23T10:00:00Z")
+
+
 def test_a_failed_mount_says_so_without_its_arguments(kubernetes):
     text = (
         'MountVolume.SetUp failed for volume "media" : mount failed: exit status 32\n'
@@ -560,6 +630,7 @@ def test_the_newest_warnings_are_kept_and_the_others_lose_their_text(
     kubernetes, small_caps, monkeypatch
 ):
     monkeypatch.setattr(reading, "_TEXTS_KEPT", 2)
+    monkeypatch.setattr(reading, "PAGE_LIMIT", 6)
     kubernetes.lists["warnings"] = [
         k.event("FailedMount", f"text {n}", about=f"pod-{n}", lastTimestamp=ago(9 - n))
         for n in range(6)

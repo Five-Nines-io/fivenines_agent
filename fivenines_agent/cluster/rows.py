@@ -10,6 +10,7 @@ from fivenines_agent.cluster import values
 from fivenines_agent.cluster.api import ReadError
 from fivenines_agent.cluster.texts import has_text, image_name, warning_message
 from fivenines_agent.cluster.values import obj, objects
+from fivenines_agent.machine_identity import BOOT_PREFIX, MACHINE_PREFIX, digest_of
 
 IMAGES_MAX = 5
 
@@ -85,6 +86,22 @@ def _images(template):
 # Nodes
 
 
+def _digests(info):
+    """What tells a node apart without its raw ids; a key is absent when its
+    id is not a valid one."""
+    found = {}
+    for key, name, prefix in (
+        ("machine_digest", "machineID", MACHINE_PREFIX),
+        ("boot_digest", "bootID", BOOT_PREFIX),
+    ):
+        raw = info.get(name)
+        if isinstance(raw, str):
+            digest = digest_of(raw.encode("ascii", errors="replace"), prefix)
+            if digest is not None:
+                found[key] = digest
+    return found
+
+
 def node(item):
     meta, spec, status = (obj(item.get(k)) for k in ("metadata", "spec", "status"))
     info = obj(status.get("nodeInfo"))
@@ -115,6 +132,7 @@ def node(item):
         "os": values.string(info.get("operatingSystem")),
         "provider": _provider(spec.get("providerID")),
         "internal_ip": _internal_ip(status.get("addresses")),
+        **_digests(info),
         "virtual": _is_virtual(labels, spec),
         "capacity": _node_resources(status.get("capacity")),
         "allocatable": _node_resources(status.get("allocatable")),
@@ -374,7 +392,7 @@ def warning(item):
         item.get("lastTimestamp"),
         item.get("eventTime"),
     )
-    at = next(filter(None, map(values.seconds, times)), 0)
+    at = next(filter(None, map(values.instant, times)), 0)
     times_seen = values.count(series.get("count")) or values.count(item.get("count"))
     text = item.get("message")
     return (
@@ -395,5 +413,5 @@ def warning_row(event):
         "reason": reason,
         "message": warning_message(reason, text),
         "count": values.count(times_seen),
-        "last_at": values.moment(at or None),
+        "last_at": values.moment(int(at) or None),
     }

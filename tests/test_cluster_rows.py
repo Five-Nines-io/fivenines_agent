@@ -75,6 +75,13 @@ def test_node():
         "kubelet_version": "v1.37.4+k3s1",
         "os_image": "Ubuntu 24.04.3 LTS",
         "kernel_version": "6.8.0-79-generic",
+        # The contract's vectors, those of tests/test_machine_identity.py.
+        "machine_digest": (
+            "8808804715966feb1181de66c6299d51d0e4cb6bdeb5b4424810891cd694834f"
+        ),
+        "boot_digest": (
+            "a15f9690ee4aa3c0b9f202e17a90e6b4e8f2d272faad37ea547eade989c664ba"
+        ),
         "container_runtime": "containerd://2.2.1-k3s1",
         "arch": "amd64",
         "os": "linux",
@@ -86,6 +93,20 @@ def test_node():
         "kubelet_cert_not_after": None,
         "usage": dict.fromkeys(row["usage"]) | {"error": "deadline"},
     }
+
+
+@pytest.mark.parametrize(
+    "raw", ["", "0" * 32, "ec2-0123456789", "\u00e9" * 32, "\ud800" * 32, 7, None]
+)
+def test_a_node_without_a_valid_id_has_no_digest_of_it(raw):
+    row = made("node", k.node(status={"nodeInfo": {"machineID": raw}}))
+    assert "machine_digest" not in row and "boot_digest" in row
+
+
+def test_the_raw_ids_of_a_node_stay():
+    sent = json.dumps(made("node", k.node())).replace("-", "")
+    assert "0123456789abcdef0123456789abcdef" not in sent
+    assert "89abcdef0123456789abcdef01234567" not in sent
 
 
 def test_a_dead_node_is_unknown_and_so_are_its_pressures():

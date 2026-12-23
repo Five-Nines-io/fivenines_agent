@@ -15,9 +15,13 @@ needs:
   hours to fire -- on the watchdog-bounded collection loop that is a
   fleet-restart DoS, not a slow read.
 
-Raises ``BodyOverBudget`` (a ValueError) when either bound is hit; callers map
-that onto their module's existing failure contract. The response is closed on
-every path.
+``iter_capped_body`` is the same read for a caller that parses the body as it
+comes (``exposition.iter_samples``) instead of holding it.
+
+Raises ``BodyOverBudget`` (a ValueError; ``BodyTooLarge`` for the byte cap) when
+either bound is hit; callers map that onto their module's existing failure
+contract. ``read_capped_body`` closes the response on every path; the caller of
+``iter_capped_body`` closes it itself.
 """
 
 import time
@@ -31,6 +35,37 @@ class BodyOverBudget(ValueError):
     """The response body exceeded the byte cap or the read deadline."""
 
 
+class BodyTooLarge(BodyOverBudget):
+    """The response body exceeded the byte cap."""
+
+
+def iter_capped_body(response, max_bytes, timeout_s):
+    """Yield *response*'s body in chunks under *max_bytes* and *timeout_s*.
+
+    The deadline bounds the read: the time the caller spends on a chunk before
+    asking for the next one is not counted, so a slow machine parsing a large
+    page does not read as a slow endpoint.
+
+    Raises BodyOverBudget when either bound is exceeded, never yielding a byte
+    past the cap; any other read error propagates for the caller's transport
+    handling. The caller closes the response: a generator nobody started, or
+    one left half-way, would not.
+    """
+    deadline = time.monotonic() + timeout_s
+    size = 0
+    for chunk in response.iter_content(chunk_size=_RECV_CHUNK_BYTES):
+        now = time.monotonic()
+        if now > deadline:
+            raise BodyOverBudget(f"response body read exceeded {timeout_s}s deadline")
+        if not chunk:
+            continue
+        size += len(chunk)
+        if size > max_bytes:
+            raise BodyTooLarge(f"response body exceeded {max_bytes} bytes")
+        yield chunk
+        deadline += time.monotonic() - now
+
+
 def read_capped_body(response, max_bytes, timeout_s):
     """Stream *response*'s body under *max_bytes* and *timeout_s*; bytes out.
 
@@ -38,21 +73,10 @@ def read_capped_body(response, max_bytes, timeout_s):
     exceeded; any other read error propagates for the caller's transport
     handling. Closes the response on every path.
     """
-    deadline = time.monotonic() + timeout_s
-    chunks = bytearray()
+    body = bytearray()
     try:
-        for chunk in response.iter_content(chunk_size=_RECV_CHUNK_BYTES):
-            if time.monotonic() > deadline:
-                raise BodyOverBudget(
-                    f"response body read exceeded {timeout_s}s deadline"
-                )
-            if not chunk:
-                continue
-            chunks += chunk
-            if len(chunks) > max_bytes:
-                raise BodyOverBudget(
-                    f"response body exceeded {max_bytes} bytes"
-                )
+        for chunk in iter_capped_body(response, max_bytes, timeout_s):
+            body += chunk
     finally:
         response.close()
-    return bytes(chunks)
+    return bytes(body)

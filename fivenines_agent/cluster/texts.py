@@ -19,24 +19,28 @@ _REDACTED = "[REDACTED]"
 # A failed mount quotes its command, whose mountOptions can hold a password:
 # "Mounting command:", "Mounting arguments:" and "Unmounting arguments:", up to
 # the last "Output:", since the arguments could hold one.
-_MOUNT_RE = re.compile(r"(?:Unm|[Mm])ounting (?:command|arguments):")
+_MOUNT_RE = re.compile(r"(?:Unm|[Mm])ounting\s+(?:command|arguments):")
 _OUTPUT = "Output:"
-# What follows "password=" or the like, "," included: it can be part of it.
 _ASSIGNED_RE = re.compile(
-    r"((?:pass|pwd|secret|token|credential|api[_-]?key)\w*\s*=\s*)"
-    r"(?:\"[^\"]*\"?|'[^']*'?|[^\s\"']\S*)",
-    re.IGNORECASE,
+    r"(?:pass|pwd|secret|token|credential|api[_-]?key)\w*\s*=\s*", re.IGNORECASE
 )
-_WORD_RE = re.compile(r"[^\s\"'`<>]+")
-_AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?[:,;.)]?")
-# An image named by its digest: the one "@" that is not a user's.
-_DIGEST_AT = re.compile(r"@(?=sha(?:256|512):)")
+_OPENING_RE = re.compile(r"""\\*["']""")
+# Go's %q, or what is left of one in a text cut short.
+_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
+# An address that goes on, before any blank, with a query or a fragment.
+_WITH_QUERY_RE = re.compile(r"([^\s?#]*/[^\s?#]*)[?#]")
+_WORD_RE = re.compile(r"[^\s\"]+")
+_AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?[:,;.)'`>]*")
+# Not the "@" of an image named by its digest.
+_USER_AT = re.compile(r"@(?!sha(?:256|512):[0-9a-f]{64,128}(?![0-9A-Za-z]))")
 
-# An ordinary image: nothing in it can be a secret, and its digest is no token.
+# An ordinary image: its digest is no token.
 _IMAGE_RE = re.compile(
     r"[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*(:[A-Za-z0-9._-]+)?"
     r"(@sha(256|512):[0-9a-f]{64,128})?"
 )
+# A commit's id, as a tag: it reads as a token, and says which version runs.
+_COMMIT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}([0-9a-f]{24})?(?![0-9A-Za-z])")
 
 # What the kubelet says of a container it cannot configure, when it names an
 # object and not what the container holds: another of its texts quotes the path
@@ -63,22 +67,65 @@ _WARNING_REASONS = frozenset(
 )
 
 
-def _bare(match):
-    """A word without what a URL carries beside its address: user, password,
-    query, fragment. Where they cannot be told from the rest, all of it goes."""
-    word = match[0]
-    has_user = "@" in _DIGEST_AT.sub("", word)
-    scheme, separator, rest = word.partition("://")
-    if not separator:
-        return f"{_REDACTED}@{word.rpartition('@')[2]}" if has_user else word
+def _user_end(text):
+    """Where the last "@" of `text` that is not a digest's ends; 0 when there
+    is none."""
+    return max((at.end() for at in _USER_AT.finditer(text)), default=0)
+
+
+def _unnamed(text):
+    """An address without a scheme, and without its user, password, query and
+    fragment."""
+    end = _user_end(text)
+    if re.search(r"[?#]", text[:end]):
+        # A query with an "@", or a password with a "?".
+        return _REDACTED
+    left = f"{_REDACTED}@{text[end:]}" if end else text
+    query = _WITH_QUERY_RE.match(left)
+    return query[1] if query else left
+
+
+def _bare(address):
+    """`address` without what it carries beside it: user, password, query,
+    fragment. Where they cannot be told from the rest, all of it goes."""
+    scheme, separator, rest = address.partition("://")
+    if not separator or re.search(r"[?#]", scheme):
+        return _unnamed(address)
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
     tail = rest.removeprefix(authority)
     authority = authority.rpartition("@")[2]
-    if "@" in _DIGEST_AT.sub("", scheme + tail) or not _AUTHORITY_RE.fullmatch(
-        authority
-    ):
+    if _user_end(scheme + tail) or not _AUTHORITY_RE.fullmatch(authority):
         return f"{scheme.rpartition('@')[2]}://{_REDACTED}"
     return f"{scheme}://{authority}{re.split(r'[?#]', tail, maxsplit=1)[0]}"
+
+
+def _quoted(match):
+    """What stands between quotes. A password or a query can hold a blank or a
+    quote: it then ends at its "@", or with the quoted text."""
+    split = re.search(r"[\s\"]", match[1])
+    return f'"{_unnamed(match[1]) if split else match[1]}{match[2]}'
+
+
+def _without_assigned(text):
+    """`text` without what follows "password=" or the like, "," included: it
+    can be part of it. A quoted one goes whole, and one inside a longer quoted
+    text goes with the rest of that text."""
+    kept, at = [], 0
+    while label := _ASSIGNED_RE.search(text, at):
+        start = label.end()
+        kept += [text[at:start], _REDACTED]
+        opening = _OPENING_RE.match(text, start)
+        if opening:
+            # Not a quote behind one more backslash: that one is in the value.
+            closing = re.compile(rf"(?<!\\){re.escape(opening[0])}")
+            end = closing.search(text, opening.end())
+            at = end.end() if end else len(text)
+        elif text.count('"', 0, start) % 2:
+            end = text.find('"', start)
+            at = end if end >= 0 else len(text)
+        else:
+            at = start + len(re.match(r"\S*", text[start:])[0])
+    return "".join(kept) + text[at:]
 
 
 def message(value):
@@ -89,8 +136,9 @@ def message(value):
     if len(value) > _READ_MAX:
         # Without its last word: half a token no longer looks like one.
         value = re.sub(r"\S+\Z", "", value[:_READ_MAX])
-    value = _ASSIGNED_RE.sub(rf"\1{_REDACTED}", value)
-    return clean(redact(_WORD_RE.sub(_bare, value)), MESSAGE_MAX)
+    value = _QUOTED_RE.sub(_quoted, _without_assigned(value))
+    value = _WORD_RE.sub(lambda word: _bare(word[0]), value)
+    return clean(redact(value), MESSAGE_MAX)
 
 
 def _without_mount(value):
@@ -98,7 +146,9 @@ def _without_mount(value):
     if command is None:
         return value
     end = value.rfind(_OUTPUT, command.end())
-    return value[: command.start()] + (value[end:] if end >= 0 else "")
+    output = value[end:] if end >= 0 else ""
+    # Another command after it, cut before its own output.
+    return value[: command.start()] + _MOUNT_RE.split(output, maxsplit=1)[0]
 
 
 def config_message(value):
@@ -111,10 +161,16 @@ def config_message(value):
 
 
 def image_name(value):
-    if isinstance(value, str) and len(value) <= STRING_MAX:
-        if _IMAGE_RE.fullmatch(value):
+    if not isinstance(value, str):
+        return None
+    if len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value):
+        # Piece by piece: a long path is no token.
+        pieces = _COMMIT_RE.sub("", value.partition("@")[0]).replace("/", " ")
+        if redact(pieces) == pieces:
             return value
-    return clean(message(value), STRING_MAX)
+    # One address, whatever it holds.
+    bare = re.split(r"[?#]", _bare(value), maxsplit=1)[0]
+    return clean(message(bare), STRING_MAX)
 
 
 def has_text(reason, value):

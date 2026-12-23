@@ -6,6 +6,7 @@ from fivenines_agent.cluster import texts, values
 from fivenines_agent.cluster.texts import config_message, image_name, message
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 @pytest.mark.parametrize(
@@ -169,6 +170,19 @@ def test_only_objects_come_out_of_a_list():
         ("planted@https://x@example.com", "https://[REDACTED]"),
         ('image "a:planted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
         ("token=planted-value-7f3a end", "token=[REDACTED] end"),
+        # Without a scheme, or with a quote or another URL in the query.
+        ("pull reg/x:1?sig=planted now", "pull reg/x:1 now"),
+        ("https://example.com/x?a='planted' y", "https://example.com/x y"),
+        ("reg/x?next=https://planted", "reg/x"),
+        ("('https://example.com:443')", "('https://example.com:443')"),
+        ("<https://example.com:443>", "<https://example.com:443>"),
+        # A blank or a quote inside what stands between quotes.
+        ('image "a:pla nted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
+        (r'image "a:pla\"nted@reg/x:1" bad', 'image "[REDACTED]@reg/x:1" bad'),
+        ('image "a:pla ?nted@reg/x:1" bad', 'image "[REDACTED]" bad'),
+        ('image "reg/x?sig=pla nted" bad', 'image "reg/x" bad'),
+        ('image "a:pla nted@reg/x:1', 'image "[REDACTED]@reg/x:1'),
+        ('said "no such host" twice', 'said "no such host" twice'),
         ("a\nb", "a b"),
         ("a" * 64 + " " + "y z " * 100, ("[REDACTED_BLOB] " + "y z " * 100)[:300]),
         ("", None),
@@ -207,6 +221,13 @@ MOUNT = 'MountVolume.SetUp failed for volume "media" : '
         ("Mounting arguments: -o Output: planted\nOutput: no\n", "Output: no"),
         ("failed: Mounting arguments: -o x planted", "failed:"),
         ("failed: Mounting command: planted " + "x" * 3000, "failed:"),
+        # A second one, cut before its own output.
+        (
+            "Mounting arguments: planted\nOutput: no\nMounting arguments: my planted",
+            "Output: no",
+        ),
+        # What is a blank once cleaned.
+        ("x Mounting\narguments: -o planted\nOutput: no", "x Output: no"),
     ],
 )
 def test_a_failed_mount_loses_its_command(text, left):
@@ -224,6 +245,11 @@ def test_a_failed_mount_loses_its_command(text, left):
         ('API_KEY="planted two', "API_KEY=[REDACTED]"),
         ("https://a:password=pl@nted/b", "https://[REDACTED]"),
         ("the password is wrong", "the password is wrong"),
+        # A quote inside the value, and a value inside quotes.
+        (r'password="a\"b planted" x', "password=[REDACTED] x"),
+        (r"failed: \"password=\"a planted\"\" x", r'failed: \"password=[REDACTED]" x'),
+        ('options:("user=a,pass=b planted") x', 'options:("user=a,pass=[REDACTED]") x'),
+        ('options:("pass=b planted', 'options:("pass=[REDACTED]'),
     ],
 )
 def test_what_is_assigned_to_a_password_goes(text, left):
@@ -275,6 +301,14 @@ def test_any_other_config_text_stays(text):
             "shop:planted@registry.example.com/api",
             "[REDACTED]@registry.example.com/api",
         ),
+        ("shop:pla'n ted@reg.example/x", "[REDACTED]@reg.example/x"),
+        ("shop:planted@sha256:5000/x", "[REDACTED]@sha256:5000/x"),
+        ("shop:pla?nted@reg.example/x", "[REDACTED]"),
+        ("reg.example/x?sig=planted", "reg.example/x"),
+        ("x#planted", "x"),
+        # A commit's id is no token; any other long run may be one.
+        (f"reg.example/x:main-{COMMIT}",) * 2,
+        ("reg.example/x:" + "aB3" * 20, "reg.example/x:[REDACTED_BLOB]"),
         ("a/" * 200, "[REDACTED_BLOB]"),
         ("", None),
         (None, None),

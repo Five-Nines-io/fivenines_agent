@@ -754,10 +754,10 @@ probe as well (the check removed in #142 as unreachable becomes reachable).
 
 ## P2: Move the MSI Authenticode signing into the `release` environment (#63)
 
-`build-windows-amd64` runs for every `feature/**`, `fix/**` and `release/**`
-push and reads `AZURE_CLIENT_SECRET` and the other Trusted Signing secrets as
-repository secrets. They are not configured yet, so nothing leaks today -- but
-the day #63 adds them, any branch push can get an arbitrary binary
+`build-windows-amd64` runs for every `feature/**` and `release/**` push and
+every ready pull request, and reads `AZURE_CLIENT_SECRET` and the other Trusted
+Signing secrets as repository secrets. They are not configured yet, so nothing
+leaks today -- but the day #63 adds them, any branch can get an arbitrary binary
 Authenticode-signed with the company certificate, which is exactly what #159
 moved the release signing key and the R2 credentials away from.
 

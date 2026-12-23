@@ -93,19 +93,17 @@ NOTHING = Metrics({}, {})
 def ask_metrics(api):
     """ReadError when the cluster does not serve it, or it is broken."""
     nodes = {}
-    for items in api.pages(METRICS_NODES):
-        for item in items:
-            name = values.string(obj(item.get("metadata")).get("name"))
-            nodes[name] = _metrics_usage([item])
+    for item in api.objects(METRICS_NODES):
+        name = values.string(obj(item.get("metadata")).get("name"))
+        nodes[name] = _metrics_usage([item])
     pods = {}
-    for items in api.pages(METRICS_PODS):
-        for item in items:
-            meta = obj(item.get("metadata"))
-            key = (
-                values.string(meta.get("namespace")),
-                values.string(meta.get("name")),
-            )
-            pods[key] = _metrics_usage(objects(item.get("containers")))
+    for item in api.objects(METRICS_PODS):
+        meta = obj(item.get("metadata"))
+        key = (
+            values.string(meta.get("namespace")),
+            values.string(meta.get("name")),
+        )
+        pods[key] = _metrics_usage(objects(item.get("containers")))
     return Metrics(nodes, pods)
 
 
