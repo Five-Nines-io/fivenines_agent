@@ -21,6 +21,13 @@ updates:
       interval: weekly
     open-pull-requests-limit: 0
 
+  # What sends the page to its host. SECURITY updates only, for the same reason.
+  - package-ecosystem: npm
+    directory: /shell-page/publish
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
   # Bandit and its dependencies, hash-pinned for the security-lint job.
   - package-ecosystem: pip
     directory: /.github

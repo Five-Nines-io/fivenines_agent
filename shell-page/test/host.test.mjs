@@ -1,7 +1,8 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:https'
-import { headersFor, NAME, readRules, startHost } from './host.mjs'
+import { headersFor, readRules } from './answers.mjs'
+import { NAME, startHost } from './host.mjs'
 
 let host
 before(async () => { host = await startHost() })
@@ -30,6 +31,7 @@ test('the page runs its own files, connects to the relay alone, and no site may 
     assert.equal(response.statusCode, status)
     has(response, {
       ...COMMON,
+      'cache-control': status === 404 ? 'no-store' : COMMON['cache-control'],
       'origin-agent-cluster': '?1',
       'access-control-allow-origin': undefined,
       'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src wss://relay.fivenines.io; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
@@ -54,6 +56,8 @@ test('a font may be read by the frame, which has no origin', async () => {
 test('one address for each page, and a real 404 where another site asks to use our passkeys', async () => {
   const moved = await get('/terminal.html')
   assert.deepEqual([moved.statusCode, moved.headers.location], [308, '/terminal'])
+  assert.equal((await get('/terminal/')).headers.location, '/terminal')
+  for (const path of ['/index', '/index.html']) assert.equal((await get(path)).headers.location, '/', path)
   for (const path of ['/.well-known/webauthn', '/_headers', '/index/x']) assert.equal((await get(path)).statusCode, 404, path)
 })
 

@@ -360,6 +360,8 @@ for (const engine of ENGINES) {
         const letter = widths.charProperties(97, 0)
         return Array.from({ length: 0x110000 }, (_, code) => widths.charProperties(code, 0) >> 3 | widths.charProperties(code, letter) >> 3).every((bits) => bits === 0)
       }))
+      // Nor to the console, where each of those orders would leave a line.
+      assert.deepEqual(page.said, [])
       await page.context().close()
     })
 

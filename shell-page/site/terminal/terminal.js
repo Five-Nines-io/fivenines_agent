@@ -129,6 +129,7 @@ const start = async (port) => {
     fontSize: 13,
     lineHeight: 1.18, // 20px, at every density
     scrollback: 5000,
+    logLevel: 'off', // it says each order that ends badly, and a machine may print nothing else
     macOptionClickForcesSelection: true, // Shift does it elsewhere, when a program takes the mouse
     theme: THEME
   })

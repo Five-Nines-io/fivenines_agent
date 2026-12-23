@@ -1,0 +1,134 @@
+name: Shell page publication
+
+# Sends shell-page/ to the host of shell.fivenines.io, then compares what the site answers
+# with this folder. Started by hand and by nothing else, from main, for a commit named in
+# full: whoever publishes says which one they read. Run by hand from another branch, or
+# with nothing to publish with, it stops and says so.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'The full SHA of the commit to publish: the head of main'
+        required: true
+        type: string
+
+concurrency:
+  group: shell-page-publication
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ready:
+    name: Ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish the named commit of main, or nothing
+        env:
+          COMMIT: ${{ inputs.commit }}
+          PROJECT: ${{ vars.SHELL_PAGE_PROJECT }}
+        run: |
+          stop() { echo "::error::$1 Nothing is published."; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "The page is published from main only."
+          [ "$COMMIT" = "$GITHUB_SHA" ] || stop "The commit named is not the head of main, $GITHUB_SHA."
+          [ -n "$PROJECT" ] || stop "No project to publish to (SHELL_PAGE_PROJECT)."
+
+  test:
+    name: Shell page
+    needs: ready
+    uses: ./.github/workflows/shell-page.yml
+
+  publish:
+    name: Publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: shell-page
+      url: https://shell.fivenines.io
+    defaults:
+      run:
+        working-directory: shell-page
+    steps:
+      - name: Stop on a second try, or with nothing to publish with
+        working-directory: .
+        env:
+          TOKEN: ${{ secrets.SHELL_PAGE_TOKEN }}
+          ACCOUNT: ${{ secrets.SHELL_PAGE_ACCOUNT }}
+        run: |
+          stop() { echo "::error::$1 Nothing is published."; exit 1; }
+          # An old run started again would put an old page back.
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || stop "A run publishes once: start a new one."
+          [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ] || stop "No secret to publish with (SHELL_PAGE_TOKEN, SHELL_PAGE_ACCOUNT)."
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Both from their package-lock.json, each package checked against its digest, none of
+      # their scripts run. The page needs none of the test tools.
+      - name: Install the packages
+        run: |
+          npm ci --ignore-scripts --omit=dev
+          npm ci --ignore-scripts --prefix publish
+
+      - name: Build, and write down the SHA-256 of every file
+        run: |
+          node build.mjs > digests.txt
+          { echo "### $GITHUB_SHA"; echo '```'; cat digests.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The tests took a while: what main dropped meanwhile is not published.
+      - name: Stop when main has moved
+        run: |
+          HEAD=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          if [ "$HEAD" != "$GITHUB_SHA" ]; then
+            echo "::error::The head of main is now ${HEAD:-unknown}. Nothing is published."
+            exit 1
+          fi
+
+      # The one step that holds the secret beside other people's code.
+      - name: Publish
+        working-directory: shell-page/publish
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.SHELL_PAGE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.SHELL_PAGE_ACCOUNT }}
+          PROJECT: ${{ vars.SHELL_PAGE_PROJECT }}
+          WRANGLER_SEND_METRICS: 'false'
+          WRANGLER_HIDE_BANNER: 'true'
+        run: |
+          node node_modules/wrangler/bin/wrangler.js pages deploy ../dist --project-name "$PROJECT" \
+            --branch main --commit-hash "$GITHUB_SHA" --commit-message "$GITHUB_SHA" --commit-dirty=true
+
+  # Another machine, another build of the same commit, and no secret.
+  check:
+    name: Compare the site with this commit
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: shell-page
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          npm ci --ignore-scripts --omit=dev
+          node build.mjs
+
+      # A new version takes a moment to reach every address.
+      - name: Compare every file and every header
+        run: |
+          for try in 1 2 3 4 5 6; do
+            if node publish/check.mjs; then exit 0; fi
+            echo "-- try $try"
+            sleep 20
+          done
+          echo "::error::The site does not serve this commit as it is written. It is published: read the lines above, then publish again or go back."
+          exit 1

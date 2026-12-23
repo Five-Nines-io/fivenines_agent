@@ -16,6 +16,8 @@ on:
       - 'tests/fixtures/remote_shell/**'
       - .github/workflows/shell-page.yml
   workflow_dispatch:
+  # A publication runs it first (shell-page-publish.yml).
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -59,3 +61,28 @@ jobs:
         env:
           SHELL_PAGE_BROWSERS: ${{ matrix.browser }}
         run: npm test
+
+  # The tests answer in the place of the host. This is the host's own server, on the runner:
+  # it serves every file, every header and every 404 as the tests' one does.
+  host:
+    name: Host
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: shell-page
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the packages
+        run: |
+          npm ci --ignore-scripts --omit=dev
+          npm ci --ignore-scripts --prefix publish
+
+      - name: Build, serve and compare
+        run: |
+          node build.mjs
+          sh publish/local.sh
