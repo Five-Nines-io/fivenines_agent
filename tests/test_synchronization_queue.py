@@ -11,6 +11,7 @@ import time
 from unittest.mock import patch
 
 from fivenines_agent.synchronization_queue import SynchronizationQueue
+from fivenines_agent.synchronizer import QueuedPayload
 
 
 def _drain(queue):
@@ -97,3 +98,31 @@ def test_clear_empties_the_backlog_and_releases_join():
     # right after it).
     queue.put(None)
     assert queue.get_nowait() is None
+
+
+def test_the_weight_is_what_waits_on_every_way_in_and_out():
+    queue = SynchronizationQueue(maxsize=3)
+
+    def held():
+        return sum(len(one.body) for one in queue.queue if hasattr(one, "body"))
+
+    assert queue.weight() == 0
+    for size in (10, 20, 30):
+        queue.put(QueuedPayload(b"x" * size, 0.0))
+    assert queue.weight() == held() == 60
+    # The oldest one makes room.
+    queue.put(QueuedPayload(b"x" * 40, 0.0))
+    assert queue.weight() == held() == 90
+    # Taken to be sent. One whose send failed does not come back.
+    queue.get()
+    assert queue.weight() == held() == 70
+    # What is no tick (a config fetch, the word that ends the thread).
+    queue.put({"get_config": True})
+    queue.get()
+    queue.put(None)
+    assert queue.weight() == held() == 40
+    queue.clear()
+    assert queue.weight() == held() == 0
+    queue.put(QueuedPayload(b"x" * 5, 0.0))
+    queue.get_nowait()
+    assert queue.empty() and queue.weight() == 0
