@@ -83,6 +83,7 @@ class Api:
         self.status = 200
         self.only_tries = False  # any other write is refused
         self.raw = None  # answered as it is
+        self.location = None  # where its answers point
         self.webhook = {}  # what it writes instead, None for nothing
         self.patches = []
         self.requests = []
@@ -96,6 +97,8 @@ class Api:
             def send(self, status, body):
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
+                if api.location is not None:
+                    self.send_header("Location", api.location)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -243,9 +246,12 @@ def world(tmp_path, monkeypatch, capfd):
     # What server_address.certificate_hint() advises, nobody can do in a pod.
     for advice in ("system's list", "restart the agent"):
         assert advice not in everything
-    for credential in world.credentials:
-        encoded = base64.b64encode(credential.encode()).decode()
-        assert credential not in everything and encoded not in everything
+    bodies = "".join(json.dumps(request["body"]) for request in stub.requests)
+    # Lists, since pytest takes minutes to explain a `not in` on the bodies.
+    encoded = {base64.b64encode(it.encode()).decode() for it in world.credentials}
+    for credential in world.credentials | encoded:
+        found = [credential in everything, credential in bodies]
+        assert (credential, found) == (credential, [False, False])
     for _path, headers in world.api.requests:
         assert headers["Authorization"] == f"Bearer {TOKEN}"
 
@@ -768,6 +774,34 @@ def test_the_interval_of_the_server(world, config, wait):
     assert world.run(wait + 1) == [(0, "collect"), (wait, "collect")]
 
 
+@contextmanager
+def somewhere_else():
+    """(its address, what reached it): each connection, whatever it asks for."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.05)
+    reached, over = [], threading.Event()
+
+    def serve():
+        while not over.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with connection:
+                connection.settimeout(5)
+                reached.append(connection.recv(65536))
+                connection.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}", reached
+    finally:
+        over.set()
+        thread.join(5)
+        listener.close()
+
+
 @pytest.mark.parametrize("http_status", [301, 302, 307, 308])
 @pytest.mark.parametrize("call", ["enroll", "collect"])
 def test_a_redirect_is_never_followed(world, http_status, call):
@@ -775,15 +809,33 @@ def test_a_redirect_is_never_followed(world, http_status, call):
     which can hold anything, is not in the log."""
     if call == "collect":
         world.hold()
-    with KubernetesStub(key=KEY) as elsewhere:
-        to = f"{elsewhere.url}/planted/{call}"
-        given = {"http_status": http_status, "headers": {"Location": to}}
-        world.stub.answer(call, given)
+    with somewhere_else() as (url, reached):
+        to = {"Location": f"{url}/planted/{call}"}
+        world.stub.answer(call, {"http_status": http_status, "headers": to})
         assert world.run(121) == [(0, call), (60, call), (120, call)]
-        assert elsewhere.requests == []
+        assert reached == []
     said = [text for text in texts(world) if "HTTP" in text]
     assert said == [f"The server answered HTTP {http_status} to {call}; trying again"]
     assert "planted" not in "".join(texts(world))
+
+
+@pytest.mark.parametrize("http_status", [301, 302, 307, 308])
+def test_a_redirect_of_the_secrets_write_is_never_followed(world, http_status):
+    """Nor is it a write: nothing is enrolled, and the agent goes on."""
+    with somewhere_else() as (url, reached):
+        world.api.status, world.api.location = http_status, f"{url}/planted"
+        for write in (
+            lambda kept: kept.try_write("now", 10),
+            lambda kept: kept.save(OTHER, UID, 10),
+        ):
+            with pytest.raises(vault.VaultError, match=f": HTTP {http_status}$"):
+                write(vault.Vault(world.settings))
+        assert world.run(121) == []
+        assert reached == []
+    assert len(world.api.requests) == 5 and world.api.patches == []
+    assert len(texts(world)) == 1 and "planted" not in texts(world)[0]
+    world.api.status = 200
+    assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
 
 
 REDIRECT = b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: %d\r\n\r\n"
