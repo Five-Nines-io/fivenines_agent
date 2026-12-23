@@ -89,9 +89,9 @@ _QUERY_RE = re.compile(r"(?:\?|(?<!Client)(?<!Authorizer)#)(?=\S)")
 # What can be open before one, and what closes it.
 _OPENING_RE = re.compile(r"""\\*["'`]|\(""")
 _HOST_RE = re.compile(r"://([^\s\"'`\\/?#]*)")
-_AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?")
+# What can be read as a host and its port, and what closes the words around it.
+_AUTHORITY_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[^:\[\]]*+)(?::[0-9]*)?[:,;.)>\]}]*")
 _BLANK_RE = re.compile(r"\s|\Z")
-_CLOSING = ":,;.)'`>]}"
 
 # An ordinary image: its digest is no token.
 _IMAGE_RE = re.compile(
@@ -187,7 +187,7 @@ def _without_secrets(text):
     announces a secret, or the first address that cannot be read."""
     gone, at, stop = [], 0, len(text)
     for host in _HOST_RE.finditer(text):
-        if not _AUTHORITY_RE.fullmatch(host[1].rstrip(_CLOSING)):
+        if not _AUTHORITY_RE.fullmatch(host[1]):
             stop = host.start(1)
             break
     while (query := _QUERY_RE.search(text, at, stop)) is not None:

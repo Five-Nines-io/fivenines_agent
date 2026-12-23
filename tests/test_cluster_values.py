@@ -183,6 +183,10 @@ def test_only_objects_come_out_of_a_list():
         # An address that is none: a part of a password can be in it.
         ("reading https://planted:x now", "reading https://[REDACTED]"),
         ("https://[2001:db8::1]:443/x?planted", "https://[2001:db8::1]:443/x"),
+        (
+            'Get "https://[2001:db8::1]/v2/": refused (see https://[2001:db8::1]).',
+            'Get "https://[2001:db8::1]/v2/": refused (see https://[2001:db8::1]).',
+        ),
         ("('https://h.example:443')", "('https://h.example:443')"),
         ("<https://h.example:443>", "<https://h.example:443>"),
         ("x https://h.example: refused", "x https://h.example: refused"),

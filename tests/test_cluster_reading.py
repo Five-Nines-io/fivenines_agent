@@ -684,6 +684,32 @@ def test_a_list_read_again_keeps_no_loop_of_the_first_time(kubernetes, monkeypat
     assert since(crashed(ago(1), False)) == ago(1)
 
 
+def test_a_problem_never_begins_before_its_pod(kubernetes, monkeypatch):
+    """The pod was made, and crashed, while the API was asked for the list."""
+    clock = [NOW]
+    monkeypatch.setattr(reading, "_now", lambda: clock[0])
+    status = {
+        "conditions": k.unready(ago(seconds=-3)),
+        "containerStatuses": [
+            k.status_of(ready=False, state=k.waiting("CrashLoopBackOff"))
+        ],
+    }
+    item = k.pod(metadata={"creationTimestamp": ago(seconds=-1)}, status=status)
+
+    def late(handler):
+        clock[0] += 5
+        body = json.dumps({"metadata": {}, "items": [item]}).encode()
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    kubernetes.fail("pods", late, forever=False)
+    row = read(kubernetes)["pods"]["items"][0]
+    assert row["created_at"] == ago(seconds=-1)
+    assert row["problem"]["since"] == ago(seconds=-3)
+
+
 # Warnings
 
 

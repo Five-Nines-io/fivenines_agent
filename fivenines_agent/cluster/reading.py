@@ -382,10 +382,11 @@ class _Pass:
             )
 
     def _pods(self, items, kept):
-        now = _now()
         mounts = {}
         self._between.clear()
         for item in items:
+            # After the answer that holds it: a pod can be younger than the call.
+            now = _now()
             if pods.is_listed(item, now):
                 row = pods.pod(item, now, self._reader.loops)
                 kept.add_problems_first(row, is_problem("pods", row))
