@@ -57,6 +57,7 @@ test('one address for each page, and a real 404 where another site asks to use o
   const moved = await get('/terminal.html')
   assert.deepEqual([moved.statusCode, moved.headers.location], [308, '/terminal'])
   assert.equal((await get('/terminal/')).headers.location, '/terminal')
+  for (const path of ['/index', '/index.html']) assert.equal((await get(path)).headers.location, '/', path)
   for (const path of ['/.well-known/webauthn', '/_headers', '/index/x']) assert.equal((await get(path)).statusCode, 404, path)
 })
 

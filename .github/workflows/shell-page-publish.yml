@@ -80,6 +80,15 @@ jobs:
           node build.mjs > digests.txt
           { echo "### $GITHUB_SHA"; echo '```'; cat digests.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The tests took a while: what main dropped meanwhile is not published.
+      - name: Stop when main has moved
+        run: |
+          HEAD=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          if [ "$HEAD" != "$GITHUB_SHA" ]; then
+            echo "::error::The head of main is now ${HEAD:-unknown}. Nothing is published."
+            exit 1
+          fi
+
       # The one step that holds the secret beside other people's code.
       - name: Publish
         working-directory: shell-page/publish

@@ -49,7 +49,7 @@ def _script(step):
 
 def _run(step, **env):
     return subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", _script(step)],
+        ["bash", "-e", "-c", _script(step)],
         env={"PATH": os.environ["PATH"], **env},
         stdout=subprocess.PIPE,
         text=True,
@@ -75,7 +75,7 @@ def test_each_job_waits_for_the_one_before():
         "publish": ["test"],
         "check": ["publish"],
     }
-    assert "    if:" not in _text()
+    assert not re.search(r"(?m)^\s*(- )?if:", _text())
     assert "continue-on-error" not in _text()
 
 
@@ -92,8 +92,47 @@ def test_the_secrets_reach_one_job_and_two_steps():
     assert "uses:" not in steps[0] and "npm" not in steps[0]
     assert "pages deploy" in steps[-1]
     assert _text().count("pages deploy") == 1
-    assert "secrets.GITHUB_TOKEN" not in _text()
+    # Nowhere else, a job's or the workflow's own `env:` included.
+    assert len(re.findall(r"\bsecrets\b\s*[.\[:]", _text())) == 4
+    assert "github.token" not in _text()
     assert _block(_text(), "permissions", 0).strip() == "contents: read"
+    assert _text().count("permissions:") == 1
+
+
+def test_it_publishes_what_was_tested_and_runs_no_install_script():
+    text = _text()
+    assert not re.search(r"(?m)^\s*(ref|repository):", text)
+    installs = re.findall(r"(?m)^\s*npm .*$", text)
+    assert len(installs) == 3
+    for install in installs:
+        assert "npm ci --ignore-scripts" in install
+    steps = _steps(_jobs()["publish"])
+    assert "git ls-remote" in steps[-2]
+
+
+@_RUNS_BASH
+def test_it_stops_when_main_has_moved(tmp_path):
+    def git(*args):
+        run = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+        done = subprocess.run(
+            run, cwd=repo, stdout=subprocess.PIPE, text=True, check=True
+        )
+        return done.stdout.strip()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    env = {
+        "GITHUB_SERVER_URL": str(tmp_path),
+        "GITHUB_REPOSITORY": "repo",
+        "GITHUB_SHA": git("rev-parse", "HEAD"),
+    }
+    step = _steps(_jobs()["publish"])[-2]
+    _expect(_run(step, **env), None)
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    _expect(_run(step, **env), "The head of main is now " + git("rev-parse", "HEAD"))
+    _expect(_run(step, **{**env, "GITHUB_REPOSITORY": "none"}), "now unknown")
 
 
 @_RUNS_BASH

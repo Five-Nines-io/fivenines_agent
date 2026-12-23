@@ -140,6 +140,10 @@ host's own that changes nothing for the page (`publish/check.mjs` lists them). I
 an address with no page, and for the one where a browser asks which other sites may use
 the passkeys: both must answer 404.
 
+It cannot know what else a site serves. The host may keep a file for a week after a
+publication without it. To see that one is gone, name it:
+`npm run check -- https://shell.fivenines.io /page/old.js`.
+
 `publish/` has its own packages, so that nothing the publication needs can reach the page.
 
 ## Tests

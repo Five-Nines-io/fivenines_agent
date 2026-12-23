@@ -1,4 +1,5 @@
-// Compares what a site answers with this folder: node publish/check.mjs [address]
+// Compares what a site answers with this folder: node publish/check.mjs [site [address ...]]
+// An address more is asked for too: a file taken away must answer 404.
 // Every file byte for byte, every address with its exact headers, and no header that this
 // folder does not know. Build dist/ first, from the commit that was published.
 import { createHash } from 'node:crypto'
@@ -14,7 +15,7 @@ const HARMLESS = new Set(['age', 'alt-svc', 'cf-cache-status', 'cf-ray', 'connec
 const addresses = () => {
   const files = readdirSync(DIST, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
     .map((entry) => `/${relative(DIST, join(entry.parentPath, entry.name))}`).filter((path) => path !== '/_headers').sort()
-  const pages = files.filter((path) => path.endsWith('.html')).map((path) => path.slice(0, -5)).filter((path) => path !== '/index')
+  const pages = files.filter((path) => path.endsWith('.html')).map((path) => path.slice(0, -5))
   return [...files, '/', ...pages, '/terminal/', '/page/', '/no/such/page', '/.well-known/webauthn']
 }
 
@@ -37,7 +38,7 @@ const faultsOf = (expected, answer) => {
 }
 
 // The faults, one line each. `plain`, when there is one, is the same site without TLS.
-export const check = async (site, plain) => {
+export const check = async (site, plain, more = []) => {
   const faults = []
   const about = async (name, look) => {
     try {
@@ -46,7 +47,7 @@ export const check = async (site, plain) => {
       faults.push(`${name}  no answer: ${error.cause?.code ?? error.name}`)
     }
   }
-  for (const path of addresses()) await about(path, async () => faultsOf(answerTo(path), await ask(site + path)))
+  for (const path of [...addresses(), ...more]) await about(path, async () => faultsOf(answerTo(path), await ask(site + path)))
   if (plain) {
     await about(plain, async () => {
       const { status, headers } = await ask(`${plain}/`)
@@ -58,7 +59,7 @@ export const check = async (site, plain) => {
 
 if (realpathSync(process.argv[1]) === import.meta.filename) {
   const site = new URL(process.argv[2] ?? 'https://shell.fivenines.io').origin
-  const faults = await check(site, site.startsWith('https:') ? site.replace('https:', 'http:') : null)
-  console.log(faults.join('\n') || `${site} serves this folder, and nothing else.`)
+  const faults = await check(site, site.startsWith('https:') ? site.replace('https:', 'http:') : null, process.argv.slice(3))
+  console.log(faults.join('\n') || `${site} serves every file and every header of this folder.`)
   process.exitCode = faults.length ? 1 : 0
 }

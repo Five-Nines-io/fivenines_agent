@@ -38,12 +38,13 @@ export const headersFor = (rules, path) => {
 }
 
 // { status, file } or { status, location }: "/x" serves x.html, "/x.html" and "/x/" go to
-// "/x", and an address with nothing behind it gets 404.html.
+// "/x", the first page is at "/" alone, and an address with nothing behind it gets 404.html.
 const resolve = (path) => {
   const isFile = (name) => existsSync(join(DIST, name)) && statSync(join(DIST, name)).isFile()
   const name = normalize(decodeURIComponent(path)).slice(1)
   if (name === '_headers') return { status: 404, file: '404.html' }
   if (name === '') return { status: 200, file: 'index.html' }
+  if (name === 'index') return { status: 308, location: '/' }
   if (name.endsWith('.html') && isFile(name)) return { status: 308, location: name === 'index.html' ? '/' : `/${name.slice(0, -5)}` }
   if (name.endsWith('/') && isFile(`${name.slice(0, -1)}.html`)) return { status: 308, location: `/${name.slice(0, -1)}` }
   if (isFile(name)) return { status: 200, file: name }
