@@ -2854,10 +2854,11 @@ one, the agent reads nobody.
   target is not read at all.
 - **Limits.** 300 servers per agent, 8 MB a page, 10,000 values a read. A metric
   that does not fit is left out whole. At most 25 pages are read at once, on
-  threads of their own. A server that no longer answers moves to a few threads
+  threads of their own. A server that no longer answers moves to 15 threads
   apart, so that it does not delay the others; when more are silent than those
   threads can try every minute, each is tried less often, and still every 5
-  minutes or so.
+  minutes or so. The tests asked for in the dashboard have threads of their own
+  too, up to 25 while they run: 65 connections at once is the most.
 
 To refuse all of this on a machine, whatever the dashboard says, add
 `NODE_EXPORTER_TARGETS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`,

@@ -508,7 +508,7 @@ class _Page:
 
 def parse(chunks, asked):
     """The Answer a page gives to the families `asked`, None when it has no
-    node_ family at all."""
+    sample of a node_ family at all."""
     samples = _Samples(asked)
     for name, labels, value in iter_samples(chunks, samples.wanted):
         samples.add(name, labels, value)
@@ -545,11 +545,15 @@ class _Samples:
         self._texts = {}
 
     def wanted(self, name):
-        self.any_node = self.any_node or name.startswith("node_")
+        # Any of them until one is read: "node_exporter is unavailable" is no
+        # page of an exporter.
+        if not self.any_node and name.startswith("node_"):
+            return True
         return name in self._asked and name not in self.left_out
 
     def add(self, name, labels, value):
-        if name in self.left_out:
+        self.any_node = self.any_node or labels is not None
+        if name not in self._asked or name in self.left_out:
             return
         if labels is None:
             # One line of it is lost.

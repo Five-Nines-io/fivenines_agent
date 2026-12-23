@@ -583,6 +583,11 @@ class Lane:
         pass
 
 
+def heaviest(world):
+    """What one of its reads weighs in a payload."""
+    return max(len(json.dumps(one)) for _ended, one in world.ended)
+
+
 def many(count, prefix="t"):
     return [entry(f"{prefix}{n}") for n in range(count)]
 
@@ -750,6 +755,56 @@ def test_a_payload_has_a_budget_and_a_late_read_waits_whole(
     assert exporters._waiting == []
 
 
+def test_no_target_is_starved_by_an_overload(exporters, monkeypatch, capsys):
+    """300 large servers, whose reads always end in the same order, and room
+    for half of them in a payload."""
+    world = World(exporters, lambda name, _now: 0.05 + int(name[1:]) / 1000)
+    world.run(many(300), 60)
+    monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", 148 * (heaviest(world) + 64))
+    world.run(many(300), 3600)
+    ticks = {}
+    for ended, one in world.ended:
+        ticks.setdefault(one["id"], []).append(ended)
+    assert len(ticks) == 300
+    for ended in ticks.values():
+        # Its own reads in the order they ended, and news every third tick.
+        assert ended == sorted(ended)
+        assert max(after - before for before, after in itertools.pairwise(ended)) <= 180
+        assert ended[-1] >= 3600 - 5 * 60
+    said = capsys.readouterr().out
+    assert said.count("do not all fit in a payload") == 1
+    monkeypatch.undo()
+    world.run(many(300), 3720)
+    assert exporters._waiting == []
+    assert capsys.readouterr().out.count("all fit in a payload again") == 1
+
+
+def test_one_read_of_each_before_a_second(exporters, monkeypatch):
+    """However many of its reads wait, a target takes one place at a time."""
+    world = World(exporters, lambda name, _now: 0.05 + int(name[1:]) / 1000)
+    monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", 0)
+    world.run(many(4), 180)
+    one_read = max(one.weight for one in exporters._waiting)
+
+    def served(tick, room):
+        monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", room * one_read)
+        return [one["id"] for one in exporters.results(tick, 60, lambda: False)]
+
+    # Each was served at a tick of its own, and two reads of each still wait.
+    assert [served(180.0 + n, 1) for n in range(4)] == [["t0"], ["t1"], ["t2"], ["t3"]]
+    assert served(240.0, 6) == ["t0", "t1", "t2", "t3", "t0", "t1"]
+
+
+def test_a_full_payload_now_and_then_is_not_said(exporters, monkeypatch, capsys):
+    world = World(exporters, lambda _name, _now: 0.05)
+    for _ in range(4):
+        monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", 0)
+        world.run(many(3), world.now + 60 * (node_exporters.CROWDED_AFTER - 1))
+        monkeypatch.undo()
+        world.run(many(3), world.now + 60)
+    assert "fit in a payload" not in capsys.readouterr().out
+
+
 def test_three_reads_of_a_target_wait_at_most(exporters, answers, monkeypatch):
     monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", 0)
     for value in range(5):
@@ -791,6 +846,8 @@ def test_an_outage_of_two_hours(exporters, capsys):
     said = capsys.readouterr().out
     assert said.count("reads are kept here") == 1
     assert said.count("reads are sent again") == 1
+    # They wait for the queue, not for room in a payload.
+    assert "fit in a payload" not in said
     # And the first edge is the higher one again.
     world.run(many(20), 7920, queued=node_exporters.QUEUE_STOP)
     assert len(world.ended) == before + len(back) + 20

@@ -99,6 +99,25 @@ def test_a_family_that_lost_a_line_is_left_out_whole():
     assert answer.truncated is True
 
 
+@pytest.mark.parametrize(
+    "page, samples",
+    [
+        # A page of words that starts like a metric, asked for or not.
+        (b"node_exporter is temporarily unavailable\n", None),
+        (b"node_a is temporarily unavailable\n", None),
+        (b'node_exporter{ 1\nnode_b\nnode_a{x="1" 1\n', None),
+        # One line that reads, of a family nobody asked for: an exporter.
+        (b"node_exporter is\nnode_b 4\n", {}),
+        (b"node_b NaN\n", {}),
+        (b"node_b 4\nnode_a 5\n", {"node_a": {"labels": [], "rows": [(5,)]}}),
+        (b"go_goroutines 7\nnode_b oops\n", None),
+    ],
+)
+def test_a_page_is_an_exporters_when_one_of_its_lines_reads(page, samples):
+    answer = parse([page], ("node_a",))
+    assert (answer and answer.samples) == samples
+
+
 def test_the_largest_family_goes_first_when_there_are_too_many_samples():
     small = [b'node_small{n="%d"} 1\n' % n for n in range(100)]
     large = [b'node_large{n="%d"} 1\n' % n for n in range(reading.MAX_SAMPLES)]
@@ -217,6 +236,7 @@ def test_a_page_shorter_than_it_said_is_cut():
         (ok(b"go_goroutines 7\n"), "not_node_exporter"),
         (ok(b""), "not_node_exporter"),
         (ok(b"<html>Hello</html>\n"), "not_node_exporter"),
+        (ok(b"node_exporter is temporarily unavailable\n"), "not_node_exporter"),
         (b"SSH-2.0-OpenSSH_9.6\r\n", "not_node_exporter"),
         # Closed without a byte.
         (b"", "http_error"),

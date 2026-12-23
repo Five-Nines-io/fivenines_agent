@@ -66,6 +66,8 @@ DEFAULT_INTERVAL = 60
 MAX_BLOCK_BYTES = 16 * 1024 * 1024
 # Reads of one target that wait for room in a payload.
 MAX_WAITING = 3
+# Payloads in a row without room for every read, before it is said.
+CROWDED_AFTER = 3
 # While /collect does not answer, payloads queue up in memory, and 100 of them
 # with 300 large servers each would weigh hundreds of MB. Past the first figure
 # the reads wait here instead, MAX_WAITING of each target, until the queue is
@@ -128,6 +130,8 @@ class _State:
         # What its last failure held, and whether that was a lookup.
         self.cost = 0.0
         self.by_name = False
+        # The tick whose payload last took a read of it.
+        self.left = -math.inf
         self.good = None
 
 
@@ -183,6 +187,8 @@ class NodeExporters:
         self._waiting = []
         # The queue of payloads is too heavy to add to.
         self._held_back = False
+        # Payloads in a row that had no room for every read.
+        self._crowded = 0
         self._last_problems = None
 
     @_without_values
@@ -218,19 +224,20 @@ class NodeExporters:
         self._held = {}
         self._states = {}
         self._waiting = []
+        self._crowded = 0
         self._last_problems = None
         for lane in (self._live, self._silent, self._test):
             lane.forget()
 
     @_without_values
     def results(self, tick_started, report_interval, stopped, queued=0):
-        """data["node_exporters"]: what ended and did not leave yet, oldest
-        first, as much as a payload may hold. Nothing while the payloads that
-        wait to be sent weigh too much, `queued` bytes."""
+        """data["node_exporters"]: what ended and did not leave yet, as much as
+        a payload may hold. Nothing while the payloads that wait to be sent
+        weigh too much, `queued` bytes."""
         # uptime_checks' own deadline: the tick waits once for both.
         wait = min(HARVEST_DEADLINE, report_interval / 2)
         self._take(tick_started + wait, stopped)
-        self._waiting.sort(key=lambda one: one.finished.ended)
+        self._line_up()
         self._weigh(queued)
         sent = []
         weight = 0
@@ -240,9 +247,47 @@ class NodeExporters:
                 break
             offset = one.finished.offset_ms(tick_started)
             sent.append({**_unpacked(one.entry), "offset_ms": offset})
+            state = self._states.get(one.finished.check.id)
+            if state is not None:
+                state.left = tick_started
         del self._waiting[: len(sent)]
         self._waiting = [_packed(one) for one in self._waiting]
+        self._say_crowded()
         return sent
+
+    def _line_up(self):
+        """One read of each target, then a second one of each, a target's own
+        in the order they ended. First, the target whose reads left longest
+        ago, or never: when a payload has no room for all, each is served in
+        turn. The oldest read first would serve the same ones for ever, since
+        a read that waits too long makes room for the next of its target."""
+        self._waiting.sort(key=lambda one: one.finished.ended)
+        places = {}
+        order = []
+        for one in self._waiting:
+            check_id = one.finished.check.id
+            place = places[check_id] = places.get(check_id, -1) + 1
+            state = self._states.get(check_id)
+            # A test, which leaves once.
+            left = -math.inf if state is None else state.left
+            order.append((place, left, len(order), one))
+        self._waiting = [one for _place, _left, _at, one in sorted(order)]
+
+    def _say_crowded(self):
+        if self._held_back:
+            return
+        if self._waiting:
+            self._crowded += 1
+            if self._crowded == CROWDED_AFTER:
+                log(
+                    "node_exporters: the reads do not all fit in a payload, "
+                    f"{len(self._waiting)} wait, the last {MAX_WAITING} of each target",
+                    "warn",
+                )
+            return
+        if self._crowded >= CROWDED_AFTER:
+            log("node_exporters: the reads all fit in a payload again", "info")
+        self._crowded = 0
 
     def _weigh(self, queued):
         """Whether the queue takes reads: two edges, so that it does not
