@@ -41,6 +41,11 @@ class Characters:
             text += self._decoder.decode(b"", True)
         return text
 
+    @property
+    def waits(self) -> bool:
+        """For the end of a character."""
+        return bool(self._decoder.getstate()[0])
+
 
 class Text:
     """The recording as text: asciicast v3, with the machine's signatures."""
@@ -97,6 +102,10 @@ class Text:
         text = self._characters.read(data)
         if text:
             self._event(now, "o", text)
+
+    @property
+    def is_inside_a_character(self) -> bool:
+        return self._characters.waits
 
     def resize(self, now: float, size: tuple[int, int]) -> None:
         self._event(now, "r", f"{size[0]}x{size[1]}")

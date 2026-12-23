@@ -254,8 +254,14 @@ the zeros and their number.
   machine ends the session: `close` 9 without a `stored`, else 5. It looks at the time before it uses what arrives.
 - **The page shows bytes that are not UTF-8 as U+FFFD, exactly as the recording writes them** (section 9): one decoder
   for the whole session, as the [WHATWG standard](https://encoding.spec.whatwg.org/#utf-8-decoder) says, and its text
-  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser). So all that
-  the person saw is in the recording. It can hold a little more: the last output, when a `close` left before it.
+  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser).
+- **The page and the recording come from the same bytes, in the same order.** A recording that is `whole` (section 9)
+  has all the bytes that the page got. It has more when the page did not get them all: what was sent and never
+  arrived, a window at most (section 8), and the output that waited when a `close` left at once. A character that is
+  cut where the page stops is a U+FFFD on the page, and whole in the recording if the terminal gave its end.
+- **The machine puts one text of its own in the output**, once: the recording is almost full (`near_limit`, section 9).
+  When a read cut a character, it waits for the end of that one, at most 3 more bytes. It can still cut a color or
+  cursor sequence, or a character that follows bytes that are none: that one is lost, on the page as in the recording.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
