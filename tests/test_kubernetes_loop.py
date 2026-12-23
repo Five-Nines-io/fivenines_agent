@@ -13,6 +13,7 @@ import gzip
 import ipaddress
 import json
 import os
+import runpy
 import signal
 import socket
 import ssl
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from fivenines_agent import shutdown
 from fivenines_agent.bounded import WorkerTimeout
 from fivenines_agent.cluster import __main__ as entry
 from fivenines_agent.cluster import door, loop, settings, vault
@@ -586,7 +588,7 @@ def test_no_enrollment_without_a_key(world, key):
         ({"http_status": 403, "body": "<html>"}, QUARTER, "disabled"),
         ({"http_status": 202, "body": "cut {"}, QUARTER, "accept it"),
         ({"http_status": 200, "body": "[" * 5000}, MINUTE, "stores"),
-        ({"http_status": 200, "body": "a" * 70000}, MINUTE, "BodyOverBudget"),
+        ({"http_status": 200, "body": "a" * 70000}, MINUTE, "stores"),
     ],
 )
 def test_an_answer_to_a_push(world, answer, wait, why):
@@ -754,13 +756,20 @@ def test_a_copy_enrolls_with_its_secret_then_asks_each_quarter(world):
     assert world.answers()[-1] == "collect_200_stored"
 
 
-def test_a_copy_that_gets_a_401_enrolls_no_more(world):
+def test_a_copy_whose_secret_is_refused_enrolls_again_each_hour(world):
     world.hold()
     world.stub.answer("collect", "409_copy", times=1)
     world.run(1)
     world.stub.revoke()
-    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "collect")]
-    assert "will not enroll again by itself" in texts(world)[-1]
+    world.key_file.unlink()  # not looked at
+    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "enroll")]
+    assert "a copy of" in texts(world, "error")[-1]
+    assert {credential for _when, _call, credential in world.calls} == {OLD}
+    # Somebody puts another cluster's secret there: no copy any more.
+    world.api.put(OTHER)
+    world.api.sync()
+    world.stub.add_cluster(OTHER)
+    assert world.run(31) == [(0, "collect")]
 
 
 def test_a_copy_that_restarts_before_its_file_follows(world):
@@ -1013,24 +1022,45 @@ def test_an_answer_that_trickles_in_is_given_up_in_time(monkeypatch):
     head = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
     begin = time.monotonic()
     with answering([head] + [b"a"] * 400, pause=0.02) as (url, _got):
-        with pytest.raises(door.NoAnswer, match="BodyOverBudget"):
-            door.send("POST", url, KEY, b"", {}, 0.5, 1000)
+        status, _headers, body = door.send("POST", url, KEY, b"", {}, 0.5, 1000)
+    assert (status, body) == (200, b"")
     assert time.monotonic() - begin < 4
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "rest",
     [
-        [b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut"],
-        [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ncut\r\n"],
-        [b"not HTTP\r\n\r\n"],
-        [],
+        b"Content-Length: 9\r\n\r\ncut",
+        b"Transfer-Encoding: chunked\r\n\r\n3\r\ncut\r\n",
+        b"Content-Length: 1001\r\n\r\n" + b"a" * 1001,
     ],
 )
-def test_an_answer_cut_short_is_none(answer):
+def test_a_status_counts_without_its_whole_body(rest):
+    with answering([b"HTTP/1.1 503 Busy\r\nRetry-After: 7\r\n" + rest]) as (url, _):
+        status, headers, body = door.send("POST", url, KEY, b"", {}, 10, 1000)
+    assert (status, headers["Retry-After"], body) == (503, "7", b"")
+
+
+@pytest.mark.parametrize("answer", [[b"not HTTP\r\n\r\n"], []])
+def test_no_answer_at_all(answer):
     with answering(answer) as (url, _got):
         with pytest.raises(door.NoAnswer):
             door.send("POST", url, KEY, b"", {}, 10, 1000)
+
+
+BARE = {400: 60, 402: QUARTER, 403: QUARTER, 410: DAY, 413: 60, 422: 60}
+
+
+@pytest.mark.parametrize(
+    "call, status, wait",
+    [(call, *row) for call in ("enroll", "collect") for row in BARE.items()]
+    + [("enroll", 200, 60), ("enroll", 202, 60), ("enroll", 401, HOUR)]
+    + [("collect", 200, 60), ("collect", 202, QUARTER), ("collect", 401, HOUR)]
+    + [("enroll", 503, 60), ("collect", 503, 60)],
+)
+def test_what_a_status_orders_without_a_body(call, status, wait):
+    order = door.order(call, door.Answer(status, {}, 0), KEY)
+    assert order.wait == wait and not order.push and order.secret is None
 
 
 def test_a_netrc_never_replaces_the_credential(tmp_path, monkeypatch):
@@ -1049,7 +1079,9 @@ def test_our_server_goes_through_the_proxy_and_the_cluster_does_not(
     with answering([no]) as (proxy, got):
         for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
             monkeypatch.setenv(name, proxy.replace("//", f"//user:{OTHER}@"))
-        world.settings = world.settings._replace(url="https://api.example.test")
+        tls = ssl.create_default_context()
+        url = "https://api.example.test"
+        world.settings = world.settings._replace(url=url, tls=tls)
         world.start()
         world.run(1)
     assert got[0].startswith(b"CONNECT api.example.test:443 ")
@@ -1159,7 +1191,8 @@ def test_the_pods_token_goes_only_to_the_api_of_the_cluster(world, monkeypatch):
 def test_a_server_with_an_authority_of_its_own(world, environ, tmp_path):
     _over_tls(world.stub._server, tmp_path)
     environ["API_URL"] = world.stub.url.replace("http:", "https:")
-    for ca_file, answers in (("", []), (str(tmp_path / "ca.crt"), ["collect_200_stored"])):
+    stored = ["collect_200_stored"]
+    for ca_file, answers in (("", []), (str(tmp_path / "ca.crt"), stored)):
         found = settings.from_env({**environ, "API_CA_FILE": ca_file})
         world.settings = world.settings._replace(url=found.url, tls=found.tls)
         world.hold()
@@ -1262,7 +1295,7 @@ def test_an_address_that_is_not_a_servers(environ, url):
 
 
 @pytest.mark.parametrize("content", [None, "", "not a certificate", "cut"])
-def test_an_authority_that_cannot_be_used_stops_the_agent(environ, tmp_path, content):
+def test_an_authority_that_cannot_be_used(environ, tmp_path, content):
     path = tmp_path / "authority"
     if content == "cut":
         _certificate(tmp_path)
@@ -1427,6 +1460,17 @@ def test_the_program_itself_says_why_it_cannot_start():
     )
     assert result.returncode == 1
     assert "NODE_NAME" in result.stdout and result.stderr == ""
+
+
+def test_what_python_m_runs(process, monkeypatch):
+    """In this process, for the coverage: it starts in others above."""
+    monkeypatch.setattr(shutdown, "exit_now", sys.exit)
+    monkeypatch.delenv("NODE_NAME", raising=False)
+    monkeypatch.delitem(sys.modules, entry.__name__)
+    with pytest.raises(SystemExit, match="1"):
+        runpy.run_module("fivenines_agent.cluster", run_name="__main__")
+    with pytest.raises(NotImplementedError):
+        entry.read(0)
 
 
 # The host agent

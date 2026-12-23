@@ -196,7 +196,7 @@ class Loop:
         if secret is None or secret in self._refused:
             return False
         self._say("secret", "The Secret holds another secret: using it", "info")
-        self._secret = secret
+        self._secret, self._copy = secret, False
         return True
 
     def _touch(self):
@@ -316,10 +316,10 @@ class Loop:
         except (NoAnswer, _Stuck) as e:
             order = door.Order(MINUTE, f"No answer from {url}: {e}")
         else:
-            # A copy enrolls with its secret: that 401 speaks of the secret.
-            with_secret = credential == self._secret and answer.http_status == 401
-            order = door.order("collect" if with_secret else call, answer, credential)
-            if with_secret:
+            order = door.order(call, answer, credential)
+            if answer.http_status == 401 and credential == self._secret:
+                if call == "enroll":
+                    order = _COPY_REFUSED
                 self._refused.add(credential)
                 self._unsaved = False
         self._say("server", order.text, order.level)
@@ -384,8 +384,6 @@ class Loop:
         if key is None:
             body["reason"] = "copy"
         order = self._ask(started, "enroll", key or self._secret, body)
-        if self._secret in self._refused:
-            self._copy = False  # it asks each hour, and never enrolls by itself
         if order.secret is None:
             return self._due(started, order)
         self._secret, self._copy, self._unsaved = order.secret, False, True
@@ -454,5 +452,11 @@ class Loop:
             self._say("secret", "The cluster's secret is kept in its Secret", "info")
 
 
+# A copy enrolls with the original's secret, so this 401 is not the key's.
+_COPY_REFUSED = door.Order(
+    door.HOUR,
+    "The server no longer knows the cluster this one is a copy of: it was "
+    "deleted or its secret revoked in Fivenines; asking again each hour",
+)
 # What _patch returns for a write that failed: None is a success.
 _FAILED = object()

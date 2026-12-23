@@ -17,7 +17,6 @@ from requests.adapters import HTTPAdapter
 from requests.utils import get_environ_proxies
 
 from fivenines_agent import payload_json
-from fivenines_agent.http_body import BodyOverBudget
 
 MINUTE = 60
 QUARTER = 15 * MINUTE
@@ -36,7 +35,7 @@ _POINTER = re.compile(r"(/[a-z0-9_]{1,40}){0,8}")
 
 
 class NoAnswer(Exception):
-    """No HTTP answer, or one cut short. The text is safe to log."""
+    """No HTTP answer at all. The text is safe to log."""
 
 
 class Answer(NamedTuple):
@@ -110,14 +109,18 @@ def send(
 
 
 def _read(raw, max_bytes, deadline):
-    """The body, whatever pace it comes at. Not http_body's reader: that one
-    looks at its deadline every 64 KB, which an answer sent byte by byte
-    reaches hours later, and no other call starts meanwhile."""
+    """The body, or b"" when it does not come whole: the status orders
+    something without it. Not http_body's reader: that one looks at its
+    deadline every 64 KB, which an answer sent byte by byte reaches hours
+    later, and no other call starts meanwhile."""
     body = b""
-    while chunk := raw.read1(max_bytes + 1):
-        body += chunk
-        if len(body) > max_bytes or time.monotonic() > deadline:
-            raise BodyOverBudget
+    try:
+        while chunk := raw.read1(max_bytes + 1):
+            body += chunk
+            if len(body) > max_bytes or time.monotonic() > deadline:
+                return b""
+    except Exception:
+        return b""
     return body
 
 
