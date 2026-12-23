@@ -38,21 +38,25 @@ export const mountTerminal = async (page, { width = 900, height = 500 } = {}) =>
     const box = document.createElement('div')
     Object.assign(box.style, { width: `${width}px`, height: `${height}px` })
     document.body.replaceChildren(box)
-    globalThis.heard = { typed: '', sizes: [], drawn: 0 }
-    globalThis.box = box
-    globalThis.terminal = await openTerminal(box, {
+    Object.assign(globalThis, { box, heard: { typed: '', sizes: [], drawn: 0, gone: 0 } })
+    globalThis.terminal = openTerminal(box, {
       title: 'Terminal',
       typed: (text) => { heard.typed += text },
       sized: (size) => heard.sizes.push(size),
-      drawn: (count) => { heard.drawn += count }
+      drawn: (count) => { heard.drawn += count },
+      gone: () => heard.gone++
     })
   }, [width, height])
-  return page.frames().find((frame) => frame !== page.mainFrame())
+  await page.waitForFunction(() => heard.sizes.length)
+  return page.frames().find((frame) => frame.parentFrame() === page.mainFrame())
 }
 
-// Writes what a machine prints, and waits until it is drawn.
-export const print = (page, text) => page.evaluate(async (bytes) => {
-  const all = heard.drawn + bytes.length
-  terminal.write(new Uint8Array(bytes))
-  while (heard.drawn < all) await new Promise((next) => setTimeout(next, 5))
-}, [...Buffer.from(text)])
+// Writes what a machine prints, and waits until it is read, then painted.
+export const print = async (page, frame, text) => {
+  await page.evaluate(async (bytes) => {
+    const all = heard.drawn + bytes.length
+    terminal.write(new Uint8Array(bytes))
+    while (heard.drawn < all) await new Promise((next) => setTimeout(next, 5))
+  }, [...Buffer.from(text)])
+  await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+}

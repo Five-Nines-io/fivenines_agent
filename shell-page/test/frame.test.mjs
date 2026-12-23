@@ -61,7 +61,7 @@ for (const engine of ENGINES) {
     test('the terminal draws, resizes and gives back what is typed, and the policy refuses nothing', async () => {
       const page = await openPage()
       const frame = await mountTerminal(page)
-      await print(page, 'plain \x1b[1mbold\x1b[0m \x1b[31mred\x1b[0m \x1b[38;2;10;200;90mtrue\x1b[0m \x1b[48;5;60m256\x1b[0m \x1b[4munder\x1b[0m \u2500\u2588\r\n')
+      await print(page, frame, 'plain \x1b[1mbold\x1b[0m \x1b[31mred\x1b[0m \x1b[38;2;10;200;90mtrue\x1b[0m \x1b[48;5;60m256\x1b[0m \x1b[4munder\x1b[0m \u2500\u2588\r\n')
       const drawn = await frame.evaluate(() => {
         const span = (text) => [...document.querySelectorAll('.xterm-rows span')].find((span) => span.textContent === text)
         return {
@@ -101,8 +101,13 @@ for (const engine of ENGINES) {
       const state = () => page.evaluate(() => [document.title, location.href, history.length, document.documentElement.outerHTML, localStorage.length])
       const before = await state()
       const asked = browser.host.requests.length
+      await frame.evaluate(() => {
+        globalThis.copied = 0
+        document.execCommand = () => copied++
+        for (const name of ['readText', 'writeText']) navigator.clipboard[name] = async () => copied++
+      })
 
-      await print(page, [
+      await print(page, frame, [
         '\x1b]0;stolen title\x07', '\x1b]2;stolen title\x1b\\', // the tab's title
         `\x1b]52;c;${Buffer.from('stolen').toString('base64')}\x07`, '\x1b]52;c;?\x07', // the clipboard, written and read
         '\x1b]8;;https://attacker.example/\x07click\x1b]8;;\x07', '\x1b]8;;javascript:alert(1)\x07me\x1b]8;;\x07', // links
@@ -118,18 +123,18 @@ for (const engine of ENGINES) {
       assert.equal(browser.host.requests.length, asked)
       assert.deepEqual(reached(), [])
       assert.equal(await page.evaluate(() => heard.typed), '')
+      assert.equal(await frame.evaluate(() => copied), 0)
       assert.equal(await frame.evaluate(() => document.querySelectorAll('a, img, script:not([src])').length), 0)
       assert.match(await frame.evaluate(() => document.querySelector('.xterm-rows').textContent), /^still here/)
       assert.deepEqual([await refusals(page), page.said], [[], []])
       await page.context().close()
     })
 
-    test('code running in the frame reaches neither the page, nor what it keeps, nor its passkeys', async () => {
+    test('code running in the frame reaches neither the page, nor what it keeps', async () => {
       const page = await openPage()
       await page.evaluate(() => { localStorage.key = 'secret'; document.cookie = 'key=secret' })
       const frame = await mountTerminal(page)
       const outcomes = await frame.evaluate(async () => {
-        const publicKey = { challenge: new Uint8Array(32), rpId: 'shell.fivenines.io', rp: { id: 'shell.fivenines.io', name: 'x' }, user: { id: new Uint8Array(8), name: 'x', displayName: 'x' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }] }
         const attempts = {
           document: () => parent.document.title,
           storage: () => parent.localStorage.key,
@@ -137,8 +142,6 @@ for (const engine of ENGINES) {
           database: () => new Promise((done, failed) => { Object.assign(indexedDB.open('x'), { onsuccess: done, onerror: failed }) }),
           cookie: () => document.cookie,
           worker: () => navigator.serviceWorker.register('/terminal/xterm.js'),
-          useKey: () => navigator.credentials.get({ publicKey }),
-          makeKey: () => navigator.credentials.create({ publicKey }),
           leadAway: () => { top.location.href = 'https://attacker.example/' },
           evaluate: () => (0, eval)('1'),
           // Where the constructors taken away from this frame would be whole.
@@ -153,9 +156,69 @@ for (const engine of ENGINES) {
         }
         return outcomes
       })
-      assert.equal(Object.keys(outcomes).length, 12)
+      assert.equal(Object.keys(outcomes).length, 10)
       assert.deepEqual(Object.entries(outcomes).filter(([, outcome]) => outcome !== 'refused'), [])
       assert.equal(page.url(), `${SITE}/`)
+      await page.context().close()
+    })
+
+    test('code running in the frame can neither use nor make a passkey', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const tryPasskeys = async (id) => {
+        const rp = { id: 'shell.fivenines.io', name: 'x' }
+        const options = {
+          create: { rp, challenge: new Uint8Array(32), user: { id: new Uint8Array(32), name: 'x', displayName: 'x' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }] },
+          get: { rpId: rp.id, challenge: new Uint8Array(32), allowCredentials: [{ type: 'public-key', id: new Uint8Array(id ?? 32) }], userVerification: 'required' }
+        }
+        const outcomes = {}
+        for (const [name, publicKey] of Object.entries(options)) {
+          try {
+            const { rawId } = await navigator.credentials[name]({ publicKey })
+            options.get.allowCredentials[0].id = rawId
+            outcomes[name] = 'done'
+          } catch (error) { outcomes[name] = error.name }
+        }
+        return [outcomes, [...new Uint8Array(options.get.allowCredentials[0].id)]]
+      }
+
+      let id
+      if (engine === 'chromium') { // the one with a passkey that a test can hold
+        const devtools = await page.context().newCDPSession(page)
+        await devtools.send('WebAuthn.enable')
+        await devtools.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true } })
+        const [inPage, made] = await page.evaluate(tryPasskeys)
+        assert.deepEqual(inPage, { create: 'done', get: 'done' })
+        id = made
+      }
+      const [inFrame] = await frame.evaluate(tryPasskeys, id)
+      assert.deepEqual(inFrame, { create: 'NotAllowedError', get: 'NotAllowedError' })
+      await page.context().close()
+    })
+
+    test('a terminal without its fonts still opens, and whoever writes first does not take its place', async () => {
+      const page = await browser.newPage()
+      await page.route('**/fonts/JetBrains*', (route) => route.abort())
+      await page.context().addInitScript(() => { if (parent !== self) postMessage('a stranger', '*') })
+      await page.goto(SITE)
+      const frame = await mountTerminal(page)
+      await print(page, frame, 'here')
+      assert.match(await frame.evaluate(() => document.querySelector('.xterm-rows').textContent), /^here/)
+      await page.context().close()
+    })
+
+    test('a frame made inside the frame gets no terminal', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const answer = await frame.evaluate(async () => {
+        const inner = document.createElement('iframe')
+        inner.srcdoc = '<div id="terminal"></div>' + ['xterm', 'terminal'].map((name) => `<script src="https://shell.fivenines.io/terminal/${name}.js"></script>`).join('')
+        const { port1, port2 } = new MessageChannel()
+        await new Promise((done) => { inner.onload = done; document.body.append(inner) })
+        inner.contentWindow.postMessage(null, '*', [port2])
+        return new Promise((done) => { port1.onmessage = () => done('a terminal'); setTimeout(() => done('nothing'), 1000) })
+      })
+      assert.equal(answer, 'nothing')
       await page.context().close()
     })
 
@@ -189,7 +252,7 @@ for (const engine of ENGINES) {
       assert.deepEqual(reached(), [])
       // Firefox refuses before it leaves: the terminal is still there.
       if (await page.locator('iframe').count()) await frame.evaluate(() => { setTimeout(() => { location.href = '/terminal?again' }) })
-      await page.waitForFunction(() => !document.querySelector('iframe'))
+      await page.waitForFunction(() => heard.gone === 1 && !document.querySelector('iframe'))
       await page.context().close()
     })
 
@@ -202,13 +265,14 @@ for (const engine of ENGINES) {
         const tell = (name) => (value) => heard.push([name, value])
         // The frame never gets its port: this test holds it, and says anything.
         globalThis.MessageChannel = function () { return { port1: channel.port1, port2: new ArrayBuffer(1) } }
-        openTerminal(document.body, { title: 'x', typed: tell('typed'), sized: tell('sized'), drawn: tell('drawn') }).then((terminal) => terminal.write(new Uint8Array(10)))
+        const terminal = openTerminal(document.body, { title: 'x', typed: tell('typed'), sized: tell('sized'), drawn: tell('drawn'), gone() {} })
         const say = async (...said) => {
           for (const one of said) channel.port2.postMessage(one)
           await new Promise((done) => setTimeout(done, 100))
         }
         await say(null, 1, 'x', [], { typed: 1 }, { typed: 'x'.repeat(2 ** 20 + 1) }, { drawn: 1 }, { drawn: -1 }, { cols: 1, rows: 5 }, { cols: 5, rows: 0 },
-          { cols: 1e9, rows: 5 }, { cols: 5.5, rows: 5 }, { cols: '80', rows: 24 }, { ready: true })
+          { cols: 1e9, rows: 5 }, { cols: 5.5, rows: 5 }, { cols: '80', rows: 24 })
+        terminal.write(new Uint8Array(10))
         await say({ drawn: 11 }, { drawn: 10 }, { drawn: 1 }, { typed: 'ls' }, { cols: 80, rows: 24 })
         return heard
       })

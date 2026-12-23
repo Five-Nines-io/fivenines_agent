@@ -3,7 +3,7 @@
 // what a browser receives can be compared, byte for byte, with what is read here.
 import { cpSync, copyFileSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
 const here = (...parts) => join(import.meta.dirname, ...parts)
 const out = (...parts) => join(process.argv[2] ?? here('dist'), ...parts)
@@ -21,5 +21,5 @@ copyFileSync(here('site/index.html'), out('404.html'))
 const files = readdirSync(out(), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
 for (const path of files.map((entry) => join(entry.parentPath, entry.name)).sort()) {
   const digest = createHash('sha256').update(readFileSync(path)).digest('hex')
-  console.log(`${digest}  ${path.slice(out().length + 1)}`)
+  console.log(`${digest}  ${relative(out(), path)}`)
 }

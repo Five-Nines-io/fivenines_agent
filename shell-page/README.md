@@ -31,7 +31,7 @@ that is sandboxed without an origin, so that a fault in it gives nothing else:
 - it cannot read the page, its storage or its keys, nor use its passkey;
 - its policy lets it connect to nothing, and it goes nowhere: a frame that loads a second
   document is closed;
-- the page and the frame share one message port, handed over once. The page takes four
+- the page and the frame share one message port, handed over once. The page takes three
   facts from it, checks the shape of each, and listens to no other message;
 - a link, a title or a clipboard order printed by the machine does nothing.
 
@@ -64,7 +64,8 @@ SHELL_PAGE_BROWSERS=chromium npm test         # one engine
 shell.fivenines.io: the browser reaches it through a proxy that refuses, and writes down,
 every other name. `test/frame.test.mjs` is the proof of the frame: the terminal works and
 the policy refuses nothing, then a hostile stream, then hostile code inside the frame. Each
-way to the network is first seen to work from a page without a policy.
+way to the network is first seen to work from a page without a policy (WebRTC in Chromium
+alone: the other engines send nothing to a local address, even there).
 
 Every file is ASCII but the French and German sentences, which hold the characters of their
 language and no other (`test/strings.test.mjs`).

@@ -1,14 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { stringsFor } from '../site/page/strings.js'
 import en from '../site/page/strings/en.js'
 import fr from '../site/page/strings/fr.js'
 import de from '../site/page/strings/de.js'
 
 const ROOT = join(import.meta.dirname, '..')
-const TEXT = ['.js', '.mjs', '.json', '.html', '.css', '.svg', '.md', '']
 const SHARED = '\\u00a0\\u202f\\u2026'
 // What the two languages need beyond ASCII, their letters and their quotation marks. An
 // invisible character, one that turns the direction of the text, or another alphabet's
@@ -19,11 +19,9 @@ const LETTERS = {
 }
 
 test('every file is ASCII, and a translation holds only the letters of its language', () => {
-  const files = ['site', 'test'].flatMap((folder) => readdirSync(join(ROOT, folder), { recursive: true }).map((name) => join(folder, name)))
-    .concat(readdirSync(ROOT)).filter((name) => !['node_modules', 'dist', '.browsers', '.npm-cache', 'site', 'test'].includes(name))
-    .filter((name) => TEXT.includes(extname(name)) && !name.includes('fonts'))
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((name) => name && !name.endsWith('.woff2'))
   assert.ok(files.length > 20)
-  for (const name of files.filter((name) => extname(name) || name.startsWith('.') || name.endsWith('_headers'))) {
+  for (const name of files) {
     const strange = new RegExp(`[^\\n\\x20-\\x7e${LETTERS[name] ?? ''}]`, 'u').exec(readFileSync(join(ROOT, name), 'utf8'))
     assert.equal(strange?.[0].codePointAt(0).toString(16), undefined, name)
   }
@@ -40,6 +38,7 @@ test('the first language the page speaks, else English', () => {
   assert.equal(stringsFor(['fr-CA', 'en']), fr)
   assert.equal(stringsFor(['nl', 'de-AT']), de)
   assert.equal(stringsFor(['nl']), en)
+  assert.equal(stringsFor(['frp', 'de']), de)
   assert.equal(stringsFor(['__proto__', 'constructor']), en)
   assert.equal(stringsFor([undefined]), en)
 })

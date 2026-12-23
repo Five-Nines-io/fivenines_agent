@@ -1,5 +1,6 @@
-// The way to the network that no content policy closes. A frame inside this one would have
-// another, but gets an origin of its own (sandbox), which cannot be reached from here.
+// The way to the network that no content policy closes. A frame made inside this one has
+// it, but has an origin of its own (sandbox): it cannot be reached from here, runs our own
+// files alone, and terminal.js starts nothing there.
 for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) delete globalThis[name]
 
 // xterm.js writes its styles in <style> elements and in `style` attributes, which the

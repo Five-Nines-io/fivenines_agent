@@ -3,7 +3,7 @@
 // show, and gives back what is typed. One port to the page, handed over once.
 //
 //   from the page: { write: Uint8Array } | { focus: true }
-//   to the page:   { ready: true } | { drawn: bytes } | { typed: text } | { cols, rows }
+//   to the page:   { cols, rows } | { drawn: bytes } | { typed: text }
 const FONT = '"JetBrains Mono"'
 const THEME = {
   background: '#121214', foreground: '#edebe8', cursor: '#9b9bf4', cursorAccent: '#121214', selectionBackground: '#4a4a86',
@@ -14,7 +14,8 @@ const THEME = {
 
 const start = async (port) => {
   // Measured before the first line: a terminal opened on another font keeps its widths.
-  await Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 13px ${FONT}`)))
+  // Where fonts are blocked, the browser's own does.
+  await Promise.allSettled([400, 700].map((weight) => document.fonts.load(`${weight} 13px ${FONT}`)))
 
   const terminal = new Terminal({
     fontFamily: `${FONT}, ui-monospace, Menlo, Consolas, monospace`,
@@ -38,19 +39,21 @@ const start = async (port) => {
     // A frame not shown yet has no size: the last one stays.
     if (cols >= 2 && rows >= 1) terminal.resize(cols, rows)
   }
+  fit()
+  port.postMessage({ cols: terminal.cols, rows: terminal.rows })
   terminal.onResize(({ cols, rows }) => port.postMessage({ cols, rows }))
   terminal.onData((typed) => port.postMessage({ typed }))
   new ResizeObserver(fit).observe(box)
-  fit()
 
   port.onmessage = ({ data }) => {
     if (data.write) terminal.write(data.write, () => port.postMessage({ drawn: data.write.length }))
     if (data.focus) terminal.focus()
   }
-  port.postMessage({ ready: true })
-  port.postMessage({ cols: terminal.cols, rows: terminal.rows })
 }
 
-addEventListener('message', (event) => {
-  if (event.source === parent && event.ports.length === 1) start(event.ports[0])
-}, { once: true })
+// From our page, at the top of its tab: a frame made inside this one gets no terminal.
+addEventListener('message', function take(event) {
+  if (event.source !== parent || parent !== top || event.ports.length !== 1) return
+  removeEventListener('message', take)
+  start(event.ports[0])
+})

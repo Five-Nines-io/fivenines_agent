@@ -6,6 +6,6 @@ const LANGUAGES = { en, fr, de }
 
 // The first language of the list that the page speaks ("fr-CA" is French), else English.
 export const stringsFor = (locales) => {
-  const known = locales.map((locale) => String(locale).slice(0, 2).toLowerCase()).find((code) => Object.hasOwn(LANGUAGES, code))
+  const known = locales.map((locale) => String(locale).split('-')[0].toLowerCase()).find((code) => Object.hasOwn(LANGUAGES, code))
   return LANGUAGES[known ?? 'en']
 }
