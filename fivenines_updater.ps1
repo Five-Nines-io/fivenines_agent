@@ -125,6 +125,9 @@ $CrashPidsMax = 3
 # again after 10, 30, then 60 seconds) are a crash loop's; a process that
 # waits for agent.lock (120 seconds) before it ends is slow, no crash.
 $CrashGapMax = 120
+# An end this long after a process that reported was last seen alive is that
+# process's: three looks ($HealthPoll), one of them slow.
+$SeenMargin = 15
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
 # The service must reach Running within this after msiexec.
@@ -1898,13 +1901,12 @@ function Get-RequiredTicks {
     return $RequiredTicks
 }
 
-# How many times the service's process ended by itself since $Since (epoch),
-# in a crash loop: the System log's 7031 and 7034 events, which the Service
-# Control Manager writes when a service ends without having been stopped (an
-# operator's stop or restart, and Windows Installer's, write neither). An end
-# more than $CrashGapMax after the one before it is not counted. 0 when the
-# log cannot be read: the health window then runs to its end.
-function Get-ServiceCrashCount {
+# When the service's process ended by itself since $Since (epochs, in order):
+# the System log's 7031 and 7034 events, which the Service Control Manager
+# writes when a service ends without having been stopped (an operator's stop
+# or restart, and Windows Installer's, write neither). None when the log
+# cannot be read: the health window then runs to its end.
+function Get-ServiceEnds {
     param([long]$Since)
 
     try {
@@ -1913,16 +1915,32 @@ function Get-ServiceCrashCount {
             LogName = "System"; ProviderName = "Service Control Manager"; Id = @(7031, 7034)
             StartTime = [DateTimeOffset]::FromUnixTimeSeconds($Since).LocalDateTime
         }
-        $ends = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 64 -ErrorAction SilentlyContinue |
+        Get-WinEvent -FilterHashtable $filter -MaxEvents 64 -ErrorAction SilentlyContinue |
             Where-Object { $_.Properties.Count -gt 0 -and [string]$_.Properties[0].Value -in $names } |
-            ForEach-Object { $_.TimeCreated } | Sort-Object)
+            ForEach-Object { ([DateTimeOffset]$_.TimeCreated).ToUnixTimeSeconds() } | Sort-Object
     } catch {
-        return 0
+        return
     }
+}
+
+# How many of those ends count toward a crash loop. $LastSeen: when each
+# process that reported was last seen alive (epochs): the first end within
+# $SeenMargin after one of them is that process's, and always counts. The
+# events name no process, so any other end is one that never reported: it
+# counts unless it came more than $CrashGapMax after the end before it, and
+# never with -ReportedOnly.
+function Get-ServiceCrashCount {
+    param([long]$Since, [long[]]$LastSeen = @(), [switch]$ReportedOnly)
+
     $count = 0
     $previous = $null
-    foreach ($end in $ends) {
-        if ($null -eq $previous -or ($end - $previous).TotalSeconds -le $CrashGapMax) { $count++ }
+    $alive = @($LastSeen | Sort-Object)
+    foreach ($end in @(Get-ServiceEnds $Since)) {
+        $own = @($alive | Where-Object { $end -ge $_ - 1 -and $end -le $_ + $SeenMargin })
+        # The latest one: a process an operator stopped was seen before it.
+        if ($own.Count -gt 0) { $alive = @($alive | Where-Object { $_ -ne $own[-1] }) }
+        $close = $null -eq $previous -or $end - $previous -le $CrashGapMax
+        if ($own.Count -gt 0 -or ($close -and -not $ReportedOnly)) { $count++ }
         $previous = $end
     }
     return $count
@@ -1936,10 +1954,11 @@ function Get-ServiceCrashCount {
 # run resuming the transaction late judges what the agent wrote meanwhile.
 # Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
 # tick or idle pass of progress alone (a rollback's wait: an API outage never
-# stalls it). -CountCrashes, in the run that installed the release: its
-# processes that ended before they reported anything count too
-# (Get-ServiceCrashCount), since a release that dies before its first tick
-# leaves no record.
+# stalls it). A crash loop is $CrashPidsMax processes that ended by themselves
+# (Get-ServiceCrashCount), never an operator's restarts (#517): those that
+# had reported, and with -CountCrashes, in the run that installed the
+# release, those that never did, since a release that dies before its first
+# tick leaves no record. None is counted with -Local, which one report ends.
 function Wait-AgentHealth {
     param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
 
@@ -1950,9 +1969,8 @@ function Wait-AgentHealth {
         $progress = Read-Progress
         $start = if ($progress) { Get-AgentProcessStart $progress.Pid } else { $null }
         if ($progress -and $progress.Version -eq $Want -and $null -ne $start -and $start -ge ($Since - 5)) {
-            $seen["$($progress.Pid)"] = $true
+            $seen["$($progress.Pid)"] = Get-Epoch
             $last = $progress
-            if ($seen.Count -ge $CrashPidsMax) { return "crash_loop" }
             if ($Local) {
                 if ($progress.Ticks -ge 1 -or $progress.Idle -ge 1) { return "healthy" }
             } else {
@@ -1971,8 +1989,8 @@ function Wait-AgentHealth {
                 }
             }
         }
-        if ($CountCrashes) {
-            $crashes = Get-ServiceCrashCount $Since
+        if (-not $Local) {
+            $crashes = Get-ServiceCrashCount $Since -LastSeen @($seen.Values) -ReportedOnly:(-not $CountCrashes)
             if ($crashes -ge $CrashPidsMax) {
                 Write-UpdaterLog ("the service ended by itself {0} times" -f $crashes)
                 return "crash_loop"
@@ -2460,8 +2478,15 @@ function Invoke-Request {
         $retry = Get-StateValues "retry_seen"
         $lastRetry = ConvertTo-Count $retry["at"]
         if (-not $Nonce -or $Nonce -eq $failed[$Target] -or ($null -ne $lastRetry -and $now - $lastRetry -lt $RetryInterval)) {
+            # A last record that says how this version failed is kept whole,
+            # its time included: the agent may not have reported it yet
+            # (#512). Not the host's or a mirror's failure of a later attempt
+            # (-UpdateNow, a new nonce), which reads as one tried again. Said
+            # once: the task comes back every five minutes.
             $last = Get-StateValues "last"
-            if ($last["version"] -ne $Target -or $last["reason"] -ne "failed_before") {
+            $said = $last["result"] -eq "rolled_back" -or $last["reason"] -eq "failed_before" -or
+                ($last["result"] -eq "failed" -and $last["reason"] -notin "download", "locked", "disk_space")
+            if ($last["version"] -ne $Target -or -not $said) {
                 Write-UpdaterLog ("{0} failed here before: retried only on a new retry nonce" -f $Target)
                 Set-LastOutcome $Target $installed.Version "refused" "failed_before"
             }

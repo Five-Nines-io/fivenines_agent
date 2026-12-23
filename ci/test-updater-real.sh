@@ -9,7 +9,7 @@
 #
 # Runs as root on a throwaway host (a CI runner, a container booted with
 # OpenRC, a VM). From the tarball the CI built, releases are made, 9.0.0,
-# 9.0.1, 9.0.2 and 9.0.4 (the bundled metadata's version edited), each
+# 9.0.1, 9.0.2, 9.0.4 and 9.0.5 (the bundled metadata's version edited), each
 # carrying a copy of the updater whose mirrors, and signing key, are this
 # test's: a key made here, never the release key. Then:
 #
@@ -21,7 +21,8 @@
 #      updater rolls back to 9.0.1; then for 9.0.4, whose service definition
 #      names a config directory that does not exist, so its agent ends before
 #      its first tick: rolled back after a few restarts, not at the end of
-#      the health window (#499);
+#      the health window (#499); then for 9.0.5, whose every process is
+#      killed right after its first report: rolled back the same way (#517);
 #   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
 #      through the updater;
 #   5. fivenines_uninstall.sh removes everything, updater included;
@@ -112,14 +113,15 @@ show_user_state() {
     tail -n 20 "$UINST/agent.log" 2> /dev/null | sed 's/^/    | /'
 }
 
-# Whether the updater's log names an agent process that ended before its
-# first report (watch_main_process).
-early_ends_logged() {
+# Whether the updater's log names an agent process that ended by itself
+# (watch_main_process): $1 "before its first report", "after it reported", or
+# nothing for either.
+ends_logged() {
     if [ "$INIT" = systemd ]; then
         journalctl -u fivenines-agent-updater --no-pager 2> /dev/null
     else
         cat /var/log/fivenines-agent-updater.log 2> /dev/null
-    fi | grep -q 'ended before its first report'
+    fi | grep -q "agent process [0-9]* ended ${1:-}"
 }
 
 show_state() {
@@ -269,6 +271,7 @@ case "$STEPS_EXPECTED" in
             make_release "$v" "v$v"
         done
         make_release 9.0.4 v9.0.4 baddir
+        make_release 9.0.5 v9.0.5
         make_release 9.0.0 latest
         ;;
 esac
@@ -280,7 +283,7 @@ mkdir -p "$API"
 MIRROR_PID=$!
 "$PY" "$SRC/ci/mock_update_api.py" "$PORT_API" "$API" > /dev/null 2>&1 &
 API_PID=$!
-trap 'kill "$MIRROR_PID" "$API_PID" 2> /dev/null' EXIT
+trap 'kill "$MIRROR_PID" "$API_PID" ${KILLER_PID:+"$KILLER_PID"} 2> /dev/null' EXIT
 sleep 1
 
 # The setup's connectivity check pings the API hosts: answered here.
@@ -305,14 +308,6 @@ reported_version() {
 judging() {
     grep -qx 'phase=restarted' /var/lib/fivenines-updater/journal 2> /dev/null \
         && grep -qx "target=$1" /var/lib/fivenines-updater/journal
-}
-
-# Did the updater finish rolling back from release $1? Read from its journal:
-# the request's next run replaces the status within a second (#456).
-rolled_back_from() {
-    grep -qx "target=$1" /var/lib/fivenines-updater/journal 2> /dev/null \
-        && grep -qx 'phase=rolled_back' /var/lib/fivenines-updater/journal \
-        && grep -qx 'finished=1' /var/lib/fivenines-updater/journal
 }
 
 # wait_for SECONDS CONDITION
@@ -378,8 +373,8 @@ printf '9.0.1\n' > "$API/target"
 # sees the request: the updater's record of a run toward 9.0.1 counts too.
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
 check "the updater is judging 9.0.1 when an operator restarts the agent" "wait_for 120 'judging 9.0.1'"
-# Once only: three processes of the release that each reported are a crash loop
-# whoever restarted them, and this agent reports within seconds.
+# Once only: this agent reports every few seconds, so a second restart could
+# come after the verdict (ci/test-updater.sh restarts one three times).
 if [ "$INIT" = systemd ]; then
     systemctl restart fivenines-agent.service
 else
@@ -387,7 +382,7 @@ else
 fi
 echo "    the operator's restart, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
-check "the operator's restart is not counted as a crash" "! early_ends_logged"
+check "the operator's restart is not counted as a crash" "! ends_logged"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
@@ -401,6 +396,9 @@ printf '9.0.2\n' > "$API/refuse"
 printf '9.0.2\n' > "$API/target"
 check "9.0.2 is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.2 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
 check "the reason is the API's answer" "[ \"\$(status_of last_reason)\" = api_error ]"
+# The restored agent asks again and is refused: the rollback stays on record
+# until it reported it (#456, #512).
+check "the agent reports the rollback to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"rolled_back\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.2\\\"\" \"$API/agent_update\"'"
 check "the launcher points at 9.0.1 again" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "9.0.1 runs and reports again" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the mock API saw 9.0.2's payloads" "grep -qx 9.0.2 '$API/seen'"
@@ -409,13 +407,40 @@ check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_w
 printf '9.0.4\n' > "$API/target"
 check "9.0.4 is switched to" "wait_for 180 'judging 9.0.4'"
 early_started=$(date +%s)
-check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 600 'rolled_back_from 9.0.4'"
+check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.4 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
 early_took=$(($(date +%s) - early_started))
 echo "    9.0.4 rolled back ${early_took} s after its service was restarted"
-check "the reason is the crash loop, found within 90 seconds" "grep -qx 'reason=crash_loop' /var/lib/fivenines-updater/journal && [ $early_took -le 90 ]"
-check "the updater's log names the processes that ended" "early_ends_logged"
+check "the reason is the crash loop, found within 90 seconds" "[ \"\$(status_of last_reason)\" = crash_loop ] && [ $early_took -le 90 ]"
+check "the updater's log names the processes that ended" "ends_logged 'before its first report'"
 check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
 check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
+# Each process of 9.0.5 ends as a crash would, right after its first report:
+# before its second tick, 3 seconds on, which would commit it.
+(
+    killed=""
+    while :; do
+        if grep -qx 'version=9.0.5' /etc/fivenines_agent/progress 2> /dev/null; then
+            reporter=$(sed -n 's/^pid=//p' /etc/fivenines_agent/progress)
+            if [ -n "$reporter" ] && [ "$reporter" != "$killed" ]; then
+                killed=$reporter
+                kill -KILL "$reporter"
+                echo "    process $reporter of 9.0.5 killed after its report"
+            fi
+        fi
+        sleep 0.5
+    done
+) &
+KILLER_PID=$!
+printf '9.0.5\n' > "$API/target"
+check "9.0.5 is switched to" "wait_for 180 'judging 9.0.5'"
+early_started=$(date +%s)
+check "9.0.5, whose processes end after their first report, is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.5 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
+early_took=$(($(date +%s) - early_started))
+kill "$KILLER_PID"
+echo "    9.0.5 rolled back ${early_took} s after its service was restarted"
+check "the reason is the crash loop, found within 150 seconds" "[ \"\$(status_of last_reason)\" = crash_loop ] && [ $early_took -le 150 ]"
+check "the updater's log names the processes that ended after they reported" "ends_logged 'after it reported'"
+check "9.0.1 runs and reports again after 9.0.5" "[ \"\$(live_version)\" = 9.0.1 ] && wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 : > "$API/target"
 
 step 4 "a manual update to 9.0.3, through the updater"
