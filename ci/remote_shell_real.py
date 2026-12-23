@@ -219,7 +219,7 @@ def a_whole_session():
     check("the page is told why it ended", agent.page.closed == 1, agent.page.closed)
     check("the recording is whole", agent.store.verdict()[0] == "whole")
     leaves_nothing("after an exit")
-    log = said("journalctl", "-u", unit, "--no-pager", "-o", "cat")
+    log = said("journalctl", "_UID=0", "-u", unit, "--no-pager", "-o", "cat")
     check(
         "the log says how it ended", "ended: exit. The recording's hash: " in log, log
     )
@@ -230,12 +230,34 @@ STAYS = (
     "trap '' HUP TERM; (setsid sleep 1000 &); (setsid sudo -n sleep 1000 &);"
     " (sudo -n nohup setsid sleep 1000 > /dev/null 2>&1 &)"
 )
+# Processes that have numbers of their own, with a first one of theirs.
+NAMESPACE = "unshare --user --map-root-user --pid --fork"
+
+
+def starts_what_stays(agent):
+    runs(agent, STAYS)
+    seen = runs(agent, f"{NAMESPACE} true && echo allowed")
+    if seen != "allowed":
+        print(f"SKIP: this machine refuses {NAMESPACE}: {seen}", flush=True)
+        return
+    runs(agent, f"({NAMESPACE} sleep 1000 > /dev/null 2>&1 &)")
+    wait_for(lambda: said("pgrep", "-fx", f"{NAMESPACE} sleep 1000"))
+    ours = os.readlink("/proc/self/ns/pid")
+    there = {_namespace(pid) for pid in said("pgrep", "-fx", "sleep 1000").split()}
+    check("one of them has numbers of its own", there - {ours, None}, there)
+
+
+def _namespace(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/ns/pid")
+    except OSError:
+        return None
 
 
 def a_close():
     print("=== the person closes, with programs that want to stay", flush=True)
     agent = session()
-    runs(agent, STAYS)
+    starts_what_stays(agent)
     before = said("pgrep", "-cx", "sleep")
     agent.type("close")
     agent.end()
@@ -281,7 +303,7 @@ def the_ends_from_root():
         ),
     ):
         agent = session()
-        runs(agent, STAYS)
+        starts_what_stays(agent)
         before()
         os.kill(int(show("MainPID", instances()[0])), signal.SIGTERM)
         agent.end()
@@ -294,7 +316,7 @@ def the_ends_from_root():
 def a_program_that_is_killed():
     print("=== the program itself is killed", flush=True)
     agent = session()
-    runs(agent, STAYS)
+    starts_what_stays(agent)
     os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
     agent.end()
     wait_for(lambda: not instances(), 30)
