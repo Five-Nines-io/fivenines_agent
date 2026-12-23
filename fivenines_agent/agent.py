@@ -10,7 +10,6 @@ import traceback
 from threading import Event
 
 import psutil
-from dotenv import load_dotenv
 
 try:
     import systemd_watchdog
@@ -54,6 +53,7 @@ from fivenines_agent.log_capture import CaptureCoordinator, evaluate_and_enqueue
 from fivenines_agent.log_uploader import LogUploader
 from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
+from fivenines_agent.machine_identity import get_machine_identity
 from fivenines_agent.mqtt import mqtt_metrics, shutdown_mqtt
 from fivenines_agent.os_info import uname_dict
 from fivenines_agent.package_state import PackageStateWorker, dry_run_payload
@@ -64,6 +64,7 @@ from fivenines_agent.permissions import get_permissions, print_capabilities_bann
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.remote_shell import make_remote_shell
 from fivenines_agent.scrub import log_safe
+from fivenines_agent.server_address import load_env_file
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer, serialize_payload
 from fivenines_agent.systemd import (
@@ -85,7 +86,7 @@ MAX_INTERVAL = 86400
 WATCHDOG_FEED_PERIOD = 30
 
 CONFIG_DIR = config_dir()
-load_dotenv(dotenv_path=env_file())
+load_env_file(env_file())
 
 # Exit event for safe shutdown
 exit_event = Event()
@@ -307,6 +308,11 @@ class Agent:
             "user_context": get_user_context(CONFIG_DIR),
             "machine_id": get_machine_id(),
         }
+        # Read once, here: absent (never null) when this machine has neither
+        # digest.
+        machine_identity = get_machine_identity()
+        if machine_identity is not None:
+            self.static_data["machine_identity"] = machine_identity
 
         # Auto-update (step 1 of the design): the request relayed to the
         # updater and the health records it judges a new version by. Neither

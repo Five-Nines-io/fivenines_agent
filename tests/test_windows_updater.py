@@ -306,6 +306,12 @@ def test_health_numbers_match_the_linux_updater(ps, sh):
     assert _ps_constant(ps) == _sh_constant(sh)
 
 
+# Value: protects=an agent that waits for agent.lock before it ends is slow, never a crash, for both updaters (#499); fails_when=the agent's wait or an updater's limit changes without the other; why_new=new limits; seam=none; no_claim=that the limits tell every slow start from a crash
+def test_a_wait_for_the_agent_lock_is_never_a_crash():
+    assert int(_sh_constant("CRASH_LIFE_MAX")) < agent_update.LOCK_WAIT
+    assert int(_ps_constant("CrashGapMax")) <= agent_update.LOCK_WAIT
+
+
 # Value: protects=the status file the agent reports (agent_update.updater_status) and the closed vocabulary the server reads; fails_when=a key is renamed, the updater kind is not one the agent knows, or a result or reason word is outside the agent's grammar (it would ship null); why_new=new writer; seam=none; no_claim=what the server does with them
 def test_status_and_outcomes_are_what_the_agent_reads():
     status = _function(UPDATER, "Write-UpdaterStatus")
@@ -658,7 +664,7 @@ def test_updater_is_ascii():
     assert all(b < 0x80 for b in data)
 
 
-# Value: protects=the proof that the pre-flights work as SYSTEM without AppData\Roaming\Microsoft (#484): smoke-msi runs ci/windows-preflight-appdata.ps1, which must see both pre-flights fail with the helper made a no-op before it accepts them as shipped, and put SYSTEM's folder back; fails_when=the step goes from smoke-msi, the no-op arm goes (a run where the folder was never really missing would pass), or the folder is not put back (the later steps run as SYSTEM too); why_new=new CI script; seam=none; no_claim=what the run finds, which smoke-msi prints
+# Value: protects=the proof that the pre-flights work as SYSTEM without AppData\Roaming\Microsoft (#484): smoke-msi runs ci/windows-preflight-appdata.ps1, which must see both pre-flights fail with the helper made a no-op before it accepts them as shipped, and put SYSTEM's folder back; fails_when=the step goes from smoke-msi, the no-op arm goes (a run where the folder was never really missing would pass), the folder is not put back (the later steps run as SYSTEM too), a real failure is tried again, or a folder that always comes back passes; why_new=new CI script; seam=none; no_claim=what the run finds, which smoke-msi prints
 def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
     script = "ci/windows-preflight-appdata.ps1"
     workflow = _read(".github/workflows/windows.yml")
@@ -681,5 +687,23 @@ def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
         "if ($WithoutHelper) { function Initialize-MsiexecAppData { return $null } }"
         in body
     )
+    # Parts 1 and 2 (#506): a failure with the folder there starts them again,
+    # three tries in all; one without it is a real one.
+    tries = body.split("for ($try = 1; ; $try++) {\n")[1].split('updater-with"')[0]
+    at = -1
+    for step in (
+        '$tried = Join-Path $work ("try{0}" -f $try)\n',
+        'Invoke-UpdaterPreflight "updater-without" -WithoutHelper',
+        'Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper',
+        "Assert-That (-not (Test-Path -LiteralPath $folder))",
+        "            break\n        } catch {\n"
+        "            if (-not (Test-Path -LiteralPath $folder)) { throw }\n",
+        "if ($try -eq 3) { throw ",
+        "Invoke-Again $removeFolder\n",
+    ):
+        assert tries.count(step) == 1 and tries.index(step) > at, step
+        at = tries.index(step)
+    assert tries.count("break") == 1
+    assert body.count("Join-Path $tried $Name") == 2
     assert 'Rename-Item -LiteralPath $hidden -NewName "Microsoft"' in body
     assert body.index("Say $verdict") > body.index("} finally {")
