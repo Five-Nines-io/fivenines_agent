@@ -12,7 +12,6 @@ the deterministic ones of RFC 6979, so a change of the file is a change of the
 protocol. Every key here is a TEST key, used nowhere else.
 """
 
-import codecs
 import hashlib
 import hmac
 import json
@@ -851,10 +850,52 @@ def sealed_verdict(
 # --- the recording ----------------------------------------------------------
 
 
+class Utf8:
+    """The UTF-8 decoder of the WHATWG standard, byte by byte."""
+
+    def __init__(self) -> None:
+        self.begin()
+
+    def begin(self) -> None:
+        self.point = self.needed = 0
+        self.lower, self.upper = 0x80, 0xBF
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        text = "".join(self.byte(byte) for byte in data)
+        if final and self.needed:
+            self.begin()
+            text += "\ufffd"
+        return text
+
+    def byte(self, byte: int) -> str:
+        if not self.needed:
+            if byte < 0x80:
+                return chr(byte)
+            if 0xC2 <= byte <= 0xDF:
+                self.needed, self.point = 1, byte & 0x1F
+            elif 0xE0 <= byte <= 0xEF:
+                self.lower = 0xA0 if byte == 0xE0 else 0x80
+                self.upper = 0x9F if byte == 0xED else 0xBF
+                self.needed, self.point = 2, byte & 0xF
+            elif 0xF0 <= byte <= 0xF4:
+                self.lower = 0x90 if byte == 0xF0 else 0x80
+                self.upper = 0x8F if byte == 0xF4 else 0xBF
+                self.needed, self.point = 3, byte & 0x7
+            else:
+                return "\ufffd"
+            return ""
+        if not self.lower <= byte <= self.upper:
+            self.begin()
+            return "\ufffd" + self.byte(byte)
+        self.lower, self.upper = 0x80, 0xBF
+        self.needed, self.point = self.needed - 1, self.point << 6 | byte & 0x3F
+        return "" if self.needed else chr(self.point)
+
+
 class Recording:
     def __init__(self, key: ec.EllipticCurvePrivateKey, header: dict[str, Any]) -> None:
         self.key, self.text, self.last = key, compact(header) + b"\n", 0
-        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.characters = Utf8()
 
     def event(self, at: int, kind: str, data: str) -> None:
         wait, self.last = at - self.last, at
@@ -862,7 +903,7 @@ class Recording:
         self.text += f'[{wait // 1000}.{wait % 1000:03},"{kind}",{value}]\n'.encode()
 
     def output(self, at: int, data: bytes, final: bool = False) -> None:
-        text = self.decoder.decode(data, final)
+        text = self.characters.decode(data, final)
         if text:
             self.event(at, "o", text)
 

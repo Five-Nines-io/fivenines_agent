@@ -26,6 +26,22 @@ MARKS = ("connection_lost", "connection_back", "near_limit")
 SUITE = hpke.Suite(hpke.KEM.P256, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 
 
+class Characters:
+    """Bytes read as UTF-8, however they are cut, as a browser reads them: with a
+    U+FFFD as soon as nothing that follows can make a character."""
+
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def read(self, data: bytes, last: bool = False) -> str:
+        text = self._decoder.decode(data, last)
+        held, _ = self._decoder.getstate()
+        if held[:1] == b"\xed" and held[1:] >= b"\xa0":
+            # The one beginning that Python keeps, and no character has.
+            text += self._decoder.decode(b"", True)
+        return text
+
+
 class Text:
     """The recording as text: asciicast v3, with the machine's signatures."""
 
@@ -42,7 +58,7 @@ class Text:
         self._identity = identity
         self._started = started
         self._last_ms = 0
-        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._characters = Characters()
         self._hash = hashlib.sha256()
         self._waiting: list[bytes] = []
         self._line(
@@ -78,7 +94,7 @@ class Text:
         self._line(f'[{after // 1000}.{after % 1000:03d},"{code}",{write_json(text)}]')
 
     def output(self, now: float, data: bytes) -> None:
-        text = self._decoder.decode(data)
+        text = self._characters.read(data)
         if text:
             self._event(now, "o", text)
 
@@ -99,7 +115,7 @@ class Text:
 
     def end(self, now: float) -> str:
         """The last lines. The hash of the whole text, for the machine's own log."""
-        rest = self._decoder.decode(b"", True)
+        rest = self._characters.read(b"", last=True)
         if rest:
             self._event(now, "o", rest)
         self._sign(now, LABEL_RECORDING_END)

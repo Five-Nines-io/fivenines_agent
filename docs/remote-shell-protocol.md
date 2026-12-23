@@ -254,8 +254,8 @@ the zeros and their number.
   machine ends the session: `close` 9 without a `stored`, else 5. It looks at the time before it uses what arrives.
 - **The page shows bytes that are not UTF-8 as U+FFFD, exactly as the recording writes them** (section 9): one decoder
   for the whole session, as the [WHATWG standard](https://encoding.spec.whatwg.org/#utf-8-decoder) says, and its text
-  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser). So what the
-  person saw is what the recording shows.
+  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser). So all that
+  the person saw is in the recording. It can hold a little more: the last output, when a `close` left before it.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
@@ -435,7 +435,9 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   `stored` each time, not at the end.
 - **When 1,048,576 bytes or more wait for their `stored`, the machine stops reading the terminal**, until fewer do.
   Text that is not sealed yet counts too. A resize that comes meanwhile is used at once, and written then, the last
-  one only. Each drop of the page's connection still adds its two marks, about 60 bytes each.
+  one only. Each drop of the page's connection still adds its two marks, about 60 bytes for both, which the bound
+  above does not count. The machine opens a connection again at most once a second, and a byte waits 180 seconds at
+  most: they never make more than 20,000 bytes.
 - **The `recording end` leaves after the last byte**, and again on each later connection, after the server's first
   `stored`. The server answers it with one more `stored`, then closes with 1000: nothing is left to do.
 - **A byte waits 180 seconds at most for its `stored`**, counted from when its chunk was sealed, whether a connection
