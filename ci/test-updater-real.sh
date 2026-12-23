@@ -300,7 +300,7 @@ status_of() {
 }
 
 # The oldest version the updaters accept, as the updater recorded it: what
-# other programs read (tests/fixtures/min_version_contract.json).
+# other programs read (min_version_contract.json, among the test fixtures).
 min_version_is() {
     [ "$(cat /var/lib/fivenines-updater/min_version 2> /dev/null)" = "version=$1" ] \
         && [ "$(wc -l < /var/lib/fivenines-updater/min_version)" -eq 1 ] \
