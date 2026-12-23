@@ -655,6 +655,18 @@ def test_can_list_services_records_the_reason():
     )
 
 
+@pytest.mark.parametrize("refusal", [None, "the ping command is missing"])
+def test_can_send_ping_asks_what_the_checks_use(refusal):
+    probe = _new_probe_with({})
+    with patch(
+        "fivenines_agent.permissions.ping_refusal", return_value=refusal
+    ), patch.object(probe, "_set_reason") as set_reason:
+        assert probe._can_send_ping() is (refusal is None)
+    assert [one.args for one in set_reason.call_args_list] == (
+        [(refusal,)] if refusal else []
+    )
+
+
 def test_can_read_windows_update_delegates_to_the_reader_probe():
     probe = _new_probe_with({})
     with patch(
