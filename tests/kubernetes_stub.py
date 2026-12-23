@@ -54,6 +54,8 @@ SECTIONS = (
 )
 # The answer that closes the connection without a word.
 NETWORK_ERROR = "network_error"
+# The server does what it does, and its answer never comes.
+ANSWER_LOST = "answer_lost"
 
 
 def load(path):
@@ -77,7 +79,9 @@ def answer_name(call, name):
     """The example `name` stands for in `call`, "403_no_room" being enough for
     "collect_403_no_room"; ValueError when that call never gets it."""
     for known in (name, f"{call}_{name}"):
-        if known == NETWORK_ERROR or call in ANSWERS.get(known, {}).get("calls", ()):
+        if known in (NETWORK_ERROR, ANSWER_LOST):
+            return known
+        if call in ANSWERS.get(known, {}).get("calls", ()):
             return known
     raise ValueError(f"{call} never gets {name}")
 
@@ -261,7 +265,8 @@ class KubernetesStub:
         of them, until clear()), after what was asked before. A refused body or
         credential still gets its own answer.
 
-        `answer` is the name of an example ("403_disabled"), NETWORK_ERROR, or
+        `answer` is the name of an example ("403_disabled"), NETWORK_ERROR for
+        a request that never arrived, ANSWER_LOST for one the server took, or
         {"http_status", "headers", "body"} for what the contract does not list;
         a body that is a str is sent as it is."""
         if isinstance(answer, str):
@@ -286,6 +291,11 @@ class KubernetesStub:
         with self._lock:
             for cluster in self._clusters.values():
                 cluster["pending"] = False
+
+    def secrets(self):
+        """Those that work, the oldest first."""
+        with self._lock:
+            return list(self._clusters)
 
     def revoke(self):
         """A person revokes every cluster, and the key."""
@@ -369,6 +379,12 @@ class KubernetesStub:
             if forced == "collect_200_stored":
                 self._store(cluster, body["agent"])
             return forced
+        return self._ordinary(call, credential, body)
+
+    def _ordinary(self, call, credential, body):
+        """The answer nobody asked for beforehand."""
+        cluster = self._clusters.get(credential)
+        is_copy = call == "enroll" and "reason" in body
         if call == "enroll":
             if is_copy:
                 _secret, row = self._known(credential, body)
@@ -418,6 +434,10 @@ class KubernetesStub:
             if isinstance(answer, dict):
                 name, given = "custom", {"headers": {}, "body": "", **answer}
             elif answer == NETWORK_ERROR:
+                name, given = answer, None
+            elif answer == ANSWER_LOST:
+                kept = self._ordinary(call, credential, body)
+                self._fill(kept, credential, body, errors)
                 name, given = answer, None
             else:
                 name, given = answer, self._fill(answer, credential, body, errors)
@@ -510,7 +530,7 @@ def _asked(text):
             raise ValueError(call)
         return call, answer_name(call, answer)
     except ValueError:
-        names = ", ".join([*ANSWERS, NETWORK_ERROR])
+        names = ", ".join([*ANSWERS, NETWORK_ERROR, ANSWER_LOST])
         raise argparse.ArgumentTypeError(
             f"CALL=ANSWER, ANSWER one of {names}"
         ) from None

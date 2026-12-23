@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+import uuid
 
 from fivenines_agent.cluster.api import read_token
 from fivenines_agent.cluster.door import SECRET, NoAnswer, send
@@ -22,6 +23,10 @@ _UID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 class VaultError(Exception):
     """The Secret could not be read or written. The text is safe to log."""
+
+
+class _NotASecret(VaultError):
+    """The Secret holds something else."""
 
 
 def read_file(path):
@@ -43,6 +48,9 @@ class Vault:
             f"{settings.kubernetes_url}/api/v1/namespaces/{settings.namespace}"
             f"/secrets/{settings.secret_name}"
         )
+        # The version of the Secret its last answer showed; None once a write
+        # was refused or lost, and what it holds is not known any more.
+        self._version = None
 
     def read(self):
         """The cluster's secret, None when the file is there and empty: only
@@ -71,34 +79,65 @@ class Vault:
     def try_write(self, now, timeout):
         """Prove that the Secret can be written, VaultError when it cannot,
         and return the secret it already holds, or None: the mounted file
-        follows the API a minute or more late.
+        follows the API a minute or more late."""
+        kept = self._try(now, timeout)
+        if "secret" not in kept:
+            raise VaultError(
+                f"The Secret {self._name} has no field `secret`: not enrolling, "
+                "since only an empty one says that this cluster has none"
+            )
+        return self._secret_of(kept)
 
-        Each try writes a new value: a patch that changes nothing passes on a
-        Secret that is immutable."""
-        held = self._patch({"tried_at": now}, timeout).get("secret") or ""
+    def save(self, secret, uid, spent, now, timeout):
+        """Write `secret`, or return the other one that somebody put there
+        meanwhile; one of `spent` is not another one.
+
+        The write names the version of the last answer: Kubernetes refuses it
+        with a 409 when anything changed since, and the next one begins by
+        looking at what is there. What is not a secret is written over."""
+        if self._version is None:
+            kept = self._try(now, timeout)
+            try:
+                held = self._secret_of(kept)
+            except _NotASecret:
+                held = None
+            if held not in (None, secret) and held not in spent:
+                return held
+        version, self._version = self._version, None
+        self._patch({"secret": secret, "cluster_uid": uid}, timeout, version)
+        return None
+
+    def _try(self, now, timeout):
+        """Each try writes a new value, whatever the clock says: a patch that
+        changes nothing passes on a Secret that is immutable."""
+        return self._patch({"tried_at": f"{now} {uuid.uuid4()}"}, timeout)
+
+    def _secret_of(self, kept):
+        held = kept.get("secret") or ""
         try:
             secret = base64.b64decode(held, validate=True).decode("ascii").strip()
             usable = not secret or SECRET.fullmatch(secret)
         except (TypeError, ValueError):
             usable = False
         if not usable:
-            raise VaultError(
+            raise _NotASecret(
                 f"The Secret {self._name} holds something that is not a "
-                "cluster's secret: not enrolling"
+                "cluster's secret: leaving it as it is"
             )
         return secret or None
 
-    def save(self, secret, uid, timeout):
-        self._patch({"secret": secret, "cluster_uid": uid}, timeout)
-
-    def _patch(self, values, timeout):
-        """Write `values`; the Secret's data after it. VaultError too when the
-        API answers 200 without them: an admission webhook can change what is
-        written, and a secret lost that way is missed at the next start only."""
+    def _patch(self, values, timeout, version=None):
+        """Write `values`, over that `version` alone when it is given, and
+        return the Secret's data after it. VaultError too when the API answers
+        200 without them: an admission webhook can change what is written, and
+        a secret lost that way is missed at the next start only."""
         data = {
             key: base64.b64encode(value.encode("ascii")).decode("ascii")
             for key, value in values.items()
         }
+        body = {"data": data}
+        if version is not None:
+            body["metadata"] = {"resourceVersion": version}
         try:
             token = read_token(os.path.join(self._account, "token"))
         except (OSError, ValueError):
@@ -108,7 +147,7 @@ class Vault:
                 "PATCH",
                 self._url,
                 token,
-                json.dumps({"data": data}).encode("ascii"),
+                json.dumps(body).encode("ascii"),
                 {"Content-Type": "application/merge-patch+json"},
                 timeout,
                 MAX_ANSWER_BYTES,
@@ -119,8 +158,10 @@ class Vault:
         if status != 200:
             raise VaultError(self._cannot(_REASONS.get(status, f"HTTP {status}")))
         try:
-            kept = dict(json.loads(raw).get("data") or {})
-        except (ValueError, TypeError, AttributeError, RecursionError):
+            answer = json.loads(raw)
+            kept = dict(answer.get("data") or {})
+            version = str(answer["metadata"]["resourceVersion"])
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             raise VaultError(self._cannot("its answer cannot be read")) from None
         changed = [key for key in data if kept.get(key) != data[key]]
         if changed:
@@ -131,6 +172,7 @@ class Vault:
                     "for instance"
                 )
             )
+        self._version = version
         return kept
 
     def _cannot(self, why):
@@ -141,4 +183,5 @@ _REASONS = {
     401: "the API refuses the service account's token",
     403: "the agent's Role must allow `patch` on it",
     404: "it does not exist",
+    409: "something else changed it meanwhile; looking at what it holds next",
 }

@@ -160,12 +160,15 @@ class Loop:
         # does not serve again in this process.
         self._secret = None
         self._unsaved = False  # it is not in the Secret yet
+        self._refused = False  # the last answer to it was a 401
         self._copy = False  # the next call enrolls as a copy
-        # The secrets that got a 401 or gave way to another one. The mounted file
-        # can still hold one of them, which nobody put there since.
+        # The secrets that got a 401, and no 200 since, or gave way to another
+        # one. The mounted file can still hold one of them, which nobody put
+        # there since.
         self._spent = set()
         self._uid = None
         self._workers = {}  # what -> (worker left running, since when)
+        self._no_worker_since = None  # since when none can start
         self._said = {}  # subject -> (text, when)
 
     def run(self):
@@ -199,39 +202,51 @@ class Loop:
         write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
-            if self._replaced():
+            # Only what a 401 has it wait is cut short: another answer since
+            # keeps its own delay.
+            refused = self._refused
+            if refused and self._replaced():
                 due = max(started + MINUTE, self._clock.monotonic())
             elif self._unsaved and self._clock.monotonic() >= write:
                 write = self._clock.monotonic() + MINUTE
-                self._save()
+                if self._save() and refused:
+                    due = max(started + MINUTE, self._clock.monotonic())
             else:
                 self._clock.sleep(min(left, SLICE))
         return due
 
     def _replaced(self):
         """After a 401, take the secret a person put in the Secret since."""
-        if self._secret not in self._spent:
-            return False
         try:
             secret = self._vault.read()
         except VaultError:
             return False  # the refused one stays, and is asked about each hour
         if secret is None or secret in self._spent:
             return False
+        self._take_other(secret)
+        return True
+
+    def _take_other(self, secret):
         self._say("secret", "The Secret holds another secret: using it", "info")
         self._take(secret)
-        return True
 
     def _take(self, secret):
         """Go on with `secret`: the one before it does not serve again."""
         self._spent.add(self._secret)
         self._spent.discard(secret)
         self._secret, self._copy = secret, False
+        self._unsaved = self._refused = False
 
     def _touch(self):
         """The liveness probe looks at the age of this file: it says that the
         loop turns, never that a push got through."""
         now = self._clock.monotonic()
+        # Each time: a reading that outlives its own time leaves it later.
+        self._watch_left_behind()
+        since = self._no_worker_since
+        if since is not None and now - since > STUCK_SECONDS:
+            self._say("liveness", "No thread can start: waiting to be restarted")
+            return
         for what, (worker, since) in self._workers.items():
             if worker.is_alive() and now - since > STUCK_SECONDS:
                 self._say("liveness", f"{what} is stuck: waiting to be restarted")
@@ -263,10 +278,23 @@ class Loop:
             if self._workers[what][0].is_alive():
                 raise _Stuck(f"{what} of an earlier turn still runs")
             del self._workers[what]
+        began = []
+
+        def begin():
+            began.append(True)
+            return call()
+
         try:
-            return self._call_bounded(call, seconds, what)
+            return self._call_bounded(begin, seconds, what)
         except WorkerTimeout as e:
+            began.append(True)
             self._workers[what] = (e.worker, self._clock.monotonic())
+        finally:
+            # The pod's limit of processes, reached for good.
+            if began:
+                self._no_worker_since = None
+            elif self._no_worker_since is None:
+                self._no_worker_since = self._clock.monotonic()
         raise _Stuck(f"{what} took more than {seconds:.0f} seconds")
 
     # One turn
@@ -282,9 +310,10 @@ class Loop:
                 self._say("secret", str(e))
                 return started + MINUTE
             self._fine("secret")
+        elif self._secret in self._spent:
+            self._replaced()
         self._save()
         reading = self._read()
-        self._watch_left_behind()
         if reading is None:
             return started + MINUTE
         self._uid = reading["cluster"]["uid"] or self._uid or self._vault.uid()
@@ -348,7 +377,10 @@ class Loop:
         # body stops in the middle and the worker outlives its time.
         arrived = []
         lost = None
+        self._refused = False
         try:
+            # One that outlives its time can still be sent later: its `seq` is
+            # then behind what the server has, which stores nothing of it.
             answer = self._bounded(
                 "The call to Fivenines",
                 lambda: door.post(
@@ -368,8 +400,11 @@ class Loop:
             if with_secret:
                 self._copy = False
                 self._spent.add(credential)
-                self._unsaved = False
-        self._say("server", order.text, order.level)
+                self._refused = True
+            elif answer.http_status == 200:
+                self._spent.discard(credential)
+        if order.secret is None:
+            self._say("server", order.text, order.level)
         return order
 
     def _due(self, started, order):
@@ -392,6 +427,9 @@ class Loop:
         cluster = reading["cluster"]
         body = {
             "contract": 1,
+            # A machine suspended since the reading sends it once, dated of its
+            # return: the clock of the waits stopped with it. The next minute
+            # corrects it.
             "sent_at": _utc(self._clock.time()),
             "agent": {**self._agent(), "seq": self._seq},
             "cluster": {
@@ -433,9 +471,12 @@ class Loop:
         order = self._ask(started, "enroll", key or self._secret, body)
         if order.secret is None:
             return self._due(started, order)
+        # Nothing is logged before the secret is written: a stdout that nobody
+        # reads would block here, and the answer be lost.
         self._take(order.secret)
         self._unsaved = True
         self._save()
+        self._say("server", order.text, order.level)
         return self._push(started, reading) if order.push else self._due(started, order)
 
     def _introduction(self, reading):
@@ -490,13 +531,23 @@ class Loop:
 
     def _save(self):
         """Write the secret the server gave, again each turn until it is kept:
-        the agent goes on with the one in memory meanwhile."""
+        the agent goes on with the one in memory meanwhile, refused or not. True
+        when the Secret held another one, which is used instead."""
         if not self._unsaved:
-            return
-        secret, uid = self._secret, self._uid
-        if self._patch(lambda: self._vault.save(secret, uid, PATCH_SECONDS)) is None:
-            self._unsaved = False
-            self._say("secret", "The cluster's secret is kept in its Secret", "info")
+            return False
+        secret, uid, spent = self._secret, self._uid, frozenset(self._spent)
+        now = _utc(self._clock.time())
+        held = self._patch(
+            lambda: self._vault.save(secret, uid, spent, now, PATCH_SECONDS)
+        )
+        if held is _FAILED:
+            return False
+        if held is not None:
+            self._take_other(held)
+            return True
+        self._unsaved = False
+        self._say("secret", "The cluster's secret is kept in its Secret", "info")
+        return False
 
 
 # What _patch returns for a write that failed: None is a success.
