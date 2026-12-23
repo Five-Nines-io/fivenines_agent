@@ -273,17 +273,19 @@ for (const engine of ENGINES) {
 
     test('the terminal does not start in a document that kept an origin', async () => {
       const answers = {}
-      for (const path of ['/terminal', '/%74erminal']) { // the second one gets the page's own headers
+      // The second one gets the page's own headers, but in WebKit, which asks for the first.
+      for (const path of ['/terminal', '/%74erminal']) {
         const page = await browser.newPage()
         await page.goto(SITE + path)
         answers[path] = await page.evaluate(() => {
           const { port1, port2 } = new MessageChannel()
           postMessage(null, '*', [port2])
           return new Promise((done) => { port1.onmessage = () => done('a terminal'); setTimeout(() => done('nothing'), 1500) })
+            .then((answer) => `${self.origin}: ${answer}`)
         })
         await page.context().close()
       }
-      assert.deepEqual(answers, { '/terminal': 'a terminal', '/%74erminal': 'nothing' })
+      assert.deepEqual(answers, { '/terminal': 'null: a terminal', '/%74erminal': engine === 'webkit' ? 'null: a terminal' : `${SITE}: nothing` })
     })
 
     test('a terminal that does not start is said, and closed', async () => {

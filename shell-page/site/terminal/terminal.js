@@ -20,9 +20,17 @@ const SCROLLBAR = 14 // drawn by xterm.js over its right edge
 
 const start = async (port) => {
   const box = document.getElementById('terminal')
+  // What is left for the text. Not more than 0: the frame is hidden.
+  const room = () => {
+    const style = getComputedStyle(box)
+    const less = (side, ...paddings) => paddings.reduce((left, padding) => left - parseFloat(style[padding]), side)
+    return [less(box.clientWidth, 'paddingLeft', 'paddingRight') - SCROLLBAR, less(box.clientHeight, 'paddingTop', 'paddingBottom')]
+  }
+  const shown = () => room().every((side) => side > 0)
+
   // A terminal opened before it is shown, or on another font, keeps the widths it measured
   // then. Where fonts are blocked, the browser's own does.
-  if (!box.clientWidth) await new Promise((shown) => new ResizeObserver(() => box.clientWidth && shown()).observe(box))
+  if (!shown()) await new Promise((go) => new ResizeObserver(() => shown() && go()).observe(box))
   await Promise.allSettled([400, 700].map((weight) => document.fonts.load(`${weight} 13px ${FONT}`)))
 
   const terminal = new Terminal({
@@ -39,16 +47,14 @@ const start = async (port) => {
 
   let said
   const fit = () => {
-    const style = getComputedStyle(box)
-    const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - SCROLLBAR
-    const height = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    if (!shown()) return // the last size stays
+    const [width, height] = room()
     // xterm.js rounds the width of all its columns together, so few of them tell the width
     // of one badly: the second pass measures on about as many as there will be.
     for (let pass = 0; pass < 2; pass++) {
       const screen = box.querySelector('.xterm-screen').getBoundingClientRect()
       const cols = Math.min(MOST, Math.floor(width / (screen.width / terminal.cols)))
       const rows = Math.min(MOST, Math.floor(height / (screen.height / terminal.rows)))
-      // A frame that is hidden has no size: the last one stays.
       if (cols >= 2 && rows >= 1) terminal.resize(cols, rows)
     }
     const { cols, rows } = terminal
