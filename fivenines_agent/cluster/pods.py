@@ -93,6 +93,7 @@ def pod(item, now, loops):
     phase = status.get("phase")
     ready = obj(conditions(item).get("Ready")).get("status")
     keys = identity(item)
+    kill = _last_kill(status)
     row = {
         **keys,
         "node": values.string(spec.get("nodeName")),
@@ -108,9 +109,10 @@ def pod(item, now, loops):
         "requests": _resources(spec, "requests"),
         "limits": _resources(spec, "limits"),
         "usage": None,
-        "last_oom": _last_oom(status),
+        "last_oom": kill
+        and {"container": kill[1], "finished_at": values.moment(kill[0])},
     }
-    row["problem"] = _problem(item, row, now, loops.get(keys["uid"]))
+    row["problem"] = _problem(item, row, kill, now, loops.get(keys["uid"]))
     return row
 
 
@@ -175,18 +177,16 @@ def _ends(status):
                 yield container.get("name"), end
 
 
-def _last_oom(status):
+def _last_kill(status):
+    """(when, container, exit code) of the last end for lack of memory."""
     kills = [
-        (at, container)
+        (at, container, values.exit_code(end.get("exitCode")))
         for name, end in _ends(status)
         if end.get("reason") == "OOMKilled"
         and (at := values.seconds(end.get("finishedAt"))) is not None
         and (container := values.string(name)) is not None
     ]
-    if not kills:
-        return None
-    at, name = max(kills)
-    return {"container": name, "finished_at": values.moment(at)}
+    return max(kills, key=lambda kill: kill[:2], default=None)
 
 
 def _containers(spec, status):
@@ -212,7 +212,7 @@ def _containers(spec, status):
     return [container for container in found if not container.done]
 
 
-def _problem(item, row, now, looping_since):
+def _problem(item, row, kill, now, looping_since):
     """The first that applies, or None. The order is the contract's."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     if row["deleting_since"] is not None:
@@ -240,8 +240,15 @@ def _problem(item, row, now, looping_since):
         for container in containers:
             reason = container.waiting.get("reason")
             if reason in reasons:
-                read = message if code == "image" else config_message
-                text = read(container.waiting.get("message"))
+                text = container.waiting.get("message")
+                if code == "image":
+                    text = message(text)
+                elif reason == "CreateContainerConfigError":
+                    text = config_message(text)
+                else:
+                    # The container runtime's own words, which can quote the
+                    # command line.
+                    text = None
                 return _described(code, since, container, spec, reason, text)
 
     container = _looping(containers, row["ready"], now)
@@ -253,18 +260,17 @@ def _problem(item, row, now, looping_since):
         since = min(filter(None, (since, looping_since)), default=None)
         return _described("crash_loop", since, container, spec, reason)
 
-    if row["ready"] and row["last_oom"]:
-        at = values.seconds(row["last_oom"]["finished_at"])
-        if now - at < OOM_WINDOW:
-            return {
-                "code": "oom",
-                "container": row["last_oom"]["container"],
-                "reason": "OOMKilled",
-                "message": None,
-                "since": row["last_oom"]["finished_at"],
-                "exit_code": _exit_code_at(status, row["last_oom"]),
-                "memory_limit_bytes": _memory_limit(spec, row["last_oom"]["container"]),
-            }
+    if row["ready"] and kill and now - kill[0] < OOM_WINDOW:
+        at, name, exit_code = kill
+        return {
+            "code": "oom",
+            "container": name,
+            "reason": "OOMKilled",
+            "message": None,
+            "since": values.moment(at),
+            "exit_code": exit_code,
+            "memory_limit_bytes": _memory_limit(spec, name),
+        }
 
     if row["ready"] is False and since is not None:
         if now - values.seconds(since) >= NOT_READY_AFTER:
@@ -316,13 +322,3 @@ def _memory_limit(spec, name):
             limits = obj(obj(container.get("resources")).get("limits"))
             return values.bytes_of(limits.get("memory"))
     return None
-
-
-def _exit_code_at(status, kill):
-    for name, end in _ends(status):
-        if (values.string(name), values.time(end.get("finishedAt"))) == (
-            kill["container"],
-            kill["finished_at"],
-        ):
-            return values.exit_code(end.get("exitCode"))
-    return None  # pragma: no cover - the kill comes from the same ends

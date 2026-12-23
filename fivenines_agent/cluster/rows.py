@@ -325,12 +325,12 @@ def volume(item, mounts):
     keys = identity(item)
     claim = (keys["namespace"], keys["name"])
     phase = status.get("phase")
-    requests = obj(obj(spec.get("resources")).get("requests"))
+    asked = obj(obj(spec.get("resources")).get("requests"))
     return {
         **keys,
         "phase": phase if phase in ("Bound", "Lost") else "Pending",
         "storage_class": values.string(spec.get("storageClassName")),
-        "requested_bytes": values.bytes_of(requests.get("storage")),
+        "requested_bytes": values.bytes_of(asked.get("storage")),
         "node": (mounts or {}).get(claim),
         # Nothing asks the kubelets yet.
         "usage": None,
