@@ -3776,7 +3776,9 @@ def test_collect_backups_failed_build_is_not_cached():
         build.assert_not_called()
 
 
-def test_collect_backups_cache_keyed_on_connection_identity():
+def test_collect_backups_cache_keyed_on_connection_identity(monkeypatch):
+    # No lookup of these two names on the network.
+    monkeypatch.setattr(proxmox_module, "_api_is_this_machine", lambda _host: False)
     a = _one_node_mock(storage_by_node={"pve1": [_dir_storage("local")]})
     b = _one_node_mock(storage_by_node={"pve1": [_dir_storage("local")]})
     make_collector(proxmox_mock=a, host="pve-a").collect()

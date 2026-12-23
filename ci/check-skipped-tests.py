@@ -49,9 +49,9 @@ ALLOWED = {
         "test_replace_goes_through_a_reader_holding_the_old_file": "real NTFS rename",
     },
 }
-# A little under what passed when this was written (8,799), and by less than the
-# 98 tests of the job's second process.
-MIN_PASSED = 8750
+# A little under what passed when this was written (10,706). Every test added
+# since hides the loss of another one: raise it from time to time.
+MIN_PASSED = 10650
 # The only tests that ask a real server, and how many of them must have passed.
 NEEDED = {"tests.test_mysql_integration": 5, "tests.test_postgresql_integration": 3}
 

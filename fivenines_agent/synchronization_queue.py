@@ -24,6 +24,13 @@ class SynchronizationQueue(Queue):
         if settled is not None:
             settled()
 
+    def weight(self):
+        """The bytes of the payloads that wait, as they are held. Added up
+        each time, never kept as a count: at most maxsize of them, and a count
+        that drifted would stay wrong for good."""
+        with self.mutex:
+            return sum(len(getattr(data, "body", b"")) for data in self.queue)
+
     def clear(self):
         with self.mutex:
             self.queue.clear()
