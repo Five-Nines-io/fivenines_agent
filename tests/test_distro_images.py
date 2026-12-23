@@ -196,3 +196,4 @@ def test_an_image_that_hangs_in_the_sudo_mail_test_fails_alone(tmp_path):
     assert [c for c in ran if c.startswith("kill ")] == ["kill " + name]
 
 x=1
+# café
