@@ -359,6 +359,21 @@ echo the slow one is done
 
 def a_package():
     print("=== the person closes while apt installs a package", flush=True)
+    # Through a pipe: the one that reads what apt says must stay as well.
+    apt_goes_on(" 2>&1 | tee /var/tmp/said")
+
+
+def a_package_under_a_terminal_of_sudo():
+    print("=== the same, when sudo gives apt a terminal of its own", flush=True)
+    rule = SUDO.read_text()
+    write(SUDO, f"Defaults:{ACCOUNT} use_pty\n{rule}", 0o440)
+    try:
+        apt_goes_on("")
+    finally:
+        write(SUDO, rule, 0o440)
+
+
+def apt_goes_on(pipe):
     tree = pathlib.Path("/root/fivenines-shell-test")
     shutil.rmtree(tree, ignore_errors=True)
     (tree / "DEBIAN").mkdir(parents=True)
@@ -373,15 +388,19 @@ def a_package():
     begun = pathlib.Path("/run/fivenines-shell-test.begun")
     begun.unlink(missing_ok=True)
     agent = session()
-    unit = instances()[0]
-    # Through a pipe: the one that reads what apt says must stay as well. The machine
-    # may be at its own updates.
+    unit, terminal = instances()[0], runs(agent, "tty")
+    # The machine may be at its own updates.
     apt = "sudo -n apt-get -o DPkg::Lock::Timeout=60 install -y"
-    line = f"{apt} /var/tmp/{PACKAGE}.deb 2>&1 | tee /var/tmp/said"
+    line = f"{apt} /var/tmp/{PACKAGE}.deb{pipe}"
     agent.type("typed", line.encode() + b"\n")
     try:
         wait_for(begun.exists, 90)
         agent.here.settimeout(120)  # nothing is said while apt works
+        if not pipe:
+            # It dies with the sudo that holds its other side.
+            its = "/dev/" + said("ps", "-o", "tty=", "-C", "apt-get").split()[0]
+            check("apt has a terminal of sudo", its.startswith("/dev/pts/"), its)
+            check("which is not the shell's", its != terminal, (its, terminal))
         agent.type("close")
         agent.end()
         check("the page is told", agent.page.closed == 2, agent.page.closed)
@@ -470,6 +489,7 @@ def main():
         the_ends_from_root,
         a_program_that_is_killed,
         a_package,
+        a_package_under_a_terminal_of_sudo,
         a_burst,
         more_than_the_places,
     )
