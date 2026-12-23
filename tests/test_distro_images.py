@@ -194,3 +194,5 @@ def test_an_image_that_hangs_in_the_sudo_mail_test_fails_alone(tmp_path):
     stuck = [c for c in ran if c.startswith("run ") and "debian:trixie" in c][0]
     name = re.search(r"--name (\S+)", stuck).group(1)
     assert [c for c in ran if c.startswith("kill ")] == ["kill " + name]
+
+x=1
