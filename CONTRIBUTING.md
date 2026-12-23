@@ -28,8 +28,10 @@ check (`ci/check-nosec.sh`, run by `make lint`) needs Python 3.11 or later.
 
 A change comes with tests for what it changes, and new functionality comes
 with tests that cover it. `make test` fails below 100% line coverage of
-`fivenines_agent`. CI runs the whole suite on Windows (`windows.yml`) and runs
-the built Linux binaries across a matrix of distributions (`build-release.yml`).
+`fivenines_agent`, and so does CI, which runs the whole suite on Linux
+(`build-release.yml`'s `test-linux` job); it runs it on Windows too
+(`windows.yml`, where the tests that need Linux skip), and runs the built Linux
+binaries across a matrix of distributions (`build-release.yml`).
 Once a branch changes the Windows installer or its CI (the paths are listed in
 `windows/installer/README.md`, "Domain controllers"), that push and every later
 push of the branch also run the MSI on real domain controllers (`windows.yml`'s

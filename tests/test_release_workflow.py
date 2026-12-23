@@ -969,6 +969,65 @@ def test_the_sudo_mail_parts_hold_every_image():
     assert "test-sudo-mail" in _needs(_job("release"))
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="awk")
+def test_the_sudo_mail_parts_deal_every_image_out_once():
+    text = (REPO_ROOT / "ci/test-sudo-mail.sh").read_text(encoding="utf-8")
+    cases = re.search(r'(?m)^CASES="([^"]+)"$', text).group(1).splitlines()
+    deal = re.findall(r"(?m)^CASES=\$\(printf .*\)$", text)
+    assert len(cases) == 11 and len(deal) == 1
+    for parts in (1, 2, 3):
+        dealt = []
+        for part in range(1, parts + 1):
+            done = subprocess.run(
+                ["sh", "-c", deal[0] + "\nprintf '%s\\n' \"$CASES\""],
+                capture_output=True,
+                text=True,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "CASES": "\n".join(cases),
+                    "PART": "%d/%d" % (part, parts),
+                },
+            )
+            dealt += done.stdout.splitlines()
+        assert sorted(dealt) == sorted(cases), parts
+
+
+def test_no_build_waits_for_lint_and_both_releases_do():
+    # The builds start at once; what they no longer wait for must still stop
+    # a release.
+    for name in re.findall(r"(?m)^  (build-[\w-]+):$", _workflow()):
+        assert "lint" not in _code(_job(name)).split("    steps:")[0], name
+    for publisher in ("release", "pre-release"):
+        assert {"lint", "test-linux"} <= set(_needs(_job(publisher)))
+
+
+def test_the_python_tests_on_linux_ask_for_full_coverage():
+    job = _code(_job("test-linux"))
+    beside, main = [
+        " ".join(c.split("\n            --junitxml")[0].replace("\\", " ").split())
+        for c in job.split("poetry run pytest ")[1:]
+    ]
+    # What the second process leaves out, the first one runs, and nothing else.
+    assert beside == '"${scripts[@]}" -rs --no-cov'
+    assert main.startswith('tests/ "${scripts[@]/#/--ignore=}" -rs ')
+    # Job control: a background command would else ignore INT and QUIT.
+    assert '          set -m\n          read -ra scripts <<< "$SCRIPT_TESTS"\n' in job
+    listed = re.search(r"SCRIPT_TESTS: >-\n((?: {12}\S.*\n)+)", job).group(1).split()
+    assert listed and all((REPO_ROOT / name).is_file() for name in listed)
+    assert "--cov=fivenines_agent" in main and "--cov-fail-under=100" in main
+    for command in (beside, main):
+        assert not re.search(r"\s-(?:n|k|m)\b|--deselect", command)
+    # Either process failing fails the step.
+    assert '--junitxml=test-results.xml || status=$?\n' in job
+    assert 'wait "$beside" || status=1\n' in job and 'exit "$status"\n' in job
+    assert "continue-on-error" not in job
+    # A skip leaves pytest green: every one must be known.
+    assert (
+        "run: python3 ci/check-skipped-tests.py test-results.xml "
+        "test-results-scripts.xml\n" in job
+    )
+
+
 # Value: protects=the published agent tarballs own their files as root, whatever account built them; fails_when=a tarball is created without --owner=0 --group=0 --numeric-owner (it stores the runner's uid 1001, which a root tar -x restores); why_new=the published tarballs stored runner:runner; seam=GNU tar on the test host; no_claim=how the installers extract them
 def test_agent_tarballs_store_root_ownership(tmp_path):
     lines = _tarball_lines()

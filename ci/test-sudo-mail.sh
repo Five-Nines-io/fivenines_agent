@@ -554,12 +554,27 @@ CASES=$(printf '%s\n' "$CASES" | awk -v n="${PART%/*}" -v m="${PART#*/}" 'NR % m
 # not make a late mail land in the next check.
 PARALLEL=6
 
+# Seconds an image may take (1 to 2 minutes, the pull included): one that hangs
+# fails alone, and the others of its batch are still printed. KILL for the
+# client, which passes a TERM on to a shell that ignores it; the container is
+# then stopped by its name.
+CASE_TIMEOUT=600
+
 # $1 index, $2 image, $3 sudo flavor
 run_case() {
-  docker pull -q "$2" > /dev/null 2>&1
-  docker run --rm -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
-    > "$WORK/log.$1" 2>&1
-  echo $? > "$WORK/rc.$1"
+  # The newest build of the tag; `run` tries once more when there is none here.
+  timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1 \
+    || echo "  (docker pull failed: this may be an older build of the image)" > "$WORK/log.$1"
+  timeout -s KILL "$CASE_TIMEOUT" docker run --rm --name "sudo-mail-$$-$1" \
+    -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
+    >> "$WORK/log.$1" 2>&1
+  rc=$?
+  # GNU's timeout answers 137 after a KILL, Ubuntu 26.04's 124.
+  if [ "$rc" -eq 137 ] || [ "$rc" -eq 124 ]; then
+    timeout -s KILL 30 docker kill "sudo-mail-$$-$1" > /dev/null 2>&1 \
+      && echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
+  fi
+  echo "$rc" > "$WORK/rc.$1"
 }
 
 FAIL=0
