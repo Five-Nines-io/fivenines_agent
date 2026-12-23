@@ -13,7 +13,6 @@ from fivenines_agent.shell.forms import (
     LABEL_RECORDING,
     LABEL_RECORDING_END,
     LABEL_RECORDING_KEY,
-    load_point,
     point_of,
     to_base64url,
     write_json,
@@ -116,19 +115,21 @@ class SealedFile:
     """The bytes that leave the machine: only the recipient's key opens them."""
 
     def __init__(
-        self, recipient: bytes, session: str, machine: bytes, key: bytes | None = None
+        self,
+        recipient: ec.EllipticCurvePublicKey,
+        session: str,
+        machine: bytes,
+        key: bytes | None = None,
     ) -> None:
         """`key` is for the vectors: it is drawn when left out."""
         key = key or secrets.token_bytes(32)
         about = (
             MAGIC
-            + hashlib.sha256(recipient).digest()[:8]
+            + hashlib.sha256(point_of(recipient)).digest()[:8]
             + uuid.UUID(session).bytes
             + hashlib.sha256(machine).digest()
         )
-        self.head = about + SUITE.encrypt(
-            key, load_point(recipient), LABEL_RECORDING_KEY + about
-        )
+        self.head = about + SUITE.encrypt(key, recipient, LABEL_RECORDING_KEY + about)
         self._seal = Seal(key)
         self._over = False
 

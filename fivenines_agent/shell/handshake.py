@@ -17,6 +17,7 @@ from fivenines_agent.shell.forms import (
     LABEL_REQUEST,
     NAME,
     SESSION,
+    USER,
     fingerprint,
     from_base64url,
     load_point,
@@ -120,6 +121,7 @@ class Offer:
             and NAME.fullmatch(name)
             and 1 <= len(accounts) <= KEYS_MAX
             and len({account.point for account in accounts}) == len(accounts)
+            and all(USER.fullmatch(account.user) for account in accounts)
             and 1 <= max_minutes <= MAX_MINUTES
             and 1 <= idle_minutes <= MAX_MINUTES
         ):
@@ -152,8 +154,6 @@ class Offer:
         self._machine = fingerprint(machine)
         self._hash = to_base64url(hashlib.sha256(text).digest())
         self.message = HELLO + sign(identity, LABEL_HELLO + text) + text
-        if len(self.message) > MESSAGE_MAX:
-            raise ValueError("a hello cannot be this long")
 
     def answer(self, message: bytes, accounts: Sequence[Account]) -> Opened:
         """What the request opens, or Refused. Whatever the answer, no other is taken.

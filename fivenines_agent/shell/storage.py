@@ -23,17 +23,19 @@ class Storage:
         self._chunks: deque[tuple[float, int]] = deque()  # sealed at, where it ends
         self._ready = False
         self._reason: int | None = None
+        self._end_left = False  # on this connection
         self.answered = False
+        self.whole = False  # it has every byte, and the end had left for it
 
     @property
     def sealed(self) -> int:
         """The size of the file so far."""
         return self._stored + len(self._bytes)
 
-    @property
-    def is_full(self) -> bool:
-        """Too much waits: the terminal is not read."""
-        return len(self._bytes) >= FULL
+    def is_full(self, more: int = 0) -> bool:
+        """Too much waits, with `more` that is not sealed yet: the terminal is not
+        read."""
+        return len(self._bytes) + more >= FULL
 
     @property
     def ends_at(self) -> float:
@@ -54,11 +56,6 @@ class Storage:
             for i in range(0, len(rest), DATA_MAX)
         ]
 
-    @property
-    def whole(self) -> bool:
-        """The server has every byte, and nothing comes after."""
-        return self._reason is not None and not self._bytes
-
     def finish(self, reason: int) -> list[bytes]:
         """The file is whole; `reason` is why the session ended."""
         self._reason = reason
@@ -67,11 +64,12 @@ class Storage:
     def _end(self) -> list[bytes]:
         if self._reason is None:
             return []
+        self._end_left = True
         size = self.sealed.to_bytes(8, "big")
         return [bytes([END]) + size + bytes([self._reason])]
 
     def lost(self) -> None:
-        self._ready = False
+        self._ready = self._end_left = False
 
     def read(self, message: bytes) -> list[bytes]:
         """A `stored`; what leaves now, when it is the first of its connection."""
@@ -85,6 +83,8 @@ class Storage:
         while self._chunks and self._chunks[0][1] <= number:
             self._chunks.popleft()
         self.answered = True
+        if self._end_left and not self._bytes:
+            self.whole = True
         if self._ready:
             return []
         self._ready = True

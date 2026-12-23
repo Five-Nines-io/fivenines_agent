@@ -1,16 +1,19 @@
 """A session of fivenines_agent/shell from its first keepalive to its end, with
 the page and the server of tests/shell_page.py."""
 
+import json
 import random
 import struct
 
 import pytest
 
-from fivenines_agent.shell import frames, handshake, recording
+from fivenines_agent.shell import forms, frames, handshake, recording
 from fivenines_agent.shell import session as module
 from fivenines_agent.shell.webauthn import Site
 from tests import remote_shell_reference as reference
 from tests.shell_page import ALIVE_BODY, KIND, Both, Page, empty, open_session
+from tests.test_remote_shell_vectors import VECTORS
+from tests.test_shell_vectors import key_of
 
 STORED_0 = struct.pack(">BQ", reference.STORED, 0)
 
@@ -218,6 +221,19 @@ def test_a_drop_loses_nothing_and_repeats_nothing():
     assert marks(both.store.verdict()[1]) == ["connection_lost", "connection_back"]
 
 
+def test_what_the_terminal_takes_after_the_limit_acknowledges_nothing():
+    both = Both().start()
+    session = both.session
+    both.answers = False
+    for _ in range(33):
+        both.send(1.0, "typed", b"x" * 32_768)
+    session.tick(170.0)
+    empty(session.to_page)
+    session.taken(180.0, 32_768)
+    assert (session.reason, session.to_terminal) == (5, b"")
+    assert all(message[0] == reference.FRAME for message in session.to_page)
+
+
 def test_a_frame_before_the_ack_after_a_drop_ends_it():
     both = Both().start()
     both.session.page_back(1.0)
@@ -288,11 +304,26 @@ def test_a_full_store_stops_the_terminal():
         session.output(1.0, data)
         both.carry(1.0)
         reads += 1
-    # Under what one read makes, over the megabyte.
+    # Under what one read makes, over the megabyte, once all of it is sealed too.
+    for n in range(100):
+        both.send(2.0, "resize", struct.pack(">HH", 80, 1 + n))
+    session.tick(9.0)
+    assert session._chunk == b""
     assert 1_048_576 <= len(session._storage._bytes) < 1_048_576 + 200_000
     assert reads < 32  # the text of a byte can be longer than the byte
-    session.store_message(2.0, both.store.stored())
+    session.store_message(9.0, both.store.stored())
     assert session.reads_terminal
+
+
+def test_the_text_that_is_not_sealed_yet_fills_the_store_too():
+    both = Both().start()
+    session = both.session
+    both.stores = False
+    while session.reads_terminal:
+        session.output(1.0, b"x" * 1000)
+        both.carry(1.0)
+    assert session._chunk and not session._storage.is_full()
+    assert len(session._storage._bytes) + len(session._chunk) < 1_048_576 + 1100
 
 
 def test_a_full_window_stops_the_terminal():
@@ -382,7 +413,7 @@ def test_the_recording_is_almost_full_then_full(monkeypatch):
     assert both.session.reason == both.page.closed == 6
     verdict, text, _ = both.store.verdict()
     assert verdict == "whole" and marks(text) == ["near_limit"]
-    assert outputs(text).encode() == both.page.shown[: len(outputs(text))]
+    assert outputs(text).encode() == both.page.shown
 
 
 def test_the_sealed_file_has_a_limit_of_its_own(monkeypatch):
@@ -395,6 +426,107 @@ def test_the_sealed_file_has_a_limit_of_its_own(monkeypatch):
     both.session.output(2.0, bytes(32_000))
     both.carry(2.0)
     assert both.session.reason == 6
+
+
+def sizes(text):
+    lines = [reference.event(line) for line in text.splitlines()[1:]]
+    return [data for kind, data in lines if kind == "r"]
+
+
+def test_resizes_count_in_the_size_of_the_file(monkeypatch):
+    monkeypatch.setattr(module, "FILE_WARN", 100_000)
+    monkeypatch.setattr(module, "FILE_MAX", 200_000)
+    both = Both().start()
+    for n in range(20_000):
+        both.send(1.0, "resize", struct.pack(">HH", 80, 1 + n % 2))
+        both.carry(1.0)
+        if both.session.reason is not None:
+            break
+    both.carry(1.0)
+    assert both.page.shown.count(b"almost full") == 1
+    assert both.session.reason == both.page.closed == 6
+    assert len(both.store.file) < 201_000 and both.store.verdict()[0] == "whole"
+
+
+def test_the_same_size_again_is_not_written():
+    both = Both().start(size=(80, 24))
+    for rows in (24, 24, 30, 30, 24):
+        both.send(1.0, "resize", struct.pack(">HH", 80, rows))
+    both.session.end(2.0, 7)
+    both.carry(2.0)
+    assert sizes(both.store.verdict()[1]) == ["80x30", "80x24"]
+
+
+def test_while_the_store_is_full_only_the_last_size_waits():
+    both = Both().start()
+    session = both.session
+    both.stores = False
+    data = random.Random(2).randbytes(32_768)
+    while session.reads_terminal:
+        session.output(1.0, data)
+        both.carry(1.0)
+    waits = len(session._storage._bytes) + len(session._chunk)
+    for n in range(1000):
+        both.send(2.0, "resize", struct.pack(">HH", 80, 1 + n))
+        empty(session.to_page)
+    assert session.size == (80, 1000)
+    assert len(session._storage._bytes) + len(session._chunk) == waits
+    both.stores = True
+    session.store_message(3.0, both.store.stored())
+    assert session._size_said == (80, 1000)  # now, not with the next output
+    session.output(3.0, b"after")
+    session.end(4.0, 7)
+    both.carry(4.0)
+    verdict, text, _ = both.store.verdict()
+    assert verdict == "whole" and sizes(text) == ["80x1000"]
+    assert text.index(b'"80x1000"') < text.index(b'"after"')
+
+
+def test_a_read_that_was_under_way_when_the_store_filled_has_its_size():
+    both = Both().start()
+    both.stores = False
+    data = random.Random(3).randbytes(32_768)
+    while both.session.reads_terminal:
+        both.session.output(1.0, data)
+        both.carry(1.0)
+    both.send(2.0, "resize", b"\0\x50\0\x01")
+    both.session.output(2.0, b"under way")
+    both.session.end(3.0, 7)
+    both.stores = True
+    both.carry(3.0)
+    text = both.store.verdict()[1]
+    assert text.index(b'"80x1"') < text.index(b'under way"')
+
+
+def test_a_recording_is_whole_once_the_server_heard_its_end():
+    silent_store = open_session()
+    silent_store.tick(60.0)
+    assert silent_store.reason == 9 and not silent_store.recording_whole
+    both = Both().start()
+    session, store = both.session, both.store
+    session.end(1.0, 7)
+    messages = empty(session.to_store)
+    for message in messages[:-1]:
+        store.read(message)
+    session.store_lost()  # and the end with it
+    session.store_message(2.0, store.stored())
+    assert not session.recording_whole
+    both.carry(2.0)
+    assert session.recording_whole and store.ended == 7
+    session.store_lost()
+    session.store_message(3.0, store.stored())
+    assert session.recording_whole
+
+
+def test_a_recording_that_lacks_bytes_is_not_whole():
+    both = Both().start()
+    session, store = both.session, both.store
+    session.output(1.0, b"x")
+    session.end(1.0, 7)  # the last bytes leave, and the end behind them
+    session.store_message(2.0, store.stored())  # an answer to what came before
+    assert not session.recording_whole
+    both.carry(2.0)
+    assert session.recording_whole
 
 
 def test_an_ack_leaves_after_50_ms_or_at_once():
@@ -433,6 +565,8 @@ def test_a_chunk_leaves_after_5_seconds():
         lambda s: s.exited(3600.0),
         lambda s: s.output(3600.0, b"late"),
         lambda s: s.hold_idle(3600.0, True),
+        lambda s: s.taken(3600.0, 1),
+        lambda s: s.terminal_started(3600.0, 0),
         lambda s: s.store_message(3600.0, b"not even a message"),
         lambda s: s.page_lost(3600.0),
         lambda s: s.page_back(3600.0),
@@ -483,12 +617,97 @@ def test_an_end_before_the_terminal_starts():
     both.carry(0.0)
     both.session.store_message(0.0, STORED_0)
     assert both.session.wants_terminal
-    both.session.tick(61.0)  # the program is slow to start it: no fault of theirs
-    assert both.session.reason is None
-    both.session.end(62.0, 7)
+    both.session.end(1.0, 7)
     assert not both.session.wants_terminal
-    both.carry(62.0)
+    both.session.terminal_started(1.5, 0)  # the program was starting it
+    assert not both.session.reads_terminal
+    both.carry(1.5)
     assert (both.store.file, both.store.ended, both.page.closed) == (b"", 7, 7)
+    assert both.session.recording_whole
+
+
+def test_a_terminal_that_does_not_start_in_60_seconds():
+    both = Both()
+    both.send(0.0, "resize", b"\0\x50\0\x18")
+    both.carry(0.0)
+    both.session.store_message(0.0, STORED_0)
+    both.send(1.0, "typed", b"rm -r x\r")
+    both.session.tick(59.9)
+    assert both.session.wants_terminal
+    both.session.terminal_started(60.0, 0)
+    assert (both.session.reason, both.session.to_terminal) == (5, b"")
+    assert not both.session.to_store or both.session.to_store[0][0] == reference.END
+
+
+@pytest.mark.parametrize("limits", [{"idle_minutes": 1}, {"max_minutes": 1}])
+def test_at_60_seconds_what_is_said_is_that_it_did_not_start(limits):
+    session = open_session(**limits)
+    session.tick(60.0)
+    assert session.reason == 9
+    session = open_session(**limits)
+    session.store_message(1.0, STORED_0)
+    session.tick(60.0)
+    assert session.reason == 5
+
+
+def test_a_terminal_starts_once_and_not_before_its_time():
+    session = open_session()
+    with pytest.raises(ValueError):
+        session.terminal_started(0.0, 0)
+    both = Both().start()
+    with pytest.raises(ValueError):
+        both.session.terminal_started(1.0, 0)
+    both.session.end(2.0, 7)
+    both.carry(2.0)
+    assert both.store.verdict()[0] == "whole"
+
+
+def test_a_shell_that_exited_is_never_cut():
+    both = Both().start()
+    both.acks = False
+    while both.session.reads_terminal:
+        both.session.output(1.0, b"x" * 32_768)
+        both.carry(1.0)
+    both.session.end(2.0, 1)
+    assert both.session._sending.waits and both.session.reason == 1
+    both.acks = True
+    both.session.page_message(3.0, both.page.ack())
+    both.carry(3.0)
+    verdict, text, _ = both.store.verdict()
+    assert (verdict, both.page.closed) == ("whole", 1)
+    assert both.page.shown == outputs(text).encode()
+
+
+def test_nothing_is_written_after_the_end_nor_cuts_what_waits(monkeypatch):
+    both = Both().start()
+    session = both.session
+    both.run(0.0, 298.0)
+    both.acks = False
+    while session.reads_terminal:
+        session.output(299.0, b"x" * 32_768)
+        both.carry(299.0)
+    session.exited(299.5)
+    assert session._sending.waits
+    both.carry(299.5)
+    size = len(both.store.file)
+    monkeypatch.setattr(module, "FILE_MAX", 1)
+    session.tick(301.0)  # a signature was due at 300 seconds
+    both.carry(301.0)
+    assert session._sending.waits and len(both.store.file) == size
+    both.acks = True
+    session.page_message(302.0, both.page.ack())
+    both.carry(302.0)
+    assert (both.store.verdict()[0], both.page.closed) == ("whole", 1)
+
+def test_an_output_that_cannot_be_sent_is_not_recorded():
+    both = Both().start()
+    for size in (0, 32_769):
+        with pytest.raises(ValueError):
+            both.session.output(1.0, bytes(size))
+    both.session.output(1.0, b"good")
+    both.session.end(2.0, 7)
+    both.carry(2.0)
+    assert outputs(both.store.verdict()[1]) == "good"
 
 
 def test_an_ack_is_not_acknowledged():
@@ -530,12 +749,26 @@ def test_after_a_drop_one_ack_and_nothing_else():
     assert len(session.to_page) == 1
 
 
+def test_what_was_owed_waits_for_the_page_to_say_what_it_holds():
+    both = Both().start()
+    session = both.session
+    for _ in range(module.TYPING_WAITS // 32_000 + 1):
+        both.send(1.0, "typed", b"x" * 32_000)
+    assert len(session.to_terminal) > module.TYPING_WAITS
+    session.page_back(2.0)
+    session.taken(2.0, 32_000)  # now the last frame may be acknowledged
+    session.tick(2.1)
+    assert len(empty(session.to_page)) == 1  # what it holds, and no more
+    session.page_message(2.2, both.page.back())
+    session.tick(2.3)
+    assert reference.ACK in [m[0] for m in empty(session.to_page)]
+
 def test_every_drop_has_its_mark_and_each_is_sealed_in_5_seconds():
     both = Both().start()
     both.run(0.0, 6.0)
     for now in (7.0, 20.0):
         both.session.page_lost(now)
-        assert both.session.next_time() <= now + 5
+        assert both.session._chunk_at == now + 5
         both.session.tick(now + 5)
         back(both, now + 6)
         both.run(now + 6, now + 12)
@@ -737,7 +970,10 @@ def test_fuzz_what_a_browser_sends_first():
         for point, a in reference.ACCOUNTS.items()
     ]
     good = reference.build_request()
+    hello = json.loads(VECTORS["request"]["machine"]["hello"])
+    accepted = 0
     for _ in range(600):
+        # The hello that the request answers: only what is changed is refused.
         made = handshake.Offer(
             reference.IDENTITY,
             reference.SESSION,
@@ -746,6 +982,8 @@ def test_fuzz_what_a_browser_sends_first():
             60,
             15,
             Site(reference.RP_ID, reference.ORIGIN),
+            once=key_of("once_key"),
+            nonce=forms.from_base64url(hello["nonce"]),
         )
         assert reference.hello_problems(made.message, reference.SESSION) == []
         message = bytearray(good)
@@ -753,6 +991,10 @@ def test_fuzz_what_a_browser_sends_first():
             message[rng.randrange(len(message))] = rng.randrange(256)
         if rng.random() < 0.2:
             message = message[: rng.randrange(len(message))]
+        if message == good:
+            accepted += 1
+            assert made.answer(good, accounts).session == reference.SESSION
+            continue
         with pytest.raises(handshake.Refused) as refused:
             made.answer(bytes(message), accounts)
         said = handshake.refusal(refused.value.word)
@@ -760,13 +1002,15 @@ def test_fuzz_what_a_browser_sends_first():
         with pytest.raises(handshake.Refused) as refused:  # one for a hello
             made.answer(good, accounts)
         assert refused.value.word == "error"
+    assert 50 < accepted < 300
 
 
 # --- mistakes of ours -----------------------------------------------------------------
 
 
 def test_what_the_machine_never_makes():
-    accounts = [handshake.Account(reference.point(reference.PASSKEY), "a", False)]
+    point = reference.point(reference.PASSKEY)
+    accounts = [handshake.Account(point, "shell-a", False)]
     good = [reference.IDENTITY, reference.SESSION, "web-1", accounts, 60, 15]
     site = Site("a", "b")
     for at, value in (
@@ -774,6 +1018,8 @@ def test_what_the_machine_never_makes():
         (2, "Web"),
         (3, []),
         (3, accounts * 2),
+        (3, [handshake.Account(point, "a", False)]),
+        (3, [handshake.Account(point, "shell-" + "a" * 25, False)]),
         (4, 0),
         (5, 1441),
     ):
@@ -781,9 +1027,6 @@ def test_what_the_machine_never_makes():
         bad[at] = value
         with pytest.raises(ValueError):
             handshake.Offer(*bad, site)
-    long = handshake.Account(accounts[0].point, "a" * 9000, False)
-    with pytest.raises(ValueError):
-        handshake.Offer(*good[:3], [long], 60, 15, site)
     machine = frames.MachineFrames(bytes(32))
     machine.keepalive(1, 1)
     for size in (0, 32_769):
@@ -791,11 +1034,14 @@ def test_what_the_machine_never_makes():
             machine.output(bytes(size))
     # The most and the least that a hello can say.
     many = [
-        handshake.Account(reference.point(reference.fixed_key(str(n))), "a", False)
+        handshake.Account(
+            reference.point(reference.fixed_key(str(n))), "shell-" + "a" * 24, False
+        )
         for n in range(51)
     ]
     for minutes in (1, 1440):
-        handshake.Offer(*good[:3], many[:50], minutes, minutes, site)
+        made = handshake.Offer(*good[:2], "w" * 64, many[:50], minutes, minutes, site)
+        assert len(made.message) < 6000  # the longest there can be
     with pytest.raises(ValueError):
         handshake.Offer(*good[:3], many, 60, 15, site)
     assert KIND["typed"] == frames.TYPED and recording.MAGIC == b"FNSHELL1"

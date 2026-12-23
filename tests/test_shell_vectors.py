@@ -1,5 +1,6 @@
 """Every vector of the protocol, through fivenines_agent/shell."""
 
+import base64
 import hashlib
 import struct
 
@@ -41,7 +42,11 @@ def test_key_lines(case):
 def test_authorized_keys(case):
     keys, logged = forms.read_authorized_keys(case["text"].encode())
     listed = [{"key": k.hex(), "label": label} for k, label in keys]
-    assert listed == case.get("keys", listed)
+    # The long case has no list: it is the first good lines of its text, one after the other.
+    first = [line.split() for line in case["text"].splitlines()[: case["used"]]]
+    assert listed == case.get("keys") or listed == [
+        {"key": base64.b64decode(key[5:]).hex(), "label": label} for key, label in first
+    ]
     assert (len(keys), logged) == (case["used"], case["logged_lines"])
 
 
@@ -351,7 +356,7 @@ def test_what_waits_to_be_stored(case):
                 store.read(struct.pack(">BQ", reference.STORED, step["n"]))
             except Fault:
                 over = True
-        then = "over" if over else "stops" if store.is_full else "reads"
+        then = "over" if over else "stops" if store.is_full() else "reads"
         assert then == step["then"], step
 
 
@@ -433,7 +438,8 @@ def test_the_recording_is_the_vector():
 
 def test_the_sealed_file_is_the_vector():
     vector = VECTORS["sealed"]
-    case, recipient = vector["files"][0], bytes.fromhex(vector["recipient"])
+    case = vector["files"][0]
+    recipient = forms.load_point(bytes.fromhex(vector["recipient"]))
     key = bytes.fromhex(vector["recording_key"])
     machine = reference.point(reference.IDENTITY)
     sealed = recording.SealedFile(recipient, case["session"], machine, key)
@@ -527,8 +533,9 @@ def test_the_sizes_of_the_messages_that_arrive():
 
 
 def test_a_chunk_has_1_to_32_768_bytes():
-    recipient = reference.point(reference.RECIPIENT)
-    sealed = recording.SealedFile(recipient, reference.SESSION, recipient)
+    machine = reference.point(reference.IDENTITY)
+    recipient = reference.RECIPIENT.public_key()
+    sealed = recording.SealedFile(recipient, reference.SESSION, machine)
     for bad in (b"", bytes(32_769)):
         with pytest.raises(ValueError):
             sealed.chunk(bad)

@@ -56,6 +56,11 @@ def _is_text(body: bytes) -> bool:
     return 1 <= len(body) <= BODY_MAX
 
 
+def check_output(data: bytes) -> None:
+    if not _is_text(data):
+        raise ValueError("an output is 1 to 32,768 bytes")
+
+
 def _is_size(body: bytes) -> bool:
     return len(body) == 4 and all(1 <= n <= CELLS_MAX for n in read_size(body))
 
@@ -113,8 +118,7 @@ class MachineFrames:
         return self._seal.seal(pad(kind, body))
 
     def output(self, data: bytes) -> bytes:
-        if not _is_text(data):
-            raise ValueError("an output is 1 to 32,768 bytes")
+        check_output(data)
         return self._add(OUTPUT, data)
 
     def keepalive(self, idle: int, left: int) -> bytes:

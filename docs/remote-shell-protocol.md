@@ -352,7 +352,7 @@ millisecond from the start of the session, then subtracted, so that the errors d
 | Code | |
 |---|---|
 | `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD |
-| `r` | the new size, `COLUMNSxROWS` |
+| `r` | the new size, `COLUMNSxROWS`, when it is not the one before |
 | `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
 | `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
 
@@ -428,6 +428,10 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says
   `stored` each time, not at the end.
 - **When 1,048,576 bytes or more wait for their `stored`, the machine stops reading the terminal**, until fewer do.
+  Text that is not sealed yet counts too. A resize that comes meanwhile is used at once, and written then, the last
+  one only.
+- **The `recording end` leaves after the last byte**, and again on each later connection, after the server's first
+  `stored`. The server answers it with one more `stored`, then closes with 1000: nothing is left to do.
 - **A byte waits 180 seconds at most for its `stored`**, counted from when its chunk was sealed, whether a connection
   was there or not. At 180 the machine ends the session (`close` 9); it looks at the time before it uses a `stored`.
   A `stored` lower than the last one, or higher than what was sealed, ends the session the same way.

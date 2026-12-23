@@ -20,6 +20,7 @@ LABEL_CODE = b"fivenines-shell/code\0"
 LABEL_RECORDING_KEY = b"fivenines-shell/recording-key\0"
 
 PERSON = re.compile(r"[a-z][a-z0-9-]{0,23}")
+USER = re.compile("shell-" + PERSON.pattern)
 NAME = re.compile(r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?")
 SESSION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 KEY_LINE = re.compile(r"p256:([A-Za-z0-9+/]+={0,2}) (" + PERSON.pattern + ")")

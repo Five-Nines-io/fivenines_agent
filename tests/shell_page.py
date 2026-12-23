@@ -24,9 +24,7 @@ def open_session(now=0.0, max_minutes=60, idle_minutes=15):
         key_from_page=KEYS["page"],
         key_to_page=KEYS["machine"],
     )
-    return Session(
-        opened, reference.IDENTITY, reference.point(reference.RECIPIENT), now
-    )
+    return Session(opened, reference.IDENTITY, reference.RECIPIENT.public_key(), now)
 
 
 class Page:

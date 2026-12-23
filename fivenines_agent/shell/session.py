@@ -3,7 +3,8 @@
 It opens nothing and waits for nothing. The program around it brings what
 arrives, with the time of a clock that counts a suspended machine
 (CLOCK_BOOTTIME), calls `tick` at `next_time`, and carries away what is in
-`to_page`, `to_store` and `to_terminal`.
+`to_page`, `to_store` and `to_terminal`. It calls `tick` right before it gives
+`to_terminal` to the terminal too: typing that is too late is gone then.
 """
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -20,6 +21,7 @@ from fivenines_agent.shell.frames import (
     TYPED,
     MachineFrames,
     PageFrames,
+    check_output,
     read_size,
 )
 from fivenines_agent.shell.handshake import Opened
@@ -58,7 +60,7 @@ class Session:
         self,
         opened: Opened,
         identity: ec.EllipticCurvePrivateKey,
-        recipient: bytes,
+        recipient: ec.EllipticCurvePublicKey,
         now: float,
     ) -> None:
         self._opened = opened
@@ -72,6 +74,7 @@ class Session:
             recipient, opened.session, point_of(identity.public_key())
         )
         self._text: Text | None = None
+        self._size_said = (0, 0)  # the last one that the recording has
         self._chunk = bytearray()
         self._chunk_since = 0.0
         self._sign_at = NEVER
@@ -120,11 +123,17 @@ class Session:
             self._text is not None
             and self.reason is None
             and not self._sending.waits
-            and not self._storage.is_full
+            and not self._store_is_full
         )
 
     @property
+    def _store_is_full(self) -> bool:
+        return self._storage.is_full(len(self._chunk))
+
+    @property
     def recording_whole(self) -> bool:
+        """The server said that it has every byte, once the end had left for it.
+        It then hangs up by itself: only that says that it read the end too."""
         return self._storage.whole
 
     @property
@@ -150,18 +159,18 @@ class Session:
         return self._chunk_since + CHUNK_AFTER if self._chunk else NEVER
 
     def _limits(self) -> list[tuple[float, int]]:
-        limits = [
-            (self._clock.ends_at, SILENT_PAGE),
-            (self._transport.ends_at, SILENT_PAGE),
-            (self._time_limit, TIME_LIMIT),
-        ]
+        """The first of two that fall together is the one that is said."""
+        limits = []
+        if self._text is None and self.reason is None:
+            why = SILENT_PAGE if self._storage.answered else NOT_STORED
+            limits.append((self._start_limit, why))
+        limits.append((self._time_limit, TIME_LIMIT))
+        limits.append((self._clock.ends_at, SILENT_PAGE))
+        limits.append((self._transport.ends_at, SILENT_PAGE))
         if self.reason is None:
             limits.append((self._storage.ends_at, NOT_STORED))
             if self._idle_held is None:
                 limits.append((self._idle_limit, IDLE))
-            if self._text is None and not self.wants_terminal:
-                why = SILENT_PAGE if self._storage.answered else NOT_STORED
-                limits.append((self._start_limit, why))
         return limits
 
     def _look(self, now: float) -> None:
@@ -170,9 +179,22 @@ class Session:
             if now >= self._closed_at + CLOSE_LIMIT:
                 self.page_over = True
             return
-        at, why = min(self._limits())
+        at, why = min(self._limits(), key=lambda limit: limit[0])
         if now >= at:
             self._close(now, why)
+        self._look_at_size(now)
+
+    def _look_at_size(self, now: float) -> None:
+        """Whatever made the recording grow: output, resizes, marks."""
+        if self._text is None or self.reason is not None:
+            return
+        size = self._storage.sealed + len(self._chunk)
+        if self._shown >= SHOWN_MAX or size >= FILE_MAX:
+            self._close(now, RECORDING_FULL)
+        elif not self._warned and (self._shown >= SHOWN_WARN or size >= FILE_WARN):
+            self._warned = True
+            self._text.mark(now, "near_limit")
+            self._show(now, NEAR_LIMIT)
 
     def tick(self, now: float) -> None:
         self._look(now)
@@ -215,6 +237,8 @@ class Session:
 
     def end(self, now: float, reason: int) -> None:
         """For a reason that comes from outside."""
+        if reason == EXITED:  # what the shell showed last leaves first
+            return self.exited(now)
         self._look(now)
         if not self._sending.over:
             self._close(now, reason)
@@ -229,7 +253,15 @@ class Session:
     # --- the terminal -------------------------------------------------------------
 
     def terminal_started(self, now: float, timestamp: int) -> None:
-        """At `size`. `timestamp` is the time of day, in seconds."""
+        """At `size`. `timestamp` is the time of day, in seconds.
+
+        A session that ended meanwhile has a `reason`: the terminal is closed.
+        """
+        self._look(now)
+        if self.reason is not None:
+            return
+        if not self.wants_terminal:
+            raise ValueError("not the time to start a terminal")
         opened = self._opened
         self._text = Text(
             self._identity,
@@ -240,6 +272,7 @@ class Session:
             now,
             timestamp,
         )
+        self._size_said = self.size
         self._sign_at = now + SIGN_EVERY
         self.to_store += self._storage.add(now, self._sealed.head)
         if not self._page_up:
@@ -248,17 +281,13 @@ class Session:
 
     def output(self, now: float, data: bytes) -> None:
         """What was read from the terminal: 1 to 32,768 bytes."""
+        check_output(data)
         self._look(now)
         if self.reason is not None or self._text is None:
             return
+        self._say_size(now)
         self._show(now, data)
-        size = self._storage.sealed + len(self._chunk)
-        if self._shown >= SHOWN_MAX or size >= FILE_MAX:
-            self._close(now, RECORDING_FULL)
-        elif not self._warned and (self._shown >= SHOWN_WARN or size >= FILE_WARN):
-            self._warned = True
-            self._text.mark(now, "near_limit")
-            self._show(now, NEAR_LIMIT)
+        self._look_at_size(now)
 
     def _show(self, now: float, data: bytes) -> None:
         assert self._text is not None  # nosec B101  # for the type checker
@@ -270,6 +299,7 @@ class Session:
     def taken(self, now: float, size: int) -> None:
         """The terminal took the first `size` bytes of `to_terminal`."""
         del self.to_terminal[:size]
+        self._look(now)
         if not self._sending.over:
             self._may_acknowledge(now)
 
@@ -283,6 +313,19 @@ class Session:
             self._idle_held = None
 
     # --- the recording --------------------------------------------------------------
+
+    def _say_size(self, now: float) -> None:
+        """Only a size that is new: nobody makes the recording grow with the same."""
+        if self._text is not None and self.size != self._size_said:
+            self._size_said = self.size
+            self._text.resize(now, self.size)
+            self._record(now)
+
+    def _resized(self, now: float) -> None:
+        # While too much waits to be stored the terminal shows nothing, so the last
+        # size is the only one that counts: it is said once there is room again.
+        if self.reason is None and not self._store_is_full:
+            self._say_size(now)
 
     def _record(self, now: float) -> None:
         """Seals the text that waited 5 seconds, or that fills a chunk, or the last."""
@@ -306,6 +349,7 @@ class Session:
         self._look(now)
         try:
             self.to_store += self._storage.read(message)
+            self._resized(now)
         except Fault:
             self.end(now, NOT_STORED)
             self.store_over = True
@@ -369,9 +413,7 @@ class Session:
             self._answered = True
         elif kind == RESIZE:
             self.size = read_size(body)
-            if self._text is not None and self.reason is None:
-                self._text.resize(now, self.size)
-                self._record(now)
+            self._resized(now)
         elif kind in (TYPED, STAY):
             self._idle_limit = now + self._idle
             self._idle_held = None if self._idle_held is None else now
