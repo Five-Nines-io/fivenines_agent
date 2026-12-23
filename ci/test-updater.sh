@@ -629,6 +629,16 @@ check "crash at rolling_back: the run died there" "grep -q '^phase=rolling_back'
 rm -f "$CFG/update_request"
 run_updater
 check "crash at rolling_back: the rollback finished" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = rolled_back ] && grep -q '^1.44.3 ' '$STATE/failed'"
+# An installer tries that version again and is cut short: its record says
+# nothing of why the version is refused, so the refusal replaces it (#512).
+cp "$MIRROR/r2/v1.44.3/$BIN.tar.gz" "$SBX/d.tar.gz"
+: > "$SBX/crash_at_switching"
+run_updater --install-tarball "$SBX/d.tar.gz" --version 1.44.3
+run_updater
+check "an installer's try of a failed version, cut short: failed (interrupted), still held" "live_is 1.44.2 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.44.3 failed interrupted' ] && grep -q '^1.44.3 ' '$STATE/failed'"
+request 1.44.3
+run_updater
+check "that version asked for again: failed_before is the record" "live_is 1.44.2 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.44.3 refused failed_before' ]"
 : > "$SBX/crash_at_rolled_back"
 request 1.44.4
 run_updater

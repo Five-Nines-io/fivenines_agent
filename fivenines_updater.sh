@@ -3074,10 +3074,12 @@ at=$(now)
 
 # Does the last record already say how version $1, in the failed set, failed
 # here? The refusals named are those that put a release in it before a switch.
+# Never a `failed` one: that is a later try an installer made of it, which
+# something else ended (a full disk, an interruption).
 failure_recorded() {
     [ "$(kv "${STATE_DIR}/last" version)" = "$1" ] || return 1
     case "$(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
-        rolled_back\ * | failed\ * | "refused check_imports" | "refused migration_hook" | "refused version_mismatch") return 0 ;;
+        rolled_back\ * | "refused check_imports" | "refused migration_hook" | "refused version_mismatch") return 0 ;;
     esac
     return 1
 }
