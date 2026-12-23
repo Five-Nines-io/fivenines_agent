@@ -344,7 +344,7 @@ Check "the veto and the status file" {
 # --- The health of a release (a fake clock, the agent's records scripted). --
 
 $realHealth = @{}
-foreach ($name in @("Get-Epoch", "Read-Progress", "Read-Acked", "Get-AgentProcessStart", "Get-ServiceCrashCount")) {
+foreach ($name in @("Get-Epoch", "Read-Progress", "Read-Acked", "Get-AgentProcessStart", "Get-ServiceEnds")) {
     $realHealth[$name] = (Get-Item ("function:" + $name)).ScriptBlock
 }
 $script:Now = 1800000000
@@ -357,10 +357,10 @@ function Start-Sleep { param([int]$Seconds) $script:Now += $Seconds; & $script:O
 function Read-Progress { return $script:Progress }
 function Read-Acked { return $script:Acked }
 function Get-AgentProcessStart { param($ProcessId) return $script:Starts["$ProcessId"] }
-# The service's ends the SCM would have logged, as epochs; the count itself is
-# checked on a real service below.
-$script:Crashes = 0
-function Get-ServiceCrashCount { param([long]$Since) return $script:Crashes }
+# The service's ends the SCM would have logged (epochs); they are read from a
+# real service below.
+$script:Ends = @()
+function Get-ServiceEnds { param([long]$Since) return $script:Ends }
 function New-HealthJournal { return @{ window_from = [string]$script:Now; window = "300"; phase = "installed"; target = "1.2.4"; from = "1.2.3" } }
 function Set-Agent {
     param([int]$ProcessId, [int]$Ticks = 0, [int]$Idle = 0, [int]$Interval = 10, [string]$Version = "1.2.4")
@@ -378,7 +378,7 @@ function Reset-Health {
     $script:Progress = $null
     $script:Acked = $null
     $script:Starts = @{}
-    $script:Crashes = 0
+    $script:Ends = @()
     $script:OnSleep = {}
 }
 
@@ -423,11 +423,44 @@ Check "health: a record of a process older than the install does not count" {
     $script:Acked = @{ Pid = 10; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
     Assert-Equal (Invoke-Health) "timeout" "verdict"
 }
-Check "health: a third new process is a crash loop" {
+# Value: protects=a good release an operator restarts three times while it is judged (#517), and the rollback of one whose processes report, then end; fails_when=processes are counted instead of ends, or a reported end is dropped by the filters of the unreported ones, or left out of a resumed run; why_new=the count moved from processes to ends; seam=the clock, the records and the SCM's events are scripted; no_claim=when the SCM writes its events (the real service below)
+Check "health: three operator's restarts, each process having reported, are no crash loop" {
     Reset-Health
-    Set-Agent 10
-    $script:OnSleep = { Set-Agent ($script:Progress.Pid + 1) }
-    Assert-Equal (Invoke-Health) "crash_loop" "verdict"
+    Set-Agent 10 -Ticks 1
+    $script:OnSleep = {
+        if ($script:Progress.Pid -lt 13) {
+            Set-Agent ($script:Progress.Pid + 1) -Ticks 1
+        } else {
+            Set-Agent 13 -Ticks 2
+            $script:Acked = @{ Pid = 13; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
+        }
+    }
+    Assert-Equal (Invoke-Health -CountCrashes) "healthy" "verdict"
+}
+Check "health: three processes that report, then end, are a crash loop, in a resumed run too" {
+    foreach ($fresh in $true, $false) {
+        Reset-Health
+        Set-Agent 10 -Ticks 1
+        $script:OnSleep = {
+            $script:Ends += $script:Now - 2
+            Set-Agent ($script:Progress.Pid + 1) -Ticks 1
+        }
+        $start = $script:Now
+        Assert-Equal (Invoke-Health -CountCrashes:$fresh) "crash_loop" "verdict (fresh: $fresh)"
+        Assert-Equal ($script:Now - $start) (3 * $HealthPoll) "seconds waited"
+    }
+}
+Check "health: which ends count" {
+    Reset-Health
+    $script:Ends = @(1000, 1300, 1600)
+    Assert-Equal (Get-ServiceCrashCount 900) 1 "unreported ends further apart than the gap"
+    Assert-Equal (Get-ServiceCrashCount 900 -LastSeen @(1597, 998, 1296)) 3 "reported ends, however far apart"
+    Assert-Equal (Get-ServiceCrashCount 900 -LastSeen @(998) -ReportedOnly) 1 "a resumed run, one reported"
+    Assert-Equal (Get-ServiceCrashCount 900 -ReportedOnly) 0 "a resumed run, none reported"
+    Assert-Equal (Get-ServiceCrashCount 900 -LastSeen @(1010, 1584) -ReportedOnly) 0 "a process seen after the end, one last seen long before it"
+    $script:Ends = @(1000, 1011)
+    Assert-Equal (Get-ServiceCrashCount 900 -LastSeen @(998) -ReportedOnly) 1 "one process ends once"
+    Assert-Equal (Get-ServiceCrashCount 900 -LastSeen @(990, 998) -ReportedOnly) 1 "a process stopped by an operator, then one that ended"
 }
 Check "health: a longer interval widens the window" {
     Reset-Health
@@ -453,14 +486,14 @@ Check "health: a rollback waits for one tick only" {
 }
 Check "health: a service that ends three times before any report is a crash loop, at once" {
     Reset-Health
-    $script:OnSleep = { $script:Crashes++ }
+    $script:OnSleep = { $script:Ends += $script:Now }
     $start = $script:Now
     Assert-Equal (Invoke-Health -CountCrashes) "crash_loop" "verdict"
     Assert-Equal ($script:Now - $start) (3 * $HealthPoll) "seconds waited"
 }
 Check "health: two ends, then an agent that works, is healthy" {
     Reset-Health
-    $script:Crashes = 2
+    $script:Ends = @(($script:Now + 1), ($script:Now + 2))
     $script:OnSleep = {
         Set-Agent 10 -Ticks 2
         $script:Acked = @{ Pid = 10; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
@@ -478,10 +511,18 @@ Check "health: a slow start is waited for" {
     }
     Assert-Equal (Invoke-Health -CountCrashes) "healthy" "verdict"
 }
-Check "health: a resumed transaction and a rollback's wait do not count the ends" {
+Check "health: a resumed transaction does not count the ends of processes that never reported" {
     Reset-Health
-    $script:Crashes = 9
+    $script:Ends = @(1..9 | ForEach-Object { $script:Now + $_ })
     Assert-Equal (Invoke-Health) "timeout" "verdict"
+}
+Check "health: a rollback's wait counts no end" {
+    Reset-Health
+    Set-Agent 10
+    $script:OnSleep = {
+        $script:Ends += $script:Now - 2
+        Set-Agent ($script:Progress.Pid + 1)
+    }
     Assert-Equal (Invoke-Health -Local) "timeout" "verdict"
 }
 foreach ($name in $realHealth.Keys) { Set-Item -Path ("function:" + $name) -Value $realHealth[$name] }
@@ -546,6 +587,8 @@ public class CrashService : ServiceBase {
         Assert-True ($counted -le $starts + 1) "an end was counted twice"
         $CrashGapMax = 0
         Assert-Equal (Get-ServiceCrashCount $since) 1 "ends further apart than the gap"
+        $first = @(Get-ServiceEnds $since)[0]
+        Assert-Equal (Get-ServiceCrashCount $since -LastSeen @($first) -ReportedOnly) 1 "the end of the one process that reported"
         $CrashGapMax = 120
         Remove-Item -LiteralPath $flag -Force
         Start-Sleep -Seconds 3

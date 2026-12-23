@@ -398,6 +398,7 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
     "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly" \
     "1.45.5 crash" "1.45.6 crashtwice" "1.45.7 slowstart" "1.45.8 slowstart" "1.45.9 longcrash" "1.45.10 crash" \
+    "1.45.11 slow" "1.45.12 crashtick" \
     "1.46.0 healthy" "1.46.1 answer" "1.46.2 healthy" "1.46.3 healthy" "1.46.4 healthy" "1.46.5 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
@@ -676,9 +677,16 @@ run_updater
 check "the tree is replaced by the one checked, never run" "live_is 1.45.0 && [ ! -e '$SBX/pwned' ] && [ -z \"\$(find '$pl' ! -user 0 -print | head -n 1)\" ]"
 
 echo "=== a crash loop ==="
+# A wider window, and a service started again 1.5 s after it ended: a look
+# every second then meets each end.
+make_updater 40
+echo 1.5 > "$SBX/restart_delay"
 request 1.45.1
 run_updater
-check "1.45.1 exits after each tick: rolled back, crash_loop" "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed'"
+check "1.45.1 exits after each tick: rolled back, crash_loop, at the third end" \
+    "live_is 1.45.0 && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.1 ' '$STATE/failed' && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
+make_updater
+rm -f "$SBX/restart_delay"
 check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
 
 echo "=== a longer interval widens the window ==="
@@ -775,6 +783,40 @@ check "crash at restarted, a release that crashes at every start: the run died t
 run_updater
 check "the run that resumes it waits for the window's end" \
     "live_is 1.45.8 && grep -q 'refusing 1.45.10: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+# An operator's restarts never count, whatever the processes reported (#517):
+# three of the release's, each restarted once the updater saw its record, then
+# a fourth left alone (a tick every 10 s, two needed).
+make_updater 60
+request 1.45.11
+run_updater &
+early_run=$!
+early_pid=""
+early_restarts=0
+early_i=0
+while [ "$early_restarts" -lt 3 ] && [ "$early_i" -lt 120 ]; do
+    early_new=$(sed -n 's/^pid=//p' "$CFG/progress" 2> /dev/null)
+    if grep -qx 'version=1.45.11' "$CFG/progress" 2> /dev/null && [ "$early_new" != "$early_pid" ]; then
+        early_pid=$early_new
+        sleep 2.5
+        "$SBX/bin/systemctl" restart fivenines-agent.service
+        early_restarts=$((early_restarts + 1))
+    fi
+    sleep 0.5
+    early_i=$((early_i + 1))
+done
+wait "$early_run"
+check "restarted three times by an operator, each process having reported: installed" \
+    "[ $early_restarts -eq 3 ] && live_is 1.45.11 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'agent process [0-9]* ended' '$SBX/last.log'"
+# The end of a process that reported counts in a run that resumes the switch.
+make_updater 40
+: > "$SBX/crash_at_restarted"
+request 1.45.12
+run_updater
+check "crash at restarted, a release that exits after each tick: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.12 ]"
+run_updater
+check "the run that resumes it rolls it back, crash_loop" \
+    "live_is 1.45.11 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while
