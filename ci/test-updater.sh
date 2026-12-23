@@ -54,10 +54,14 @@ fi
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-    dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+    timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+        || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+        || return 1
+    dnf install -y -q "$@"
 }
 
 # apt waits for a slow mirror as long as it answers: past a minute (a few

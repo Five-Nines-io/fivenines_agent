@@ -97,10 +97,14 @@ timed() {
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
-patient_dnf() {
-  dnf --setopt=timeout=10 --setopt=minrate=1000k "$@" || dnf "$@"
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
+dnf_install() {
+  timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+    || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+    || return 1
+  dnf install -y -q "$@"
 }
 
 # apt waits for a slow mirror as long as it answers: past a minute (a few
@@ -136,10 +140,10 @@ else
   python=python3
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
   timed "dnf install" \
-    patient_dnf install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
+    dnf_install sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
   if [ "$ID" = rocky ]; then
-    timed "dnf install epel-release" patient_dnf install -y -q epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
+    timed "dnf install epel-release" dnf_install epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
   fi
 fi
 python3 --version 2>&1 | sed 's/^/  /'
